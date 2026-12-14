@@ -79,6 +79,36 @@ function createPersistedFailureTransport(
   return { ...server, request, responseErrors };
 }
 describe("config patch recovery", () => {
+  it("reports only this patch's failure, not the unconfirmed draft that blocks it", async () => {
+    const server = createPatchServer();
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "config.set" || method === "config.patch") {
+        throw new Error("Write outcome unknown");
+      }
+      return server.request(method, params);
+    });
+    const { runtimeConfig, state } = await createRecoveryCapability(request);
+    const reported = vi.fn();
+    runtimeConfig.patchForm(["count"], 2);
+
+    await expect(runtimeConfig.patch(disableFeature, reported)).resolves.toBe(false);
+    expect(reported).not.toHaveBeenCalled();
+    expectCalls(request, "config.set", 1);
+    expectCalls(request, "config.patch", 0);
+    expect(state.configForm).toMatchObject({ count: 2 });
+
+    await runtimeConfig.discardDraft();
+    await expect(runtimeConfig.patch(disableFeature, reported)).resolves.toBe(false);
+    expect(reported).toHaveBeenCalledOnce();
+    expectFeedback(state, "error", "Write outcome unknown");
+    expectCalls(request, "config.patch", 1);
+
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(reported).toHaveBeenCalledOnce();
+    expectCalls(request, "config.patch", 1);
+    expectCalls(request, "config.set", 1);
+  });
+
   it.each(["config.set", "config.patch"] as const)(
     "keeps %s saved-but-deferred feedback and revision instead of reporting saved",
     async (method) => {

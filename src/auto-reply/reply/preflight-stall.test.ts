@@ -19,7 +19,8 @@ it("aborts a silent flush after the compaction window, measured from its last ou
   )!;
   guard.setModel("ollama", "qwen-local");
   vi.advanceTimersByTime(4_000);
-  guard.progress(new AbortController().signal);
+  const observers = guard.runObservers(new AbortController().signal);
+  observers.onMemoryFlushModelProgress();
   expect(progress).toHaveBeenCalledWith("semantic", "memory_flush:model_output");
   vi.advanceTimersByTime(4_999);
   expect(guard.signal.aborted).toBe(false);

@@ -8,6 +8,7 @@ import type {
   SessionEntryReadWorkerInput,
 } from "../config/sessions/session-entry-read.types.js";
 import type { SessionEntryWritePostimages } from "../config/sessions/session-entry-write-postimage.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   deferSqliteWorkerCommitReceipt,
   takeSqliteWorkerOperationAdmissionAttachment,
@@ -238,7 +239,34 @@ export async function prepareAgentNativeBindingOperation(
 async function loadAgentTrajectoryOperations() {
   const kernel = await import("../trajectory/runtime-store.sqlite.js");
   const retention = await import("../trajectory/runtime-retention.sqlite.js");
+  const archive = await import("../trajectory/runtime-archive.sqlite.js");
   return {
+    "trajectory.archive.advance": (input: { now: number }, { writeTransaction, admit }) =>
+      writeTransaction(
+        "trajectory.archive.advance",
+        "Trajectory archive registration",
+        ({ db }) => {
+          if (isPostgresSqlConnection(db)) {
+            throw new Error("Trajectory archive registration requires SQLite.");
+          }
+          const result = archive.advanceTrajectoryArchive(db, input.now);
+          const status = archive.readTrajectoryArchiveStatusInDatabase(db, input.now);
+          admit("commit");
+          return { ...status, ...result };
+        },
+      ),
+    "trajectory.archive.ack": (
+      input: { cursor: number; now: number },
+      { writeTransaction, admit },
+    ) =>
+      writeTransaction("trajectory.archive.ack", "Trajectory archive acknowledgement", ({ db }) => {
+        if (isPostgresSqlConnection(db)) {
+          throw new Error("Trajectory archive acknowledgement requires SQLite.");
+        }
+        const result = archive.acknowledgeTrajectoryArchive(db, input.cursor, input.now);
+        admit("commit");
+        return result;
+      }),
     "trajectory.events.append": (
       input: Parameters<typeof kernel.appendSqliteTrajectoryRuntimeEventsWithWriter>[0],
       { open, writeTransaction, admit },
@@ -551,6 +579,8 @@ export function createAgentWorkerOperationLoaders(
     "session.messageCut.commit": loadAgentMessageCutOperations,
     "session.messageCut.preflight": loadAgentMessageCutOperations,
     "trajectory.events.append": loadAgentTrajectoryOperations,
+    "trajectory.archive.advance": loadAgentTrajectoryOperations,
+    "trajectory.archive.ack": loadAgentTrajectoryOperations,
     "trajectory.retention.begin": loadAgentTrajectoryOperations,
     "trajectory.retention.delete": loadAgentTrajectoryOperations,
     "session.archives.preparePublication": loadAgentArchiveOperations,

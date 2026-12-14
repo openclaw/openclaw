@@ -1,5 +1,11 @@
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { expect, it } from "vitest";
-import { planUpdate, taskUpdate, toolStart } from "./dispatch.compact-progress.test-support.js";
+import {
+  planUpdate,
+  preamble as preambleEvent,
+  taskUpdate,
+  toolStart,
+} from "./dispatch.compact-progress.test-support.js";
 import {
   appendSlackStreamMock,
   CARDS_PER_MESSAGE,
@@ -216,6 +222,42 @@ it("keeps a tool row behind the reasoning cards queued before it", async () => {
     range(1, 60),
   );
   expect(deliverRepliesMock).not.toHaveBeenCalled();
+});
+
+it("flushes buffered commentary once with the answer after a foreground notice", async () => {
+  const note = "Checking the handler.";
+  const flushed: string[] = [];
+  appendSlackStreamMock.mockImplementation(async (input) => {
+    const params = requireRecord(input, "append");
+    const session = requireRecord(params.session, "session");
+    const text = typeof params.text === "string" ? params.text : "";
+    const pending = (typeof session.pendingText === "string" ? session.pendingText : "") + text;
+    if (params.chunks || pending.length >= 256) {
+      flushed.push(pending);
+      session.pendingText = "";
+    } else {
+      session.pendingText = pending;
+    }
+  });
+  await dispatchCardsScenario({
+    progress: { commentary: true, toolProgress: true },
+    events: [
+      reasoningSnapshot("Plan the fix."),
+      settle,
+      { kind: "reasoning_end" },
+      settle,
+      preambleEvent(note, "note", "end"),
+      settle,
+    ],
+    replies: [
+      {
+        kind: "final",
+        payload: setReplyPayloadMetadata({ text: "Context compacted" }, { hostNotice: true }),
+      },
+    ],
+  });
+  expectDeliverReplyCall(0, "Context compacted");
+  expect(flushed.join("").trim()).toBe(`${note}\n${FINAL_REPLY_TEXT}`);
 });
 
 it("sends commentary rejected together with a card update once, on the continuation", async () => {

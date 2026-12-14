@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
+import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -242,13 +244,19 @@ describe("admitScheduledOccurrence", () => {
       const profile = ensureProfileForEmail("scheduled-requester@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const stored = job({ ...LINKED_JOB, ownerProfileId: profile.id });
-      // An admin role is the owner on every entry its agents allow; a member role and an untiered
-      // install keep the answer they had before admission decided it.
-      for (const [assigned, roles, owner] of [
-        ["admin", cfg, true],
-        ["research-admin", cfg, false],
-        ["member", cfg, false],
-        ["member", {}, true],
+      for (const [assigned, roles, expected] of [
+        [
+          "admin",
+          cfg,
+          { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
+        ],
+        ["research-admin", cfg, { status: "fail", error: expect.stringContaining('agent "main"') }],
+        ["member", cfg, { status: "ready", facts: { authority: { owner: false, basis: "none" } } }],
+        [
+          "member",
+          {},
+          { status: "fail", error: expect.stringContaining("original Gateway access") },
+        ],
       ] as const) {
         setUserProfileRole(profile.id, assigned);
         setRuntimeConfigSnapshot(roles);
@@ -259,10 +267,79 @@ describe("admitScheduledOccurrence", () => {
           trigger: "cron",
         });
         try {
-          expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject({
-            status: "ready",
-            facts: { authority: { owner, basis: owner ? "profile-role" : "none" } },
-          });
+          expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
+        } finally {
+          occurrence.release();
+        }
+      }
+    }));
+
+  it("applies linked channel restrictions and preserves configured owners", () =>
+    withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      readSessionEntryInWorker.mockResolvedValue({
+        sessionId: "parent-session",
+        lifecycleRevision: "rev-1",
+      });
+      const email = "channel-scheduler@example.test";
+      const profile = ensureProfileForEmail(email);
+      const sender = { channelId: "discord", accountId: "default", senderId: "scheduler" };
+      linkUserChannelIdentity(profile.id, sender);
+      const channelRequester = {
+        version: 1 as const,
+        channel: sender.channelId,
+        accountId: sender.accountId,
+        senderId: sender.senderId,
+      };
+      const stored = job({
+        ...LINKED_JOB,
+        payload: { kind: "script", script: "return {};", toolsAllow: ["exec"] },
+        toolsAllowProvenance: { version: 1, source: "authenticated-requester", channelRequester },
+      });
+      const restricted: OpenClawConfig = {
+        gateway: { auth: { identityScopes: { [email]: ["operator.read", "operator.cron"] } } },
+      };
+      const refusal = {
+        status: "fail",
+        error: expect.stringContaining("Your role on this Gateway does not allow it"),
+      };
+      const cases: [OpenClawConfig, string[], Record<string, unknown>][] = [
+        [restricted, ["exec"], refusal],
+        [restricted, ["sessions_history"], { status: "ready" }],
+        [
+          {
+            gateway: {
+              roles: {
+                default: "blocked",
+                definitions: { blocked: { agents: "*", sessions: { others: "none" }, scopes: [] } },
+              },
+            },
+          },
+          [],
+          refusal,
+        ],
+        [
+          { ...restricted, commands: { ownerAllowFrom: ["discord:scheduler"] } },
+          ["exec"],
+          { status: "ready", facts: { authority: { owner: true } } },
+        ],
+        [{}, ["exec"], { status: "ready", facts: { authority: { owner: false } } }],
+      ];
+      setRuntimeConfigSnapshot({});
+      const machineOwned = await mint({ ...stored, ownerProfileId: GATEWAY_OWNER_PROFILE_ID });
+      expect(machineOwned.minted.result).toMatchObject({ status: "ready" });
+      machineOwned.occurrence.release();
+      for (const [cfg, toolsAllow, expected] of cases) {
+        setRuntimeConfigSnapshot(cfg);
+        const occurrence = await admitScheduledOccurrence({
+          cfg,
+          job: stored,
+          agentId: "main",
+          trigger: "cron",
+        });
+        try {
+          expect((await occurrence.mint({ ...RUN, cfg, toolsAllow })).result).toMatchObject(
+            expected,
+          );
         } finally {
           occurrence.release();
         }
@@ -376,6 +453,19 @@ describe("admitScheduledOccurrence", () => {
       reason: "removed",
       parentSessionKey: PARENT_KEY,
     });
+    expect(() =>
+      prepareCronRunAdmission({
+        cfg: {},
+        agentId: "main",
+        runId: RUN.runId,
+        sessionKey: RUN.runSessionKey,
+        jobId: "job-1",
+        deliveryAttemptFence: null,
+        scheduledExecution: minted,
+      }),
+    ).toThrow(
+      "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+    );
     expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
   });
 
@@ -435,6 +525,27 @@ describe("admitScheduledOccurrence", () => {
     });
     occurrence.release();
   });
+
+  it.each([undefined, "recorded-requester"])(
+    "keeps invocation-bound authority without serialized source (%s)",
+    async (profileId) => {
+      const occurrence = await admit(
+        job(profileId ? { createdActor: { type: "human", source: "profile", id: profileId } } : {}),
+      );
+      try {
+        for (const scopes of [["operator.admin"], ["operator.cron"]]) {
+          const grant = decideTurnGrant(scopes);
+          const operatorAuthority = { ...RESTORED_OPERATOR, scopes, grant };
+          expect((await occurrence.mint({ ...RUN, operatorAuthority })).result).toMatchObject({
+            status: "ready",
+            facts: { authority: { owner: grant.owner } },
+          });
+        }
+      } finally {
+        occurrence.release();
+      }
+    },
+  );
 
   it("gives main-session jobs an in-session context on the main session", async () => {
     const { minted } = await mint(

@@ -248,6 +248,7 @@ if (process.argv[2] === "--version") {
       ],
       {
         PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        OPENCLAW_PATH_BOOTSTRAPPED: "1",
         HOME: root,
         USERPROFILE: root,
         OPENCLAW_STATE_DIR: root,

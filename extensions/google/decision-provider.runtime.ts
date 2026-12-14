@@ -4,6 +4,7 @@ import type {
   ProviderDecisionOutcomeV2,
 } from "openclaw/plugin-sdk/decisions";
 import { evaluateDecisionHttp } from "openclaw/plugin-sdk/decisions-http-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   decodeGeminiDecisionResult,
   encodeGeminiDecisionRequest,
@@ -39,6 +40,17 @@ export async function evaluateGeminiDecision(
     endpointPath: "decisions",
     body: encodeGeminiDecisionRequest(batch, context.model.id),
     authHeaders: (apiKey) => parseGeminiAuth(apiKey).headers,
+    isBadRequestAuthenticationError: (payload) =>
+      isRecord(payload) &&
+      isRecord(payload.error) &&
+      Array.isArray(payload.error.details) &&
+      payload.error.details.some(
+        (detail: unknown) =>
+          isRecord(detail) &&
+          detail["@type"] === "type.googleapis.com/google.rpc.ErrorInfo" &&
+          detail.domain === "googleapis.com" &&
+          detail.reason === "API_KEY_INVALID",
+      ),
     maxResponseBytes: 4_194_304,
     decode: (payload) => decodeGeminiDecisionResult(batch, payload, context.model.id, capabilities),
   });

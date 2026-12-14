@@ -191,7 +191,8 @@ suite.define(() => {
       await navigation;
       await page.locator('a.markdown-file-link[data-file-path="notes.txt"]').click();
       await expectEditor(page, "notes.txt");
-      expect(chunkRequests).toBe(2);
+      // The reachable probe refetches the failed chunk so no cached error survives the reload.
+      expect(chunkRequests).toBe(3);
       expect(documentProbes).toBe(2);
       expect(errors).toEqual([]);
     });

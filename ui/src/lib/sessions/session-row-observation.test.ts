@@ -23,6 +23,48 @@ const change = (emit: (event: GatewayEventFrame) => void, payload: unknown) =>
 
 type DescribeResult = { session: GatewaySessionRow | null };
 
+it("seeds a held row observer without traversing another managed roster", async () => {
+  const row: GatewaySessionRow = {
+    key: "agent:main:held",
+    sessionId: "held-session",
+    kind: "direct",
+    label: "Held row",
+    updatedAt: 1,
+  };
+  const { gateway } = createGatewayHarness(
+    createTestGatewayClient(async () => sessionsResult([row], 1)),
+  );
+  const sessions = createTestSessionCapability(gateway);
+  const query = { agentId: "main", search: "held", limit: 50 };
+  const managed = sessions.observeList(query, () => {});
+  onTestFinished(() => {
+    managed.dispose();
+    sessions.dispose();
+  });
+  await sessions.refresh({ agentId: "main", force: true });
+  await managed.refresh();
+  const held = sessions.listSnapshot(query).result!;
+  const rows = held.sessions;
+  const descriptor = Object.getOwnPropertyDescriptor(held, "sessions")!;
+  let reads = 0;
+  Object.defineProperty(held, "sessions", {
+    configurable: true,
+    get: () => {
+      reads += 1;
+      return rows;
+    },
+  });
+  onTestFinished(() => {
+    Object.defineProperty(held, "sessions", descriptor);
+  });
+  const changed = vi.fn();
+  const observed = sessions.observeRow({ key: row.key, agentId: "main" }, changed);
+  onTestFinished(() => observed.dispose());
+  expect(observed.row).toMatchObject(row);
+  expect(changed).toHaveBeenCalledWith(expect.objectContaining({ label: "Held row" }));
+  expect(reads).toBe(0);
+});
+
 const mainRow: GatewaySessionRow = {
   key: "global",
   agentId: "main",

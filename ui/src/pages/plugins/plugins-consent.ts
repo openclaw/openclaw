@@ -31,6 +31,7 @@ import {
 } from "./install-progress.ts";
 import { pluginRowKey, type PluginRowMessage } from "./plugin-row-message.tsx";
 import {
+  dictationInstall,
   installRequestForDiscoveryDetail,
   type PluginMutationAction,
 } from "./plugins-page-model.ts";
@@ -542,7 +543,11 @@ export function createPluginsConsent(host: {
     );
   }
 
-  async function installCatalogEntry(this: void, id: string): Promise<void> {
+  async function installCatalogEntry(
+    this: void,
+    id: string,
+    disclosed?: PluginDiscoveryDetailResult,
+  ): Promise<void> {
     const scope = host.gateway.capture();
     const key = `install:${id}`;
     if (!scope || !host.canMutate() || host.isBusy(key)) {
@@ -559,7 +564,7 @@ export function createPluginsConsent(host: {
     const generation = ++catalogInstallGeneration;
     host.setBusy(key, "install");
     try {
-      const selected = host.getCatalogDetail?.();
+      const selected = disclosed ?? host.getCatalogDetail?.();
       const result =
         selected?.plugin.id === id ? selected : await loadPluginDiscoveryDetail(scope.client, id);
       if (!host.gateway.isCurrent(scope) || generation !== catalogInstallGeneration) {
@@ -568,7 +573,8 @@ export function createPluginsConsent(host: {
       const request = installRequestForDiscoveryDetail(result);
       host.setBusy(key, null);
       if (request) {
-        await runInstall(request, key);
+        const approval = disclosed === result ? dictationInstall(result)?.approval : undefined;
+        await runInstall(approval ? { ...request, acknowledgeDictation: approval } : request, key);
       } else {
         host.setMessage(key, {
           kind: "warning",

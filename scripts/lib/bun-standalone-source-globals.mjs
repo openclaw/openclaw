@@ -81,7 +81,6 @@ declare global {
     rootDir: string,
     selected?: string | readonly string[],
   ) => StandaloneOperationArtifact;
-  var __openclawStandaloneFingerprintArtifact: <T extends { origin: string; rootDir: string; source?: string; sourcePreferred?: boolean }>(record: T) => string | undefined;
 }
 `;
 }

@@ -180,6 +180,9 @@ export function claimSessionControllerInput(
   }
   signal?.addEventListener("abort", abort, { once: true });
   input.phase = "waiting";
+  if (input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
   logSessionControllerSourceClaim(input, "waiting");
   input.mailbox.wake();
   return pending.promise;
@@ -327,7 +330,7 @@ function reserveOrJoinSessionControllerSource(
   };
   bindGatewayContextResolver(input, getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
   mailbox.entries.push(input);
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
   if (params.policy.mode === "interrupt") {
     mailbox.priority = input;
   }

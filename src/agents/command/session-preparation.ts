@@ -1,5 +1,4 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { prepareGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import {
   buildGroupIntro,
   buildSourceConversationContext,
@@ -329,15 +328,14 @@ export async function prepareEmbeddedSessionState(params: {
         .join("\n\n");
     }
   }
-  // Returned-result intake instructions belong to this turn. Ordinary peer
+  // Returned child-result intake instructions belong to this turn. Ordinary peer
   // requests and existing producer-marked policy spans retain their placement.
   const returnedResultPrompt =
     !opts.extraSystemPromptTurnContext &&
     opts.extraSystemPrompt &&
     (opts.replyExpectation === "optional" || opts.privateCompletion === true) &&
     opts.inputProvenance?.kind === "inter_session" &&
-    (opts.inputProvenance.sourceTool === "sessions_send" ||
-      opts.inputProvenance.sourceTool === "subagent_announce");
+    opts.inputProvenance.sourceTool === "subagent_announce";
   let preparedOpts = opts;
   if (conversationPrompt || deliveryFormat || returnedResultPrompt) {
     const extraSystemPrompt = [
@@ -360,7 +358,6 @@ export async function prepareEmbeddedSessionState(params: {
       },
     };
   }
-  prepareGoalContinuationContext({ runId: params.runId, sessionKey, sessionEntry });
   return {
     sessionEntry,
     requestedThinkLevel,

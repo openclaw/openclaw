@@ -121,6 +121,12 @@ describe("Solid model picker interop", () => {
       ]);
       input.dispatchEvent(new Event("change", { bubbles: true }));
       expect(onChange.mock.calls).toEqual([["__openclaw_custom_model__"], ["vendor/custom model"]]);
+      await choosePickerValue(picker, "__openclaw_custom_model__");
+      expect(input.hidden).toBe(true);
+      await choosePickerValue(picker, custom.dataset.value!);
+      expect(input.hidden).toBe(false);
+      expect(input.value).toBe(value);
+      expect(document.activeElement).toBe(input);
       setParams((current) => ({ ...current, value: "vendor/updated" }));
       flush();
       expect(input.value).toBe("vendor/updated");

@@ -210,12 +210,7 @@ it.for(cases)(
                 let userAnchor = "";
                 userEnvelopes = new Map();
                 for (const message of context.messages) {
-                  // Legacy transient carriers intentionally refresh beyond the cache boundary.
-                  if (
-                    message.role !== "user" ||
-                    message.operatorMessage ||
-                    (message.runtimeContextCarrier && !message.runtimeContextCarrierRetained)
-                  ) {
+                  if (message.role !== "user" || message.operatorMessage) {
                     continue;
                   }
                   const { content, ...envelope } = message;
@@ -537,22 +532,31 @@ it.for(cases)(
             const retainedUserIndex = previous.prefix.history.findIndex((item) =>
               item.includes("visible turn 5"),
             );
+            const firstTurnIndex = previous.prefix.history[firstUserIndex - 1]?.includes(
+              "OpenClaw runtime context:",
+            )
+              ? firstUserIndex - 1
+              : firstUserIndex;
+            const retainedTurnIndex = previous.prefix.history[retainedUserIndex - 1]?.includes(
+              "OpenClaw runtime context:",
+            )
+              ? retainedUserIndex - 1
+              : retainedUserIndex;
             if (pruning) {
               expect(firstUserIndex).toBeGreaterThanOrEqual(0);
               expect(retainedUserIndex).toBeGreaterThan(firstUserIndex);
             }
             let previousPrefix = previous.prefix;
-            if (route === "completions" && pruning) {
-              // Legacy Chat Completions moves the same Runtime facts to the new
-              // first user when the history window retires its original carrier.
+            if ((route === "completions" || route === "responses") && pruning) {
+              // Native Responses and legacy Chat Completions move the same Runtime facts to the
+              // new first user when the history window retires its original carrier.
               const retired: unknown = JSON.parse(previous.prefix.history[firstUserIndex]!);
               const retained: unknown = JSON.parse(previous.prefix.history[retainedUserIndex]!);
               assert(isRecord(retired) && Array.isArray(retired.content));
-              assert(isRecord(retained) && typeof retained.content === "string");
+              assert(isRecord(retained));
               const runtime: unknown = retired.content.at(-1);
               assert(
                 isRecord(runtime) &&
-                  runtime.type === "text" &&
                   typeof runtime.text === "string" &&
                   runtime.text.startsWith("Runtime: "),
               );
@@ -562,7 +566,10 @@ it.for(cases)(
                   retainedUserIndex,
                   JSON.stringify({
                     ...retained,
-                    content: `${retained.content}\n\n${runtime.text}`,
+                    content:
+                      typeof retained.content === "string"
+                        ? `${retained.content}\n\n${runtime.text}`
+                        : [...(retained.content as unknown[]), runtime],
                   }),
                 ),
               };
@@ -576,8 +583,8 @@ it.for(cases)(
                 ? {
                     boundary: {
                       kind: "history-pruning" as const,
-                      startIndex: firstUserIndex,
-                      deleteCount: retainedUserIndex - firstUserIndex,
+                      startIndex: firstTurnIndex,
+                      deleteCount: retainedTurnIndex - firstTurnIndex,
                     },
                   }
                 : {}),

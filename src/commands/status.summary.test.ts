@@ -93,28 +93,12 @@ vi.mock("../status/summary.runtime.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../agents/defaults.js", () => ({
-  DEFAULT_CONTEXT_TOKENS: 200_000,
-  DEFAULT_MODEL: "gpt-5.5",
-  DEFAULT_PROVIDER: "openai",
-}));
-
+// mock-isolation: Keep manifest discovery offline and exercise the provider fallback with fixture data.
 vi.mock("../agents/embedded-agent-runner/model.static-catalog.js", () => ({
-  createBundledStaticCatalogModelResolver: vi.fn(() =>
-    vi.fn(({ provider, modelId }) =>
-      provider === "openai" && modelId === "gpt-5.5"
-        ? { contextWindow: 1_000_000, contextTokens: 272_000 }
-        : undefined,
-    ),
-  ),
+  createBundledStaticCatalogModelResolver: () => () => undefined,
   createBundledProviderStaticCatalogContextResolver: vi.fn(
     () => statusSummaryMocks.resolveProviderStaticModel,
   ),
-}));
-
-vi.mock("../config/io.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../config/io.js")>()),
-  loadConfig: vi.fn(() => ({})),
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({
@@ -186,27 +170,6 @@ vi.mock("../infra/channel-summary.js", () => ({
 vi.mock("../infra/system-events.js", () => ({
   peekSystemEvents: vi.fn(() => []),
 }));
-
-vi.mock("../routing/session-key.js", async () => {
-  const actual = await vi.importActual<typeof import("../routing/session-key.js")>(
-    "../routing/session-key.js",
-  );
-  return {
-    ...actual,
-    LEGACY_IMPLICIT_AGENT_ID: "main",
-    normalizeAgentId: vi.fn((value: string) => value),
-    normalizeMainKey: vi.fn((value?: string) => value ?? "main"),
-    parseAgentSessionKey: vi.fn(actual.parseAgentSessionKey),
-  };
-});
-
-vi.mock("../version.js", async () => {
-  const actual = await vi.importActual<typeof import("../version.js")>("../version.js");
-  return {
-    ...actual,
-    resolveRuntimeServiceVersion: vi.fn(() => "2026.3.8"),
-  };
-});
 
 vi.mock("../status/link-channel.js", () => ({
   resolveLinkChannelContext: vi.fn(async () => undefined),

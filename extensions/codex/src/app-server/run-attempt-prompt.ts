@@ -131,17 +131,19 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     connection.assertCurrent();
     connection.runAbortController.signal.throwIfAborted();
   };
-  const inputAttachmentNote = await connection.prepareInputAttachments({
-    maxChars: Math.max(
-      0,
-      CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
-        (nativeHistoryProvenancePrefix?.length ?? 0) -
-        params.prompt.length -
-        2,
-    ),
-    assertCurrent: assertProjectionCurrent,
-    signal: connection.runAbortController.signal,
-  });
+  const inputAttachmentNote = (
+    await connection.prepareInputAttachments({
+      maxChars: Math.max(
+        0,
+        CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
+          (nativeHistoryProvenancePrefix?.length ?? 0) -
+          params.prompt.length -
+          2,
+      ),
+      assertCurrent: assertProjectionCurrent,
+      signal: connection.runAbortController.signal,
+    })
+  )?.text;
   assertProjectionCurrent();
   const admittedMessage =
     params.userTurnTranscriptRecorder?.message ??

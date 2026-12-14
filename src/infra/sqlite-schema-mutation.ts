@@ -104,7 +104,12 @@ function changesOnlyTemporaryTable(sql: string): boolean {
 
 // A write to another table can change policy through a trigger.
 function changesData(sql: string): boolean {
-  return hasUnquotedSqlKeyword(sql, /\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/giu);
+  // REPLACE INTO writes rows; the replace(...) string function only reads them.
+  return (
+    hasUnquotedSqlKeyword(sql, /\b(?:INSERT|UPDATE|DELETE)\b/giu) ||
+    (/\bINTO\b/iu.test(sql) &&
+      hasUnquotedSqlKeyword(normalizeSqlWhitespace(sql), /\bREPLACE INTO\b/giu))
+  );
 }
 
 function temporaryWriteTables(sql: string): string[] | undefined {

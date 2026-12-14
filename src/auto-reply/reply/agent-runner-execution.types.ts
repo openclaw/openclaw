@@ -4,7 +4,6 @@ import type {
 } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -67,7 +66,6 @@ export type SettledAgentTurn = {
   /** The runtime's claimed writer, independent of whether it compacted. */
   sessionWriter?: CompactionAccountingTarget;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
-  compactionRequestBudget?: CompactionRequestBudget;
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   resolved: { provider: string; model: string };
   fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[] };
@@ -126,6 +124,7 @@ export type ReplyAgentTurnContext = {
 
 /** Inputs shared by direct and queued agent-turn execution. */
 export type AgentTurnParams = ReplyAgentTurnContext & {
+  resumedCollector?: Pick<SessionEntry, "swarmCollector" | "swarmOutputSchema">;
   /** Shared by fallback candidates; required preflight already attempted its checkpoint. */
   recoveryMemoryFlushAttempted?: boolean;
   /** Queued delivery has no waiting-status outbox to release children after this turn. */

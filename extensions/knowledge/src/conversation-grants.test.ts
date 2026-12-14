@@ -87,6 +87,9 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   const group = f.chat(GROUP),
     thread = f.chat(GROUP + ":thread:42"),
     other = f.chat("agent:main:discord:channel:1234");
+  group.tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  const checkSources = () => f.service.memory_import_progress({ operation: "check" }, group);
+  await expect(checkSources()).rejects.toThrow(/permission to save.*private Knowledge/);
   await f.save(f.owner, "Owner plan");
   // Ungranted: the group keeps its own conversation partition.
   await f.save(group, "Group note");
@@ -94,6 +97,7 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   expect(await f.titles(f.owner)).toStrictEqual(["Owner plan"]);
 
   expect((await f.grant(GROUP, "read")).outcome).toBe("applied");
+  await expect(checkSources()).rejects.toThrow(/read-only/);
   expect(await f.titles(group)).toStrictEqual(["Owner plan"]);
   // Threads inherit their conversation's grant; a key that merely shares a prefix does not.
   expect(await f.titles(thread)).toStrictEqual(["Owner plan"]);
@@ -109,6 +113,14 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   expect(prompt("agent:main:main")).toContain("knowledge_remember");
 
   expect((await f.grant(GROUP, "read-write")).outcome).toBe("applied");
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({ lookupMany: async () => [] }),
+  });
+  await expect(
+    f.service.memory_import_progress({ operation: "check", files: [] }, group),
+  ).resolves.toMatchObject({
+    completed: [],
+  });
   await f.save(group, "Group decision");
   expect(await f.titles(f.owner)).toStrictEqual(["Group decision", "Owner plan"]);
 
@@ -120,6 +132,13 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   expect(await f.titles(group)).toStrictEqual(["Group note"]);
   expect(await f.titles(other)).toStrictEqual([]);
   expect(f.host.config.plugins.entries.knowledge.config).not.toHaveProperty("conversationGrants");
+});
+
+it("refuses the first Memory import check when Knowledge writes are disabled", async () => {
+  const f = await fixture({ policy: { writesEnabled: false } });
+  await expect(
+    f.service.memory_import_progress({ operation: "check", files: [] }, f.owner),
+  ).rejects.toThrow("Knowledge writes are disabled");
 });
 
 it("revoking or narrowing a grant fences work already resolved against it", async () => {

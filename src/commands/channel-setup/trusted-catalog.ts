@@ -213,11 +213,13 @@ export function resolveTrustedChannelCatalogInput(
   if (!normalized) {
     return undefined;
   }
-  return listTrustedChannelPluginCatalogEntries(params).find(
-    (entry) =>
-      normalizeOptionalLowercaseString(entry.id) === normalized ||
+  const entries = listTrustedChannelPluginCatalogEntries(params);
+  return (
+    entries.find((entry) => normalizeOptionalLowercaseString(entry.id) === normalized) ??
+    entries.find((entry) =>
       (entry.meta.aliases ?? []).some(
         (alias) => normalizeOptionalLowercaseString(alias) === normalized,
       ),
+    )
   );
 }

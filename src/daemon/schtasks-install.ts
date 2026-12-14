@@ -28,7 +28,6 @@ import {
   buildTaskScript,
   encodeWindowsLauncherScript,
   findExistingGatewayStartupEntry,
-  quoteSchtasksArg,
   readScheduledTaskCommand,
   resolveStartupEntryPath,
   resolveTaskLauncherScriptPath,
@@ -193,6 +192,7 @@ export async function installScheduledTask(
   let recovery: ScheduledTaskFileRecovery | undefined;
   const warn = args.warn ?? ((message: string) => args.stdout.write(`${message}\n`));
   let activationAttempted = false;
+  let restoreStartup: (() => Promise<void>) | undefined;
   const install = async () => {
     const installedCommand = await readScheduledTaskCommand(args.env).catch(() => null);
     const fallbackEnv = resolveScheduledTaskActivationEnv(args.env, installedCommand?.environment);
@@ -226,10 +226,9 @@ export async function installScheduledTask(
       if (startupRuntime.status === "running" && !fallbackPid) {
         throw new Error("Could not verify the existing Windows login item process.");
       }
-      await assertReplacementPortAvailableForTakeover({
+      await assertReplacementPortAvailable({
+        ...args,
         env: activationEnv,
-        programArguments: args.programArguments,
-        ...(args.environment ? { environment: args.environment } : {}),
         ...(fallbackPid ? { fallbackPid } : {}),
       });
     }
@@ -239,6 +238,13 @@ export async function installScheduledTask(
       );
       restoreTask = await backupScheduledTaskDefinition(activationEnv, scriptPath);
       if (restoreTask.registered) {
+        if (!startupRuntime) {
+          await assertReplacementPortAvailable({
+            ...args,
+            env: activationEnv,
+            registeredPort: resolveScheduledTaskCommandPort(fallbackEnv, installedCommand),
+          });
+        }
         writeFormattedLines(args.stdout, [
           {
             label: "Recovery backups",
@@ -305,6 +311,9 @@ export async function installScheduledTask(
     const { stdout, definitionTransaction } = args;
     const { scriptPath, taskLaunchPath, taskDescription: description } = staged;
     const registration = restoreTask;
+    const takeoverRuntime = startupRuntime
+      ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
+      : null;
     const activation = await (async (): Promise<ScheduledTaskActivation | "startup-fallback"> => {
       const taskDescription = description ?? "OpenClaw Gateway";
       const taskName = resolveTaskName(activationEnv);
@@ -335,7 +344,6 @@ export async function installScheduledTask(
         ]);
         return passwordTaskActivation;
       }
-      const quotedLaunchPath = quoteSchtasksArg(taskLaunchPath);
       let expectedXml = buildScheduledTaskXml({
         taskDescription,
         taskUser: resolveTaskUser(activationEnv),
@@ -350,22 +358,8 @@ export async function installScheduledTask(
           "Task",
         );
       }
-      let updating = registration?.registered ?? (await isRegisteredScheduledTask(activationEnv));
-      if (updating && !definitionTransaction) {
-        // Ordinary installs retain their existing /Change failure and Startup fallback contract.
-        assertGatewayServiceUpdateCurrent();
-        const change = await execSchtasks(["/Change", "/TN", taskName, "/TR", quotedLaunchPath]);
-        if (change.code === 124) {
-          registration?.retainRecovery();
-          throw new Error("Scheduled Task registration change did not confirm completion.");
-        }
-        updating = change.code === 0;
-        if (updating) {
-          // This changes the registration before XML publication can fail.
-          await registration?.recordRegistration();
-        }
-      }
-
+      // A denied XML must leave an existing task whole: its launcher already starts the new script.
+      const updating = registration?.registered ?? (await isRegisteredScheduledTask(activationEnv));
       // Re-apply the full XML so existing tasks inherit both false battery flags.
       // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs.
       const xmlPath = await writeTaskXmlTempFile(expectedXml);
@@ -382,13 +376,18 @@ export async function installScheduledTask(
           throw new Error("Scheduled Task registration did not confirm completion.");
         }
         if (create.code !== 0 && updating) {
-          const detail = (create.stderr || create.stdout).trim() || "unknown error";
+          const detail =
+            (create.stderr || create.stdout).trim().replace(/\.$/u, "") || "unknown error";
+          // Windows lets only an elevated token register a boot trigger or an S4U principal.
+          const next = expectedXml.includes("<BootTrigger>")
+            ? "Windows registers a task that starts at boot only from an elevated terminal; rerun this command from a terminal opened with Run as administrator."
+            : "Inspect Task Scheduler and retry the service installation.";
           // Transactional repair must compensate; ordinary installs keep best-effort activation.
           if (definitionTransaction) {
-            throw new Error(`Scheduled Task definition upgrade failed: ${detail}`);
+            throw new Error(`Scheduled Task definition upgrade failed: ${detail}. ${next}`);
           }
           warn?.(
-            `Scheduled Task ${taskName} launch command was refreshed, but XML settings (including battery settings) were not: ${detail}. Inspect Task Scheduler and retry the service installation to refresh those settings.`,
+            `Scheduled Task ${taskName} was left unchanged and still starts the refreshed task script, but its settings (including battery settings) were not updated: ${detail}. ${next}`,
           );
         } else if (create.code === 0) {
           await definitionTransaction?.taskWritten(expectedXml);
@@ -437,12 +436,7 @@ export async function installScheduledTask(
         }
 
         async function activateLoginItem(startupEntryPath: string): Promise<"startup-fallback"> {
-          // Reinstalling a login item replaces its supervisor, not just its serving child.
-          // Match the old command: the launcher on disk already names the new port.
-          const previous =
-            startupEntryInstalled && registration && !registration.registered
-              ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
-              : null;
+          const previous = registration && !registration.registered ? takeoverRuntime : null;
           if (previous?.pid) {
             await registration?.assertCurrent();
             await terminateGatewayProcessTree(previous.pid, args.assertCurrent);
@@ -472,6 +466,14 @@ export async function installScheduledTask(
       await registration?.recordRegistration();
       await definitionTransaction?.beforeWrite();
       assertGatewayServiceUpdateCurrent();
+      if (registration && !registration.registered && takeoverRuntime?.pid) {
+        restoreStartup = async () => {
+          const current = await resolveControllableFallbackRuntime(fallbackEnv, installedCommand);
+          if (current.status === "stopped") {
+            await launchFallbackTaskScript(fallbackEnv, installedCommand);
+          }
+        };
+      }
       activationAttempted = true;
       const taskActivation = await runScheduledTaskOrThrow({
         taskName,
@@ -504,36 +506,15 @@ export async function installScheduledTask(
     if (activation !== "scheduled-task") {
       return { scriptPath: staged.scriptPath };
     }
-    // Re-probe the captured command so a config-reload fallback is not hidden by the staged script.
-    const takeoverRuntime =
-      startupRuntime?.status === "stopped"
-        ? await resolveFallbackRuntime(fallbackEnv, installedCommand, "control").catch(
-            () => startupRuntime,
-          )
-        : startupRuntime;
     if (takeoverRuntime?.status === "running" && takeoverRuntime.pid) {
       // The old launcher can still own the listener; terminate it and prove the replacement.
       await terminateGatewayProcessTree(takeoverRuntime.pid);
-      let scheduledTaskRunAccepted = false;
-      try {
-        // Re-reading ownership now would inspect the replacement command, not the captured fallback.
-        await restartRegisteredScheduledTask({
-          env: activationEnv,
-          beforeMutation: args.beforeMutation,
-          stdout: args.stdout,
-          mode: { kind: "fallback-takeover" },
-          onRunMutation: () => {
-            scheduledTaskRunAccepted = true;
-          },
-        });
-      } catch (err) {
-        // An accepted /Run can still start later. Replacing it with a detached Gateway
-        // would defeat Scheduler's single-instance policy and create a duplicate listener.
-        if (!scheduledTaskRunAccepted) {
-          await launchFallbackTaskScript(fallbackEnv, installedCommand);
-        }
-        throw err;
-      }
+      await restartRegisteredScheduledTask({
+        env: activationEnv,
+        beforeMutation: args.beforeMutation,
+        stdout: args.stdout,
+        mode: { kind: "fallback-takeover" },
+      });
     } else if (
       takeoverRuntime?.status === "stopped" &&
       (await waitForScheduledTaskRunningEvidence(activationEnv))
@@ -561,6 +542,9 @@ export async function installScheduledTask(
     });
     if (hookFailure) {
       throw hookFailure.error;
+    }
+    if (restored) {
+      await restoreStartup?.();
     }
     return restored;
   }).catch((error: unknown) => {
@@ -592,6 +576,12 @@ export async function uninstallScheduledTask({
         : probeScheduledTaskExists(taskName);
   if (exists === null) {
     throw new Error(`Could not verify whether Scheduled Task ${taskName} exists.`);
+  }
+  if (!exists && shouldManageGatewayListenerPort(env) && (await isStartupEntryInstalled(env))) {
+    const runtime = await resolveControllableFallbackRuntime(env);
+    if (runtime.status !== "stopped") {
+      throw new Error("Windows login item is still running; stop it before uninstalling.");
+    }
   }
   if (exists) {
     const deletion = await execSchtasks(["/Delete", "/F", "/TN", taskName]);
@@ -633,7 +623,8 @@ export async function uninstallScheduledTask({
   }
 }
 
-async function assertReplacementPortAvailableForTakeover(params: {
+async function assertReplacementPortAvailable(params: {
+  registeredPort?: number | null;
   env: GatewayServiceEnv;
   programArguments: string[];
   environment?: GatewayServiceEnv;
@@ -651,6 +642,10 @@ async function assertReplacementPortAvailableForTakeover(params: {
     ),
   };
   const port = resolveScheduledTaskCommandPort(params.env, command);
+  // A registered task can keep its own port; only a move needs a free destination.
+  if (params.registeredPort !== undefined && (!port || port === params.registeredPort)) {
+    return;
+  }
   if (!port) {
     throw new Error("Could not verify the replacement Windows Scheduled Task port.");
   }
@@ -666,6 +661,9 @@ async function assertReplacementPortAvailableForTakeover(params: {
     throw new Error(`Could not verify replacement gateway port ${port}.`);
   }
 
+  if (params.registeredPort !== undefined) {
+    throw new Error(`Port ${port} is already in use. Choose an unused port and retry with --port.`);
+  }
   const allowedPids = new Set<number>();
   if (params.fallbackPid) {
     allowedPids.add(params.fallbackPid);

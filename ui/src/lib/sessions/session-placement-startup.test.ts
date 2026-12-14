@@ -92,7 +92,13 @@ function pendingSend(
   const request = vi.fn(
     (method: string, input?: unknown, options?: GatewayProtocolRequestOptions) => {
       if (method !== "chat.send") {
-        return Promise.resolve(method === "sessions.dispatch" ? placement("active") : {});
+        return Promise.resolve(
+          method === "sessions.dispatch"
+            ? placement("active")
+            : method === "sessions.describe"
+              ? { session: placement("active") }
+              : {},
+        );
       }
       return pending.request(
         {
@@ -214,7 +220,11 @@ describe("session placement startup", () => {
     [{ kind: "device", deviceId: "device-1" }, { deviceId: "device-1" }],
     [{ kind: "auto-device" }, { autoDevice: true }],
   ] as const)("serializes %j to the flat dispatch contract", async (target, expectedTarget) => {
-    const request = replies(placement("active", "worker"), { runId: "run-target" });
+    const request = replies(
+      placement("active", "worker"),
+      { session: placement("active", "worker") },
+      { runId: "run-target" },
+    );
 
     await expect(start(request, { target })).resolves.toMatchObject({ status: "started" });
     expect(request).toHaveBeenNthCalledWith(1, "sessions.dispatch", {
@@ -223,7 +233,7 @@ describe("session placement startup", () => {
     });
   });
 
-  it("does not reconcile a definitive dispatch rejection", async () => {
+  it("reports a definitive dispatch rejection while placement reconciliation is pending", async () => {
     const request = vi.fn().mockRejectedValue(
       new GatewayRequestError({
         code: "INVALID_REQUEST",
@@ -236,14 +246,14 @@ describe("session placement startup", () => {
       status: "dispatch-rejected",
       error: "unknown cloud profile",
     });
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request).not.toHaveBeenCalledWith("sessions.describe", expect.anything());
+    expectNotSent(request);
+    expect(request).not.toHaveBeenCalledWith("sessions.reclaim", expect.anything());
   });
 
-  it("reclaims an allocated worker when provisioning becomes failed", async () => {
+  it("reclaims an allocated worker after a failed dispatch", async () => {
     fakeTimers();
     const request = replies(
-      placement("provisioning", "environment-failed"),
+      placement("failed", "environment-failed"),
       { session: placement("failed", "environment-failed") },
       { ok: true },
     );
@@ -261,6 +271,7 @@ describe("session placement startup", () => {
   it("keeps recovery state when failed-placement cleanup is rejected", async () => {
     const request = replies(
       placement("failed", "environment-failed"),
+      { session: placement("failed", "environment-failed") },
       new Error("cleanup unavailable"),
     );
 
@@ -333,7 +344,7 @@ describe("session placement startup", () => {
   ])("$name when placement lookups remain unavailable", async ({ cleanupError, expectedError }) => {
     fakeTimers();
     const request = replies(
-      placement("provisioning", "environment-unavailable"),
+      new Error("dispatch unavailable"),
       new Error("lookup unavailable 1"),
       new Error("lookup unavailable 2"),
       new Error("lookup unavailable 3"),
@@ -355,7 +366,7 @@ describe("session placement startup", () => {
   });
 
   it.each(["pending", "pending then unavailable"] as const)(
-    "explains an unfinished placement without discarding it when the Gateway is %s",
+    "hands pending placement input to Gateway admission when the Gateway is %s",
     async (observation) => {
       fakeTimers();
       const pending = { state: "provisioning", environmentId: "environment-slow" };
@@ -376,27 +387,29 @@ describe("session placement startup", () => {
 
       const outcome = start(request, { mode: "recover" });
       await vi.runAllTimersAsync();
-      await expect(outcome).resolves.toEqual({
-        status: "cleanup-rejected",
-        error:
-          observation === "pending"
-            ? "Device setup is still in progress. Retry to check the existing device. Your message hasn’t been sent."
-            : "Could not confirm whether worker setup finished. Retry to check again; your message has not been sent.",
-      });
+      await expect(outcome).resolves.toMatchObject(
+        observation === "pending"
+          ? { status: "started" }
+          : { status: "send-rejected", error: "gateway restarting" },
+      );
       expect(request).not.toHaveBeenCalledWith("sessions.reclaim", expect.anything());
-      expectNotSent(request);
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
       expect(request).not.toHaveBeenCalledWith("sessions.dispatch", expect.anything());
     },
   );
 
   it("keeps a cancelled placement recoverable when reclaim fails", async () => {
-    const request = replies(placement("active"), new Error("cleanup unavailable"));
+    const request = replies(
+      placement("active"),
+      { session: placement("active") },
+      new Error("cleanup unavailable"),
+    );
 
     await expect(start(request, {}, () => false)).resolves.toEqual({
       status: "cleanup-rejected",
       error: "cleanup unavailable",
     });
-    expectReclaim(request, 2);
+    expectReclaim(request, 3);
     expectNotSent(request);
   });
 
@@ -423,7 +436,7 @@ describe("session placement startup", () => {
 
   it("keeps the accepted message identity when post-send cleanup fails", async () => {
     let current = true;
-    const request = replies(placement("active"))
+    const request = replies(placement("active"), { session: placement("active") })
       .mockImplementationOnce(async (_method, requestParams) => {
         current = false;
         return { runId: "run-1", requestParams };
@@ -431,7 +444,9 @@ describe("session placement startup", () => {
       .mockRejectedValueOnce(new Error("cleanup unavailable"));
 
     const outcome = await start(request, {}, () => current);
-    const sent = request.mock.calls[1]?.[1] as { idempotencyKey: string };
+    const sent = request.mock.calls.find(([method]) => method === "chat.send")?.[1] as {
+      idempotencyKey: string;
+    };
     expect(outcome).toEqual({
       status: "cleanup-rejected",
       error: "cleanup unavailable",
@@ -444,6 +459,7 @@ describe("session placement startup", () => {
     async (replaced) => {
       const request = replies(
         placement("active"),
+        { session: placement("active") },
         new GatewayRequestError({
           code: "INVALID_REQUEST",
           message: "message rejected",
@@ -461,16 +477,17 @@ describe("session placement startup", () => {
       if (replaced) {
         expect(request.mock.calls.map(([method]) => method)).toEqual([
           "sessions.dispatch",
+          "sessions.describe",
           "chat.send",
         ]);
       } else {
-        expectReclaim(request, 3);
+        expectReclaim(request, 4);
       }
     },
   );
 
   it("reclaims the worker without sending when recovery cannot enter the sending phase", async () => {
-    const request = replies(placement("active"), { ok: true });
+    const request = replies(placement("active"), { session: placement("active") }, { ok: true });
 
     await expect(
       start(request, { messageId: "message-retained" }, undefined, () => false),
@@ -479,7 +496,7 @@ describe("session placement startup", () => {
       messageId: "message-retained",
       error: "placement recovery storage is unavailable",
     });
-    expectReclaim(request, 2);
+    expectReclaim(request, 3);
     expectNotSent(request);
   });
 
@@ -500,6 +517,7 @@ describe("session placement startup", () => {
     });
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "sessions.dispatch",
+      "sessions.describe",
       "chat.send",
       "sessions.reclaim",
     ]);
@@ -576,12 +594,16 @@ describe("session placement startup", () => {
   });
 
   it("returns the same idempotency key when first-turn sending fails", async () => {
-    const request = replies(placement("active"), new Error("transport closed"));
+    const request = replies(
+      placement("active"),
+      { session: placement("active") },
+      new Error("transport closed"),
+    );
 
     const outcome = await start(request);
     expect(outcome).toMatchObject({ status: "send-rejected", error: "transport closed" });
     expect(request).toHaveBeenNthCalledWith(
-      2,
+      3,
       "chat.send",
       expect.objectContaining({
         sessionKey: params.key,

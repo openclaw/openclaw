@@ -6,6 +6,15 @@ export function applyCommandTextToContext(
   ctx: MsgContext & Pick<TemplateContext, "BodyStripped">,
   text: string,
 ): void {
+  if (ctx.ChannelContext?.chat) {
+    const {
+      commandSource: _source,
+      commandSourceText: _sourceText,
+      commandInvocationText: _invocation,
+      ...chat
+    } = ctx.ChannelContext.chat;
+    ctx.ChannelContext = { ...ctx.ChannelContext, chat };
+  }
   ctx.commandText = text;
   ctx.agentText = text;
   ctx.rawText = text;

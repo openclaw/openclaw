@@ -535,6 +535,7 @@ export function registerNodesStatusCommands(nodes: Command) {
           if (pending.length > 0) {
             const rendered = renderPendingPairingRequestsTable({
               pending,
+              paired,
               now,
               tableWidth,
               theme: { heading, muted },

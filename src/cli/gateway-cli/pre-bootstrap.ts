@@ -59,6 +59,7 @@ let appliedGatewayRunConfigEnvironment: GatewayRunEnvironmentSelection | undefin
 let preparedGatewayRunBootstrap:
   | (Pick<GatewayRunOpts, "allowUnconfigured" | "dev"> & {
       snapshot: ConfigFileSnapshot;
+      pruneRecoveryImages?: import("../../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup;
     })
   | undefined;
 let preparedGatewayRunReset: PreparedGatewayRunReset | undefined;
@@ -211,7 +212,7 @@ async function readGuardedGatewayRunConfig(
       );
       const guard = (snapshot: ConfigFileSnapshot) =>
         enforceGatewayRunFutureConfigGuard({ ...params, snapshot });
-      if (!guard(current)) {
+      if (!(await guard(current))) {
         return null;
       }
       const recovery = await measureGatewayBootstrapStep("cli.environment.config-recovery", () =>
@@ -223,7 +224,7 @@ async function readGuardedGatewayRunConfig(
           measure: (name, run) => measureGatewayBootstrapStep(`cli.environment.${name}`, run),
         }).prepareConfigRecovery(current),
       );
-      return recovery ? (guard(recovery.snapshot) ? recovery.snapshot : null) : current;
+      return recovery ? ((await guard(recovery.snapshot)) ? recovery.snapshot : null) : current;
     }),
   );
 }
@@ -292,14 +293,11 @@ async function collectManagedAuthEnvReferences(params: {
   const usesPostgres =
     effectiveEngines.state === "postgres" || effectiveEngines.agent === "postgres";
   if (usesPostgres !== (params.phase === "postgres")) {
-    // PostgreSQL stores can require their owning migration before a current-schema read.
     return undefined;
   }
   if (usesPostgres) {
     const { hasAgentDatabaseAdmissions, listAgentDatabaseAdmissionRefusals } =
       await import("../../state/agent-database-admission.js");
-    // An unavailable agent can still own references. Respect startup's decision to
-    // defer or isolate it without reopening its store or pruning any inherited keys.
     if (
       !hasAgentDatabaseAdmissions({ source: "startup" }) ||
       listAgentDatabaseAdmissionRefusals().length > 0
@@ -327,7 +325,6 @@ async function collectManagedAuthEnvReferences(params: {
       admitted.effectiveEngines.state !== effectiveEngines.state ||
       admitted.effectiveEngines.agent !== effectiveEngines.agent)
   ) {
-    // Leave inherited values alone when this startup never admitted the auth stores.
     return undefined;
   }
   const selection = admitted?.postgres
@@ -346,7 +343,6 @@ async function collectManagedAuthEnvReferences(params: {
     if (!(error instanceof AuthProfileStoreUnreadableError)) {
       throw error;
     }
-    // Unknown references cannot prove a managed value stale. Agent admission owns refusal.
     params.runtime.error(
       `Could not fully inspect saved auth-profile environment references; preserving inherited managed service values. Run ${formatCliCommand("openclaw doctor --fix")} to inspect unavailable stores.`,
     );
@@ -438,12 +434,9 @@ async function guardGatewayRunSelectedConfig(
       });
       continue;
     }
-    // Early target selection precedes state-upgrade replay. Preserve inherited values
-    // until the prepared pass can inspect the selected auth stores safely.
     if (managedSystemd && !params.finalizeManagedServiceEnv) {
       return snapshot;
     }
-    // Only the final selected config and auth stores can identify stale service values.
     const preserveKeys = collectEnvSecretRefIds(snapshot.sourceConfig);
     const managedKeys = readManagedSystemdServiceEnvKeysFromEnvironment(process.env);
     if (managedSystemd && !params.opts.reset && managedKeys.size > 0) {
@@ -460,7 +453,6 @@ async function guardGatewayRunSelectedConfig(
         preserveKeys.add(id);
       }
     }
-    // Remove stale inherited values before the final config env layer supplies replacements.
     restoreAppliedGatewayRunConfigEnvironment();
     clearMissingManagedServiceEnvKeys({
       environment: process.env,
@@ -532,8 +524,12 @@ export async function applyFinalGatewayRunConfigEnv(params: {
   lowerPrecedenceEnv?: Readonly<Record<string, string>>;
   runtime: RuntimeEnv;
   snapshot: ConfigFileSnapshot;
+  acceptRecoveryCleanup?: (
+    cleanup: import("../../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup,
+  ) => void;
 }): Promise<boolean> {
-  const preparedSnapshot = preparedGatewayRunBootstrap?.snapshot;
+  const prepared = preparedGatewayRunBootstrap;
+  const preparedSnapshot = prepared?.snapshot;
   preparedGatewayRunBootstrap = undefined;
   if (!params.snapshot.valid) {
     restoreAppliedGatewayRunConfigEnvironment(false);
@@ -605,6 +601,9 @@ export async function applyFinalGatewayRunConfigEnv(params: {
         { replacedLowerPrecedenceKeys },
       ),
     });
+    if (prepared?.pruneRecoveryImages) {
+      params.acceptRecoveryCleanup?.(prepared.pruneRecoveryImages);
+    }
     return true;
   }
   appliedGatewayRunConfigEnvironment = undefined;
@@ -688,7 +687,6 @@ export async function reloadTrustedGatewayRunEnvironment(params: {
             import("../../config/resolution-facts.js"),
             createGatewayRunConfigEnvApplier(),
           ]);
-          // The final config application in run.ts still owns runtime env publication.
           restoreAppliedGatewayRunConfigEnvironment();
           clearMissingManagedServiceEnvKeys({
             environment: process.env,
@@ -816,6 +814,16 @@ export function publishGatewayRunConfigMigration(snapshot: ConfigFileSnapshot): 
   }
 }
 
+export function deferGatewayRunRecoveryCleanup(
+  cleanup: import("../../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup,
+): boolean {
+  if (!preparedGatewayRunBootstrap) {
+    return false;
+  }
+  preparedGatewayRunBootstrap.pruneRecoveryImages = cleanup;
+  return true;
+}
+
 export async function recheckGatewayRunBootstrap(
   params: GatewayRunGuardParams & {
     snapshot?: ConfigFileSnapshot;
@@ -837,11 +845,11 @@ export async function recheckGatewayRunBootstrap(
     throw new ExitError(1);
   }
   const current = params.snapshot
-    ? enforceGatewayRunFutureConfigGuard({
+    ? (await enforceGatewayRunFutureConfigGuard({
         opts: params.opts,
         runtime: deferredExitRuntime,
         snapshot: params.snapshot,
-      })
+      }))
       ? params.snapshot
       : null
     : await readGuardedGatewayRunConfig({ ...params, runtime: deferredExitRuntime });

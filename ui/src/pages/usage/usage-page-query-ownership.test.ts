@@ -12,14 +12,147 @@ import {
   contextWithClient,
   createPage,
   focusDocument,
+  loadUsagePage,
   preloadUsage,
   refreshButton,
+  settleUsageTimers,
+  usageCalls,
 } from "./usage-page.test-support.ts";
 import { openUsageDisplay, openUsageFilter } from "./view-render.test-support.ts";
 
 afterEach(cleanupUsagePageTest);
 
 describe("Usage query failure ownership", () => {
+  it("does not repeat a date change already sent with another filter", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
+    focusDocument();
+    const { result } = cacheSnapshot("fresh");
+    const request = vi.fn(async (method: string, _params?: Record<string, unknown>) =>
+      method === "sessions.usage" ? result : { updatedAt: Date.now(), providers: [] },
+    );
+    const { page } = await loadUsagePage(request);
+    request.mockClear();
+
+    const { filters } = page.read().callbacks;
+    filters.onDatesChange({ startDate: "2026-08-01" });
+    filters.onScopeChange({ timeZone: "utc" });
+    await settleUsageTimers(page, 400);
+
+    expect(usageCalls(request)).toHaveLength(1);
+    expect(usageCalls(request)[0]?.[1]).toMatchObject({ startDate: "2026-08-01", mode: "utc" });
+  });
+
+  it("replaces a pending overview on explicit refresh", async () => {
+    vi.useFakeTimers();
+    focusDocument();
+    const { result } = cacheSnapshot("fresh");
+    const first = deferred<typeof result>();
+    let submissions = 0;
+    const request = vi.fn(
+      async (
+        method: string,
+        params?: Record<string, unknown>,
+        _options?: { signal?: AbortSignal },
+      ) => {
+        if (method !== "sessions.usage") {
+          return { updatedAt: Date.now(), providers: [] };
+        }
+        return params?.startDate === "2026-01-01" && ++submissions === 1 ? first.promise : result;
+      },
+    );
+    const { page } = await loadUsagePage(request);
+    request.mockClear();
+    page.read().callbacks.filters.onDatesChange({ startDate: "2026-01-01" });
+    await settleUsageTimers(page, 400);
+    expect(usageCalls(request)).toHaveLength(1);
+    const signal = usageCalls(request)[0]?.[2]?.signal;
+
+    await page.read().callbacks.filters.onRefresh();
+    expect(usageCalls(request)).toHaveLength(2);
+    expect(signal?.aborted).toBe(true);
+    first.resolve(result);
+    await settleUsageTimers(page);
+  });
+
+  it("sends one request per query change and allows an explicit refresh", async () => {
+    vi.useFakeTimers();
+    focusDocument();
+    const { result } = cacheSnapshot("fresh");
+    const first = deferred<typeof result>();
+    const second = deferred<typeof result>();
+    const refresh = deferred<typeof result>();
+    let holdRefresh = false;
+    const request = vi.fn(
+      async (
+        method: string,
+        params?: Record<string, unknown>,
+        _options?: { signal?: AbortSignal },
+      ) => {
+        if (method !== "sessions.usage") {
+          return { updatedAt: Date.now(), providers: [] };
+        }
+        return params?.query === "alpha"
+          ? first.promise
+          : params?.query === "beta"
+            ? holdRefresh
+              ? refresh.promise
+              : second.promise
+            : result;
+      },
+    );
+    const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
+    await preloadUsage(page);
+    openUsageFilter(page);
+    await page.updateComplete;
+    const input = page.querySelector<HTMLInputElement>(".usage-filter-menu__query input")!;
+    const type = (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const enter = () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const submitted = () => usageCalls(request).flatMap(([, params]) => params?.query ?? []);
+
+    type("alpha");
+    enter();
+    enter();
+    expect(submitted()).toEqual(["alpha"]);
+    const alpha = usageCalls(request).find(([, params]) => params?.query === "alpha");
+    expect(alpha?.[2]?.signal?.aborted).toBe(false);
+
+    type("beta");
+    enter();
+    expect(submitted()).toEqual(["alpha", "beta"]);
+    expect(alpha?.[2]?.signal?.aborted).toBe(true);
+    first.resolve(result);
+    await settleUsageTimers(page, 250);
+    expect(submitted()).toEqual(["alpha", "beta"]);
+    expect(input.getAttribute("aria-busy")).toBe("true");
+    expect(input.disabled).toBe(false);
+
+    second.resolve(result);
+    await settleUsageTimers(page);
+    expect(input.getAttribute("aria-busy")).toBeNull();
+    enter();
+    expect(submitted()).toEqual(["alpha", "beta"]);
+    await settleUsageTimers(page);
+
+    holdRefresh = true;
+    refreshButton(page).click();
+    await page.updateComplete;
+    expect(input.getAttribute("aria-busy")).toBe("true");
+    enter();
+    expect(submitted()).toEqual(["alpha", "beta", "beta"]);
+    type("gamma");
+    await page.updateComplete;
+    expect(input.getAttribute("aria-busy")).toBeNull();
+    enter();
+    expect(submitted()).toEqual(["alpha", "beta", "beta", "gamma"]);
+    refresh.resolve(result);
+    await settleUsageTimers(page);
+  });
+
   it.each(["sort", "page"] as const)(
     "retains the selected analytics without rebuilding while a %s request settles",
     async (change) => {

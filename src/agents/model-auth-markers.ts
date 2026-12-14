@@ -164,6 +164,11 @@ export function isNonSecretApiKeyMarker(
   return listKnownEnvApiKeyMarkers(policy).has(trimmed);
 }
 
+/** Only this adapter suppresses its SDK-generated Authorization header. */
+export function supportsExplicitNoAuthApi(api: string | undefined): boolean {
+  return api === "openai-completions";
+}
+
 /** Explicit no-auth is terminal before any credential lookup or plugin preparation. */
 export function resolveExplicitProviderNoAuth(params: {
   provider: string;
@@ -173,7 +178,7 @@ export function resolveExplicitProviderNoAuth(params: {
   if (params.providerConfig?.auth !== "none") {
     return null;
   }
-  if ((params.modelApi ?? params.providerConfig.api) !== "openai-completions") {
+  if (!supportsExplicitNoAuthApi(params.modelApi ?? params.providerConfig.api)) {
     throw new Error(
       `Provider "${params.provider}" with auth: "none" requires the openai-completions adapter. Select that adapter or configure an API key.`,
     );

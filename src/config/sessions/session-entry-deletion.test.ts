@@ -12,6 +12,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import type { DeleteSessionEntryLifecycleParams } from "./session-accessor.lifecycle-types.js";
 import * as archive from "./session-accessor.sqlite-archive.js";
 import { readLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-store.js";
 import {
@@ -58,7 +59,17 @@ async function fixture(shared = false) {
 }
 async function capture(scope: Parameters<typeof read>[0] & { storePath: string }) {
   const expectedEntry = await read(scope);
-  return (options: { archiveTranscript?: boolean; commitGuard?: () => void } = {}) =>
+  return (
+    options: Partial<
+      Pick<
+        DeleteSessionEntryLifecycleParams,
+        | "archiveTranscript"
+        | "commitGuard"
+        | "deleteTranscriptWithoutArchive"
+        | "reclaimColdWithoutArchive"
+      >
+    > = {},
+  ) =>
     deleteSessionEntryLifecycle({
       ...scope,
       target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
@@ -68,9 +79,13 @@ async function capture(scope: Parameters<typeof read>[0] & { storePath: string }
     });
 }
 
-it.each(["main", "other"])(
-  "deletes a completed %s alias without losing shared history",
-  async (agentId) => {
+it.each([
+  { operation: "delete", agentId: "main" },
+  { operation: "delete", agentId: "other" },
+  { operation: "purge", agentId: "other" },
+] as const)(
+  "$operation removes a completed $agentId alias without losing shared history",
+  async ({ operation, agentId }) => {
     const { scope } = await fixture(true);
     const events = [
       { type: "session", id: scope.sessionId, version: 3 },
@@ -88,7 +103,13 @@ it.each(["main", "other"])(
       }
     });
     onTestFinished(unsubscribe);
-    await expect(remove()).resolves.toMatchObject(deleted);
+    await expect(
+      remove(
+        operation === "purge"
+          ? { deleteTranscriptWithoutArchive: true, reclaimColdWithoutArchive: true }
+          : undefined,
+      ),
+    ).resolves.toMatchObject(deleted);
     unsubscribe();
     expect(facts).toContainEqual({
       kind: "removed",

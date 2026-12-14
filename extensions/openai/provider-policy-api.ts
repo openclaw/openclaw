@@ -31,7 +31,7 @@ import {
 } from "./model-route-contract.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { isOpenAIGptLiveModel, isSupportedOpenAIGptLiveModel } from "./realtime-quicksilver.js";
-import { resolveOpenAIModelServiceTiers } from "./service-tier-policy.js";
+import { resolveOpenAIServiceTierPolicy } from "./service-tier-policy.js";
 import { resolveUnifiedOpenAIThinkingProfile } from "./thinking-policy.js";
 
 export { resolveModelAuthPolicy } from "./model-auth-policy.js";
@@ -39,7 +39,7 @@ export { resolveModelAuthPolicy } from "./model-auth-policy.js";
 export function resolveServiceTiers(
   ctx: ProviderFastModePolicyContext,
 ): readonly string[] | undefined {
-  return ctx.runtimeId === "openclaw" ? resolveOpenAIModelServiceTiers(ctx) : undefined;
+  return ctx.runtimeId === "openclaw" ? resolveOpenAIServiceTierPolicy(ctx)?.tiers : undefined;
 }
 
 export function resolveFastModeSupport(ctx: ProviderFastModePolicyContext): boolean | undefined {
@@ -47,7 +47,7 @@ export function resolveFastModeSupport(ctx: ProviderFastModePolicyContext): bool
     return undefined;
   }
   return (
-    (resolveOpenAIModelServiceTiers(ctx)?.includes("priority") ?? true) &&
+    (resolveOpenAIServiceTierPolicy(ctx)?.tiers.includes("priority") ?? true) &&
     supportsOpenAIResponsesFastMode(ctx)
   );
 }

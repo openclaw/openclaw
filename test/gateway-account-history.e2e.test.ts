@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
-import { createServer, request as httpRequest, type ServerResponse } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
-import { assert, expect, test } from "vitest";
+import { expect, test } from "vitest";
 import {
   extractCurrentRuntimeContextTexts,
   isInternalRuntimeContextCarrierText,
@@ -57,37 +56,13 @@ function expectHistory(
   }
 }
 
-async function runAccountHistoryProof(compactionMode: "client" | "server-endpoint") {
+async function runAccountHistoryProof() {
   const model = await startQaMockOpenAiServer({ modelRefs: ["history-proof/history-proof"] });
   const replies: string[] = [];
-  const compactRequests: string[] = [];
-  const checkpoint = (generation: number) => ({
-    type: "compaction",
-    id: `cmp_history_${generation}`,
-    encrypted_content: `HISTORY_ENDPOINT_CHECKPOINT_${generation}`,
-    created_by: `history-proof-${generation}`,
-  });
-  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
   let poll: ServerResponse | undefined;
   const respond = (response: ServerResponse, result: unknown) =>
     respondJson(response, { ok: true, result });
   const transport = createServer((request, response) => {
-    if (request.url?.startsWith("/v1/") && request.url !== "/v1/responses/compact") {
-      const upstream = httpRequest(
-        new URL(request.url, model.baseUrl),
-        {
-          method: request.method,
-          headers: request.headers,
-        },
-        (incoming) => {
-          response.writeHead(incoming.statusCode ?? 500, incoming.headers);
-          incoming.pipe(response);
-        },
-      );
-      upstream.on("error", (error) => response.writeHead(502).end(String(error)));
-      request.pipe(upstream);
-      return;
-    }
     void (async () => {
       const method = request.url?.split("/").at(-1);
       if (method === "getUpdates") {
@@ -109,15 +84,6 @@ async function runAccountHistoryProof(compactionMode: "client" | "server-endpoin
         return;
       }
       const raw = await readRequestText(request);
-      if (request.url === "/v1/responses/compact") {
-        compactRequests.push(raw);
-        respondJson(response, {
-          object: "response.compaction",
-          output: [checkpoint(compactRequests.length)],
-          usage: { input_tokens: 1000, output_tokens: 50 },
-        });
-        return;
-      }
       const body = raw ? (JSON.parse(raw) as { text?: string; chat_id?: number }) : {};
       if (method === "sendMessage") {
         replies.push(body.text ?? "");
@@ -136,7 +102,7 @@ async function runAccountHistoryProof(compactionMode: "client" | "server-endpoin
   });
   const transportUrl = await listenLoopback(transport);
   const { config: provider } = buildMockOpenAiResponsesProvider(
-    `${transportUrl}/v1`,
+    `${model.baseUrl}/v1`,
     "history-proof",
   );
   provider.apiKey = "test-token-placeholder";
@@ -152,17 +118,12 @@ async function runAccountHistoryProof(compactionMode: "client" | "server-endpoin
           models: {
             "history-proof/history-proof": {
               agentRuntime: { id: "openclaw" },
-              ...(compactionMode === "server-endpoint"
-                ? { params: { responsesCompactEndpoint: true } }
-                : {}),
             },
           },
           skipBootstrap: true,
           skills: [],
           compaction: {
-            mode: "default",
             keepRecentTokens: 1,
-            recentTurnsPreserve: 0,
             memoryFlush: { enabled: false },
           },
         },
@@ -286,43 +247,9 @@ async function runAccountHistoryProof(compactionMode: "client" | "server-endpoin
     const compacted = await client.request<{
       ok: boolean;
       compacted: boolean;
-      result?: { summary?: string; kind?: string };
+      result?: { summary?: string };
     }>("sessions.compact", { key }, { timeoutMs: 60000 });
     expect(compacted).toMatchObject({ ok: true, compacted: true });
-    if (compactionMode === "server-endpoint") {
-      expect(compacted.result?.kind).toBe("server-endpoint");
-      expect(compactRequests).toHaveLength(1);
-      assert.isDefined(compactRequests[0]);
-      expectHistory(historyWindow(compactRequests[0]), [5, 6], [1, 2]);
-      for (let generation = 1; generation <= 2; generation++) {
-        const firstTurn = generation * 6 + 1;
-        for (let turn = firstTurn; turn < firstTurn + 6; turn++) {
-          await sendTurn(turn);
-          const replay = await latestPrompt();
-          const body = JSON.parse(replay.raw) as { input: Array<{ type?: string }> };
-          const checkpoints = body.input.filter((item) => item.type === "compaction");
-          expect(checkpoints).toHaveLength(1);
-          expect(hash(checkpoints)).toBe(hash([checkpoint(generation)]));
-          if (turn === firstTurn + 5) {
-            expectHistory(historyWindow(replay.raw), [], [firstTurn, firstTurn + 1], ".");
-          }
-        }
-        if (generation === 1) {
-          const next = await client.request<{ result?: { kind?: string } }>(
-            "sessions.compact",
-            { key },
-            { timeoutMs: 60000 },
-          );
-          expect(next.result?.kind).toBe("server-endpoint");
-          expect(compactRequests).toHaveLength(2);
-          assert.isDefined(compactRequests[1]);
-          expect(compactRequests[1]).toContain(checkpoint(1).encrypted_content);
-          expectHistory(historyWindow(compactRequests[1]), [], [5, 6], ".");
-        }
-      }
-      return;
-    }
-    expect(compactRequests).toHaveLength(0);
     const summary = (await requests()).filter(
       (request) => request.requestKind === "compaction-summary",
     );
@@ -351,8 +278,8 @@ async function runAccountHistoryProof(compactionMode: "client" | "server-endpoin
   }
 }
 
-test.each(["client", "server-endpoint"] as const)(
-  "routes account-scoped history through Gateway prompts and %s compaction",
+test(
+  "routes account-scoped history through Gateway prompts and checkpoint compaction",
   runAccountHistoryProof,
   180000,
 );

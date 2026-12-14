@@ -129,8 +129,8 @@ describe("scheduled authenticated operator source", () => {
             assertCurrent() {},
           }),
         ).rejects.toMatchObject({
-          constructor: Error,
-          message: "Queued operator authority cannot be recovered; submit a new request.",
+          constructor: OperatorRefusalError,
+          refusal: "requester-source-unavailable",
         });
         const queued = await restoreGatewayQueuedOperatorRecovery({
           source: persisted,
@@ -167,8 +167,8 @@ describe("scheduled authenticated operator source", () => {
           assertCurrent() {},
         }),
       ).rejects.toMatchObject({
-        constructor: Error,
-        message: "Queued operator authority cannot be recovered; submit a new request.",
+        constructor: OperatorRefusalError,
+        refusal: "requester-source-unavailable",
       });
     }));
 
@@ -403,9 +403,10 @@ describe("scheduled authenticated operator source", () => {
                 context: gateway,
                 assertCurrent: () => {},
               }),
-            ).rejects.toThrow(
-              "Queued operator authority cannot be recovered; submit a new request.",
-            );
+            ).rejects.toMatchObject({
+              constructor: OperatorRefusalError,
+              refusal: "requester-source-unavailable",
+            });
             await changeCanonicalUserChannelIdentity("unlink", admin.profile.id, admin.identity);
             expect(() => captureQueuedOperatorRecoverySource(bounded)).not.toThrow();
             await changeCanonicalUserChannelIdentity("link", admin.profile.id, admin.identity);

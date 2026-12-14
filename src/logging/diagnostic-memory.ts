@@ -2,6 +2,8 @@ import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import { totalmem } from "node:os";
 import { getHeapSpaceStatistics, getHeapStatistics } from "node:v8";
+import { isMainThread } from "node:worker_threads";
+import { sampleSessionActorReplicaRetention } from "../config/sessions/session-actor-replica-pool.js";
 import {
   emitInternalDiagnosticEvent as emitDiagnosticEvent,
   type DiagnosticMemoryPressureEvent,
@@ -11,8 +13,10 @@ import { freezeOwnedDiagnosticSnapshot } from "../infra/diagnostic-value-snapsho
 import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
 import { getOldGenerationAfterGcBytes } from "../infra/gc-observer.js";
 import { readProcessMemory, type ProcessMemory } from "../infra/host-memory.js";
+import { sampleMainThreadSqliteCachedStatements } from "../infra/kysely-sync-cache-state.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { getWorkerMessageMetrics } from "../infra/worker-message-metrics.js";
+import { sampleWorkerPoolAdmission } from "../infra/worker-task-pool-registry.js";
 import { createSubsystemLogger } from "./subsystem.js";
 
 const WARNING_RATIO = 0.8;
@@ -125,6 +129,13 @@ function publishMemorySample(memory: DiagnosticMemoryUsage, uptimeMs: number): v
       return freezeOwnedDiagnosticSnapshot({
         ...memory,
         heapSpaces: DEFAULT_IS_BUN_RUNTIME ? undefined : getHeapSpaceStatistics(),
+        ...(isMainThread
+          ? {
+              workerPoolAdmission: sampleWorkerPoolAdmission(),
+              sessionActorReplica: sampleSessionActorReplicaRetention(),
+              sqliteCachedStatements: sampleMainThreadSqliteCachedStatements(),
+            }
+          : {}),
       });
     },
     uptimeMs,

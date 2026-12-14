@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
 /** Observe exported synchronous filesystem calls without changing their native properties. */
-export function observeMainThreadFs() {
+export function observeMainThreadFs(matchesPath: (pathname: unknown) => boolean = () => true) {
   const originals = Object.getOwnPropertyDescriptors(fs);
   const calls = new Map<string, number>();
   let count = 0;
@@ -10,7 +10,10 @@ export function observeMainThreadFs() {
     string,
     { api: string; stack: string; calls: number; opensForWrite: boolean }
   >();
-  function record(api: string, opensForWrite = false) {
+  function record(api: string, pathname: unknown, opensForWrite = false) {
+    if (!matchesPath(pathname)) {
+      return;
+    }
     count++;
     calls.set(api, (calls.get(api) ?? 0) + 1);
     const stack = (new Error().stack ?? "").split("\n").slice(3).join("\n");
@@ -30,6 +33,7 @@ export function observeMainThreadFs() {
       const flags = args[1];
       record(
         name,
+        args[0],
         name === "openSync" &&
           (typeof flags === "string"
             ? /[wa+]/u.test(flags)
@@ -51,7 +55,7 @@ export function observeMainThreadFs() {
   Object.defineProperty(fs.realpathSync, "native", {
     ...Object.getOwnPropertyDescriptor(fs.realpathSync, "native"),
     value: (...args: Parameters<typeof native>) => {
-      record("realpathSync.native");
+      record("realpathSync.native", args[0]);
       return Reflect.apply(native, fs.realpathSync, args);
     },
   });

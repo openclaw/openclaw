@@ -78,6 +78,7 @@ describe("mime detection", () => {
 
   it.each([
     { hints: { filePath: "file.xlsx" }, expected: XLSX_MIME },
+    { hints: { filePath: "document.hwpx" }, expected: "application/hwp+zip" },
     { hints: { filePath: "fake.png" }, expected: "application/zip" },
     { hints: { headerMime: "image/png" }, expected: "application/zip" },
     { hints: { headerMime: "application/epub+zip" }, expected: "application/epub+zip" },
@@ -251,6 +252,7 @@ describe("extensionForMime", () => {
     ["audio/mp4", ".m4a"],
     [" VIDEO/VND.AVI; codec=DIVX ", ".avi"],
     ["application/xml", ".xml"],
+    ["application/hwp+zip", ".hwpx"],
     ["video/unknown", undefined],
     [undefined, undefined],
   ])("maps %s to extension", (mime, expected) => {

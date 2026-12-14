@@ -1,7 +1,11 @@
+import { writeSync } from "node:fs";
+import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
+import { hasErrnoCode } from "../infra/errors.js";
 import { enterAgentExecCgroup } from "./linux-exec-cgroup.js";
 import type { TerminalPtyControl, TerminalPtyEvent } from "./terminal-pty-protocol.js";
 import { prepareTerminalPty, type TerminalPtyHandle } from "./terminal-pty.js";
 
+const outputRetry = new Int32Array(new SharedArrayBuffer(4));
 let pty: TerminalPtyHandle | undefined;
 let starting = false;
 let parentLost = false;
@@ -14,6 +18,22 @@ function report(message: TerminalPtyEvent, done?: () => void): void {
     return;
   }
   process.send?.(message, () => done?.());
+}
+
+/** Stock Bun cannot pause a PTY read, so the helper blocks until its host drains the pipe. */
+function writeBunOutput(data: string): void {
+  const bytes = Buffer.from(data);
+  for (let offset = 0; offset < bytes.length;) {
+    try {
+      offset += writeSync(1, bytes, offset);
+    } catch (error) {
+      if (!hasErrnoCode(error, "EAGAIN")) {
+        close();
+        return;
+      }
+      Atomics.wait(outputRetry, 0, 0, 2);
+    }
+  }
 }
 
 function finish(message: TerminalPtyEvent): void {
@@ -48,7 +68,7 @@ process.on("message", (message: TerminalPtyControl) => {
       return;
     }
     starting = true;
-    if (process.versions.bun) {
+    if (process.versions.bun && !isStandaloneRuntimeExecutable()) {
       finish({
         type: "error",
         message: "Terminal worker requires Node; PATH resolves node to Bun.",
@@ -83,7 +103,9 @@ process.on("message", (message: TerminalPtyControl) => {
       (handle) => {
         pty = handle;
         pty.onData((data) => {
-          if (!process.stdout.write(data)) {
+          if (process.versions.bun) {
+            writeBunOutput(data);
+          } else if (!process.stdout.write(data)) {
             handle.pause();
           }
         });

@@ -20,4 +20,5 @@ export const DiagnosticsHeapProfileParamsSchema = closedObject({
 
 export const DiagnosticsHeapSnapshotParamsSchema = closedObject({
   reason: Type.Optional(Type.String({ maxLength: 256 })),
+  threadId: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
 });

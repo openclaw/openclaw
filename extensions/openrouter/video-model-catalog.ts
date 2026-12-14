@@ -39,8 +39,13 @@ type OpenRouterVideoModelCatalogCapabilities = VideoGenerationProviderCapabiliti
 type OpenRouterVideoRequestConfig = Parameters<typeof sanitizeConfiguredModelProviderRequest>[0];
 
 function normalizeNumberArray(value: unknown): number[] {
+  // OpenRouter reports "any duration" as -1 for some models; the runtime resolver drops
+  // non-positive values, so the catalog must not carry them either.
   return Array.isArray(value)
-    ? value.filter((entry): entry is number => typeof entry === "number" && Number.isFinite(entry))
+    ? value.filter(
+        (entry): entry is number =>
+          typeof entry === "number" && Number.isFinite(entry) && entry > 0,
+      )
     : [];
 }
 
@@ -58,10 +63,17 @@ function normalizeFrameImageRoles(value: unknown): Array<"first_frame" | "last_f
 
 function buildOpenRouterVideoModelCapabilities(
   model: Record<string, unknown>,
+  inputImageRoles: VideoGenerationModelCapabilitiesContext["inputImageRoles"] = [],
 ): OpenRouterVideoModelCatalogCapabilities {
   const aspectRatios = normalizeTrimmedStringList(model.supported_aspect_ratios);
   const durations = normalizeNumberArray(model.supported_durations);
   const frameImages = normalizeFrameImageRoles(model.supported_frame_images);
+  const referencesOnly = inputImageRoles.every(
+    (role) => normalizeOptionalString(role) === "reference_image",
+  );
+  const maxInputImages = referencesOnly
+    ? Math.max(frameImages.length, inputImageRoles.length)
+    : frameImages.length;
   const resolutions = normalizeResolutionArray(model.supported_resolutions);
   const sizes = normalizeTrimmedStringList(model.supported_sizes);
   const allowedPassthroughParameters = normalizeTrimmedStringList(
@@ -101,7 +113,7 @@ function buildOpenRouterVideoModelCapabilities(
     imageToVideo: {
       enabled: frameImages.length > 0,
       ...modeCapabilities,
-      ...(frameImages.length > 0 ? { maxInputImages: frameImages.length } : {}),
+      ...(frameImages.length > 0 ? { maxInputImages } : {}),
     },
     videoToVideo: {
       enabled: false,
@@ -266,5 +278,5 @@ export async function resolveOpenRouterVideoModelCapabilities(
     (row): row is Record<string, unknown> =>
       isRecord(row) && normalizeOptionalString(row.id) === ctx.model,
   );
-  return model ? buildOpenRouterVideoModelCapabilities(model) : undefined;
+  return model ? buildOpenRouterVideoModelCapabilities(model, ctx.inputImageRoles) : undefined;
 }

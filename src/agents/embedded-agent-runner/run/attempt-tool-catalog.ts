@@ -18,6 +18,7 @@ import {
   logAgentRuntimeToolDiagnostics,
   normalizeAgentRuntimeTools,
 } from "../../runtime-plan/tools.js";
+import { restrictToolOperations } from "../../tool-operation-policy.js";
 import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import {
   createToolExecutionMatcher,
@@ -28,7 +29,7 @@ import {
   withRuntimeToolSchemaQuarantine,
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
-import { isOnDemandCatalogTool, selectDirectMcpToolNames } from "../../tool-search-catalog.js";
+import { selectDirectMcpToolNames } from "../../tool-search-catalog.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { createToolSearchSelectionMatcher } from "../../tool-search-selection.js";
 import {
@@ -220,18 +221,14 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         }
       }
     }
-    // An on-demand tool is called by name before its definition is sent, so the stream knows it.
-    // Without one, live names stay the visible set itself, as before.
-    const onDemandNames = (
+    const catalogNames = (
       preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? []
     )
-      .filter((entry) => entry.onDemand && !entry.requiresExactId)
+      .filter((entry) => !entry.requiresExactId)
       .map((entry) => normalizeToolPolicyName(entry.name));
     const liveAllowedToolNames = deferredDirectoryToolsCallable
       ? collectUniqueCatalogToolNames(uncompactedEffectiveTools)
-      : onDemandNames.length > 0
-        ? new Set([...visibleAllowedToolNames, ...onDemandNames])
-        : visibleAllowedToolNames;
+      : new Set([...visibleAllowedToolNames, ...catalogNames]);
     if (deferredDirectoryToolsCallable) {
       // Hidden Tool Search controls are not deferred catalog entries.
       for (const controlName of TOOL_SEARCH_CONTROL_TOOL_NAMES) {
@@ -373,10 +370,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     current.toolSearchRunPlan.hasCallableTools = next.toolSearchRunPlan.hasCallableTools;
   };
   return Object.assign(current, {
-    /**
-     * Installs the session's GitHub listing pin and keeps on-demand and MCP tools the session pin
-     * already sends direct. Rebuilds the catalog once when either changes the surface.
-     */
+    /** Restores the established direct-tool pin, including pins created before this version. */
     installToolListingPin: async (
       pin: NonNullable<typeof pinToolListing>,
       readPinnedToolNames?: () => ReadonlySet<string> | undefined,
@@ -384,18 +378,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       pinToolListing = pin;
       const tools = input.bundleTools.uncompactedEffectiveTools;
       const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
-      const onDemand = tools.filter(isOnDemandCatalogTool);
       const hasMcp = tools.some((tool) => classifyAgentToolSource(tool).source === "mcp");
-      // Read the transcript pin only when it could keep a cataloged tool direct.
-      const pinnedNames =
-        catalogRef?.current && (onDemand.length > 0 || hasMcp)
-          ? readPinnedToolNames?.()
-          : undefined;
-      const promoted = onDemand.filter((tool) => pinnedNames?.has(tool.name)).map((t) => t.name);
+      const pinnedNames = catalogRef?.current ? readPinnedToolNames?.() : undefined;
+      const retainedPin = pinnedNames?.size
+        ? tools.some(
+            (tool) =>
+              pinnedNames.has(tool.name) &&
+              !current.effectiveTools.some((visible) => visible.name === tool.name),
+          )
+        : false;
       let mcpChanged = false;
-      if (catalogRef?.current && hasMcp) {
-        // Only a runner that pins the session's tool listing declares MCP tools directly: the
-        // established pin owns the set, and a series' first request chooses it by size.
+      if (catalogRef?.current && (hasMcp || pinnedNames)) {
         catalogRef.sessionPinnedToolNames =
           pinnedNames ?? selectDirectMcpToolNames(tools, undefined);
         const pinnedMcp = selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames);
@@ -405,9 +398,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         mcpChanged =
           pinnedMcp.size !== builtMcp.length || builtMcp.some((tool) => !pinnedMcp.has(tool.name));
       }
-      if (catalogRef && promoted.length > 0) {
-        catalogRef.promotedToolNames = new Set(promoted);
-      } else if (!mcpChanged && pin(tools, false) === tools) {
+      if (!retainedPin && !mcpChanged && pin(tools, false) === tools) {
         return false;
       }
       await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
@@ -440,8 +431,9 @@ function gateToolExecution(
 ): AnyAgentTool[] {
   const executionAllowed = createToolExecutionMatcher(allowNames);
   return tools.map((tool) =>
-    executionAllowed(tool.name) || TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
+    TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
       ? tool
-      : gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames)),
+      : (restrictToolOperations(tool, executionAllowed) ??
+        gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames))),
   );
 }

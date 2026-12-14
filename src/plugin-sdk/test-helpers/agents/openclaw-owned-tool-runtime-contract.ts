@@ -56,8 +56,8 @@ type ToolResult = AgentToolResult<unknown>;
 export function createProcessPollDeliveryContract(sessionId: string) {
   const sessionKey = `agent:main:${sessionId}`;
   const session = createProcessSessionFixture({ id: sessionId, backgrounded: true });
-  session.scopeKey = sessionKey;
-  session.sessionKey = sessionKey;
+  const owner = { agentId: "main", scopeKey: sessionKey, sessionKey };
+  Object.assign(session, owner);
   addSession(session);
   appendOutput(session, "stdout", "completed output");
   markExited(session, 0, null, "completed");
@@ -67,7 +67,7 @@ export function createProcessPollDeliveryContract(sessionId: string) {
     enqueueSystemEventWithReceipt("exec completed", { sessionKey, contextKey: sessionId })!,
   );
   return {
-    tool: createProcessTool({ scopeKey: sessionKey }),
+    tool: createProcessTool(owner),
     pollArguments: { action: "poll", sessionId },
     pendingNotifications: () => peekSystemEventEntries(sessionKey).map((event) => event.text),
     close: () => {

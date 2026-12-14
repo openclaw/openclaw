@@ -659,7 +659,9 @@ describe("native pending assignment inventory through registered monitor admissi
           role: "custom",
           customType: "openclaw.system-note",
           display: true,
-          content: expect.stringContaining("status succeeded"),
+          content: expect.stringContaining(
+            "A Codex subagent finished with status succeeded, but its result couldn't be delivered to this chat",
+          ),
         });
         expect(notes[0]?.message).toMatchObject({
           content: expect.stringContaining("child session key: codex-thread:child-thread"),

@@ -5,19 +5,6 @@ import { createProgressCardTool } from "./progress-card-tool.js";
 afterEach(() => vi.restoreAllMocks());
 
 describe("progress_card tool", () => {
-  it("limits creation to sequential work while preserving updates, clears, and optional checklists", () => {
-    const { description } = createProgressCardTool();
-
-    expect(description).toContain("Create a card only for substantial work");
-    expect(description).toContain("at least two meaningful sequential steps");
-    expect(description).toContain("Existing cards may still be updated or cleared");
-    expect(description).toContain(
-      "Do not create a card for greetings, quick questions, or single-step requests",
-    );
-    expect(description).not.toContain("any task that takes more than a moment");
-    expect(description).toContain("The checklist is optional");
-  });
-
   it("replaces the card and returns compact progress receipts", async () => {
     const steps = [
       { step: "Inspect", status: "completed" as const },

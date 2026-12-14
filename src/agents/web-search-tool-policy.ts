@@ -94,7 +94,6 @@ export function resolveWebSearchToolPolicy(
     messageProvider: callerContext.local
       ? params.messageProvider
       : (callerContext.channel ?? undefined),
-    groupId: params.groupId,
     groupChannel: params.groupChannel,
     groupSpace: params.groupSpace,
     accountId: params.scheduledToolPolicy?.ownerAccountId ?? params.agentAccountId,

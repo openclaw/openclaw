@@ -5,7 +5,12 @@ import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
 import type { CronRunLogEntry } from "../run-log-types.js";
 import type { InterruptedStartupRun } from "../store/run-recovery.types.js";
-import type { CronJob, CronRunStatus, CronTriggerEvalOutcome } from "../types.js";
+import type {
+  CronFailureNotificationDelivery,
+  CronJob,
+  CronRunStatus,
+  CronTriggerEvalOutcome,
+} from "../types.js";
 import { isRecurringTimeSchedule } from "./jobs-scheduling.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 import {
@@ -32,6 +37,7 @@ export function markInterruptedStartupRun(params: {
   state: CronJobPolicyContext;
   job: CronJob;
   runningAtMs: number;
+  primaryDelivery?: CronFailureNotificationDelivery;
   preservedOccurrenceAtMs?: number;
   restartRetryAtMs?: number;
   nowMs: number;
@@ -65,9 +71,11 @@ export function markInterruptedStartupRun(params: {
   job.state.lastError = STARTUP_INTERRUPTED_ERROR;
   job.state.lastErrorReason = undefined;
   job.state.lastDurationMs = Math.max(0, nowMs - runningAtMs);
-  job.state.lastDelivered = false;
-  job.state.lastDeliveryStatus = "unknown";
-  job.state.lastDeliveryError = STARTUP_INTERRUPTED_ERROR;
+  job.state.lastDelivered = params.primaryDelivery?.delivered ?? false;
+  job.state.lastDeliveryStatus = params.primaryDelivery?.status ?? "unknown";
+  job.state.lastDeliveryError = params.primaryDelivery
+    ? params.primaryDelivery.error
+    : STARTUP_INTERRUPTED_ERROR;
   job.state.deliverySuppressionReason = undefined;
   job.state.lastFailureNotificationDelivered = undefined;
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
@@ -97,6 +105,7 @@ export function restoreFinalizedStartupRun(params: {
   state: CronJobPolicyContext;
   job: CronJob;
   runningAtMs: number;
+  primaryDelivery?: CronFailureNotificationDelivery;
   preservedOccurrenceAtMs?: number;
   entry: CronRunLogEntry & { status: CronRunStatus };
   scriptResult?: { scriptStateChanged: true; scriptState?: unknown };
@@ -182,6 +191,7 @@ export function restoreFinalizedStartupRun(params: {
     },
     {
       replay: true,
+      primaryDelivery: params.primaryDelivery,
       scheduleOwnership,
       ...(scheduleOwnership === "current" && !retiredTriggerStoppedSchedule
         ? { replaySchedule: { nextRunAtMs: entry.nextRunAtMs } }
@@ -210,13 +220,8 @@ export function restoreFinalizedStartupRun(params: {
   if (params.triggerEval) {
     applyTriggerRunResult(
       job,
-      {
-        status: entry.status,
-        completionStatus,
-        endedAt,
-        triggerEval: params.triggerEval,
-      },
-      { scheduleOwnership, triggerOwnership },
+      { completionStatus, endedAt, triggerEval: params.triggerEval },
+      { ownsOnceDisarm: scheduleOwnership === "current", triggerOwnership },
     );
   }
   if (params.scriptResult) {

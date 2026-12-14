@@ -15,6 +15,7 @@ import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js"
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
+import { isChatTurnActivity, type ChatTurnVisibility } from "./chat-turn-visibility.js";
 
 export const DEDUPE_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
 // The local row is unavailable to text matching, but its exact media import can still consume it.
@@ -271,7 +272,15 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
           ? ((entryId ? hashCliImageTurnEntryId(entryId) : comparable.cliImageTurnKey) ?? null)
           : null,
     media_prompt: comparable.hasCliImageMentions || comparable.cliImageTurnKey ? 1 : 0,
-    metadata: meta ? JSON.stringify(meta) : null,
+    metadata: meta
+      ? JSON.stringify(
+          localSeq === undefined &&
+            typeof meta.turnExternalId === "string" &&
+            isChatTurnActivity(message)
+            ? { ...meta, nativeTurnActivity: true }
+            : meta,
+        )
+      : null,
     consumed: 0,
     ordinal: null,
   };
@@ -289,6 +298,8 @@ type HistoryTextMatchers = Record<
   Record<"any" | "window" | "missing", (params: HistoryTextMatch) => HistoryMatch | undefined>
 >;
 export type CliHistoryMergeStore = {
+  nativeTurns: ChatTurnVisibility;
+  localRuns: ChatTurnVisibility;
   matchExternal: (key: string) => HistoryMatch | undefined;
   matchMedia: (key: string) => HistoryMatch | undefined;
   matchers: HistoryTextMatchers;
@@ -306,9 +317,9 @@ export type CliHistoryMergeStore = {
 // turn, they belong to its run, as rows from OpenClaw's own runtimes do.
 function projectImportedTurnRun(
   metadata: string | null,
-  matchExternal: CliHistoryMergeStore["matchExternal"],
+  { matchExternal, nativeTurns, localRuns }: CliHistoryMergeStore,
 ): string | null {
-  const { turnExternalId, ...meta } =
+  const { turnExternalId, nativeTurnActivity, ...meta } =
     asOptionalRecord(metadata ? JSON.parse(metadata) : null) ?? {};
   if (typeof turnExternalId !== "string") {
     return metadata;
@@ -320,7 +331,17 @@ function projectImportedTurnRun(
       ? normalizeOptionalString(asOptionalRecord(JSON.parse(turn.metadata))?.idempotencyKey)
       : undefined;
   const runId = turnKey?.endsWith(":user") ? turnKey.slice(0, -":user".length) : undefined;
-  return JSON.stringify(runId && meta.runId === undefined ? { ...meta, runId } : meta);
+  if (runId && meta.runId === undefined) {
+    meta.runId = runId;
+  }
+  if (
+    nativeTurnActivity === true &&
+    nativeTurns.outcome(turnExternalId) === "silent" &&
+    localRuns.outcome(meta.runId) !== "visible"
+  ) {
+    meta.silentTurnActivity = true;
+  }
+  return JSON.stringify(meta);
 }
 
 export function mergeCliHistoryRow(
@@ -394,7 +415,7 @@ export function mergeCliHistoryRow(
     advance(duplicate);
     return true;
   }
-  imported.metadata = projectImportedTurnRun(imported.metadata, matchExternal);
+  imported.metadata = projectImportedTurnRun(imported.metadata, store);
   return false;
 }
 

@@ -396,7 +396,7 @@ async function verifyPreparedSuspensionSocket(
       "repeat first resume",
     );
     assert.equal(repeatedResume?.resumed, false, "repeat resume must be idempotent");
-    const recoveredHealth = await request("health");
+    const recoveredHealth = await request("health", { probe: true });
     assert(hasGatewayHealthSummaryPayload(recoveredHealth), "health must return its full summary");
   } finally {
     ws.close();
@@ -610,7 +610,7 @@ export async function runGatewayNetworkClient(
       } catch (error) {
         capabilityError = error instanceof Error ? error : new Error(String(error));
       }
-      ws.send(JSON.stringify({ type: "req", id: "h1", method: "health" }));
+      ws.send(JSON.stringify({ type: "req", id: "h1", method: "health", params: { probe: true } }));
       const healthRes = await onceFrameImpl(
         ws,
         (frame) => frame?.type === "res" && frame?.id === "h1",

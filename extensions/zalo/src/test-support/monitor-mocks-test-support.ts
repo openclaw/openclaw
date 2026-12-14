@@ -126,25 +126,38 @@ export async function loadCachedLifecycleMonitorModule(key: string): Promise<Mon
   return await cachedMonitorModules.get(key)!;
 }
 
-export async function startWebhookLifecycleMonitor(params: {
-  account: ResolvedZaloAccount;
-  config: OpenClawConfig;
-  cacheKey: string;
-}) {
-  const { account, config, cacheKey } = params;
+export async function prepareLifecycleIngress() {
   const core = getZaloRuntimeMock() as PluginRuntime;
-  const stateDir = await fs.realpath(
-    await fs.mkdtemp(path.join(resolvePreferredOpenClawTmpDir(), "openclaw-zalo-lifecycle-")),
-  );
-  previousLifecycleStateDir = process.env.OPENCLAW_STATE_DIR;
-  lifecycleStateDir = stateDir;
-  process.env.OPENCLAW_STATE_DIR = stateDir;
+  if (!lifecycleStateDir) {
+    previousLifecycleStateDir = process.env.OPENCLAW_STATE_DIR;
+    lifecycleStateDir = await fs.realpath(
+      await fs.mkdtemp(path.join(resolvePreferredOpenClawTmpDir(), "openclaw-zalo-lifecycle-")),
+    );
+    process.env.OPENCLAW_STATE_DIR = lifecycleStateDir;
+  }
+  const stateDir = lifecycleStateDir;
   core.state.openChannelIngressQueue = (<T>(options: { accountId?: string }) =>
     createChannelIngressQueueForTests<T>({
       channelId: "zalo",
       accountId: options.accountId ?? "default",
       stateDir,
     })) as PluginRuntime["state"]["openChannelIngressQueue"];
+}
+
+export async function waitForLifecycleIngress() {
+  if (!waitForLifecycleIngressIdle) {
+    throw new Error("missing Zalo ingress monitor");
+  }
+  await waitForLifecycleIngressIdle();
+}
+
+export async function startWebhookLifecycleMonitor(params: {
+  account: ResolvedZaloAccount;
+  config: OpenClawConfig;
+  cacheKey: string;
+}) {
+  const { account, config, cacheKey } = params;
+  await prepareLifecycleIngress();
   const registry = createEmptyPluginRegistry();
   setActivePluginRegistry(registry);
   const abort = new AbortController();
@@ -173,14 +186,10 @@ export async function startWebhookLifecycleMonitor(params: {
     return webhookRoute;
   });
 
-  if (!waitForLifecycleIngressIdle) {
-    throw new Error("missing Zalo webhook ingress monitor");
-  }
-
   return {
     route,
     runtime,
-    waitForIdle: waitForLifecycleIngressIdle,
+    waitForIdle: waitForLifecycleIngress,
     stop: async () => {
       abort.abort();
       await run;

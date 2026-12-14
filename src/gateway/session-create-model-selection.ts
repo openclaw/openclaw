@@ -33,7 +33,6 @@ import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { prepareUserModelAccountAuthority } from "../state/user-model-account-operations.js";
 import type { ModelAccountConnectAction } from "./model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "./model-account-connect-errors.js";
-import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   prepareSessionPatchRuntimeSelection,
   prepareSessionPatchModelSelection,
@@ -62,6 +61,8 @@ export async function prepareSessionCreateRuntimeSelection(params: {
     | "model"
     | "agentRuntime"
     | "requestingOperatorScopes"
+    | "callerCanConsentToNativeRuntime"
+    | "preparedPermissionSelection"
     | "requestingOperatorProfileId"
     | "operatorRoleActor"
     | "waitForModelCatalog"
@@ -88,7 +89,8 @@ export async function prepareSessionCreateRuntimeSelection(params: {
     agentId: params.agentId,
     operatorAuthority: params.operatorAuthority,
     validateInheritedRuntime: true,
-    callerCanConsent: request.requestingOperatorScopes?.includes(ADMIN_SCOPE) === true,
+    callerCanConsent:
+      request.callerCanConsentToNativeRuntime === true && !request.preparedPermissionSelection,
     patch: { key: sessionKey, agentRuntime: request.agentRuntime, model: request.model },
     entry,
     catalog: params.catalog?.entries,
@@ -237,6 +239,7 @@ export function prepareSessionCreateModelSelection(params: {
         providerOverride: inherited.providerOverride,
         modelOverride: inherited.modelOverride,
         agentRuntimeOverride: inherited.agentRuntimeOverride,
+        agentRuntimeOverrideSource: inherited.agentRuntimeOverrideSource,
         authProfileOverride: inherited.authProfileOverride,
       },
     };
@@ -275,7 +278,9 @@ export function prepareSessionCreateModelSelection(params: {
     selection: {
       providerOverride: resolved.provider,
       modelOverride: resolved.model,
-      ...(agentRuntimeOverride ? { agentRuntimeOverride } : {}),
+      ...(agentRuntimeOverride
+        ? { agentRuntimeOverride, agentRuntimeOverrideSource: "user" as const }
+        : {}),
       ...(resolved.profile ? { authProfileOverride: resolved.profile } : {}),
     },
   };

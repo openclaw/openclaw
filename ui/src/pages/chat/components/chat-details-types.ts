@@ -42,7 +42,7 @@ export type ChatDetailsEnvironmentProps = {
   uncommitted?: SessionsDiffResult;
   /** Demand the checkout owner's result while this environment is presented. */
   onRequestUncommitted?: () => void | (() => void);
-  onOpenUncommitted?: () => void;
+  onOpenUncommitted?: (source: HTMLButtonElement) => void;
 };
 
 export type ChatDetailsEnvironmentDesktopProps = ChatDetailsEnvironmentProps & {

@@ -19,7 +19,12 @@ import {
   findSessionControllerSourceMailbox,
 } from "../../../sessions/session-controller.mailbox.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
-import { preserveAmbientOverflowContext, preview } from "./ambient-context.js";
+import {
+  carryPendingGroupHistory,
+  retainQueuedHistory,
+  preserveAmbientOverflowContext,
+  preview,
+} from "./ambient-context.js";
 import { resolveFollowupAuthorizationKey } from "./delivery-context.js";
 import { dropAbortedFollowups, rememberFollowupDrainCallback } from "./drain.js";
 import {
@@ -33,6 +38,7 @@ import {
   resolveFollowupAbortSignal,
   type EnqueueFollowupRunOptions,
   type FollowupRun,
+  type InternalFollowupRun,
   type QueueDedupeMode,
   type QueueSettings,
 } from "./types.js";
@@ -255,6 +261,7 @@ export function enqueueFollowupRun(
       queue.wake();
     }
     if (!options.steerCandidate) {
+      retainQueuedHistory(run);
       settleSessionControllerSourceInjectionOrder(input, false);
     }
     return true;
@@ -357,9 +364,10 @@ function applyFollowupQueueOverflow(
       discardOverflowRoomEvent(item, "queue-cap-old", queue, [...survivors, run]);
     }
   }
-  const shouldEnqueue = applyQueueDropPolicy({
+  const survivors: InternalFollowupRun[] = queue.items;
+  const shouldEnqueue = applyQueueDropPolicy<InternalFollowupRun>({
     // The policy splices its own snapshot; mailbox membership changes through payload.
-    queue: { items: queue.items, cap: queue.cap, dropPolicy: queue.dropPolicy },
+    queue: { items: survivors, cap: queue.cap, dropPolicy: queue.dropPolicy },
     inFlight: queue.inFlight,
     onDrop: (dropped) => {
       if (queue.dropPolicy === "summarize") {
@@ -372,6 +380,13 @@ function applyFollowupQueueOverflow(
         queue.summarySources.push(...dropped);
         queue.droppedCount += dropped.length;
         return;
+      }
+      // Prepending newest victim first preserves order when a cap reduction drops several.
+      for (let i = dropped.length - 1; i >= 0; i--) {
+        const item = dropped[i]!;
+        if (item.pendingGroupHistory) {
+          carryPendingGroupHistory(item, [...survivors.filter((s) => !queue.inFlight.has(s)), run]);
+        }
       }
       for (const item of dropped) {
         // Remove pending visibility immediately, while the input retains its
@@ -496,6 +511,7 @@ export function reserveSteerCandidate(
   const injection = beginSessionControllerSourceInjection(input);
   const receipt = input.injection;
   if (!receipt) {
+    retainQueuedHistory(run);
     reapplyDeferredOverflow(queue);
     queue.dispatchEnabled = true;
     queue.wake();
@@ -518,6 +534,7 @@ export function reserveSteerCandidate(
       if (!consume) {
         // A settled negative handoff explicitly requests queued execution. Merely
         // remembering the steering callback must leave the mailbox dormant.
+        retainQueuedHistory(run);
         queue.dispatchEnabled = true;
       }
       injection.finish(consume);

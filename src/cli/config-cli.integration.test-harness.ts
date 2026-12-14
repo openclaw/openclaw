@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
-import { afterEach, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
 import * as tmpDirOwner from "../infra/tmp-openclaw-dir.js";
@@ -103,10 +103,17 @@ export function useConfigCliIntegrationHarness() {
     }
   }
 
+  const run = (...args: string[]) => runRegisteredConfigCommand(["config", ...args]);
   return {
-    registeredRuntimeLogs,
-    registeredRuntimeErrors,
+    logs: registeredRuntimeLogs,
+    errors: registeredRuntimeErrors,
     runRegisteredConfigCommand,
     withConfigFileHarness,
+    run,
+    set: (...args: string[]) => run("set", ...args),
+    reject: (result: Promise<unknown>) =>
+      expect(result).rejects.toMatchObject({ name: "ExitError", code: 1 }),
+    withConfig: (raw: string, visit: Parameters<typeof withConfigFileHarness>[2]) =>
+      withConfigFileHarness("config-cli-", raw, visit),
   };
 }

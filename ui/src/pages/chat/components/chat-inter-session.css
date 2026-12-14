@@ -1,4 +1,4 @@
-/* Geometry, tint and bubble edges remain owned by the native forwarded bubble. */
+/* Width, shape and tint come from the peer participant bubble. */
 .chat-group--inter-session > .chat-avatar,
 .chat-group--inter-session > .chat-avatar-slot {
   margin-top: 22px;

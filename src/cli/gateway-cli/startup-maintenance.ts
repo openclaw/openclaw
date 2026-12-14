@@ -8,12 +8,10 @@ import { GatewayLockError } from "../../infra/gateway-lock.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { isTailscaleRouteOwnershipConflictError } from "../../infra/tailscale-route-ownership-error.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { withoutFileLogging } from "../../logging/state.js";
 import { defaultRuntime } from "../../runtime.js";
 import { OpenClawDatabaseSchemaPreflightError } from "../../state/openclaw-database-preflight.messages.js";
 import { formatCliCommand } from "../command-format.js";
-
-const gatewayLog = createSubsystemLogger("gateway");
 
 export function isGatewayLockError(err: unknown): err is GatewayLockError {
   return err instanceof GatewayLockError || readErrorName(err) === "GatewayLockError";
@@ -60,6 +58,7 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
     reason === "a newer OpenClaw build"
       ? `${stop} restore your pre-update backup created with ${formatCliCommand("openclaw backup create")}, then start it again with ${formatCliCommand("openclaw gateway start")}. See https://docs.openclaw.ai/install/updating#rollback.`
       : `${stop} run ${formatCliCommand("openclaw doctor --fix")}, then start it again with ${formatCliCommand("openclaw gateway start")}.`;
+  const report = (message: string) => withoutFileLogging(() => defaultRuntime.error(message));
   let parked = false;
   try {
     // launchd ignores exit 78 under KeepAlive. Park without opening the database,
@@ -67,19 +66,13 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
     const { parkCurrentLaunchAgentForMaintenance } = await import("../../daemon/launchd.js");
     parked = await parkCurrentLaunchAgentForMaintenance();
   } catch (parkError) {
-    gatewayLog.error(`failed to park the managed LaunchAgent: ${formatErrorMessage(parkError)}`);
+    report(`Failed to park the managed LaunchAgent: ${formatErrorMessage(parkError)}`);
   }
-  if (refusal instanceof OpenClawDatabaseSchemaPreflightError) {
-    gatewayLog.error(
-      `${formatErrorMessage(refusal)}${parked ? " Parked the managed LaunchAgent." : ""}`,
-    );
-    defaultRuntime.error(`Gateway failed to start: ${formatErrorMessage(refusal)}`);
-  } else {
-    gatewayLog.error(
-      `gateway requires ${reason}${parked ? "; parked the managed LaunchAgent" : ""}. ${guidance}`,
-    );
-    defaultRuntime.error(`Gateway failed to start: ${formatErrorMessage(error)}. ${guidance}`);
-  }
+  const detail =
+    refusal instanceof OpenClawDatabaseSchemaPreflightError
+      ? formatErrorMessage(refusal)
+      : `${formatErrorMessage(error)}. Gateway requires ${reason}. ${guidance}`;
+  report(`Gateway failed to start: ${detail}${parked ? " Parked the managed LaunchAgent." : ""}`);
   // systemd's RestartPreventExitStatus already treats EX_CONFIG as terminal.
   defaultRuntime.exit(78);
   return true;

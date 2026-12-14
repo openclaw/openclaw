@@ -234,7 +234,13 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
           resolution.provider.defaultModel;
         admitOperatorTurnModel(
           runAuthority.operatorAuthority,
-          model ? { provider: resolution.provider.id, model } : undefined,
+          model
+            ? {
+                provider: resolution.provider.id,
+                model,
+                configuredDefault: !requested.provider?.trim() && !requested.model?.trim(),
+              }
+            : undefined,
         );
       }
       assertTargetCurrent();

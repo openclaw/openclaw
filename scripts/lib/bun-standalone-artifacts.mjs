@@ -2,7 +2,6 @@ import path from "node:path";
 
 const captureMarker =
   "Bundled plugin code changed; restart the Gateway before using state operations";
-const fingerprintMarker = "openclaw-plugin-runtime-artifact-v1\0";
 
 function visit(node, callback, owner, parents = []) {
   if (!node || typeof node !== "object") {
@@ -58,10 +57,6 @@ export function createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths, pa
     /^dist(?:-runtime)?\/extensions\/[^/]+\/.+\.[cm]?js$/.test(entry),
   );
   const bootstrap = `(() => {
-  const buildIdentity = globalThis.__openclawStandaloneBuildInfo?.build?.id;
-  if (typeof buildIdentity !== "string" || !buildIdentity) {
-    throw new Error("Standalone artifacts require an immutable build identity");
-  }
   const bundledEntries = new Set(${JSON.stringify(bundledEntries)});
   const pluginRoots = new Set([...bundledEntries].map((entry) => entry.split("/").slice(0, 3).join("/")));
   const physical = (value) => {
@@ -114,17 +109,6 @@ export function createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths, pa
       disposeAsync: async () => { disposed = true; },
     };
   };
-  globalThis.__openclawStandaloneFingerprintArtifact = (record) => {
-    if (record?.origin !== "bundled" || record.sourcePreferred === true) return;
-    const pluginRoot = relative(record.rootDir);
-    if (!pluginRoots.has(pluginRoot)) return;
-    const source = record.source
-      ? relative(record.source.startsWith("file:") ? record.source : path.resolve(physical(record.rootDir), record.source))
-      : undefined;
-    if (record.source && (!bundledEntries.has(source) || !source.startsWith(pluginRoot + "/"))) return;
-    const key = JSON.stringify([pluginRoot, source ?? null]);
-    return buildIdentity + ":" + key;
-  };
 })();
 `;
   return {
@@ -132,28 +116,22 @@ export function createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths, pa
     transform({ filename, contents }) {
       if (
         !filename.startsWith(runtimeRoot + path.sep) ||
-        (!contents.includes(captureMarker) &&
-          !contents.includes("openclaw-plugin-runtime-artifact-v1") &&
-          !contents.includes("sourceTransformFallbacks"))
+        (!contents.includes(captureMarker) && !contents.includes("sourceTransformFallbacks"))
       ) {
         return { contents, count: 0 };
       }
       const ast = parse(contents, { ecmaVersion: "latest", sourceType: "module" });
-      const owners = new Map();
+      const captureOwners = new Set();
       const loaderCounters = new Map();
       visit(ast, (node, owner, parents) => {
-        if (node.type === "Literal" && [captureMarker, fingerprintMarker].includes(node.value)) {
-          if (!owner || owner.body.type !== "BlockStatement") {
-            throw new Error(`Unsupported standalone artifact owner in ${filename}`);
-          }
-          const selected =
-            node.value === captureMarker
-              ? parents.toReversed().find((candidate) => captureCalls(candidate).length === 1)
-              : owner;
+        if (node.type === "Literal" && node.value === captureMarker) {
+          const selected = parents
+            .toReversed()
+            .find((candidate) => captureCalls(candidate).length === 1);
           if (!selected) {
             throw new Error(`Unsupported bundled artifact capture owner in ${filename}`);
           }
-          owners.set(selected, node.value);
+          captureOwners.add(selected);
         }
         if (
           owner &&
@@ -201,34 +179,13 @@ export function createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths, pa
           ]);
         }
       }
-      for (const [owner, marker] of owners) {
-        if (marker === captureMarker) {
-          const captures = captureCalls(owner);
-          if (captures.length !== 1) {
-            throw new Error(`Expected one bundled operation artifact capture in ${filename}`);
-          }
-          const { callee } = captures[0];
-          edits.push([
-            callee.start,
-            callee.end,
-            `globalThis.__openclawStandaloneCaptureOperationArtifact.bind(null, ${contents.slice(callee.start, callee.end)})`,
-          ]);
-        } else {
-          if (owner.params.length !== 1 || owner.params[0].type !== "Identifier") {
-            throw new Error(`Unsupported bundled fingerprint parameters in ${filename}`);
-          }
-          // Keep the original fallback body and every caller's live authority check intact.
-          const parameter = owner.params[0].name;
-          const binding = "__openclawStandaloneImmutableArtifactIdentity";
-          if (contents.slice(owner.start, owner.end).includes(binding)) {
-            throw new Error(`Duplicate standalone fingerprint adaptation in ${filename}`);
-          }
-          edits.push([
-            owner.body.start + 1,
-            owner.body.start + 1,
-            `\nconst ${binding} = globalThis.__openclawStandaloneFingerprintArtifact(${parameter});\nif (${binding} !== undefined) return ${binding};\n`,
-          ]);
-        }
+      for (const owner of captureOwners) {
+        const [{ callee }] = captureCalls(owner);
+        edits.push([
+          callee.start,
+          callee.end,
+          `globalThis.__openclawStandaloneCaptureOperationArtifact.bind(null, ${contents.slice(callee.start, callee.end)})`,
+        ]);
       }
       let transformed = contents;
       for (const [start, end, replacement] of edits.toSorted((left, right) => right[0] - left[0])) {

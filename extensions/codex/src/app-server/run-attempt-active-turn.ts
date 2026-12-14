@@ -95,6 +95,7 @@ export function activateCodexAttemptTurn(
   } = turnRuntime;
   const { emitExecutionPhaseOnce, emitLifecycleStart, maybeAnnounceFastModeAutoOff } = lifecycle;
   const activeTurnId = turn.turn.id;
+  let stepInputs: typeof attemptTools.toolState.consumedUserMessages;
   const { thread } = resourceState;
   const runtimeModelSelection =
     thread.preserveNativeModel && thread.model && thread.modelProvider
@@ -147,7 +148,7 @@ export function activateCodexAttemptTurn(
               }),
           })
       : undefined;
-  const progressCardTool = toolBridge.availableTools.find((tool) => tool.name === "progress_card");
+  const progressCardTool = toolBridge.callableTools.find((tool) => tool.name === "progress_card");
   let nativePlanUpdateOrdinal = 0;
   const prepareNativeMcpAppResultDetails = createCodexNativeMcpAppResultDetailsPreparer({
     client: resourceState.client,
@@ -171,7 +172,10 @@ export function activateCodexAttemptTurn(
     {
       agentHookContext: hookContext,
       codexRuntime: readCodexRuntimeUpdateFacts(resourceState.client),
-      onResponseObserved,
+      onResponseObserved: (response) => {
+        stepInputs = undefined;
+        onResponseObserved?.(response);
+      },
       hasDeliveredFinalSourceReply: () => toolBridge.telemetry.finalSourceReplyDelivered === true,
       initialContextTokens: connection.mutable.startupContextTokens,
       nativePostToolUseRelayEnabled:
@@ -180,7 +184,7 @@ export function activateCodexAttemptTurn(
       asyncUserMessageAllowed:
         params.disableTools !== true &&
         (params.toolsAllow === undefined ||
-          toolBridge.availableTools.some((tool) => tool.name === "message")),
+          toolBridge.callableTools.some((tool) => tool.name === "message")),
       onAsyncDelivery: async (delivery) => {
         return await codexTranscriptMirrorRuntime.deliverAsyncMessageBestEffort({
           params: projectionParams.onBlockReply
@@ -353,7 +357,7 @@ export function activateCodexAttemptTurn(
       // Model input carries the steer's inbound context like turn/start; the
       // transcript message and image references stay the user text alone.
       const inputText = prependCurrentInboundContext(text, options.currentInboundContext);
-      const attachmentNote = await connection.prepareInputAttachments({
+      const attachment = await connection.prepareInputAttachments({
         maxChars: Math.max(0, CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - inputText.length - 2),
         turn: {
           media: options.media,
@@ -382,10 +386,14 @@ export function activateCodexAttemptTurn(
         userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
       });
       return {
-        input: buildCodexUserInput(
-          attachmentNote ? `${inputText}\n\n${attachmentNote}` : inputText,
-          result.images,
-        ),
+        attachmentNote: attachment?.required ? undefined : attachment?.text,
+        buildInput: () => {
+          const currentText = prependCurrentInboundContext(text, options.currentInboundContext);
+          return buildCodexUserInput(
+            attachment?.required ? `${currentText}\n\n${attachment.text}` : currentText,
+            result.images,
+          );
+        },
         message: {
           ...source,
           role: "user",
@@ -400,6 +408,16 @@ export function activateCodexAttemptTurn(
             : {}),
         },
       };
+    },
+    onConsumed: (items) => {
+      stepInputs ??= [];
+      for (const item of items) {
+        const message = item.userTurnTranscriptRecorder?.getPersistedMessage?.();
+        if (message && (item.isInboundUserReply ?? item.isInboundUserMessage) !== false) {
+          stepInputs.push(message);
+        }
+      }
+      attemptTools.toolState.consumedUserMessages = stepInputs;
     },
     beforeSubmit: async (items) => {
       // User input owns transcript custody before dispatch. Internal guidance
@@ -551,6 +569,7 @@ export function activateCodexAttemptTurn(
     kind: "embedded" as const,
     runId: params.runId,
     terminalReplyExpectation: params.terminalReplyExpectation,
+    supportsUserReplyPromotion: true,
     startedAtMs: params.startedAtMs,
     toolAuthorityFingerprint: params.toolAuthorityFingerprint,
     supportsCrossProfileSteering: true,

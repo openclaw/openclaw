@@ -23,7 +23,7 @@ export default {
       filesCount: "{count} files",
       citationCount: "{count} citation",
       citationsCount: "{count} citations",
-      sourceFileUnavailable: "Source file unavailable",
+      sourceFileUnavailable: "Source not verified",
       line: "line {line}",
       lines: "lines {from}–{to}",
       showLess: "Show less",
@@ -55,15 +55,14 @@ export default {
       viewing: "Viewing {agent}’s knowledge.",
       otherStoreTitle: "This link belongs to a different knowledge store",
       otherStoreBody:
-        "The selected agent no longer uses the store named in this link. No page from another store has been opened.",
+        "Nothing from the linked store was opened. Select Open current store to go to this agent’s store.",
       openCurrentStore: "Open current store",
       refreshFailed: "Couldn’t refresh Knowledge.",
       reconnecting: "Reconnecting…",
       offline: "Offline",
-      unreachableRetrying:
-        "Couldn’t reach the vault. Showing the last readable view, checked at {time}. Retrying.",
+      unreachableRetrying: "Disconnected from the Gateway. Last store check: {time}.",
       unknownTime: "an unknown time",
-      unreachable: "Couldn’t reach the vault. Reconnect to read your agent’s knowledge.",
+      unreachable: "OpenClaw isn’t connected to the Gateway.",
       storeChanged: "{agent}’s knowledge store changed to {store}. Showing it now.",
       storeChangedLink:
         "{agent}’s knowledge store changed to {store}. This link still points to the original store.",
@@ -84,7 +83,7 @@ export default {
       noExactMatch: "No page is named exactly “{query}”.",
       allTextFor: "Search all text for “{query}” · ranked",
       emptyBody: "Enter a name or a few words to search all saved text.",
-      invalidDates: "Invalid date range",
+      invalidDates: "Check the search dates",
       failed: "Couldn’t search knowledge",
       changed: "Knowledge changed",
       changedBody: "Run the search again to restart from the current snapshot.",
@@ -94,7 +93,8 @@ export default {
       hitOpeningExcerpt: "Opening excerpt · revision {revision} · {path}",
       noMatches: "No matches",
       noMatchesBody: "Try another name or phrase, or browse by type.",
-      pageLimit: "This server can’t page beyond 520 search results. Refine your query to see more.",
+      pageLimit:
+        "OpenClaw shows up to 520 results per search. Narrow your search to focus the results.",
     },
     dates: {
       fields: {
@@ -104,9 +104,9 @@ export default {
         due_at: "Due",
       },
       invalidSince:
-        "Since must be a real YYYY-MM-DD date or ISO timestamp with seconds and an explicit timezone.",
+        "Enter a date for Since (inclusive), like 2026-12-04. For a date and time, include seconds and a time zone, like 2026-12-04T12:00:00Z.",
       invalidUntil:
-        "Until must be a real YYYY-MM-DD date or ISO timestamp with seconds and an explicit timezone.",
+        "Enter a date for Until (inclusive), like 2026-12-04. For a date and time, include seconds and a time zone, like 2026-12-04T12:00:00Z.",
       sinceAfterUntil: "Since can’t be after Until.",
       label: "Search date filters",
       field: "Date field",

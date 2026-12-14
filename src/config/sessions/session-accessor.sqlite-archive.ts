@@ -319,10 +319,11 @@ export function prepareSqliteColdArchiveBatch(
   input: Extract<SqliteArchiveOperation, { operation: "cold-prepare" }>["input"],
   assertCurrent: () => void,
   signal: AbortSignal,
+  commitGate: SharedArrayBuffer,
 ) {
   return withSqliteTranscriptArchiveSession(input.databaseOptions, async () => {
     const result = await runScopedSqliteArchiveOperation(
-      { operation: "cold-prepare", input },
+      { operation: "cold-prepare", input, commitGate },
       createSqliteTranscriptArchiveWorker,
       (run) =>
         runExclusiveSqliteTranscriptArchiveWorker(() => {

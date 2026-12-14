@@ -42,13 +42,17 @@ type LogicalSession = {
   runtimeGeneration: number;
 };
 export type RelaySessionClient = {
-  socket: { send: (data: string) => void };
+  socket: { readonly bufferedAmount: number; send: (data: string) => void };
   sessions: Map<string, LogicalSession>;
 };
 
 // Cleanup must not wait for a hung body read/evaluation. After one second the
 // native owner detaches even if cleanup is incomplete; detach can resume unseen requests.
 const SESSION_RETIREMENT_MS = 1_000;
+// Nested CDP envelopes re-encode their message at every non-flat ancestor.
+// Keep that generated traffic small without lowering the flat CDP payload limit.
+const MAX_NESTED_MESSAGE_BYTES = 2 * 1024 * 1024;
+const MAX_CLIENT_BUFFERED_BYTES = 8 * 1024 * 1024;
 
 /** Owns physical debugger lifetimes and their per-connection logical sessions. */
 export class RelaySessionOwner {
@@ -178,25 +182,49 @@ export class RelaySessionOwner {
     this.parentEvent(session, "Target.attachedToTarget", params);
   }
 
-  private deliver(
-    session: LogicalSession,
-    payload: Record<string, unknown>,
-    flatId = session.id,
-  ): void {
-    if (session.parent && !session.flat) {
-      const message = flatId === session.id ? payload : { ...payload, sessionId: flatId };
-      this.deliver(session.parent, {
-        method: "Target.receivedMessageFromTarget",
-        params: {
-          sessionId: session.id,
-          targetId: session.physical.nativeTargetId,
-          message: JSON.stringify(message),
-        },
-      });
-    } else if (session.parent) {
-      this.deliver(session.parent, payload, flatId);
-    } else {
-      session.client.socket.send(JSON.stringify({ ...payload, sessionId: flatId }));
+  private deliver(session: LogicalSession, payload: Record<string, unknown>): void {
+    const socket = session.client.socket;
+    try {
+      if (socket.bufferedAmount >= MAX_CLIENT_BUFFERED_BYTES) {
+        throw new Error("CDP client exceeded the relay output budget");
+      }
+      let nested = false;
+      let current = session;
+      let outgoing = payload;
+      let flatId = session.id;
+      while (current.parent) {
+        if (!current.flat) {
+          const message = JSON.stringify(
+            flatId === current.id ? outgoing : { ...outgoing, sessionId: flatId },
+          );
+          if (Buffer.byteLength(message) > MAX_NESTED_MESSAGE_BYTES) {
+            throw new Error("Nested CDP message exceeded the relay output budget");
+          }
+          outgoing = {
+            method: "Target.receivedMessageFromTarget",
+            params: {
+              sessionId: current.id,
+              targetId: current.physical.nativeTargetId,
+              message,
+            },
+          };
+          flatId = current.parent.id;
+          nested = true;
+        }
+        current = current.parent;
+      }
+      const message = JSON.stringify({ ...outgoing, sessionId: flatId });
+      if (nested && Buffer.byteLength(message) > MAX_NESTED_MESSAGE_BYTES) {
+        throw new Error("Nested CDP message exceeded the relay output budget");
+      }
+      socket.send(message);
+    } catch (error) {
+      // A missing event would leave navigation interception on stale state.
+      // End the physical attachment through its existing ordered cleanup owner.
+      if (!session.physical.active.signal.aborted) {
+        this.report(error);
+        void this.retireAttachment(session.physical.rootSessionId).catch(this.report);
+      }
     }
   }
 

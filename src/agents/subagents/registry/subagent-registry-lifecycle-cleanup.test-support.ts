@@ -34,8 +34,7 @@ function capturePostimage(entry: SubagentRunRecord) {
 export function registerCleanupBurstAuthorityTest({
   createRunEntry,
   createLifecycleController,
-  waitForLifecycleState,
-}: fixtures.LifecycleTestDrivers) {
+}: Pick<fixtures.LifecycleTestDrivers, "createRunEntry" | "createLifecycleController">) {
   it("bounds a cleanup burst while retaining admitted work when admission closes", async () => {
     rootWork.resetGatewayWorkAdmission();
     const joinCleanup = observeRootWork();
@@ -48,10 +47,14 @@ export function registerCleanupBurstAuthorityTest({
       }),
     );
     const runs = new Map(entries.map((entry) => [entry.runId, entry]));
+    const announcesStarted = createDeferredCore();
     const gate = createDeferredCore();
     const started: string[] = [];
     const announce = vi.fn(
       async (_params: Parameters<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>[0]) => {
+        if (announce.mock.calls.length === 2) {
+          announcesStarted.resolve();
+        }
         await gate.promise;
         return "delivered" as const;
       },
@@ -76,10 +79,8 @@ export function registerCleanupBurstAuthorityTest({
       for (const entry of entries) {
         expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
       }
-      await waitForLifecycleState(() => expect(announce).toHaveBeenCalledTimes(2));
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
+      await announcesStarted.promise;
+      expect(announce).toHaveBeenCalledTimes(2);
       expect(started).toEqual(entries.slice(0, 2).map((entry) => entry.childSessionKey));
       expect(rootWork.getActiveGatewayRootWorkCount()).toBe(entries.length);
       rootWork.markGatewayRestartDraining();

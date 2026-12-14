@@ -128,7 +128,8 @@ export async function startGatewayRestartProvider(
     if (index < expected.execs && outputs.length === 0 && !issuedExecs.has(index)) {
       issuedExecs.add(index);
       // Replace the shell so the returned PID also owns the long-lived fixture process.
-      const args = JSON.stringify({ command: "exec sleep 3600", background: true });
+      // pty keeps the service ordinary; a durable one would survive the restart.
+      const args = JSON.stringify({ command: "exec sleep 3600", background: true, pty: true });
       const item = {
         type: "function_call",
         id: `fc_exec_${index}`,

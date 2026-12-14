@@ -31,6 +31,7 @@ import {
   createApplicationUpdateOverlays,
   type ApplicationUpdateOverlayHooks,
 } from "./overlays-updates.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 
 export function createApplicationOverlays(
   gateway: ApplicationGateway,
@@ -462,7 +463,7 @@ export function createApplicationOverlays(
       if (!pairing) {
         let feature: PairingModule;
         try {
-          feature = await import("./overlays-pairing.ts");
+          feature = await retryControlUiImport(() => import("./overlays-pairing.ts"));
         } catch (error) {
           if (canOpen()) {
             showToast({ severity: "error", message: formatUiError(error) });

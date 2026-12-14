@@ -22,8 +22,6 @@ export function createUpdatesViewProps(overrides: UpdatesViewOverrides = {}): Up
     configObject: { update: { channel: "stable", auto: { enabled: false } } },
     gatewayVersion: "2026.8.1",
     controlUiCommit: "0123456789abcdef0123456789abcdef01234567",
-    controlUiCommitAt: "1970-01-01T00:00:00.000Z",
-    controlUiBuiltAt: "1970-01-01T00:00:00.000Z",
     connected: true,
     configBusy: false,
     canAdmin: true,
@@ -70,14 +68,18 @@ export function createUpdatesViewProps(overrides: UpdatesViewOverrides = {}): Up
       updateCampaignStatusHydrated: true,
       updateReconciliationPending: false,
       updateRunAcknowledged: false,
+      updateRunRestartScheduled: false,
+      updateRunLive: false,
       controlUiRefreshRequired: false,
       ...overrides.update,
     },
   };
 }
 
+type UpdatesPageProps = Parameters<typeof Updates>[0];
+
 export function createUpdatesViewDom() {
-  const [current, publish] = createSignal<UpdatesViewProps | undefined>(undefined, {
+  const [current, publish] = createSignal<UpdatesPageProps | undefined>(undefined, {
     equals: false,
   });
   const view = mountSolid(() =>
@@ -99,9 +101,21 @@ export function createUpdatesViewDom() {
         ?.closest<HTMLElement>(".settings-row"),
       `Missing settings row: ${title}`,
     );
+  /** The timeline's first event: the current state and its actions. */
+  const now = () =>
+    expectDefined(
+      view.container.querySelector<HTMLElement>(".updates-timeline > .updates-event"),
+      "Missing current update state",
+    );
+  const button = (label: string, root: ParentNode = view.container) =>
+    [...root.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
   return {
     container: view.container,
     row,
+    now,
+    button,
     automaticUpdatesControl: () => {
       const automaticRow = row("Automatic updates");
       return {
@@ -112,7 +126,7 @@ export function createUpdatesViewDom() {
         ),
       };
     },
-    mountUpdates: (props: UpdatesViewProps) => {
+    mountUpdates: (props: UpdatesPageProps) => {
       publish(props);
       flush();
     },

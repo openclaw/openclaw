@@ -38,7 +38,7 @@ import {
   defaultProgramArguments,
 } from "./launchd-install.test-support.js";
 import { isLaunchAgentOperatorDisabled } from "./launchd-operator-disable.js";
-import { LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
+import { decodeLaunchdPlistMetadata, LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
 import * as launchdRuntime from "./launchd-runtime.js";
 import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
@@ -180,6 +180,24 @@ describe("launchd bootstrap repair", () => {
     expect(state.files.get(ENV_FILE)).toContain(secret);
   });
 
+  it("starts an unloaded demand-only job without opting it into login startup or respawn", async () => {
+    setLegacyGatewayLaunchAgentPlist(PLIST, [
+      "<key>RunAtLoad</key><false/>",
+      "<key>KeepAlive</key><false/>",
+    ]);
+    Object.assign(state, {
+      serviceLoaded: false,
+      serviceRunning: false,
+      bootstrapStartsService: false,
+    });
+    await expect(repairLaunchAgentBootstrap({ env: ENV })).resolves.toMatchObject({ ok: true });
+    expect(state.serviceRunning).toBe(true);
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
+  });
+
   const repaired = { ok: true, status: "already-loaded" } as const;
   const missingDomain = "Could not find domain for user gui: 999999";
   const kickstartDenied = "launchctl kickstart failed: permission denied";
@@ -298,6 +316,58 @@ describe("launchd uninstall", () => {
 });
 
 describe("launchd install", () => {
+  it("rebinds a running demand-only Gateway without enabling login startup or respawn", async () => {
+    const programArguments = ["/usr/bin/node", "/openclaw/dist/index.js", "gateway"];
+    setLegacyGatewayLaunchAgentPlist(
+      PLIST,
+      ["<key>RunAtLoad</key><false/>", "<key>KeepAlive</key><false/>"],
+      programArguments,
+    );
+    Object.assign(state, {
+      bootstrapStartsService: false,
+      bootstrapCode: 5,
+      bootstrapError: "Bootstrap failed: 5: Input/output error",
+      bootstrapLoadsServiceOnFailure: true,
+      bootstrapTransient: true,
+    });
+
+    await installLaunchAgent({ ...defaultLaunchAgentFixture(ENV), programArguments });
+
+    expect(launchctlCommandNames().filter((name) => name === "bootstrap")).toHaveLength(1);
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      ProgramArguments: programArguments,
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
+    expect(state.serviceRunning).toBe(true);
+  });
+
+  it.each(["replacement", "idle replacement", "same command", "wrong directory"] as const)(
+    "accepts a duplicate bootstrap only for the requested replacement (%s)",
+    async (scenario) => {
+      const programArguments = ["/usr/bin/node", "/new/dist/index.js", "gateway"];
+      setGatewayPlist(scenario === "same command" ? programArguments : PREVIOUS_ARGS);
+      const idle = scenario === "idle replacement";
+      Object.assign(state, {
+        serviceRunning: !idle,
+        bootstrapStartsService: !idle,
+        bootstrapCode: 5,
+        bootstrapError: idle ? BOOTSTRAP_EXISTS : "Bootstrap failed: 5: Input/output error",
+        bootstrapLoadsServiceOnFailure: true,
+        bootstrapTransient: true,
+      });
+      await installLaunchAgent({
+        ...defaultLaunchAgentFixture(ENV),
+        programArguments,
+        workingDirectory: scenario === "wrong directory" ? "/new" : undefined,
+      });
+      expect(launchctlCommandNames().filter((name) => name === "bootstrap")).toHaveLength(
+        scenario === "replacement" || idle ? 1 : 2,
+      );
+      expect(state.serviceRunning).toBe(!idle);
+    },
+  );
+
   it("aborts before mutation with ambiguous supervision", async () => {
     const previous = setGatewayPlist(PREVIOUS_ARGS);
     state.printError = "launchctl print permission denied";

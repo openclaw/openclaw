@@ -58,6 +58,7 @@ export async function createCanonicalForkFixture(params: {
   agentDir: string;
   config: OpenClawConfig;
   loading?: "searchable" | "direct";
+  directToolEndpoint?: string;
   codexPlugins?: CodexPluginConfig["codexPlugins"];
   desktopGenerationFingerprint?: string;
   senderIsOwner?: boolean;
@@ -86,6 +87,9 @@ export async function createCanonicalForkFixture(params: {
     params.loading === "direct" ? "paginated" : "legacy",
     params.desktopGenerationFingerprint,
   );
+  if (params.directToolEndpoint) {
+    native.effectiveConfig.openai_base_url = params.directToolEndpoint;
+  }
   native.source.thread.source = "cli";
   await native.persist(native.source);
   const pluginConfig: CodexPluginConfig = {
@@ -96,6 +100,7 @@ export async function createCanonicalForkFixture(params: {
     appServer: {
       command: process.execPath,
       args: ["app-server"],
+      ...(params.directToolEndpoint ? { directToolEndpoints: [params.directToolEndpoint] } : {}),
       approvalsReviewer: "user",
     },
   };

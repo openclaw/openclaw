@@ -214,7 +214,11 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
       let validUntil: number | undefined;
       let committed = writes.length === 0;
       const publication = writes.length
-        ? beginPluginStatePublication(() => context.admission.identity.key)
+        ? beginPluginStatePublication(
+            () => context.admission.identity.key,
+            undefined,
+            writes.map(({ pluginId, namespace }) => ({ pluginId, namespace })),
+          )
         : undefined;
       try {
         if (prior) {

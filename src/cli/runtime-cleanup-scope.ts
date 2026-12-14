@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import "../plugins/plugin-source-capture-context.js";
 import { isMainThread } from "node:worker_threads";
-import type { AgentHarness } from "../agents/harness/types.js";
+import type { AgentHarnessImplementation } from "../agents/harness/types.js";
 import { PREPARED_MODEL_RUNTIME_LIFETIMES_KEY } from "../agents/prepared-model-runtime.types.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { closePostgresPool } from "../infra/postgres-sync/pool-state.js";
@@ -26,7 +26,7 @@ import {
 
 export type CliHarnessCleanup = {
   scheduler: GatewayScheduler;
-  harnesses: Map<AgentHarness, () => Promise<void>>;
+  harnesses: Map<AgentHarnessImplementation, () => Promise<void>>;
   registries: Set<PluginRegistry>;
   /** Captured before dispatch so source replacement cannot invalidate cleanup. */
   closeSkillsWatchers: () => Promise<void>;
@@ -153,7 +153,7 @@ export async function withCliCommandCleanup<T>(
 
 export function retainCliRegistryHarnesses(
   registry: PluginRegistry,
-  dispose: (harness: AgentHarness) => Promise<void>,
+  dispose: (harness: AgentHarnessImplementation) => Promise<void>,
   retain: () => (() => void | Promise<void>) | undefined,
 ): void {
   const current = scope.getStore();

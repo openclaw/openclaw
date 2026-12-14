@@ -350,9 +350,15 @@ export function createSlackReplyDeliveryPlan(params: {
     startId: params.messageTs,
     hasReplied: params.hasRepliedRef.value,
   });
+  const currentReplyReference = () => {
+    if (params.hasRepliedRef.value) {
+      replyReference.markSent();
+    }
+    return replyReference;
+  };
   return {
-    peekThreadTs: () => replyReference.peek(),
-    nextThreadTs: () => replyReference.use(),
+    peekThreadTs: () => currentReplyReference().peek(),
+    nextThreadTs: () => currentReplyReference().use(),
     markSent: () => {
       replyReference.markSent();
       params.hasRepliedRef.value = replyReference.hasReplied();

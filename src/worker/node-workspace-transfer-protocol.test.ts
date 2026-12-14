@@ -26,13 +26,18 @@ const git = (cwd: string, args: string[], input?: string) =>
     );
     child.stdin?.end(input);
   });
-const exportHistory = async (root: string, baseCommit: string, packPath: string) =>
+const exportHistory = async (
+  root: string,
+  baseCommit: string,
+  packPath: string,
+  env?: NodeJS.ProcessEnv,
+) =>
   JSON.parse(
     (
       await run(
         process.execPath,
         ["-e", NODE_WORKSPACE_GIT_HISTORY_SCRIPT, root, baseCommit, packPath],
-        { encoding: "utf8" },
+        { encoding: "utf8", env },
       )
     ).stdout,
   );
@@ -59,6 +64,28 @@ const layouts = [
   { format: "sha1", clone: (sourcePath: string) => ["--", sourcePath] },
   { format: "sha256", clone: partialClone },
 ] as const;
+
+it("exports history without selecting a checkout-local Git executable", async () => {
+  await withTempDir("openclaw-git-history-executable-", async (dir) => {
+    const base = await source(dir, "sha1");
+    await fs.writeFile(path.join(base.root, "file.txt"), "worker");
+    await git(base.root, ["commit", "--quiet", "-am", "worker"]);
+    const headCommit = await git(base.root, ["rev-parse", "HEAD"]);
+    if (process.platform === "win32") {
+      await fs.copyFile(process.execPath, path.join(base.root, "git.exe"));
+    } else {
+      await fs.writeFile(path.join(base.root, "git"), "#!/bin/sh\nexit 86\n", { mode: 0o700 });
+    }
+    const packPath = path.join(dir, "result.pack");
+    await expect(
+      exportHistory(base.root, base.baseCommit, packPath, {
+        ...process.env,
+        PATH: `.${path.delimiter}${process.env.PATH ?? ""}`,
+      }),
+    ).resolves.toEqual({ baseCommit: base.baseCommit, headCommit, descendsFromBase: true });
+    expect((await fs.stat(packPath)).size).toBeGreaterThan(0);
+  });
+});
 
 it.each(layouts)("exports $format worker history from a standalone checkout", async (layout) => {
   const { format, clone } = layout;

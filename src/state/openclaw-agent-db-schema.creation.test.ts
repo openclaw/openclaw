@@ -14,12 +14,15 @@ import type { DB } from "./openclaw-agent-db.generated.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { hashSqliteSchema } from "./sqlite-schema-shape.test-support.js";
 
+const freshSchemaSql = `${OPENCLAW_AGENT_SCHEMA_SQL}
+  ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER;`;
+
 describe("fresh agent schema admission", () => {
   it("also creates the canonical schema on an independently managed connection", () => {
     const { DatabaseSync } = requireNodeSqlite();
     using database = new DatabaseSync(":memory:");
     using canonical = openNodeSqliteDatabase(":memory:");
-    canonical.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+    canonical.exec(freshSchemaSql);
     ensureOpenClawAgentSchema(database, "fresh", ":memory:");
     expect(hashSqliteSchema(database)).toBe(hashSqliteSchema(canonical));
     expect(() => assertCanonicalSessionValidationSchema(database)).not.toThrow();
@@ -28,7 +31,7 @@ describe("fresh agent schema admission", () => {
   it("installs the complete canonical schema once and invalidates its proof after DDL", () => {
     using database = openNodeSqliteDatabase(":memory:");
     using canonical = openNodeSqliteDatabase(":memory:");
-    canonical.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+    canonical.exec(freshSchemaSql);
     const exec = vi.spyOn(database, "exec");
     try {
       const admissionReads = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
@@ -47,11 +50,14 @@ describe("fresh agent schema admission", () => {
         OPENCLAW_AGENT_SCHEMA_VERSION,
       );
       expect(
-        database.prepare("SELECT role, agent_id, schema_version FROM schema_meta").get(),
+        database
+          .prepare("SELECT role, agent_id, schema_version, min_reader FROM schema_meta")
+          .get(),
       ).toEqual({
         role: "agent",
         agent_id: "fresh",
         schema_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+        min_reader: 45,
       });
 
       const observed = observeHostDataSql();

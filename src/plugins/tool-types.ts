@@ -138,6 +138,7 @@ type OpenClawPluginToolContextBase = {
   memoryAudience?: MemoryAudience;
   /** Stable identity for one provider-owned pre-compaction flush cycle. */
   memoryFlush?: { flushId: string };
+  resolveUserMessageExcerpt?: (excerpt: string) => string | undefined;
   /** Rejects a retained audience after any captured session incarnation changes. */
   assertMemoryAudienceCurrent?: () => void;
   /**

@@ -99,7 +99,10 @@ async function clearPluginSessionStores(params: {
       params.failures.push({
         pluginId: params.pluginId ?? "plugin-host",
         hookId: "session-store",
-        error,
+        error: new Error(
+          `Cleanup incomplete for agent ${target.agentId}: ${formatErrorMessage(error)}`,
+          { cause: error },
+        ),
       });
     }
   }
@@ -420,9 +423,12 @@ export function createPluginHostRegistryRetirement(params: {
             skipPersistentSessionState: params.skipPersistentSessionState,
           });
           for (const failure of result.failures) {
-            log.warn(
-              `Plugin ${failure.pluginId} cleanup failed (${failure.hookId}): ${formatErrorMessage(failure.error)}`,
-            );
+            const message = `Plugin ${failure.pluginId} cleanup failed (${failure.hookId}): ${formatErrorMessage(failure.error)}`;
+            if (failure.hookId === "session-store") {
+              log.error(message);
+            } else {
+              log.warn(message);
+            }
           }
         }
       : undefined;

@@ -40,7 +40,7 @@ import {
   type WebPushMutationGuard,
 } from "./push-web-store.js";
 
-type WebPushSendResult = {
+export type WebPushSendResult = {
   ok: boolean;
   subscriptionId: string;
   statusCode?: number;
@@ -66,6 +66,7 @@ export {
 };
 export type { BoundWebPushSubscription } from "./push-web-store.js";
 export {
+  getWebPushEventBindings,
   deleteWebPushApprovalDeliveryTargets,
   listTerminalWebPushApprovalDeliveryIds,
   listWebPushApprovalDeliveryTargets,

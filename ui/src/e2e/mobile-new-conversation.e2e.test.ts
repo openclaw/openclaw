@@ -154,7 +154,9 @@ suite.define(() => {
         }
       };
       await composer.fill("");
-      expect(await page.locator(".new-session-page__start-submit").isDisabled()).toBe(true);
+      const talk = surface.getByRole("button", { name: "Tap to talk", exact: true });
+      await expect.poll(() => talk.isVisible()).toBe(true);
+      expect(await talk.isEnabled()).toBe(true);
       await capture("empty");
       await page.locator("#new-session-where-trigger").tap();
       const destination = page.locator("#new-session-where-popover");

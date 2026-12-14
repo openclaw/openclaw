@@ -38,10 +38,17 @@ const announceDeliveryMocks = vi.hoisted(() => ({
 const sessionMocks = vi.hoisted((): { entry: SessionEntry } => ({
   entry: { sessionId: "media-requester", updatedAt: 1 },
 }));
+const transcriptMocks = vi.hoisted(() => ({ events: [] as unknown[] }));
 const announce = announceDeliveryMocks.deliverSubagentAnnouncement;
 const mediaTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 vi.mock("../subagents/announce/subagent-announce-delivery.js", () => announceDeliveryMocks);
+// mock-isolation: Keep the session database outside this routing fixture.
+vi.mock("../../config/sessions/session-transcript-hydration.js", () => ({
+  prepareSessionTranscriptHydration: () => ({
+    readRecentActiveEvents: async () => transcriptMocks.events,
+  }),
+}));
 // mock-isolation: Keep the session database outside this routing fixture.
 vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
   readSessionEntryReadOnlyInWorker: async (_scope: unknown, assertCurrent: () => void) => {
@@ -78,6 +85,7 @@ afterEach(() => {
   vi.useRealTimers();
   resetAgentEventsForTest();
   sessionMocks.entry = { sessionId: "media-requester", updatedAt: 1 };
+  transcriptMocks.events = [];
 });
 
 function expectReplyInstruction(required: string[]) {
@@ -217,6 +225,42 @@ it("wakes the original conversation with generated attachments and visible-reply
   await expect(musicGenerationTaskLifecycle.wakeTaskCompletion(completed)).resolves.toEqual({
     status: "permanent_failure",
   });
+  expect(announce).toHaveBeenCalledOnce();
+});
+it("settles without a second send when the message tool already delivered the media", async () => {
+  const path = "/tmp/generated-sent.png";
+  transcriptMocks.events = [
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        openclawDelivery: { mediaUrls: [`file://${path}`] },
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true },
+      },
+    },
+  ];
+  await expect(
+    imageGenerationTaskLifecycle.wakeTaskCompletion(
+      completion("image", `Generated an image.\nMEDIA:${path}`, [path]),
+    ),
+  ).resolves.toEqual({ status: "delivered" });
+  expect(announce).not.toHaveBeenCalled();
+});
+it("still wakes the requester after a nonfinal message-tool media send", async () => {
+  const path = "/tmp/generated-preview-sent.png";
+  transcriptMocks.events = [
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        openclawDelivery: { mediaUrls: [path] },
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+      },
+    },
+  ];
+  await imageGenerationTaskLifecycle.wakeTaskCompletion(
+    completion("image", `Generated an image.\nMEDIA:${path}`, [path]),
+  );
   expect(announce).toHaveBeenCalledOnce();
 });
 it("admits the exact successful image outputs, not paths from completion text or media URLs", async () => {

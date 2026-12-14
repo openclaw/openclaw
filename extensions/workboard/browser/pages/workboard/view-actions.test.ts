@@ -189,12 +189,7 @@ describe("WorkboardView", () => {
     expect(state.bulkDialog?.cardIds).toEqual([second.id]);
     expect(state.bulkResult).toEqual({ completed: 1, total: 2 });
     renderView();
-    await waitForFast(() => {
-      const errorToast = container.querySelector("openclaw-workboard-toast:not([hidden])");
-      expect(errorToast?.querySelector('[role="alert"]')?.textContent).toContain(
-        "Applied to 1 of 2 cards. Second card update rejected",
-      );
-    });
+    expect(state.error).toContain("Applied to 1 of 2 cards. Second card update rejected");
     requireButton(container, "Apply changes").click();
     await vi.waitFor(() => expect(state.bulkSaving).toBe(false));
     expect(request.mock.calls).toEqual(
@@ -714,7 +709,9 @@ describe("WorkboardView", () => {
     );
     const menu = openCardMenu(expectDefined(childCard, "dependent card"));
     const start = menu.querySelector<HTMLButtonElement>(".workboard-card__start");
-    expect(childCard?.textContent).toContain("1 blocked");
+    expect(childCard?.querySelector(".workboard-card__alert")?.textContent?.trim()).toBe(
+      "Waiting for Finish art pass",
+    );
     expect(start?.disabled).toBe(false);
     expect(start?.getAttribute("aria-label")).toBe("Run default agent");
     requireButton(menu, "View details").click();
@@ -756,7 +753,7 @@ describe("WorkboardView", () => {
       container.querySelector<HTMLElement>('[data-card-id="child"] .workboard-card'),
       "dependent card",
     );
-    expect(childRow.textContent).toContain("1 blocked");
+    expect(childRow.textContent).toContain("Waiting for Parent draft");
     childRow.click();
     renderView();
     const dependencies = expectDefined(

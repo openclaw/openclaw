@@ -19,6 +19,8 @@ export type FeatureOperation = {
   description: string;
   input: TSchema;
   output: TSchema;
+  /** Canonical operation input when the agent tool presents several operations. */
+  direct?: { input: TSchema; output: TSchema };
   tool?: { name: string; label?: string; optional?: boolean };
 };
 

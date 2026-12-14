@@ -25,7 +25,6 @@ export function inspectSharedAuthStoreOwnership(
   );
 }
 
-/** Pre-admission inspection must not pin the runtime's shared-store owner. */
 export function inspectSharedAuthStoreDatabaseTarget(env: NodeJS.ProcessEnv) {
   const ownership = inspectSharedAuthStoreOwnership(
     env,

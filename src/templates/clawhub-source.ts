@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord as isJsonObject } from "@openclaw/normalization-core/record-coerce";
+import { MAX_TEMPLATE_INLINE_PERSONALITY_BYTES } from "../../packages/gateway-protocol/src/template-source-limits.js";
 import { stripFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
 import {
   downloadClawHubPackageArchive,
@@ -235,12 +236,11 @@ export async function readClawHubTemplateDetail(
     }),
   );
   try {
-    const [pkg, release, download, version, security] = await Promise.all([
+    const [pkg, release, download, version] = await Promise.all([
       packagePromise,
       releasePromise,
       downloadPromise,
       versionPromise,
-      securityPromise,
     ]);
     if (release.package?.name !== pkg.name || release.package.family !== "template") {
       throw new ClawHubSourceError(
@@ -270,6 +270,8 @@ export async function readClawHubTemplateDetail(
         artifact: { package: release.package, version, artifact: release.version.artifact },
       },
     );
+    // The audit annotates the rail; it need not hold up verified archive extraction.
+    const security = await securityPromise;
     return {
       ...projectCatalogEntry({ ...pkg, icon: release.version.icon }, params.baseUrl),
       version,
@@ -315,12 +317,16 @@ export async function readClawHubTemplatePreview(
 ): Promise<ClawHubTemplateCatalogPreview> {
   requireTemplateName(params.packageName);
   requireExactVersion(params.version);
-  const detail = await fetchClawHubPackageDetail({ ...params, name: params.packageName });
-  // `@publisher/slug` may name an unscoped package; the artifact binds to the stored name.
+  const request = { ...params, name: params.packageName };
+  const [detail, artifact] = await Promise.all([
+    fetchClawHubPackageDetail(request),
+    fetchClawHubPackageArtifact(request),
+  ]);
   const pkg = requirePublicTemplatePackage(detail, params.packageName);
   const { preview } = await readClawHubTemplateContents(
     { ...params, packageName: pkg.name },
     { kind: params.kind, name: params.name },
+    { artifact },
   );
   if (!preview) {
     throw new ClawHubSourceError(
@@ -333,24 +339,18 @@ export async function readClawHubTemplatePreview(
 
 async function readClawHubTemplateContents(
   params: ClawHubFetchOptions & ClawHubCoordinate,
-  requestedPreview?: Pick<ClawHubTemplateCatalogPreview, "kind" | "name">,
-  prepared?: {
-    download: ClawHubDownloadResult;
+  requestedPreview: Pick<ClawHubTemplateCatalogPreview, "kind" | "name"> | undefined,
+  prepared: {
+    download?: ClawHubDownloadResult;
     artifact: TemplateArtifactResponse;
   },
 ): Promise<{
   contents: ClawHubTemplateCatalogDetail["contents"];
   preview?: ClawHubTemplateCatalogPreview;
 }> {
-  const artifactResponse =
-    prepared?.artifact ??
-    (await fetchClawHubPackageArtifact({
-      ...params,
-      name: params.packageName,
-    }));
-  const expected = readExactTemplateArtifact(artifactResponse, params);
+  const expected = readExactTemplateArtifact(prepared.artifact, params);
   const download =
-    prepared?.download ??
+    prepared.download ??
     (await downloadClawHubPackageArchive({
       name: params.packageName,
       version: params.version,
@@ -396,6 +396,7 @@ async function readClawHubTemplateContents(
           manifest,
           verified.snapshot.bundledSources,
         );
+        let personalityMarkdown: string | undefined;
         const [describedInstructions, describedSkills] = requestedPreview
           ? [instructions, skills]
           : await Promise.all([
@@ -410,6 +411,13 @@ async function readClawHubTemplateContents(
                     rootDir,
                   });
                   const excerpt = toCatalogExcerpt(preview?.content);
+                  if (
+                    instruction.name === "SOUL.md" &&
+                    preview &&
+                    Buffer.byteLength(preview.content) <= MAX_TEMPLATE_INLINE_PERSONALITY_BYTES
+                  ) {
+                    personalityMarkdown = preview.content;
+                  }
                   return { ...instruction, ...(excerpt ? { excerpt } : {}) };
                 }),
               ),
@@ -442,6 +450,7 @@ async function readClawHubTemplateContents(
           ok: true as const,
           value: {
             contents: {
+              ...(personalityMarkdown !== undefined ? { personalityMarkdown } : {}),
               instructions: describedInstructions,
               skills: describedSkills,
               integrations,
@@ -463,7 +472,7 @@ async function readClawHubTemplateContents(
     }
     return extracted.value;
   } finally {
-    if (!prepared) {
+    if (!prepared.download) {
       await download.cleanup();
     }
   }

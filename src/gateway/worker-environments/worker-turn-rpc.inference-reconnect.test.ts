@@ -70,7 +70,7 @@ it.each(["source replacement", "transport refresh"] as const)(
       inference,
       isStopping: () => false,
       now: () => support.testState.nowMs,
-      withLock: (key, task) => locks.enqueue(key, task),
+      withTurnLock: (key, task) => locks.enqueue(key, task),
     });
     let first: ReturnType<typeof rpc.startInference> | undefined;
     let reconnected: ReturnType<typeof rpc.startInference> | undefined;

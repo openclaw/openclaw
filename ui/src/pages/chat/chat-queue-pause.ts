@@ -18,7 +18,6 @@ const parkedRows = new Map<string, ReadonlySet<string>>();
 const IN_FLIGHT = new Set<ChatQueueItem["sendState"]>([
   "submitting",
   "sending",
-  "waiting-reconnect",
   "executing-command",
 ]);
 

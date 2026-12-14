@@ -183,9 +183,11 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
         };
       });
     onTestFinished(() => watchSpy.mockRestore());
+    const maintenance = await observePostReadyStartupMaintenance();
     const started = await startPluginGateway({ hotReloadRecovery });
     server = started.server;
     await server.startupSettled;
+    await maintenance.settled;
     await waitForGatewayStartup(started.port);
     socket = await connectWebchatClient({ port: started.port, scopes: ["operator.admin"] });
     const connected = socket;

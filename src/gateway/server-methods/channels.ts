@@ -257,9 +257,19 @@ export const channelsHandlers: GatewayRequestHandlers = {
       );
       return;
     }
+    const inventories = probe
+      ? undefined
+      : new Map<ChannelPlugin, { accountIds: ReadonlySet<string>; defaultAccountId: string }>();
     const runtime = context.getRuntimeSnapshot({
       channelId: requestedChannel,
       inspectAccounts: false,
+      onAccountInventory: inventories
+        ? (plugin, config, accountIds, defaultAccountId) => {
+            if (config === cfg) {
+              inventories.set(plugin, { accountIds, defaultAccountId });
+            }
+          }
+        : undefined,
     });
     const statusWarnings: string[] = [];
 
@@ -377,19 +387,21 @@ export const channelsHandlers: GatewayRequestHandlers = {
           resolvedAccounts: {},
         };
       }
-      const configuredAccountIds = plugin.config.listAccountIds(cfg);
-      const configuredAccountIdSet = new Set(configuredAccountIds);
+      let inventory = inventories?.get(plugin);
+      if (!inventory) {
+        const accountIds = plugin.config.listAccountIds(cfg);
+        inventory = {
+          accountIds: new Set(accountIds),
+          defaultAccountId: resolveChannelDefaultAccountId({ plugin, cfg, accountIds }),
+        };
+      }
+      const { accountIds: configuredAccountIdSet, defaultAccountId } = inventory;
       const accountIds = [
         ...new Set([
-          ...configuredAccountIds,
+          ...configuredAccountIdSet,
           ...Object.keys(runtime.channelAccounts[channelId] ?? {}),
         ]),
       ];
-      const defaultAccountId = resolveChannelDefaultAccountId({
-        plugin,
-        cfg,
-        accountIds: configuredAccountIds,
-      });
       const resolvedAccounts: Record<string, unknown> = {};
       const { results } = await runTasksWithConcurrency({
         tasks: accountIds.map(

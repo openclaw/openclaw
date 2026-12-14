@@ -567,11 +567,11 @@ export function createOwnerApproval(
     ) {
       const a = attempts.get(id);
       if (!a || a.busy) {
-        return;
+        return null;
       }
       if (a.expires <= now()) {
         expire(id);
-        return;
+        return null;
       }
       const requireLive = () => {
         abort.signal.throwIfAborted();
@@ -612,7 +612,7 @@ export function createOwnerApproval(
                 });
             }
           }
-          return;
+          return null;
         }
         if (!a.code || !a.secret || !a.transcript) {
           throw new Error("Wait for the matching number on both screens.");
@@ -713,7 +713,9 @@ export function createOwnerApproval(
           : detail;
         a.busy = Boolean(a.submissionStarted);
         publish();
+        return { error: failure, uncertain: Boolean(a.submissionStarted), member: a.member };
       }
+      return null;
     },
   };
 }

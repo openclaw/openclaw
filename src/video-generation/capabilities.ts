@@ -96,3 +96,19 @@ export function resolveVideoGenerationModeCapabilities(params: {
     capabilities: undefined,
   };
 }
+
+export function formatUnsupportedVideoReferenceInputError(params: {
+  label: string;
+  inputImageCount: number;
+  inputVideoCount: number;
+}): string | undefined {
+  if (params.inputImageCount > 0 && params.inputVideoCount === 0) {
+    return `${params.label} does not support reference images. Remove the image or choose a video model that supports images.`;
+  }
+  if (params.inputVideoCount === 0) {
+    return undefined;
+  }
+  const visualLabel =
+    params.inputImageCount > 0 ? "images and videos together" : "reference videos";
+  return `${params.label} does not support ${visualLabel}. Remove the reference files or choose a video model that supports them.`;
+}

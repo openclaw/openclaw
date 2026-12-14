@@ -182,7 +182,7 @@ export async function withSettledLocalWorkspace<T>(
     env?: NodeJS.ProcessEnv;
     assertCurrent?: () => void;
     workerAuthority?: WorktreeWorkerAuthority;
-    retireRuntime?: boolean;
+    retireRuntime?: true | "archive";
     restoreSnapshot?: boolean;
     finishRestore?: boolean;
     sessionOwner?: Pick<
@@ -190,13 +190,6 @@ export async function withSettledLocalWorkspace<T>(
       "agentId" | "sessionKey" | "sessionId" | "lifecycleRevision"
     >;
   },
-  operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
-): Promise<T> {
-  return await settleLocalWorkspace(params, operation);
-}
-
-async function settleLocalWorkspace<T>(
-  params: Parameters<typeof withSettledLocalWorkspace>[0],
   operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
 ): Promise<T> {
   const context = captureWorktreeRunEndContext(params.env ?? process.env);
@@ -235,21 +228,24 @@ async function settleLocalWorkspace<T>(
       const { readRegistry } = await import("../../agents/sandbox/registry.js");
       const { prepareSandboxPersistentExecRetirement } =
         await import("../../agents/sandbox/persistent-exec-retirement.js");
-      for (const runtime of (await readRegistry({ path: context.admission.databasePath, env }))
-        .entries) {
-        if (runtime.workspaceDir === reply.row.projection_path) {
-          persistentRetirements.push(
-            await prepareSandboxPersistentExecRetirement({
-              containerName: runtime.containerName,
-              env,
-              assertCurrent: () => {
-                context.admission.assertCurrent();
-                params.assertCurrent?.();
-                params.workerAuthority?.assertCurrent?.();
-              },
-            }),
-          );
-        }
+      for (const runtime of (
+        await readRegistry({
+          path: context.admission.databasePath,
+          env,
+          workspaceDir: reply.row.projection_path,
+        })
+      ).entries) {
+        persistentRetirements.push(
+          await prepareSandboxPersistentExecRetirement({
+            containerName: runtime.containerName,
+            env,
+            assertCurrent: () => {
+              context.admission.assertCurrent();
+              params.assertCurrent?.();
+              params.workerAuthority?.assertCurrent?.();
+            },
+          }),
+        );
       }
     }
   }
@@ -329,7 +325,9 @@ async function settleLocalWorkspace<T>(
                   worktreeId: worktree.id,
                   projectionPath: current.projection_path,
                   projectionRevision: current.revision,
-                  prepareArchive: state.prepareArchive,
+                  ...(params.retireRuntime === "archive" && {
+                    archiveSnapshot: state.archiveSnapshot,
+                  }),
                   canonicalPaths: state.canonicalPaths,
                   resume: quiescence?.resume,
                   synchronizeProjection: () => state.synchronize("projection"),
@@ -347,6 +345,7 @@ async function settleLocalWorkspace<T>(
           );
         },
         {
+          archive: params.retireRuntime === "archive",
           reason: params.retireRuntime
             ? "retirement"
             : params.restoreSnapshot || params.finishRestore

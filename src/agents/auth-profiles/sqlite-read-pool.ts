@@ -175,7 +175,6 @@ export function acquireAuthProfileReadDatabase(
       closeAuthProfileReadDatabase(pendingPath);
     }
   }
-  // Inspection owns its separate image; pooled readers pin the caller's snapshot.
   const releaseSnapshot =
     !inspection && snapshotRoot ? retainSnapshotTempDirectory(snapshotRoot) : undefined;
   let db: DatabaseSync;

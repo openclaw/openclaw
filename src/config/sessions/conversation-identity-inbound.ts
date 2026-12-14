@@ -8,7 +8,11 @@ import {
   normalizeDeliveryContext,
 } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import { buildConversationIdentity, type ConversationIdentity } from "./conversation-identity.js";
+import {
+  buildConversationIdentity,
+  resolveDeliveryConversationKind,
+  type ConversationIdentity,
+} from "./conversation-identity.js";
 import { conversationRouteContextFromMsgContext } from "./conversation-route-context.js";
 import { resolveGroupSessionKey } from "./group.js";
 import { deriveSessionOrigin } from "./metadata.js";
@@ -65,7 +69,7 @@ export function conversationIdentityFromMsgContext(params: {
     accountId: useDirectIngressTarget
       ? (route?.accountId ?? params.ctx.AccountId)
       : (deliveryContext?.accountId ?? route?.accountId ?? params.ctx.AccountId),
-    kind,
+    kind: resolveDeliveryConversationKind(kind, channel, deliveryTarget),
     peerId: routeContext?.peerId ?? deliveryTarget,
     deliveryTarget,
     threadId: useDirectIngressTarget

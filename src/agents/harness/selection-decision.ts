@@ -9,7 +9,11 @@ import { MissingAgentHarnessError } from "./errors.js";
 import type { AgentHarnessPolicy } from "./policy.js";
 import { listRegisteredAgentHarnesses, resolveAgentHarnessOwnerPluginId } from "./registry.js";
 import { buildAgentHarnessSupportContext, resolveAutoAgentHarnessSelection } from "./support.js";
-import type { AgentHarness, AgentHarnessSupportContext } from "./types.js";
+import type {
+  AgentHarness,
+  AgentHarnessImplementation,
+  AgentHarnessSupportContext,
+} from "./types.js";
 
 const log = createSubsystemLogger("agents/harness");
 
@@ -61,7 +65,7 @@ export type AgentHarnessSelectionDecision = {
   candidates: AgentHarnessSelectionCandidate[];
 } & (
   | { builtIn: true; harness?: never; ownerPluginId?: never }
-  | { builtIn: false; harness: AgentHarness; ownerPluginId: string }
+  | { builtIn: false; harness: AgentHarnessImplementation; ownerPluginId: string }
 );
 
 /** Reads delivery policy from the same validated decision used for execution. */
@@ -90,7 +94,7 @@ export function resolveAgentHarnessSelectionDecision(
   const policy = availability.policy;
   const finishSelection = (
     selectedReason: AgentHarnessSelectionDecision["selectedReason"],
-    harness?: AgentHarness,
+    harness?: AgentHarnessImplementation,
     selectedPolicy = policy,
   ) =>
     buildAgentHarnessSelectionDecision({
@@ -178,7 +182,9 @@ export function resolveAgentHarnessSelectionDecision(
   });
 }
 
-function listHarnessCandidates(harnesses: AgentHarness[]): AgentHarnessSelectionCandidate[] {
+function listHarnessCandidates(
+  harnesses: readonly Pick<AgentHarness, "id" | "label" | "pluginId">[],
+): AgentHarnessSelectionCandidate[] {
   return harnesses.map((harness) => ({
     id: harness.id,
     label: harness.label,
@@ -187,7 +193,7 @@ function listHarnessCandidates(harnesses: AgentHarness[]): AgentHarnessSelection
 }
 
 export function buildAgentHarnessSelectionDecision(params: {
-  harness?: AgentHarness;
+  harness?: AgentHarnessImplementation;
   policy: AgentHarnessPolicy;
   selectedReason: AgentHarnessSelectionDecision["selectedReason"];
   candidates: AgentHarnessSelectionCandidate[];

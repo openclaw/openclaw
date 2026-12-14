@@ -5,9 +5,10 @@ import type { SessionCreatedActor } from "../../config/sessions/session-entry-pr
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
+import { resolveScheduledPrincipal } from "../execution-context.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
-import { normalizeCronScriptPayload } from "../script-payload.js";
+import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
 import { createCronSourceIdentity } from "../source-schedule.js";
 import { normalizeCronStaggerMs, resolveDefaultCronStaggerMs } from "../stagger.js";
 import {
@@ -27,9 +28,11 @@ import type {
 import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
+import { cloneCronJobForMutation } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
   normalizeStreamScheduleBounds,
+  resolveFirstTriggerCheckAtMs,
   resolveEveryAnchorMs,
 } from "./jobs-scheduling.js";
 import { reconcileToolsAllowAuthority } from "./jobs-tool-policy.js";
@@ -47,6 +50,7 @@ import {
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
 import { mergeCronPayload } from "./payload-merge.js";
+import { describeCronHostExecutionRestriction } from "./state.js";
 
 type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
 
@@ -153,10 +157,12 @@ function validateFullJob(
     assertTriggerSupport(job, {
       cronConfig,
       validateAuthoredTrigger: triggerTouched,
+      lint: context.kind !== "declarative",
     });
     assertScriptPayloadSupport(job, {
       cronConfig,
       requireEnabled: scriptTouched,
+      lint: context.kind !== "declarative",
       ...(context.kind === "patch" ? { validateSyntax: context.patch.payload !== undefined } : {}),
     });
     assertExternalSourceScheduleSupport(job, { cronConfig, requireEnabled: sourceTouched });
@@ -198,6 +204,7 @@ export function createJob(
   input: CronJobCreate,
   opts?: DeliveryValidationOptions & {
     createdAtMs?: number;
+    userTimezone?: string;
     createdActor?: SessionCreatedActor;
     scheduledToolPolicy?: CronScheduledToolPolicy;
     toolsAllowProvenance?: CronToolsAllowProvenance;
@@ -233,6 +240,7 @@ export function createJob(
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
+  delete initialState.scriptOffer;
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
   assertCronJobStateTimestamps(initialState);
@@ -310,7 +318,8 @@ export function createJob(
     },
     opts?.configuredChannels,
   );
-  job.state.nextRunAtMs = computeJobNextRunAtMs(job, now);
+  job.state.nextRunAtMs =
+    resolveFirstTriggerCheckAtMs(job, now, opts?.userTimezone) ?? computeJobNextRunAtMs(job, now);
   return job;
 }
 
@@ -491,6 +500,7 @@ export function applyJobPatch(
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
+    delete statePatch.scriptOffer;
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
@@ -527,6 +537,31 @@ export function applyJobPatch(
     },
     opts?.configuredChannels,
   );
+}
+
+/** Whether an offered `script` would save and run as the job's payload: the patch and checks cron.update applies, on a copy. */
+export function acceptsCronScriptPayload(
+  job: CronStoredJob,
+  script: string,
+  opts: { cronConfig?: CronConfig; defaultAgentId?: string; hostExecutionDisabled?: boolean },
+): boolean {
+  // The headless script executor cannot inherit a child's workspace, sandbox or lifetime.
+  // This limits equivalence offers, not scripts an operator explicitly authors.
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: job.agentId ?? "" });
+  if ("error" in principal || principal.kind === "parent") {
+    return false;
+  }
+  const candidate = cloneCronJobForMutation(job);
+  try {
+    applyJobPatch(
+      candidate,
+      { payload: buildCronScriptSwitchPayload(job.payload, script) },
+      { cronConfig: opts.cronConfig, defaultAgentId: opts.defaultAgentId },
+    );
+  } catch {
+    return false;
+  }
+  return !describeCronHostExecutionRestriction(candidate, opts.hostExecutionDisabled);
 }
 
 /** Converges the declared schedule, payload, delivery, and display label only. */

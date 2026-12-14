@@ -1,6 +1,9 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { hasNonEmptyString as isNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/parse-offsetless-zoned-datetime.js";
+import { isOffsetlessIsoDateTime } from "../../shared/iso-time.js";
 import { isRecord } from "../../utils.js";
 import { isStringOption } from "../../utils/string-readers.js";
 
@@ -242,6 +245,26 @@ function canonicalizeCronToolSchedule(value: Record<string, unknown>): void {
       schedule.kind = "every";
     } else if (schedule.expr !== undefined) {
       schedule.kind = "cron";
+    }
+  }
+
+  if (schedule.kind === "at" && schedule.tz !== undefined && typeof schedule.at === "string") {
+    const at = schedule.at.trim();
+    if (isOffsetlessIsoDateTime(at)) {
+      const zone = resolveReportedTimeZone(schedule.tz);
+      if (!zone) {
+        throw new Error("For a local reminder, supply a named time zone such as America/New_York.");
+      }
+      const parsed = parseOffsetlessIsoDateTimeInTimeZone(at, zone, "reject");
+      if (!parsed.ok) {
+        throw new Error(
+          parsed.reason === "ambiguous-datetime"
+            ? "That local time occurs twice. Ask which occurrence to use, then supply its explicit offset."
+            : "That local date and time does not exist in this time zone. Ask for another time.",
+        );
+      }
+      schedule.at = parsed.iso;
+      delete schedule.tz;
     }
   }
 

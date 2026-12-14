@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { githubRepositoryUrl } from "../agents/github-host.js";
 import type { LocalWorkspacePausePhase } from "../agents/sandbox/types.js";
 import type { WorktreeGitPolicy } from "../agents/worktrees/checkout-git-config.js";
@@ -321,6 +320,23 @@ export async function requireGitHubPublicationCommit(
 // per-command cap. Keep an explicit bound for tree and missing-object listings.
 export const TREE_LISTING_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
+function unsupportedGitTransportConfiguration(result: GitCommandResult): Error {
+  const keys = [
+    ...new Set(
+      result.stdout
+        .toString("utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((key) => key.replace(/^([^.]+)\..+\.([^.]+)$/su, "$1.*.$2")),
+    ),
+  ];
+  return new Error(
+    keys.length
+      ? `GitHub publication workspace has unsupported Git transport configuration: ${keys.join(", ")}`
+      : "GitHub publication workspace has unsupported Git transport configuration.",
+  );
+}
+
 export async function assertSafeGitPublicationWorkspace(
   cwd: string,
   run: (argv: string[], options?: Omit<GitCommandOptions, "input">) => Promise<GitCommandResult>,
@@ -342,7 +358,7 @@ export async function assertSafeGitPublicationWorkspace(
       (worktreeConfigValue === "true" || worktreeConfigValue === "false")) ||
     (worktreeConfig.code === 1 && worktreeConfig.stdout.length === 0);
   if (localUnsafe.code !== 1 || localUnsafe.stdout.length > 0 || !worktreeConfigKnown) {
-    throw new Error("GitHub publication workspace has unsupported Git transport configuration.");
+    throw unsupportedGitTransportConfiguration(localUnsafe);
   }
   const worktreeUnsafe =
     worktreeConfigValue === "true"
@@ -352,7 +368,7 @@ export async function assertSafeGitPublicationWorkspace(
         })
       : undefined;
   if (worktreeUnsafe && (worktreeUnsafe.code !== 1 || worktreeUnsafe.stdout.length > 0)) {
-    throw new Error("GitHub publication workspace has unsupported Git transport configuration.");
+    throw unsupportedGitTransportConfiguration(worktreeUnsafe);
   }
   const [replacements, graftPath] = await Promise.all([
     run(["git", "for-each-ref", "--count=1", "--format=%(refname)", "refs/replace"], { cwd }),
@@ -387,7 +403,7 @@ export async function readGitHubPublicationTree(
 export async function captureGitHubPublicationWorkspaceSnapshot(params: {
   cwd: string;
   assertCurrent?: () => void;
-}): Promise<{ sourceHeadCommit: string; sourceIndexTree: string; workspaceTree: string }> {
+}): Promise<{ sourceHeadCommit: string; workspaceTree: string }> {
   const pendingMerge = await runPublicationCommand(
     ["git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
     { cwd: params.cwd, beforeRun: params.assertCurrent },
@@ -455,7 +471,7 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
   },
   policy?: WorktreeGitPolicy,
   admittedPaths?: ReadonlySet<string>,
-): Promise<{ sourceHeadCommit: string; sourceIndexTree: string; workspaceTree: string }> {
+): Promise<{ sourceHeadCommit: string; workspaceTree: string }> {
   const { step, require: command } = createGitHubPublicationCommandRunner(params.assertCurrent);
   const git = (args: string[], env?: NodeJS.ProcessEnv, input?: string | Buffer) =>
     policy
@@ -491,7 +507,10 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
     // A newer copy timestamp hides racy-clean edits. Round down so lost precision only adds reads.
     const indexTimestamp = Number(indexStat.mtimeNs / 1_000_000_000n);
     await step(() => fs.utimes(env.GIT_INDEX_FILE, indexTimestamp, indexTimestamp));
-    const sourceIndexTree = await git(["write-tree"], env);
+    // Staging would resolve conflicts to the working files, markers included.
+    if (await git(["ls-files", "--unmerged"], env)) {
+      throw new Error("Workspace has unresolved Git conflicts; resolve and stage them.");
+    }
     // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
     try {
       params.markPhase?.("operation.snapshotStage");
@@ -561,42 +580,20 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
         TREE_LISTING_MAX_OUTPUT_BYTES,
       ),
     );
-    return { sourceHeadCommit, sourceIndexTree, workspaceTree };
+    return { sourceHeadCommit, workspaceTree };
   } finally {
     params.markPhase?.("operation.snapshotCleanup");
     await fs.rm(tempDir, { recursive: true, force: true });
   }
 }
 
-const GITHUB_CREDENTIAL_ARGS = [
+export const GITHUB_CREDENTIAL_ARGS = [
   "git",
   "-c",
   "credential.helper=",
   "-c",
   "credential.helper=!gh auth git-credential",
 ] as const;
-
-export async function readGitHubPublicationCoauthorTrailers(params: {
-  cwd: string;
-  headCommit: string;
-  command: typeof requirePublicationCommand;
-}): Promise<string[]> {
-  const output = await params.command(
-    [
-      "git",
-      "-c",
-      "trailer.separators=:",
-      "-c",
-      "trailer.co-authored-by.key=Co-authored-by",
-      "show",
-      "-s",
-      "--format=%(trailers:key=Co-authored-by,only,unfold)",
-      params.headCommit,
-    ],
-    { cwd: params.cwd },
-  );
-  return output.split(/\r?\n/u);
-}
 
 export function appendGitHubPublicationMessage(base: string, lines: readonly string[]): string {
   const footer = [...new Set(lines)].join("\n");
@@ -617,69 +614,4 @@ export function hasGitHubPublicationMessageFooter(
   const actual = lines.slice(separator + 1, -1);
   const expected = new Set(coauthorTrailers);
   return actual.length === expected.size && [...expected].every((line) => actual.includes(line));
-}
-
-export async function assertGitHubPublicationBranchRef(
-  branch: string,
-  run: (argv: string[]) => Promise<number>,
-): Promise<void> {
-  const code = await run(["git", "symbolic-ref", "--quiet", `refs/heads/${branch}`]);
-  if (code === 0) {
-    throw new Error("GitHub publication workspace branch ref became symbolic.");
-  }
-  if (code !== 1) {
-    throw new Error("GitHub publication workspace branch ref could not be verified.");
-  }
-}
-
-export function githubPublicationPushArgs(
-  remote: string,
-  headCommit: string,
-  branch: string,
-  expectedRemoteHead: string,
-): string[] {
-  return [
-    ...GITHUB_CREDENTIAL_ARGS,
-    "-c",
-    `core.hooksPath=${os.devNull}`,
-    "push",
-    "--porcelain",
-    // The executor proves ancestry first. Pin that proof to this exact remote
-    // value (or absence); the lease never substitutes for the fast-forward check.
-    `--force-with-lease=refs/heads/${branch}:${expectedRemoteHead}`,
-    "--no-follow-tags",
-    "--recurse-submodules=no",
-    "--",
-    remote,
-    `${headCommit}:refs/heads/${branch}`,
-  ];
-}
-
-export function githubPublicationRemoteHeadArgs(remote: string, branch: string): string[] {
-  return [...GITHUB_CREDENTIAL_ARGS, "ls-remote", "--refs", remote, `refs/heads/${branch}`];
-}
-
-export function githubPublicationUpdateRefArgs(
-  branch: string,
-  commit: string,
-  previousHead: string,
-): string[] {
-  return [
-    "git",
-    "-c",
-    `core.hooksPath=${os.devNull}`,
-    "-c",
-    "core.fsmonitor=false",
-    "update-ref",
-    `refs/heads/${branch}`,
-    commit,
-    previousHead,
-  ];
-}
-
-export function gitHubPublicationObjectSha(value: unknown): string {
-  if (!isRecord(value) || typeof value.sha !== "string" || !/^[a-f0-9]{40}$/u.test(value.sha)) {
-    throw new Error("GitHub returned an invalid Git object identity.");
-  }
-  return value.sha;
 }

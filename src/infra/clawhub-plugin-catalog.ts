@@ -108,7 +108,7 @@ export type ClawHubPluginVersionCategories = {
 
 type ClawHubReadOptions = Pick<
   ClawHubRequestParams,
-  "baseUrl" | "token" | "skipAuth" | "timeoutMs"
+  "baseUrl" | "token" | "skipAuth" | "timeoutMs" | "signal"
 >;
 
 const BARE_ICON_KEY = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
@@ -475,6 +475,7 @@ export async function fetchClawHubPluginCatalog(
     token: params.token,
     skipAuth: params.skipAuth,
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
   };
   if (query) {
     const searchSource = isClawHubTelemetryDisabled() ? undefined : params.searchSource;

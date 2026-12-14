@@ -150,7 +150,8 @@ test.each(["fresh", "retry"] as const)(
   async (mode) => {
     const { root, storePath } = await workspaceFixture("remote-base");
     const { publisher, upstream, projectRoot } = await cloneFixture(root);
-    const baseRef = mode === "retry" ? "origin/missing" : "main";
+    // Origin's default branch takes the project refresh; other remote branches resolve as named.
+    const baseRef = mode === "retry" ? "origin/missing" : "origin/topic";
     if (mode === "retry") {
       const commit = (await git(projectRoot, "rev-parse", "HEAD")).stdout.trim();
       const branches = [
@@ -174,6 +175,7 @@ test.each(["fresh", "retry"] as const)(
       await git(unrelated, "branch", "missing");
       await git(projectRoot, "remote", "set-url", "origin", unrelated);
     } else {
+      await git(projectRoot, "update-ref", "refs/remotes/origin/topic", "HEAD");
       await git(projectRoot, "remote", "set-url", "origin", path.join(root, "unavailable.git"));
     }
     projectCloneMocks.materialize.mockResolvedValue(

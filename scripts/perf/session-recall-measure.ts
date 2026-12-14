@@ -1,6 +1,6 @@
 // Real recall owner and transcript worker, synthetic resident roster; no transport/model claim.
 // node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-recall-measure.ts \
-//   --state-dir <new-directory> --sessions 600 --keys 130 [--owner-ref <baseline-sha>]
+//   --state-dir <new-directory> --agents 3 --sessions 10800 --keys 400 --allocation
 // Reuse the fixture serially with --reuse; alternate fresh baseline/candidate processes.
 // Acceptance: identical ordered results, lower consume/main-thread CPU and V8 allocation
 // beyond A/A spread, no sustained >20% worker CPU or p95 wall regression.
@@ -18,34 +18,51 @@ import { getHeapStatistics } from "node:v8";
 import { transformSync } from "esbuild";
 import type { SessionsSearchResult } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
+import {
+  gatewayConnect,
+  gatewayProfile,
+} from "../../src/gateway/server/client-fixtures.test-support.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 
 const { values } = parseArgs({
   options: {
     "state-dir": { type: "string" },
     sessions: { type: "string", default: "600" },
+    agents: { type: "string", default: "1" },
     keys: { type: "string", default: "130" },
     iterations: { type: "string", default: "10" },
     samples: { type: "string", default: "5" },
     "owner-ref": { type: "string" },
     reuse: { type: "boolean" },
     allocation: { type: "boolean" },
+    operator: { type: "boolean" },
   },
 });
 assert(values["state-dir"] && global.gc);
 const root = path.resolve(values["state-dir"]);
 const sessions = Number(values.sessions),
   keys = Number(values.keys);
+const agentCount = Number(values.agents);
 const iterations = Number(values.iterations),
   samples = Number(values.samples);
-assert([sessions, keys, iterations, samples].every((n) => Number.isSafeInteger(n) && n > 0));
+assert(
+  [sessions, keys, iterations, samples, agentCount].every((n) => Number.isSafeInteger(n) && n > 0),
+);
 assert(sessions >= 300 && keys >= 100 && keys <= sessions);
+const agents = Array.from({ length: agentCount }, (_, i) => (i === 0 ? "main" : `bench-${i}`));
 const sources = new Map(
   [
     "src/gateway/server-methods/sessions-search-recall.ts",
     "src/gateway/session-utils-list.ts",
     "src/gateway/session-row-selection.ts",
     "src/gateway/session-row-prepared-read.ts",
+    "src/gateway/session-row-scope.ts",
+    "src/gateway/session-row-projection.ts",
+    "src/gateway/session-row-presentation.ts",
+    "src/gateway/session-list-target.ts",
+    "src/gateway/session-utils-core.ts",
+    "src/plugin-sdk/session-visibility-internal.ts",
+    "src/sessions/session-chat-type-shared.ts",
   ].map((filename) => {
     const url = new URL(`../../${filename}`, import.meta.url);
     return [
@@ -72,13 +89,33 @@ registerHooks({
 });
 const anchor = Date.UTC(2026, 10, 1);
 const configPath = path.join(root, "openclaw.json");
+const profileId = "team-shape-profile-1";
+const client = values.operator
+  ? {
+      connect: gatewayConnect(["operator.read"]),
+      authenticatedUserProfile: gatewayProfile(profileId),
+      preparedSessionProfile: { profileId, aliases: new Set([profileId]), role: null },
+    }
+  : undefined;
 const cfg: OpenClawConfig = {
   agents: {
     ownership: "explicit",
-    entries: { main: { workspace: path.join(root, "workspace") } },
+    entries: Object.fromEntries(
+      agents.map((agentId) => [agentId, { workspace: path.join(root, "workspace", agentId) }]),
+    ),
     defaults: { systemAgent: { agentId: "main" } },
   },
   tools: { sessions: { visibility: "all" } },
+  ...(client && {
+    gateway: {
+      roles: {
+        default: "reader",
+        definitions: {
+          reader: { sessions: { others: "view" }, agents: "*", scopes: ["operator.read"] },
+        },
+      },
+    },
+  }),
   plugins: { enabled: false },
   logging: { file: path.join(root, "gateway.log") },
   session: { maintenance: { maxEntries: sessions * 2 } },
@@ -101,51 +138,54 @@ const stateDb = await import("../../src/state/openclaw-state-db.js");
 const { retainSessionListForegroundWork } =
   await import("../../src/gateway/session-projection-work.js");
 const release = retainSessionListForegroundWork();
-const fixture = { sessions, keys, transcriptBytes: 8 * 1024 * 1024 };
+const fixture = { sessions, keys, agents, transcriptBytes: 8 * 1024 * 1024 };
 let projection:
   | import("../../src/gateway/session-row-projection.js").SessionRowProjection
   | undefined;
 try {
   if (!values.reuse) {
     const { seedTeamShapeSessions } = await import("./team-shape-sessions.ts");
-    await seedTeamShapeSessions({
-      stateDir: root,
-      sessions,
-      retainedRuns: 0,
-      seed: 2637,
-      now: anchor,
-      transcriptBytes: fixture.transcriptBytes,
-      sessionKeys: Array.from({ length: keys }, (_, i) => `agent:main:recall-${i}`),
-    });
-    const { replaceSessionEntry, persistSessionTranscriptTurn } =
-      await import("../../src/config/sessions/session-accessor.js");
-    for (let i = 0; i < keys; i++) {
-      const target = {
-        agentId: "main",
-        sessionKey: `agent:main:recall-${i}`,
-        sessionId: `team-shape-session-${i}`,
-      };
-      await replaceSessionEntry(target, {
-        sessionId: target.sessionId,
-        updatedAt: anchor,
-        createdActor: { type: "human", source: "profile", id: `team-shape-profile-${i % 24}` },
+    for (const agentId of agents) {
+      await seedTeamShapeSessions({
+        stateDir: root,
+        agentId,
+        sessions,
+        retainedRuns: 0,
+        seed: 2637,
+        now: anchor,
+        transcriptBytes: fixture.transcriptBytes,
+        sessionKeys: Array.from({ length: keys }, (_, i) => `agent:${agentId}:recall-${i}`),
       });
-      await persistSessionTranscriptTurn(target, {
-        cwd: "/synthetic",
-        updateMode: "none",
-        messages: [
-          {
-            now: anchor + i,
-            message: {
-              role: "user",
-              content:
-                i % 4 === 1
-                  ? "The notification worker rollout checklist is ready for review."
-                  : "Planning notes for the notification worker rollout. 明天下午开会讨论排期。",
+      const { replaceSessionEntry, persistSessionTranscriptTurn } =
+        await import("../../src/config/sessions/session-accessor.js");
+      for (let i = 0; i < keys; i++) {
+        const target = {
+          agentId,
+          sessionKey: `agent:${agentId}:recall-${i}`,
+          sessionId: `team-shape-session-${i}`,
+        };
+        await replaceSessionEntry(target, {
+          sessionId: target.sessionId,
+          updatedAt: anchor,
+          createdActor: { type: "human", source: "profile", id: `team-shape-profile-${i % 24}` },
+        });
+        await persistSessionTranscriptTurn(target, {
+          cwd: "/synthetic",
+          updateMode: "none",
+          messages: [
+            {
+              now: anchor + i,
+              message: {
+                role: "user",
+                content:
+                  i % 4 === 1
+                    ? "The notification worker rollout checklist is ready for review."
+                    : "Planning notes for the notification worker rollout. 明天下午开会讨论排期。",
+              },
             },
-          },
-        ],
-      });
+          ],
+        });
+      }
     }
     writeFileSync(path.join(root, "fixture.json"), JSON.stringify(fixture));
   }
@@ -156,7 +196,7 @@ try {
     await import("../../src/gateway/server-methods/sessions-search-recall.js");
   projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
   await projection.ensureMaterialized();
-  assert(projection.selectEntries({ sortBy: null }).length >= sessions);
+  assert(projection.selectEntries({ sortBy: null }).length >= sessions * agentCount);
   let consumeCpuMicros = 0;
   let consumeCount = 0;
   const withRows = projection.withPreparedExactRows.bind(projection);
@@ -185,6 +225,7 @@ try {
     let published: SessionsSearchResult | undefined;
     await searchRecallSessionTranscripts({
       projection: projection!,
+      client,
       query,
       limit: 25,
       recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:recall-1", visibility },
@@ -283,6 +324,7 @@ try {
       ...fixture,
       iterations,
       allocation: Boolean(values.allocation),
+      operator: Boolean(values.operator),
       results,
     }),
   );

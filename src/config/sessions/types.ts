@@ -233,6 +233,8 @@ export type {
 
 type SessionEntryCore = SessionEntryProvenance &
   Pick<SessionRow, "permissionMode" | "sandboxMode" | "nativeRuntimeConsent" | "sessionRoot"> & {
+    /** Host-recorded explicit Full access consent; bound to one session incarnation. */
+    fullAccessConsentSessionId?: string;
     /** Collaboration mode. Missing legacy values are equivalent to "shared". */
     visibility?: NonNullable<SessionRow["visibility"]>;
     /**
@@ -410,6 +412,8 @@ type SessionEntryCore = SessionEntryProvenance &
     delegatedToolPolicy?: {
       requesterSessionKey: string;
       targetAgentId: string;
+      allow?: string[][];
+      requesterAllow?: string[];
       deny: string[];
       /** The immediate parent’s effective deny snapshot, separately from revocation fallback. */
       requesterDeny: string[];
@@ -552,6 +556,7 @@ type SessionEntryCore = SessionEntryProvenance &
     usageReport?: { state: "available" | "unavailable" };
     totalTokens?: number;
     pendingFinalDelivery?: PendingFinalDeliveryState;
+    /** @deprecated No longer written or read; dropped on the next write of the row. */
     pendingDeliveryNotice?: PendingDeliveryNoticeState;
     /**
      * Ordered durable backlog of delivered assistant finals that failed to
@@ -608,6 +613,7 @@ type SessionEntryCore = SessionEntryProvenance &
       /** Successful prewarms since the last human turn. */
       pings: number;
     };
+    promptCacheExpiresAt?: number;
     cliSessionIds?: Record<string, string>;
     cliSessionBindings?: Record<string, CliSessionBinding>;
     /** Initialization fence for seeding canonical ACP metadata; cleared after creation. */
@@ -733,6 +739,8 @@ export type InternalSessionEntryCore = SessionEntryCore & {
     sourceRunId?: string;
     /** A direct chat turn in a visible spawned session, not its original delegated run. */
     directChat?: true;
+    admittedSource?: QueuedOperatorRecoverySource;
+    memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
     /** Interrupted turn requester; revalidated before the replacement turn is admitted. */
     operatorSource?: QueuedOperatorRecoverySource;
     /** Restart resume scope of the Gateway that wrote the marker; see session-restart-resume-scope. */

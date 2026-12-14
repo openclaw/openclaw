@@ -240,7 +240,10 @@ describe("scheduled-run access review", () => {
     });
     const report = classify(observe(job));
     expect(report.failed).toEqual([
-      expect.objectContaining({ reason: "stored operator source is invalid" }),
+      expect.objectContaining({
+        reason:
+          "stored operator source is invalid. Recreate the automation from a chat that still has access.",
+      }),
     ]);
   });
 });

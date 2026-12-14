@@ -10,7 +10,7 @@ import {
 } from "../cron/service/active-run-cancellation.js";
 import type { CronJob } from "../cron/types.js";
 import type { getChildLogger } from "../logging.js";
-import type { createCronStreamWatchers } from "./cron-stream-watchers.js";
+import { type createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
 import { measureGatewayCloseStep } from "./restart-trace.js";
 
 const CRON_ACTIVE_RUN_SHUTDOWN_DRAIN_MS = 10_000;
@@ -117,11 +117,7 @@ export function bindCronStreamUpdate({
     // Adopt the committed identity so teardown failures belong to the saved job.
     return streamWatchers?.stop(
       current.id,
-      current.schedule.kind === "stream" && current.state.streamRestartExhausted
-        ? "restart-exhausted"
-        : current.schedule.kind === "stream" && !current.enabled
-          ? "disabled"
-          : "schedule-update",
+      resolveStreamStopReason(current) ?? "schedule-update",
       current,
     );
   };

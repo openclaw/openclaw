@@ -149,7 +149,7 @@ async function stop(
 ) {
   const respond = vi.fn();
   await handleDirectExternalChatSend({
-    params: { message: "stop", idempotencyKey: "stop", ...params },
+    params: { message: "/stop", idempotencyKey: "stop", ...params },
     respond,
     context: context as never,
     req: {} as never,
@@ -543,7 +543,7 @@ describe("chat abort transcript persistence", () => {
     expect(findMessageWithIdempotencyKey(lines, "run-finalizing:assistant")).toBeUndefined();
   });
 
-  it("plain stop aborts raw-alias runs for the same backing session", async () => {
+  it("explicit stop aborts raw-alias runs for the same backing session", async () => {
     const { sessionId } = await createTranscriptFixture();
     const runId = "run-stop-raw-alias";
     const active = createActiveRun("alias-main", { sessionId });

@@ -43,6 +43,7 @@ function completedResponse(
   cachedTokens = 0,
   cacheWriteTokens = 0,
   cacheWriteDetails?: { ttl_30m_tokens: number; ttl_12h_tokens: number },
+  billedTicks?: unknown,
 ): SdkResponse {
   return {
     data: (async function* () {
@@ -71,6 +72,7 @@ function completedResponse(
             },
             output_tokens: 1_000_000,
             total_tokens: 2_000_000,
+            ...(billedTicks === undefined ? {} : { cost_in_usd_ticks: billedTicks }),
           },
         },
       };
@@ -83,6 +85,29 @@ describe("managed Responses transport service-tier pricing", () => {
   afterEach(() => {
     sseState.outcomes.length = 0;
     sseState.requests.length = 0;
+  });
+
+  it.each([
+    { route: "managed", id: "gpt-4.1", tier: "fast", expected: 16.1875 },
+    { route: "simple", id: "gpt-4.1-2025-04-14", tier: "priority", expected: 16.1875 },
+    { route: "proxy", id: "gpt-4.1", tier: "fast", expected: 18.5 },
+  ])("prices $id $tier on the $route route", async ({ route, id, tier, expected }) => {
+    sseState.outcomes.push(completedResponse(tier, 500_000));
+    const streamFn =
+      route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
+    const result = await (
+      await streamFn(
+        {
+          ...model,
+          id,
+          baseUrl: route === "proxy" ? "https://proxy.example/v1" : model.baseUrl,
+          cost: { input: 2, cacheRead: 0.5, output: 8, cacheWrite: 0 },
+        },
+        { messages: [] },
+        { apiKey: "test-key", transport: "sse" },
+      )
+    ).result();
+    expect(result.usage.cost.total).toBeCloseTo(expected, 10);
   });
 
   it("applies the canonical 2.5x gpt-5.5 priority multiplier to usage cost", async () => {
@@ -200,6 +225,30 @@ describe("managed Responses transport service-tier pricing", () => {
       expect(result.usage.cost.input).toBeCloseTo(expectedInput, 10);
       expect(result.usage.cost.cacheRead).toBeCloseTo(0.0004, 10);
       expect(result.usage.cost.total).toBeCloseTo(expectedInput + 10 + 0.0004 + expectedWrite, 10);
+    },
+  );
+
+  it.each([
+    { route: "managed", ticks: 37_756_000, expected: 0.0037756, billed: true },
+    { route: "simple", ticks: 37_756_000, expected: 0.0037756, billed: true },
+    { route: "managed", ticks: 0, expected: 0, billed: true },
+    { route: "simple", ticks: -1, expected: 12, billed: false },
+    { route: "managed", ticks: "37756000", expected: 12, billed: false },
+  ] as const)(
+    "records reported $ticks billed ticks on $route as the total",
+    async ({ route, ticks, expected, billed }) => {
+      sseState.outcomes.push(completedResponse("default", 0, 0, undefined, ticks));
+      const streamFn =
+        route === "managed"
+          ? createOpenAIResponsesTransportStreamFn()
+          : streamSimpleOpenAIResponses;
+      const result = await (
+        await streamFn(model, { messages: [] }, { apiKey: "test-key", transport: "sse" })
+      ).result();
+      expect(result.usage.cost.input).toBe(2);
+      expect(result.usage.cost.output).toBe(10);
+      expect(result.usage.cost.total).toBe(expected);
+      expect(result.usage.cost.totalOrigin).toBe(billed ? "provider-billed" : undefined);
     },
   );
 

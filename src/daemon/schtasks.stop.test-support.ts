@@ -32,6 +32,16 @@ const readWindowsProcessStartTimeSync = vi.hoisted(() =>
   vi.fn<typeof import("../infra/windows-process-start.js").readWindowsProcessStartTimeSync>(),
 );
 
+const readNativeProcessIdentity = vi.hoisted(() =>
+  vi.fn<typeof import("@openclaw/proc-safe/identity").readProcessIdentity>(),
+);
+export { readNativeProcessIdentity };
+
+vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/proc-safe/identity")>()),
+  readProcessIdentity: readNativeProcessIdentity,
+}));
+
 export function spawnSyncResult(stdout: string, status = 0): SpawnSyncResult {
   return makeSpawnSyncResult({ output: [null, stdout, ""], stdout, status });
 }
@@ -240,6 +250,9 @@ beforeEach(() => {
   readActiveGatewayLockIdentity.mockReset().mockResolvedValue(undefined);
   readGatewayOwnerLease.mockReset();
   readWindowsProcessStartTimeSync.mockReset().mockReturnValue(GATEWAY_OWNER.startedAt);
+  readNativeProcessIdentity.mockReset().mockImplementation(() => {
+    throw new Error("Native process identity unavailable");
+  });
   findVerifiedGatewayListenerPidsOnPortSync.mockReset().mockReturnValue([]);
   timeState.now = 0;
   vi.spyOn(Date, "now").mockImplementation(() => timeState.now);

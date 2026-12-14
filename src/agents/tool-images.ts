@@ -4,7 +4,9 @@ import { formatByteSize, resolveIntegerOption } from "@openclaw/normalization-co
 import { LruCache } from "../infra/lru-cache.js";
 import type { ImageContent } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import type { ImageMetadata } from "../media/image-ops.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
+import * as imageOps from "../media/image-ops.js";
+import { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } from "../media/image-processor-config.js";
 import { isTextContentBlock } from "./content-blocks.js";
 import {
   DEFAULT_IMAGE_MAX_BYTES,
@@ -110,7 +112,7 @@ function inferMimeTypeFromBase64(base64: string): string | undefined {
 
 function imageWithinLimits(
   buffer: Buffer,
-  metadata: ImageMetadata | null,
+  metadata: imageOps.ImageMetadata | null,
   maxDimensionPx: number,
   maxBytes: number,
   maxInputPixels: number,
@@ -176,10 +178,7 @@ function inferImageFileName(params: {
   return undefined;
 }
 
-async function verifyImageDecodability(
-  buffer: Buffer,
-  imageOps: typeof import("../media/image-ops.js"),
-): Promise<boolean> {
+async function verifyImageDecodability(buffer: Buffer): Promise<boolean> {
   try {
     // Rastermill probes only headers; discard a tiny encode to verify full decodability.
     await imageOps.resizeToJpeg({ buffer, maxSide: 1, quality: 1, withoutEnlargement: true });
@@ -222,14 +221,6 @@ export async function sanitizeContentBlocksImages(
       continue;
     }
     const canonicalData = prepared.canonicalData ?? prepared.data;
-    // Only actual image work loads the backend; text replay stays data-only.
-    const [imageOps, imageMetadata] = await Promise.all([
-      import("../media/image-ops.js"),
-      import("../media/image-header-metadata.js"),
-    ]);
-    const { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } =
-      await import("../media/image-processor-config.js");
-
     let failureReason: ImageOmissionReason = "image processing failed";
     try {
       const inferredMimeType = inferMimeTypeFromBase64(canonicalData);
@@ -248,8 +239,7 @@ export async function sanitizeContentBlocksImages(
             : { base64: cached, mimeType: "image/jpeg" };
         }
         const buf = Buffer.from(canonicalData, "base64");
-        const meta =
-          imageMetadata.readImageMetadataFromHeader(buf) ?? (await imageOps.getImageMetadata(buf));
+        const meta = readImageMetadataFromHeader(buf) ?? (await imageOps.getImageMetadata(buf));
         const overBytes = buf.byteLength > maxBytes;
         const overDimensions =
           meta !== null && (meta.width > maxDimensionPx || meta.height > maxDimensionPx);
@@ -257,7 +247,7 @@ export async function sanitizeContentBlocksImages(
           imageWithinLimits(buf, meta, maxDimensionPx, maxBytes, imageOps.MAX_IMAGE_INPUT_PIXELS)
         ) {
           // An unavailable backend passes images through unverified; never record that.
-          if (cacheKey !== undefined && (await verifyImageDecodability(buf, imageOps))) {
+          if (cacheKey !== undefined && (await verifyImageDecodability(buf))) {
             verifiedImageOutcomes.set(cacheKey, null);
           }
           return {

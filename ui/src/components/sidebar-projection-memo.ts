@@ -6,6 +6,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { i18n } from "../i18n/index.ts";
 import type { SidebarOutboxSummary } from "../lib/chat/outbox-store-projection.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import { filterVisibleSessionRows } from "../lib/sessions/navigation.ts";
 import {
   projectSidebarHomeSession,
   type SidebarHomeSession,
@@ -33,9 +34,10 @@ import {
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
-import type {
-  SidebarProjectionMemo,
-  SidebarSessionRowProjection,
+import {
+  sidebarInitialChildLoading,
+  type SidebarProjectionMemo,
+  type SidebarSessionRowProjection,
 } from "./sidebar-projection-cache.ts";
 
 export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] & {
@@ -54,6 +56,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly sessionSortMode: SidebarSessionSortMode;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
+  readonly sessionsNestProjectGroups: boolean;
   readonly sessionsShowCron: boolean;
   readonly sessionsShowSystem: boolean;
   readonly sessionsShowPreview: boolean;
@@ -91,6 +94,7 @@ export function sidebarNavigationInputs(
   host: SidebarProjectionHost,
   result: SessionsListResult | null,
   navigation?: SidebarSessionNavigationState,
+  stableSelection = false,
 ) {
   const data = host.sessionData;
   const context = host.sessionDataContext;
@@ -101,11 +105,15 @@ export function sidebarNavigationInputs(
     Boolean(host.sidebarAgentsMode === "roster" && host.rosterSessionSource),
     data.sessionsAgentId,
     data.sessionResultsByAgent,
-    data.activeSessionLineageRoot,
-    navigation ? navigation.activeRowKey : data.activeSessionLineageSelectedRow,
+    stableSelection ? null : data.activeSessionLineageRoot,
+    stableSelection
+      ? null
+      : navigation
+        ? navigation.activeRowKey
+        : data.activeSessionLineageSelectedRow,
     data.childSessionRowsByParent,
-    data.loadingChildSessionKeys,
-    navigation ? navigation.routeSessionKey : host.getRouteSessionKey(),
+    sidebarInitialChildLoading(data),
+    stableSelection ? null : navigation ? navigation.routeSessionKey : host.getRouteSessionKey(),
     pending?.creation,
     pending?.creation.admitted,
     navigation ? navigation.selectedAgentId : context?.gateway.snapshot.sessionKey,
@@ -118,6 +126,7 @@ export function sidebarNavigationInputs(
     context?.sessions,
     context?.sessions.revision,
     host.sessionSortMode,
+    host.effectiveSessionsGrouping() === "category",
     host.sessionProjection.createdOrderRevision,
     host.sessionsShowCron,
     host.sessionsShowSystem,
@@ -150,12 +159,14 @@ export function memoizedSidebarSections(
   return memo.read(
     () => [
       rows,
+      isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
       catalogs,
       catalogRows,
       roster,
       host.collapsedSessionSections,
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
+      host.sessionsNestProjectGroups,
       showEmptyOther,
       draggingPinToOther,
       rosterLimits,
@@ -212,6 +223,7 @@ export function memoizedSidebarSections(
         catalogIds: catalogs.map((catalog) => catalog.id),
         collapsedSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
+        nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,
         showEmptyOther,
         draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
@@ -247,6 +259,7 @@ export function projectSidebarNavigation(
   compareSessions: (a: GatewaySessionRow, b: GatewaySessionRow) => number,
   rowProjection: SidebarSessionRowProjection,
   resolveAgentStatusNote: (row: GatewaySessionRow) => string | undefined,
+  filteredRows: SidebarProjectionMemo<GatewaySessionRow[]>,
 ) {
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
   const routeSessionKey = host.getRouteSessionKey();
@@ -266,9 +279,23 @@ export function projectSidebarNavigation(
     showSystem: host.sessionsShowSystem,
     statusFilter: host.sessionsStatusFilter,
     compareSessions,
+    projectRows: (rows, options) =>
+      filteredRows.read(
+        () => [
+          rows,
+          options.currentSessionKey,
+          options.agentId,
+          options.defaultAgentId,
+          options.filterByAgent,
+          options.showCron,
+          options.showSystem,
+          options.archivedFilter,
+        ],
+        () => filterVisibleSessionRows(rows, options),
+      ),
     highlightCurrentSession: isSessionRouteId(host.activeRouteId) && !creating,
     rowProjection,
-    loadingChildSessionKeys: host.sessionData.loadingChildSessionKeys,
+    loadingChildSessionKeys: sidebarInitialChildLoading(host.sessionData),
     outboxAttentionCountForSessionKey: (key) =>
       host.storedOutboxes?.attentionCountForSession(key) ?? 0,
     hasSessionDraft: (key) => host.storedOutboxes?.hasSessionDraft(key) ?? false,
@@ -315,12 +342,13 @@ export function memoizedSidebarCatalogs(
 export function sidebarRowsInputs(
   host: SidebarProjectionHost,
   navigationState: SidebarSessionNavigationState,
+  stableSelection = false,
 ) {
   const data = host.sessionData;
   // Resolved selection and source facts matter here; a fresh navigation closure
   // after Gateway selection acknowledgement does not change the row projection.
   return [
-    ...sidebarNavigationInputs(host, data.sessionsResult, navigationState),
+    ...sidebarNavigationInputs(host, data.sessionsResult, navigationState, stableSelection),
     host.gatewayPinTime,
     host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null,
     host.expandedAgentId(),
@@ -334,8 +362,8 @@ export function sidebarRowsInputs(
     host.sessionDataContext?.gateway.snapshot.selfUser,
     // Off-window selection is prepended, or appended in roster mode.
     // Held rows are already covered by the source identities above.
-    navigationState.visibleSessionRows[0],
-    navigationState.visibleSessionRows.at(-1),
+    stableSelection ? null : navigationState.visibleSessionRows[0],
+    stableSelection ? null : navigationState.visibleSessionRows.at(-1),
   ];
 }
 

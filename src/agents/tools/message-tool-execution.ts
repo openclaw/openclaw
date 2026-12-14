@@ -1,8 +1,11 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
+  normalizeOptionalStringifiedId,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveModelResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
+import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { isScheduledMessageWriteAction } from "../../channels/plugins/message-action-dispatch.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { resolveCommandSecretRefsViaGateway } from "../../cli/command-secret-gateway.js";
@@ -36,8 +39,10 @@ import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
-import { resolveMessageToolSourceReplyFinal } from "../embedded-agent-message-tool-source-reply.js";
+import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
+import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
+import { isToolResultError, readToolResultDetails } from "../tool-result-error.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -73,6 +78,7 @@ import {
   shouldRevalidateCompletedMessageAction,
 } from "./message-tool-scheduled-execution.js";
 import { MessageToolSchema } from "./message-tool-schema.js";
+import { resolveExecutingMessageSendFinal } from "./message-tool-send-final.js";
 import {
   enforceSourceReplyOnlyMessageAction,
   enforceSourceReplyOnlyTextDirectives,
@@ -247,6 +253,21 @@ function* createMessageToolSteps(
       const action = readToolStringParam(params, "action", {
         required: true,
       }) as ChannelMessageActionName;
+      const fileOutput = params.output === "file";
+      if (
+        params.output !== undefined &&
+        (!fileOutput || (action !== "read" && action !== "channel-list"))
+      ) {
+        throw new Error('output must be "file" and is supported only for read and channel-list.');
+      }
+      const outputOwner =
+        resolvedAgentId && options?.sessionId
+          ? { agentId: resolvedAgentId, sessionId: options.sessionId }
+          : undefined;
+      if (fileOutput && !outputOwner) {
+        throw new Error("File output requires an owning agent session.");
+      }
+      delete params.output;
       const {
         authorization: trustedTurnContext,
         currentPromptReaction,
@@ -319,7 +340,7 @@ function* createMessageToolSteps(
         typeof params.final === "boolean" ? params.final : undefined;
       const sourceReplyFinal =
         action === "send"
-          ? resolveMessageToolSourceReplyFinal(params, options?.messageToolFinalByDefault)
+          ? resolveExecutingMessageSendFinal(params, options?.messageToolFinalByDefault)
           : requestedSourceReplyFinal;
       delete params.final;
 
@@ -429,6 +450,9 @@ function* createMessageToolSteps(
         params,
         action,
         requestedChannel,
+        requestedAccountId,
+        hasChannelTurnContext,
+        sessionKey: options?.runSessionKey,
         toolContext: effectiveCurrentChannel,
         agentId: resolvedAgentId,
       });
@@ -591,6 +615,7 @@ function* createMessageToolSteps(
                   executionIdentityToken,
                   agentId: resolvedAgentId,
                   workspaceMediaAccess: sandboxWorkspaceMediaAccess,
+                  requesterOrigin: getGatewayToolCallerIdentity()?.requesterOrigin,
                   sandboxRoot: options?.sandboxRoot,
                   sandboxContainerWorkdir: options?.sandboxContainerWorkdir,
                   sourceReplyDeliveryMode: sourceReplySinkDeliveryMode,
@@ -694,11 +719,30 @@ function* createMessageToolSteps(
             result,
             currentSourceReply,
           );
+          const creationReplyTransport =
+            result.kind === "action" &&
+            isMessageToolConversationCreateActionName(result.action) &&
+            messageDelivery?.primaryPlatformMessageId
+              ? getChannelPlugin(result.channel)?.threading?.resolveReplyTransport?.({
+                  cfg,
+                  accountId: result.accountId ?? accountId,
+                  sessionKey: options?.agentSessionKey,
+                  currentMessageId: normalizeOptionalStringifiedId(toolContext?.currentMessageId),
+                  to: toolContext?.currentMessagingTarget ?? toolContext?.currentChannelId,
+                })
+              : undefined;
+          const adoptedThreadId = stringifyRouteThreadId(creationReplyTransport?.threadId);
           groupThread.record(result, sourceReply, currentSourceReply, sourceReplyFinal);
           embeddedMessageDelivery.recordSourceReplySettlement({
             result,
             delivery: messageDelivery,
-            currentSourceReply,
+            requestedText:
+              typeof actionParams.message === "string" ? actionParams.message : undefined,
+            currentSourceReply:
+              currentSourceReply ||
+              (adoptedThreadId !== undefined &&
+                messageDelivery?.deliveredTargets?.length === 1 &&
+                messageDelivery.deliveredTargets[0] === adoptedThreadId),
             final: sourceReplyFinal,
             operation: sourceReplyOperation,
             progress: sourceReplyProgress,
@@ -707,7 +751,97 @@ function* createMessageToolSteps(
             const details = toolResult?.details as { pollVotedOption?: unknown } | undefined;
             recordPollVote(pollEchoSessionKey, pollVoteEchoRoute, details?.pollVotedOption);
           }
-          const response = toolResult ?? jsonResult(result.payload);
+          let response = toolResult ?? jsonResult(result.payload);
+          if (fileOutput && !result.dryRun && !isToolResultError(response)) {
+            const content = JSON.stringify(response.details ?? result.payload);
+            const path = await writePrivateTempFile("message-read", content, {
+              owner: outputOwner,
+              ...(options?.sandboxRoot || options?.sandboxFsBridge
+                ? { sandbox: { root: options.sandboxRoot, bridge: options.sandboxFsBridge } }
+                : {}),
+              assertCurrent: assertCaller,
+              signal,
+            });
+            return jsonResult({ path, bytes: Buffer.byteLength(content) });
+          }
+          if (
+            sandboxRoot &&
+            result.kind === "action" &&
+            !result.dryRun &&
+            !isToolResultError(response)
+          ) {
+            const details = readToolResultDetails(response);
+            const media = asOptionalRecord(details?.media);
+            const sourcePath =
+              media?.outbound === false
+                ? (normalizeOptionalString(details?.path) ??
+                  normalizeOptionalString(media.mediaUrl))
+                : undefined;
+            if (sourcePath && details && media) {
+              const stagingCtx = {
+                Provider: result.channel,
+                Surface: result.channel,
+                AccountId: result.accountId ?? accountId,
+                media: [
+                  {
+                    path: sourcePath,
+                    fileName: normalizeOptionalString(details.fileName),
+                    contentType:
+                      normalizeOptionalString(details.contentType) ??
+                      normalizeOptionalString(media.contentType),
+                  },
+                ],
+              };
+              const preparedBridge =
+                options?.sandboxFsBridge &&
+                !options.sandboxFsBridge.resolvePath({ filePath: ".", cwd: sandboxRoot }).hostPath
+                  ? options.sandboxFsBridge
+                  : undefined;
+              const { stageSandboxMedia } =
+                await import("../../auto-reply/reply/stage-sandbox-media.js");
+              const { staged, unavailable } = await stageSandboxMedia({
+                ctx: stagingCtx,
+                sessionCtx: stagingCtx,
+                cfg,
+                agentId: resolvedAgentId,
+                sessionKey: options?.agentSessionKey ?? options?.runSessionKey,
+                workspaceDir: sandboxRoot,
+                preparedWorkspace: {
+                  workspace: {
+                    workspaceDir: sandboxRoot,
+                    containerWorkdir: options?.sandboxContainerWorkdir,
+                  },
+                  assertCurrent: assertActionCurrent,
+                  [Symbol.dispose]() {},
+                },
+                preparedBridge,
+                abortSignal: signal,
+                assertCurrent: assertActionCurrent,
+              });
+              const stagedPath = staged.get(0);
+              const unavailableNote = unavailable?.get(0);
+              if (stagedPath) {
+                const nextDetails: Record<string, unknown> = {
+                  ...details,
+                  ...(typeof details.path === "string" ? { path: stagedPath } : {}),
+                  media:
+                    typeof media.mediaUrl === "string" ? { ...media, mediaUrl: stagedPath } : media,
+                };
+                response =
+                  response.content.length === 1 &&
+                  response.content[0]?.type === "text" &&
+                  response.content[0].text === JSON.stringify(details)
+                    ? jsonResult(nextDetails)
+                    : { ...response, details: nextDetails };
+              } else if (unavailableNote) {
+                response = jsonResult({
+                  ok: false,
+                  ...(typeof details.fileId === "string" ? { fileId: details.fileId } : {}),
+                  error: unavailableNote,
+                });
+              }
+            }
+          }
           const notice =
             result.kind === "send" && !result.dryRun ? result.normalization?.notice : undefined;
           return embeddedMessageDelivery.attachEmbeddedMessageDeliveryFact(

@@ -11,7 +11,7 @@ import type { WorkerEnvironmentState } from "./state.js";
 import {
   getRequiredWorkerEnvironment,
   json,
-  listRows,
+  readWorkerEnvironmentRows,
   queryWorkerEnvironmentStore,
 } from "./store-row-codec.js";
 import {
@@ -162,9 +162,18 @@ function compareAttachmentAuthority(
 }
 
 export function reconcileAttachedSessionOwners(db: EngineConnection, nowMs: number): string[] {
+  const inventory = readWorkerEnvironmentRows(db);
+  // Startup must retain every existing owner if one row cannot be inspected.
+  if (inventory.some((row) => row.kind === "unreadable")) {
+    return [];
+  }
   const ownersBySession = new Map<string, WorkerEnvironmentRecord[]>();
   const changed: string[] = [];
-  for (const record of listRows(db)) {
+  for (const row of inventory) {
+    if (row.kind !== "readable") {
+      continue;
+    }
+    const record = row.record;
     // Closing attachments retain physical cleanup scope, not live ownership.
     if (record.state !== "attached" || record.destroyRequestedAtMs !== null) {
       continue;

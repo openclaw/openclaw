@@ -38,9 +38,11 @@ export function captureChatComposerDraftSnapshot(
   const scope = resolveUiConversationIdentity(state, state.sessionKey);
   const draft = chatDraftForPersistence(state);
   const text = normalizeChatComposerDraft(draft.chatMessage);
-  const goalMode = state.chatGoalDraftMode ?? undefined;
-  const replyTarget = state.chatReplyTarget ?? undefined;
-  const mentions = readHumanMentions(draft.chatMessage, draft.chatMentions);
+  const input = {
+    mentions: readHumanMentions(draft.chatMessage, draft.chatMentions),
+    goalMode: state.chatGoalDraftMode ?? undefined,
+    replyTarget: state.chatReplyTarget ?? undefined,
+  };
   const attachments = state.chatAttachments ?? [];
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;
   const durable = durableScope
@@ -58,9 +60,7 @@ export function captureChatComposerDraftSnapshot(
             ? (previous.durable.attachmentVersion ?? previous.durable.writeId)
             : writeId),
         text,
-        ...(mentions ? { mentions } : {}),
-        ...(goalMode ? { goalMode } : {}),
-        ...(replyTarget ? { replyTarget } : {}),
+        ...input,
         storedAttachments: captureDurableChatAttachments(attachments),
         writeId,
       }
@@ -72,9 +72,7 @@ export function captureChatComposerDraftSnapshot(
     awaitingDefaults: !hasUiSessionDefaults(state),
     sessionKey: state.sessionKey,
     chatMessage: text,
-    ...(mentions ? { mentions } : {}),
-    ...(goalMode ? { goalMode } : {}),
-    ...(replyTarget ? { replyTarget } : {}),
+    ...input,
     expectedDraftRevision,
     draftRevision,
     attachments,

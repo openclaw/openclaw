@@ -41,11 +41,11 @@ type Outcome = "ok" | "refused";
 
 // github_publish takes its rights from the calling turn's grant (MATRIX P column): owner and admin
 // write, the member its own session's PR, the guest nothing. The session's PR belongs to the member.
-const EXPECTED: Record<Principal, Record<"inspect" | "edit" | "merge", Outcome>> = {
-  owner: { inspect: "ok", edit: "ok", merge: "ok" },
-  admin: { inspect: "ok", edit: "ok", merge: "ok" },
-  member: { inspect: "refused", edit: "ok", merge: "refused" },
-  guest: { inspect: "refused", edit: "refused", merge: "refused" },
+const EXPECTED: Record<Principal, Record<"inspect" | "edit" | "merge" | "close", Outcome>> = {
+  owner: { inspect: "ok", edit: "ok", merge: "ok", close: "ok" },
+  admin: { inspect: "ok", edit: "ok", merge: "ok", close: "ok" },
+  member: { inspect: "ok", edit: "ok", merge: "refused", close: "ok" },
+  guest: { inspect: "refused", edit: "refused", merge: "refused", close: "refused" },
 };
 const CELLS: [Principal, Entry][] = [
   ["owner", "control-ui"],
@@ -209,6 +209,7 @@ describe("github_publish rights come from the calling turn's grant", () => {
         mergeMethod: "squash",
         ...f.expected,
       }),
+      close: await callAsTurn(f, authority, { action: "close", ...f.expected }),
     };
     expect(outcome, `${principal} x ${entry}`).toEqual(EXPECTED[principal]);
   });

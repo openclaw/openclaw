@@ -25,6 +25,7 @@ import {
   type OpenClawAgentReadOnlyDatabase,
 } from "./openclaw-agent-db-readonly-open.js";
 import {
+  getMatchingOpenClawAgentDatabaseReadOnlyScope,
   retainCachedOpenClawAgentDatabaseReadOnly,
   withScopedOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentDatabaseReadOnlyBehavior,
@@ -68,7 +69,9 @@ export function retainOpenClawAgentDatabaseReadOnly(
 ):
   | { found: true; database: OpenClawAgentReadOnlyDatabase; claim: OpenClawAgentDatabaseClaim }
   | { found: false; reason: "database-missing" | "schema-missing" } {
-  if (isArtifactPreservingStateRead("agent", resolveOpenClawAgentSqlitePath(options))) {
+  const agentId = normalizeAgentId(options.agentId);
+  const pathname = resolveOpenClawAgentSqlitePath({ ...options, agentId });
+  if (isArtifactPreservingStateRead("agent", pathname)) {
     const inspected = openOpenClawAgentDatabaseReadOnly(options);
     return inspected.found
       ? {
@@ -78,6 +81,10 @@ export function retainOpenClawAgentDatabaseReadOnly(
         }
       : inspected;
   }
+  const scoped = getMatchingOpenClawAgentDatabaseReadOnlyScope(agentId, pathname);
+  if (scoped) {
+    return scoped.retain({ ...options, agentId, path: pathname });
+  }
   const opened = findOpenAgentDatabase(options);
   if (opened && !opened.db.isTransaction) {
     return {
@@ -86,8 +93,6 @@ export function retainOpenClawAgentDatabaseReadOnly(
       claim: createOpenClawAgentDatabaseClaim(opened, retainAgentDatabase(opened.db)),
     };
   }
-  const agentId = normalizeAgentId(options.agentId);
-  const pathname = resolveOpenClawAgentSqlitePath({ ...options, agentId });
   return retainCachedOpenClawAgentDatabaseReadOnly({ ...options, agentId, path: pathname });
 }
 
@@ -104,6 +109,12 @@ export function withOpenClawAgentDatabaseReadOnly<T>(
   }
   if (isIncognitoOpenClawAgentSqlitePath(pathname, { agentId, env: options.env })) {
     return { found: false, reason: "database-missing" };
+  }
+  if (!behavior.allowExtension) {
+    const scoped = getMatchingOpenClawAgentDatabaseReadOnlyScope(agentId, pathname);
+    if (scoped) {
+      return scoped.read(operation, { ...options, agentId, path: pathname }, behavior);
+    }
   }
   // Borrow only outside a transaction so readers see committed rows.
   // The writer owns reused handles; this call closes only fresh connections.

@@ -40,6 +40,15 @@ import {
   type PublicReplyParams,
 } from "./reply-options.js";
 export {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  projectChannelCommandText,
+  replaceChannelCommandSource,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+  type CommandSourceRange,
+} from "../auto-reply/command-source.js";
+export {
   hasFinalChannelTurnDispatch as hasFinalInboundReplyDispatch,
   hasVisibleChannelTurnDispatch as hasVisibleInboundReplyDispatch,
   resolveChannelTurnDispatchCounts as resolveInboundReplyDispatchCounts,

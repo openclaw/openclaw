@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 @Observable
 final class ChatRecentPhotosLibrary {
     enum Access: Equatable {
+        case loading
         case notDetermined
         case full
         case limited
@@ -19,26 +20,23 @@ final class ChatRecentPhotosLibrary {
         case restricted
     }
 
-    private(set) var access: Access
+    private(set) var access: Access = .loading
     private(set) var assets: [PHAsset] = []
-    @ObservationIgnored let imageManager = PHCachingImageManager()
+    private(set) var refreshID = 0
 
-    static let limit = 24
+    nonisolated static let limit = 24
 
-    init() {
-        self.access = Self.currentAccess()
-        self.reload()
-    }
-
-    func refresh() {
-        self.access = Self.currentAccess()
-        self.reload()
+    func refresh() async {
+        let (access, assets) = await Self.fetchLibrary()
+        guard !Task.isCancelled else { return }
+        self.access = access
+        self.assets = assets
     }
 
     /// The system prompt. Read and write is the only level that lets an app read photos; nothing is written.
     func requestAccess() {
         PHPhotoLibrary.requestAuthorization(for: .readWrite) { @Sendable _ in
-            Task { @MainActor in self.refresh() }
+            Task { @MainActor in self.refreshID += 1 }
         }
     }
 
@@ -46,15 +44,15 @@ final class ChatRecentPhotosLibrary {
     func chooseMorePhotos() {
         guard let presenter = Self.topViewController() else { return }
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: presenter) { @Sendable _ in
-            Task { @MainActor in self.refresh() }
+            Task { @MainActor in self.refreshID += 1 }
         }
     }
 
-    private func reload() {
-        guard self.access == .full || self.access == .limited else {
-            self.assets = []
-            return
-        }
+    /// PhotoKit can wait for the photo library service even on the first query.
+    @concurrent
+    private nonisolated static func fetchLibrary() async -> (Access, [PHAsset]) {
+        let access = Self.currentAccess()
+        guard !Task.isCancelled, access == .full || access == .limited else { return (access, []) }
         let options = PHFetchOptions()
         options.fetchLimit = Self.limit
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
@@ -64,10 +62,10 @@ final class ChatRecentPhotosLibrary {
         let result = PHAsset.fetchAssets(with: options)
         var assets: [PHAsset] = []
         result.enumerateObjects { asset, _, _ in assets.append(asset) }
-        self.assets = assets
+        return (access, assets)
     }
 
-    private static func currentAccess() -> Access {
+    private nonisolated static func currentAccess() -> Access {
         switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
         case .notDetermined: .notDetermined
         case .authorized: .full
@@ -211,10 +209,9 @@ struct ChatVideoDurationLabel: View {
     }
 }
 
-/// An asset's thumbnail, requested at the tile's pixel size.
+/// PhotoKit may deliver a quick preview before the final thumbnail at the tile’s pixel size.
 struct ChatRecentPhotoThumbnail: View {
     let asset: PHAsset
-    let manager: PHCachingImageManager
     let side: CGFloat
     @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
@@ -224,26 +221,45 @@ struct ChatRecentPhotoThumbnail: View {
             .overlay {
                 if let image = self.image {
                     Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "photo").foregroundStyle(.tertiary)
                 }
             }
             .clipped()
-            .task(id: self.asset.localIdentifier) {
-                let options = PHImageRequestOptions()
-                options.deliveryMode = .highQualityFormat
-                options.resizeMode = .fast
-                options.isNetworkAccessAllowed = true
+            .task(id: self.side * self.displayScale) {
                 let pixels = self.side * self.displayScale
-                self.image = await withCheckedContinuation { continuation in
-                    self.manager.requestImage(
-                        for: self.asset,
-                        targetSize: CGSize(width: pixels, height: pixels),
-                        contentMode: .aspectFill,
-                        options: options)
-                    { @Sendable image, _ in
-                        continuation.resume(returning: image)
-                    }
+                for await image in await Self.images(for: self.asset, pixels: pixels) {
+                    guard !Task.isCancelled else { return }
+                    self.image = image
                 }
             }
+    }
+
+    @concurrent
+    private nonisolated static func images(for asset: PHAsset, pixels: CGFloat) async -> AsyncStream<UIImage> {
+        let manager = PHImageManager.default()
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let request = manager.requestImage(
+                for: asset,
+                targetSize: CGSize(width: pixels, height: pixels),
+                contentMode: .aspectFill,
+                options: options)
+            { @Sendable image, info in
+                if let image { continuation.yield(image) }
+                if info?[PHImageResultIsDegradedKey] as? Bool != true || info?[PHImageErrorKey] != nil ||
+                    info?[PHImageCancelledKey] as? Bool == true
+                {
+                    continuation.finish()
+                }
+            }
+            continuation.onTermination = { @Sendable reason in
+                if case .cancelled = reason { manager.cancelImageRequest(request) }
+            }
+        }
     }
 }
 #endif

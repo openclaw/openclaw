@@ -19,7 +19,7 @@ import {
   verifyExactActionsArtifactDigest,
 } from "./lib/actions-artifact-archive.mjs";
 import { INITIAL_NPM_PREPARATION_JOB } from "./lib/full-release-publication-inputs.mjs";
-import { isRecord } from "./lib/record-shared.mjs";
+import { isRecord, trimString } from "./lib/record-shared.mjs";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
 import { resolveFullReleaseNpmPreflight } from "./npm-preflight-tooling-identity.mjs";
 import {
@@ -40,6 +40,12 @@ const WAIT_MINUTES = 350;
 const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const DECIMAL = /^[1-9][0-9]*$/u;
+const GH_READ_RETRY_DELAYS_MS = [500, 1000];
+// Match FRV's workflow-local server/network classifier, not its dispatch recovery policy.
+const GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN =
+  /HTTP 5[0-9]{2}\b|Server Error|invalid character .* looking for beginning of value|error connecting to|context deadline exceeded|connection reset by peer|connection refused|TLS handshake timeout|i\/o timeout|network is unreachable|\bEOF\b|ETIMEDOUT|ECONNRESET|EAI_AGAIN/iu;
+const GH_NON_RETRYABLE_READ_PATTERN =
+  /HTTP 4[0-9]{2}\b|Bad credentials|authentication required|not authenticated|gh auth login|rate limit|abuse detection|account was suspended/iu;
 
 function requireValue(condition, message) {
   if (!condition) {
@@ -48,19 +54,39 @@ function requireValue(condition, message) {
 }
 
 function api(repository, path, runGh = runReleaseToolingGh) {
-  const args = ["api", `repos/${repository}/${path}`];
-  let response;
-  try {
-    response = runGh(args);
-  } catch (error) {
-    if (!isRecord(error) || String(error.stderr).trim() !== "unexpected end of JSON input") {
-      throw error;
+  const args = ["api", `repos/${repository}/${path}`, "--method", "GET"];
+  for (let attempt = 0; ; attempt += 1) {
+    let response;
+    try {
+      response = runGh(args);
+    } catch (error) {
+      if (!isRecord(error) || attempt >= GH_READ_RETRY_DELAYS_MS.length) {
+        throw error;
+      }
+      const stderr = trimString(
+        Buffer.isBuffer(error.stderr) ? error.stderr.toString("utf8") : error.stderr,
+      );
+      // Preserve the one immediate replay for a truncated gh response.
+      if (attempt === 0 && stderr === "unexpected end of JSON input") {
+        continue;
+      }
+      if (
+        GH_NON_RETRYABLE_READ_PATTERN.test(stderr) ||
+        !(GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN.test(stderr) || error.code === "ETIMEDOUT")
+      ) {
+        throw error;
+      }
+      Atomics.wait(
+        new Int32Array(new SharedArrayBuffer(4)),
+        0,
+        0,
+        GH_READ_RETRY_DELAYS_MS[attempt],
+      );
+      continue;
     }
-    // Replay this GET once when gh could not decode its response; a successful
-    // command's invalid JSON and all producer identity failures remain fatal.
-    response = runGh(args);
+    // Successful command output and all producer checks are outside the retry boundary.
+    return JSON.parse(response);
   }
-  return JSON.parse(response);
 }
 
 function artifactRequest(env) {
@@ -1069,13 +1095,12 @@ function attemptJobs(repository, toolingSha, runId, attempt, run) {
     if (jobs.length === response.total_count) {
       break;
     }
-    // A live reusable workflow can expose its expanded count before all jobs
-    // appear. Leave this observation pending; never admit a partial inventory.
+    // Live workflow expansion can race the count and rows in either direction.
+    // Discard inconsistent live observations; never admit a partial inventory.
     if (
       run &&
       run.status !== "completed" &&
-      response.jobs.length < 100 &&
-      jobs.length < response.total_count
+      (response.jobs.length < 100 || jobs.length > response.total_count)
     ) {
       return [];
     }

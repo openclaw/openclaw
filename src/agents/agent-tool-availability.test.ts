@@ -16,6 +16,7 @@ import {
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { SWARM_CODE_MODE_IDEMPOTENCY_KEY } from "./subagents/swarm/swarm-code-mode.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import {
   applyToolSearchCatalog as applyCatalog,
   clearToolSearchCatalog,
@@ -24,6 +25,7 @@ import {
   restrictToolSearchCatalog as restrictCatalog,
 } from "./tool-search.js";
 import { createAgentsWaitTool } from "./tools/agents-wait-tool.js";
+import { wrapToolWithGatewayCallerIdentity } from "./tools/gateway-caller-context.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
 
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
@@ -115,6 +117,34 @@ it("retains denial and schema fallback without an availability callback", () => 
   expect(isAgentToolExecutionAvailable(tool)).toBe(false);
   expect(isAgentToolExecutionAvailable(copyMetadata(tool, { ...tool }))).toBe(false);
   expect(resolveAgentToolExecutionSchema(tool, schema)).toBe(schema);
+});
+
+it("retains pure executor provenance only through schema and explicit context wrappers", async () => {
+  const source = createStubTool("pure_gate");
+  const tool = gateAgentToolExecution(source, "not authorized");
+  const schemaCopy = copyMetadata(tool, { ...tool, description: "Projected definition." });
+  const caller = wrapToolWithGatewayCallerIdentity(schemaCopy, {
+    agentId: "main",
+    sessionKey: "agent:main:pure-gate",
+  });
+  const abort = wrapToolWithAbortSignal(caller, new AbortController().signal);
+  for (const copy of [tool, { ...tool }, schemaCopy, caller, abort]) {
+    expect(readToolExecutionRefusal(copy.execute)).toEqual({
+      kind: "gated",
+      reason: "not authorized",
+      pureGate: true,
+    });
+    expect(readToolExecutionRefusal(await copy.execute("pure-gate", {}))).toEqual({
+      kind: "gated",
+      reason: "not authorized",
+    });
+  }
+  const replacement = copyMetadata(tool, {
+    ...tool,
+    execute: async () => ({ content: [], details: {} }),
+  });
+  expect(isAgentToolExecutionAvailable(replacement)).toBe(false);
+  expect(readToolExecutionRefusal(replacement.execute)).toBeUndefined();
 });
 
 beforeEach(() => {

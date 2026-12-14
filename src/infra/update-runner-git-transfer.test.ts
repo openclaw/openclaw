@@ -123,6 +123,7 @@ it
   .each([
     "inventory",
     "inventory-closed",
+    "large-inventory",
     "missing-pack",
     "large-pack",
     "retry",
@@ -228,6 +229,14 @@ it
       expect(result).toMatchObject({ code: 0, outputLimitExceeded: true });
       boundedExitObserved = true;
       return result;
+    }
+    if (failure === "large-inventory" && argv.includes("rev-list")) {
+      // Scale the process-wide default capture limit below this fixture's inventory.
+      return runCommandWithTimeout(argv, {
+        ...options,
+        env,
+        maxOutputBytes: options.maxOutputBytes ?? 41 * 12,
+      });
     }
     if (argv.includes("index-pack")) {
       expect(options.input).toBeUndefined();

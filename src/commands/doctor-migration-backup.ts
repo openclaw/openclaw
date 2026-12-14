@@ -212,10 +212,16 @@ export async function backupDoctorMigrationDatabases(params: {
       params.agentDatabaseTargets?.some((target) => target.path === pathname)
     ) {
       // This custody checks current bytes once, before its version and additive phases.
-      invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
+      // The version step checks what it changes; a live full verification covers the rest.
+      invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname, {
+        keepFullVerification: true,
+      });
     }
     const integrity = migration
-      ? resolveSchemaMigrationIntegrityCheck(migration, params.check)
+      ? resolveSchemaMigrationIntegrityCheck(
+          { ...migration, versionMigrationOnly: params.versionMigrationsOnly },
+          params.check,
+        )
       : params.versionMigrationsOnly && !pending.has(pathname)
         ? { check: params.check ?? "quick" }
         : undefined;

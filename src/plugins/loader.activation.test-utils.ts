@@ -3,7 +3,6 @@ import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { getContextEngineRegistration } from "../context-engine/registry.js";
 import { withEnv } from "../test-utils/env.js";
-import { getCompactionProvider } from "./compaction-provider.js";
 // Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { channelFixtureSource } from "./loader-fixture-builders.test-support.js";
@@ -485,6 +484,29 @@ describe("loadOpenClawPlugins", () => {
     ]);
   });
 
+  it("keeps security audit collectors in validate-mode metadata snapshots", () => {
+    useNoBundledPlugins();
+    const plugin = writePlugin({
+      id: "audit-collector",
+      filename: "audit-collector.cjs",
+      body: `module.exports = {
+        id: "audit-collector",
+        securityAuditCollectors: [async () => []],
+        register() {},
+      };`,
+    });
+
+    const registry = loadRegistryFromSinglePlugin({
+      plugin,
+      pluginConfig: { allow: ["audit-collector"] },
+      options: { activate: false, mode: "validate" },
+    });
+
+    expect(registry.securityAuditCollectors.map((entry) => entry.pluginId)).toStrictEqual([
+      "audit-collector",
+    ]);
+  });
+
   it("handles single-plugin channel, context engine, and cli validation", () => {
     useNoBundledPlugins();
     const scenarios = [
@@ -558,21 +580,6 @@ describe("loadOpenClawPlugins", () => {
             pluginId: "context-engine-core-collision",
             message: "context engine id reserved by core: legacy",
           });
-        },
-      },
-      {
-        label: "rejects malformed compaction provider registration",
-        pluginId: "compaction-provider-malformed",
-        body: `module.exports = { id: "compaction-provider-malformed", register(api) {
-    api.registerCompactionProvider({ id: "broken-compaction", label: "Broken" });
-  } };`,
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          expectRegistryErrorDiagnostic({
-            registry,
-            pluginId: "compaction-provider-malformed",
-            message: 'compaction provider "broken-compaction" registration missing summarize',
-          });
-          expect(getCompactionProvider("broken-compaction")).toBeUndefined();
         },
       },
       {

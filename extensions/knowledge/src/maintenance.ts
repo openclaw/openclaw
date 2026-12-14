@@ -174,8 +174,10 @@ export class Maintenance {
       }
       try {
         const store = this.stores.openMaintenance(target.vaultId, { visibility: "private" }, epoch);
-        const partitions = await store.runtime.enqueue(store.access.assertCurrent, () =>
-          store.runtime.client.call("partitions", store.access),
+        const partitions = await store.runtime.enqueue(
+          store.access.assertCurrent,
+          () => store.runtime.client.call("partitions", store.access),
+          { background: true },
         );
         for (const scope of partitions) {
           result.partitions++;

@@ -334,7 +334,7 @@ describe("CLI execution cancellation", () => {
     }
   });
 
-  it("leaves no system prompt workspace when structured image preparation fails", async () => {
+  it("leaves no system prompt workspace when prompt image preparation fails", async () => {
     const rootDir = tempDirs.make("openclaw-cli-prompt-lifetime-");
     const createWorkspace = privateTempWorkspace.tempWorkspace;
     let workspace: Awaited<ReturnType<typeof createWorkspace>> | undefined;
@@ -344,17 +344,11 @@ describe("CLI execution cancellation", () => {
     });
     context.workspaceDir = rootDir;
     context.preparedBackend.backend.systemPromptFileArg = "--system-prompt-file";
-    Object.assign(context.params, {
-      media: [{ kind: "image" }],
-      mediaImageLayout: {
-        slots: [{ kind: "inline", factIndex: 0 }],
-        suppressedFactIndexes: [],
-      },
-    });
+    vi.spyOn(cliHelpers, "prepareCliPromptImagePayload").mockRejectedValue(
+      new Error("image preparation failed"),
+    );
     try {
-      await expect(executePreparedCliRun(context)).rejects.toThrow(
-        "failed to hydrate 1 structured image attachment(s) for CLI input",
-      );
+      await expect(executePreparedCliRun(context)).rejects.toThrow("image preparation failed");
       expect(createChildAdapterMock).not.toHaveBeenCalled();
       expect(await fs.readdir(rootDir)).toEqual([]);
     } finally {

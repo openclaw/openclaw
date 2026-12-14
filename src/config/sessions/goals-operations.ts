@@ -1,9 +1,8 @@
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
-import { assertSessionGoalOperationTime } from "./goals-operation-policy.js";
 import { SessionGoalOperationError } from "./goals-operations.types.js";
 import type {
   SessionGoalManagementInput,
-  SessionTranscriptTurnMutationResult,
+  SessionGoalOperationResult,
 } from "./goals-operations.types.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import {
@@ -15,23 +14,20 @@ import {
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
-import {
-  composeSessionSourceAssertion,
-  type SessionSourceAssertion,
-} from "./session-source-authority.js";
+import type { SessionSourceAssertion } from "./session-source-authority.js";
 import type { SessionEntry } from "./types.js";
 
 export type { SessionGoalOperation, SessionGoalOperationResult } from "./goals-operations.types.js";
 export { SessionGoalOperationError } from "./goals-operations.types.js";
 
-/** Management-only Goal actions do not enter chat or fabricate user turns. */
+/** Goal changes are plain writes to the session row; chat turns stay with chat.send. */
 export async function mutateSessionGoal(
   options: SessionAccessScope &
     SessionGoalManagementInput & {
       /** Revalidate the Gateway-owned authorization after waiting for the writer queue. */
       assertCurrent?: SessionSourceAssertion;
     },
-): Promise<SessionTranscriptTurnMutationResult & { sessionEntry?: SessionEntry }> {
+): Promise<{ result: SessionGoalOperationResult; sessionEntry?: SessionEntry }> {
   const assertCurrent = () => options.assertCurrent?.();
   const authority = { assertCurrent, authorize: assertCurrent };
   const memory = captureSessionActorStorageOwner(options, authority);
@@ -73,9 +69,8 @@ export async function mutateSessionGoal(
         if (outcome.kind === "rolled-back" && authorityFailure instanceof Error) {
           throw authorityFailure;
         }
-        const committed = readSessionActorStorageResult(outcome);
-        const { previous: _previous, ...receipt } = committed;
-        return receipt;
+        const { previous: _previous, ...committed } = readSessionActorStorageResult(outcome);
+        return committed;
       },
     );
     if (!result) {
@@ -107,10 +102,7 @@ export async function mutateSessionGoal(
         resolved.agentId,
         execution,
         input,
-        composeSessionSourceAssertion([options.assertCurrent], (assertSources) => {
-          assertSources();
-          assertSessionGoalOperationTime(input.operation, Date.now());
-        }),
+        options.assertCurrent,
       );
     },
     "session.goal.mutate",

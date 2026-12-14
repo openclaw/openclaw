@@ -72,6 +72,8 @@ export type TranscriptAttachmentEntry = {
   mimeType?: string;
   /** Timestamp of the message that carried the media, when the transcript recorded one. */
   timestamp?: number;
+  /** Position among attachments with the same label, in default list order; absent when unique. */
+  occurrence?: { index: number; count: number };
   options: ImageRenderOptions;
   onShowMessage?: () => void;
   onOpenSidebar: (content: SidebarContent) => void;

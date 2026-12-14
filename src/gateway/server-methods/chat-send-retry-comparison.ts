@@ -7,6 +7,7 @@ import { SessionTranscriptProjectionUnavailableError } from "../../config/sessio
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { LoadedChatSendSession } from "./chat-send-session.js";
+import type { RespondFn } from "./types.js";
 
 type ComparisonSession = Pick<
   LoadedChatSendSession,
@@ -40,7 +41,7 @@ export function chatSendRequestConflictError(unverifiable = false, activeSteer =
 }
 
 /** Submitted bytes compare input; the caller's current owner still decides replay. */
-export function readChatSendRetryComparison(session: ComparisonSession, includeCompletion = false) {
+export function readChatSendRetryComparison(session: ComparisonSession) {
   if (!session.entry?.sessionId) {
     return undefined;
   }
@@ -49,7 +50,7 @@ export function readChatSendRetryComparison(session: ComparisonSession, includeC
   return readSessionSubmittedInput(
     { agentId, storePath, sessionKey, sessionId },
     `${clientRunId}:user`,
-    { includeSource: true, includeCompletion },
+    { includeSource: true, includeCompletion: true },
   ).then((submitted): ChatSendRetryComparison => {
     return {
       agentId,
@@ -66,6 +67,31 @@ export function readChatSendRetryComparison(session: ComparisonSession, includeC
       completion: submitted?.completion,
     };
   });
+}
+
+export function respondRecordedChatSend(
+  respond: RespondFn,
+  runId: string,
+  comparison: ChatSendRetryComparison | undefined,
+) {
+  const meta = { cached: true, runId };
+  const queued = comparison?.state === "queued";
+  if (!queued && comparison?.completion?.status === "error") {
+    const summary = "This message failed. Check the conversation before sending it again.";
+    respond(
+      false,
+      { runId, status: "error", summary },
+      errorShape(ErrorCodes.UNAVAILABLE, summary),
+      meta,
+    );
+    return;
+  }
+  const payload = {
+    runId,
+    status: queued ? "in_flight" : "ok",
+    ...(comparison?.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
+  };
+  respond(true, payload, undefined, meta);
 }
 
 export function compareChatSendSubmittedInput(

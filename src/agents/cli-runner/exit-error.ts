@@ -9,7 +9,6 @@ import {
   isFailoverError,
   resolveFailoverStatus,
 } from "../failover-error.js";
-import { isClaudeCliBackendId } from "./helpers.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 type CliResumeAttempt = {
@@ -50,20 +49,6 @@ export function resolveCliRunError(error: unknown, context: PreparedCliRunContex
     sessionId: params.sessionId,
     lane: params.lane,
   });
-  if (
-    failover?.reason === "auth" &&
-    params.trigger === "cron" &&
-    params.nativeAuthOnly &&
-    isClaudeCliBackendId(params.provider) &&
-    context.executionTarget.kind !== "node"
-  ) {
-    const explained = new FailoverError(
-      `${failover.message}. Log in to Claude on the Gateway host with \`claude /login\` as the OS user running the Gateway, then retry this job.`,
-      failover,
-    );
-    explained.cause = failover;
-    return explained;
-  }
   return failover ?? error;
 }
 
@@ -97,6 +82,17 @@ export function recordCliStreamRefusalToolEffects(
   if (output && error instanceof FailoverError) {
     refusedStreamOutputs.set(error, { ...output, ...effects });
   }
+}
+
+// Auth refusals of a warm process before any model or tool work; a fresh process may retry once.
+const reusedProcessAuthFailures = new WeakSet<FailoverError>();
+
+export function markCliReusedProcessAuthFailure(error: FailoverError): void {
+  reusedProcessAuthFailures.add(error);
+}
+
+export function isCliReusedProcessAuthFailure(error: unknown): error is FailoverError {
+  return error instanceof FailoverError && reusedProcessAuthFailures.has(error);
 }
 
 export function resolveCliResumeAtError(

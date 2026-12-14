@@ -267,82 +267,94 @@ export function getStaticCommandPaletteCatalogItems(
   ];
 }
 
-export async function loadCommandPaletteCatalogItems(params: {
+export const COMMAND_PALETTE_CATALOG_SOURCES = [
+  "agents",
+  "automations",
+  "skills",
+  "plugins",
+] as const;
+export type CommandPaletteCatalogSource = (typeof COMMAND_PALETTE_CATALOG_SOURCES)[number];
+
+export function commandPaletteCatalogReads(params: {
   client: GatewayBrowserClient;
   agentId: string;
   agents: () => Promise<AgentsListResult | null>;
   methodAvailable: (method: string) => boolean;
-}): Promise<CommandPaletteItem[]> {
+}): Record<CommandPaletteCatalogSource, () => Promise<CommandPaletteItem[]>> {
   const requestIfAvailable = async <T>(
     method: string,
     requestParams: unknown,
   ): Promise<T | null> =>
-    params.methodAvailable(method)
-      ? params.client.request<T>(method, requestParams).catch(() => null)
-      : null;
-  const [agents, automations, skills, plugins] = await Promise.all([
-    params.agents().catch(() => null),
-    params.methodAvailable("cron.list")
-      ? readCronInventory(params.client, {
-          includeDisabled: true,
-          compact: true,
-          limit: 200,
-          offset: 0,
-          sortBy: "name",
-          sortDir: "asc",
-        }).catch(() => null)
-      : null,
-    requestIfAvailable<SkillStatusReport>("skills.status", { agentId: params.agentId }),
-    requestIfAvailable<PluginListResult>("plugins.list", {}),
-  ]);
-
-  return [
-    ...(agents?.agents ?? []).map((agent) => ({
-      id: `agent-${agent.id}`,
-      label: agent.identity?.name ?? agent.name ?? agent.id,
-      icon: "bot" as const,
-      category: "agents" as const,
-      action: "nav:agents",
-      agentId: agent.id,
-      description: agent.id,
-      searchText: [agent.id, agent.workspace, agent.identity?.theme].filter(Boolean).join(" "),
-      primaryModel: agent.model?.primary,
-    })),
-    ...(automations?.jobs ?? []).map((job) => ({
-      id: `automation-${job.id}`,
-      label: job.displayName ?? job.name,
-      icon: "automations" as const,
-      category: "automations" as const,
-      action: "nav:cron",
-      search: `?job=${encodeURIComponent(job.id)}`,
-      searchText: [job.id, job.declarationKey, job.name, job.agentId].filter(Boolean).join(" "),
-    })),
-    ...(skills?.skills ?? []).map((skill) => ({
-      id: `skill-${skill.skillKey}`,
-      label: skill.name,
-      icon: "zap" as const,
-      category: "skills" as const,
-      action: "nav:skills",
-      skillKey: skill.skillKey,
-      search: `?agent=${encodeURIComponent(params.agentId)}`,
-      description: skill.description,
-      searchText: [skill.skillKey, skill.source].filter(Boolean).join(" "),
-    })),
-    ...(plugins?.plugins ?? []).map((plugin) => ({
-      id: `plugin-${plugin.id}`,
-      label: plugin.name,
-      icon: "plug" as const,
-      category: "plugins" as const,
-      action: plugin.installed ? "nav:plugin-settings" : "nav:plugins",
-      pluginId: plugin.id,
-      catalogId: plugin.installed ? undefined : plugin.catalogId,
-      hasPluginIcon: plugin.hasIcon,
-      description: plugin.description,
-      searchText: [plugin.id, plugin.packageName, plugin.category, plugin.kind?.join(" ")]
-        .filter(Boolean)
-        .join(" "),
-    })),
-  ];
+    params.methodAvailable(method) ? params.client.request<T>(method, requestParams) : null;
+  return {
+    agents: async () =>
+      (await params.agents().catch(() => null))?.agents.map((agent) => ({
+        id: `agent-${agent.id}`,
+        label: agent.identity?.name ?? agent.name ?? agent.id,
+        icon: "bot" as const,
+        category: "agents" as const,
+        action: "nav:agents",
+        agentId: agent.id,
+        description: agent.id,
+        searchText: [agent.id, agent.workspace, agent.identity?.theme].filter(Boolean).join(" "),
+        primaryModel: agent.model?.primary,
+      })) ?? [],
+    automations: async () => {
+      if (!params.methodAvailable("cron.list")) {
+        return [];
+      }
+      const automations = await readCronInventory(params.client, {
+        includeDisabled: true,
+        compact: true,
+        limit: 200,
+        offset: 0,
+        sortBy: "name",
+        sortDir: "asc",
+      }).catch(() => null);
+      return (automations?.jobs ?? []).map((job) => ({
+        id: `automation-${job.id}`,
+        label: job.displayName ?? job.name,
+        icon: "automations" as const,
+        category: "automations" as const,
+        action: "nav:cron",
+        search: `?job=${encodeURIComponent(job.id)}`,
+        searchText: [job.id, job.declarationKey, job.name, job.agentId].filter(Boolean).join(" "),
+      }));
+    },
+    skills: async () => {
+      const skills = await requestIfAvailable<SkillStatusReport>("skills.status", {
+        agentId: params.agentId,
+      });
+      return (skills?.skills ?? []).map((skill) => ({
+        id: `skill-${skill.skillKey}`,
+        label: skill.name,
+        icon: "zap" as const,
+        category: "skills" as const,
+        action: "nav:skills",
+        skillKey: skill.skillKey,
+        search: `?agent=${encodeURIComponent(params.agentId)}`,
+        description: skill.description,
+        searchText: [skill.skillKey, skill.source].filter(Boolean).join(" "),
+      }));
+    },
+    plugins: async () => {
+      const plugins = await requestIfAvailable<PluginListResult>("plugins.list", {});
+      return (plugins?.plugins ?? []).map((plugin) => ({
+        id: `plugin-${plugin.id}`,
+        label: plugin.name,
+        icon: "plug" as const,
+        category: "plugins" as const,
+        action: plugin.installed ? "nav:plugin-settings" : "nav:plugins",
+        pluginId: plugin.id,
+        catalogId: plugin.installed ? undefined : plugin.catalogId,
+        hasPluginIcon: plugin.hasIcon,
+        description: plugin.description,
+        searchText: [plugin.id, plugin.packageName, plugin.category, plugin.kind?.join(" ")]
+          .filter(Boolean)
+          .join(" "),
+      }));
+    },
+  };
 }
 
 export function getCommandPaletteModelItems(

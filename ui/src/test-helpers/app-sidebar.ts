@@ -24,6 +24,7 @@ import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../app/overlays-types.ts";
 import type { AppSidebarElement, AppSidebarOwner } from "../components/app-sidebar.tsx";
 import type { AgentIdentityCapability } from "../lib/agents/identity.ts";
+import { createAgentCapability } from "../lib/agents/index.ts";
 import { createInitialConfigState } from "../lib/config/config-state-model.ts";
 import { isSessionRunStateActive } from "../lib/session-run-state.ts";
 import {
@@ -503,17 +504,10 @@ export function createContext(
   },
 ): ApplicationContext {
   const selectedAgentId = sessions.state.agentId ?? "main";
-  const agents = {
-    state: {
-      client: gateway.snapshot.client,
-      connected: gateway.snapshot.phase === "connected",
-      agentsLoading: false,
-      agentsError: null,
-      agentsList,
-    },
-    ensureList: async (): Promise<AgentsListResult | null> => agents.state.agentsList,
-    subscribe: () => () => undefined,
-  };
+  const agents = createAgentCapability({ snapshot: gateway.snapshot, subscribe: () => () => {} });
+  agents.state.agentsList = agentsList;
+  agents.ensureList = async () => agents.state.agentsList;
+  onTestFinished(() => agents.dispose());
   const lifecycle = createSidebarContextLifecycle(gateway, agents, selectedAgentId);
   sidebarSessionGatewayBindings.get(sessions)?.(gateway, lifecycle.agentSelection);
   const router = createApplicationRouter();

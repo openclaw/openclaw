@@ -1,8 +1,5 @@
 # Skill ownership and installation
 
-Keep OpenClaw contributor workflows here: development, debugging, testing, and
-the repository-specific parts of review and release validation.
-
 | Workflow                                                                     | Canonical source                                                  |
 | ---------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | Portable review, handoff, transcripts, and remote validation                 | [openclaw/agent-skills](https://github.com/openclaw/agent-skills) |
@@ -11,9 +8,8 @@ the repository-specific parts of review and release validation.
 
 ## Maintainer setup
 
-Before a maintainer operation, ensure the required skills are installed and read
-their full instructions. From a reviewed `openclaw/agent-skills` checkout, install
-the shared workflows with its native installer:
+For maintainer operations, install and read the required skills. From a reviewed
+`openclaw/agent-skills` checkout:
 
 ```sh
 python3 scripts/install-skills autoreview crabbox
@@ -31,6 +27,8 @@ moderate repository content.
 Missing private maintainer skills do not block ordinary contributor work.
 
 ## Keep discovery and instructions small
+
+Follow the [source-comment rule](../../AGENTS.md#design) in skill helper scripts. Keep operator procedures in the owning `SKILL.md` or its references.
 
 Descriptions identify the task. `SKILL.md` contains shared decisions and routes
 to task-specific references. Read each selected reference in full, without

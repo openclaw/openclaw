@@ -415,20 +415,27 @@ async function migrateLegacyAuditLogSource(params: {
       }
     }
     const missing = candidateRecords.filter((record) => !existingKeys.has(record.key));
-    if (
-      previousCheckpoint &&
-      sanitizedRelativePath &&
-      !(await root.exists(sanitizedRelativePath))
-    ) {
-      // The raw prefix was verified above. Missing historical projection bytes
-      // cannot endanger rows already committed to SQLite; keep the raw evidence.
-      const alreadyImported = prepared.records.every((record) => existingKeys.has(record.key));
-      warnings.push(
-        alreadyImported
-          ? `Skipped ${params.source.label} recovery because its sanitized companion is missing and no records remain to import; left ${params.source.sourcePath} in place. ${AUDIT_SKIP_RECOVERY_GUIDANCE}`
-          : `Refused ${params.source.label} recovery because its sanitized companion is missing and the raw archive contains unimported records; left ${params.source.sourcePath} in place. Restore ${params.source.sanitizedArchivePath} from a verified backup, then rerun openclaw doctor --fix against the same state directory.`,
-      );
-      return result(alreadyImported ? "skipped" : "refused");
+    if (previousCheckpoint && sanitizedRelativePath) {
+      const sanitizedExists = await root.exists(sanitizedRelativePath);
+      const sanitizedSnapshot = sanitizedExists
+        ? await readLegacyAuditSourceSnapshot(root, sanitizedRelativePath)
+        : undefined;
+      const sanitizedTruncated =
+        sanitizedSnapshot !== undefined &&
+        sanitizedSnapshot.rawBytes.length < previousCheckpoint.sanitizedSize;
+      if (!sanitizedExists || sanitizedTruncated) {
+        // The raw prefix was verified above. Missing or truncated historical
+        // projection bytes cannot endanger rows already committed to SQLite;
+        // keep the raw evidence and any truncated companion archive in place.
+        const companionState = sanitizedExists ? "truncated" : "missing";
+        const alreadyImported = prepared.records.every((record) => existingKeys.has(record.key));
+        warnings.push(
+          alreadyImported
+            ? `Skipped ${params.source.label} recovery because its sanitized companion is ${companionState} and no records remain to import; left ${params.source.sourcePath} in place. ${AUDIT_SKIP_RECOVERY_GUIDANCE}`
+            : `Refused ${params.source.label} recovery because its sanitized companion is ${companionState} and the raw archive contains unimported records; left ${params.source.sourcePath} in place. Restore ${params.source.sanitizedArchivePath} from a verified backup, then rerun openclaw doctor --fix against the same state directory.`,
+        );
+        return result(alreadyImported ? "skipped" : "refused");
+      }
     }
     // SQLite may commit before the sanitized merge/checkpoint. Keep raw-derived
     // candidates intact so retry can still prove and materialize the artifact tail.

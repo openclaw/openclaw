@@ -13,57 +13,68 @@ struct AssistantTextSegment: Identifiable {
 
 enum AssistantTextParser {
     static func segments(from raw: String, includeThinking: Bool = true) -> [AssistantTextSegment] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        // Preserve Foundation’s nonliteral entry check for delimiters with combining marks.
-        guard raw.contains("<") else {
-            return [AssistantTextSegment(id: 0, kind: .response, text: trimmed)]
-        }
-
+        guard self.firstContent(in: raw) != nil else { return [] }
         var segments: [AssistantTextSegment] = []
+        self.visitSegments(in: raw) { kind, text in
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                segments.append(AssistantTextSegment(id: segments.count, kind: kind, text: trimmed))
+            }
+            return true
+        }
+        return includeThinking ? segments : segments.filter { $0.kind == .response }
+    }
+
+    private static func visitSegments(
+        in raw: String,
+        _ visit: (AssistantTextSegment.Kind, Substring) -> Bool)
+    {
         var cursor = raw.startIndex
-        var currentKind: AssistantTextSegment.Kind = .response
-        var matchedTag = false
-
+        var kind: AssistantTextSegment.Kind = .response
         while let match = self.nextTag(in: raw, from: cursor) {
-            matchedTag = true
-            if match.range.lowerBound > cursor {
-                self.appendSegment(kind: currentKind, text: raw[cursor..<match.range.lowerBound], to: &segments)
-            }
-
-            guard let tagEnd = raw.range(of: ">", range: match.range.upperBound..<raw.endIndex) else {
-                cursor = raw.endIndex
-                break
-            }
-
+            if cursor == raw.startIndex, !raw.contains("<") { break }
+            if cursor < match.range.lowerBound, !visit(kind, raw[cursor..<match.range.lowerBound]) { return }
+            guard let tagEnd = raw.range(of: ">", range: match.range.upperBound..<raw.endIndex) else { return }
             let isSelfClosing = raw[..<tagEnd.lowerBound].reversed().first { !$0.isWhitespace } == "/"
             cursor = tagEnd.upperBound
-            if isSelfClosing { continue }
-
-            currentKind = match.kind
+            if !isSelfClosing { kind = match.kind }
         }
-
-        if cursor < raw.endIndex {
-            self.appendSegment(kind: currentKind, text: raw[cursor..<raw.endIndex], to: &segments)
-        }
-
-        guard matchedTag else {
-            return [AssistantTextSegment(id: 0, kind: .response, text: trimmed)]
-        }
-
-        if includeThinking {
-            return segments
-        }
-
-        return segments.filter { $0.kind == .response }
+        if cursor < raw.endIndex { _ = visit(kind, raw[cursor...]) }
     }
 
     static func visibleSegments(from raw: String) -> [AssistantTextSegment] {
         self.segments(from: raw, includeThinking: false)
     }
 
+    enum Visibility {
+        case empty
+        case thinking
+        case response
+    }
+
+    private static func firstContent(in text: some StringProtocol) -> Unicode.Scalar? {
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        return text.unicodeScalars.first { !whitespace.contains($0) }
+    }
+
+    static func visibility(in raw: String) -> Visibility {
+        guard let first = self.firstContent(in: raw) else { return .empty }
+        guard first == "<" || first == "≮" else { return .response }
+        var visibility = Visibility.empty
+        self.visitSegments(in: raw) { kind, text in
+            guard self.firstContent(in: text) != nil else { return true }
+            visibility = kind == .response ? .response : .thinking
+            return visibility != .response
+        }
+        return visibility
+    }
+
     static func hasVisibleContent(in raw: String, includeThinking: Bool = false) -> Bool {
-        !self.segments(from: raw, includeThinking: includeThinking).isEmpty
+        switch self.visibility(in: raw) {
+        case .empty: false
+        case .thinking: includeThinking
+        case .response: true
+        }
     }
 
     struct TagMatch {
@@ -162,17 +173,5 @@ enum AssistantTextParser {
 
     private static func isTagBoundary(_ character: Character, closing: Bool) -> Bool {
         character == ">" || character.isWhitespace || (!closing && character == "/")
-    }
-
-    private static func appendSegment(
-        kind: AssistantTextSegment.Kind,
-        text: Substring,
-        to segments: inout [AssistantTextSegment])
-    {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        // Parsing repeats during unrelated view updates. Stable positional IDs keep
-        // SwiftUI from rebuilding unchanged markdown segments and visibly flickering.
-        segments.append(AssistantTextSegment(id: segments.count, kind: kind, text: trimmed))
     }
 }

@@ -14,25 +14,30 @@ struct ChatNarration {
 
     private var segments: [Segment] = []
 
-    mutating func receive(_ event: OpenClawAgentEventPayload, history: [OpenClawChatMessage]) {
+    var isEmpty: Bool {
+        self.segments.isEmpty
+    }
+
+    @discardableResult
+    mutating func receive(_ event: OpenClawAgentEventPayload, history: [OpenClawChatMessage]) -> Bool {
         let text = (event.data["progressText"]?.value as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let phase = event.data["phase"]?.value as? String
         // Match the Gateway's completed-preamble contract: growing previews are
         // not transcript rows, but an empty update can retract a sealed item.
-        guard text.isEmpty || (phase != "start" && phase != "update") else { return }
+        guard text.isEmpty || (phase != "start" && phase != "update") else { return false }
         let rawItemID = event.data["itemId"]?.value as? String ?? event.data["id"]?.value as? String
         let key = ChatPayloadDecoding.trimmedNonEmptyString(rawItemID)
         if let key, history.contains(where: {
             $0.streamSegmentID == key && ($0.transcriptRunID ?? $0.streamFallback?.runId) == event.runId
-        }) { return }
+        }) { return false }
         let index = self.segments.firstIndex {
             $0.runID == event.runId && (key != nil
                 ? $0.itemID == key : $0.eventID == event.id)
         }
         let previous = index.map { self.segments[$0] }
         if let sequence = event.seq, let previousSequence = previous?.sequence,
-           sequence <= previousSequence { return }
+           sequence <= previousSequence { return false }
         let message = OpenClawChatMessage(
             id: previous?.message.id ?? UUID(),
             role: "assistant",
@@ -54,7 +59,10 @@ struct ChatNarration {
             // Retractions also own a sequence before the first local render;
             // an older reconnect snapshot must not resurrect the removed item.
             self.segments.append(segment)
+        } else {
+            return false
         }
+        return true
     }
 
     mutating func appendCLICommentary(_ text: String, before tool: OpenClawChatPendingToolCall, runID: String) {
@@ -80,9 +88,13 @@ struct ChatNarration {
                 continue
             }
             guard ChatMessageVisibleText.hasVisibleText(in: segment.message) else { continue }
+            if result.count == messages.count {
+                result.reserveCapacity(messages.count + self.segments.count)
+            }
+            let userKey = "\(segment.runID):user"
             let owner = result.firstIndex {
-                $0.role.lowercased() == "user" &&
-                    ($0.transcriptRunID == segment.runID || $0.idempotencyKey == "\(segment.runID):user")
+                ($0.transcriptRunID == segment.runID || $0.idempotencyKey == userKey) &&
+                    $0.role.lowercased() == "user"
             }
             let start = owner.map { result.index(after: $0) } ?? result.startIndex
             let index = segment.message.timestamp.flatMap { timestamp in
@@ -130,10 +142,6 @@ struct ChatNarration {
 }
 
 extension OpenClawChatViewModel {
-    var transcriptMessages: [OpenClawChatMessage] {
-        self.narration.projecting(self.messages)
-    }
-
     /// The CLI streams one cumulative assistant item across tool calls. Only its unsealed
     /// suffix belongs in the trailing bubble; a terminal replacement starts its own text.
     func updateCLIAssistantText(_ text: String, runID: String) {
@@ -161,10 +169,10 @@ extension OpenClawChatViewModel {
         guard event.stream == "item", event.data["kind"]?.value as? String == "preamble",
               self.ownsLiveTelemetryRun(event.runId)
         else { return }
-        // Live commentary supersedes older idle snapshots; replay must not
-        // invalidate the history response that owns its own adoption.
         if !self.isApplyingRunSnapshot { self.invalidateRunSnapshots() }
-        self.narration.receive(event, history: self.messages)
+        var narration = self.narration
+        guard narration.receive(event, history: self.messages) else { return }
+        self.narration = narration
         self.markTimelineChanged()
     }
 }

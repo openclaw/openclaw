@@ -23,19 +23,30 @@ afterEach(() => {
   discoverClaudeCliModels.mockReset();
 });
 
-it.each(["config", "env", "signal"] as const)(
-  "reobserves native availability after a changed %s",
-  async (changed) => {
-    const input = capture(new AbortController().signal);
-    probeClaudeCliAuthStatus
-      .mockResolvedValueOnce({ status: "available" })
-      .mockResolvedValueOnce({ status: "missing" });
-    expect(await prepare(input)).toMatchObject({ mode: "oauth" });
-    const replacement = changed === "signal" ? new AbortController().signal : {};
-    expect(await prepare({ ...input, [changed]: replacement })).toBeUndefined();
-    expect(probeClaudeCliAuthStatus).toHaveBeenCalledTimes(2);
-  },
-);
+it.each([
+  ["config", {}],
+  ["env", { HOME: "/synthetic-other-home" }],
+] as const)("reobserves native availability after a changed %s", async (changed, replacement) => {
+  const input = capture(new AbortController().signal);
+  probeClaudeCliAuthStatus
+    .mockResolvedValueOnce({ status: "available" })
+    .mockResolvedValueOnce({ status: "missing" });
+  expect(await prepare(input)).toMatchObject({ mode: "oauth" });
+  expect(await prepare({ ...input, [changed]: replacement })).toBeUndefined();
+  expect(probeClaudeCliAuthStatus).toHaveBeenCalledTimes(2);
+});
+
+it("shares one probe across startup callers with equal environments and their own signals", async () => {
+  const config = {};
+  probeClaudeCliAuthStatus.mockResolvedValue({ status: "available" });
+  const callers = Array.from({ length: 5 }, () =>
+    prepare({ config, env: { HOME: "/synthetic-home" }, signal: new AbortController().signal }),
+  );
+  for (const auth of await Promise.all(callers)) {
+    expect(auth).toMatchObject({ mode: "oauth" });
+  }
+  expect(probeClaudeCliAuthStatus).toHaveBeenCalledOnce();
+});
 
 it("expires a negative capture so a recovered login is observed", async () => {
   vi.useFakeTimers();
@@ -77,34 +88,20 @@ it.each([
   }
 });
 
-it("joins one probe per cancellation scope and preserves a surviving capture", async () => {
+it("rejects a cancelled caller without retiring the shared probe", async () => {
   const input = capture();
   const cancelled = new AbortController();
-  const surviving = new AbortController();
   const reason = new Error("native preparation retired");
   const probe = Promise.withResolvers<{ status: string }>();
-  probeClaudeCliAuthStatus
-    .mockResolvedValue({ status: "available" })
-    .mockImplementationOnce(
-      ({ signal }: { signal: AbortSignal }) =>
-        new Promise((_, reject) => {
-          signal.addEventListener("abort", () => reject(reason), { once: true });
-        }),
-    )
-    .mockReturnValueOnce(probe.promise);
-  const prepareSignal = (signal: AbortSignal) => prepare({ ...input, signal });
-  const retired = prepareSignal(cancelled.signal);
+  probeClaudeCliAuthStatus.mockReturnValueOnce(probe.promise);
+  const retired = prepare({ ...input, signal: cancelled.signal });
   const rejection = expect(retired).rejects.toBe(reason);
-  const survivor = prepareSignal(surviving.signal);
-  const follower = prepareSignal(surviving.signal);
+  const survivor = prepare({ ...input, signal: new AbortController().signal });
   cancelled.abort(reason);
   probe.resolve({ status: "available" });
   await rejection;
   await expect(survivor).resolves.toMatchObject({ mode: "oauth" });
-  await expect(follower).resolves.toMatchObject({ mode: "oauth" });
-  expect(probeClaudeCliAuthStatus).toHaveBeenCalledTimes(2);
-  await expect(prepareSignal(cancelled.signal)).rejects.toBe(reason);
-  expect(probeClaudeCliAuthStatus).toHaveBeenCalledTimes(2);
+  expect(probeClaudeCliAuthStatus).toHaveBeenCalledOnce();
 });
 
 it("publishes the native menu once per discovery generation, never static membership", async () => {

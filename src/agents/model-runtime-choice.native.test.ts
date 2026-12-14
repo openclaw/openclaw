@@ -38,7 +38,7 @@ vi.mock("./prepared-model-catalog.js", async (importOriginal) => ({
     }
     return published.owner.modelCatalog.entries;
   },
-  withPreparedModelCatalogOwner: async <T>(
+  withPublishedPreparedModelCatalogOwner: async <T>(
     _params: unknown,
     read: (owner: PreparedModelRuntimeSnapshot) => T | Promise<T>,
   ) => {

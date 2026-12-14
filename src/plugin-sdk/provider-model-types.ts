@@ -16,6 +16,7 @@ export type ProviderFastModePolicyContext = {
   baseUrl?: string;
   authMode?: string;
   runtimeId?: string;
+  supportedServiceTiers?: readonly string[];
   modelParams?: Record<string, unknown>;
   params?: Record<string, unknown>;
   requestCapabilities: {

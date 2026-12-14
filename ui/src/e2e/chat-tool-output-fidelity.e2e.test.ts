@@ -336,7 +336,7 @@ suite.define(() => {
               : [];
         });
         expect(historyParams.length).toBeGreaterThan(0);
-        expect(historyParams.every((params) => params?.toolResultMaxChars === 2_000)).toBe(true);
+        expect(historyParams.every((params) => params?.toolResultMaxChars === 512)).toBe(true);
         expect(await page.locator(".chat-tool-msg-body").textContent()).not.toContain("TAIL:");
         await page.getByRole("button", { name: "Show full output", exact: true }).click();
         const request = await gateway.waitForRequest("chat.message.get");

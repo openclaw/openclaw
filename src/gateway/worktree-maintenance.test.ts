@@ -17,8 +17,15 @@ import {
 } from "../config/runtime-snapshot.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  prepareGatewaySuspend,
+  resumeGatewaySuspend,
+} from "../infra/gateway-suspend-coordinator.js";
 import * as hostIoPressure from "../infra/host-io-pressure.js";
-import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import {
+  getActiveGatewayRootWorkHolders,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { emitMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
 import {
   createGatewaySchedulerClock,
@@ -508,7 +515,7 @@ it("coalesces archives in the maintenance context and sweeps again after in-flig
   expect(gc).toHaveBeenCalledTimes(2);
 });
 
-it.each(["checkout", "template"])(
+it.each(["checkout", "template", "orphan"])(
   "carries scratch pressure into %s backoff without holding GC entry",
   async (kind) => {
     // A fresh slow commit is reported once; unchanged counters are healthy on the next sample.
@@ -519,6 +526,8 @@ it.each(["checkout", "template"])(
     const gc = vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
       if (kind === "template") {
         await params.beforeTemplateRemoval!();
+      } else if (kind === "orphan") {
+        await params.beforeOrphanRemoval!();
       } else {
         await params.beforeRemoval!(cleanupRecord);
       }
@@ -701,6 +710,115 @@ it.each([
     );
   }
   expect(removed).toHaveBeenCalledTimes(outcome === "recover" ? 1 : 0);
+});
+
+const suspend = (requestId: string) =>
+  prepareGatewaySuspend({ requestId, pauseScheduling: () => {}, resumeScheduling: () => {} });
+
+async function expectSuspensionRetryReady() {
+  await vi.waitFor(() => expect(getActiveGatewayRootWorkHolders()).toEqual([]));
+  const retry = suspend("retry");
+  expect(retry.status).toBe("ready");
+  if (retry.status === "ready") {
+    resumeGatewaySuspend(retry.suspensionId);
+  }
+}
+
+it("yields a sweep paused under host pressure so the next suspension attempt succeeds", async () => {
+  const probe = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(probe);
+  await using fixture = maintenanceFixture();
+  const removed = vi.fn();
+  const recordedFailure = vi.fn();
+  const gc = vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
+    try {
+      await params.beforeRemoval!(cleanupRecord);
+    } catch (error) {
+      // Like gc's per-record error handling: the guard decides whether this is a failed removal.
+      params.commitGuard!();
+      recordedFailure(error);
+      return completedResult();
+    }
+    removed();
+    return completedResult();
+  });
+  const owner = fixture.start();
+  owner.request();
+  void fixture.run();
+  // The removal saw pressure: the sweep sleeps in its five-minute backoff.
+  await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+  owner.notifyArchive();
+
+  // Preparation inspects work synchronously, so the attempt that starts the yield still sees it.
+  expect(suspend("first")).toMatchObject({ status: "busy", reason: "active-work" });
+  await expectSuspensionRetryReady();
+  await fixture.clock.advanceBy(0);
+  expect(gc).toHaveBeenCalledOnce();
+  expect(removed).not.toHaveBeenCalled();
+  expect(recordedFailure).not.toHaveBeenCalled();
+  expect(fixture.onError).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["finish", undefined],
+  ["report its failure", "removal settlement was lost"],
+])("lets a removal already past its wait %s before yielding to suspension", async (_, failure) => {
+  vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);
+  await using fixture = maintenanceFixture();
+  const removing = createDeferred();
+  const finish = createDeferred();
+  const removed = vi.fn();
+  vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
+    await params.beforeRemoval!(cleanupRecord);
+    removing.resolve();
+    await finish.promise;
+    try {
+      // The removal has pinned its recovery ref; its guards must not fail it now.
+      params.commitGuard!();
+      removed();
+      if (failure) {
+        throw new Error(failure);
+      }
+    } finally {
+      await params.checkpoint!(completedResult());
+    }
+    return completedResult();
+  });
+  fixture.start().request();
+  void fixture.run();
+  await removing.promise;
+
+  expect(suspend("during-removal")).toMatchObject({ status: "busy", reason: "active-work" });
+  finish.resolve();
+  await expectSuspensionRetryReady();
+  expect(removed).toHaveBeenCalledOnce();
+  expect(fixture.onError.mock.calls.flat()).toEqual(failure ? [failure] : []);
+});
+
+it("stops before the next orphan or snapshot removal once suspension is requested", async () => {
+  vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);
+  await using fixture = maintenanceFixture();
+  const removing = createDeferred();
+  const next = createDeferred();
+  const removed = vi.fn();
+  vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
+    for (const wait of [undefined, next.promise]) {
+      await wait;
+      params.beforeArtifactRemoval!();
+      removed();
+      removing.resolve();
+    }
+    return completedResult();
+  });
+  fixture.start().request();
+  void fixture.run();
+  await removing.promise;
+
+  expect(suspend("between-artifacts")).toMatchObject({ status: "busy", reason: "active-work" });
+  next.resolve();
+  await expectSuspensionRetryReady();
+  expect(removed).toHaveBeenCalledOnce();
+  expect(fixture.onError).not.toHaveBeenCalled();
 });
 
 it("waits for admitted cleanup to settle when stopped and withdraws its authority immediately", async () => {

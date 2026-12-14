@@ -1,10 +1,7 @@
 /** In-process Gateway seam for streaming a Claude CLI turn from a paired node. */
 import { randomUUID } from "node:crypto";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
-import {
-  NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
-  NODE_CLAUDE_NATIVE_AUTH_CAPABILITY,
-} from "../infra/node-commands.js";
+import { NODE_AGENT_CLI_CLAUDE_RUN_COMMAND } from "../infra/node-commands.js";
 import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
 import {
   invokeNodeClaudeSkillRuntime,
@@ -21,7 +18,6 @@ export async function invokeNodeClaudeCliRun(params: {
   cwd?: string;
   env?: Record<string, string>;
   clearEnv?: string[];
-  nativeAuthOnly?: true;
   systemPrompt?: string;
   agentId?: string;
   sessionKey?: string;
@@ -78,12 +74,8 @@ export async function invokeNodeClaudeCliRun(params: {
       argv: params.argv,
       stdin: params.stdin,
       ...(params.cwd ? { cwd: params.cwd } : {}),
-      ...(params.env ? { env: params.env } : {}),
+      env: { ...params.env, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" },
       ...(params.clearEnv ? { clearEnv: params.clearEnv } : {}),
-      // Older, independently updated nodes reject unknown invocation fields.
-      ...(params.nativeAuthOnly && node.caps.includes(NODE_CLAUDE_NATIVE_AUTH_CAPABILITY)
-        ? { nativeAuthOnly: true }
-        : {}),
       ...(params.systemPrompt !== undefined ? { systemPrompt: params.systemPrompt } : {}),
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
@@ -103,7 +95,7 @@ export async function invokeNodeClaudeCliRun(params: {
       return true;
     },
   };
-  return params.skillRuntime
+  const result = params.skillRuntime
     ? await invokeNodeClaudeSkillRuntime({
         registry: context.nodeRegistry,
         invocation,
@@ -111,4 +103,19 @@ export async function invokeNodeClaudeCliRun(params: {
         onProgress: params.onProgress,
       })
     : await context.nodeRegistry.invoke(invocation);
+  if (
+    !result.ok &&
+    result.error?.message?.includes(
+      "environment key is not allowed: CLAUDE_CODE_DISABLE_FILE_MENTIONS",
+    )
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "Upgrade and restart this node host for managed Claude input.",
+      },
+    };
+  }
+  return result;
 }

@@ -1,17 +1,19 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as execApprovals from "../infra/exec-approvals.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
-import { buildRuntimeContextCustomMessage } from "./embedded-agent-runner/run/runtime-context-prompt.js";
+import {
+  buildRuntimeContextCustomMessage,
+  buildSystemUpdateMessage,
+} from "./embedded-agent-runner/run/runtime-context-prompt.js";
 import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 import type { MediaGenerationOperation } from "./media-generation-activity.js";
 import * as mediaActivity from "./media-generation-activity.js";
-import { buildRuntimeFactsContext } from "./runtime-facts-prompt.js";
+import { buildRuntimeFactsContext, omitCarriedSnapshots } from "./runtime-facts-prompt.js";
 
 const params = {
   capabilityToolNames: new Set(["exec"]),
   agentId: "main",
   cfg: {},
-  sentHistory: [] as unknown[],
 };
 const fact = (text: string) => ({ kind: "conversation-data", text });
 const temporal = fact(expect.stringContaining("## Temporal Context\n"));
@@ -47,7 +49,6 @@ it.each([false, true])("refreshes date and timezone; session_status=%s", async (
     executionHost: false,
     capabilityToolNames: new Set(status ? ["session_status"] : []),
   };
-  const hint = status ? "\nFor the exact current time, use `session_status`." : "";
   for (const [time, zone, date] of [
     ["2026-09-01T06:59:59Z", "America/Los_Angeles", "2026-08-31"],
     ["2026-09-01T07:00:00Z", "America/Los_Angeles", "2026-09-01"],
@@ -55,9 +56,13 @@ it.each([false, true])("refreshes date and timezone; session_status=%s", async (
   ] as const) {
     clock.mockReturnValue(Date.parse(time));
     cfg.agents.defaults.userTimezone = zone;
-    await expectContext(input, [
-      fact("## Temporal Context\nCurrent date: " + date + "\nTime zone: " + zone + hint),
+    const facts = await buildRuntimeFactsContext(input);
+    expect(facts).toEqual([
+      fact(
+        expect.stringContaining(`## Temporal Context\nCurrent date: ${date}\nTime zone: ${zone}`),
+      ),
     ]);
+    expect(facts[0]?.text.includes("`session_status`")).toBe(status);
   }
 });
 it("scopes, sorts and refreshes executable hints", () =>
@@ -69,9 +74,6 @@ it("scopes, sorts and refreshes executable hints", () =>
       other: { allowlist: [{ pattern: "C:\\Private\\other.exe" }] },
     });
     const before = await build();
-    expect(before).toContain(
-      "exact arguments are enforced at runtime; no approval prompt needed when args match",
-    );
     expect(before).toContain(
       "C:\\Tools\\a.exe (any arguments)\n  C:\\Tools\\z.exe (restricted args)",
     );
@@ -203,14 +205,20 @@ it("omits snapshots the request already carries unchanged, in either stored carr
   const first = await buildRuntimeFactsContext(input);
   const carriers = [
     buildRuntimeContextCustomMessage("ignored", first),
-    buildRuntimeContextCustomMessage(projectRuntimeContextFragments(first), undefined, true),
+    buildSystemUpdateMessage(projectRuntimeContextFragments(first), "runtime-context", false),
   ];
   for (const carrier of carriers) {
-    await expectContext({ ...input, sentHistory: [carrier] }, []);
+    expect(omitCarriedSnapshots([carrier])(first)).toEqual([]);
   }
+  const expiring = buildSystemUpdateMessage(
+    projectRuntimeContextFragments(first),
+    "runtime-context",
+    true,
+  );
+  expect(omitCarriedSnapshots([expiring])(first)).toEqual(omitCarriedSnapshots([])(first));
   // The latest copy of a snapshot is the one compared, so a change is sent again.
   vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([]);
-  await expectContext({ ...input, sentHistory: [carriers[0]] }, [
+  expect(omitCarriedSnapshots([carriers[0]])(await buildRuntimeFactsContext(input))).toEqual([
     fact("## Media Generation Tasks\n- tool=image_generate; none"),
   ]);
 });

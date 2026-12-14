@@ -51,12 +51,11 @@ precedes the rejected response in the current turn. Failures that may have cause
 side effects, unfinished tools, and asynchronous work still block it; the
 continuation does not replay the original task or increase the retry budget.
 
-If a model prints a complete tool call as text, including a call to an available
-deferred tool, the built-in runner can request one native correction when replay
-is safe. Recognition does not authorize executing a deferred call as text. The
-model must reissue it through its native tool interface (`dispatch_action` in
-Tool Search's `tools` mode). A repeated text call produces a visible failure instead
-of silently reporting success.
+The built-in runner can turn supported standalone text into a tool call under
+the usual tool policy and approvals. If an attempt did not run and replay is
+safe, the runner can ask once for a native call. Deferred tools still require
+native dispatch (`dispatch_action` in Tool Search’s `tools` mode). A repeated
+unexecuted attempt can fail visibly.
 
 Recovery history stays available across attempts within the same run. The run
 releases message payloads from replaced recovery envelopes and when it ends,
@@ -177,6 +176,11 @@ Final payloads are assembled from assistant text (plus optional reasoning), inli
 - Messaging tool duplicates are removed from the final payload list.
 - A confirmed final messaging-tool reply to the current source remains completion evidence across provider retries. Progress-only, failed, partial, dry-run, and other-destination sends do not satisfy that requirement. A newly accepted steered input needs its own answer.
 - A fallback tool error warning appears only when a run ends with a tool failure and would otherwise leave the user with no reply. This guard is not configurable; a user-facing reply, including one already delivered by a messaging tool, prevents the warning.
+
+Embedded harnesses with Decision assistance enabled and a configured
+[Decision Model](/concepts/decision-models#group-participation) assess unmentioned
+group inputs before generation. Positive assessments use the ordinary reply path;
+negative assessments record the input without starting an agent run.
 
 Admission sets the default reply expectation. External direct, group, and channel turns can explicitly finish with a token-only `NO_REPLY`, even when a reply was required. Subagents, private completions, Control UI chat, and other internal result-required sessions need a completed current-source final result; progress-only mirrors never satisfy that obligation. See [Silent replies](/concepts/messages#silent-replies).
 

@@ -9,6 +9,7 @@ import {
 
 describe("OpenAI reasoning effort support", () => {
   it.each([
+    { id: "gpt-6.3-astra", api: "openai-responses" },
     { id: "gpt-6.2-astra", api: "openai-completions" },
     { id: "gpt-6.2-sol", api: "openai-completions" },
     { id: "gpt-6.2-astra", api: "openai-responses" },

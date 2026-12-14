@@ -72,7 +72,6 @@ export function readConfigMachineState<T>(
       // SAFETY: Each key's owner defines its persisted JSON shape.
       return row ? (JSON.parse(row.value_json) as T) : undefined;
     } catch (error) {
-      // Only map row failures; admission, native close, and snapshot cleanup keep their owner.
       throw behavior.mapReadError ? behavior.mapReadError(error) : error;
     }
   };

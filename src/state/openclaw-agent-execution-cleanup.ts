@@ -148,8 +148,9 @@ async function publishAgentDatabaseCloseCheckpoint(
       stat(identity.nativeLocation, { bigint: true }),
       stat(lease.sharedStatePath, { bigint: true }),
     ]);
-    assertDatabaseFileIdentity(selected, { key: receipt.identity.key });
-    assertDatabaseFileIdentity(native, { key: receipt.identity.key });
+    const file = { key: receipt.identity.key, birthtime: identity.birthtime };
+    assertDatabaseFileIdentity(selected, file);
+    assertDatabaseFileIdentity(native, file);
     assertDatabaseFileIdentity(shared, { key: lease.sharedStateIdentity });
     assertCleanupOwned();
     publishSqliteWalCheckpointObservation(pathname, checkpoint);
@@ -172,7 +173,7 @@ export async function closeAgentDatabaseNativeGeneration(params: {
     readOpenRefused: (() => boolean) | undefined;
     closed: ReturnType<typeof readAgentDatabaseClosedReceipt>;
   };
-}): Promise<void> {
+}): Promise<AgentDatabaseFileExecutionIdentity | undefined> {
   const { pathname, context, processOwner, opening, readOpenedStore, assertCleanupOwned } = params;
   const errors: unknown[] = [];
   try {
@@ -226,10 +227,13 @@ export async function closeAgentDatabaseNativeGeneration(params: {
       retirement.stopped,
       errors,
     );
-    return;
+    return undefined;
   }
   throwSqliteLifecycleErrors(errors, "Agent native close and lease cleanup failed");
   await publishAgentDatabaseCloseCheckpoint(pathname, retirement.closed, assertCleanupOwned);
+  return storeClosed && retirement.stopped && retirement.closed?.receipt.checkpointIncomplete
+    ? retirement.closed.identity
+    : undefined;
 }
 
 /** Lost write authority cannot prevent disposal or authorize another lease cleanup write. */

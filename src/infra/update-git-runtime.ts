@@ -70,6 +70,14 @@ export async function readBuiltRuntimeCommit(root: string): Promise<string | nul
   return normalizeNullableString(asNullableRecord(buildInfo)?.commit);
 }
 
+export async function readServingBuildVersion(root: string): Promise<string | null> {
+  const buildInfo = await tryReadJson(path.join(root, "dist", "build-info.json"));
+  return (
+    normalizeNullableString(asNullableRecord(buildInfo)?.version) ??
+    (await readPackageVersion(root))
+  );
+}
+
 /** Recorded release provenance; absence does not establish how a build ran. */
 export async function readBuiltRuntimeIsolation(
   root: string,

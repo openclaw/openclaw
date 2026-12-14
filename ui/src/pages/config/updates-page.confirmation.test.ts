@@ -97,7 +97,7 @@ it.each(["loading", "open"] as const)(
       }),
     );
     const updateButton = () =>
-      mounted.getByRole<HTMLButtonElement>("button", { name: "Update Gateway…" });
+      mounted.getByRole<HTMLButtonElement>("button", { name: "Update and restart" });
     const confirmButton = () =>
       document.body.querySelector<HTMLButtonElement>(
         "openclaw-modal-dialog openclaw-modal-actions .btn.danger",

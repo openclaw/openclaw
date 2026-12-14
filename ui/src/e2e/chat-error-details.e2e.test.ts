@@ -170,9 +170,7 @@ suite.define(() => {
       expect(await detail.textContent()).toBe(diagnostic);
       expect(await notice.textContent()).not.toContain("synthetic-oauth-response");
       expect(
-        await notice
-          .locator("details, [aria-expanded], .lazy-view-error__detail, .report-issue-link")
-          .count(),
+        await notice.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);
       await notice.getByRole("button", { name: "Open Models", exact: true }).waitFor();
       expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
@@ -363,6 +361,10 @@ suite.define(() => {
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, childKey));
+      await gateway.waitForRequest("chat.history", { match: { cursor: "older-child" } });
+      await gateway.resolveDeferred("chat.history", undefined, {
+        match: { cursor: "older-child" },
+      });
       const archived = page.getByText(
         "This session is archived. Unarchive it to continue the conversation.",
         { exact: true },
@@ -370,9 +372,6 @@ suite.define(() => {
       await archived.waitFor();
       const activityRow = page.locator(".chat-tool-row, .chat-activity-group__summary").first();
       await activityRow.waitFor();
-      // A cold opening with visible rows, tool activity included, pages only on reader intent.
-      await page.getByRole("button", { name: "Show earlier", exact: true }).click();
-      await gateway.waitForRequest("chat.history");
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         const directory = createControlUiE2eArtifactDir("archived-child");
         const frame = await takeControlUiScreenshotFrame(
@@ -384,9 +383,6 @@ suite.define(() => {
         await writeFile(path.join(directory, "archived-child.png"), frame.png);
       }
       await expect.poll(() => page.locator(".chat-error").count()).toBe(0);
-      await gateway.resolveDeferred("chat.history", undefined, {
-        match: { cursor: "older-child" },
-      });
       await page.getByText("Please prototype grouped commands.", { exact: true }).waitFor();
       expect(await page.locator(".chat-history-boundary").count()).toBe(0);
       expect(await gateway.getRequests("chat.history")).toMatchObject([
@@ -429,9 +425,7 @@ suite.define(() => {
       await alert.waitFor();
       expect(await alert.locator(".app-toast__message").textContent()).toBe(safeError);
       expect(
-        await alert
-          .locator("details, [aria-expanded], .lazy-view-error__detail, .report-issue-link")
-          .count(),
+        await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);
       expect(await alert.textContent()).not.toContain("synthetic-password");
       expect(await page.locator(".chat-thread").textContent()).toContain(prompt);

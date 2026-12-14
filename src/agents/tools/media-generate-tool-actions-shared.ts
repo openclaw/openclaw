@@ -200,6 +200,7 @@ export async function createMediaGenerateProviderListActionResult<
     const authHint =
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
+    const providerModes = new Set(details.modes);
     const modelCapabilityLines = details.catalog.flatMap((entry) => {
       const hasCatalogOverride = Boolean(
         provider.catalogByModel && Object.hasOwn(provider.catalogByModel, entry.model),
@@ -208,7 +209,28 @@ export async function createMediaGenerateProviderListActionResult<
         provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
       );
       if (!hasCatalogOverride && !hasCapabilitiesOverride) {
-        return [];
+        // Key-specific modes can be narrower than the capabilities imply (e.g. edit only).
+        // Print just the exceptions so the live list stays within the tool's text budget.
+        if (entry.source !== "live" || (entry.modes === undefined && !entry.capabilities)) {
+          return [];
+        }
+        const modes =
+          entry.modes ??
+          params.listModes({
+            ...provider,
+            capabilities: entry.capabilities,
+            capabilitiesByModel: undefined,
+          });
+        const modelModes = [...new Set(modes)];
+        if (
+          modelModes.length === providerModes.size &&
+          modelModes.every((mode) => providerModes.has(mode))
+        ) {
+          return [];
+        }
+        return [
+          `  model ${entry.model}: modes=${modelModes.length > 0 ? modelModes.join("/") : "none"}`,
+        ];
       }
       const modelProvider = {
         ...provider,

@@ -20,6 +20,7 @@ export {
   PluginsInspectResultSchema,
   PluginsInstallParamsSchema,
   PluginsInstallResultSchema,
+  PluginsListNamesResultSchema,
   PluginsListParamsSchema,
   PluginsListResultSchema,
   PluginsRefreshParamsSchema,

@@ -352,6 +352,8 @@ export interface Usage {
     cacheRead: number;
     cacheWrite: number;
     total: number;
+    /** A partial total is a measured lower bound, not a price for the entire turn. */
+    status?: "complete" | "partial" | "unavailable";
     /** Provenance for the recorded total cost; provider-billed totals are authoritative. */
     totalOrigin?: "provider-billed";
   };
@@ -756,6 +758,8 @@ export interface OpenAICompletionsCompat {
 
 /** Compatibility settings for OpenAI Responses APIs. */
 export interface OpenAIResponsesCompat {
+  supportedServiceTiers?: string[];
+  retryOnServiceTierNotAllowed?: boolean;
   /** Whether a compatible provider accepts the `strict` tool field. Default: auto-detected from the endpoint. */
   supportsStrictMode?: boolean;
   /** Whether the provider supports the `developer` role (vs `system`). Default: true. */
@@ -768,6 +772,7 @@ export interface OpenAIResponsesCompat {
   reasoningEffortMap?: Record<string, string>;
   /** Whether the model accepts the `temperature` parameter. Default: true. */
   supportsTemperature?: boolean;
+  supportsTopP?: boolean;
   /** Whether to send the OpenAI `session_id` cache-affinity header from `options.sessionId` when caching is enabled. Default: true. */
   sendSessionIdHeader?: boolean;
   /** Whether to send `prompt_cache_key`. Default: true for Azure; endpoint-detected for OpenAI. */

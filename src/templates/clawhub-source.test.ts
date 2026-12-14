@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { validateTemplatesCatalogDetailResult } from "@openclaw/gateway-protocol";
@@ -59,13 +58,22 @@ import {
   searchClawHubTemplates,
   withResolvedClawHubSource,
 } from "./clawhub-source.js";
+import {
+  personalPackageName,
+  version,
+  archiveBytes,
+  artifact,
+  release,
+  matchingSecurity,
+  officialPackage,
+  communityPackage,
+  summary,
+  emptyManifest,
+} from "./clawhub-source.test-fixtures.js";
 import type { TemplateManifest } from "./types.js";
 
-const packageName = "@openclaw/research-briefing";
-const personalPackageName = "@alice/research-briefing";
-const version = "1.0.0";
-const archiveBytes = Buffer.alloc(321);
-const digest = createHash("sha256").update(archiveBytes).digest("hex");
+const { name: packageName } = matchingSecurity.package;
+const { artifactSha256: digest } = matchingSecurity.release;
 const tempDirs = createTrackedTempDirs();
 let fixtureRoot: string;
 let fixtureStateDir: string;
@@ -73,71 +81,11 @@ const packageJson = (name = packageName, selectedVersion = version, template = "
   JSON.stringify({ name, version: selectedVersion, openclaw: { template } });
 const writePackage = (name = packageName, selectedVersion = version) =>
   fs.writeFile(path.join(fixtureRoot, "package.json"), packageJson(name, selectedVersion));
-const artifact = (selectedVersion = version, name = packageName) => ({
-  package: { name, family: "template" },
-  version: selectedVersion,
-  artifact: { kind: "npm-pack", sha256: digest, npmIntegrity: "sha512-proof" },
-});
-const release = (
-  selectedVersion = version,
-  templateManifestSummary: unknown = summary,
-  name = packageName,
-) => ({
-  package: { name, displayName: "Research Briefing", family: "template" },
-  version: {
-    version: selectedVersion,
-    createdAt: 2,
-    changelog: "",
-    templateManifestSummary,
-    artifact: artifact(selectedVersion, name).artifact,
-  },
-});
 const skillRequest = { slug: "citation-check", ownerHandle: "openclaw", version: "1.1.0" };
 const expectMissing = (file: string) =>
   expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
 const expectCode = (attempt: Promise<unknown>, code: string) =>
   expect(attempt).rejects.toMatchObject({ code });
-const matchingSecurity = {
-  package: { name: packageName, family: "template" },
-  release: {
-    version,
-    artifactKind: "npm-pack",
-    artifactSha256: digest,
-    npmIntegrity: "sha512-proof",
-  },
-  overview: "No concerning capabilities found.",
-  verdict: "benign",
-  securityAuditUrl: "https://clawhub.ai/openclaw/templates/research-briefing/security-audit",
-  trust: {
-    scanStatus: "clean",
-    moderationState: "approved",
-    blockedFromDownload: false,
-    reasons: [],
-    pending: false,
-    stale: false,
-  },
-};
-
-const officialPackage = (name = packageName) => ({
-  name,
-  displayName: "Research Briefing",
-  family: "template",
-  channel: "official",
-  isOfficial: true,
-  ownerHandle: "openclaw",
-  ownerOfficial: true,
-  updatedAt: 2,
-  latestVersion: version,
-});
-
-const communityPackage = () => ({
-  ...officialPackage(personalPackageName),
-  channel: "community",
-  isOfficial: false,
-  ownerHandle: "alice",
-  ownerOfficial: false,
-});
-
 async function selectPackage(pkg: ReturnType<typeof officialPackage>) {
   mocks.detail.mockResolvedValue({
     package: pkg,
@@ -148,24 +96,6 @@ async function selectPackage(pkg: ReturnType<typeof officialPackage>) {
   await writePackage(pkg.name);
 }
 
-const summary = {
-  schemaVersion: 1,
-  agent: { id: "research-briefing", name: "Research Briefing" },
-  workspace: { bootstrapFiles: ["SOUL.md"], fileCount: 1 },
-  packages: { skillCount: 2, pluginCount: 0 },
-  mcpServerCount: 1,
-  cronJobCount: 0,
-};
-
-const emptyManifest: TemplateManifest = {
-  schemaVersion: 1,
-  agent: { id: "research-briefing", name: "Research Briefing" },
-  workspace: { bootstrapFiles: {}, files: [] },
-  skills: [],
-  plugins: [],
-  mcpServers: {},
-  automations: [],
-};
 const listPage = (items: unknown[], nextCursor: string | null = null) => ({ items, nextCursor });
 function mockArchive(archivePath: string, extractedRoot: string) {
   mocks.download.mockResolvedValue({
@@ -622,10 +552,22 @@ describe("public ClawHub Template catalog", () => {
     await expect(readClawHubTemplateDetail({ packageName })).resolves.toMatchObject({
       workspaceFiles: 1,
       contents: {
+        personalityMarkdown: "# Travel planner\n",
         instructions: [{ name: "SOUL.md", source: "CLAW.md#body", excerpt: "Travel planner" }],
       },
     });
     await expectPreview("instruction", "SOUL.md", "# Travel planner\n");
+  });
+
+  it("keeps oversized personality text out of detail but available in the file reader", async () => {
+    const markdown = "# Purpose\n\n" + "🦞".repeat(8192);
+    await fs.writeFile(path.join(fixtureRoot, "SOUL.md"), markdown);
+    const detail = await readClawHubTemplateDetail({ packageName });
+    expect(detail.contents.personalityMarkdown).toBeUndefined();
+    expect(detail.contents.instructions.find((item) => item.name === "SOUL.md")?.excerpt).toContain(
+      "Purpose",
+    );
+    await expectPreview("instruction", "SOUL.md", markdown);
   });
 
   it("lists a binary workspace file without an excerpt and declines its preview", async () => {
@@ -648,6 +590,36 @@ describe("public ClawHub Template catalog", () => {
       source: "icon.png",
     });
     await expectCode(previewContent("instruction", "assets/icon.png"), "clawhub_preview_not_text");
+  });
+
+  it("extracts the verified release while the informational audit is pending", async () => {
+    const audit = Promise.withResolvers<typeof matchingSecurity>();
+    mocks.security.mockReturnValueOnce(audit.promise);
+    const detail = readClawHubTemplateDetail({ packageName, version });
+    try {
+      await vi.waitFor(() => expect(mocks.extract).toHaveBeenCalledOnce());
+    } finally {
+      audit.resolve(matchingSecurity);
+      await detail;
+    }
+    expect((await detail).security?.auditUrl).toBe(matchingSecurity.securityAuditUrl);
+  });
+
+  it("overlaps preview metadata but waits for the public publisher before download", async () => {
+    const metadata = Promise.withResolvers<Awaited<ReturnType<typeof mocks.detail>>>();
+    mocks.detail.mockReturnValueOnce(metadata.promise);
+    const pending = expectCode(
+      previewContent("instruction", "USER.md"),
+      "clawhub_identity_mismatch",
+    );
+    try {
+      expect(mocks.artifact).toHaveBeenCalledOnce();
+      expect(mocks.download).not.toHaveBeenCalled();
+    } finally {
+      metadata.resolve({ package: officialPackage(), owner: { handle: "other" } });
+      await pending;
+    }
+    expect(mocks.download).not.toHaveBeenCalled();
   });
 
   it("starts exact-release reads together and reuses their artifact metadata", async () => {

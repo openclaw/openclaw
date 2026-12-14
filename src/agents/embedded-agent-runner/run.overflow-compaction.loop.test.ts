@@ -17,6 +17,7 @@ import { buildExecApprovalContinuationPrompt } from "../bash-tools.exec-approval
 import { createSubscribedSessionHarness } from "../embedded-agent-subscribe.e2e-harness.js";
 import type { ExecSessionDefaults } from "../exec-defaults.js";
 import { createAgentHarnessHostCapabilities } from "../harness/host-capability.js";
+import { hasAgentHarnessThinkingLevel } from "../harness/types.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import {
   createEmbeddedRunReplayState,
@@ -135,6 +136,7 @@ function makeDispatchInput(
       contextWindow: 200_000,
     },
     thinkLevel: "off",
+    thinking: { kind: "resolved", level: "off" },
     apiKeyInfo: null,
     runtimeAuthState: null,
     activePreparedAuthPlan: {
@@ -463,6 +465,10 @@ describe("embedded run retry dispatch", () => {
       );
       const { dispatchedAttempt } = await dispatch(input);
       const attempt = dispatchedAttempt.preparedAttempt;
+      if (!hasAgentHarnessThinkingLevel(attempt)) {
+        throw new Error("The host-prepared snapshot requires a resolved thinking level");
+      }
+      expect(attempt.thinkLevel).toBe("off");
       const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
       try {
         const { threadStartParams, threadResumeParams } =

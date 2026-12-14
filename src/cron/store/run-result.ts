@@ -82,6 +82,7 @@ export function cronRunResultHistory(
             storeKey,
             scriptResult: result,
             triggerEval: result.triggerEval,
+            scriptEvidence: result.scriptEvidence,
           }),
   };
 }

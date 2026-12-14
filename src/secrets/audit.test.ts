@@ -23,7 +23,7 @@ import {
   OPENAI_API_KEY_ENV_REF as ENV_REF,
   writeJsonFile,
 } from "./apply.test-support.js";
-import { runSecretsAudit } from "./audit.js";
+import { resolveSecretsAuditExitCode, runSecretsAudit } from "./audit.js";
 import { describeSecretResolutionError } from "./resolve-errors.js";
 import { resolveSecretRefString } from "./resolve.js";
 import { isRetryableSecretDegradationReason } from "./runtime-degraded-state.js";
@@ -196,6 +196,125 @@ describe("secrets audit", () => {
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
     await fs.rm(fixture.rootDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    { name: "inline SSH material", value: "synthetic-ssh-material", plaintext: true },
+    { name: "SSH SecretRefs", value: ENV_REF, plaintext: false },
+  ])(
+    "audits $name at both scopes without treating file paths as secrets",
+    async ({ value, plaintext }) => {
+      const sandbox = {
+        backend: "ssh",
+        ssh: {
+          target: "user@host.invalid:22",
+          identityData: value,
+          certificateData: value,
+          knownHostsData: value,
+          identityFile: "/synthetic/id_ed25519",
+          certificateFile: "/synthetic/id_ed25519-cert.pub",
+          knownHostsFile: "/synthetic/known_hosts",
+        },
+      };
+      await writeConfig({
+        agents: { defaults: { sandbox }, entries: { worker: { sandbox } } },
+      });
+
+      const report = await audit();
+      expect(report.summary.plaintextCount).toBe(plaintext ? 6 : 0);
+      expect(report.summary.unresolvedRefCount).toBe(0);
+      expect(
+        report.findings
+          .toSorted((left, right) => left.jsonPath.localeCompare(right.jsonPath))
+          .map(({ code, jsonPath }) => [code, jsonPath]),
+      ).toEqual(
+        plaintext
+          ? [
+              ["PLAINTEXT_FOUND", "agents.defaults.sandbox.ssh.certificateData"],
+              ["PLAINTEXT_FOUND", "agents.defaults.sandbox.ssh.identityData"],
+              ["PLAINTEXT_FOUND", "agents.defaults.sandbox.ssh.knownHostsData"],
+              ["PLAINTEXT_FOUND", "agents.entries.worker.sandbox.ssh.certificateData"],
+              ["PLAINTEXT_FOUND", "agents.entries.worker.sandbox.ssh.identityData"],
+              ["PLAINTEXT_FOUND", "agents.entries.worker.sandbox.ssh.knownHostsData"],
+            ]
+          : [],
+      );
+      expect(JSON.stringify(report)).not.toContain("synthetic-ssh-material");
+    },
+  );
+
+  it.each([
+    { name: "inline credentials", plaintext: true },
+    { name: "SecretRefs", plaintext: false },
+  ])("audits Control UI, edge header, and storage $name", async ({ plaintext }) => {
+    const value = "synthetic-credential";
+    const credential = (id: string) => {
+      fixture.env[id] = value;
+      return plaintext ? value : { ...ENV_REF, id };
+    };
+    const location = (id: string) => ({
+      provider: "filesystem",
+      settings: { path: fixture.rootDir },
+      encryption: { passphrase: credential(id) },
+    });
+    await writeConfig({
+      gateway: {
+        controlUi: { github: { token: credential("PREVIEW_TOKEN") } },
+        remote: {
+          url: "wss://gateway.example.test",
+          edgeAuth: {
+            "CF-Access-Client-Secret": credential("EDGE_CLIENT_SECRET"),
+            "X-Access.Token": credential("EDGE_TOKEN"),
+          },
+        },
+      },
+      storage: {
+        locations: { backup: location("BACKUP_KEY"), archive: location("ARCHIVE_KEY") },
+      },
+    });
+
+    const report = await audit();
+    expect(report.summary).toMatchObject({
+      plaintextCount: plaintext ? 5 : 0,
+      unresolvedRefCount: 0,
+    });
+    expect(report.resolution.refsChecked).toBe(plaintext ? 0 : 5);
+    expect(report.findings).toHaveLength(plaintext ? 5 : 0);
+    if (plaintext) {
+      for (const jsonPath of [
+        "gateway.controlUi.github.token",
+        "gateway.remote.edgeAuth.CF-Access-Client-Secret",
+        'gateway.remote.edgeAuth["X-Access.Token"]',
+        "storage.locations.archive.encryption.passphrase",
+        "storage.locations.backup.encryption.passphrase",
+      ]) {
+        expectFinding(report, { code: "PLAINTEXT_FOUND", jsonPath });
+      }
+      expect(JSON.stringify(report)).not.toContain(value);
+    }
+    expect(resolveSecretsAuditExitCode(report, true)).toBe(plaintext ? 1 : 0);
+  });
+
+  it("keeps malformed file provider contents out of audit findings", async () => {
+    const filePath = path.join(fixture.rootDir, "secrets.json");
+    await fs.writeFile(filePath, '{"openai": Plainsyntheticpw4471}', { mode: 0o600 });
+    await writeConfig({
+      secrets: {
+        providers: { vault: { source: "file", path: filePath, mode: "json" } },
+      },
+      ...modelsConfig(modelProvider({ source: "file", provider: "vault", id: "/openai" })),
+    });
+
+    const report = await audit();
+    expect(report.findings).toEqual([
+      expect.objectContaining({
+        code: "REF_UNRESOLVED",
+        jsonPath: "models.providers.openai.apiKey",
+        message:
+          'Failed to resolve file:vault:/openai (File provider "vault" (secrets.providers.vault.path) is not valid JSON).',
+      }),
+    ]);
+    expect(JSON.stringify(report)).not.toContain("Plainsynth");
   });
 
   describe("store SecretRef resolution", () => {

@@ -15,6 +15,7 @@ import { resolvePluginRootPublicSurfaceLocation } from "./public-surface-runtime
 export function resolvePluginCodeModeExecutor(
   executorId: CodeModeExecutor["id"],
   config?: OpenClawConfig,
+  options?: { portableWorker?: boolean },
 ): CodeModeExecutor {
   const snapshot = loadManifestMetadataSnapshot({ config });
   const normalizedConfig = normalizePluginsConfig(config?.plugins);
@@ -37,6 +38,11 @@ export function resolvePluginCodeModeExecutor(
       !owner
         ? `Code Mode executor "${executorId}" is unavailable or disabled. Enable its plugin or select another executor.`
         : `Code Mode executor "${executorId}" has multiple plugin owners: ${owners.map((candidate) => candidate.id).join(", ")}. Enable only one owner.`,
+    );
+  }
+  if (options?.portableWorker && owner.origin !== "bundled") {
+    throw new Error(
+      `Code Mode executor "${executorId}" plugin "${owner.id}" is not included in portable worker bundles. Enable the bundled executor or run locally.`,
     );
   }
   const location = resolvePluginRootPublicSurfaceLocation({

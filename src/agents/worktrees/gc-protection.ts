@@ -74,9 +74,6 @@ export async function autoRemovalProtectionReason(
   }
   const protection = await prefilter(record);
   if (protection !== undefined) {
-    if (protection === "branch-moved") {
-      await deferWorktreeGcRecord(context.env, record, protection, context.beforeRun);
-    }
     return protection;
   }
   const provisioned = await inspectManagedWorktreeCheckout(record, "provisioned", context);

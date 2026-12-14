@@ -12,6 +12,11 @@ export type TransferArtifact = {
   tarballBytes: number;
 };
 
+export type ArtifactTransferProgress = {
+  representation: "archive" | "manifest" | "files";
+  totalBytes: number;
+};
+
 type ArtifactTransferRevocationReason =
   | "expired"
   | "owner cancelled"
@@ -29,8 +34,8 @@ export type ArtifactTransferCapability = {
   abortController: AbortController;
   stopWatching?: () => void;
   isAuthorized: () => boolean;
-  onProgress?: (servedBytes: number) => void;
-  onInterrupted?: (servedBytes: number, reason: string) => void;
+  onProgress?: (servedBytes: number, progress: ArtifactTransferProgress) => void;
+  onInterrupted?: (servedBytes: number, reason: string, progress: ArtifactTransferProgress) => void;
   revocationReason?: ArtifactTransferRevocationReason;
 };
 
@@ -92,8 +97,8 @@ export function createArtifactTransferService() {
       maxServes: number;
       isAuthorized: () => boolean;
       signal?: AbortSignal;
-      onProgress?: (servedBytes: number) => void;
-      onInterrupted?: (servedBytes: number, reason: string) => void;
+      onProgress?: ArtifactTransferCapability["onProgress"];
+      onInterrupted?: ArtifactTransferCapability["onInterrupted"];
     }): { token: string; expiresAtMs: number } {
       if (
         !Number.isSafeInteger(params.artifact.tarballBytes) ||

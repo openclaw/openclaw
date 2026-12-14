@@ -58,14 +58,14 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
   const workerRows = createNodeWorkerE2eTestShards();
   expect(workerRows).toHaveLength(2);
   expect(workerRows.every((row) => !row.requiresDist && row.planConcurrency === 1)).toBe(true);
-  const totalJobCap = full ? 98 : mainValidation ? 77 : 70;
+  const totalJobCap = full ? 114 : mainValidation ? 77 : 70;
   const jobCap = full ? undefined : totalJobCap - workerRows.length;
   const owners = createNodeTestShards(selectedOptions);
   const jobs = createNodeTestShardBundles({ ...selectedOptions, compactNodeJobCap: jobCap });
   expect(jobs.filter((job) => !job.requiresDist).length + workerRows.length).toBeLessThanOrEqual(
     totalJobCap,
   );
-  expect(jobs.length).toBeLessThanOrEqual(full ? 96 : mainValidation ? 90 : 69);
+  expect(jobs.length).toBeLessThanOrEqual(full ? 112 : mainValidation ? 90 : 69);
 
   const toolingOwners = owners.filter(
     (owner) =>
@@ -111,6 +111,13 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
     ["agentic-commands-status-tools", 64],
     ["agentic-commands-doctor", 64],
     ["core-runtime-infra-storage-state", 64],
+    ...(full
+      ? ([
+          ["agentic-commands-doctor-sessions-cron"],
+          ["agentic-control-plane-runtime-state", 32],
+          ["agentic-control-plane-http-plugin-ws", 32],
+        ] as const)
+      : []),
   ] as const) {
     const owner = owners.find((entry) => entry.shardName === ownerName)!;
     const actual: string[] = [];
@@ -123,7 +130,9 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
         const files = group.includePatterns!;
         expect(files, group.shard_name).toBeDefined();
         expect(files.length).toBeGreaterThan(0);
-        expect(files.length).toBeLessThanOrEqual(maxFiles);
+        if (maxFiles !== undefined) {
+          expect(files.length).toBeLessThanOrEqual(maxFiles);
+        }
         expect(group.configs).toEqual(owner.configs);
         expect(group.requiresDist).toBe(owner.requiresDist);
         expect(job.planConcurrency).toBe(1);
@@ -143,12 +152,19 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
           );
         }
         if (
-          !mainValidation &&
-          !full &&
-          (ownerName === "agentic-control-plane-agent-chat" ||
-            (ownerName === "agentic-gateway-methods" && files.length > 32))
+          (!mainValidation && ownerName === "agentic-control-plane-agent-chat") ||
+          (!mainValidation &&
+            !full &&
+            ownerName === "agentic-gateway-methods" &&
+            files.length > 32) ||
+          ownerName === "agentic-commands-doctor-sessions-cron" ||
+          ownerName === "agentic-control-plane-runtime-state" ||
+          ownerName === "agentic-control-plane-http-plugin-ws"
         ) {
           expect(job.groups).toHaveLength(1);
+          if (full) {
+            expect(job.timeoutMinutes ?? 60).toBe(60);
+          }
         }
         actual.push(...files);
       }
@@ -156,6 +172,7 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
     const expected = (owner.includePatterns ?? listWholeConfigSplitFiles(ownerName)!).filter(
       (file) => isRuntimeTestFileIncluded(file, selectedOptions),
     );
+    expect(actual.length, ownerName).toBeGreaterThan(0);
     expect(actual.toSorted()).toEqual(expected.toSorted());
     expect(new Set(actual).size).toBe(actual.length);
   }

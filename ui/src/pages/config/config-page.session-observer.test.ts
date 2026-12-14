@@ -495,7 +495,7 @@ describe("ConfigPage model catalog lifecycle", () => {
     publishConfigSource(context.settingsAgentSelection);
     await waitForSolid(() => expect(observerModels(view)).toEqual([]));
     await waitForSolid(() =>
-      expect(view.page.textContent).toContain("Explicit model catalog unavailable"),
+      expect(view.page.textContent).toContain("OpenClaw can’t show the list of individual models."),
     );
     expect(request.mock.calls.filter(([method]) => method === "models.list")).toHaveLength(3);
   });
@@ -540,7 +540,7 @@ describe("ConfigPage model catalog lifecycle", () => {
       .mockResolvedValue({ models: [] });
     const { view, source } = await mount(createTestGatewayClient(vi.fn().mockResolvedValue({})));
     await waitForSolid(() =>
-      expect(view.page.textContent).toContain("Explicit model catalog unavailable"),
+      expect(view.page.textContent).toContain("OpenClaw can’t show the list of individual models."),
     );
     await vi.advanceTimersByTimeAsync(30_000);
     expect(load).toHaveBeenCalledOnce();
@@ -561,14 +561,16 @@ describe("ConfigPage model catalog lifecycle", () => {
     const toggle = element(view.page, "#settings-appearance-sidebar input");
     failed.reject(new Error("catalog temporarily unavailable"));
     await waitForSolid(() =>
-      expect(view.page.textContent).toContain("Explicit model catalog unavailable"),
+      expect(view.page.textContent).toContain("OpenClaw can’t show the list of individual models."),
     );
     expect(observerModels(view)).toEqual([]);
     expect(view.page.querySelector("#settings-appearance-sidebar input")).toBe(toggle);
 
     await vi.advanceTimersByTimeAsync(10_000);
     await expectModels(view, models);
-    expect(view.page.textContent).not.toContain("Explicit model catalog unavailable");
+    expect(view.page.textContent).not.toContain(
+      "OpenClaw can’t show the list of individual models.",
+    );
     expect(view.page.querySelector("#settings-appearance-sidebar input")).toBe(toggle);
     expect(load).toHaveBeenCalledTimes(2);
   });

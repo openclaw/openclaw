@@ -178,14 +178,6 @@ function createHostRequestHandler(params: {
   callStack?: JSValueHandle,
 ) => JSValueHandle {
   return (methodHandle, argsHandle, bridgeIdHandle, callStackHandle) => {
-    if (params.bridge.pendingRequests.length >= params.config.maxPendingToolCalls) {
-      params.bridge.admissionFailure ??= new CodeModeWorkerFailure(
-        "invalid_input",
-        "too many pending code mode tool calls",
-        "input",
-      );
-      throw params.bridge.admissionFailure;
-    }
     const method = methodHandle.toString();
     if (
       method !== "search" &&
@@ -216,6 +208,16 @@ function createHostRequestHandler(params: {
     const id = bridgeIdHandle?.toString();
     if (!id?.startsWith(`bridge:${method}:`) || !/^bridge:[A-Za-z]+:[1-9]\d*$/u.test(id)) {
       throw new Error("invalid code mode bridge id");
+    }
+    // The conversions above can run guest code that re-enters this callback.
+    // Check the cap last so no guest code runs between the check and the push.
+    if (params.bridge.pendingRequests.length >= params.config.maxPendingToolCalls) {
+      params.bridge.admissionFailure ??= new CodeModeWorkerFailure(
+        "invalid_input",
+        "too many pending code mode tool calls",
+        "input",
+      );
+      throw params.bridge.admissionFailure;
     }
     if (params.bridge.pendingRequests.some((request) => request.id === id)) {
       throw new Error("duplicate code mode bridge id");

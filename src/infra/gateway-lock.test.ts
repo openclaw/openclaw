@@ -467,6 +467,15 @@ it.each([
   },
 );
 
+it("reports the recorded folder for a live Gateway lock without an explicit role", async () => {
+  const env = await makeEnv();
+  const { lockPath, configPath, stateDir } = resolveLockPath(env);
+  const owner = createLockPayload({ configPath, startTime: 111, port: 48789 });
+  await fs.writeFile(lockPath, JSON.stringify({ ...owner, stateDir }));
+  mockProcessIdentity(["openclaw-gateway"], 111);
+  expect((await readActiveGatewayLockIdentity(observation(env)))?.stateDir).toBe(stateDir);
+});
+
 it("serializes concurrent stale-lock reclamation", async () => {
   const env = await makeEnv();
   const { stateLockPath } = await writeLockFile(env, {}, true);

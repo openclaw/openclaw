@@ -1,4 +1,3 @@
-/** Reads reference names before service-env cleanup, without activating credentials. */
 import nodePath from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
@@ -42,7 +41,6 @@ export function collectAuthProfileEnvSecretRefIds(params: {
       const inspection =
         target.kind === "agent" && !getDatabaseEngineInput("agent")
           ? (() => {
-              // Even readonly SQLite opens can create or change a source's WAL/SHM.
               const source = prepareSqliteReadOnlyLocationSync(target.path);
               let result: Result<ReturnType<typeof readAuthProfileRowsReadOnly>["store"], unknown>;
               try {
@@ -80,7 +78,6 @@ export function collectAuthProfileEnvSecretRefIds(params: {
         !isRecord(inspection.raw) ||
         !isRecord(inspection.raw.profiles)
       ) {
-        // An unreadable source cannot prove that an inherited credential is stale.
         throw new AuthProfileStoreUnreadableError(target.path);
       }
       for (const profile of Object.values(inspection.raw.profiles)) {

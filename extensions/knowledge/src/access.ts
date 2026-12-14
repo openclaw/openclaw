@@ -3,6 +3,12 @@ import type { MemoryCallerContext } from "./memory-provider-types.js";
 import type { Scope } from "./model.js";
 import type { GrantAccess } from "./stores-contract.js";
 
+export function attachmentWorkspace(
+  tool: Extract<FeatureInvocationContext, { source: "tool" }>["tool"],
+) {
+  return tool.sandboxed || tool.sandbox ? undefined : (tool.fsPolicy?.root ?? tool.workspaceDir);
+}
+
 const denied = () =>
   new Error("Knowledge access unavailable: trusted agent/session authority is required.");
 // The host mints no audience for several reasons (stale or ineligible lineage,
@@ -27,6 +33,8 @@ export type Principal = { agentId: string; scope: Partition };
  * writer); the store is chosen by membership, never by the caller. */
 export type VaultAccess = Principal & {
   assertCurrent: () => void;
+  signal?: AbortSignal;
+  onWorkerCheck?: () => void;
   activity?: import("./session-activity.js").ActivityOrigin;
 };
 type MemoryAudience = NonNullable<
@@ -52,6 +60,7 @@ export function featurePrincipal(
   write: boolean,
   operatorAgent: string | undefined,
   grants: GrantLookup,
+  requiredVisibility?: "private",
 ): () => Principal {
   return () => {
     if (context.source === "session-action") {
@@ -97,7 +106,13 @@ export function featurePrincipal(
     }
     tool.assertInvocationCurrent();
     tool.assertMemoryAudienceCurrent?.();
-    return audiencePrincipal(tool.memoryAudience, grants, write);
+    const principal = audiencePrincipal(tool.memoryAudience, grants, write);
+    if (requiredVisibility && principal.scope.visibility !== requiredVisibility) {
+      throw new Error(
+        "This conversation needs permission to save to the agent's private Knowledge.",
+      );
+    }
+    return principal;
   };
 }
 
@@ -149,6 +164,9 @@ export function memoryPrincipal(
   purpose: "default" | "status" | "cli" | undefined,
   grants: GrantLookup,
 ): () => MemoryPrincipal {
+  if (!context.authority) {
+    throw denied();
+  }
   return () => {
     if (typeof context.assertCurrent !== "function") {
       throw denied();
@@ -197,10 +215,6 @@ export function memoryPrincipal(
   };
 }
 
-/** Scheduled maintenance acts on one store partition with no session,
- * operator or tool behind it. Only the plugin's own service code mints it
- * (Stores.openMaintenance); no feature, tool or provider path resolves to it,
- * and its writes are attributed to "maintenance", never an agent. */
 const MAINTENANCE_AGENT = "knowledge-maintenance";
 export function maintenancePrincipal(scope: Partition): Principal {
   return { agentId: MAINTENANCE_AGENT, scope };

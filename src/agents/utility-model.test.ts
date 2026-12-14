@@ -221,20 +221,23 @@ it("retains automatic ownership when a lazy catalog read fails", () => {
   ).toBe("fixture/small@work");
 });
 
-it("resolves the shipped supported OpenAI utility default", () => {
-  const loaded = loadPluginManifest(path.join(process.cwd(), "extensions/openai"));
+it.each([
+  { provider: "openai", primary: "gpt-6-sol", utility: "gpt-6-luna" },
+  { provider: "google", primary: "gemini-4-neon", utility: "gemini-3.5-flash-lite" },
+])("resolves the shipped supported $provider utility default", ({ provider, primary, utility }) => {
+  const loaded = loadPluginManifest(path.join(process.cwd(), "extensions", provider));
   if (!loaded.ok) {
     throw new Error(loaded.error);
   }
   expect(
     resolveUtilityModelRefForAgent({
-      cfg: { agents: { defaults: { model: "openai/gpt-6-sol@work" } } },
+      cfg: { agents: { defaults: { model: `${provider}/${primary}@work` } } },
       agentId: "main",
       metadataSnapshot: createPluginMetadataSnapshotFixture({
-        plugins: [{ id: "openai", modelCatalog: loaded.manifest.modelCatalog }],
+        plugins: [{ id: provider, modelCatalog: loaded.manifest.modelCatalog }],
       }),
     }),
-  ).toBe("openai/gpt-6-luna@work");
+  ).toBe(`${provider}/${utility}@work`);
 });
 
 it.each([

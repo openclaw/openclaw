@@ -1,5 +1,12 @@
+import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readDeletedSessionStartup } from "../../app/deleted-session-startup.ts";
+import { hasModalSurface } from "../../components/overlay-registry.ts";
+import {
+  focusComposerInput,
+  readComposerEditor,
+  selectComposerInput,
+} from "../../lib/composer-input.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import {
   SESSION_NAVIGATION_INTENT_EVENT,
@@ -11,7 +18,11 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
 import type { ChatPaneElement } from "./chat-pane-elements.ts";
-import { clearPaneSessionHandoff, clearPaneSessionHandoffs } from "./chat-pane-shared.ts";
+import {
+  clearPaneSessionHandoff,
+  clearPaneSessionHandoffs,
+  focusChatComposerFromKeydown,
+} from "./chat-pane-shared.ts";
 import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
 import { findPane, visiblePanesOf } from "./split-layout.ts";
 
@@ -38,6 +49,7 @@ export class ChatPageRetainedSessions {
   private preview: (SessionNavigationIntent & { href: string; paneId: string }) | null = null;
   private previewFrame: number | undefined;
   private previewTimer: number | undefined;
+  private finishTyping?: () => (() => void) | undefined;
   private stopEvents: (() => void)[] = [];
 
   constructor(
@@ -125,8 +137,101 @@ export class ChatPageRetainedSessions {
 
   settleRoute(): void {
     if (this.preview) {
+      const apply = this.finishTyping?.();
+      this.finishTyping = undefined;
       this.cancelPreview();
+      apply?.();
     }
+  }
+
+  private captureTyping(paneId: string, key: string) {
+    const pane = this.findPane(paneId, key);
+    const input = pane?.composerElement;
+    if (!pane || !input) {
+      return undefined;
+    }
+    const ownsInput = () => {
+      const context = this.bindings.context();
+      return (
+        this.bindings.presented() &&
+        this.bindings.layout().activePaneId === paneId &&
+        (!context || chatInputOwnerForContext(context).current === "page") &&
+        pane.composerElement === input &&
+        input.isConnected &&
+        !input.disabled &&
+        !input.readOnly
+      );
+    };
+    let field: HTMLTextAreaElement | undefined;
+    let edited = false;
+    const { value, selectionStart: start, selectionEnd: end } = input;
+    const stop = listen(
+      document,
+      "keydown",
+      (event) => {
+        if (event.key.length !== 1 || !ownsInput()) {
+          return;
+        }
+        if (!field) {
+          field = document.createElement("textarea");
+          field.tabIndex = -1;
+          field.ariaLabel = input.ariaLabel ?? input.placeholder;
+          field.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+          if (input.maxLength >= 0) {
+            field.maxLength = Math.max(0, input.maxLength - value.length + end - start);
+          }
+          this.host.append(field);
+          listen(
+            field,
+            "input",
+            () => {
+              edited = true;
+            },
+            { once: true },
+          );
+        }
+        focusChatComposerFromKeydown(this.host, event, field);
+      },
+      true,
+    );
+    return () => {
+      stop();
+      const draft = field;
+      if (!draft) {
+        return undefined;
+      }
+      const focused = document.activeElement === draft;
+      draft.remove();
+      return () => {
+        if (
+          !edited ||
+          this.preview ||
+          !ownsInput() ||
+          !pane.presented ||
+          (pane.routeFace ?? "chat") !== "chat" ||
+          input.value !== value ||
+          this.findPane(paneId, key) !== pane
+        ) {
+          return;
+        }
+        const editor = readComposerEditor(input);
+        if (editor) {
+          editor.replace(draft.value, start, end);
+        } else {
+          input.setRangeText(draft.value, start, end, "end");
+          input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+        }
+        if (focused && document.activeElement === document.body && !hasModalSurface(document)) {
+          focusComposerInput(input, { preventScroll: true });
+          selectComposerInput(
+            input,
+            start + draft.selectionStart,
+            start + draft.selectionEnd,
+            draft.selectionDirection,
+          );
+        }
+      };
+    };
   }
 
   retain(panes: readonly ChatSplitPane[]): ReadonlyMap<string, readonly (string | undefined)[]> {
@@ -341,6 +446,9 @@ export class ChatPageRetainedSessions {
       sessionKey: retainedKey,
     };
     this.preview = preview;
+    if (preview.face === "chat") {
+      this.finishTyping = this.captureTyping(activePane.id, retainedKey);
+    }
     this.previewFrame = requestAnimationFrame(() => {
       if (this.preview !== preview) {
         return;
@@ -396,6 +504,8 @@ export class ChatPageRetainedSessions {
       this.previewTimer = undefined;
     }
     this.preview = null;
+    this.finishTyping?.();
+    this.finishTyping = undefined;
     // A commit can focus another split. Restore the pane whose presentation
     // this preview changed using its current authoritative selection.
     const pane = findPane(layout, paneId)?.pane;

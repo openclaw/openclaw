@@ -8,12 +8,15 @@ import {
   type ReplyRunInterruptTarget,
   type SessionControllerInput,
 } from "./session-controller.contracts.js";
+import { hasSteeredReplyInput } from "./session-controller.original-reply.js";
 import { resolveActiveReplyOperationForSessionId } from "./session-controller.queries.js";
 import { waitForReplyOperationOwnerSettlement } from "./session-controller.settlement.js";
 import {
   activeSessionOperations,
   getAttachedBackend,
+  getSessionControllerEntryForOperation,
   getSessionControllerOperation,
+  isReplyOperationAbortable,
   isReplyOperationPreBackendPhase,
   isReplyRunCompacting,
 } from "./session-controller.state.js";
@@ -99,6 +102,24 @@ export function supersedeReplyRunByRunId(runId: string, beforeCancel: () => void
     }).aborted;
   }
   return false;
+}
+
+export function supersedeReplyPlanFollowup(operation: ReplyOperation): boolean {
+  const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+  if (
+    claim?.operation !== operation ||
+    claim.sources.length === 0 ||
+    !claim.sources.every((source) => source.planFollowup) ||
+    hasSteeredReplyInput(operation) ||
+    !isReplyOperationAbortable(operation)
+  ) {
+    return false;
+  }
+  return stopSession({
+    source: "supersede",
+    capture: captureSessionControllerStop({ operations: [operation] }),
+    cancelOperation: (selected) => selected.supersede(),
+  }).aborted;
 }
 
 /** A throwing lifecycle probe cannot prove live work, so it counts as stopped. */

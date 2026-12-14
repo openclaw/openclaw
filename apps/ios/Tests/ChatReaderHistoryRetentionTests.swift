@@ -96,6 +96,45 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertEqual(collection.indexPathsForVisibleItems.sorted(), visible)
     }
 
+    func testAlreadyLoadedChatAnchorsTheFirstSend() async throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        XCTAssertFalse(model.isLoading)
+        let host = UIHostingController(rootView: OpenClawChatView(
+            viewModel: model, loadsOnAppear: false, showsComposer: false))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        host.view.layoutIfNeeded()
+
+        func reader(in view: UIView) -> ChatReadingPosition? {
+            if let marker = view as? ChatReadingPosition.Marker { return marker.owner }
+            return view.subviews.lazy.compactMap { reader(in: $0) }.first
+        }
+
+        let position = try XCTUnwrap(reader(in: host.view))
+        XCTAssertEqual(position.mode, .latest)
+        model.input = "Check the route."
+        let send = try XCTUnwrap(model.send())
+        let question = try XCTUnwrap(model.messages.last)
+        XCTAssertEqual(question.role, "user")
+        await send.value
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        XCTAssertTrue(reader(in: host.view) === position)
+        XCTAssertEqual(position.mode, .turn(question.presentationID))
+    }
+
     func testCanceledPrefixStaysAbsentAndGenuineTrimIsRetained() {
         let vm = OpenClawChatViewModel(
             sessionKey: "main",

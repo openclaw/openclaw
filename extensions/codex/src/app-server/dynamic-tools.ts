@@ -36,6 +36,7 @@ import {
   getCoreTtsToolResultMediaUrls,
   normalizeAcceptedSessionSpawnResult,
   recordAgentHarnessToolResultTelemetry,
+  readToolExecutionRefusal,
   runAgentHarnessToolInvocation,
   type AgentHarnessToolResultTelemetry,
   type AcceptedSessionSpawn,
@@ -56,7 +57,10 @@ import {
 } from "./computer-context.js";
 import type { CodexDynamicToolsLoading } from "./config.js";
 import { createCodexAutomationsToolsAllowResolver } from "./dynamic-tool-automations-allowlist.js";
-import { finalizeCodexToolAvailability } from "./dynamic-tool-availability.js";
+import {
+  finalizeCodexToolAvailability,
+  isCodexDynamicToolCallable,
+} from "./dynamic-tool-availability.js";
 import {
   assertCodexDynamicToolInputMatchesSchema,
   createCodexDynamicToolSpecs,
@@ -117,6 +121,8 @@ type CodexToolResultHookContext = Pick<
 export type CodexDynamicToolBridge = {
   /** Final executable tools after schema projection and hook-wrapper quarantine. */
   availableTools: AnyAgentTool[];
+  /** Available tools this turn may call; a listed tool the turn refuses is left out. */
+  callableTools: AnyAgentTool[];
   availableSpecs: CodexDynamicToolSpec[];
   specs: CodexDynamicToolSpec[];
   resultContentSourceForTool: (toolName: string) => AnyAgentTool["resultContentSource"];
@@ -277,6 +283,9 @@ export function createCodexDynamicToolBridge(params: {
   let readRemoteWorkspaceFile: RemoteWorkspaceFileReader | undefined;
   return {
     availableTools: availableTools.map((entry) => entry.tool),
+    callableTools: availableTools
+      .map((entry) => entry.tool)
+      .filter((tool) => isCodexDynamicToolCallable(tool)),
     availableSpecs: inheritedSpecs
       ? inheritedSpecs.flatMap<CodexDynamicToolSpec>((spec) => {
           if (spec.type === "function") {
@@ -540,14 +549,16 @@ export function createCodexDynamicToolBridge(params: {
             observerResult,
             resultIsError,
           );
-          void runAgentHarnessAfterToolCallHook({
-            toolName,
-            toolCallId: call.callId,
-            ...toolResultHookContext,
-            startArgs: executedArgs,
-            result,
-            startedAt,
-          });
+          if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
+            void runAgentHarnessAfterToolCallHook({
+              toolName,
+              toolCallId: call.callId,
+              ...toolResultHookContext,
+              startArgs: executedArgs,
+              result,
+              startedAt,
+            });
+          }
           presentTerminal(toolName, result, resultIsError);
           const terminalType =
             resultFailureKind === "blocked"
@@ -656,14 +667,16 @@ export function createCodexDynamicToolBridge(params: {
           const failedResult = failedToolResult(errorMessage, executionDisposition);
           presentTerminal(toolName, failedResult, true);
           notifyAgentToolResult(options?.onAgentToolResult, toolName, failedResult, true);
-          void runAgentHarnessAfterToolCallHook({
-            toolName,
-            toolCallId: call.callId,
-            ...toolResultHookContext,
-            startArgs: executedArgs,
-            error: errorMessage,
-            startedAt,
-          });
+          if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
+            void runAgentHarnessAfterToolCallHook({
+              toolName,
+              toolCallId: call.callId,
+              ...toolResultHookContext,
+              startArgs: executedArgs,
+              error: errorMessage,
+              startedAt,
+            });
+          }
           const replaySafe =
             !executionBoundary.didStartExecution ||
             executionBoundary.executionPrevented ||

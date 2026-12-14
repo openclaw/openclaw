@@ -7,6 +7,7 @@ import type { RequestClient } from "./internal/rest.js";
 
 export class DiscordSendError extends Error {
   status?: number;
+  discordCode?: number;
 
   constructor(message: string, opts?: Partial<DiscordSendError>) {
     super(message);

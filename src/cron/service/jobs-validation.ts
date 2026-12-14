@@ -16,6 +16,7 @@ import {
 } from "../delivery-defaults.js";
 import { parseCronPacingBounds } from "../pacing.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
+import { findCronScriptDefect } from "../script-lint.js";
 import { assertSafeCronSessionTargetId } from "../session-target.js";
 import { isCronEventSchedule } from "../source-schedule.js";
 import { assertCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
@@ -82,7 +83,12 @@ export async function resolveConfiguredChannelsForValidation(
   }
 }
 
-function assertCronScriptSyntax(script: string, subject: "script payload" | "trigger script") {
+function assertCronScriptSyntax(
+  script: string,
+  subject: "script payload" | "trigger script",
+  // Authored scripts also refuse defects that fail every run; declarations keep their old check.
+  lint?: { toolsAllow?: readonly string[] },
+) {
   if (!script.trim()) {
     throw new Error(`cron ${subject} must not be empty`);
   }
@@ -91,6 +97,15 @@ function assertCronScriptSyntax(script: string, subject: "script payload" | "tri
     throw new Error(
       `cron ${subject} has a syntax error: ${parsed.message} (line ${parsed.line}, column ${parsed.column})`,
     );
+  }
+  const defect =
+    lint &&
+    findCronScriptDefect(parsed.program, {
+      trigger: subject === "trigger script",
+      toolsAllow: lint.toolsAllow,
+    });
+  if (defect) {
+    throw new Error(`cron ${subject} would fail on every run: it ${defect}`);
   }
 }
 
@@ -146,13 +161,22 @@ export function assertSupportedJobSpec(
 
 export function assertScriptPayloadSupport(
   job: Pick<CronJob, "payload" | "trigger">,
-  opts?: { cronConfig?: CronConfig; requireEnabled?: boolean; validateSyntax?: boolean },
+  opts?: {
+    cronConfig?: CronConfig;
+    requireEnabled?: boolean;
+    validateSyntax?: boolean;
+    lint?: boolean;
+  },
 ) {
   if (job.payload.kind !== "script") {
     return;
   }
   if (opts?.validateSyntax !== false) {
-    assertCronScriptSyntax(job.payload.script, "script payload");
+    assertCronScriptSyntax(
+      job.payload.script,
+      "script payload",
+      opts?.lint ? { toolsAllow: job.payload.toolsAllow } : undefined,
+    );
   } else if (!job.payload.script.trim()) {
     throw new Error("cron script payload must not be empty");
   }
@@ -169,8 +193,8 @@ export function assertScriptPayloadSupport(
 }
 
 export function assertTriggerSupport(
-  job: Pick<CronJob, "schedule" | "trigger">,
-  opts?: { cronConfig?: CronConfig; validateAuthoredTrigger?: boolean },
+  job: Pick<CronJob, "schedule" | "trigger" | "payload">,
+  opts?: { cronConfig?: CronConfig; validateAuthoredTrigger?: boolean; lint?: boolean },
 ) {
   if (!job.trigger) {
     return;
@@ -194,7 +218,13 @@ export function assertTriggerSupport(
     throw new Error(`cron trigger every interval must be at least ${minIntervalMs}ms`);
   }
   if (opts?.validateAuthoredTrigger) {
-    assertCronScriptSyntax(job.trigger.script, "trigger script");
+    assertCronScriptSyntax(
+      job.trigger.script,
+      "trigger script",
+      opts.lint
+        ? { toolsAllow: "toolsAllow" in job.payload ? job.payload.toolsAllow : undefined }
+        : undefined,
+    );
   }
 }
 

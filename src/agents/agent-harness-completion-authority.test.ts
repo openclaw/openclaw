@@ -2,11 +2,10 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTestFollowupRun } from "../auto-reply/reply/agent-runner.test-fixtures.js";
 import {
-  readGoalContinuationContext,
-  prepareGoalContinuationContext,
-  recordGoalContinuationSettlement,
-} from "../auto-reply/reply/goal-continuation-return.js";
-import { enqueueTurnSuccessor } from "../auto-reply/reply/goal-continuation.js";
+  enqueueTurnSuccessor,
+  recordGoalCommandSettlement,
+  resumeParkedGoal,
+} from "../auto-reply/reply/goal-continuation.js";
 import * as queue from "../auto-reply/reply/queue/enqueue.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createSessionGoal } from "../config/sessions/goals.js";
@@ -360,7 +359,7 @@ it.each(["retired-draining", "released", "requester-replaced", "uncaptured"] as 
     }),
 );
 
-it("resumes only the Goal nudge displaced by an acknowledged native result", () =>
+it("continues the Goal parked behind an acknowledged native result", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const sessionKey = requesterSessionKey;
     const sessionId = "parent-session";
@@ -383,16 +382,13 @@ it("resumes only the Goal nudge displaced by an acknowledged native result", () 
     const result = { meta: { durationMs: 0, stopReason: "stop" } };
     try {
       for (const ending of [
+        "no waiting turn",
         "direct",
-        "siblings",
-        "mixed siblings",
         "handled failure",
         "revoked",
         "replay",
         "failed delivery",
         "cancelled",
-        "no displaced turn",
-        "uncaptured",
       ]) {
         const operation = createReplyOperation({
           sessionKey,
@@ -422,72 +418,56 @@ it("resumes only the Goal nudge displaced by an acknowledged native result", () 
           }).deliver,
         };
         enqueue.mockClear();
-        const deliver = (id: string) =>
-          deliverCompletion({
+        let deliveredRunId = "";
+        announce.mockImplementation(async ({ directIdempotencyKey: runId, controllerInput }) => {
+          deliveredRunId = runId;
+          const waiting = claimSessionControllerTask(controllerInput!, () => {});
+          if (ending !== "no waiting turn") {
+            await enqueueTurnSuccessor({
+              base,
+              goalActive: true,
+              result,
+              operation,
+              sessionKey,
+              storePath,
+              queueKey: sessionKey,
+              settings: { mode: "followup" },
+              expectedSession: sessionEntry,
+              runFollowup: async () => {},
+              sourceRunId: "foreground",
+            });
+            expect(enqueue).not.toHaveBeenCalled();
+          }
+          operation.complete();
+          releaseSessionControllerClaim(await waiting);
+          if (ending !== "replay") {
+            recordGoalCommandSettlement({ runId, sessionKey, result, succeeded: true });
+          }
+          if (ending === "revoked") {
+            caller.abort();
+          }
+          return { delivered: ending !== "failed delivery", path: "direct" };
+        });
+        try {
+          await deliverCompletion({
             scope,
-            completionCustody: ending === "uncaptured" ? undefined : custody,
-            childSessionKey: `native:${id}`,
-            childSessionId: id,
-            announceId: `native:parent:${id}:${ending}`,
+            completionCustody: custody,
+            childSessionKey: "native:child",
+            childSessionId: "child",
+            announceId: `native:parent:child:${ending}`,
             status:
               ending === "handled failure"
                 ? "failed"
-                : ending === "cancelled" || (ending === "mixed siblings" && id === "child")
+                : ending === "cancelled"
                   ? "cancelled"
                   : "succeeded",
             result: "First change checked.",
             isSourceSessionAdmissionAllowed: () => true,
           });
-
-        announce.mockImplementation(
-          async ({ directIdempotencyKey: runId, sourceSessionKey, controllerInput }) => {
-            const mixed = ending === "mixed siblings" && sourceSessionKey === "native:child";
-            const waiting =
-              mixed || ["direct", "failed delivery", "cancelled", "uncaptured"].includes(ending)
-                ? claimSessionControllerTask(controllerInput!, () => {})
-                : undefined;
-            if (mixed || (ending === "siblings" && sourceSessionKey === "native:child")) {
-              expect((await deliver("sibling")).delivered).toBe(true);
-              expect(enqueue).not.toHaveBeenCalled();
-            } else if (ending !== "no displaced turn") {
-              await enqueueTurnSuccessor({
-                base,
-                goalActive: true,
-                result,
-                operation,
-                sessionKey,
-                storePath,
-                queueKey: sessionKey,
-                settings: { mode: "followup" },
-                initialGoalId: goalId,
-                expectedSession: sessionEntry,
-                runFollowup: async () => {},
-                sourceRunId: "foreground",
-              });
-              expect(enqueue).not.toHaveBeenCalled();
-            }
-            operation.complete();
-            if (waiting) {
-              releaseSessionControllerClaim(await waiting);
-            }
-            if (ending !== "replay") {
-              prepareGoalContinuationContext({ runId, sessionKey, sessionEntry });
-              expect(readGoalContinuationContext({ runId, sessionKey })).toBeUndefined();
-              recordGoalContinuationSettlement({ runId, sessionKey, result, succeeded: true });
-            }
-            if (ending === "revoked") {
-              caller.abort();
-            }
-            return { delivered: !mixed && ending !== "failed delivery", path: "direct" };
-          },
-        );
-        try {
-          const receipt = await deliver("child");
-          expect(receipt.delivered, ending).toBe(
-            ending !== "failed delivery" && ending !== "mixed siblings",
-          );
-          const resumes =
-            ending === "direct" || ending === "handled failure" || ending === "siblings";
+          if (ending === "cancelled") {
+            await resumeParkedGoal(sessionKey, deliveredRunId);
+          }
+          const resumes = ending === "direct" || ending === "handled failure";
           expect(enqueue, ending).toHaveBeenCalledTimes(Number(resumes));
           if (resumes) {
             const queued = enqueue.mock.calls[0]![1];

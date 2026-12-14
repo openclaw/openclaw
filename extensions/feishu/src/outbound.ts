@@ -73,7 +73,7 @@ import {
 export const FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER = "__openclawPropagateMediaUploadFailure";
 const FEISHU_TEXT_CHUNK_LIMIT = 4000;
 
-function normalizePossibleLocalImagePath(text: string | undefined): string | null {
+export function normalizePossibleLocalImagePath(text: string | undefined): string | null {
   const raw = text?.trim();
   if (!raw) {
     return null;

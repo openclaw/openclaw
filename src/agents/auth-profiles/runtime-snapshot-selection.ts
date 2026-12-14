@@ -2,12 +2,16 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { readAgentDatabaseReadAdmissionRefusal } from "../../state/agent-database-admission.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { cloneAuthProfileStore } from "./clone.js";
 import { reportCommittedInlineAuthFailure } from "./constants.js";
 import { observeCachedCanonicalAuthProfileCredentials } from "./credential-observation.js";
 import { assertAuthProfileMigrationStateAtDatabasePath } from "./legacy-source-diagnostic.js";
 import { resolveRuntimeStoreKey } from "./mutation-lineage.js";
-import { getPreparedSharedAuthStoreOwnership } from "./path-resolve.js";
+import {
+  getPreparedSharedAuthStoreOwnership,
+  getSharedAuthStoreOwnershipAtPath,
+} from "./path-resolve.js";
 import { buildPersistedAuthProfileSecretsStore, mergeAuthProfileStores } from "./persisted.js";
 import {
   captureRuntimeAuthProfileLegacyCandidates,
@@ -232,13 +236,48 @@ export function createRuntimeAuthProfileSnapshotSelection(
     ) {
       return undefined;
     }
-    const inheritedKey = resolveRuntimeStoreKey(inheritedAuthDir, env);
-    const requestedKey = resolveRuntimeStoreKey(agentDir, env);
-    if (agentDir) {
-      const refusal = readAgentDatabaseReadAdmissionRefusal(
-        resolveAuthProfileDatabaseOwnerId(agentDir),
-        { env },
+    return readPreparedSnapshot(
+      resolveRuntimeStoreKey(inheritedAuthDir, env),
+      resolveRuntimeStoreKey(agentDir, env),
+      agentDir ? resolveAuthProfileDatabaseOwnerId(agentDir) : undefined,
+      env,
+    );
+  }
+
+  function prepareRuntimeAuthProfileStoreSnapshotReader(
+    agentDir: string,
+    resolveInheritedAuthDir: () => string | undefined,
+    env: NodeJS.ProcessEnv,
+  ): () => RuntimeAuthProfileStore | undefined {
+    const stateKey = resolveOpenClawStateSqlitePath(env);
+    const ownershipKey = path.resolve(stateKey);
+    let requestedKey: string | undefined;
+    let agentId: string | undefined;
+    let inheritedKey: string | undefined;
+    return () => {
+      const ownership = getSharedAuthStoreOwnershipAtPath(ownershipKey);
+      if (!ownership) {
+        return undefined;
+      }
+      return readPreparedSnapshot(
+        ownership.location === "legacy-main"
+          ? (inheritedKey ??= resolveRuntimeStoreKey(resolveInheritedAuthDir(), env))
+          : stateKey,
+        (requestedKey ??= resolveRuntimeStoreKey(agentDir, env)),
+        (agentId ??= resolveAuthProfileDatabaseOwnerId(agentDir)),
+        env,
       );
+    };
+  }
+
+  function readPreparedSnapshot(
+    inheritedKey: string,
+    requestedKey: string,
+    agentId: string | undefined,
+    env?: NodeJS.ProcessEnv,
+  ): RuntimeAuthProfileStore | undefined {
+    if (agentId !== undefined) {
+      const refusal = readAgentDatabaseReadAdmissionRefusal(agentId, { env });
       if (
         refusal?.paths.some((pathname) => isSameOpenClawAgentDatabasePath(pathname, requestedKey))
       ) {
@@ -251,12 +290,12 @@ export function createRuntimeAuthProfileSnapshotSelection(
     }
     const requested = getRuntimeAuthProfileStoreSnapshotAtDatabasePath(requestedKey);
     // With no agent, the shared snapshot wins without merging the inherited store.
-    if (agentDir && inherited && requested) {
+    if (agentId !== undefined && inherited && requested) {
       return mergeAuthProfileStores(inherited, requested, {
         preserveBaseRuntimeExternalProfiles: true,
       });
     }
-    if (agentDir && !requested && inherited) {
+    if (agentId !== undefined && !requested && inherited) {
       // The shared snapshot owns its order; this agent has no local override to reset.
       return { ...inherited, runtimeLocalOrderProviderIds: [] };
     }
@@ -313,6 +352,7 @@ export function createRuntimeAuthProfileSnapshotSelection(
     getRuntimeAuthProfileStoreSnapshotCore,
     getRuntimeAuthProfileStoreSnapshotAtDatabasePath,
     getPreparedRuntimeAuthProfileStoreSnapshotCore,
+    prepareRuntimeAuthProfileStoreSnapshotReader,
     hasRuntimeAuthProfileStoreSource,
     hasAnyRuntimeAuthProfileStoreSource,
     getOwnedRuntimeAuthProfileStoreSnapshotAtDatabasePath: (databasePath: string) => {

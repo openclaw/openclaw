@@ -944,8 +944,19 @@ describe("explicit Markdown file attachments", () => {
     });
   });
 
+  it("lifts a sandbox path link like the matching file link", () => {
+    expect(
+      splitMediaFromOutput("Saved [orders.csv](sandbox:/workspace/reports/orders.csv) here."),
+    ).toMatchObject({
+      text: "Saved here.",
+      mediaUrls: ["file:///workspace/reports/orders.csv"],
+    });
+  });
+
   it.each([
     "`[ZIP](file:///workspace/output/final.zip)`",
+    "[ZIP](sandbox:relative/final.zip)",
+    "[ZIP](sandbox://host/final.zip)",
     "```md\n[ZIP](file:///workspace/output/final.zip)\n```",
     "    [ZIP](file:///workspace/output/final.zip)",
     "\\[ZIP](file:///workspace/output/final.zip)",

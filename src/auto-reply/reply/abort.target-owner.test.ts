@@ -125,6 +125,7 @@ async function setupStop(createEntry = true) {
     directives: parseInlineSessionDirectives(""),
     elevated: { enabled: false, allowed: false, failures: [] },
     sessionKey: ctx.SessionKey ?? "",
+    runtimePolicySessionKey: ctx.SessionKey ?? "",
     sessionStore: createEntry ? { [sessionKey]: entry } : {},
     storePath,
     workspaceDir: root,

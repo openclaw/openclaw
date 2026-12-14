@@ -90,6 +90,7 @@ async function resolveGatewayAuthSecretRefValue(
     env: params.env,
     value: readGatewaySecretInputValue(params.cfg, path),
     path,
+    unresolvedReasonStyle: "detailed",
   });
   return value || undefined;
 }

@@ -60,6 +60,8 @@ function PluginPageContent(props: PluginPageProps, host: HTMLElement) {
       mode = "native";
     } else if (lifecycle.hasBundledView(info)) {
       mode = "bundled";
+    } else if (info?.path && lifecycle.loaderUncarriedFrame(info)) {
+      mode = "remote";
     } else if (info?.path) {
       mode = "frame";
       if (info.requiresGatewayAuth === true) {
@@ -171,6 +173,12 @@ function PluginPageContent(props: PluginPageProps, host: HTMLElement) {
         <section class="card lazy-view-state" role="status">
           <div class="card-title">{t("login.failure.insecure.title")}</div>
           <div class="card-sub">{t("login.failure.insecure.stepHttps")}</div>
+        </section>
+      </Match>
+      <Match when={view().mode === "remote"}>
+        <section class="card lazy-view-state" role="status">
+          <div class="card-title">{t("login.failure.remotePluginFrame.title")}</div>
+          <div class="card-sub">{t("login.failure.remotePluginFrame.summary")}</div>
         </section>
       </Match>
       <Match when={view().mode === "frame"}>

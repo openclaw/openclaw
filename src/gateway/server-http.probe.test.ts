@@ -159,6 +159,21 @@ async function withControlUi(
   }
 }
 
+it("refuses authenticated tool calls until startup plugins are ready", async () => {
+  await withProbeServer(
+    { isStartupPluginRuntimeReady: () => false },
+    async (probe) => {
+      const post = { path: "/tools/invoke", method: "POST" };
+      expect((await probe.request(post)).res.statusCode).toBe(401);
+      await probe.json({ ...post, authorization: "Bearer test-token" }, 503, {
+        ok: false,
+        error: { type: "unavailable" },
+      });
+    },
+    AUTH_TOKEN,
+  );
+});
+
 it("uses Accept to route only the unclaimed Control UI SPA fallback", async () => {
   let sidecarsReady = false;
   await withControlUi(

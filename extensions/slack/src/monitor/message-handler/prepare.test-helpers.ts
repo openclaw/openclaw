@@ -51,6 +51,12 @@ export function createInboundSlackTestContext(params: {
       ephemeral: true,
     },
     mediaMaxBytes: 1024,
+    mediaLimit: {
+      maxBytes: 1024,
+      source: "channel" as const,
+      channel: "slack",
+      configKey: "channels.slack.mediaMaxMb",
+    },
   });
 }
 

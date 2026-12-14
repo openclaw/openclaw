@@ -110,9 +110,15 @@ export function createVitestWorkerRun(
         retainArtifacts = (await import("./vitest-worker-cache.mts")).retainVitestWorkerArtifacts;
       }
       compilerJoined = false;
+      const traceDir = env.OPENCLAW_VITEST_COMPILER_TRACE_DIR;
+      const traceFile =
+        traceDir && path.join(traceDir, `vitest-compiler-${path.basename(directory)}.txt`);
       const code = await runManagedCommand({
-        bin: compilerExecPath,
+        bin: traceFile ? "strace" : compilerExecPath,
         args: [
+          ...(traceFile
+            ? ["-Dfqk", "--trace=none", "--signal=SIGSEGV", "-o", traceFile, compilerExecPath]
+            : []),
           fileURLToPath(new URL("./vitest-worker-compiler.mts", import.meta.url)),
           directory,
           ...(preset === "full" ? [] : [`--preset=${preset}`]),
@@ -145,6 +151,9 @@ export function createVitestWorkerRun(
           throw error;
         },
       );
+      if (traceFile && code !== 139) {
+        fs.rmSync(traceFile, { force: true });
+      }
       if (code !== 0) {
         throw new Error(`Compiled subprocess build failed with exit code ${code}`);
       }

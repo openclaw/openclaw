@@ -161,7 +161,7 @@ it("joins a cancelled hello acquisition before rejecting and refuses a late hell
   const controller = new AbortController();
   const reason = new Error("cancel pending hello");
   const onHelloOk = vi.fn();
-  const acquisition = peer.acquire({ signal: controller.signal }, onHelloOk);
+  const acquisition = peer.acquire({ timeoutMs: undefined, signal: controller.signal }, onHelloOk);
   const markSettled = vi.fn();
   void acquisition.then(markSettled, markSettled);
   const connection = await peer.connection;

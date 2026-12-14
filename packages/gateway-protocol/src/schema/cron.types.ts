@@ -42,6 +42,7 @@ export type CronCompactJob = Pick<
     CronJob["state"],
     | "oneShotEnded"
     | "lastMeaningfulResult"
+    | "scriptOffer"
     | "lastDurationMs"
     | "lastTriggerEvalAtMs"
     | "runningAtMs"

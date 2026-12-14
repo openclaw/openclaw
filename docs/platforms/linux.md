@@ -123,7 +123,9 @@ this requirement.
 `.deb` installs stay owned by the system package manager; installing the download
 does not add an APT repository. AppImages use the signed in-app updater.
 After replacing an existing app with a different runtime build, choose
-**Use bundled runtime…** in the tray to activate it for the local Gateway.
+**Use bundled runtime…** in the tray or in **Gateways → Manage Gateways…** to
+activate it for the local Gateway. GNOME shows the tray only with an
+AppIndicator extension.
 Updating the app alone does not replace an existing Gateway service. A successful
 activation retains the previous runtime for recovery and keeps any runtime
 still used by a running process.
@@ -132,9 +134,20 @@ Global shortcuts are available on X11. On Wayland, use the tray's **Quick Chat**
 entry when your desktop provides a tray host; global shortcuts are unavailable.
 Tray access is a shortcut fallback, not a native Wayland compatibility guarantee.
 
-The shell does not grant microphone capture to its embedded WebKitGTK WebView,
-so `getUserMedia` is expected to fail there. Open the Gateway's Control UI in a
-regular browser for [Talk mode](/nodes/talk).
+The Linux companion asks before allowing microphone capture in a Gateway
+dashboard. Choose **Allow** in the native **Microphone access** dialog to use
+voice input, or **Deny** to keep capture blocked.
+The dialog identifies the requesting Gateway origin. Pending requests are
+cancelled when the dashboard navigates or closes. Camera and screen capture
+are not granted by this microphone prompt; embedded reading tabs and widgets
+do not receive it. Browser secure-context requirements still apply: use HTTPS
+or a loopback Gateway address.
+
+[Talk mode](/nodes/talk) over the WebRTC transport requires WebRTC support in the
+system WebKitGTK runtime. Gateway relay and provider WebSocket use Web Audio
+for microphone input and require a compatible provider. To use the WebRTC
+transport on a runtime without `RTCPeerConnection`, open the Gateway dashboard
+in a WebRTC-capable browser.
 
 The desktop connects as a Gateway operator and uses the local CLI to share this
 computer's desktop with its Primary Gateway. Its app-owned node exposes desktop
@@ -194,7 +207,7 @@ be absent. A service that appears during setup blocks that installation. The app
 runtime marker is informational and never authorizes automatic service changes.
 
 For any existing Gateway that uses another runtime, choose **Use bundled
-runtime…** in the tray menu. This includes Node, an older bundled Bun after an
+runtime…** in the tray menu or in **Manage Gateways**. This includes Node, an older bundled Bun after an
 app update, and an operator-selected runtime. The confirmation shows the current
 runtime. The CLI install checks that the service definition and runtime pin still
 match what you confirmed before switching to the app's bundled runtime. If either
@@ -500,30 +513,50 @@ adds a newline, and `Ctrl+Enter` sends and opens the dashboard. **Open dashboard
 is also available beside the composer controls. Press `Esc` to dismiss the bar
 and its reply.
 
+If the connection drops before Quick Chat confirms your send, it keeps your
+draft. If the queued message was canceled in another window, press Send after
+reconnecting to send it again without editing it. Reconnecting alone does not resend it.
+If the message had already started and was then stopped, pressing Send recovers
+the stopped reply and clears the draft without starting another turn.
+
 To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was
 nothing to stop. It does not start a new reply. If the acknowledgment is lost
 while stopping a reply started in Quick Chat, retrying the unchanged `/stop`
 targets only that reply, not a newer turn. This also applies if the reply already
 shows **Interrupted** when you first type `/stop` after reconnecting.
+In a fresh Quick Chat window with no known reply, an unchanged stop retry reuses
+the original receipt while the same Gateway retains it, rather than stopping a
+newer dashboard reply. This recovery does not survive a Gateway restart or
+receipt-cache expiry.
 If Quick Chat says the conversation changed, open the original conversation in
 OpenClaw to stop its reply.
 
 If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
-partial text. If the same Gateway delivers the complete reply after reconnecting,
-it replaces the partial text without resending your message or changing your next draft.
+partial text. When Quick Chat reconnects to the same Gateway, it checks the completed
+run result and the saved conversation for the complete reply. Side answers are
+recovered while the Gateway still retains their result, without saving the side
+exchange in conversation history. A recovered or newly delivered answer replaces
+the partial text without resending your message or changing your next draft. If
+Quick Chat cannot confirm the complete reply, the interruption notice stays visible.
+If the reply is still streaming, a complete snapshot clears the interruption and
+resumes the live reply. Your next draft stays editable and can be sent when that
+reply finishes.
 If the Gateway confirms that the turn finished silently, Quick Chat clears the
 warning without adding a reply.
 If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**
-instead of the connection warning. If the Gateway reports that the reply failed,
-Quick Chat shows the error in place of that warning and keeps your next draft.
+instead of the connection warning. If another window stopped the reply while
+you were offline, the saved partial replaces the text you last saw. If the Gateway
+reports that the reply failed, Quick Chat shows the error and keeps your next draft.
 
 ## CLI and SSH alternative
 
 The CLI remains the simplest option for a headless server or VPS. Use a manual
 SSH tunnel when connecting without the Linux desktop companion:
 
-1. Install Node 26 (recommended), or another supported release: Node 24.22.1+ or Node 26.12.1+.
+1. Install [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a
+   WAL-reset-safe linked SQLite library. Node 26 is recommended. For security,
+   Node 24.22.1+ on 24.x or Node 26.12.1+ is strongly recommended.
 2. On npm 12 or npm 11.16+, run `npm i -g openclaw@latest --allow-scripts=openclaw`. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
 3. `openclaw onboard --install-daemon`
 4. From your laptop: `ssh -N -L 18789:127.0.0.1:18789 <user>@<host>`
@@ -772,7 +805,10 @@ Enable this policy for an older managed unit with an explicit
 preserve the existing delegation policy, including units without delegation;
 shutdown-policy refreshes do not opt the unit in. For a custom unit,
 add the two directives above and reload/restart it through its service owner.
-Doctor and Gateway status report missing delegation or leaf placement. If
+Doctor and Gateway status name the controllers missing from a running Gateway.
+If the user manager itself lacks a required controller (`cpu`, `io`, or `memory`),
+a Gateway service drop-in cannot supply it. Without isolation, disk-heavy agent
+commands can still compete with the Gateway; shared sampled memory protection remains. If
 systemd is older than 254, cgroup v2 controllers are unavailable, or delegation
 is not writable, the Gateway continues without this isolation and logs the
 reason. Upgrade the host or adjust its delegation policy to enable it.

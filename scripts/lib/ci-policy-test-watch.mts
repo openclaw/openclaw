@@ -188,6 +188,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: [
       "{scripts,packages}/**",
       "src/{cli,daemon,infra,logging,plugins,process,security,shared,state,utils}/**",
+      "src/pairing/join-code.ts",
       "src/test-utils/node-process.ts",
       "test/scripts/ci-workflow.test-support.ts",
       "test/vitest/**",
@@ -306,6 +307,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     // Late shutdown imports fail only after an in-place update; the preload sees them first.
     testFile: "test/scripts/gateway-shutdown-late-imports.built-cli.e2e.test.ts",
     watchGlobs: [
+      "src/acp/{turn-approvals,control-plane/manager}.ts",
       "src/gateway/server{,-close,-close.runtime,-lifecycle,-shutdown,-shutdown.runtime}.ts",
       "src/cli/gateway-cli/run-loop*.ts",
       "src/cli/one-shot-exit.ts",
@@ -371,6 +373,10 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/state/openclaw-state.worker.ts",
     ],
   })),
+  {
+    testFile: "test/scripts/crabbox-staging-build.test.ts",
+    watchGlobs: ["scripts/crabbox-*", "tsdown.config.ts"],
+  },
   {
     testFile: "test/scripts/crabbox-wrapper.test.ts",
     watchGlobs: [

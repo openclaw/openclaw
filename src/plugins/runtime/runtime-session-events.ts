@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { SessionEventTarget as HostTarget } from "../../auto-reply/reply/session-event-contract.js";
 import type { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
@@ -43,6 +44,8 @@ function enqueueSessionEvent(
     agentId: string;
     sessionKey: string;
     contextKey?: string;
+    /** Stable within this plugin; acknowledges input committed in the admitted transcript. */
+    idempotencyKey?: string;
     deliveryContext?: DeliveryContext;
     abortSignal?: AbortSignal;
     expectedTarget?: SessionEventTarget;
@@ -51,7 +54,8 @@ function enqueueSessionEvent(
   },
   enqueueForHost: typeof enqueueSessionEventForHost,
 ) {
-  const assertCurrent = getPluginRuntimeGatewayRequestScope()?.assertSystemOwnerCurrent;
+  const scope = getPluginRuntimeGatewayRequestScope();
+  const assertCurrent = scope?.assertSystemOwnerCurrent;
   assertCurrent?.();
   const expectedTarget = options.expectedTarget ? targets.get(options.expectedTarget) : undefined;
   if (options.expectedTarget && !expectedTarget) {
@@ -59,10 +63,26 @@ function enqueueSessionEvent(
       "Session event target was not captured by this runtime; capture it before asynchronous work",
     );
   }
+  let sourceTurnId: string | undefined;
+  if (options.idempotencyKey !== undefined) {
+    const pluginId = scope?.pluginId;
+    if (
+      !pluginId ||
+      !expectedTarget?.sessionId ||
+      typeof options.idempotencyKey !== "string" ||
+      !options.idempotencyKey.trim()
+    ) {
+      throw new Error(
+        "A stable plugin event requires its plugin identity, captured session, and nonempty key",
+      );
+    }
+    sourceTurnId = `plugin-event:${sha256Hex(JSON.stringify([pluginId, options.idempotencyKey]))}`;
+  }
   return enqueueForHost(text, {
     agentId: options.agentId,
     sessionKey: options.sessionKey,
     source: "plugin",
+    ...(sourceTurnId ? { sourceTurnId } : {}),
     contextKey: options.contextKey,
     deliveryContext: options.deliveryContext,
     abortSignal: options.abortSignal,

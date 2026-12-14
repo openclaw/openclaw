@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { hostname } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 // Persists short-lived gateway restart intent for supervisor SIGTERM handoff.
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
@@ -344,6 +345,7 @@ export function writeGatewayServiceRestartIntentSync(opts: {
     opts,
     (db) => {
       let owner: ReturnType<typeof readGatewayOwnerLeaseFromDatabase>;
+      let matchesService = false;
       try {
         owner = readGatewayOwnerLeaseFromDatabase(db);
         if (owner === undefined) {
@@ -353,21 +355,31 @@ export function writeGatewayServiceRestartIntentSync(opts: {
           }
         }
         const supervisor = owner?.supervisor;
-        if (
-          owner?.state === "live" &&
-          (opts.nativePid === undefined || isLegacyProcessInService(owner.pid, opts.nativePid)) &&
-          owner.mode === "supervised" &&
+        matchesService =
+          owner?.mode === "supervised" &&
           supervisor?.kind === opts.service.kind &&
           supervisor.name !== null &&
           (supervisor.kind === "systemd"
             ? resolveSystemdServiceName({ OPENCLAW_SYSTEMD_UNIT: supervisor.name }) ===
               resolveSystemdServiceName({ OPENCLAW_SYSTEMD_UNIT: opts.service.name })
-            : supervisor.name === opts.service.name)
+            : supervisor.name === opts.service.name);
+        if (
+          owner?.state === "live" &&
+          (opts.nativePid === undefined || isLegacyProcessInService(owner.pid, opts.nativePid)) &&
+          matchesService
         ) {
           return owner.pid;
         }
       } catch {}
-      throw new GatewayRestartPreparationError("serving-owner", owner?.host);
+      throw new GatewayRestartPreparationError(
+        matchesService &&
+          owner?.state === "unknown" &&
+          owner.processNamespace === undefined &&
+          owner.host === hostname()
+          ? "legacy-serving-owner"
+          : "serving-owner",
+        owner?.host,
+      );
     },
     opts.assertCurrent,
   );

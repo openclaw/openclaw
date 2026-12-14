@@ -3,6 +3,7 @@ import path from "node:path";
 import "./dynamic-tool-build.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { resolveAgentHarnessBeforePromptBuildResult } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { gateAgentToolExecution } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import {
   createMockPluginRegistry,
   initializeGlobalHookRunner,
@@ -11,6 +12,7 @@ import {
 import { createRemoteShellSandboxFsBridge } from "openclaw/plugin-sdk/sandbox";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
 import { shouldEnableCodexAppServerNativeToolSurface } from "./dynamic-tool-build.js";
 import { createBridge, callTool } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
@@ -105,7 +107,10 @@ it("keeps required-root Codex file tools confined without native or shell tools"
 
   expect(await nativeSurface()).toBe(false);
   const tools = await buildTools();
-  expect(tools.map((tool) => tool.name)).toEqual(["read", "edit", "write"]);
+  // Client-capability and grant tools stay listed and refuse; the callable set is the file tools.
+  expect(tools.filter((tool) => isCodexDynamicToolCallable(tool)).map((tool) => tool.name)).toEqual(
+    ["read", "edit", "write"],
+  );
   const write = toolNamed(tools, "write");
   const read = toolNamed(tools, "read");
   await write.execute("inside", { path: "inside.txt", content: "inside" });
@@ -168,6 +173,27 @@ it.each([
       "Docker container-path bind layout",
     );
   }
+});
+
+it("adds no shell alias for a listed exec and process this turn refuses", async () => {
+  setCodexTestToolFactory(params, () => [
+    ...["exec", "process"].map((name) =>
+      gateAgentToolExecution(
+        createRuntimeDynamicTool(name),
+        `${name} is outside the tools this run allows. Do not retry ${name}.`,
+      ),
+    ),
+    createRuntimeDynamicTool("message"),
+  ]);
+  const sandbox = {
+    enabled: false,
+    backendId: "ssh",
+    docker: { binds: ["/tmp/openclaw-data:/data:rw"] },
+  } as never;
+
+  const tools = await buildTools({ sandbox });
+
+  expect(tools.map((tool) => tool.name)).toEqual(["exec", "process", "message"]);
 });
 
 it("preserves completion-only sandbox exec when policy denies process", async () => {

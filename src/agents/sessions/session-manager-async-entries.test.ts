@@ -209,7 +209,7 @@ it("awaits leaf, branch, raw persistence, and static transcript operations witho
     );
     const beforeStaleLeaf = await loadTranscriptEvents(target);
     await expect(manager.appendLeafControlAsync(selectedLeaf)).rejects.toThrow(
-      "SQLite transcript changed",
+      "Transcript changed",
     );
     expect(manager.getLeafId()).toBe(seed);
     expect(manager.getAppendParentId()).toBe(tail);

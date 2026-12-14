@@ -1,4 +1,4 @@
-import { finishGoalContinuationSettlement } from "../../../auto-reply/reply/goal-continuation-return.js";
+import { resumeParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
 import type {
@@ -46,6 +46,7 @@ export function createRequesterSettleBatchCompletion(params: {
     state: RequesterSettleWakeState,
     delivery?: SubagentAnnounceDeliveryResult,
     requesterSessionId?: string,
+    wakeRunId?: string,
   ): Promise<void> => {
     await params.completeBatch(batch, state.rearmGeneration, delivery, async () => {
       finalizeRequesterFinalAttachment({
@@ -59,8 +60,8 @@ export function createRequesterSettleBatchCompletion(params: {
         delivered: delivery?.delivered,
         finalAssistantVisibleText: delivery?.finalAssistantVisibleText,
       });
-      if (!params.pause) {
-        await finishGoalContinuationSettlement(batch, delivery?.delivered === true);
+      if (!params.pause && delivery?.delivered === true && wakeRunId) {
+        await resumeParkedGoal(params.requesterSessionKey, wakeRunId);
       }
     });
   };

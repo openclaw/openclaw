@@ -39,6 +39,9 @@ export function ModelProvidersContent(props: {
   const Recovery = () => <ModelProviderAccountRecovery controller={props.controller.login} />;
   const Login = () => <ModelProviderLoginView controller={props.controller.login} />;
   const cards = createMemo(() => current().cards);
+  const configuredProviders = createMemo(() =>
+    cards().flatMap((card) => card.configKeys.concat(card.id)),
+  );
   const catalogDiscovering = createMemo(() => current().props.catalogDiscovering);
   const discoveryData = createMemo(() => current().discovery);
   const InstalledAgents = () =>
@@ -49,6 +52,12 @@ export function ModelProvidersContent(props: {
     );
   const Discovery = () => props.controller.discovery.render(discoveryData);
   const installedAgents = <InstalledAgents />;
+  const modelPull = (
+    <props.controller.ModelPullSection
+      onPulled={() => current().props.onRefresh()}
+      configuredProviders={configuredProviders()}
+    />
+  );
   // First-run setup owns local discovery, so its activations keep their recovery receipt.
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
   // First-run state: an unresolved activation may still commit, so no catalog attempt may
@@ -125,6 +134,7 @@ export function ModelProvidersContent(props: {
           firstRunSetup={firstRunSetup}
           firstRunUnresolved={firstRunState().unresolved}
           installedAgents={current().installedAgentsAvailable ? installedAgents : undefined}
+          modelPull={modelPull}
           agentModel={agentModel()}
           catalogReceipt={agentFailuresOnly() ? undefined : current().props.catalogReceipt}
           catalogDiscoveryError={agentFailuresOnly() ? null : current().props.catalogDiscoveryError}

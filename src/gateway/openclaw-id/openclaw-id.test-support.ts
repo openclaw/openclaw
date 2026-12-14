@@ -47,9 +47,26 @@ export const nowSeconds = () => Math.floor(Date.now() / 1000);
 export function memoryStore() {
   let record: StoredClaw | undefined;
   const profiles = new Map<string, Awaited<ReturnType<OpenClawIdMemberProfiles["read"]>>[string]>();
+  const placeholders = new Map<string, { displayName: string; role: string }>();
   return {
+    placeholders,
     profiles: {
       inviteProfiles: async () => [],
+      ensureInvitePlaceholder: async (input: {
+        name: string;
+        role: string;
+        reuseProfileIds: readonly string[];
+      }) => {
+        const reused = input.reuseProfileIds.find((id) => placeholders.has(id));
+        const id = reused ?? `placeholder:${placeholders.size + 1}`;
+        placeholders.set(id, { displayName: input.name, role: input.role });
+        return { id, displayName: placeholders.get(id)!.displayName };
+      },
+      deleteInvitePlaceholders: async (profileIds: readonly string[]) => {
+        for (const id of profileIds) {
+          placeholders.delete(id);
+        }
+      },
       link: async () => ({ ok: false, code: "profile_changed" }) as const,
       save: async (input: { accountId: string; name?: string | null; email?: string | null }) => {
         const previous = profiles.get(input.accountId);
@@ -64,6 +81,7 @@ export function memoryStore() {
         accountId: string,
         role: string,
         onlyIfUnassigned: boolean,
+        _membership: Parameters<OpenClawIdMemberProfiles["prepareRole"]>[3],
         isCurrent = () => true,
       ): Promise<PreparedMemberRole | undefined> => {
         const profile = profiles.get(accountId);
@@ -77,8 +95,7 @@ export function memoryStore() {
               throw new Error("Member profile changed; retry the role assignment.");
             }
           },
-          onCommitted() {},
-          onRoleChanged() {},
+          onRoleCommitted() {},
           async settle() {},
         };
       },
@@ -95,6 +112,7 @@ export function memoryStore() {
       next: StoredClaw,
       assertCurrent?: () => void,
       roles: readonly PreparedMemberRole[] = [],
+      onCommitted?: () => void,
     ) => {
       assertCurrent?.();
       // Match the durable store's strict JSON contract, including absent optional fields.
@@ -116,6 +134,7 @@ export function memoryStore() {
         }
       }
       record = structuredClone(next);
+      onCommitted?.();
     },
   };
 }
@@ -128,6 +147,7 @@ export async function linkedClaw(
       record: StoredClaw,
       assertCurrent?: () => void,
       roles?: readonly PreparedMemberRole[],
+      onCommitted?: () => void,
     ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
   } = memoryStore(),

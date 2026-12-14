@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, test, vi } from "vitest";
 import {
   bindEmbeddedSessionRowProjection,
@@ -28,6 +30,7 @@ import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-su
 import { profileActor, writeListEntry } from "./session-list-entry.test-support.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
+import * as rowSelection from "./session-row-selection.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 import { writeResidentEntries } from "./session-utils.perf.test-support.js";
 import type { WorkerSessionPlacementProjection } from "./worker-environments/placement-read-projection.types.js";
@@ -81,6 +84,58 @@ function patchEntry(
 ) {
   writeListEntry(key, { ...store[key]!, ...patch });
 }
+
+test("list search keeps resident assistant names without reading an all-archive order", async () => {
+  await withStateDirEnv("openclaw-list-search-names-", async ({ stateDir }) => {
+    const cfg = initialize({
+      agents: { entries: { main: { identity: { name: "Sentinel" } } } },
+    });
+    const workspace = path.join(stateDir, "workspace-retired");
+    await mkdir(workspace);
+    await writeFile(path.join(workspace, "IDENTITY.md"), "- **Name:** Cartographer\n");
+    writeResidentEntries({
+      "agent:main:configured": { sessionId: "configured", updatedAt: 4 },
+      "agent:retired:first": { sessionId: "first", updatedAt: 3 },
+      "agent:retired:second": { sessionId: "second", updatedAt: 2 },
+      "agent:retired:archived": { sessionId: "archived", updatedAt: 5, archivedAt: 6 },
+    });
+    const release = retainSessionListForegroundWork();
+    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    const createSelection = rowSelection.createSessionRowSelection;
+    let allArchiveRowsRead = 0;
+    using _ = vi.spyOn(rowSelection, "createSessionRowSelection").mockImplementation((...args) => {
+      const selection = createSelection(...args);
+      const read = selection.read.bind(selection);
+      selection.read = (...readArgs) => {
+        const result = read(...readArgs);
+        const entries = result.entries;
+        result.entries = (archived) => {
+          const rows = entries(archived);
+          if (archived === "all") {
+            allArchiveRowsRead += rows.length;
+          }
+          return rows;
+        };
+        return result;
+      };
+      return selection;
+    });
+    try {
+      for (const [search, expected] of [
+        ["cartog", ["first", "second"]],
+        ["cartograph", ["first", "second"]],
+        ["sentinel", ["configured"]],
+      ] as const) {
+        const result = await listProjectedSessions({ projection, opts: { search, limit: 2 } });
+        expect(sessionIds(result), search).toEqual(expected);
+      }
+      expect(allArchiveRowsRead).toBe(0);
+    } finally {
+      projection.dispose();
+      release();
+    }
+  });
+});
 
 test("reuses invited pages until committed membership changes their visible roster", async () => {
   await withStateDirEnv("openclaw-list-invited-", async () => {

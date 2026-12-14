@@ -41,7 +41,7 @@ const RESPONSE_KEYS = [
   "provider",
   "usage",
 ];
-const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery"];
+const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery", "scriptEvidence"];
 const CANDIDATE_BATCH_SIZE = 512;
 
 function historyQuery(db: EngineConnection, keys: string[], search: boolean) {
@@ -145,6 +145,25 @@ export function readCronRunHistoryCandidatesInDatabase(
     }
   }
   return { records, queryMatches };
+}
+
+/** A job's newest runs by creation, with the facts a script comparison reads. */
+export function readNewestCronRunRecordsInDatabase(
+  db: EngineConnection,
+  storeKey: string,
+  jobId: string,
+  limit: number,
+): CronRunRecord[] {
+  return executeSqliteQuerySync(
+    db,
+    historyQuery(db, [...RESPONSE_KEYS, "scriptEvidence"], true)
+      .where("source_id", "=", jobId)
+      .orderBy("created_at", "desc")
+      .orderBy("task_id", "desc")
+      .limit(limit),
+  )
+    .rows.map(decodeCronRunHistoryRow)
+    .filter((row) => cronRunRecordStoreKey(row) === storeKey);
 }
 
 /** Only the selected page crosses the driver; recovery state never enters a history response. */

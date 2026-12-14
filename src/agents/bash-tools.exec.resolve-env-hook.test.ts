@@ -18,7 +18,7 @@ import {
 } from "./bash-tools.exec-env.test-support.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
-import type { ExtensionContext } from "./sessions/index.js";
+import type { ExtensionContext } from "./sessions/extensions/types.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import type { AnyAgentTool } from "./tools/common.js";
 

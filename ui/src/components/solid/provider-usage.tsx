@@ -10,11 +10,8 @@ import type {
 import { registerProviderUsageEnglish } from "../../i18n/locales/en-provider-usage.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatCompactTokenCount } from "../../lib/format.ts";
-import {
-  formatDateTimeMs,
-  formatNumber,
-  formatRelativeTimestamp,
-} from "../../lib/reactive/format.ts";
+import { resetText } from "../../lib/provider-usage-format.ts";
+import { formatNumber } from "../../lib/reactive/format.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import "../../styles/carapace-control-ui.css";
 import "../../styles/provider-usage.css";
@@ -91,22 +88,6 @@ function createProviderAmountFormatter(unit: string): (amount: number) => string
       });
   }
   return (amount) => `${formatNumber(amount, { maximumFractionDigits: 2 })} ${unit}`;
-}
-
-/** A reset as a calendar date plus "in 3 hours", or nothing when it is unknown or past. */
-export function resetText(window: UsageWindow): { date?: string; relative?: string } {
-  if (!window.resetAt || !Number.isFinite(window.resetAt) || window.resetAt <= Date.now()) {
-    return {};
-  }
-  return {
-    date: formatDateTimeMs(window.resetAt, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    }),
-    relative: formatRelativeTimestamp(window.resetAt),
-  };
 }
 
 export function remainingPercent(window: UsageWindow): number {

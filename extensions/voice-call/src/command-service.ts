@@ -99,6 +99,7 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
         dtmfSequence: params.dtmfSequence,
         ...(params.requesterSessionKey ? { requesterSessionKey: params.requesterSessionKey } : {}),
         ...(params.agentId ? { agentId: params.agentId } : {}),
+        ...(params.sessionCreation ? { sessionCreation: params.sessionCreation } : {}),
       });
       requireSuccess(result, "initiate failed");
       return { callId: result.callId, initiated: true };

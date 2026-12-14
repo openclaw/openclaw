@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, aroundEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -14,11 +15,13 @@ import {
   type AgentDatabaseAdmissionRefusal,
 } from "../state/agent-database-admission.js";
 import { reconstructAgentDeletionJournal } from "../state/agent-deletion-journal-recovery.js";
+import { withAgentDatabaseCloseFence } from "../state/openclaw-agent-db-resources.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
+import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
@@ -238,5 +241,127 @@ describe("runSessionRegistryMaintenance", () => {
     await fs.mkdir(path.dirname(sqlitePath), { recursive: true });
     await fs.writeFile(sqlitePath, "not a sqlite database");
     await expect(maintain(false)).rejects.toThrow();
+  });
+
+  it("skips detaching agents with active close fences while maintaining healthy agents", async () => {
+    await configure({
+      agents: { ownership: "explicit", entries: { main: {}, detaching: {} } },
+    });
+    const healthy = await writeStaleCronSession("main");
+    const detaching = await writeStaleCronSession("detaching");
+    const detachingDbPath = resolveSqliteTargetFromSessionStorePath(detaching.storePath).path;
+    beginAgentDeletionJournal({
+      agentId: "detaching",
+      operationId: "detach-op",
+      agentDir: state.agentDir("detaching"),
+      workspaceDir: state.path("detaching-workspace"),
+      sessionsDir: state.sessionsDir("detaching"),
+      deleteFiles: false,
+    });
+
+    const summary = await withAgentDatabaseCloseFence(
+      { agentId: "detaching", path: detachingDbPath },
+      () => maintain(),
+    );
+
+    expect(summary).toMatchObject({
+      pruned: 1,
+      skippedStores: 1,
+      stores: expect.arrayContaining([
+        expect.objectContaining({
+          agentId: "detaching",
+          skippedReason: "agent-deletion-pending",
+        }),
+      ]),
+    });
+    expect(summary.skippedReason).toBeUndefined();
+    expect(loadSessionEntry(healthy)).toBeUndefined();
+    using detachingDb = new DatabaseSync(detachingDbPath, { readOnly: true });
+    expect(
+      detachingDb
+        .prepare("SELECT session_key FROM session_nodes WHERE session_key = ?")
+        .get(detaching.sessionKey),
+    ).toEqual({ session_key: detaching.sessionKey });
+  });
+
+  it("defers pruning cleanly when a non-deleted agent database is actively closing", async () => {
+    await configure({
+      agents: { ownership: "explicit", entries: { main: {}, closing: {} } },
+    });
+    const healthy = await writeStaleCronSession("main");
+    const closing = await writeStaleCronSession("closing");
+    const closingDbPath = resolveSqliteTargetFromSessionStorePath(closing.storePath).path;
+
+    const summary = await withAgentDatabaseCloseFence(
+      { agentId: "closing", path: closingDbPath },
+      () => maintain(),
+    );
+
+    expect(summary).toMatchObject({
+      pruned: 0,
+      skippedStores: 1,
+      skippedReason: "session child inventory incomplete",
+      stores: expect.arrayContaining([
+        expect.objectContaining({
+          agentId: "closing",
+          skippedReason: "agent-database-closing",
+        }),
+      ]),
+    });
+    expect(loadSessionEntry(healthy)).toBeDefined();
+    expect(loadSessionEntry(closing)).toBeDefined();
+  });
+
+  it("preserves a parent with a live child in a path-only closing store even during another agent's named deletion", async () => {
+    await configure({
+      agents: { ownership: "explicit", entries: { main: {}, detaching: {}, closing: {} } },
+    });
+    const healthy = await writeStaleCronSession("main");
+    const detaching = await writeStaleCronSession("detaching");
+    const closing = await writeStaleCronSession("closing");
+    await replaceSessionEntry(
+      { storePath: closing.storePath, sessionKey: "agent:closing:dashboard:child" },
+      {
+        sessionId: "live-child-in-closing-store",
+        updatedAt: Date.now(),
+        spawnedBy: healthy.sessionKey,
+      },
+    );
+    const detachingDbPath = resolveSqliteTargetFromSessionStorePath(detaching.storePath).path;
+    const closingDbPath = resolveSqliteTargetFromSessionStorePath(closing.storePath).path;
+    beginAgentDeletionJournal({
+      agentId: "detaching",
+      operationId: "detach-op-overlap",
+      agentDir: state.agentDir("detaching"),
+      workspaceDir: state.path("detaching-workspace"),
+      sessionsDir: state.sessionsDir("detaching"),
+      deleteFiles: false,
+    });
+
+    const summary = await withAgentDatabaseCloseFence(
+      { agentId: "detaching", path: detachingDbPath },
+      () => withAgentDatabaseCloseFence({ path: closingDbPath }, () => maintain()),
+    );
+
+    expect(summary).toMatchObject({
+      pruned: 0,
+      skippedReason: "session child inventory incomplete",
+    });
+    expect(loadSessionEntry(healthy)).toBeDefined();
+  });
+
+  it("defers pruning when an unconstrained global database close fence is active", async () => {
+    await configure({
+      agents: { ownership: "explicit", entries: { main: {} } },
+    });
+    const healthy = await writeStaleCronSession("main");
+
+    const summary = await withAgentDatabaseCloseFence({}, () => maintain());
+
+    expect(summary).toMatchObject({
+      pruned: 0,
+      skippedReason: "agent database closing",
+    });
+    expect(loadSessionEntry(healthy)).toBeDefined();
   });
 });

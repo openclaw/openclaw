@@ -217,7 +217,9 @@ export function createWriteTool(
               }
             }
             const created = beforeStat === null ? true : beforeStat ? false : undefined;
-            const receipt = await planFileWriteDiff({ path, content, beforeText, created }, signal);
+            const receipt = created
+              ? undefined
+              : await planFileWriteDiff({ path, content, beforeText }, signal);
             details = { changed: true, ...(created === undefined ? {} : { created }), ...receipt };
           }
           assertFileToolNotAborted(signal);

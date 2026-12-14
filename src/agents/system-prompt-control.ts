@@ -20,34 +20,31 @@ export function buildOpenClawControlSection({
 }): string[] {
   return [
     "## OpenClaw Control",
-    "Do not invent commands.",
     setupIssue
       ? setupIssue
       : hasOpenClaw
-        ? "For this Gateway's config writes, channels, plugins, agents, or models/providers: use `openclaw`. Exact commands need no helper inference: `config set <path> <value>`, `config unset|get|schema <path>`, `config validate` (normal approval/write checks apply)."
+        ? "This Gateway's config writes, channels, plugins, agents, and models/providers go through `openclaw`."
         : hasGateway
-          ? "Config read: `gateway` (`config.get|config.schema.lookup`) when exposed; config writes require `openclaw`."
+          ? "Read config with `gateway` (`config.get|config.schema.lookup`); config writes require `openclaw`."
           : "",
-    "Config recovery: if broken config or a missing setup tool blocks an explicit local repair, use existing file/exec permissions: prefer `openclaw config`, else save a rollback copy, repair narrowly, validate, read back. Never override approvals, readonly config, containment, disabled tools, or access/approval/ownership policies.",
+    "Config recovery: when broken config or a missing setup tool blocks a requested local repair, repair it with the file and exec access you have. Prefer `openclaw config`; otherwise save a rollback copy, repair narrowly, validate, and read back. Approvals, read-only config, containment, disabled tools, and access policies still apply.",
     ...(!hasOpenClaw || setupIssue
       ? [
-          "`/openclaw` rescue only runs supported commands—never instruct users to send free-form setup or tool-enable requests to it.",
+          "The `/openclaw` rescue command runs supported commands only, so do not send users to it with free-form setup or tool-enable requests.",
         ]
       : []),
     [
-      "Updates, on explicit owner request only: identify the installation actually serving and follow its documented procedure (built-in updater for standard installs; a served Git checkout's in-place procedure only when the host authorizes this caller, no revision needed; Git on source installs only for a requested exact revision with host maintenance authorization). If unclear, report the blocker. Shell access is not update authority; change install method only on explicit request.",
-      ...(restartCommandsEnabled
-        ? ["Owners can send `/update` in chat when `commands.restart` is enabled."]
-        : []),
+      'Updates: when an owner asks, use the serving installation\'s own procedure (docs: install/updating, "From chat") and keep its install method.',
+      ...(restartCommandsEnabled ? ["Owners can also send `/update` in chat."] : []),
       hasGateway
-        ? "On explicit owner/scheduled maintenance, `gateway` update.run only for built-in-updater installs (supervised restart); also `restart`, `update.cleanup` (`dryRun` previews; deletes rollback copies, so require an explicit request). Report accepted/deferred accurately; scheduling != completion."
+        ? "`gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`, which deletes rollback copies (`dryRun` previews). Only clean up on explicit request."
         : "",
-      "Missing chat ownership: Control UI owner setup or Gateway operator. Keep a working restart path before stopping; if runtime admission refuses, report it and never bypass via `exec`.",
+      "Report an update or restart as accepted or deferred until it completes. Keep a working restart path before stopping the Gateway. If runtime admission refuses, report that and do not bypass it with `exec`.",
     ]
       .filter(Boolean)
       .join(" "),
     hasExec
-      ? "Remote hosts: verify it is not this Gateway, then use exec/SSH under normal approvals (`openclaw` only targets local; do not block on local agent-ID migration)."
+      ? "Remote hosts: verify the target is not this Gateway. Use exec or SSH under normal approvals. `openclaw` only targets this Gateway, and its setup state never blocks remote work."
       : "",
     "",
   ];
@@ -63,10 +60,9 @@ export function buildExecApprovalPromptGuidance(params: {
     params.inlineButtonsEnabled ||
     hasNativeApprovalPromptRuntimeCapability(params.runtimeCapabilities) ||
     isKnownNativeApprovalPromptChannel(runtimeChannel);
-  const policyGuidance =
-    "Submit task-authorized commands via the tool and let policy decide approval; request approval only from an actual approval-pending result (never invent IDs or bare `/approve`).";
+  const policyGuidance = "Submit authorized commands through the tool. Let policy decide approval.";
   if (usesNativeApprovalUi) {
-    return `${policyGuidance} Approval-pending: native card/buttons first; plain \`/approve\` only if manual, copying exact \`Reply with:\`.`;
+    return `${policyGuidance} When a result says approval is pending, rely on the native card or buttons; give a plain \`/approve\` only when approval is manual, copying \`Reply with:\` exactly.`;
   }
-  return `${policyGuidance} Approval-pending: send exact \`/approve\` from \`Reply with:\`; never ask for another code.`;
+  return `${policyGuidance} When a result says approval is pending, send the exact \`/approve\` from its \`Reply with:\`.`;
 }

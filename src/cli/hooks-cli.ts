@@ -44,7 +44,11 @@ import { runNativeHookRelayCli, type NativeHookRelayCliOptions } from "./native-
 import { requestExitAfterOneShotOutput } from "./one-shot-exit.js";
 import type { RunPluginInstallCommandParams } from "./plugins-install-preflight.js";
 import type { RunPluginUpdateCommandParams } from "./plugins-update-command.js";
-import { formatCliRequirements, formatCliStatusTable } from "./skills-hooks-cli.format.js";
+import {
+  formatCliRequirements,
+  formatCliStatusTable,
+  formatInventoryListCommand,
+} from "./skills-hooks-cli.format.js";
 
 type HooksReportOptions = {
   agent?: string;
@@ -131,7 +135,7 @@ function formatHooksList(report: HookStatusReport, opts: HooksListOptions): stri
 
   if (hooks.length === 0) {
     return opts.eligible
-      ? `No eligible hooks found. Run \`${formatCliCommand("openclaw hooks list")}\` to see all hooks.`
+      ? `No eligible hooks found. Run \`${formatInventoryListCommand("hooks", opts.agent)}\` to see all hooks.`
       : "No hooks found.";
   }
 
@@ -165,7 +169,7 @@ function formatHookInfo(
       const failure = formatCliJsonFailure(`Hook "${hookName}" not found.`);
       return JSON.stringify({ ...failure, hook: hookName }, null, 2);
     }
-    return terminalText`Hook "${hookName}" not found. Run \`${formatCliCommand("openclaw hooks list")}\` to see available hooks.`;
+    return terminalText`Hook "${hookName}" not found. Run \`${formatInventoryListCommand("hooks", opts.agent)}\` to see available hooks.`;
   }
 
   if (opts.json) {
@@ -444,9 +448,9 @@ export function registerHooksCli(program: Command): void {
     (opts: HooksListOptions, command: Command) =>
       runOneShotHooksCliAction(async () => {
         const json = hasJsonOutput(opts);
-        const output = await loadHooksReport(
-          resolveOptionFromCommand<string>(command, "agent"),
-          (report) => format(report, { ...opts, json }),
+        const agent = resolveOptionFromCommand<string>(command, "agent");
+        const output = await loadHooksReport(agent, (report) =>
+          format(report, { ...opts, json, agent }),
         );
         if (output !== undefined) {
           writeHooksOutput(output, json);
@@ -471,16 +475,14 @@ export function registerHooksCli(program: Command): void {
     .action(async (name, opts: HooksReportOptions, command: Command) =>
       runOneShotHooksCliAction(async () => {
         const json = hasJsonOutput(opts);
-        const result = await loadHooksReport(
-          resolveOptionFromCommand<string>(command, "agent"),
-          (report) => {
-            const hook = resolveHookSelection(report, name);
-            return {
-              output: formatHookInfo(hook, name, { ...opts, json }),
-              exitCode: hook ? 0 : 1,
-            };
-          },
-        );
+        const agent = resolveOptionFromCommand<string>(command, "agent");
+        const result = await loadHooksReport(agent, (report) => {
+          const hook = resolveHookSelection(report, name);
+          return {
+            output: formatHookInfo(hook, name, { json, agent }),
+            exitCode: hook ? 0 : 1,
+          };
+        });
         if (result === undefined) {
           return undefined;
         }

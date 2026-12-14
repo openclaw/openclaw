@@ -13,12 +13,13 @@ import {
   preparePhysicalSessionStorePath,
   resolveSessionStorePathForScope,
 } from "../../config/sessions/session-store-path.js";
+import { createCommandDevicePairing } from "../../gateway/device-pairing-command.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { dispatchGatewayMethodInProcess } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createPluginCommandRuntime,
   executePluginCommandDispatch,
-  matchPluginCommandInvocation,
+  matchPluginCommandInvocationWithOriginal,
   PLUGIN_COMMAND_DISPATCH,
   pluginCommandResultContinuesAgent,
   takeContinuedPluginCommandResult,
@@ -30,7 +31,7 @@ import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gatew
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { applyCommandTextToParams } from "./command-context-rewrite.js";
 import { handleCompactCommand } from "./commands-compact.js";
-import { buildPluginCommandContext } from "./commands-context.js";
+import { buildPluginCommandContext, resolveOriginalCommandInvocation } from "./commands-context.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 
@@ -60,12 +61,23 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
   if (!planned && !command.commandBodyNormalized.trim().startsWith("/")) {
     return null;
   }
+  const originalCommandBody = resolveOriginalCommandInvocation(
+    params.rootCtx ?? params.ctx,
+    command.commandBodyNormalized,
+    cfg,
+    params.agentId,
+  );
   const dispatch =
     planned?.kind === "plugin"
       ? planned
-      : matchPluginCommandInvocation(createPluginCommandRuntime(), command.commandBodyNormalized, {
-          channel: command.channel,
-        })?.dispatch;
+      : matchPluginCommandInvocationWithOriginal(
+          createPluginCommandRuntime(),
+          command.commandBodyNormalized,
+          originalCommandBody,
+          {
+            channel: command.channel,
+          },
+        )?.dispatch;
   if (!dispatch) {
     return null;
   }
@@ -108,16 +120,26 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
     sessionTarget,
     sessionFile: sessionTarget ? formatSqliteSessionFileMarker(sessionTarget) : undefined,
     authProfileId: targetSessionEntry?.authProfileOverride,
-    commandBody: command.commandBodyNormalized,
+    commandBody: originalCommandBody,
   };
   const execute = async (
     createSubagents?: import("../../plugins/runtime/native-subagent-context.js").NativeSubagentCommandFactory,
   ) =>
     await executePluginCommandDispatch(dispatch, {
       ...invocation,
-      ...(sessionTarget
-        ? {
-            runtimeContext: {
+      runtimeContext: {
+        createDevicePairing: (assertCurrent) =>
+          createCommandDevicePairing({
+            operatorAuthority,
+            channelOwner:
+              invocation.senderIsOwner &&
+              invocation.gatewayClientScopes === undefined &&
+              invocation.channel !== "webchat",
+            resolveGatewayContext,
+            assertCurrent,
+          }),
+        ...(sessionTarget
+          ? {
               createSubagents,
               ...(operatorAuthority && resolveGatewayContext
                 ? {
@@ -138,6 +160,7 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
                           agentId: targetAgentId,
                           sessionKey: params.sessionKey,
                           operatorAuthority,
+                          permissionSelectionSessionId: sessionTarget.sessionId,
                           gatewayContextResolver: resolveGatewayContext,
                         },
                         () =>
@@ -207,9 +230,9 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
                   }
                 );
               },
-            },
-          }
-        : {}),
+            }
+          : {}),
+      },
     });
   const withNative = params.opts?.withCommandNativeSubagents;
   // A native channel surface already ran this dispatch and is handing its continuation over;
@@ -223,7 +246,7 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
             sessionKey: params.sessionKey,
             entry: targetSessionEntry,
             storePath: sessionTarget?.storePath,
-            commandBody: command.commandBodyNormalized,
+            commandBody: originalCommandBody,
           },
           execute,
         )

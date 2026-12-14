@@ -952,6 +952,7 @@ export async function installPluginFromMarketplace(
       plugin: string;
       extensionsDir?: string;
       expectedPluginId?: string;
+      onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
       onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
       beforePersistentApply?: () => void;
     },
@@ -1011,6 +1012,7 @@ export async function installPluginFromMarketplace(
         workTimeoutMs: params.workTimeoutMs,
         dryRun: params.dryRun,
         expectedPluginId: params.expectedPluginId,
+        onPluginArtifactAccept: params.onPluginArtifactAccept,
         onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
         beforePersistentApply: params.beforePersistentApply,
         installPolicyRequest: marketplaceInstallPolicyRequest({

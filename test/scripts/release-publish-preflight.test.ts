@@ -41,7 +41,6 @@ vi.mock("../../scripts/release-backport-companions.mjs", async (importOriginal) 
     scanEndSha: "c".repeat(40),
     pickCount: 0,
     followUps: [],
-    blocked: false,
   })),
 }));
 // mock-isolation: protected tooling identity reads live GitHub refs.
@@ -225,19 +224,16 @@ describe("extended-stable publication preflight", () => {
   );
 });
 
-it("refuses direct stable publication for a missing pick correction", async () => {
+it("reports pick follow-up references as advisory for stable publication", async () => {
   vi.mocked(findPickFollowUps).mockReturnValueOnce({
     scanEndSha: "c".repeat(40),
     pickCount: 1,
-    blocked: true,
     followUps: [
       {
         sha: toolingSha,
         source: targetSha,
         pick: targetSha,
         subject: "repair",
-        disposition: "missing",
-        evidence: "producer still ships",
       },
     ],
   });
@@ -253,10 +249,10 @@ it("refuses direct stable publication for a missing pick correction", async () =
   });
   expect(findPickFollowUps).toHaveBeenCalledWith({ candidate: targetSha, scanEnd: "c".repeat(40) });
   expect(report.rows.find((row) => row.id === "release.pick-follow-ups")).toMatchObject({
-    status: "FAIL",
-    message: expect.stringContaining("producer still ships"),
+    status: "WARN",
+    message: expect.stringContaining("repair"),
   });
-  expect(report.failed).toBe(true);
+  expect(report.failed).toBe(false);
 });
 
 it.each([

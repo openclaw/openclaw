@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../utils.js";
+import { cloneHookIsolationValue } from "./hook-isolation.js";
 import type {
   PluginHookBeforeToolCallEvent,
   PluginHookBeforeToolCallResult,
@@ -287,7 +288,10 @@ export async function runTrustedToolPolicies(
             : undefined,
         );
       }
-      decision = await policy.evaluate(buildEvent(adjustedParams), policyCtx);
+      const policyInputParams = approval
+        ? cloneHookIsolationValue("before_tool_call", adjustedParams)
+        : adjustedParams;
+      decision = await policy.evaluate(buildEvent(policyInputParams), policyCtx);
     } catch {
       return trustedPolicyFailureResult(registration, "policy evaluation failed");
     }
@@ -311,10 +315,10 @@ export async function runTrustedToolPolicies(
         };
       }
       // `block: false` is a no-op (matches the regular `before_tool_call` hook
-      // pipeline) — it does NOT short-circuit the policy chain. Params and
-      // approvals are remembered so later trusted policies can still inspect or
-      // block the final call.
-      if ("params" in decision && isPlainObject(decision.params)) {
+      // pipeline) — it does NOT short-circuit the policy chain. Once an earlier
+      // trusted policy has requested approval, later trusted policies may still
+      // block, but they cannot rewrite the arguments being approved.
+      if ("params" in decision && isPlainObject(decision.params) && !approval) {
         const normalized = options?.normalizeEvent?.(buildEvent(decision.params), policyCtx);
         adjustedParams = normalized?.params ?? decision.params;
         if (normalized?.event) {
@@ -330,8 +334,13 @@ export async function runTrustedToolPolicies(
           await options?.deriveEvent?.(adjustedParams),
         );
       }
-      if ("requireApproval" in decision && decision.requireApproval && !approval) {
-        approval = decision.requireApproval;
+      if ("requireApproval" in decision && isPlainObject(decision.requireApproval) && !approval) {
+        approval = { ...decision.requireApproval, pluginId };
+        // Detach the approved parameter snapshot (including nested values) so retained
+        // references or later trusted policies cannot alter what the operator approves.
+        if (hasAdjustedParams) {
+          adjustedParams = cloneHookIsolationValue("before_tool_call", adjustedParams);
+        }
       }
     } catch {
       ctx.abortSignal?.throwIfAborted();

@@ -9,11 +9,9 @@ import * as stateWriter from "../../state/openclaw-state-worker-owner.js";
 import type { UserGitHubConnection } from "../../state/user-github-connections.js";
 import { updateUserGitHubConnection } from "../../state/user-github-connections.test-support.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import * as prRead from "../control-ui-session-pr-read.js";
 import { requestCurrentGitHubOAuthRefresh } from "../github-oauth-lifecycle.js";
 import { personalGitHubStatusAsync as personalGitHubStatus } from "../github-personal-status.js";
 import * as publicationAvailability from "../github-publication-availability.js";
-import * as relevance from "../github-publication-relevance.js";
 import {
   expectFailure,
   expectReply,
@@ -193,94 +191,6 @@ it.for(["token", "native"] as const)(
           sharedUnavailableReason: "unavailable",
         });
       }
-    });
-  },
-);
-
-it("retains a failed publication without a captured tree when PR discovery is unavailable", async () => {
-  await withReadFixture(async (fixture) => {
-    const snapshot = {
-      repository: null,
-      branch: "feature",
-      source_head_commit: null,
-      workspace_tree: null,
-    };
-    const failed = {
-      result: {
-        ...receipt.result,
-        status: "failed" as const,
-        code: "unavailable" as const,
-        nextAction: "retry" as const,
-      },
-      confirmation: null,
-    };
-    vi.spyOn(prRead, "createControlUiSessionPrRead").mockReturnValue(async () => ({
-      params: { sessionKey, agentId: "main" },
-      identity: "pr-source",
-      readSource: { agentId: "main", path: "/fixture" },
-      source: { owner: "owner", repo: "repo", branch: "feature" },
-    }));
-    fixture.pullRequests.read.mockRejectedValue(new Error("PR discovery is unavailable"));
-    fixture.latestShared.mockImplementation(async (_session, _key, isSuperseded) =>
-      (await isSuperseded(snapshot)) ? null : failed,
-    );
-    expectOptions(await fixture.options(), { latestShared: failed });
-    expect(fixture.pullRequests.read).not.toHaveBeenCalled();
-  });
-});
-
-it.each([false, true])(
-  "finishes admitted coverage reads across disconnect (disconnected=%s)",
-  async (revoked) => {
-    await withReadFixture(async (fixture) => {
-      const snapshot = {
-        repository: "owner/repo",
-        branch: "feature",
-        source_head_commit: "1".repeat(40),
-        workspace_tree: "2".repeat(40),
-      };
-      const target = {
-        params: { sessionKey, agentId: "main" },
-        identity: "pr-source",
-        readSource: { agentId: "main", path: "/fixture" },
-        source: { owner: "owner", repo: "repo", branch: "feature" },
-        assertCurrent: vi.fn(),
-      };
-      vi.spyOn(prRead, "createControlUiSessionPrRead").mockReturnValue(async () => target);
-      const prs = [
-        {
-          ...target.source,
-          number: 1,
-          title: "Published work",
-          url: "https://github.com/owner/repo/pull/1",
-          headSha: "3".repeat(40),
-          state: "merged",
-        },
-      ];
-      fixture.pullRequests.read.mockImplementation(async () => {
-        if (revoked) {
-          fixture.disconnect();
-        }
-        return { pullRequests: prs, status: "ready", rateLimited: false };
-      });
-      const covered = vi
-        .spyOn(relevance, "isGitHubPublicationSuperseded")
-        .mockImplementation(async (_snapshot, readPublished) => Boolean(await readPublished()));
-      fixture.latestShared.mockImplementation(async (_session, _key, isSuperseded) =>
-        (await isSuperseded(snapshot)) ? null : receipt,
-      );
-      const respond = await fixture.options();
-      expectPartialReply(respond, { latestShared: null });
-      if (revoked) {
-        expectFailure(await fixture.options());
-      }
-      expect(covered).toHaveBeenCalledWith(snapshot, expect.any(Function));
-      expect(fixture.pullRequests.read).toHaveBeenCalledWith(
-        target,
-        expect.any(Function),
-        "publication",
-      );
-      expect(fixture.requestForSession).not.toHaveBeenCalled();
     });
   },
 );

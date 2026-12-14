@@ -67,6 +67,7 @@ export async function respond(args, config) {
       }
       return JSON.stringify({
         status,
+        merge_base_commit: { sha: status === "diverged" ? null : sha },
       });
     }
     if (route?.endsWith("/branches-where-head")) {

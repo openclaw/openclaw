@@ -23,7 +23,10 @@ export type OwnedLiveRun = {
   emissionMode: "exclusive" | "shared";
   lifecycleGeneration: string;
   trajectoryRecorder: WorkerLiveTrajectoryRecorder;
-  toolArgsByCallId: Map<string, unknown>;
+  openToolCalls: Map<
+    string,
+    { args: unknown; displayedByParent: boolean; dispatchedTool?: string }
+  >;
 };
 
 export type WorkerLiveCredentialRotation = Readonly<

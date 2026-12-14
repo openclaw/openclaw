@@ -43,7 +43,8 @@ function createView(dialog = false) {
     container,
     query: (selector: string) => container.querySelector<HTMLElement>(selector),
     text: () => normalizeText(container),
-    render: (overrides: Parameters<typeof createProps>[0] = {}) => renderView(container, overrides),
+    render: (overrides: Parameters<typeof createProps>[0] = {}) =>
+      renderSkills(createProps(overrides), container),
   };
 }
 
@@ -114,48 +115,24 @@ function verdicts(value = verdict(), ownerHandle?: string) {
   };
 }
 
-function renderView(container: HTMLElement, overrides: Parameters<typeof createProps>[0] = {}) {
-  renderSkills(createProps(overrides), container);
-}
-
-type Verdicts = Record<string, ClawHubSkillSecurityVerdict>;
-
-function mountVerdictView(container: HTMLElement, initial: Promise<Verdicts>) {
-  let changeRead: ((next: Promise<Verdicts>) => void) | undefined;
-  const owner = mountSolid(
-    () => {
-      const [receipt, setReceipt] = createSignal(initial);
-      changeRead = (next) => {
-        void setReceipt(next);
-      };
-      const read = createDeferredRead(() => receipt());
-      const props = createProps({
-        report: skillReport([createLinkedSkill()]),
-        readClawHubVerdicts: read,
-        detailKey: "agentreceipt",
-      });
-      return <Skills {...props} />;
-    },
-    { container },
-  );
-  dialogRestores.push(owner.unmount);
-  return (next: Promise<Verdicts>) => expectDefined(changeRead, "verdict receipt callback")(next);
-}
+const linkedOrigin = {
+  status: "linked",
+  valid: true,
+  registry: "https://clawhub.ai",
+  installedAt: 123,
+  originPath: "/tmp/.clawhub/origin.json",
+  lockPath: "/tmp/workspace/.clawhub/lock.json",
+} as const;
 
 function createLinkedSkill(ownerHandle?: string) {
   return createSkill({
     skillKey: "agentreceipt",
     name: "AgentReceipt",
     clawhub: {
-      status: "linked",
-      valid: true,
-      registry: "https://clawhub.ai",
+      ...linkedOrigin,
       slug: "agentreceipt",
       ownerHandle,
       installedVersion: "1.2.3",
-      installedAt: 123,
-      originPath: "/tmp/.clawhub/origin.json",
-      lockPath: "/tmp/workspace/.clawhub/lock.json",
     },
   });
 }
@@ -177,20 +154,18 @@ describe("renderSkills", () => {
   ])(
     "only enables credential replacement for nonblank input over plaintext: %o",
     async ({ editValue, disabled, apiKey, error, text }) => {
-      const container = document.createElement("div");
+      const { container, render } = createView();
       const onSaveKey = vi.fn();
       const retry = vi.fn();
       const config = { skills: { entries: { "repo-skill": { apiKey } } } };
       const snapshot = error ? null : { config, parsed: config, valid: true };
 
-      renderView(container, {
+      render({
         detailKey: "repo-skill",
         edits: { "repo-skill": editValue },
         apiKeyConfig: { snapshot: () => snapshot, error: () => error ?? null, retry },
         onSaveKey,
       });
-      document.body.append(container);
-      dialogRestores.push(() => container.remove());
       await renderedPage(container);
 
       const input = container.querySelector<HTMLInputElement>('input[type="password"]');
@@ -501,6 +476,43 @@ describe("renderSkills", () => {
     expect(onClawHubInstall).toHaveBeenCalledExactlyOnceWith("github");
   });
 
+  it.each([
+    {
+      showInventory: true,
+      error: "Inventory unavailable",
+      action: "Installation status unavailable",
+    },
+    { showInventory: false, error: null, action: "Import skill" },
+    {
+      showInventory: true,
+      workspaceInventoryVisible: false,
+      error: null,
+      action: "Installation status unavailable",
+    },
+  ])(
+    "does not reveal a workspace installation with $action",
+    async ({ showInventory, workspaceInventoryVisible, error, action }) => {
+      const { container, render } = createView(true);
+      const registry = "https://clawhub.ai";
+      const installed = createLinkedSkill("openclaw");
+      render({
+        surface: "discovery",
+        showInventory,
+        workspaceInventoryVisible: workspaceInventoryVisible ?? true,
+        error,
+        report: skillReport([installed]),
+        clawhubDetailRef: "@openclaw/agentreceipt",
+        clawhubDetail: { ...githubDetail({ slug: "agentreceipt" }), registry },
+      });
+      const page = await renderedPage(container);
+      const button = findButton(page, action);
+      expect(button).toBeDefined();
+      expect(button?.disabled).toBe(showInventory);
+      expect(findButton(page, "Installed")).toBeUndefined();
+      expect(page.querySelector('[role="switch"]')).toBeNull();
+    },
+  );
+
   it("swaps Installed for the added skill's switch once the inventory names it", async () => {
     const { container, query, render } = createView(true);
     const onToggle = vi.fn();
@@ -508,15 +520,10 @@ describe("renderSkills", () => {
       skillKey: "github",
       name: "github",
       clawhub: {
-        status: "linked",
-        valid: true,
-        registry: "https://clawhub.ai",
+        ...linkedOrigin,
         slug: "github",
         ownerHandle: "openclaw",
         installedVersion: "1.0.0",
-        installedAt: 123,
-        originPath: "/tmp/.clawhub/origin.json",
-        lockPath: "/tmp/workspace/.clawhub/lock.json",
       },
     });
     const opened = {
@@ -531,13 +538,13 @@ describe("renderSkills", () => {
       onToggle,
     } satisfies Parameters<typeof createProps>[0];
     // Before the inventory names it, the dialog can only say it was added.
-    render({ ...opened, report: skillReport([]), mutationSkills: [] });
+    render({ ...opened, report: skillReport([]) });
     const skillPage = await renderedPage(container);
     expect(normalizeText(expectDefined(query(".plugin-catalog-detail__actions"), "actions"))).toBe(
       "Installed",
     );
 
-    render({ ...opened, report: skillReport([added]), mutationSkills: [added] });
+    render({ ...opened, report: skillReport([added]) });
     await Promise.resolve();
     const toggle = expectDefined(
       query('.plugin-catalog-detail__actions input[role="switch"]'),
@@ -552,7 +559,6 @@ describe("renderSkills", () => {
     render({
       ...opened,
       report: skillReport([added]),
-      mutationSkills: [added],
       messages: { github: { kind: "error", message: "Could not disable GitHub" } },
     });
     await waitForFast(() => {
@@ -683,15 +689,11 @@ describe("renderSkills", () => {
       report: skillReport([
         createSkill({
           clawhub: {
-            status: "linked",
-            valid: true,
-            registry: "https://clawhub.ai",
+            ...linkedOrigin,
             slug: "pdf",
             requestedReference: "skills-sh:openai/skills/pdf",
             installedVersion: "0.0.0",
             installedAt: 1,
-            originPath: "/tmp/.clawhub/origin.json",
-            lockPath: "/tmp/workspace/.clawhub/lock.json",
           },
         }),
       ]),
@@ -871,7 +873,19 @@ describe("renderSkills", () => {
   it("retains inventory and page through missing verdicts, read failure, and retry", async () => {
     const { container, query } = createView();
     const first = createDeferred<Record<string, ClawHubSkillSecurityVerdict>>();
-    const changeRead = mountVerdictView(container, first.promise);
+    const [receipt, setReceipt] = createSignal(first.promise);
+    const owner = mountSolid(
+      () => {
+        const props = createProps({
+          report: skillReport([createLinkedSkill()]),
+          readClawHubVerdicts: createDeferredRead(receipt),
+          detailKey: "agentreceipt",
+        });
+        return <Skills {...props} />;
+      },
+      { container },
+    );
+    dialogRestores.push(owner.unmount);
     const dialog = await renderedPage(container);
     const row = query(".plugins-item");
     const search = query('input[name="skills-filter"]');
@@ -887,12 +901,14 @@ describe("renderSkills", () => {
       expect(normalizeText(dialog)).toContain("Verdicts temporarily unavailable"),
     );
     const retry = createDeferred<Record<string, ClawHubSkillSecurityVerdict>>();
-    changeRead(retry.promise);
+    void setReceipt(retry.promise);
     await waitForFast(() => expect(normalizeText(dialog)).toContain("Refreshing"));
     expect(normalizeText(dialog)).not.toContain("Verdicts temporarily unavailable");
     retry.resolve({});
-    await waitForFast(() => expect(normalizeText(dialog)).toContain("Unavailable"));
-    expect(verdictLabels().filter((label) => label === "Unavailable")).toHaveLength(2);
+    await waitForFast(() => expect(normalizeText(dialog)).toContain("Security result unavailable"));
+    expect(verdictLabels().filter((label) => label === "Security result unavailable")).toHaveLength(
+      2,
+    );
     expect(query(".plugins-item")).toBe(row);
     expect(query('input[name="skills-filter"]')).toBe(search);
     expect(await renderedPage(container)).toBe(dialog);
@@ -914,7 +930,7 @@ describe("renderSkills", () => {
       container.querySelector(".skill-page .plugin-catalog-detail__security"),
       "security fact",
     );
-    expect(normalizeText(security.querySelector("dd")!)).toContain("Unavailable");
+    expect(normalizeText(security.querySelector("dd")!)).toBe("Security result unavailable");
     expect(normalizeText(security)).not.toContain("Clean");
     expect(security.classList.contains("plugin-catalog-detail__security--pass")).toBe(false);
   });

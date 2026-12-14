@@ -47,6 +47,7 @@ import {
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { matrixMessageActions } from "./actions.js";
 import { matrixApprovalCapability } from "./approval-native.js";
+import { resolveMatrixRoomToolPolicyProjection } from "./channel-policy-state.js";
 import { matrixPluginBase } from "./channel.setup.js";
 import {
   legacyConfigRules as MATRIX_LEGACY_CONFIG_RULES,
@@ -110,12 +111,19 @@ const matrixDoctor: ChannelDoctorAdapter = {
   normalizeCompatibilityConfig: normalizeMatrixCompatibilityConfig,
 };
 
-function resolveMatrixGroupScope(params: ChannelGroupContext) {
+function resolveMatrixGroupScope(params: ChannelGroupContext, useMonitorToolPolicy = false) {
   const matrixConfig = resolveMatrixAccountConfig({
     cfg: params.cfg,
     accountId: params.accountId,
   });
-  const tree = buildMatrixRoomScopeTree(matrixConfig.groups ?? matrixConfig.rooms);
+  const rooms = useMonitorToolPolicy
+    ? resolveMatrixRoomToolPolicyProjection({
+        cfg: params.cfg,
+        accountId: params.accountId,
+        config: matrixConfig,
+      })
+    : (matrixConfig.groups ?? matrixConfig.rooms);
+  const tree = buildMatrixRoomScopeTree(rooms);
   const roomId = normalizeMatrixResolvableTarget(params.groupId ?? "");
   const groupChannel = normalizeMatrixResolvableTarget(params.groupChannel ?? "");
   // Core may fall back to the display name; only recover the same room ID's casing.
@@ -399,7 +407,14 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
       groups: {
         resolveRequireMention: (params) =>
           resolveScopeRequireMention(resolveMatrixGroupScope(params)),
-        resolveToolPolicy: (params) => resolveScopeToolsPolicy(resolveMatrixGroupScope(params)),
+        resolveToolPolicy: (params) => {
+          const scope = resolveMatrixGroupScope(params, true);
+          if (scope.path.length === 0) {
+            return undefined;
+          }
+          const policy = resolveScopeToolsPolicy(scope);
+          return { ...policy, deny: policy?.deny ?? [] };
+        },
       },
       conversationBindings: {
         supportsCurrentConversationBinding: true,

@@ -11,7 +11,7 @@ import type { ToolCard, ToolCardOutcome } from "../../lib/chat/chat-types.ts";
 import { resolveToolCardOutcome } from "../../lib/chat/tool-cards.ts";
 import { getLocale, t } from "../../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isUnfinishedSubagent } from "../../lib/session-run-state.ts";
 import {
   areUiSessionKeysEquivalent,
   isDashboardSessionKey,
@@ -290,17 +290,7 @@ export function isSubagentsPanelSession(row: GatewaySessionRow): boolean {
   return row.classification === "subagent" || isSubagentSessionKey(row.key);
 }
 
-/**
- * A subagent that handed off to its own subagents, or paused on sessions_yield
- * and still owes its result, is still at work.
- */
-export function isUnfinishedSubagent(row: GatewaySessionRow): boolean {
-  return (
-    isSessionRunStateActive(row) ||
-    row.hasActiveSubagentRun === true ||
-    row.subagentRunState === "paused"
-  );
-}
+export { isUnfinishedSubagent } from "../../lib/session-run-state.ts";
 
 function finishedRuntimeMs(row: GatewaySessionRow): number | null {
   const { runtimeMs, startedAt, endedAt } = row;

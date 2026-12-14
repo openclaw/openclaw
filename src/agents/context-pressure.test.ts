@@ -1,60 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
-import {
-  clearBoundaryMaintenance,
-  declineBoundaryMaintenance,
-  decideContextPressure,
-  exceedsContextWindow,
-  isToolBatchBoundarySafe,
-} from "./context-pressure.js";
+import { describe, expect, it } from "vitest";
+import { exceedsContextWindow, isToolBatchBoundarySafe } from "./context-pressure.js";
 
 const WINDOW = 272_000;
-const RUN = "run-context-pressure-test";
-
-afterEach(() => clearBoundaryMaintenance(RUN));
-
-describe("decideContextPressure", () => {
-  // Every combination of the decision inputs; the rule is checked, not a fixture table.
-  const estimates = [0, 204_000, 206_000, WINDOW, WINDOW + 1, 1_084_694];
-  const flags = [false, true];
-  for (const estimatedPromptTokens of estimates) {
-    for (const maintenanceDue of flags) {
-      for (const boundarySafe of flags) {
-        for (const declined of flags) {
-          it(`est=${estimatedPromptTokens} due=${maintenanceDue} safe=${boundarySafe} declined=${declined}`, () => {
-            if (declined) {
-              declineBoundaryMaintenance(RUN);
-            }
-            const decision = decideContextPressure({
-              estimatedPromptTokens,
-              windowTokens: WINDOW,
-              maintenanceDue,
-              boundarySafe,
-              runId: RUN,
-            });
-            const overWindow = estimatedPromptTokens > WINDOW;
-            // Only a request that cannot fit may fail a turn.
-            expect(decision === "overflow").toBe(overWindow);
-            // Soft pressure only schedules maintenance, and only at a safe boundary.
-            expect(decision === "maintenance").toBe(
-              !overWindow && maintenanceDue && boundarySafe && !declined,
-            );
-          });
-        }
-      }
-    }
-  }
-
-  it("reproduces the #200483 stop: 206k on a 272k window with a 204k threshold", () => {
-    expect(
-      decideContextPressure({
-        estimatedPromptTokens: 206_000,
-        windowTokens: WINDOW,
-        maintenanceDue: true,
-        boundarySafe: false,
-      }),
-    ).toBeUndefined();
-  });
-});
 
 describe("exceedsContextWindow", () => {
   it("treats unknown or invalid sizes as fitting", () => {

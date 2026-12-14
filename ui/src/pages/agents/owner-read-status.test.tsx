@@ -13,6 +13,7 @@ import { Agents } from "./view.tsx";
 describe.each(["roster", "file inventory"] as const)("Agents %s native read", (kind) => {
   it("disables the initial refresh while a previously admitted read settles", async () => {
     const pending = createDeferred<AgentReadOutcome<never> | null>();
+    const [listLoading, setListLoading] = createSignal(true);
     const fixture = createAgentViewTestProps();
     const view = mountSolid(() =>
       kind === "roster" ? (
@@ -25,6 +26,7 @@ describe.each(["roster", "file inventory"] as const)("Agents %s native read", (k
           agentId="beta"
           canWrite
           listRead={pending.promise}
+          listLoading={listLoading()}
         />
       ),
     );
@@ -34,6 +36,7 @@ describe.each(["roster", "file inventory"] as const)("Agents %s native read", (k
       expect(view.container.textContent).not.toContain("Load the agent workspace files");
     }
     pending.resolve({ result: null });
+    setListLoading(false);
     await waitForSolid(() => expect(button).toHaveProperty("disabled", false));
     if (kind === "file inventory") {
       expect(view.container.textContent).toContain("Load the agent workspace files");
@@ -46,10 +49,17 @@ describe.each(["roster", "file inventory"] as const)("Agents %s native read", (k
     const [request, setRequest] = createSignal<Promise<AgentReadOutcome<never> | null> | null>(
       null,
     );
+    const [listLoading, setListLoading] = createSignal(false);
     const refresh = vi
       .fn()
-      .mockImplementationOnce(() => setRequest(first.promise))
-      .mockImplementationOnce(() => setRequest(retry.promise));
+      .mockImplementationOnce(() => {
+        setListLoading(true);
+        return setRequest(first.promise);
+      })
+      .mockImplementationOnce(() => {
+        setListLoading(true);
+        return setRequest(retry.promise);
+      });
     const fixture = createAgentViewTestProps();
     const view = mountSolid(() =>
       kind === "roster" ? (
@@ -62,6 +72,7 @@ describe.each(["roster", "file inventory"] as const)("Agents %s native read", (k
           agentId="beta"
           canWrite
           listRead={request()}
+          listLoading={listLoading()}
           onLoadFiles={refresh}
         />
       ),
@@ -71,6 +82,7 @@ describe.each(["roster", "file inventory"] as const)("Agents %s native read", (k
     await waitForSolid(() => expect(button).toHaveProperty("disabled", true));
     expect(view.container.querySelector(".callout.danger")).toBeNull();
 
+    setListLoading(false);
     first.resolve({ error: "Inventory unavailable" });
     await waitForSolid(() => expect(view.container.textContent).toContain("Inventory unavailable"));
     expect(button).toHaveProperty("disabled", false);
@@ -80,6 +92,7 @@ describe.each(["roster", "file inventory"] as const)("Agents %s native read", (k
       expect(view.container.querySelector(".callout.danger")).toBeNull();
     });
 
+    setListLoading(false);
     retry.resolve({ result: null });
     await waitForSolid(() => expect(button).toHaveProperty("disabled", false));
     expect(view.getByRole("button", { name: "Refresh" })).toBe(button);

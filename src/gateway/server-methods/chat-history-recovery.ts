@@ -1,7 +1,14 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveActiveEmbeddedRunOwnerForOperation } from "../../agents/embedded-agent-runner/runs.js";
-import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
+import {
+  getRpcSourceForGateway,
+  getRpcSourceForSignal,
+  isRpcSourceActive,
+  listRpcSourceEntriesForSession,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { findSessionControllerEntries } from "../../sessions/session-controller.state.js";
+import type { SessionTarget } from "../../sessions/session-controller.target.js";
+import { resolveAgentTurnRunObserver } from "../agent-turn/principal.js";
 import { projectInFlightRunSnapshot } from "../chat-inflight-snapshot.js";
 import { selectInFlightRun } from "../chat-inflight-snapshot.runtime.js";
 import type { ChatRunState } from "../server-chat-state.js";
@@ -12,8 +19,59 @@ import {
   type SessionRuntimeScope,
 } from "../session-runtime-scope.js";
 import type { GatewaySessionRow } from "../session-utils.types.js";
+import { resolveAuthenticatedGatewayOperatorProfileId } from "./gateway-personal-caller.js";
 import type { VisibleActiveSessionRunState } from "./shared-types.js";
-import type { RespondFn } from "./types.js";
+import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
+
+export function resumeHistoryToolEvents(
+  context: GatewayRequestHandlerOptions["context"],
+  client: GatewayRequestHandlerOptions["client"],
+  runId: string,
+  snapshotRunId: string,
+  sessionId: string,
+  target: SessionTarget,
+) {
+  const deviceId = client?.connect.device?.id;
+  const profileId = resolveAuthenticatedGatewayOperatorProfileId(client);
+  const source = getRpcSourceForGateway(runId, context.resolveGatewayContext, target);
+  if (
+    !deviceId ||
+    !profileId ||
+    source?.adapter.kind !== "chat-send" ||
+    source.adapter.requester?.deviceId !== deviceId ||
+    source.adapter.admittedOperatorAuthority?.profileId !== profileId ||
+    !isRpcSourceActive(source) ||
+    getRpcSourceForSignal(snapshotRunId, source.input.abortSignal) !== source
+  ) {
+    return;
+  }
+  // A controller can span transcript replacement. Only resume a source on the published transcript.
+  if (
+    !listRpcSourceEntriesForSession({
+      sessionKeys: target.aliases,
+      requiredSessionId: sessionId,
+    }).some(({ entry }) => entry === source)
+  ) {
+    return;
+  }
+  const operation = source.input.claim?.operation;
+  const producer = operation && resolveActiveEmbeddedRunOwnerForOperation(operation);
+  if (producer) {
+    const registration = context.chatRunState.registry.peek(producer.runId);
+    if (
+      getRpcSourceForSignal(
+        registration?.clientRunId ?? producer.runId,
+        source.input.abortSignal,
+      ) !== source
+    ) {
+      return;
+    }
+  }
+  resolveAgentTurnRunObserver({
+    principal: client,
+    registerToolEventRecipient: context.registerToolEventRecipient,
+  })?.(producer?.runId ?? runId);
+}
 
 export function selectEmbeddedAgentRecoveryRun(
   params: SessionRuntimeScope & {

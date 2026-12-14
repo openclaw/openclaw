@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   boundedJsonUtf8Bytes,
+  boundedJsonUtf16Length,
   firstEnumerableOwnKeys,
   jsonUtf8Bytes,
   jsonUtf8BytesOrInfinity,
@@ -92,10 +93,13 @@ describe("boundedJsonUtf8Bytes", () => {
       }),
     },
   ])("matches JSON.stringify byte length for $name", ({ value }) => {
+    const json = JSON.stringify(value);
     expect(boundedJsonUtf8Bytes(value, 100_000)).toEqual({
-      bytes: Buffer.byteLength(JSON.stringify(value), "utf8"),
+      bytes: Buffer.byteLength(json, "utf8"),
       complete: true,
     });
+    expect(boundedJsonUtf16Length(value, json.length)).toBe(json.length);
+    expect(boundedJsonUtf16Length(value, json.length - 1)).toBeGreaterThan(json.length - 1);
   });
 
   it("stops once the byte limit is exceeded", () => {

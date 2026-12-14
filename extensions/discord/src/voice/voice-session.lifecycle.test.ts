@@ -1,5 +1,7 @@
+import { PassThrough } from "node:stream";
 import { setImmediate as waitImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { onTestFinished } from "vitest";
 import { DiscordError } from "../internal/discord.js";
 import type { MockCallSource } from "./manager.e2e.test-support.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
@@ -557,4 +559,106 @@ defineDiscordVoiceTests((h) => {
       }
     },
   );
+
+  const pcmOf = (s: number) => Buffer.from(Int16Array.from({ length: 9_600 }, () => s).buffer);
+  const startPending = async (overflow = false) => {
+    const conn = h.useConnection();
+    const connect = createDeferred<undefined>();
+    h.realtimeSessionMock.connect.mockImplementationOnce(() => connect.promise);
+    h.decodeOpusStreamChunksMock.mockImplementation(async (input, cb) => {
+      for await (const pkt of input) {
+        const b = pkt as Buffer;
+        await cb.onChunk(overflow && b.length === 1 ? Buffer.alloc(96_000, 1) : Buffer.from(b), b);
+      }
+    });
+    const client = h.createClient();
+    const manager = h.createAgentProxyManager(client, { allowFrom: ["discord:u-owner"] });
+    const stream = new PassThrough({ objectMode: true });
+    conn.receiver.subscribe.mockReturnValueOnce(stream);
+    const joining = manager.join({ guildId: "g1", channelId: "1001" });
+    onTestFinished(async () => {
+      stream.destroy();
+      connect.resolve(undefined);
+      await joining;
+    });
+    await vi.waitFor(() => expect(h.realtimeSessionMock.connect).toHaveBeenCalledOnce());
+    return { client, conn, connect, manager, stream, joining };
+  };
+
+  it.each(["ongoing", "short-utterance"] as const)("buffers early realtime (%s)", async (kind) => {
+    const { conn, connect, stream, joining } = await startPending();
+    const send = h.realtimeSessionMock.sendAudio;
+    expect(conn.daveSetPassthroughMode).toHaveBeenCalledWith(true, 30);
+    conn.receiver.speaking.emit("start", "u-owner");
+    await vi.waitFor(() => expect(conn.receiver.subscribe).toHaveBeenCalledOnce());
+    stream.write(pcmOf(1_000));
+    stream.write(pcmOf(2_000));
+    if (kind === "short-utterance") {
+      conn.receiver.speaking.emit("end", "u-owner");
+      stream.end();
+      await vi.waitFor(() => expect(stream.destroyed).toBe(true));
+    } else {
+      await waitImmediate();
+    }
+    expect(send).not.toHaveBeenCalled();
+    connect.resolve(undefined);
+    expect((await joining).ok).toBe(true);
+    if (kind === "ongoing") {
+      await vi.waitFor(() => expect(send).toHaveBeenCalled());
+      stream.end(pcmOf(3_000));
+    }
+    await vi.waitFor(() => expect(send.mock.calls.at(-1)?.[0]).toStrictEqual(Buffer.alloc(33_600)));
+    const sent = Buffer.concat(send.mock.calls.map(([pcm]) => pcm as Buffer));
+    expect(Math.abs(sent.readInt16LE(2_400) - 1_000)).toBeLessThan(50);
+    expect(Math.abs(sent.readInt16LE(7_200) - 2_000)).toBeLessThan(50);
+    if (kind === "ongoing") {
+      expect(Math.abs(sent.readInt16LE(12_000) - 3_000)).toBeLessThan(50);
+    }
+  });
+
+  it.each(["unauthorized", "failed", "cancelled", "overflow"] as const)("drops (%s)", async (o) => {
+    const { client, conn, connect, manager, stream, joining } = await startPending(
+      o === "overflow",
+    );
+    const send = h.realtimeSessionMock.sendAudio;
+    const { speaking: spk, subscribe: sub } = conn.receiver;
+    if (o === "unauthorized") {
+      spk.emit("start", "u-denied");
+      await vi.waitFor(() => expect(client.fetchMember).toHaveBeenCalledWith("g1", "u-denied"));
+      connect.resolve(undefined);
+      expect([(await joining).ok, sub.mock.calls.length]).toEqual([true, 0]);
+    } else {
+      spk.emit("start", "u-owner");
+      await vi.waitFor(() => expect(sub).toHaveBeenCalledOnce());
+      if (o === "overflow") {
+        const next = new PassThrough({ objectMode: true });
+        onTestFinished(() => {
+          next.destroy();
+        });
+        sub.mockReturnValueOnce(next);
+        Array.from({ length: 12 }, () => stream.write(Buffer.from([1])));
+        await vi.waitFor(() => expect(stream.destroyed).toBe(true));
+        expect(h.loggerWarnMock.mock.calls[0]?.[0]).toContain("backlog exceeded");
+        connect.resolve(undefined);
+        expect([(await joining).ok, send.mock.calls.length]).toEqual([true, 0]);
+        spk.emit("start", "u-owner");
+        await vi.waitFor(() => expect(sub).toHaveBeenCalledTimes(2));
+        next.end(pcmOf(1_000));
+        await vi.waitFor(() => expect(send).toHaveBeenCalled());
+        return;
+      }
+      stream.write(pcmOf(1_000));
+      await waitImmediate();
+      if (o === "failed") {
+        connect.reject(new Error("provider unavailable"));
+      } else {
+        await manager.leave({ guildId: "g1" });
+        connect.resolve(undefined);
+      }
+      expect([(await joining).ok, stream.destroyed]).toEqual([false, true]);
+      h.expectOffEventWithFunction(spk.off, "start");
+      h.expectOffEventWithFunction(spk.off, "end");
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
 });

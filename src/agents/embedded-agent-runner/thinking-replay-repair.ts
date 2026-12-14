@@ -1,9 +1,4 @@
 /** Repairs persisted provider replay state after provider-confirmed rejection. */
-import {
-  isCompactionReplayCheckpoint,
-  stripCompactionReplayCheckpoint,
-  type CompactionReplayRejection,
-} from "@openclaw/ai/transports";
 import { emitSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { log } from "./logger.js";
@@ -72,35 +67,5 @@ export function repairRejectedThinkingReplayInSessionManager(
     replacements,
     emptyReason: "no thinking blocks on active branch",
     logMessage: "stripped thinking blocks after provider rejected replay",
-  });
-}
-
-export function repairRejectedCompactionReplayInSessionManager(
-  params: ReplayRepairParams & { checkpoint: CompactionReplayRejection },
-): Promise<ReplayRepairResult> {
-  const owner = params.sessionManager
-    .getBranch()
-    .findLast(
-      (entry) =>
-        entry.type === "message" &&
-        entry.message.role === "assistant" &&
-        isCompactionReplayCheckpoint(entry.message.providerReplay) &&
-        entry.message.providerReplay.data === params.checkpoint.data &&
-        (params.checkpoint.id === undefined ||
-          entry.message.providerReplay.id === params.checkpoint.id),
-    );
-  const replacements =
-    owner?.type === "message" && owner.message.role === "assistant"
-      ? [
-          {
-            entryId: owner.id,
-            message: stripCompactionReplayCheckpoint(owner.message) as AgentMessage,
-          },
-        ]
-      : [];
-  return rewriteRejectedReplayInSessionManager(params, {
-    replacements,
-    emptyReason: "no matching compaction checkpoint on active branch",
-    logMessage: "stripped compaction checkpoint after provider rejected replay",
   });
 }

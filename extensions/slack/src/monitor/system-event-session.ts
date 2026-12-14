@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveRuntimeConversationBindingRouteAsync } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { resolveAgentRoute, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeSlackRouteBindingConfig } from "../conversation-binding-route.js";
 import type { SlackMessageEvent } from "../types.js";
 import { normalizeSlackChannelType, resolveSlackChatType } from "./channel-type.js";
 import type { SlackEventScope } from "./event-scope.js";
@@ -48,7 +49,7 @@ export function createSlackSystemEventRouteResolver(params: {
       throw new Error("Slack system event route requires a peer");
     }
     const route = resolveSlackAgentRoute({
-      cfg: params.cfg,
+      cfg: normalizeSlackRouteBindingConfig(params.cfg),
       accountId: params.accountId,
       teamId: event.eventScope?.teamId ?? params.getTeamId(),
       peer: {

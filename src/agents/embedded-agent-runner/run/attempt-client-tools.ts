@@ -46,8 +46,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
   effectiveTools: AgentTool[];
   /** Applies the session tool pin each time the surface is built, including permission refreshes. */
   pinTools?: (tools: AgentTool[]) => AgentTool[];
-  /** Records an on-demand catalog tool the model just called by name as a session direct tool. */
-  onPromoteTool?: (tool: AgentTool) => void;
   replaySafetyOptions: Parameters<typeof isAgentToolReplaySafe>[1];
   sandboxSessionKey?: string;
   sessionAgentId: string;
@@ -200,7 +198,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
     const allCustomTools = [...customTools, ...clientToolDefs];
     const toolUsageIdsByName = isToolUsageRecordingEnabled(params.attempt)
       ? bindToolUsageIds(
-          params.deferredDirectoryToolsCallable ? params.uncompactedEffectiveTools : effectiveTools,
+          params.toolSearchCatalogRef?.current || params.deferredDirectoryToolsCallable
+            ? params.uncompactedEffectiveTools
+            : effectiveTools,
           clientToolDefs.map((tool) => tool.name),
         )
       : undefined;

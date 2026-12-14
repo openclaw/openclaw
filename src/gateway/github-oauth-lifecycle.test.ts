@@ -313,12 +313,15 @@ it("offers only receipt observation after native configuration is authoritativel
     "gh auth token",
     "gh auth status",
   ]);
+  await time.advanceBy(10 * 60_000);
+  expect(native).toHaveBeenCalledTimes(2);
+  clearNativeGitHubTokenCache();
   native.mockResolvedValue(commandResult("", 1));
-  await time.advanceBy(60_000);
   const unknown = buildListing();
   expect(unknown.find((tool) => tool.name === "github_publish")?.parameters).toMatchObject({
     properties: { action: { enum: expect.arrayContaining(["publish"]) } },
   });
+  await time.advanceBy(60_000);
   expect(native).toHaveBeenCalledTimes(4);
 });
 

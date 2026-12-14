@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawnOomScoreAdjusted } from "openclaw/plugin-sdk/process-runtime";
 
 type SignInContext = {
   openUrl: (url: string) => Promise<void>;
@@ -78,7 +78,7 @@ const OUTPUT_LIMIT = 64 * 1024;
  * The agent environment policy, applied as for ACP agents: a configured allow list replaces
  * the sign-in names (plus the essential names), and a block list always removes names.
  */
-function signInEnvironment(policy: {
+export function nativeCliEnvironment(policy: {
   allow?: readonly string[];
   block?: readonly string[];
 }): NodeJS.ProcessEnv {
@@ -96,6 +96,14 @@ function signInEnvironment(policy: {
   return env;
 }
 
+function lastDiagnostic(output: string): string | undefined {
+  const lines = output.split("\n");
+  if (output.length === OUTPUT_LIMIT) {
+    lines.shift(); // A clipped first line may be part of the sign-in link.
+  }
+  return lines.findLast((line) => line.trim() && !line.includes("://"))?.trim();
+}
+
 /**
  * Runs a native CLI's terminal sign-in: shows its sign-in link to the person, sends the
  * pasted code or address to the CLI, and waits for the CLI to save its own credential.
@@ -111,8 +119,9 @@ export async function runNativeCliSignIn(params: {
   const { ctx } = params;
   ctx.signal.throwIfAborted();
   const [command = "", ...args] = params.command;
-  const child = spawn(command, args, {
-    env: signInEnvironment({
+  const child = spawnOomScoreAdjusted(command, args, {
+    shell: false,
+    env: nativeCliEnvironment({
       allow: params.agentProcessEnvAllow,
       block: params.agentProcessEnvBlock,
     }),
@@ -121,27 +130,26 @@ export async function runNativeCliSignIn(params: {
   });
   const kill = () => child.kill();
   ctx.signal.addEventListener("abort", kill, { once: true });
-  let output = "";
+  const output = { stdout: "", stderr: "" };
   let lastLine = "";
   const urlFound = new Promise<string>((resolve) => {
-    const onOutput = (chunk: Buffer) => {
-      output = (output + chunk.toString("utf8")).slice(-OUTPUT_LIMIT);
-      const url = SIGN_IN_URL.exec(output)?.[0];
-      if (url) {
-        resolve(url);
-      }
-      // Error text names the CLI's last message, never a line that carries the sign-in link.
-      const line = output.trim().split("\n").at(-1)?.trim();
-      if (line && !line.includes("://")) {
-        lastLine = line;
-      }
-    };
-    child.stdout.on("data", onOutput);
-    child.stderr.on("data", onOutput);
+    for (const stream of ["stdout", "stderr"] as const) {
+      child[stream].setEncoding("utf8").on("data", (chunk: string) => {
+        output[stream] = (output[stream] + chunk).slice(-OUTPUT_LIMIT);
+        const url = SIGN_IN_URL.exec(output[stream])?.[0];
+        if (url) {
+          resolve(url);
+        }
+      });
+    }
   });
   const exited = new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
-    child.once("close", resolve);
+    child.once("close", (code) => {
+      // The pipes drain independently; a late stdout prompt must not replace a stderr error.
+      lastLine = lastDiagnostic(output.stderr) || lastDiagnostic(output.stdout) || "";
+      resolve(code);
+    });
   });
   try {
     const first = await Promise.race([urlFound, exited.then(() => undefined)]);
@@ -173,6 +181,9 @@ export async function runNativeCliSignIn(params: {
       throw error;
     }
     ctx.assertCurrent();
+    if (!child.stdin) {
+      throw new Error(`${params.label} sign-in input is unavailable. Start sign-in again.`);
+    }
     child.stdin.end(`${answer.trim()}\n`);
     const code = await exited;
     ctx.signal.throwIfAborted();

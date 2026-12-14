@@ -5,6 +5,8 @@ import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
 import { hasNonEmptyString as hasResolvedRuntimeApiKey } from "@openclaw/normalization-core/string-coerce";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { admitProviderRateLimitStream } from "../../llm/provider-rate-limit-stream.js";
+import { getProviderRequestAuth } from "../../plugins/provider-auth-authority.js";
+import type { ProviderCreateStreamFnContext } from "../../plugins/provider-transport.types.js";
 import { configureAiTransportRuntimeHost } from "../ai-transport-runtime-host.js";
 import { createAnthropicVertexStreamFnForModel } from "../anthropic-vertex-stream.js";
 import type { StreamFn } from "../runtime/index.js";
@@ -111,11 +113,13 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     promptCacheKey: params.promptCacheKey,
     assertCurrent: params.assertCurrent,
   };
+  const requestAuth = getProviderRequestAuth(params.model);
   const wrapRunApiKey = (streamFn: StreamFn) =>
     wrapEmbeddedAgentStreamApiKey(streamFn, {
       providerId: params.model.provider,
       resolvedApiKey: params.resolvedApiKey,
       authStorage: params.authStorage,
+      requestAuth,
       assertCurrent: params.assertCurrent,
     });
   const wrapCredentialedStream = (
@@ -272,21 +276,30 @@ function wrapEmbeddedAgentStreamApiKey(
     providerId: string;
     resolvedApiKey?: string;
     authStorage?: { getApiKey(provider: string): Promise<string | undefined> };
+    requestAuth?: ProviderCreateStreamFnContext["requestAuth"];
     assertCurrent?: () => void;
   },
 ): StreamFn {
-  if (!params.authStorage && !params.resolvedApiKey) {
+  if (!params.authStorage && !params.resolvedApiKey && !params.requestAuth) {
     return inner;
   }
-  const { authStorage, providerId, resolvedApiKey } = params;
+  const { authStorage, providerId, resolvedApiKey, requestAuth } = params;
   return async (m, context, options) => {
     params.assertCurrent?.();
-    const apiKey = await resolveEmbeddedAgentApiKey({
-      provider: providerId,
-      resolvedApiKey,
-      authStorage,
-    });
-    params.assertCurrent?.();
+    let apiKey: string | undefined;
+    if (requestAuth) {
+      const currentAuth = await requestAuth.resolve({ signal: options?.signal });
+      params.assertCurrent?.();
+      currentAuth.assertCurrent();
+      apiKey = currentAuth.apiKey;
+    } else {
+      apiKey = await resolveEmbeddedAgentApiKey({
+        provider: providerId,
+        resolvedApiKey,
+        authStorage,
+      });
+      params.assertCurrent?.();
+    }
     return inner(m, context, { ...options, apiKey: apiKey ?? options?.apiKey });
   };
 }

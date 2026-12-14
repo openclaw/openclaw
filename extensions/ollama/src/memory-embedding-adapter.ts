@@ -18,13 +18,15 @@ const OLLAMA_EMBEDDING_CACHE_EXCLUDED_HEADERS = ["authorization", "content-type"
 async function readOllamaEmbeddingModelDigest(
   client: OllamaEmbeddingClient,
 ): Promise<string | undefined> {
+  const tagsUrl = `${client.baseUrl.replace(/\/$/, "")}/api/tags`;
+  let failure = "request failed";
   let localServiceLease: { release: () => void } | undefined;
   try {
     if (client.localServiceTarget && client.acquireLocalService) {
       localServiceLease = await client.acquireLocalService(client.localServiceTarget);
     }
     const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
-      url: `${client.baseUrl.replace(/\/$/, "")}/api/tags`,
+      url: tagsUrl,
       policy: client.ssrfPolicy,
       configuredLocalOriginBaseUrl: client.baseUrl,
       allowPodmanHostGatewayLinkLocal: client.allowPodmanHostGatewayLinkLocal,
@@ -35,34 +37,49 @@ async function readOllamaEmbeddingModelDigest(
     try {
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
+        // Embedding-only proxies need not implement Ollama model discovery.
+        if (response.status === 404 || response.status === 405) {
+          return undefined;
+        }
+        failure = `HTTP ${response.status}`;
+      } else {
+        failure = "invalid or incomplete model list response";
+        const data = await readProviderJsonObjectResponse(response, "Ollama model tags");
+        const models: unknown[] = Array.isArray(data.models) ? data.models : [];
+        const modelKey = getOllamaLatestDedupeKey(client.model);
+        for (const model of models) {
+          if (
+            model &&
+            typeof model === "object" &&
+            "name" in model &&
+            typeof model.name === "string" &&
+            getOllamaLatestDedupeKey(model.name) === modelKey
+          ) {
+            return "digest" in model && typeof model.digest === "string"
+              ? model.digest.trim() || undefined
+              : undefined;
+          }
+        }
         return undefined;
       }
-      const data = await readProviderJsonObjectResponse(response, "Ollama model tags");
-      const models: unknown[] = Array.isArray(data.models) ? data.models : [];
-      const modelKey = getOllamaLatestDedupeKey(client.model);
-      for (const model of models) {
-        if (
-          model &&
-          typeof model === "object" &&
-          "name" in model &&
-          typeof model.name === "string" &&
-          getOllamaLatestDedupeKey(model.name) === modelKey
-        ) {
-          return "digest" in model && typeof model.digest === "string"
-            ? model.digest.trim() || undefined
-            : undefined;
-        }
-      }
-      return undefined;
     } finally {
       await release();
     }
-  } catch {
-    // Embedding-only proxies need not implement Ollama model discovery.
-    return undefined;
+  } catch (err) {
+    if (err instanceof Error && err.name === "TimeoutError") {
+      failure = "request timed out";
+    }
   } finally {
     localServiceLease?.release();
   }
+  // URLs, transport causes, and malformed JSON may contain credentials. Only
+  // report the origin, known route, and a reason owned by this adapter.
+  const base = URL.parse(client.baseUrl);
+  const endpoint =
+    base && (base.protocol === "http:" || base.protocol === "https:")
+      ? `${base.origin}${base.pathname === "/" ? "" : "/…"}/api/tags`
+      : "/api/tags";
+  throw new Error(`Ollama embedding provider unavailable: could not read ${endpoint}: ${failure}`);
 }
 
 export const ollamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {

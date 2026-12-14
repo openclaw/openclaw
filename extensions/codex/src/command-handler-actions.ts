@@ -32,7 +32,6 @@ import { isSameCodexAppServerThreadOwner } from "./app-server/thread-ownership.j
 import { assertCodexSupervisionThreadLineage } from "./app-server/thread-policy.js";
 import {
   assertCodexHostOwnerCurrent,
-  canMutateCodexHost,
   CODEX_FULL_PERMISSIONS_AUTH_ERROR,
   hasCodexAdminScope,
 } from "./command-authorization.js";
@@ -229,9 +228,6 @@ export async function handleComputerUseCommand(
   }
   if (Object.keys(parsed.persistentIdentity).length > 0) {
     return formatComputerUsePersistentIdentityMigration(parsed);
-  }
-  if (parsed.action === "install" && !canMutateCodexHost(ctx)) {
-    return "Only an owner or operator.admin gateway client can configure Codex Computer Use.";
   }
   const { agentDir } = resolveCodexConversationControlScope(ctx);
   const params: CodexComputerUseSetupParams = {

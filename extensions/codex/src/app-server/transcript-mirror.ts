@@ -4,7 +4,6 @@ import {
   formatErrorMessage,
   projectAgentHarnessTranscriptMessageForDisplay,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type {
@@ -12,6 +11,7 @@ import type {
   SessionTranscriptWriteLockParams,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { AttemptSettlementWarning, EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import type { CodexAsyncDeliverySettlement } from "./event-projector-options.js";
 import type { CodexThread } from "./protocol.js";
@@ -77,7 +77,7 @@ export async function importCodexThreadHistoryToTranscript(params: {
 async function mirrorBestEffort(params: {
   assertWriteCurrent?: () => void;
   settlementWarning?: AttemptSettlementWarning;
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   agentId?: string;
   notifyUserMessagePersisted: UserMessagePersistenceNotifier;
   result: EmbeddedRunAttemptResult;
@@ -200,7 +200,7 @@ async function mirrorBestEffort(params: {
 }
 
 export function createCodexAppServerUserMessagePersistenceNotifier(
-  runParams: EmbeddedRunAttemptParams,
+  runParams: CodexRunAttemptParams,
 ): UserMessagePersistenceNotifier {
   let notified = false;
   return (receipt) => {
@@ -225,7 +225,7 @@ export function createCodexAppServerUserMessagePersistenceNotifier(
 }
 
 export async function mirrorPromptAtTurnStartBestEffort(params: {
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   agentId?: string;
   notifyUserMessagePersisted: UserMessagePersistenceNotifier;
   sessionKey?: string;
@@ -302,7 +302,7 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
 
 async function deliverAsyncMessageBestEffort(params: {
   cwd: string;
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   itemId: string;
   message: AgentMessage;
   text: string;

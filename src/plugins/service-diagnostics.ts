@@ -7,6 +7,10 @@ import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-list
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { onGatewayWorkMetrics } from "../infra/gateway-work-metrics.js";
 import { onGatewayWsMetrics } from "../infra/gateway-ws-metrics.js";
+import {
+  getOutboundHttpBodyMetrics,
+  observeOutboundHttpBodies,
+} from "../infra/net/outbound-http-body-metrics.js";
 import { onWorkerRequestMetrics } from "../infra/worker-request-diagnostics.js";
 import {
   recordDiagnosticExporterHealth,
@@ -39,6 +43,13 @@ export function createPluginServiceDiagnostics(
   }
   const isOtelExporter = entry.id === "diagnostics-otel";
   return {
+    ...(!isOtelExporter && {
+      collectOutboundHttpBodyMetrics: () => {
+        lease.assertActive("outbound HTTP body metrics");
+        const stop = lease.retain(observeOutboundHttpBodies());
+        return { read: getOutboundHttpBodyMetrics, stop };
+      },
+    }),
     getRuntimeIdentity: () => {
       lease.assertActive("runtime diagnostic identity");
       const buildId = resolveRuntimeServiceBuildId();

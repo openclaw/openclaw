@@ -14,10 +14,7 @@ import {
 } from "../channels/message-access/host-ingress.test-support.js";
 import { createHostChannelIngressRuntime } from "../channels/message-access/runtime.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import {
-  captureSessionQueuedInputsForRestart,
-  readSessionQueuedInputPage,
-} from "../config/sessions/session-pending-input-history.js";
+import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
@@ -378,6 +375,9 @@ async function durableDrain(fixture: AdmissionFixture, c: AdmissionCase) {
   } else {
     expect(deferred).toBeUndefined();
   }
+  if (c.row.credential === "principal" && c.scenario === "before-start") {
+    await c.wait(c.replayEnqueued.promise);
+  }
   c.releaseFirst.resolve();
 }
 
@@ -512,7 +512,6 @@ export async function runCase(
     if (restartSentinel) {
       assert(fixture.server);
       c.restarting = true;
-      await captureSessionQueuedInputsForRestart(c.target);
       await persistRunningSessionsForRestart({ cfg: fixture.config });
       await fixture.server.close({ reason: "gateway restarting", restartExpectedMs: 1_500 });
       await fixture.closeClients();

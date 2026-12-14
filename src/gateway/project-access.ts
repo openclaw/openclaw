@@ -5,7 +5,10 @@ import {
 } from "../agents/github-host.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseProjectGitUrl } from "../projects/project-git-url.js";
-import { resolveProjectRegistry } from "../projects/project-registry.js";
+import {
+  findProjectsByCanonicalGitUrl,
+  resolveProjectRegistry,
+} from "../projects/project-registry.js";
 import type {
   ProjectRegistryIdentity,
   ProjectRegistryRecord,
@@ -409,6 +412,27 @@ export async function resolveRequesterProject(
   return project && (await canRequesterUseProject(cfg, project, requester, options))
     ? project
     : undefined;
+}
+
+/**
+ * The registered project a GitHub clone URL names, for callers who may not clone by URL.
+ * Accepted edge: for a private registered repository the access check asks GitHub, so
+ * reply timing can show that the URL is registered. A known projectId shows the same.
+ */
+export async function resolveRequesterProjectByGitUrl(
+  cfg: OpenClawConfig,
+  gitUrl: string,
+  requester: ProjectRequester,
+): Promise<ProjectRegistryRecord | undefined> {
+  // The canonical clone parser drops HTTPS ports; another port is another endpoint.
+  const url = URL.parse(gitUrl.trim());
+  if (url?.protocol === "https:" && url.port) {
+    return undefined;
+  }
+  const parsed = parseProjectGitUrl(gitUrl, resolveConfiguredGitHubHost(cfg));
+  // Separate checkouts may register the same origin under different grants.
+  const projects = parsed ? await findProjectsByCanonicalGitUrl(cfg, parsed.url) : [];
+  return (await filterProjectsForRequester(cfg, projects, requester, { fresh: true }))[0];
 }
 
 export async function filterProjectsForRequester<T extends ProjectAccessTarget>(

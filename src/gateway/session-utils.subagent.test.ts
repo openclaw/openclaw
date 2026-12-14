@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
 import {
   persistRegistryFixture,
   saveSubagentRegistryToSqlite,
@@ -10,6 +11,7 @@ import type { SubagentRunFixture } from "../agents/subagents/registry/subagent-r
 import {
   addSubagentRunForTests,
   resetSubagentRegistryForTests,
+  seedSubagentRunForReadTest,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -19,11 +21,13 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { resetAgentEventsForTest } from "../infra/agent-events.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { withStateDirEnv as withRawStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import { createResidentSessionRowReader } from "./session-row-projection.test-support.js";
+import { sessionEntryChildOwnersChanged } from "./session-utils-core.js";
 import { registerSubagentSessionStatusTests } from "./session-utils.subagent-status.test-harness.js";
 import { useSessionStoreFixture } from "./session-utils.test-support.js";
 const rowReader = createResidentSessionRowReader();
@@ -335,6 +339,91 @@ describe("session list subagent metadata", () => {
         runtimeMs: 100,
       });
     });
+  });
+
+  test("compares effective store-only child owners at one clock on entry replacement", () => {
+    const now = Date.UTC(2026, 0, 1);
+    const boundary = now - 60 * 60_000;
+    const key = "agent:main:acp:child";
+    const stale = childEntry("child", boundary - 1);
+    const eligible = { ...stale, updatedAt: boundary };
+    const runs = buildSubagentRunReadIndexFromRuns({ runs: new Map(), now });
+    const read = vi.fn((clock: number) => runs.atTime(clock));
+    const changed = (before: SessionEntry, after: SessionEntry, rowKey = key) =>
+      sessionEntryChildOwnersChanged(rowKey, before, after, now, read);
+
+    expect(changed(stale, eligible)).toBe(true);
+    expect(read.mock.calls).toEqual([[now]]);
+    expect(changed(eligible, stale)).toBe(true);
+    expect(sessionEntryChildOwnersChanged(key, stale, eligible, now, () => undefined)).toBe(true);
+    expect(
+      sessionEntryChildOwnersChanged(
+        key,
+        eligible,
+        { ...eligible, updatedAt: now },
+        now,
+        () => undefined,
+      ),
+    ).toBe(false);
+    expect(changed(eligible, { ...eligible, updatedAt: now })).toBe(false);
+    expect(changed(stale, { ...stale, updatedAt: boundary - 2 })).toBe(false);
+    const ended = { ...stale, status: "done" as const, endedAt: stale.updatedAt };
+    expect(changed(ended, { ...ended, updatedAt: now })).toBe(false);
+
+    read.mockClear();
+    expect(changed(stale, eligible, "agent:main:subagent:child")).toBe(false);
+    const root = { sessionId: "root", updatedAt: boundary - 1 };
+    expect(changed(root, { ...root, updatedAt: now }, "agent:main:main")).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test("both recent and expired retained runs take precedence over store-only timestamps", () => {
+    const now = Date.UTC(2026, 0, 1);
+    const old = now - 2 * 60 * 60_000;
+    const before = childEntry("child", old);
+    const after = { ...before, updatedAt: now };
+    const key = "agent:main:acp:child";
+    for (const endedAt of [now - 1, old]) {
+      const run = runFixture("retained", key, old - 2, old - 1, { endedAt });
+      const runs = buildSubagentRunReadIndexFromRuns({
+        runs: canonicalSubagentRunFixtures(new Map([[run.runId, run]])),
+        now,
+      });
+      const changed = (a: SessionEntry, b: SessionEntry) =>
+        sessionEntryChildOwnersChanged(key, a, b, now, (at) => runs.atTime(at));
+      expect(changed(before, after)).toBe(false);
+      expect(changed(after, { ...after, spawnedBy: "agent:main:other" })).toBe(endedAt !== old);
+    }
+  });
+
+  test("compares explicit and spawner-only lineage under the current controller", () => {
+    const key = "agent:main:subagent:controlled";
+    const now = Date.UTC(2026, 0, 1);
+    const childSessionIdentity = { sessionId: "controlled", lifecycleRevision: "child-life" };
+    const spawner = childEntry(childSessionIdentity.sessionId, now, childSessionIdentity);
+    const explicit = { ...spawner, parentSessionKey: spawner.spawnedBy };
+    const runId = "controlled-run";
+    seedSubagentRunForReadTest({
+      runId,
+      childSessionKey: key,
+      controllerSessionKey: "agent:main:controller",
+      childSessionIdentity,
+      createdAt: now,
+      startedAt: now,
+    });
+    const claim = expectDefined(
+      claimAgentRunContext(runId, { sessionKey: key }, { trackOwner: true, ownsContext: true }),
+      "synthetic controller claim",
+    );
+    const runs = buildSubagentRunReadIndexFromRuns({ runs: subagentRuns, now });
+    const changed = () =>
+      sessionEntryChildOwnersChanged(key, spawner, explicit, now, (at) => runs.atTime(at));
+    try {
+      expect(changed()).toBe(true);
+    } finally {
+      releaseAgentRunContext(runId, claim);
+    }
+    expect(changed()).toBe(false);
   });
 
   test("does not reattach stale terminal store-only child links", async () => {

@@ -4,13 +4,14 @@ import { setVerbose } from "../../globals.js";
 import type { LogLevel } from "../../logging/levels.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { resolveCliArgvInvocation } from "../argv-invocation.js";
-import { getVerboseFlag, isHelpOrVersionInvocation } from "../argv.js";
+import { isHelpOrVersionInvocation, resolveCliArgvInvocation } from "../argv-invocation.js";
+import { getVerboseFlag } from "../argv.js";
 import { CLI_NAME } from "../cli-name.js";
 import {
   applyCliExecutionStartupPresentation,
   ensureCliExecutionBootstrap,
 } from "../command-execution-startup.js";
+import { inheritOptionFromParent } from "../command-options.js";
 import { resolveCliCommandPathPolicy } from "../command-path-policy.js";
 import { resolveCliStartupPolicy } from "../command-startup-policy.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
@@ -91,9 +92,10 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       nativeUpdateExecutorCheck || isCommandJsonOutputMode(actionCommand, argv);
     const machineOutputMode = jsonOutputMode || isModelsPlainMachineOutput(argv, actionCommand);
     applyResolvedCommandOutputMode(jsonOutputMode, machineOutputMode);
+    const options = actionCommand.opts();
     const startupPolicy = resolveCliStartupPolicy({
       argv,
-      options: actionCommand.opts(),
+      options,
       commandPath,
       jsonOutputMode,
       machineOutputMode,
@@ -133,6 +135,11 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     ) {
       return;
     }
+    const refreshService =
+      (primary === "gateway" || primary === "daemon") &&
+      secondary === "install" &&
+      options.stageOnly !== true &&
+      (options.force === true || inheritOptionFromParent<boolean>(actionCommand, "force") === true);
     await runStateStoreGuard(commandPath);
     if (startupPolicy.skipConfigGuard) {
       // Config validation and plugin activation are independent startup policies.
@@ -178,6 +185,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       startupPolicy,
       allowInvalid,
       ...(beforeStatePreparation ? { beforeStatePreparation } : {}),
+      ...(refreshService ? { serviceRefresh: true } : {}),
     });
     if (beforeStatePreparation) {
       const { reloadTrustedGatewayRunEnvironment } =

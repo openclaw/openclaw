@@ -1,5 +1,6 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseMusicGenerationModelRef } from "../../media-generation/model-ref.js";
 import { listMusicGenerationProviders } from "../../media-generation/registry.js";
@@ -140,6 +141,8 @@ export function createMusicGenerateTool(
       status: createMusicGenerateStatusActionResult,
       generate: (args, signal) => {
         const model = readToolStringParam(args, "model");
+        // Generation may finish in a background task; carry the turn's admitted authority to it.
+        const operatorAuthority = readOperatorToolRunAuthority();
         return prepareMediaGenerationTask({
           generationLabel: "music",
           cfg,
@@ -254,6 +257,7 @@ export function createMusicGenerateTool(
               workspaceDir: options?.workspaceDir,
               cwd: options?.cwd,
               fsPolicy: options?.fsPolicy,
+              mediaHostReadAllowed: options?.mediaHostReadAllowed,
               sandbox: sandboxConfig,
               ssrfPolicy: remoteMediaSsrfPolicy,
               signal,
@@ -311,7 +315,7 @@ export function createMusicGenerateTool(
                   });
                   const result = await generateMusic(
                     request,
-                    createCapabilityProviderRuntimeDeps(providers),
+                    createCapabilityProviderRuntimeDeps(providers, operatorAuthority),
                   );
                   musicGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,

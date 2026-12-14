@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import { SESSION_WATCHDOG_CLEANUP_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { cleanupReplyAgentRun } from "./agent-runner-core.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -56,6 +58,8 @@ it("cleanup wakes the registered source runner only after its operation clears",
 }) => {
   vi.useFakeTimers();
   const settled = createDeferred();
+  const sourceRelease = createDeferred();
+  const warn = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
   const sourceRunner = vi.fn(async () => {});
   const cleanupRunner = vi.fn(async () => {});
   const queued = createQueueTestRun(
@@ -86,8 +90,11 @@ it("cleanup wakes the registered source runner only after its operation clears",
         false,
       ),
     ).toBe(true);
-    await cleanupReplyAgentRun({
+    operation.setPhase("running");
+    operation.freezeAbort();
+    const cleanup = cleanupReplyAgentRun({
       blockReplyPipeline: null,
+      releaseSourceAdmission: () => sourceRelease.promise,
       providedReplyOperation: operation,
       replyOperation: operation,
       queueKey: key,
@@ -96,6 +103,14 @@ it("cleanup wakes the registered source runner only after its operation clears",
       shouldDrainQueuedFollowupsAfterClear: true,
       typing: createMockTypingController(),
     });
+    await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_CLEANUP_MS);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("reason=finalization_stalled step=source-admission-release "),
+    );
+    expect(operation.result).toBeNull();
+    expect(sourceRunner).not.toHaveBeenCalled();
+    sourceRelease.resolve();
+    await withinTest(cleanup, signal);
     expect(sourceRunner).not.toHaveBeenCalled();
     operation.complete();
     await withinTest(operation.ownerSettlement, signal);
@@ -105,7 +120,9 @@ it("cleanup wakes the registered source runner only after its operation clears",
     expect(cleanupRunner).not.toHaveBeenCalled();
     expect(getExistingFollowupQueue(key)).toBeUndefined();
   } finally {
+    sourceRelease.resolve();
     operation.complete();
     await operation.ownerSettlement;
+    warn.mockRestore();
   }
 });

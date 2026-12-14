@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -24,9 +24,11 @@ it("retires a kept first read when a stronger change follows an append", async (
   };
   const text = (value: string) => ({ role: "assistant", content: value });
   const reads: Array<ReturnType<typeof createDeferred<ChatHistoryResult>>> = [];
+  let readStarted = createDeferred();
   const history = vi.fn<GatewayRequestHandler>(() => {
     const read = createDeferred<ChatHistoryResult>();
     reads.push(read);
+    readStarted.resolve();
     return read.promise;
   });
   const { sessions, mount } = createMountedPanes([row], "main", undefined, {
@@ -36,9 +38,15 @@ it("retires a kept first read when a stronger change follows an append", async (
   await sessions.refresh({ agentId: "main", force: true });
   const pane = mount(row.key);
   const first = loadChatHistory(pane.state, { startup: true, deferBranches: true });
-  await vi.waitFor(() => expect(reads).toHaveLength(1));
+  await awaitGateBeforeSettlement(
+    readStarted.promise,
+    first,
+    "History settled before the first read",
+  );
+  expect(reads).toHaveLength(1);
 
   // An append keeps the first read; a later reset must still retire it.
+  readStarted = createDeferred();
   void loadChatHistory(pane.state, { supersedeInFlight: "append", deferBranches: true });
   void loadChatHistory(pane.state, { supersedeInFlight: true, deferBranches: true });
   reads[0]!.resolve({
@@ -46,7 +54,12 @@ it("retires a kept first read when a stronger change follows an append", async (
     sessionId: row.sessionId,
     sessionInfo: row,
   });
-  await vi.waitFor(() => expect(reads).toHaveLength(2));
+  await awaitGateBeforeSettlement(
+    readStarted.promise,
+    first,
+    "History settled before the reset read",
+  );
+  expect(reads).toHaveLength(2);
   expect(pane.state.chatMessages).toEqual([]);
 
   reads[1]!.resolve({
@@ -55,5 +68,6 @@ it("retires a kept first read when a stronger change follows an append", async (
     sessionInfo: row,
   });
   await first;
+  expect(reads).toHaveLength(2);
   expect(pane.state.chatMessages).toEqual([text("After the reset")]);
 });

@@ -12,7 +12,7 @@ const enModelAccounts = {
       method: "Sign-in method",
       noMethods: "No personal sign-in methods are available. Ask your admin for help.",
       gateway: "Gateway",
-      gatewayUnavailable: "Endpoint unavailable",
+      gatewayUnavailable: "Address unavailable",
       person: "Person",
       currentPerson: "Current person",
       noPerson: "Not identified",
@@ -22,9 +22,9 @@ const enModelAccounts = {
       connectionSettings: "Connection settings",
       unavailable: {
         identity:
-          "Use the identity-enabled Gateway address from your admin, through Tailscale Serve or a trusted proxy. A shared token or device pairing alone doesn’t identify you.",
+          "The Gateway hasn’t identified you for personal sign-in. Ask your admin which Gateway address to use.",
         write:
-          "This connection doesn’t have permission to add accounts. Ask your admin for access, then reconnect to the Gateway.",
+          "Adding or changing accounts requires write access. Ask your admin for access, then reconnect to the Gateway.",
         profile: "Your profile hasn’t loaded. Use Refresh at the top of this page to try again.",
         disconnected: "Reconnect to the Gateway to add or change accounts.",
       },
@@ -45,19 +45,21 @@ const enModelAccounts = {
       checkStatusAction: "Check status",
       actionFailed: "Couldn’t update saved accounts. Try again.",
       signInFailed: "Couldn’t finish sign-in. Try again.",
-      statusFailed: "Couldn’t check sign-in status. Check again or cancel this attempt.",
+      statusFailed: "Couldn’t check sign-in status. Select Check status or Cancel.",
       statusTimedOut: "Sign-in hasn’t finished. Check its status or cancel and sign in again.",
       notices: {
         connected: "Account added.",
         cancelled: "Sign-in canceled. This attempt didn’t add an account.",
-        expired: "Sign-in expired. Sign in again to start a new attempt.",
+        expired: "This sign-in attempt is no longer available. Use Add account to start a new one.",
         selected: "Default updated for new sessions. Existing sessions are unchanged.",
         cleared:
           "New sessions use the shared default for this provider. Saved accounts and existing sessions are unchanged.",
       },
       connectErrors: {
-        exchange: "Couldn’t finish sign-in while exchanging the authorization code. Sign in again.",
-        identity: "Couldn’t verify the account identity. Sign in again with your own account.",
+        exchange:
+          "OpenClaw couldn’t finish the provider sign-in. Use Add account to start a new attempt.",
+        identity:
+          "OpenClaw couldn’t verify the account for this provider. Use Add account to start a new sign-in.",
         authority:
           "Couldn’t finish sign-in because your access changed. Reconnect to the Gateway and try again.",
         unavailable: "Couldn’t save the account. Sign in again or ask your admin for help.",

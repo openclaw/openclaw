@@ -1,18 +1,10 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { StatementSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
-import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  deleteRegistryWorktree,
-  insertRegistryWorktree,
-  updateRegistryWorktree,
-} from "../agents/worktrees/registry.js";
-import { findLiveRegistryWorktreeByOwner } from "../agents/worktrees/registry.test-support.js";
+import { deleteRegistryWorktree, insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -40,7 +32,7 @@ import {
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { currentGitHubPublicationConfig } from "./github-publication-availability.js";
 import {
-  prepareGitHubPublicationRequesterV2,
+  admitGitHubPublicationRequester,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
 import { createGitHubPublicationRuntime as createRuntime } from "./github-publication-runtime.js";
@@ -54,7 +46,6 @@ import {
 const mocks = vi.hoisted(() => ({
   matchesIdentity: vi.fn(),
   prepareIdentity: vi.fn(),
-  prepareRepositoryIntegration: vi.fn(),
   runCommand: vi.fn(),
   findWorktree: vi.fn(),
   readWorktree: vi.fn(),
@@ -62,10 +53,10 @@ const mocks = vi.hoisted(() => ({
   resolveRepository: vi.fn(),
   loadSession: vi.fn(),
   persistedSessionKeys: new Set<string>(),
+  syntheticWorktreeLocks: new Set<string>(),
   getConfigSnapshot: vi.fn(),
   attribution: vi.fn(),
   prepareAttribution: vi.fn(),
-  updateIndex: vi.fn(),
   refreshIdentity: vi.fn(),
 }));
 
@@ -89,8 +80,19 @@ vi.mock("./github-oauth-lifecycle.js", () => ({
 // Git transport is synthetic in this harness; keep real SQLite lease exclusion.
 vi.mock("../agents/worktrees/git-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/worktrees/git-lock.js")>()),
-  lockWorktreeForProcess: vi.fn(async () => undefined),
-  unlockWorktree: vi.fn(async () => undefined),
+  lockWorktreeForProcess: vi.fn(async (record: { repoRoot: string; path: string }) => {
+    if (record.repoRoot === "/repo") {
+      const alreadyLocked = mocks.syntheticWorktreeLocks.has(record.path);
+      mocks.syntheticWorktreeLocks.add(record.path);
+      return !alreadyLocked;
+    }
+    return true;
+  }),
+  unlockWorktree: vi.fn(async (record: { repoRoot: string; path: string }) => {
+    if (record.repoRoot === "/repo") {
+      mocks.syntheticWorktreeLocks.delete(record.path);
+    }
+  }),
 }));
 
 vi.mock("../agents/git-coauthor-attribution.js", () => ({
@@ -131,24 +133,29 @@ vi.mock("../process/exec.js", async (importOriginal) => {
   const runCommandWithTimeout: typeof actual.runCommandWithTimeout = async (argv, options) => {
     const directory = argv.indexOf("-C");
     const args = argv.slice(directory + 2);
-    if (
-      argv[0] !== "git" ||
-      directory < 1 ||
-      argv[directory + 1] !== "/repo" ||
-      args.length !== 4 ||
-      args[0] !== "show-ref" ||
-      args[1] !== "--verify" ||
-      args[2] !== "--quiet" ||
-      !args[3]?.startsWith("refs/openclaw/removals/")
-    ) {
+    const syntheticGit = argv[0] === "git" && directory >= 1 && argv[directory + 1] === "/repo";
+    const list = syntheticGit && args.join(" ") === "worktree list --porcelain -z";
+    const pendingRemoval =
+      syntheticGit &&
+      args.length === 4 &&
+      args[0] === "show-ref" &&
+      args[1] === "--verify" &&
+      args[2] === "--quiet" &&
+      args[3]?.startsWith("refs/openclaw/removals/");
+    if (!list && !pendingRemoval) {
       return await actual.runCommandWithTimeout(argv, options);
     }
     if (typeof options !== "number") {
       options.signal?.throwIfAborted();
     }
     return {
-      code: 1,
-      stdout: "",
+      code: list ? 0 : 1,
+      stdout: list
+        ? Array.from(
+            mocks.syntheticWorktreeLocks,
+            (checkout) => `worktree ${checkout}\0locked openclaw pid=${process.pid}\0\0`,
+          ).join("")
+        : "",
       stderr: "",
       signal: null,
       killed: false,
@@ -162,11 +169,6 @@ vi.mock("../secrets/runtime-state.js", () => ({
   getActiveSecretsRuntimeConfigSnapshot: mocks.getConfigSnapshot,
 }));
 
-vi.mock("./github-publication-git-index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./github-publication-git-index.js")>()),
-  updateGitHubPublicationBranchAndIndex: mocks.updateIndex,
-}));
-
 export let systemPublicationRequester: GitHubPublicationRequesterV2;
 
 export async function createSystemGitHubPublicationRequesterFixture(
@@ -174,8 +176,8 @@ export async function createSystemGitHubPublicationRequesterFixture(
   assertCurrent?: () => void,
 ) {
   const { createSyntheticPluginRuntimeClient } = await import("./server-plugin-runtime-client.js");
-  const captured = await prepareGitHubPublicationRequesterV2(
-    {
+  const captured = await admitGitHubPublicationRequester(session, {
+    request: {
       client: createSyntheticPluginRuntimeClient({
         operatorRoleActor: { kind: "system" },
         scopes: ["operator.admin"],
@@ -185,8 +187,7 @@ export async function createSystemGitHubPublicationRequesterFixture(
         ? { sessionMutationAuthorization: { assertCurrent, assertTargetCurrent: assertCurrent } }
         : {}),
     },
-    session,
-  );
+  });
   onTestFinished(captured.release);
   return captured;
 }
@@ -242,7 +243,6 @@ export function createTestGitHubPublicationRuntime({
   ...params
 }: PublicationFixtureOptions<Parameters<typeof createRuntime>[0]>) {
   const runtime = createRuntime({
-    prepareRepositoryIntegration: mocks.prepareRepositoryIntegration,
     ...params,
     getCommittedRuntimeConfig,
   });
@@ -260,7 +260,6 @@ export function createTestGitHubPublicationCoordinator(
 ) {
   return withSystemRequesterFixture(
     createCoordinator({
-      prepareRepositoryIntegration: mocks.prepareRepositoryIntegration,
       ...params,
       getCommittedRuntimeConfig,
     }),
@@ -396,59 +395,6 @@ export function publicationTranscriptMessages(events: unknown[], requestId: stri
   );
 }
 
-/** Calibrate the native baseline while the publication consumes the real worker reader. */
-export async function withPublicationWorktreeSqlBoundary<T>(
-  change: "repository identity" | "newer same-owner row" | "restored same-owner row",
-  operation: (changeWorktree: () => Promise<void>) => Promise<T>,
-): Promise<T> {
-  const { readLiveRegistryWorktreeByOwner } = await vi.importActual<
-    typeof import("../agents/worktrees/registry-read.js")
-  >("../agents/worktrees/registry-read.js");
-  mocks.readWorktree.mockImplementation(readLiveRegistryWorktreeByOwner);
-  mocks.findWorktree.mockImplementation((kind, id) =>
-    findLiveRegistryWorktreeByOwner(process.env, kind, id),
-  );
-  const original = findLiveRegistryWorktreeByOwner(process.env, "session", SESSION_KEY);
-  if (!original) {
-    throw new Error("Publication fixture worktree is missing");
-  }
-  const successor = {
-    ...original,
-    id: `${original.id}-successor`,
-    path: `${original.path}-successor`,
-    createdAt: original.createdAt + 1,
-  };
-  if (change === "restored same-owner row") {
-    // Seed before guard capture so the awaited mutation proves restoration invalidation alone.
-    await insertRegistryWorktree(process.env, { ...successor, removedAt: 1 });
-  }
-  const changeWorktree = () => {
-    if (change === "repository identity") {
-      return updateRegistryWorktree(process.env, original.id, {
-        repositoryIdentity: {
-          repoRoot: original.repoRoot,
-          repoFingerprint: "replacement-fingerprint",
-        },
-      });
-    }
-    return change === "newer same-owner row"
-      ? insertRegistryWorktree(process.env, successor)
-      : updateRegistryWorktree(process.env, successor.id, { removedAt: undefined });
-  };
-  const reads = observeSqliteReadSql(StatementSync.prototype);
-  const worktreeQueries = () => reads.queries.filter((sql) => /\bfrom "worktrees"/iu.test(sql));
-  try {
-    findLiveRegistryWorktreeByOwner(process.env, "session", SESSION_KEY);
-    expect(worktreeQueries().length).toBeGreaterThan(0);
-    reads.queries.length = 0;
-    const result = await operation(changeWorktree);
-    expect(worktreeQueries()).toEqual([]);
-    return result;
-  } finally {
-    reads.restore();
-  }
-}
-
 export let root: string;
 export let commands: string[][];
 export let commandCalls: Array<{ argv: string[]; input?: string }>;
@@ -535,6 +481,7 @@ export function installGitHubPublicationTestHarness(
   );
   beforeEach(async () => {
     mocks.persistedSessionKeys.clear();
+    mocks.syntheticWorktreeLocks.clear();
     for (const mock of Object.values(mocks)) {
       if (vi.isMockFunction(mock)) {
         mock.mockReset();
@@ -564,29 +511,6 @@ export function installGitHubPublicationTestHarness(
     }
     commands = [];
     commandCalls = [];
-    mocks.updateIndex.mockImplementation(
-      async (params: {
-        cwd: string;
-        sourceIndexTree: string;
-        workspaceTree: string;
-        run: (argv: string[], options?: { cwd?: string }) => Promise<string>;
-        updateRef?: () => Promise<void>;
-      }) => {
-        const currentIndexTree = await params.run(
-          ["git", "-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false", "write-tree"],
-          { cwd: params.cwd },
-        );
-        if (
-          currentIndexTree !== params.sourceIndexTree &&
-          currentIndexTree !== params.workspaceTree
-        ) {
-          throw new Error(
-            "GitHub publication workspace index changed after its accepted snapshot.",
-          );
-        }
-        await params.updateRef?.();
-      },
-    );
     mocks.attribution.mockReturnValue({
       trailers: ["Co-authored-by: alice <7+alice@users.noreply.github.com>"],
       logins: ["alice"],

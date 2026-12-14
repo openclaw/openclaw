@@ -14,7 +14,6 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import * as sessionStateEvents from "../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createOpenClawTestState,
@@ -22,12 +21,17 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { truncateToolResultMessage } from "../embedded-agent-runner/tool-result-truncation.js";
+import {
+  COLLECTOR_CONTINUATION_REFUSAL,
+  CollectorContinuationError,
+} from "../subagents/collector-input-contract.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import { createSessionStatusTool } from "./session-status-tool.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import { createSessionsListTool } from "./sessions-list-tool.js";
 import { createSessionsSearchTool } from "./sessions-search-tool.js";
+import * as communication from "./sessions-send-communication.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 import { SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
 
@@ -127,7 +131,6 @@ function send(
     agentId?: string;
     sessionKey?: string;
     label?: string;
-    watch?: boolean;
     message?: string;
   },
   options: { agentSessionKey?: string; sandboxed?: boolean; expectedTargetSessionId?: string } = {},
@@ -293,6 +296,22 @@ describe("sessions_send directed policy at the tool boundary", () => {
     await state.cleanup();
   });
 
+  it.each([false, true])(
+    "classifies only the collector preparation refusal as an operation error (collector: %s)",
+    async (collector) => {
+      vi.spyOn(communication, "prepareSessionsSendCommunication").mockRejectedValueOnce(
+        collector ? new CollectorContinuationError() : new Error("communication refused"),
+      );
+      const result = await send(configFor({ send: ["worker"] }), { sessionKey: workerKey });
+      expect(result.details).toMatchObject({
+        status: collector ? "error" : "forbidden",
+        error: collector ? COLLECTOR_CONTINUATION_REFUSAL : "communication refused",
+      });
+      expect(Value.Check(SessionsSendOutputSchema, result.details)).toBe(true);
+      expectNoDispatch();
+    },
+  );
+
   it("prefers sessionKey over a redundant label without trimming the message", async () => {
     const result = await send(configFor({ send: ["worker"] }), {
       sessionKey: workerKey,
@@ -421,65 +440,6 @@ describe("sessions_send directed policy at the tool boundary", () => {
       ...(error ? { error: expect.stringContaining(error) } : {}),
     });
     expectNoDispatch();
-  });
-
-  it.each([
-    ["send-only", "self", false],
-    ["read-visible", "all", false],
-    ["parent", "tree", false],
-    ["bound parent", "tree", true],
-  ] as const)("keeps the %s watch ceiling", async (_name, visibility, bound) => {
-    const config = configFor({ send: ["worker"], visibility });
-    if (visibility === "tree") {
-      gatewayResponses({
-        "sessions.describe": {
-          session: {
-            key: nativeChildKey,
-            agentId: "worker",
-            sessionId: "native-child-session",
-            spawnedBy: requesterKey,
-            childOwnerSessionKeys: [requesterKey],
-          },
-        },
-      });
-    }
-    const watch = vi.spyOn(sessionStateEvents, "registerSessionStateWatch").mockResolvedValue(true);
-    const result = await send(
-      config,
-      visibility === "tree"
-        ? { sessionKey: nativeChildKey, message: "Continue this exact child", watch: true }
-        : { agentId: "worker", watch: true },
-      bound ? { expectedTargetSessionId: "native-child-session" } : {},
-    );
-    if (visibility === "self") {
-      expect(result.details).toMatchObject({ status: "forbidden" });
-      expectNoDispatch();
-      expect(watch).not.toHaveBeenCalled();
-      expect((await send(config, { agentId: "worker" })).details).toMatchObject({
-        status: "ok",
-        reply: replyText,
-      });
-      expect(watch).not.toHaveBeenCalled();
-    } else {
-      expect(result.details).toMatchObject({ status: "ok", reply: replyText, watched: !bound });
-      expect(watch).toHaveBeenCalledTimes(bound ? 0 : 1);
-    }
-  });
-
-  it("reports a raw-target watch refusal without misreporting an accepted send", async () => {
-    const result = await send(configFor({ send: ["worker"], visibility: "all" }), {
-      label: "raw-worker",
-      agentId: "worker",
-      watch: true,
-    });
-    expect(result.details).toMatchObject({
-      status: "ok",
-      reply: replyText,
-      watched: false,
-      watchError: expect.stringContaining("agent-qualified"),
-    });
-    expect(gatewayMethods()).toContain("agent");
-    expect(gatewayMethods()).toContain("agent.wait");
   });
 
   it.each([requesterKey, subagentRequesterKey])(

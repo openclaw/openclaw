@@ -3,7 +3,6 @@
 import path from "node:path";
 import { expect } from "vitest";
 import { WebSocket } from "ws";
-import { buildDeviceAuthPayload } from "../../packages/gateway-client/src/device-auth.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/index.js";
 import { acquireGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import type { GatewayAuthConfig, GatewayConfig } from "../config/types.gateway.js";
@@ -166,41 +165,7 @@ export async function expectHelloOkServerVersion(port: number, expectedVersion: 
   }
 }
 
-export async function createSignedDevice(params: {
-  token?: string | null;
-  scopes: string[];
-  clientId: string;
-  clientMode: string;
-  role?: "operator" | "node";
-  identityPath?: string;
-  nonce: string;
-  signedAtMs?: number;
-}) {
-  const { loadOrCreateDeviceIdentity, publicKeyRawBase64UrlFromPem, signDevicePayload } =
-    await import("../infra/device-identity.js");
-  const identity = params.identityPath
-    ? loadOrCreateDeviceIdentity({ path: params.identityPath })
-    : loadOrCreateDeviceIdentity();
-  const signedAtMs = params.signedAtMs ?? Date.now();
-  const payload = buildDeviceAuthPayload({
-    ...params,
-    deviceId: identity.deviceId,
-    role: params.role ?? "operator",
-    signedAtMs,
-    token: params.token ?? null,
-  });
-  return {
-    identity,
-    signedAtMs,
-    device: {
-      id: identity.deviceId,
-      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
-      signature: signDevicePayload(identity.privateKeyPem, payload),
-      signedAt: signedAtMs,
-      nonce: params.nonce,
-    },
-  };
-}
+export { createSignedDevice } from "./request-frame.test-support.js";
 
 export function resolveGatewayTokenOrEnv(): string {
   const configured = (testState.gatewayAuth as { token?: unknown } | undefined)?.token;

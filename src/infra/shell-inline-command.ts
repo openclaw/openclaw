@@ -123,7 +123,7 @@ export function createPosixShellOptionNormalizer(
   // `sh` may be Bash; other sh implementations reject these long words.
   if (shell === "bash" || shell === "sh") {
     while (prefixEnd < argv.length) {
-      const token = argv[prefixEnd]?.trim() ?? "";
+      const token = argv[prefixEnd] ?? "";
       const name = token.startsWith("--")
         ? token.slice(2)
         : token.startsWith("-")
@@ -229,7 +229,7 @@ function isPowerShellOptionToken(token: string): boolean {
 
 /** Find the inline command payload for a shell wrapper argv. */
 export function resolveInlineCommandMatch(
-  argv: string[],
+  argv: readonly string[],
   flags: ReadonlySet<string>,
   options: {
     allowCombinedC?: boolean;
@@ -242,8 +242,14 @@ export function resolveInlineCommandMatch(
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length;) {
-    const rawToken = argv[i]?.trim();
+    const rawToken = options.allowCombinedC ? argv[i] : argv[i]?.trim();
     const token = rawToken && options.allowCombinedC ? normalizeOption(rawToken, i) : rawToken;
+    if (
+      options.allowCombinedC &&
+      (!token || token === "-" || token === "+" || (shell === "zsh" && token === "+-"))
+    ) {
+      break;
+    }
     if (!token) {
       i += 1;
       continue;
@@ -271,6 +277,10 @@ export function resolveInlineCommandMatch(
               .trim()
           : argv[commandIndex]?.trim();
       return { command: command ? command : null, valueTokenIndex };
+    }
+    // zsh -b/+b ends options after this word; an attached -o name is not flags.
+    if (options.allowCombinedC && shell === "zsh" && /^[+-][^-o]*b/u.test(token)) {
+      break;
     }
     if (options.valueOptions?.has(lower)) {
       i += 2;

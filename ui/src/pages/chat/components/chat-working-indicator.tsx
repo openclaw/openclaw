@@ -120,7 +120,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
       </Show>
       {/* A handoff's wait names what it waits on instead of the working text. */}
       <Show when={!waitingApproval() && waitingSubagents() && props.options.waitingSubagents}>
-        <span class="chat-working-indicator__status">{t("chat.toolCards.waitingForAgents")}</span>
+        <span class="chat-working-indicator__status">{t("sessionsView.waitingForSubagents")}</span>
       </Show>
       <Show when={waitingApproval() || !waitingSubagents()}>
         <span class="chat-working-indicator__status">
@@ -180,6 +180,15 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
           </Show>
         </span>
       </Show>
+    </div>
+  );
+}
+
+/** A wait owned by the session, independent of any individual reply. */
+export function ChatTranscriptStatus(props: { label: string }) {
+  return (
+    <div class="chat-working-indicator" role="status" aria-live="off">
+      <span class="chat-working-indicator__status">{props.label}</span>
     </div>
   );
 }

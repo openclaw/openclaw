@@ -685,7 +685,7 @@ export function partitionLeadingTaggedReasoning(
 /** Visible text after leading tagged reasoning; empty while that reasoning is unterminated. */
 export function claudeVisibleText(text: string): string {
   const visible = partitionLeadingTaggedReasoning(text, true);
-  return visible.pending ? "" : visible.visibleText.trim();
+  return visible.pending ? "" : visible.visibleText.trimEnd();
 }
 
 export function createLeadingTaggedReasoningRouter() {

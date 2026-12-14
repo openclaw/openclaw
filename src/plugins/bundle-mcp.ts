@@ -160,7 +160,9 @@ function absolutizeBundleMcpServer(params: {
   }
 
   if (Array.isArray(next.args)) {
-    next.args = next.args.map(resolveArgument);
+    next.args = next.args.map((value) =>
+      params.pluginDataDir && typeof value === "string" ? expand(value) : resolveArgument(value),
+    );
   }
 
   if (isRecord(next.env)) {

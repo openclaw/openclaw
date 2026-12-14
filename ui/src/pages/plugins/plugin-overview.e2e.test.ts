@@ -390,22 +390,42 @@ describeControlUiE2e("Plugin overview", () => {
     await page.goto(server.baseUrl + "plugins/ch_bGluZWFy");
     const disable = page.getByRole("switch", { name: "Linear", checked: true, exact: true });
     await disable.waitFor();
-    await page.locator(".plugin-capability__disclosure summary").click();
-    const details = page.locator(".plugin-capability__details");
+    expect(await page.locator(".plugin-capabilities details").count()).toBe(0);
+    expect(await page.locator(".plugin-capabilities").textContent()).not.toContain("OAuth");
+    const row = role(page.locator(".plugin-capabilities"), "button", "linear");
+    await row.focus();
+    await page.keyboard.press("Enter");
+    const details = role(page, "dialog", "linear");
     await details.getByText("OAuth", { exact: true }).waitFor();
     if (process.env.OPENCLAW_UPDATE_E2E_SCREENSHOTS === "1") {
       const artifactDir = createControlUiE2eArtifactDir("linear-mcp");
-      const frame = await takeControlUiScreenshotFrame(
-        page,
-        page.locator(".plugin-catalog-detail"),
-        [disable, details],
-        { animations: "disabled" },
-      );
+      const frame = await takeControlUiScreenshotFrame(page, details, [details], {
+        animations: "disabled",
+      });
       writeFileSync(path.join(artifactDir, "linear-mcp.png"), frame.png);
     }
-    expect(await details.locator("dt").allTextContents()).toContain("What this server does");
-    expect(await details.locator("dd").allTextContents()).toContain(summary);
+    expect(await details.locator("dt").allTextContents()).toEqual([
+      "Endpoint",
+      "Transport",
+      "Authentication",
+      "What this server does",
+    ]);
+    expect(await details.locator("dd").allTextContents()).toEqual([
+      "https://mcp.linear.app/mcp",
+      "streamable-http",
+      "OAuth",
+      summary,
+    ]);
     expect(await details.textContent()).not.toContain(setupText);
+    expect(await details.textContent()).not.toContain("MCP server");
+    expect(await details.locator("header [aria-hidden='true'] svg").innerHTML()).toBe(
+      await row.locator(".plugin-capability__icon svg").innerHTML(),
+    );
+    expect(await details.evaluate((dialog) => dialog.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press("Escape");
+    await details.waitFor({ state: "detached" });
+    expect(await row.evaluate((element) => element === document.activeElement)).toBe(true);
+    await disable.waitFor();
   });
 
   it("keeps catalog identity while presenting installed controls, complete content, and a contained metadata rail", async () => {

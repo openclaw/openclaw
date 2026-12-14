@@ -127,7 +127,9 @@ export async function createPtyAdapter(
       settleWait({ code: event.exitCode ?? null, signal });
     }) ?? null;
 
+  let partialLine = false;
   const stdin: ManagedRunStdin = {
+    terminalName,
     get destroyed() {
       return stdinDestroyed;
     },
@@ -143,6 +145,10 @@ export async function createPtyAdapter(
     write: (data, cb) => {
       try {
         pty.write(data);
+        if (data.length > 0) {
+          const last = typeof data === "string" ? data.charCodeAt(data.length - 1) : data.at(-1);
+          partialLine = last !== 0x0a && last !== 0x0d;
+        }
         cb?.(null);
       } catch (err) {
         cb?.(err as Error);
@@ -150,7 +156,8 @@ export async function createPtyAdapter(
     },
     end: () => {
       stdinEnded = true;
-      const eof = process.platform === "win32" ? "\x1a" : "\x04";
+      // Canonical EOF releases a partial line; a second EOF ends the next read.
+      const eof = process.platform === "win32" ? "\x1a" : partialLine ? "\x04\x04" : "\x04";
       pty.write(eof);
     },
     destroy: () => {

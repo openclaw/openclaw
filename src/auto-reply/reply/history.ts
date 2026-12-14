@@ -228,6 +228,9 @@ export function buildInboundHistoryFromEntries(params: {
     if (entry.media?.length) {
       historyEntry.media = entry.media;
     }
+    if (entry.structuredContext?.length) {
+      historyEntry.structuredContext = entry.structuredContext;
+    }
     return historyEntry;
   });
 }

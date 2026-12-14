@@ -71,6 +71,35 @@ describe("Gateway index over Harness workspace files", () => {
     release = undefined;
   });
 
+  it("drops excluded notes once configured and keeps curated edits fresh", async () => {
+    const archiveDir = path.join(fixture.paths.memory, "archive");
+    const current = path.join(fixture.paths.memory, "current.md");
+    await fs.mkdir(archiveDir, { recursive: true });
+    await fs.writeFile(path.join(archiveDir, "old.md"), "generatedmarker only in archive");
+    await fs.writeFile(current, "canonicalmarker in memory");
+    const { manager: unscoped } = await createIndexedManager();
+    expect(await search(unscoped, "generatedmarker")).not.toEqual([]);
+
+    // Each step mirrors one unforced `openclaw memory index` run.
+    const cfg = createConfig({ excludePaths: ["memory/archive/**"] });
+    const index = async () => {
+      const manager = await fixture.getFreshManager(cfg, "cli", true);
+      await manager.sync({ reason: "cli" });
+      return manager;
+    };
+    const excluded = await index();
+    expect(await search(excluded, "generatedmarker")).toEqual([]);
+    expect((await search(excluded, "canonicalmarker")).map((hit) => hit.path)).toContain(
+      "memory/current.md",
+    );
+
+    await fs.writeFile(current, "refreshedmarker in memory");
+    const edited = await index();
+    expect((await search(edited, "refreshedmarker")).map((hit) => hit.path)).toContain(
+      "memory/current.md",
+    );
+  });
+
   async function registerHarness() {
     const gateway = fixture.paths.workspace;
     const harness = path.join(fixture.paths.root, "harness");
@@ -83,8 +112,10 @@ describe("Gateway index over Harness workspace files", () => {
     };
     const files: MemoryWorkspaceFiles = {
       assertCurrent() {},
-      async listFiles(_workspace, extraPaths, multimodal, skipped) {
-        return (await listMemoryFiles(harness, extraPaths, multimodal, skipped)).map(local);
+      async listFiles(_workspace, extraPaths, multimodal, skipped, excludePaths) {
+        return (await listMemoryFiles(harness, extraPaths, multimodal, skipped, excludePaths)).map(
+          local,
+        );
       },
       async inspectFile(file, _workspace, multimodal) {
         const entry = await buildFileEntry(remote(file), harness, multimodal);
@@ -391,6 +422,7 @@ describe("Gateway index over Harness workspace files", () => {
       await manager.sync({ reason: "initial", force: true });
       expect(changed).toBeTypeOf("function");
       expect(Object.keys(watchRequest!.settings).toSorted()).toEqual([
+        "excludePaths",
         "extraPaths",
         "multimodal",
         "sync",

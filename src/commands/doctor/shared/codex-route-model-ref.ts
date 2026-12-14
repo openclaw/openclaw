@@ -329,7 +329,7 @@ function providerCatalogModelMatches(
   return normalizeString(normalizedId) === normalizeString(modelId);
 }
 
-export function normalizeDefaultProviderModelRef(
+function normalizeDefaultProviderModelRef(
   modelRef: string,
   defaultProvider = DEFAULT_PROVIDER,
 ): string {
@@ -362,21 +362,6 @@ export function resolveImplicitDefaultAgentModelRef(cfg: OpenClawConfig, agentId
   return fallbackProvider
     ? normalizeProviderModelRef(fallbackProvider.provider, fallbackProvider.model)
     : LEGACY_IMPLICIT_PRIMARY_MODEL_REF;
-}
-
-export function agentUsesCodexRuntimeForCompaction(params: {
-  cfg: OpenClawConfig;
-  agent: unknown;
-  agentId?: string;
-  inheritedModelRef?: string;
-  env?: NodeJS.ProcessEnv;
-}): boolean {
-  return modelRefUsesCodexRuntime({
-    cfg: params.cfg,
-    modelRef: readAgentPrimaryModelRef(params.agent, params.inheritedModelRef),
-    agentId: params.agentId,
-    env: params.env,
-  });
 }
 
 export function parseCodexRouteModelRef(

@@ -18,6 +18,7 @@ import {
   claimOpenClawAgentDatabaseLease,
   releaseOpenClawAgentDatabaseLease,
 } from "../state/openclaw-agent-db-lease.js";
+import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
@@ -79,7 +80,8 @@ async function createHistoricalSharedStore() {
   database.exec("DROP TABLE session_participants;");
   database.exec(LEGACY_PARTICIPANTS_SCHEMA);
   sql`INSERT INTO session_participants VALUES (${store.scope.sessionKey}, 'human', 'person', 'profile', 3, 10, 20)`.run();
-  database.exec("PRAGMA user_version = 17; UPDATE schema_meta SET schema_version = 17;");
+  database.exec("PRAGMA user_version = 17;");
+  persistAgentSchemaMetadata(database, store.scope.defaultAgentId, 17);
   database.exec(`
       INSERT INTO cache_entries (scope, key, value_json, expires_at, updated_at)
         VALUES ('doctor', 'preserved', '{"ok":true}', 100, 1);

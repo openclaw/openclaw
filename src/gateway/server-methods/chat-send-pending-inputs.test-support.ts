@@ -69,6 +69,7 @@ export function useBrowserFollowupFixture() {
   return async function createBrowserFollowupFixture(
     options: {
       active?: boolean;
+      emptyTranscript?: boolean;
       sessionKey?: string;
       createdActor?: SessionCreatedActor;
       sandbox?: "required";
@@ -112,10 +113,13 @@ export function useBrowserFollowupFixture() {
       },
     });
     const authority = { assertCurrent() {}, authorize() {} };
-    const seedTranscript = () =>
-      appendTranscriptMessage(scope, {
-        message: { role: "user", content: "Keep working on the current task.", timestamp: 1 },
-      });
+    const seedTranscript = async () => {
+      if (!options.emptyTranscript) {
+        await appendTranscriptMessage(scope, {
+          message: { role: "user", content: "Keep working on the current task.", timestamp: 1 },
+        });
+      }
+    };
     if (memoryIncognito) {
       scope.storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: scope.agentId });
       await withSessionActorStorage(

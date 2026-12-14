@@ -271,6 +271,8 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
       expect.arrayContaining([ordinary.scope.sessionKey, waiter.scope.sessionKey]),
     );
     expect(await sweep()).toEqual([]);
+    await replaceSessionEntry(ordinary.target, { ...ordinary.entry, updatedAt: 200 });
+    expect(await sweep()).toEqual([]);
     const retained = await withPluginRuntimeGatewayRequestScope(
       { context, resolveGatewayContext, isWebchatConnect: () => false },
       () =>
@@ -285,6 +287,7 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
         pendingFinalDelivery: undefined,
       });
       expect(await sweep()).toContain(waiter.scope.sessionKey);
+      await replaceSessionEntry(ordinary.target, { ...ordinary.entry, updatedAt: 300 });
       expect(await sweep()).toEqual([waiter.scope.sessionKey]);
       expect(loadExactSessionEntry(waiter.target)?.entry.status).toBeUndefined();
     } finally {

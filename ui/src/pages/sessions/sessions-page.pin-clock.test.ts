@@ -32,8 +32,7 @@ async function mount(connection: Partial<ApplicationGatewaySnapshot>, awake = fa
   const context = createContext(gateway, createSessions());
   context.navigation.update({ sidebarEntries: entries(target, anchor) });
   const page = await createRenderedPage(context, result(awake), "all");
-  const order = () =>
-    [...page.querySelectorAll(".session-key-cell__primary")].map((el) => el.textContent);
+  const order = () => [...page.querySelectorAll(".session-row__title")].map((el) => el.textContent);
   return { page, order, emit, navigation: context.navigation };
 }
 
@@ -79,10 +78,8 @@ it("adopts a verified profile in place and keeps local edits live before the nex
   navigation.update({ sidebarEntries: entries(anchor, recent) });
   await page.updateComplete;
   expect(order()).toEqual(["Anchor", "Recent", "Archived", "Child", "Target"]);
-  expect(page.querySelector("thead [aria-sort='ascending']")?.textContent).toContain("Session");
-  expect(page.querySelector("tbody input:checked")?.getAttribute("aria-label")).toBe(
-    "Select session: Target",
-  );
+  expect([page.sortColumn, page.sortDir]).toEqual(["key", "asc"]);
+  expect([...page.selectedKeys]).toEqual([target.key]);
 });
 
 it.each([

@@ -734,6 +734,7 @@ struct ChatAttachmentTile: View {
             artifactId: self.tile.viewerID,
             thumbnail: preview,
             thumbnails: self.gallery.previews,
+            usesReducedThumbnails: true,
             load: { id in media[id].map(OpenClawChatLoadedMedia.data) })
     }
 

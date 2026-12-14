@@ -79,10 +79,6 @@ it.each<[string, Record<string, unknown>, "pro"?]>([
   ["pro mode", {}, "pro"],
   ["multi-agent", { multi_agent: { enabled: true } }],
   ["automatic truncation", { truncation: "auto" }],
-  [
-    "automatic compaction",
-    { context_management: [{ type: "compaction", compact_threshold: 1000 }] },
-  ],
 ])("leaves %s on request-level effort", (_name, extra, mode) => {
   expectUnchanged(next("high", extra, mode), initial(extra, mode));
 });

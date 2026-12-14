@@ -66,7 +66,7 @@ async function openRecoverableFile(
   state: RecoveryState,
   stateRoot: Root,
   selectedPath: string,
-  aggregateOverflow?: boolean,
+  advice?: { aggregateOverflow: boolean; inCanonical?: boolean },
 ) {
   const selected = state.current();
   if (
@@ -82,7 +82,7 @@ async function openRecoverableFile(
       "Recovery requires an unstaged guest checkpoint; existing receipts were preserved",
     );
   }
-  if ((await state.canonicalPaths()).has(selectedPath)) {
+  if (advice?.inCanonical ?? (await state.canonicalPaths()).has(selectedPath)) {
     throw new Error("Cannot relocate a source file already admitted to the canonical workspace");
   }
   const source = path.relative(stateRoot.rootReal, selected.projection_path) + "/" + selectedPath;
@@ -90,7 +90,7 @@ async function openRecoverableFile(
   try {
     if (
       file.stat.size <= MAX_RECONCILIATION_FILE_BYTES &&
-      (file.stat.size === 0 || !(aggregateOverflow ?? (await hasAggregateOverflow(state))))
+      (file.stat.size === 0 || !(advice?.aggregateOverflow ?? (await hasAggregateOverflow(state))))
     ) {
       throw new Error(
         "Selected file does not exceed the 64 MiB limit and no aggregate overflow requires recovery",
@@ -107,7 +107,7 @@ async function openRecoverableFile(
 export async function describeLocalWorkspaceRecovery(
   error: Error,
   owner: LocalWorkspaceOwner,
-  state: RecoveryState,
+  state: RecoveryState & Pick<ReturnType<typeof projectionOperations>, "oversizedFileIsCanonical">,
 ): Promise<Error> {
   const paths = workspaceSizeRecoveryPaths(error);
   for (const candidate of paths) {
@@ -117,13 +117,12 @@ export async function describeLocalWorkspaceRecovery(
         symlinks: "reject",
         hardlinks: "reject",
       });
-      const file = await openRecoverableFile(
-        owner,
-        state,
-        stateRoot,
-        selectedPath,
-        error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX),
-      );
+      // The scan already had the accepted tree and the host index. Explicit recovery
+      // still verifies live path membership before it moves any bytes.
+      const file = await openRecoverableFile(owner, state, stateRoot, selectedPath, {
+        aggregateOverflow: error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX),
+        inCanonical: state.oversizedFileIsCanonical(selectedPath),
+      });
       await file[Symbol.asyncDispose]();
       state.current();
       return new Error(

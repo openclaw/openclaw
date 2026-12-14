@@ -16,7 +16,7 @@ import {
 } from "../infra/sqlite-worker-contract.js";
 import { stopAgentDatabaseWalMaintenance } from "./openclaw-agent-db-close.js";
 import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
-import { closeOpenClawAgentDatabaseByPath } from "./openclaw-agent-db-lifecycle.js";
+import { closeAgentDatabaseByPathWithReceipt } from "./openclaw-agent-db-lifecycle.js";
 import type {
   AgentDatabaseFileExecutionIdentity,
   AgentDatabaseOperations,
@@ -80,6 +80,7 @@ function closeAgentDatabaseExecution({
   releaseSharedBorrow: () => void;
 }): SqliteWorkerCloseReceipt | undefined {
   let checkpoint: SqliteWalCheckpointSnapshot | undefined;
+  let checkpointIncomplete = false;
   const errors = collectSynchronousErrors(
     [
       ...releasePreparations,
@@ -99,7 +100,9 @@ function closeAgentDatabaseExecution({
           }
         });
         try {
-          closeOpenClawAgentDatabaseByPath(database.path, database.agentId);
+          checkpointIncomplete =
+            closeAgentDatabaseByPathWithReceipt(database.path, database.agentId) ===
+            "checkpoint-incomplete";
         } finally {
           stopObserving();
         }
@@ -117,6 +120,7 @@ function closeAgentDatabaseExecution({
         canonicalPath: identity.nativeLocation,
       },
       incarnation: identity.incarnation,
+      ...(checkpointIncomplete ? { checkpointIncomplete: true } : {}),
       ...(checkpoint ? { checkpoint } : {}),
     };
   }

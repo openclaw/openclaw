@@ -11,6 +11,7 @@ import {
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { beginPostgresReadOnlyTransaction } from "../../infra/postgres-sync/transaction.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { WorkerTaskChannel } from "../../infra/worker-task-server.js";
@@ -118,8 +119,13 @@ function* readSessionTranscriptSearch(
   const limit = sessionTranscriptSearchLimit(params.limit);
   // Shared databases hold multiple logical agents. Filter before LIMIT;
   // reserved global/unknown sentinels retain their store-wide scope.
-  const db = getNodeSqliteKysely<DB>(database.db);
-  const postgres = isPostgresSqlConnection(database.db);
+  const connection = database.db;
+  const db = getNodeSqliteKysely<DB>(connection);
+  const postgres = isPostgresSqlConnection(connection);
+  using _ =
+    filtered && postgres
+      ? { [Symbol.dispose]: beginPostgresReadOnlyTransaction(connection) }
+      : null;
   type PageQuery<Row> = Compilable<Row> & {
     limit(count: number): PageQuery<Row>;
     offset(count: number): PageQuery<Row>;

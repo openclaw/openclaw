@@ -7,7 +7,7 @@ import { EditorView, type DecorationSet } from "@codemirror/view";
 export function composerAtomicEditing(
   readRanges: (state: EditorState) => DecorationSet,
   before: RegExp | undefined,
-  after: RegExp,
+  after: RegExp | undefined,
   canEdit: () => boolean,
 ) {
   // Typing straight against an atomic chip inserts the protocol's boundary
@@ -101,7 +101,7 @@ export function composerAtomicEditing(
             });
           }
           if (
-            after.test(
+            after?.test(
               transaction.newDoc.sliceString(to, Math.min(transaction.newDoc.length, to + 2)),
             )
           ) {

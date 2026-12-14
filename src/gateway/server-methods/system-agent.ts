@@ -14,6 +14,8 @@ import {
   validateSystemAgentSetupVerifyParams,
   type SystemAgentChatQuestion,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
+import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -40,7 +42,6 @@ import {
   createSystemAgentTranscriptStore,
   readTranscriptTailAsync,
 } from "../../system-agent/transcript-store.js";
-import { resolveUserPath } from "../../utils.js";
 import { WizardSession } from "../../wizard/session.js";
 import {
   authenticatedProfileUnavailableError,
@@ -70,7 +71,7 @@ import {
   verifyGatewaySetupInference,
 } from "./system-agent-execution.js";
 import { resolveSystemAgentSessionOwnerKey } from "./system-agent-session-owner.js";
-import { startSetupActivationWizard } from "./system-agent-setup-wizard.js";
+import { runSetupActivation, startSetupActivationWizard } from "./system-agent-setup-wizard.js";
 import { withSystemAgentTemplateRequests } from "./system-agent-templates.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
@@ -257,75 +258,32 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     "openclaw.setup.prepare.start",
     validateSystemAgentSetupAuthStartParams,
     async (request) => {
-      const { params } = request;
+      const { sessionId, ...activation } = request.params;
       await startGatewayWizard({
         request,
-        sessionId: params.sessionId,
+        sessionId,
         createSession: (assertCurrent) =>
           new WizardSession(
             async (prompter, signal, runnerSession) => {
-              await runSystemAgentGatewayTask(async () => {
-                const [{ prepareAuthChoiceLoadedPluginProvider }, setupShared, authConfig] =
-                  await Promise.all([
-                    import("../../plugins/provider-auth-choice.js"),
-                    import("../../wizard/setup.shared.js"),
-                    import("../../plugins/provider-auth-config.js"),
-                  ]);
-                const snapshot = await setupShared.readSetupConfigFileSnapshot();
-                if (!snapshot.valid) {
-                  throw new Error(
-                    "Config is invalid. Run `openclaw doctor` before preparing a model.",
-                  );
-                }
-                // Match the classic wizard: mutate the authored shape, not runtimeConfig,
-                // so setup never writes resolved runtime defaults into openclaw.json.
-                const baseConfig = snapshot.exists ? snapshot.sourceConfig : {};
-                const workspaceDir = params.workspace?.trim()
-                  ? resolveUserPath(params.workspace.trim())
-                  : undefined;
-                const prepared = await prepareAuthChoiceLoadedPluginProvider(
-                  {
-                    authChoice: params.authChoice,
-                    ...(params.agentId ? { agentId: params.agentId } : {}),
-                    config: baseConfig,
-                    prompter,
-                    runtime: createSystemAgentGatewayRuntime(),
-                    setDefaultModel: false,
-                    preserveExistingDefaultModel: true,
-                    ...(workspaceDir ? { workspaceDir } : {}),
-                    signal,
-                    isRemote: true,
-                    beforePersistentEffect: () => {
-                      signal.throwIfAborted();
-                      assertCurrent();
-                      runnerSession.lockCancellationForPreparation();
-                    },
-                  },
-                  (result) => result,
-                );
-                if (!prepared || prepared.retrySelection) {
-                  throw new Error(
-                    `Provider setup resolution failed for "${params.authChoice}". Run \`openclaw doctor --fix\`, restart the Gateway, and try again.`,
-                  );
-                }
-                signal.throwIfAborted();
-                assertCurrent();
-                runnerSession.lockCancellation();
-                await prepared.persistAuthProfiles();
-                await authConfig.writeProviderAuthConfig({
-                  config: baseConfig,
-                  configSnapshot: snapshot,
-                  configPatch: authConfig.createProviderAuthConfigPatch(
-                    baseConfig,
-                    prepared.config,
-                  ),
-                  credentialsSaved: prepared.authProfiles.length > 0,
-                  writeOptions: { allowConfigSizeDrop: false, assertCurrent },
-                });
-                if (prepared.agentModelOverride) {
-                  runnerSession.setPreparedModelRef(prepared.agentModelOverride);
-                }
+              const { readSetupConfigFileSnapshot } = await import("../../wizard/setup.shared.js");
+              const snapshot = await readSetupConfigFileSnapshot();
+              const before = snapshot.exists ? snapshot.sourceConfig : {};
+              const modelRef = await runSetupActivation({
+                activation: { ...activation, kind: "provider-auth", selectModel: false },
+                prompter,
+                signal,
+                runnerSession,
+                assertCurrent,
               });
+              if (
+                !before.models?.providers?.[modelRef.split("/", 1)[0]!] ||
+                !resolveNativeModelPrimary(
+                  before,
+                  activation.agentId ?? resolveDefaultAgentId(before),
+                )
+              ) {
+                runnerSession.setPreparedModelRef(modelRef);
+              }
             },
             { timeoutMs: PROVIDER_PREPARE_SESSION_TIMEOUT_MS },
           ),

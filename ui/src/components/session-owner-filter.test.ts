@@ -1,8 +1,10 @@
 /* @vitest-environment jsdom */
 
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { makeBootRecord } from "../app/bootstrap.test-support.ts";
 import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import type { SessionListSnapshot } from "../lib/sessions/session-capability.ts";
@@ -117,6 +119,104 @@ describe("sidebar owner filter", () => {
     Object.assign(gateway, { connectionRevision: 1 });
     update({ selfUser: undefined }, "wss://two.example/ws");
     expectOwner(host, null);
+  });
+
+  it("honors an explicit choice while a team profile is unresolved without changing the returning profile's preference", () => {
+    storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("profile-ada"));
+    const { gateway, filter, update, host } = fixture({ selfUser: undefined });
+    const hello = {
+      type: "hello-ok",
+      protocol: 4,
+      auth: { role: "operator", scopes: ["operator.read"] },
+      policy: { hasMultipleSessionSharingIdentities: true },
+    } satisfies NonNullable<ApplicationGatewaySnapshot["hello"]>;
+    update({ hello });
+    expect(filter.awaitingProfile).toBe(true);
+    filter.set(null);
+    expect(filter.awaitingProfile).toBe(false);
+    expectOwner(host, null);
+    expect(saved()).toEqual(choice("profile-ada"));
+    update({ hello: { ...hello, features: { methods: ["sessions.catalog.list"] } } });
+    expect(filter.awaitingProfile).toBe(false);
+    Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
+    update({ hello: { ...hello } });
+    expect(filter.awaitingProfile).toBe(true);
+    update({ selfUser: { id: "profile-ada" } });
+    expect(filter.awaitingProfile).toBe(false);
+    expectOwner(host, "profile-ada");
+  });
+
+  it("filters to the boot record's profile for this account until users.self resolves", () => {
+    storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("profile-ada"));
+    storeSidebarSessionOwnerFilter(gatewayUrl, "profile-bo", choice("profile-bo"));
+    const scope = gatewayCredentialScope(gatewayUrl);
+    const rememberProfile = (profileId: string | null) =>
+      localStorage.setItem(
+        `openclaw.control.bootRecord.v1:${scope}`,
+        JSON.stringify(makeBootRecord(scope, { recoveryScope: "scope-ada", profileId })),
+      );
+    const hello = {
+      type: "hello-ok",
+      protocol: 4,
+      auth: { role: "operator", scopes: ["operator.read"] },
+      policy: { hasMultipleSessionSharingIdentities: true },
+    } satisfies NonNullable<ApplicationGatewaySnapshot["hello"]>;
+    const page = (recoveryScope: string) =>
+      fixture({ hello: { ...hello, auth: { ...hello.auth, recoveryScope } }, selfUser: undefined });
+    rememberProfile("profile-ada");
+
+    const returning = page("scope-ada");
+    expect(returning.filter.awaitingProfile).toBe(false);
+    expectOwner(returning.host, "profile-ada");
+    // A transport drop before users.self answers keeps the remembered profile.
+    returning.update({ phase: "reconnecting" });
+    expectOwner(returning.host, "profile-ada");
+    returning.update({ phase: "connected" });
+    returning.filter.set(null);
+    expectOwner(returning.host, null);
+    expect(saved()).toEqual(choice("profile-ada"));
+    // A different resolved person replaces the remembered profile and its rows.
+    returning.update({ selfUser: { id: "profile-bo" } });
+    expectOwner(returning.host, "profile-bo");
+    returning.disconnect();
+
+    // A profileless answer outlives a later reconnect hello; the stale profile does not return.
+    const profileless = page("scope-ada");
+    expectOwner(profileless.host, "profile-ada");
+    profileless.update({ selfUser: null });
+    rememberProfile(null);
+    profileless.update({ selfUser: undefined });
+    expect(profileless.filter.selfUserId).toBeUndefined();
+    expect(profileless.filter.awaitingProfile).toBe(true);
+    profileless.disconnect();
+    rememberProfile("profile-ada");
+
+    // Another account, or one last identified as profileless, has nothing to remember.
+    const otherAccount = page("scope-cy");
+    expect(otherAccount.filter.awaitingProfile).toBe(true);
+    expectOwner(otherAccount.host, null);
+    otherAccount.update({ phase: "reconnecting" });
+    expect(otherAccount.filter.awaitingProfile).toBe(true);
+    otherAccount.update({ phase: "connected", selfUser: null });
+    expect(otherAccount.filter.awaitingProfile).toBe(false);
+    otherAccount.disconnect();
+    rememberProfile(null);
+    expect(page("scope-ada").filter.awaitingProfile).toBe(true);
+  });
+
+  it("keeps a choice made before the first identification once the profile resolves", () => {
+    storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("profile-ada"));
+    const hello = {
+      type: "hello-ok",
+      protocol: 4,
+      auth: { role: "operator", scopes: ["operator.read"] },
+      policy: { hasMultipleSessionSharingIdentities: true },
+    } satisfies NonNullable<ApplicationGatewaySnapshot["hello"]>;
+    const { filter, update, host } = fixture({ hello, selfUser: undefined });
+    filter.set("profile-sam");
+    update({ selfUser: { id: "profile-ada" } });
+    expectOwner(host, "profile-sam");
+    expect(saved()).toEqual(choice("profile-ada"));
   });
 
   it.each(["no query change", "replacement profile", "disconnected host"])(

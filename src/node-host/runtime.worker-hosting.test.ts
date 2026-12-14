@@ -1,7 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND } from "../infra/node-commands.js";
+import { setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import type { NodeHostClient } from "./client.js";
 import { NodeWorkerContainerContextMismatchError } from "./node-worker-container-lifecycle.js";
@@ -59,6 +63,7 @@ vi.mock("./plugin-node-host.js", async (importOriginal) => ({
 vi.mock("./skills.js", () => ({ scanNodeHostedSkills: vi.fn(() => []) }));
 
 const client = { request: vi.fn(async () => ({})) } as unknown as NodeHostClient;
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterEach(cleanup));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -111,6 +116,16 @@ function configThatRejectsModelAccess(workerRuns: {
 
 describe("node-host worker manifest", () => {
   it("captures MCP permission when a launch arrives before queued command dispatch", async () => {
+    const capture = createDiagnosticLogRecordCapture();
+    setLoggerOverride({
+      level: "debug",
+      consoleLevel: "silent",
+      file: path.join(tempDirs.make("worker-launch-ingress-"), "node.log"),
+    });
+    onTestFinished(() => {
+      capture.cleanup();
+      setLoggerOverride(null);
+    });
     const prepared = await prepareNodeHostRuntime({
       config: {
         nodeHost: {
@@ -130,6 +145,7 @@ describe("node-host worker manifest", () => {
         id: "queued",
         nodeId: "worker",
         command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+        idempotencyKey: "launch-queued",
       };
       runtime.setLocalMcpAllowed(true);
       const pending = runtime.invoke(launch);
@@ -141,6 +157,19 @@ describe("node-host worker manifest", () => {
       const contexts = mocks.handleInvoke.mock.calls.map((call) => call[4]);
       expect(contexts.map((ctx) => ctx?.localMcp?.signal.aborted)).toEqual([true, false]);
       expect(contexts.map((ctx) => ctx?.signal?.aborted)).toEqual([false, false]);
+      await capture.flush();
+      expect(
+        capture.records
+          .filter((record) => record.message === "Worker launch phase")
+          .map((record) => record.attributes),
+      ).toEqual(
+        ["queued", "fresh"].map((invokeId) => ({
+          subsystem: "node/worker",
+          phase: "rpc-received",
+          invokeId,
+          launchId: "launch-queued",
+        })),
+      );
     } finally {
       await runtime.close();
     }

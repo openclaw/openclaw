@@ -384,10 +384,11 @@ async function withProof(
   script: { handle: ModelHandler; release?: () => void },
   label: string,
   run: (client: ProofClient) => Promise<void>,
+  onEvent?: Parameters<Awaited<ReturnType<typeof createSubagentStopFixture>>["start"]>[0],
 ) {
   const model = await startScriptedModel(script.handle);
   const { state, start } = await createSubagentStopFixture(label, model.url);
-  const gateway = await start();
+  const gateway = await start(onEvent);
   await gateway.server.startupSettled;
   try {
     await run(gateway.client);
@@ -411,6 +412,78 @@ function owedControllerInputs(runId: string) {
 
 afterEach(async () => {
   await resetSubagentRegistryForTests({ persist: false });
+});
+
+it.each([
+  { kind: "duplicate", finding: "The shipment arrives Friday.", expected: undefined },
+  {
+    kind: "correction",
+    finding: "The carrier corrected the arrival date to Monday.",
+    expected: "Correction: The shipment arrives Monday.",
+  },
+])("handles a late successful child with a $kind", async ({ kind, finding, expected }) => {
+  const task = "Hold the original carrier check until the parent has answered.";
+  const initialAnswer = "The shipment arrives Friday.";
+  const release = createDeferred();
+  const spawned = createDeferred<ChildReceipt>();
+  const finalMessages: string[] = [];
+  let parentRequests = 0;
+  const label = `subagent-late-success-${kind}`;
+  const parentRunId = `${label}-parent`;
+  const sessionKey = `agent:main:${parentRunId}`;
+  const handle: ModelHandler = async (body, _request, response, sequence) => {
+    const { spawn, reply } = modelActions(response, sequence);
+    if (!body.includes(parentPrompt)) {
+      if (!body.includes(task)) {
+        return false;
+      }
+      await release.promise;
+      return reply(finding);
+    }
+    if (body.includes("A completed subagent task is ready for parent review.")) {
+      expect(body).toContain(initialAnswer);
+      expect(body).toContain(finding);
+      const offersSilence = body.includes("this result changes nothing they need to know");
+      return reply(expected ?? (offersSilence ? "NO_REPLY" : "The original check also finished."));
+    }
+    if (++parentRequests === 1) {
+      return spawn(task);
+    }
+    const [child] = spawnReceipts(body);
+    if (!child) {
+      throw new Error("Parent did not retain the original child spawn receipt");
+    }
+    spawned.resolve(child);
+    return reply(initialAnswer);
+  };
+
+  await withProof(
+    { handle, release: release.resolve },
+    label,
+    async (client) => {
+      await startParentTurn(client, parentRunId);
+      const child = await spawned.promise;
+      await waitForAgent(client, parentRunId);
+      await vi.waitFor(() => expect(finalMessages).toEqual([initialAnswer]));
+      release.resolve();
+      await waitForAgent(client, child.runId);
+      await waitForRun(child.runId, (row) => row.delivery?.status === "delivered");
+      expect(finalMessages).toEqual(expected ? [initialAnswer, expected] : [initialAnswer]);
+    },
+    (event) => {
+      if (event.event !== "chat") {
+        return;
+      }
+      const payload = event.payload as {
+        sessionKey?: string;
+        state?: string;
+        message?: { content?: Array<{ text?: string }> };
+      };
+      if (payload.sessionKey === sessionKey && payload.state === "final" && payload.message) {
+        finalMessages.push(payload.message.content?.map((part) => part.text ?? "").join("") ?? "");
+      }
+    },
+  );
 });
 
 it.each(["active", "paused", "delete", "stop"] as const)(

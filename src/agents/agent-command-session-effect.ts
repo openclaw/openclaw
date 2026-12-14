@@ -44,6 +44,7 @@ export async function beginAgentCommandSessionEffect(params: {
   // Reset marks its mutation before interrupting work. An aborted run must not
   // queue behind that mutation or reset would wait on the run holding the queue.
   return await beginSessionEffect({
+    producer: "agent-command",
     agentId: sessionAgentId,
     scope: storePath ?? `agent:${sessionAgentId}`,
     isSettling: opts.isTerminalOutcomeObserved,

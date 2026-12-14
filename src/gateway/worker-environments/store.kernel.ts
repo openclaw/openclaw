@@ -36,6 +36,7 @@ import {
 import { ensureWorkerEnvironmentStoreSchema } from "./store-schema.js";
 import { createWorkerEnvironmentTransitionOps } from "./store-transitions.js";
 import {
+  assertWorkerProfileSnapshot,
   normalizeCredentialHash,
   normalizeExpiry,
   normalizeSessionId,
@@ -55,6 +56,7 @@ export function createWorkerEnvironmentStoreKernel(
   ensureWorkerEnvironmentStoreSchema(database);
   const db = database.db;
   const createIntent = (input: WorkerEnvironmentIntentInput): WorkerEnvironmentRecord => {
+    assertWorkerProfileSnapshot(input.profileSnapshot);
     const environmentId = requireWorkerEnvironmentString(input.environmentId, "id");
     const provisionSource =
       input.provisionSource === undefined

@@ -2,15 +2,10 @@ import {
   PROVIDER_DEFERRED_TOOL_NAMES,
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
+  PROVIDER_STATE_SOURCE,
 } from "@openclaw/ai/provider-types";
-import {
-  isAnthropicServerToolClearingEnabled,
-  isCompactionReplayCheckpoint,
-  resolveCompactionReplayEligibility,
-  stripCompactionReplayCheckpoint,
-} from "@openclaw/ai/transports";
+import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
-import type { ContextEngineInfo } from "../../../context-engine/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
@@ -20,9 +15,11 @@ import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
+import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
+import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
 import { configuredModelSupportsNativeVideo } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
@@ -30,11 +27,16 @@ import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { AgentSession, SessionManager, SettingsManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withPreparedSessionCapabilityRead } from "../../subagents/spawn/subagent-session-store.js";
 import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
 import { hasNonzeroUsage, normalizeUsage } from "../../usage.js";
 import { isRunnerAbortError } from "../abort.js";
-import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
+import {
+  isCacheTtlEligibleProvider,
+  readLastCacheTtlTimestamp,
+  resolvePromptCacheLifetimeMs,
+} from "../cache-ttl.js";
 import {
   applyExtraParamsToAgent,
   resolveAgentTransportOverride,
@@ -116,6 +118,7 @@ export async function settleEmbeddedAttemptStream(input: {
   cache: {
     getObservation?: () => PromptCacheRequestObservation | undefined;
     retention: PromptCacheRetention;
+    promptCacheTtl: unknown;
   };
   shouldFlushForContextEngine: boolean;
 }) {
@@ -235,15 +238,30 @@ export async function settleEmbeddedAttemptStream(input: {
       { provider: attempt.provider, modelId: attempt.modelId },
       attempt.promptCacheKeepWarm,
     );
+    const lastCacheTouchAt = resolvePromptCacheTouchTimestamp({
+      lastCallUsage,
+      assistantTimestamp: usageAssistant?.timestamp,
+      fallbackLastCacheTouchAt,
+    });
+    const cacheLifetimeMs =
+      lastCacheTouchAt === null || compactionOccurredThisAttempt
+        ? undefined
+        : resolvePromptCacheLifetimeMs({
+            model: attempt.model,
+            route: { provider: attempt.provider, model: attempt.modelId },
+            readBranch: () => sessionManager[sessionManagerReadTranscriptBranch](),
+            retention: input.cache.retention,
+            promptCacheTtl: input.cache.promptCacheTtl,
+          });
     const promptCache = buildContextEnginePromptCacheInfo({
       retention: input.cache.retention,
       lastCallUsage,
       observation: input.cache.getObservation?.(),
-      lastCacheTouchAt: resolvePromptCacheTouchTimestamp({
-        lastCallUsage,
-        assistantTimestamp: usageAssistant?.timestamp,
-        fallbackLastCacheTouchAt,
-      }),
+      lastCacheTouchAt,
+      expiresAt:
+        lastCacheTouchAt !== null && cacheLifetimeMs !== undefined
+          ? lastCacheTouchAt + cacheLifetimeMs
+          : undefined,
     });
     return {
       compactionOccurredThisAttempt,
@@ -350,7 +368,6 @@ export async function settleEmbeddedAttemptStream(input: {
 export async function prepareEmbeddedAttemptTransport(input: {
   assertCronRootCurrent?: () => void;
   attempt: EmbeddedRunAttemptParams;
-  contextEngineInfo?: ContextEngineInfo;
   session: AgentSession;
   settingsManager: SettingsManager;
   providerThinkingLevel: ProviderThinkLevel | undefined;
@@ -364,7 +381,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
   sandboxSessionKey: string;
   sandbox?: SandboxContext | null;
   codeModeControlsEnabled: boolean;
-  /** Hidden catalog entries that a direct call hydrates in this run (directory or on-demand). */
+  preparedRequesterPolicy: NativeWebSearchToolPolicyParams["preparedRequesterPolicy"];
+  /** Hidden catalog entries that a direct call hydrates in this run. */
   getDeferredToolEntries?: () => readonly { name: string }[] | undefined;
   providerPromptState: {
     state: ProviderPromptState;
@@ -422,10 +440,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     ...(attempt.provider === "openai" && attempt.cyberAccessProgram !== undefined
       ? { accessPrograms: { cyber: attempt.cyberAccessProgram } }
       : {}),
-    // Memory extraction must see the original history, not a provider summary.
-    ...(attempt.trigger === "memory"
-      ? { anthropicServerCompaction: false, responsesServerCompaction: false }
-      : {}),
   };
   const selectedAuth = attempt.runtimePlan?.auth;
   const auth = selectedAuth?.selectedAuthMode
@@ -451,14 +465,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       agentDir: input.agentDir,
       auth,
     });
-  const ownsCompaction = input.contextEngineInfo?.ownsCompaction === true;
-  const suppressResponsesCompaction =
-    attempt.model.api === "openai-responses" &&
-    (attempt.trigger === "memory" ||
-      (ownsCompaction && resolvedExtraParams.responsesServerCompaction !== true));
-  const effectiveExtraParams = suppressResponsesCompaction
-    ? { ...resolvedExtraParams, responsesServerCompaction: false, responsesCompactEndpoint: false }
-    : resolvedExtraParams;
+  const effectiveExtraParams = resolvedExtraParams;
   const assertAccessCurrent = await prepareEmbeddedAccessProgramGuard(
     attempt,
     effectiveExtraParams,
@@ -499,7 +506,17 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
-    (messages) => messages,
+    // A cached reply is sent once: its prompt items after the history take no cache checkpoint.
+    attempt.sessionForkRequest?.cachedReply
+      ? (messages) => {
+          const historyEnd = messages.findLastIndex((message) => message.role === "assistant");
+          return messages.map((message, index) =>
+            index > historyEnd && message.role === "user"
+              ? { ...message, cacheCheckpoint: false as const }
+              : message,
+          );
+        }
+      : (messages) => messages,
     async ({ context, ...provider }) => {
       assertRunCurrent?.();
       const prepared = await materializeProviderContext({
@@ -551,6 +568,10 @@ export async function prepareEmbeddedAttemptTransport(input: {
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
       ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
       ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),
+      // A fork continues from its source's last response, so it reads the source's own prefix.
+      ...(attempt.sessionForkRequest?.pin?.sessionId
+        ? { [PROVIDER_STATE_SOURCE]: attempt.sessionForkRequest.pin.sessionId }
+        : {}),
       ...(attempt.sessionForkRequest?.cachePrewarm ? { cachePrewarm: true as const } : {}),
     };
     // Async payload preparation outlives stream admission; managed fetch rechecks Access at egress.
@@ -566,6 +587,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
     streamFn: session.agent.streamFn,
     ...input.providerPromptState,
+    persistent: attempt.thinkLevel === "persistent",
+    readBranch: () => session.sessionManager[sessionManagerReadTranscriptBranch](),
     transformPayload: createAttemptModelRequestTransformer(attempt, input.sessionAgentId),
     ...(sessionFork
       ? {
@@ -618,7 +641,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     sandboxToolPolicy: input.sandbox?.tools,
     messageProvider: attempt.messageProvider ?? attempt.messageChannel,
     agentAccountId: attempt.agentAccountId,
-    groupId: attempt.groupId,
+    preparedRequesterPolicy: input.preparedRequesterPolicy,
     groupChannel: attempt.groupChannel,
     groupSpace: attempt.groupSpace,
     spawnedBy: attempt.spawnedBy,
@@ -628,6 +651,36 @@ export async function prepareEmbeddedAttemptTransport(input: {
     senderE164: attempt.senderE164,
   };
 
+  const policyModel = await applyAccountModelServiceTiers({
+    model: attempt.model,
+    runtime,
+    profileId,
+    credential,
+    route: attempt.runtimePlan?.auth.modelRoute,
+  });
+  if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
+    session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
+      session.agent.streamFn,
+      (model, observation) =>
+        !input.abortSignal.aborted &&
+        recordServiceTier({
+          modelId: model.id,
+          runtimeId: "openclaw",
+          api: model.api,
+          baseUrl: model.baseUrl,
+          ...observation,
+        }),
+      {
+        runId: attempt.runId,
+        sessionId: attempt.sessionId,
+        authScope: input.agentDir,
+        accountRoute: selectedCredential.identityKey,
+      },
+      policyModel.compat && "supportedServiceTiers" in policyModel.compat
+        ? policyModel.compat.supportedServiceTiers
+        : undefined,
+    );
+  }
   const { nativeWebSearchAllowedByToolPolicy } = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
@@ -638,7 +691,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       input.providerThinkingLevel,
       input.sessionAgentId,
       input.workspaceDir,
-      attempt.model,
+      policyModel,
       input.agentDir,
       resolvedTransport,
       {
@@ -689,47 +742,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
   // Agent turns carry no credential, and provider wrappers classify auth from
   // options.apiKey (for example Anthropic OAuth identity), so attach it outermost.
   session.agent.streamFn = wrapApiKey(session.agent.streamFn);
-  if (suppressResponsesCompaction) {
-    // Checkpoints already stored by older builds must not replace the engine's selection.
-    session.agent.streamFn = wrapStreamFnWithMessageTransform(session.agent.streamFn, (messages) =>
-      messages.some(
-        (message) =>
-          message.role === "assistant" && isCompactionReplayCheckpoint(message.providerReplay),
-      )
-        ? messages.map((message) =>
-            message.role === "assistant" ? stripCompactionReplayCheckpoint(message) : message,
-          )
-        : messages,
-    );
-  }
-  if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
-    session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
-      session.agent.streamFn,
-      (model, observation) =>
-        !input.abortSignal.aborted &&
-        recordServiceTier({
-          modelId: model.id,
-          runtimeId: "openclaw",
-          api: model.api,
-          baseUrl: model.baseUrl,
-          ...observation,
-        }),
-      {
-        runId: attempt.runId,
-        sessionId: attempt.sessionId,
-        authScope: input.agentDir,
-        accountRoute: selectedCredential.identityKey,
-      },
-    );
-  }
   return {
     serverToolClearingEnabled,
-    compactionReplayEnabled:
-      !suppressResponsesCompaction &&
-      resolveCompactionReplayEligibility(attempt.model, {
-        extraParams: effectiveExtraParams,
-        apiKey: transportApiKey,
-      }),
     effectiveAgentTransport,
     effectiveExtraParams,
     effectivePromptCacheRetention,

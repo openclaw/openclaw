@@ -2,7 +2,6 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerTranscriptCommitParams } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { WorkerTranscriptCommitApplication } from "./transcript-commit.js";
 
@@ -24,9 +23,7 @@ async function createFixture() {
     import("./transcript-commit.fixture.test-support.js"),
     import("../../config/io.js"),
   ]);
-  let cfg: OpenClawConfig = {};
-  const f = await fixtures.createTranscriptCommitFixture(() => cfg);
-  cfg = { ...f.cfg, session: { mainKey: "main", store: f.storePath } };
+  const f = await fixtures.createTranscriptCommitFixture();
   return {
     store: f.ledgerStore,
     identity: f.owner.identity,

@@ -111,7 +111,7 @@ async function run(turnCount: number) {
           prepared: {
             sessionRuntime: {
               agentSession: { activeSession },
-              contextGuards: { checkMidTurnPrecheck: noop, recordCacheTouch: noop },
+              contextGuards: { observeRequestPressure: async () => 0, recordCacheTouch: noop },
               isOpenAIResponsesApi: true,
               state: { systemPromptText: "Synthetic prompt" },
               transcriptPolicy: {},
@@ -134,7 +134,6 @@ async function run(turnCount: number) {
         } as unknown as EmbeddedAttemptExecutionPhaseInput;
         owner.installEmbeddedAttemptStreamGuards(input, {
           onRejectedProviderReplayRepaired: () => assert.fail("unexpected repair"),
-          isToolBoundarySafe: () => false,
           onIdleTimeout: (error) => {
             throw error;
           },

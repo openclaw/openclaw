@@ -1,6 +1,7 @@
 import { createMemo, createSignal, lazy, Loading, Show } from "solid-js";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
+import { ComposerLibrarySession } from "../composer-library-session.ts";
 import { ChatComposerPlusMenuBody } from "./chat-composer-plus-menu-body.tsx";
 import type {
   ChatComposerPlusMenuBodyProps,
@@ -77,8 +78,8 @@ export function ChatComposerPlusMenuContent(props: ChatComposerPlusMenuBodyProps
         {(initialize) => (
           <Loading>
             <ChatComposerCapabilityInitializer
-              initialize={(create) => {
-                initialize()(create);
+              initialize={(Host) => {
+                initialize()(() => new Host(ComposerLibrarySession));
                 refreshCapability((revision) => revision + 1);
                 if (props.readMenu().overlay.open) {
                   props.menu.capabilityMenu?.read()?.onLoadSkills();

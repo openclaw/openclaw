@@ -15,6 +15,7 @@ test("explains how to correct an unreadable one-time schedule without changing s
   try {
     const job = {
       name: "one-time schedule",
+      agentId: "main",
       schedule: { kind: "every", everyMs: 60_000 },
       payload: { kind: "systemEvent", text: "synthetic schedule fixture" },
     };

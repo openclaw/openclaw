@@ -144,13 +144,28 @@ export function firstIncompleteReleaseStep(steps) {
     : undefined;
 }
 
+// Release-branch Q parsers require `aggregates` on every row, so a cancelled
+// job there can only be granted through the frozen `cancelledStep` selector.
 function hasUnmatchableLegacySelectors(waiver) {
   return (
     waiver.aggregates !== undefined &&
     (waiver.aggregates.length > 0 ||
-      waiver.cancelledStep !== undefined ||
       waiver.evidence !== undefined ||
       waiver.testFailures !== undefined)
+  );
+}
+
+function matchesLegacyOutcome(waiver, job) {
+  if (waiver.aggregates === undefined) {
+    return true;
+  }
+  if (waiver.cancelledStep === undefined) {
+    return job?.status === "completed" && job.conclusion === "failure";
+  }
+  return (
+    job?.status === "completed" &&
+    job.conclusion === "cancelled" &&
+    waiver.cancelledStep === (job.firstIncompleteStep ?? firstIncompleteReleaseStep(job.steps))
   );
 }
 
@@ -183,27 +198,11 @@ export function isWaived(
       // Frozen v1 rows keep their original failure-only scope. Do not convert
       // evidence-bound or aggregate exceptions into unconditional grants.
       !hasUnmatchableLegacySelectors(waiver) &&
-      (waiver.aggregates === undefined ||
-        (job?.status === "completed" && job.conclusion === "failure")) &&
+      matchesLegacyOutcome(waiver, job) &&
       (waiver.step === undefined ||
         (job?.status === "completed" &&
           job.conclusion !== "success" &&
           waiver.step === (job.firstIncompleteStep ?? firstIncompleteReleaseStep(job.steps)))),
-  );
-}
-
-// Any grant for this child, including job- or step-scoped ones, means the
-// operator expects prior evidence to be reused rather than rerun.
-export function hasChildRoleWaiver(
-  { targetVersion, targetSha, childRole },
-  waivers = RELEASE_VALIDATION_WAIVERS,
-) {
-  return waivers.some(
-    (waiver) =>
-      !waiver.qualificationExemption &&
-      waiver.targetVersion === targetVersion &&
-      (waiver.targetSha === undefined || waiver.targetSha === targetSha) &&
-      waiver.childRole === childRole,
   );
 }
 

@@ -6,6 +6,7 @@ import type {
 import { defaultTreeAdapter, html, parse, type DefaultTreeAdapterTypes } from "parse5";
 import { Errored, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
+import { derivedRemoteSandboxOrigin } from "../../../components/board/board-widget-error.tsx";
 import { resolveSandboxHostUrl } from "../../../components/sandbox-host.ts";
 import { registerBoardEnglish } from "../../../i18n/locales/en-board.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -93,6 +94,7 @@ type HtmlPreviewProps = {
   html: string;
   sourceIdentity: string;
   sessionFileSource?: SessionFileSource;
+  assetBaseUrl?: string;
   title: string;
   embedSandboxMode: EmbedSandboxMode;
 };
@@ -104,6 +106,7 @@ type PreviewBinding = {
   html: string;
   sourceIdentity: string;
   sessionFileSource?: SessionFileSource;
+  assetBaseUrl?: string;
   cspMode?: EmbedSandboxMode;
 };
 
@@ -137,6 +140,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         candidate.generation === getCanvasWidgetFrameConnectionGeneration() &&
         candidate.html === host.html &&
         candidate.sourceIdentity === host.sourceIdentity &&
+        candidate.assetBaseUrl === host.assetBaseUrl &&
         (candidate.cspMode === undefined || candidate.cspMode === host.embedSandboxMode) &&
         candidate.sessionFileSource?.sessionKey === host.sessionFileSource?.sessionKey &&
         candidate.sessionFileSource?.agentId === host.sessionFileSource?.agentId &&
@@ -164,13 +168,14 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
           retry(),
           facts.hasAuthoredCsp ? props.embedSandboxMode : undefined,
           facts.hasAuthoredCsp && facts.hasRelativeAssets,
+          props.assetBaseUrl,
         ] as const;
       },
       { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
     );
 
-    const ErrorNotice = (notice: { message: string }) => (
-      <div class="chat-html-preview__error" role="alert">
+    const ErrorNotice = (notice: { message: string; hint?: boolean }) => (
+      <div class="chat-html-preview__error" role="alert" style={{ "flex-wrap": "wrap" }}>
         {notice.message}
         <button
           class="btn btn--sm"
@@ -182,12 +187,19 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         >
           {t("common.retry")}
         </button>
+        <Show when={notice.hint}>
+          <details style={{ "flex-basis": "100%" }}>
+            <summary>{t("board.widget.moreInfo")}</summary>
+            <p>{t("board.widget.sandboxUnreachableHint")}</p>
+          </details>
+        </Show>
       </div>
     );
 
     // The keyed branches pass plain identity values and own all transport presentation state.
     const renderFrame = (preview: PreviewView, mode: EmbedSandboxMode) => {
       const [frameError, setFrameError] = createSignal("");
+      const [unreachable, setUnreachable] = createSignal(false);
       const [rendered, setRendered] = createSignal(false);
       const [omittedAssets, setOmittedAssets] = createSignal(preview.preparedCsp?.omitted ?? 0);
       const generation = ++frameGeneration;
@@ -233,13 +245,23 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
                 : prepareHtmlPreviewLinks(preview.binding.html, allowScripts);
             }
             let content = prepareHtmlPreviewLinks(preview.document.html, allowScripts);
-            if (source) {
+            const assetBaseUrl = preview.binding.assetBaseUrl;
+            const readAssets = source
+              ? (refs: string[]) =>
+                  preview.binding.client.request<SessionsFilesAssetsResult>(
+                    "sessions.files.assets",
+                    { ...source, refs },
+                  )
+              : assetBaseUrl
+                ? async (refs: string[]) =>
+                    (
+                      await import("./chat-html-preview-gateway-assets.ts")
+                    ).readGatewayDocumentAssets(assetBaseUrl, refs, signal)
+                : undefined;
+            if (readAssets) {
               const prepared = await prepareHtmlPreviewAssets(content, allowScripts, (refs) => {
                 ensureCurrent();
-                return preview.binding.client.request<SessionsFilesAssetsResult>(
-                  "sessions.files.assets",
-                  { ...source, refs },
-                );
+                return readAssets(refs);
               });
               ensureCurrent();
               setOmittedAssets(prepared.omitted);
@@ -255,7 +277,15 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
           },
           onError: fail,
           // A failed frame stays terminal until Retry or a mode change.
-          onReadyTimeout: () => fail(new Error(t("board.widget.sandboxUnavailable"))),
+          onReadyTimeout: () => {
+            fail(new Error(t("board.widget.sandboxUnavailable")));
+            setUnreachable(
+              derivedRemoteSandboxOrigin(
+                preview.preparedCsp?.sandboxPath ? preview.preparedCsp : preview.document,
+                preview.origin,
+              ),
+            );
+          },
         });
         sandboxHost = transport;
         const stopMessages = listen(window, "message", (event) => {
@@ -276,7 +306,10 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         };
       });
       return (
-        <Show when={!frameError()} fallback={<ErrorNotice message={frameError()} />}>
+        <Show
+          when={!frameError()}
+          fallback={<ErrorNotice message={frameError()} hint={unreachable()} />}
+        >
           <Show when={preview.preparedCsp?.status === "unsupported"}>
             <div class="file-view__save-notice" role="status">
               {t("chat.detailPanel.cspPreviewUnsupported")}
@@ -317,6 +350,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         html: input[0],
         sourceIdentity: input[1],
         sessionFileSource: host.sessionFileSource && { ...host.sessionFileSource },
+        assetBaseUrl: input[12],
         generation: input[8],
         cspMode: input[10],
       };
@@ -426,6 +460,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
       html: { default: "", attribute: false },
       sourceIdentity: { default: "" },
       sessionFileSource: { default: undefined, attribute: false },
+      assetBaseUrl: { default: undefined, attribute: false },
       title: { default: "" },
       embedSandboxMode: { default: "scripts" },
     },

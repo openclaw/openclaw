@@ -12,6 +12,7 @@ import {
   stopProtocolClients,
   type Connection,
 } from "./protocol-client.test-support.js";
+import { getGatewaySessionMessageSubscriptionCoordinator } from "./session-subscriptions.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -220,4 +221,29 @@ it("does not release held requests when async hello acceptance retires its socke
   expect(onHello).toHaveBeenCalledOnce();
   expect(replacement.frames.map((frame) => frame.method)).toEqual(["connect"]);
   expect(client.hasPendingRequests).toBe(false);
+});
+
+it("keeps a bundled subscription's response window when hello holds its dispatch", async () => {
+  const { client, connection } = startProtocolHarness({
+    handshake: { mode: "require-challenge", timeoutMs: 30_000 },
+  });
+  receiveConnectChallenge(connection);
+  const key = "agent:main:selected";
+  const initialHistory = {
+    ok: true as const,
+    payload: { messages: [{ role: "assistant", content: "Saved reply" }] },
+  };
+  const pending = getGatewaySessionMessageSubscriptionCoordinator(client)
+    .acquire(key, { initialHistory: { limit: 24 } })
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(connection.frames.map((frame) => frame.method)).toEqual(["connect"]);
+  receiveHello(connection);
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(connection.frames.map((frame) => frame.method)).toEqual([
+    "connect",
+    "sessions.messages.subscribe",
+  ]);
+  respond(connection, lastFrame(connection).id, { key, initialHistory });
+  await expect(pending).resolves.toMatchObject({ key, initialHistory });
 });

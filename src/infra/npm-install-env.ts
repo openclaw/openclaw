@@ -162,6 +162,7 @@ function readNpmGlobalConfigPath(env: NodeJS.ProcessEnv, scope: NpmConfigScope):
   try {
     const raw = runNpmConfigProbe({
       args: ["config", "get", "globalconfig"],
+      cwd: scope.npmConfigCwd?.trim() || tryProcessCwd() || undefined,
       env: createNpmConfigPathProbeEnv(env, scope),
       timeoutMs: 2_000,
     }).trim();

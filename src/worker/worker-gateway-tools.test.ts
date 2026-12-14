@@ -7,7 +7,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { toToolDefinitions } from "../agents/agent-tool-definition-adapter.js";
 import { readInstalledSkill } from "../agents/installed-skill-catalog.js";
 import { prepareCoreToolPolicy } from "../agents/prepared-tool-surface.js";
-import { getToolContractFailureCode } from "../agents/tool-contract-error.js";
+import { getToolContractFailure } from "../agents/tool-contract-error.js";
 import { ToolSearchRuntime } from "../agents/tool-search-runtime.js";
 import {
   createToolSearchCatalogRef,
@@ -236,6 +236,6 @@ it("preserves remote failures through Tool Search while validating successful re
     response({ content: [], details: { status: "error", error: message } }, "malformed-success"),
   );
   const failure = await runtime.callValue("sessions_send", {}).catch((error: unknown) => error);
-  expect(getToolContractFailureCode(failure)).toBe("output_contract");
+  expect(getToolContractFailure(failure)?.code).toBe("output_contract");
   expect(client.invokeGatewayTool).toHaveBeenCalledTimes(3);
 });

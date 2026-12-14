@@ -61,6 +61,10 @@ of all workers. Startup logging never requests new worker samples.
 - Configure the log file path and level via `~/.openclaw/openclaw.json`: `logging.file`, `logging.level`.
 - The file format is one JSON object per line.
 
+Update and config previews print their diagnostics to the terminal without
+writing file logs. CLI argument and Gateway startup refusal messages also stay
+visible on the terminal.
+
 Default-directory safety checks, file writes, and rotation run in a lazily started worker, preserving queued record
 order without blocking the Gateway main thread on filesystem checks. Normal
 shutdown drains queued writes; forced process exit retains a synchronous rescue
@@ -342,6 +346,10 @@ the CLI and Control UI), console output, diagnostic/support bundles, and remote
 or OTLP export. Each output redacts independently; direct reads of the file do
 not. Protect raw log files like the agent/state databases and review them before
 sharing.
+
+The built-in bare Telegram-token detector preserves the account/resource portion
+of recognized AWS ARNs. This is not a general redaction exemption:
+configured regexes and explicitly registered secret values still mask matching ARNs.
 
 Tool arguments, tool results, and session transcripts are not secret-masked.
 This includes source-code output and direct reads of `.env` files. Tool payloads

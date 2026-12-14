@@ -72,6 +72,7 @@ export type PreparedAgentRunUserTurn = {
   inputProvenance?: InputProvenance;
   recorder?: UserTurnTranscriptRecorder;
   requesterOrigin?: RequesterOrigin;
+  runtimePolicySessionKey?: string;
   senderIsOwner: boolean;
   suppressPromptPersistence: boolean;
   releaseProcessingAbortObserver?: () => void;
@@ -366,7 +367,6 @@ export async function prepareAgentRunUserTurn(params: {
       const input: UserTurnInput = {
         subagentCompletions: params.subagentCompletions,
         ...(params.privateCompletion ||
-        peerDelivery?.delivery.returnedResult?.hideInput === true ||
         isCompletionReportInputProvenance(params.inputProvenance) ||
         isSubagentCoordinationInputProvenance(params.inputProvenance)
           ? { display: false as const }
@@ -506,6 +506,10 @@ export async function prepareAgentRunUserTurn(params: {
       ...(recorder ? { recorder } : {}),
       senderIsOwner,
       requesterOrigin,
+      runtimePolicySessionKey:
+        caller?.sessionKey === params.resolvedSessionKey
+          ? caller?.runtimePolicySessionKey
+          : undefined,
       suppressPromptPersistence,
     };
   } catch (error) {

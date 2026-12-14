@@ -62,7 +62,9 @@ export function buildOpenAICompatibleReplayPolicy(
 export function buildStrictAnthropicReplayPolicy(
   options: {
     dropThinkingBlocks?: boolean;
+    /** @deprecated Ignored. Runtime context always stays in history. */
     appendOnlyRuntimeContext?: boolean;
+    /** @deprecated Ignored. Transports choose prompt-update roles. */
     inHistorySystemUpdates?: boolean;
     sanitizeToolCallIds?: boolean;
     preserveNativeAnthropicToolUseIds?: boolean;
@@ -81,16 +83,10 @@ export function buildStrictAnthropicReplayPolicy(
         }
       : {}),
     preserveSignatures: true,
-    // Retained carriers are the host default; only an explicit provider opt-out disables them,
-    // and in-history system updates always need them.
-    ...(options.inHistorySystemUpdates
-      ? { appendOnlyRuntimeContext: true, inHistorySystemUpdates: true }
-      : options.appendOnlyRuntimeContext === false
-        ? { appendOnlyRuntimeContext: false }
-        : {}),
     repairToolUseResultPairing: true,
     validateAnthropicTurns: true,
     allowSyntheticToolResults: true,
+    supportsTurnInstructionReferences: true,
     ...(options.dropThinkingBlocks ? { dropThinkingBlocks: true } : {}),
   };
 }
@@ -99,20 +95,22 @@ export function buildStrictAnthropicReplayPolicy(
 export function buildAnthropicReplayPolicyForModel(
   _modelId?: string,
   _model?: Pick<ProviderRuntimeModel, "params">,
-  inHistorySystemUpdates = false,
+  /** @deprecated Ignored. Transports choose prompt-update roles. */
+  _inHistorySystemUpdates = false,
 ): ProviderReplayPolicy {
   // Stored thinking replays as stored; the API strips what a model does not read.
-  return buildStrictAnthropicReplayPolicy({ inHistorySystemUpdates });
+  return buildStrictAnthropicReplayPolicy();
 }
 
 /** @deprecated Anthropic-family provider replay helper; prefer provider-local replay hooks. */
 export function buildNativeAnthropicReplayPolicyForModel(
   modelId?: string,
   model?: Pick<ProviderRuntimeModel, "params">,
-  inHistorySystemUpdates = false,
+  /** @deprecated Ignored. Transports choose prompt-update roles. */
+  _inHistorySystemUpdates = false,
 ): ProviderReplayPolicy {
   return {
-    ...buildAnthropicReplayPolicyForModel(modelId, model, inHistorySystemUpdates),
+    ...buildAnthropicReplayPolicyForModel(modelId, model),
     preserveNativeAnthropicToolUseIds: true,
   };
 }
@@ -124,7 +122,7 @@ export function buildHybridAnthropicOrOpenAIReplayPolicy(
   _options: { anthropicModelDropThinkingBlocks?: boolean } = {},
 ): ProviderReplayPolicy | undefined {
   if (ctx.modelApi === "anthropic-messages" || ctx.modelApi === "bedrock-converse-stream") {
-    return buildStrictAnthropicReplayPolicy({ inHistorySystemUpdates: ctx.inHistorySystemUpdates });
+    return buildStrictAnthropicReplayPolicy();
   }
 
   return buildOpenAICompatibleReplayPolicy(ctx.modelApi, { modelId: ctx.modelId });
@@ -147,8 +145,7 @@ function markGoogleTurnOrderingMarker(sessionState: ProviderReplaySessionState):
 /** @deprecated Google provider replay helper; prefer provider-local replay hooks. */
 export function buildGoogleGeminiReplayPolicy(): ProviderReplayPolicy {
   return {
-    // Managed explicit caching projects the current volatile system suffix here.
-    appendOnlyRuntimeContext: false,
+    preserveSignedThinkingBeforeCompaction: true,
     sanitizeMode: "full",
     sanitizeToolCallIds: true,
     toolCallIdMode: "strict",
@@ -178,6 +175,8 @@ export function buildPassthroughGeminiSanitizingReplayPolicy(
           sanitizeThoughtSignatures: {
             allowBase64Only: true,
             includeCamelCase: true,
+            // Stored history must replay the encrypted reasoning the previous run sent.
+            keepEncryptedReasoningDetails: true,
           },
         }
       : {}),

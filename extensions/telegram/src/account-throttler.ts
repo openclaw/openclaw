@@ -223,15 +223,65 @@ type TelegramApiPayload = {
   message_thread_id?: unknown;
 };
 type QueuedApiRequest<T> = {
+  budget: GroupCallBudget;
   run: () => Promise<T>;
+  skip: ((waitMs: number, reason: string) => T) | undefined;
   resolve: (value: T) => void;
   reject: (err: unknown) => void;
 };
+
+// Telegram documents 20 new messages per minute in a group. Edits and other
+// chat calls get their own budget of the same size (the reported edit cap).
+// Both windows roll: a fixed refill admits up to twice the limit across a
+// refill boundary, which Telegram answers with a whole-bot 429.
+const TELEGRAM_GROUP_CALLS_PER_WINDOW = 20;
+const TELEGRAM_GROUP_WINDOW_MS = 60_000;
+type GroupCallBudget = "messages" | "edits";
+
+function resolveGroupCallBudget(method: string): GroupCallBudget {
+  return isMessageDeliveryMethod(method) ? "messages" : "edits";
+}
+
+// A call ages out a full window after it settles: Telegram may count a slow
+// upload when it finishes rather than when the request started.
+class RollingCallWindow {
+  #calls: Array<{ settledAtMs?: number }> = [];
+
+  waitMs(nowMs: number): number {
+    this.#calls = this.#calls.filter(
+      ({ settledAtMs }) =>
+        settledAtMs === undefined || settledAtMs + TELEGRAM_GROUP_WINDOW_MS > nowMs,
+    );
+    if (this.#calls.length < TELEGRAM_GROUP_CALLS_PER_WINDOW) {
+      return 0;
+    }
+    const countedAtMs = this.#calls
+      .map(({ settledAtMs }) => settledAtMs ?? nowMs)
+      .toSorted((a, b) => a - b);
+    const freedAtMs =
+      countedAtMs[this.#calls.length - TELEGRAM_GROUP_CALLS_PER_WINDOW]! + TELEGRAM_GROUP_WINDOW_MS;
+    return Math.max(1, freedAtMs - nowMs);
+  }
+
+  record(): () => void {
+    const call: { settledAtMs?: number } = {};
+    this.#calls.push(call);
+    return () => {
+      call.settledAtMs ??= Date.now();
+    };
+  }
+}
 
 class GroupRequestScheduler {
   private readonly lanes = new Map<string, Array<QueuedApiRequest<unknown>>>();
   // Live iteration visits newly appended lanes before wrapping to the first lane.
   private laneCursor = this.lanes.entries();
+  private readonly windows: Record<GroupCallBudget, RollingCallWindow> = {
+    messages: new RollingCallWindow(),
+    edits: new RollingCallWindow(),
+  };
+  private readonly retirement = new AbortController();
+  private wakeBlockedDrain: (() => void) | undefined;
   private pendingPriority = 0;
   private running = false;
   private actionTail = Promise.resolve();
@@ -301,6 +351,7 @@ class GroupRequestScheduler {
       return;
     }
     this.retiredReason = reason;
+    this.retirement.abort();
     for (const request of this.pendingActions) {
       request.reject(reason);
     }
@@ -329,23 +380,34 @@ class GroupRequestScheduler {
     }
   }
 
+  /** Counts a call leaving for Telegram against its rolling group budget; call the result when it settles. */
+  noteDispatched(method: string): () => void {
+    return this.windows[resolveGroupCallBudget(method)].record();
+  }
+
   enqueue<T>(
     laneKey: string,
+    method: string,
     run: () => Promise<T>,
-    replaceable: { skip: () => T } | undefined,
+    replaceable: { skip: (waitMs: number, reason: string) => T } | undefined,
   ): Promise<T> {
     if (this.retiredReason) {
       return Promise.reject(this.retiredReason);
     }
     // Replaceable updates never queue behind pending replies; the next update carries their content.
     if (replaceable && this.pendingPriority > 0) {
-      return Promise.resolve(replaceable.skip());
+      return Promise.resolve(replaceable.skip(1_000, "yielded to a pending reply"));
     }
     return new Promise<T>((resolve, reject) => {
       const request: QueuedApiRequest<unknown> = {
+        budget: resolveGroupCallBudget(method),
         run: replaceable
-          ? async () => (this.pendingPriority > 0 ? replaceable.skip() : await run())
+          ? async () =>
+              this.pendingPriority > 0
+                ? replaceable.skip(1_000, "yielded to a pending reply")
+                : await run()
           : run,
+        skip: replaceable?.skip,
         resolve: resolve as (value: unknown) => void,
         reject,
       };
@@ -355,6 +417,7 @@ class GroupRequestScheduler {
       } else {
         this.lanes.set(laneKey, [request]);
       }
+      this.wakeBlockedDrain?.();
       this.start();
     });
   }
@@ -370,9 +433,18 @@ class GroupRequestScheduler {
   private async drain(): Promise<void> {
     try {
       while (true) {
-        const request = this.takeNext();
-        if (!request) {
+        const next = this.takeNext(Date.now());
+        if (!next) {
           return;
+        }
+        if (!next.request) {
+          await this.sleepUntilBudgetOrEnqueue(next.waitMs);
+          continue;
+        }
+        const { request, waitMs } = next;
+        if (waitMs > 0 && request.skip) {
+          request.resolve(request.skip(waitMs, "group budget wait"));
+          continue;
         }
         try {
           request.resolve(await request.run());
@@ -385,21 +457,52 @@ class GroupRequestScheduler {
     }
   }
 
-  private takeNext(): QueuedApiRequest<unknown> | undefined {
-    while (this.lanes.size > 0) {
+  private async sleepUntilBudgetOrEnqueue(waitMs: number): Promise<void> {
+    const wake = new AbortController();
+    this.wakeBlockedDrain = () => wake.abort();
+    try {
+      await sleepWithAbort(waitMs, AbortSignal.any([this.retirement.signal, wake.signal]));
+    } catch {
+      // Retirement or new work: re-scan the lanes.
+    } finally {
+      this.wakeBlockedDrain = undefined;
+    }
+  }
+
+  /**
+   * Takes the next lane head, round-robin, whose budget allows it now; a
+   * replaceable head is taken anyway and skips. Lane order is preserved, and
+   * a head waiting on one budget never holds back calls on the other.
+   */
+  private takeNext(
+    nowMs: number,
+  ):
+    | { request: QueuedApiRequest<unknown>; waitMs: number }
+    | { request?: undefined; waitMs: number }
+    | undefined {
+    let blockedWaitMs = Number.POSITIVE_INFINITY;
+    let blockedLanes = 0;
+    while (this.lanes.size > blockedLanes) {
       const next = this.laneCursor.next();
       if (next.done) {
         this.laneCursor = this.lanes.entries();
         continue;
       }
       const [laneKey, queue] = next.value;
-      const request = queue.shift();
-      if (request) {
-        return request;
+      const request = queue[0];
+      if (!request) {
+        this.lanes.delete(laneKey);
+        continue;
       }
-      this.lanes.delete(laneKey);
+      const waitMs = this.windows[request.budget].waitMs(nowMs);
+      if (waitMs <= 0 || request.skip) {
+        queue.shift();
+        return { request, waitMs };
+      }
+      blockedLanes += 1;
+      blockedWaitMs = Math.min(blockedWaitMs, waitMs);
     }
-    return undefined;
+    return this.lanes.size > 0 ? { waitMs: blockedWaitMs } : undefined;
   }
 }
 
@@ -409,11 +512,15 @@ function readPayload(payload: unknown): TelegramApiPayload | undefined {
   return payload && typeof payload === "object" ? (payload as TelegramApiPayload) : undefined;
 }
 
+function isMessageDeliveryMethod(method: string): boolean {
+  return method.startsWith("send") || method.startsWith("copy") || method.startsWith("forward");
+}
+
 function readMessageDeliveryResult(
   method: string,
   result: unknown,
 ): { messageThreadId: number | undefined } | undefined {
-  if (!method.startsWith("send") && !method.startsWith("copy") && !method.startsWith("forward")) {
+  if (!isMessageDeliveryMethod(method)) {
     return undefined;
   }
   const values = Array.isArray(result) ? result : [result];
@@ -544,9 +651,10 @@ function createTelegramAccountThrottler(
       const laneKey = resolveForumLaneKey(apiPayload);
       return scheduler.enqueue(
         laneKey,
+        method,
         () => baseThrottler(prev, method, payload, signal),
         replaceable
-          ? { skip: () => skippedFloodResponse(1_000, "yielded to a pending reply", true) }
+          ? { skip: (waitMs, reason) => skippedFloodResponse(waitMs, reason, true) }
           : undefined,
       );
     };
@@ -559,16 +667,28 @@ function createTelegramAccountThrottler(
     const callerScope = requestScopes.getStore();
     const replaceable = method === "sendChatAction" || callerScope?.replaceable === true;
     const scope = replaceable ? { ...callerScope, replaceable: true as const } : callerScope;
+    const apiPayload = readPayload(payload);
+    const groupChatKey = apiPayload ? resolveGroupChatKey(apiPayload) : undefined;
+    const budgetedScheduler =
+      groupChatKey && method !== "sendChatAction" ? getScheduler(groupChatKey) : undefined;
+    const network: TelegramApiCall = budgetedScheduler
+      ? async (networkMethod, networkPayload, networkSignal) => {
+          const settle = budgetedScheduler.noteDispatched(networkMethod);
+          try {
+            return await prev(networkMethod, networkPayload, networkSignal);
+          } finally {
+            settle();
+          }
+        }
+      : prev;
     // Waiting and retry policy runs outside the queues; admission runs at the network edge.
-    const admitted = admitAtNetwork(floodGate, scope, prev);
+    const admitted = admitAtNetwork(floodGate, scope, network);
     const send = callThroughFloodGate(
       floodGate,
       replaceable,
       (queuedMethod, queuedPayload, queuedSignal) =>
         scheduleRequest(replaceable)(admitted, queuedMethod, queuedPayload, queuedSignal),
     );
-    const apiPayload = readPayload(payload);
-    const groupChatKey = apiPayload ? resolveGroupChatKey(apiPayload) : undefined;
     const request =
       replaceable || !groupChatKey
         ? send(method, payload, signal)

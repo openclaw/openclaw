@@ -73,9 +73,17 @@ export function createApplicationUpdateOverlays(
     updateFailureReportNotice: null,
     updateRun: null,
     updateRunAcknowledged: false,
+    updateRunRestartScheduled: false,
+    updateRunLive: false,
     controlUiRefreshRequired: false,
   };
   let disposed = false;
+  // The restarting phase begins while the old Gateway still serves. Only the connection that
+  // first saw the run before that phase can tell; any later connection, including one that
+  // republishes or refetches earlier progress, cannot. Every disconnect advances the serial,
+  // so a read records its run and connection.
+  let connectionSerial = 0;
+  let lastRead: { runId: string; connection: number; early: boolean } | null = null;
   let activeClient = gateway.snapshot.client;
   let activeHello = gateway.snapshot.hello;
   let connectedSource: NonNullable<typeof activeClient> | null = null;
@@ -187,6 +195,16 @@ export function createApplicationUpdateOverlays(
       updateRunning: updateRequestRunning || snapshot.updateRun?.status === "running" || applying,
       updateReconciliationPending:
         runId !== null && (!snapshot.updateRun || snapshot.updateRun.status === "running"),
+      updateRunLive:
+        lastRead?.runId === snapshot.updateRun?.runId && lastRead?.connection === connectionSerial,
+    };
+    snapshot = {
+      ...snapshot,
+      updateRunRestartScheduled:
+        snapshot.updateRunLive &&
+        lastRead?.early === true &&
+        snapshot.updateRun?.status === "running" &&
+        snapshot.updateRun.phase === "restarting",
     };
     if (applying) {
       setCurrentFailure(null);
@@ -247,6 +265,15 @@ export function createApplicationUpdateOverlays(
       invalidateFailureReport();
     }
     runId = run.runId;
+    // Early: the first read preceded the restart phase and every read since used this connection.
+    lastRead = {
+      runId: run.runId,
+      connection: connectionSerial,
+      early:
+        lastRead?.runId === run.runId
+          ? lastRead.early && lastRead.connection === connectionSerial
+          : run.phase !== "restarting",
+    };
     updateAttempt = null;
     setCurrentFailure(failure);
     snapshot = {
@@ -443,6 +470,7 @@ export function createApplicationUpdateOverlays(
     activeHello = next.hello;
     connectedSource = nextConnectedSource;
     if (connectedSourceChanged) {
+      connectionSerial++;
       updateFailureReporter.invalidate();
       snapshot = { ...snapshot, updateFailureReportBusy: false, updateStatusRefreshing: false };
       if (

@@ -15,6 +15,7 @@ import {
   chromiumExecutablePath,
   createChatLayoutBrowser,
   expectFiniteRect,
+  expectNoHorizontalOverflow,
   getBoundingBox,
   getRect,
   readUiCss,
@@ -317,16 +318,6 @@ async function openSessionRailFixture(width: number, height: number) {
     await closeBrowserPage(page);
     throw error;
   }
-}
-
-async function expectNoHorizontalOverflow(page: Page) {
-  const metrics = await page.evaluate(() => ({
-    body: document.body.scrollWidth,
-    html: document.documentElement.scrollWidth,
-    viewport: window.innerWidth,
-  }));
-  expect(metrics.html).toBeLessThanOrEqual(metrics.viewport + 1);
-  expect(metrics.body).toBeLessThanOrEqual(metrics.viewport + 1);
 }
 
 describeBrowserLayout.concurrent("chat responsive browser layout", () => {

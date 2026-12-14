@@ -10,7 +10,6 @@ import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
 import type { Receipt } from "./mutation-contract.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
-import type { StoreState } from "./stores-contract.js";
 import { splitsPair } from "./text-window.js";
 import {
   COMPACT_SNIPPET_CHARS,
@@ -320,7 +319,7 @@ const leanLookup = (o: LookupOutput): Static<typeof LeanLookupOutput> => ({
   ...(o.redirectedFrom ? { redirectedFrom: o.redirectedFrom } : {}),
 });
 
-// knowledge_timeline / knowledge_chronicle_*
+// knowledge_timeline
 type Item = ChronicleOutput["items"][number];
 const temporalRow = (r: Item["record"]): PageRowValue =>
   pageRow({ ...r, valid: true, hash: r.hash });
@@ -417,23 +416,12 @@ function leanOntology(o: OntologyOutput): Static<typeof LeanOntologyOutput> {
 }
 
 // knowledge_status
-type StatusFull = {
-  vault: string;
-  agent: string;
-  store: Static<typeof StoreState>;
-  scope: string;
-  writesEnabled: boolean;
-  records: number;
-  ontologyFingerprint: string;
-  issues: number;
-  message?: string;
-};
+type StatusFull = Static<typeof contract.operations.status.direct.output>;
 const leanStatus = (o: StatusFull): Static<typeof LeanStatusOutput> => ({
   vault: o.vault,
   agent: o.agent,
   store: o.store,
-  // Private is the default scope; only a conversation scope is called out.
-  ...(o.scope === "private" ? {} : { scope: o.scope }),
+  scope: o.scope,
   writesEnabled: o.writesEnabled,
   records: o.records,
   ontologyFingerprint: o.ontologyFingerprint,
@@ -586,8 +574,8 @@ export function leanToolResults(
     lookup: agentLimit(project(h.lookup, leanLookup)),
     timeline: project(h.timeline, leanChronicle),
     chronicle_day: project(h.chronicle_day, leanChronicle),
-    chronicle_since: project(h.chronicle_since, leanChronicle),
     chronicle_last_seen: project(h.chronicle_last_seen, leanLastSeen),
+    chronicle_since: project(h.chronicle_since, leanChronicle),
     ontology: project(h.ontology, leanOntology),
     status: project(h.status, leanStatus),
     verify: project(h.verify, leanVerify),

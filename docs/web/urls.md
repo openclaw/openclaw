@@ -364,7 +364,9 @@ temporary-unavailable response; retrying reads the current publication.
 ### Revocation and older links
 
 **Disable public access** stops anonymous reads through the normal thread URL.
-Re-enabling publication makes that same URL readable again. Resetting, replacing,
+Re-enabling publication makes that same URL readable again. Manual context clears
+(`/new`, `/reset`, and `sessions.reset`) end publication until you enable public
+access again. Automatic daily and idle rollovers retain publication. Replacing,
 forking, or deleting a session does not transfer its publication to a new
 instance. Disabling access cannot recall copies already downloaded by readers.
 

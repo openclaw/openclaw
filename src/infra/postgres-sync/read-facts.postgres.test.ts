@@ -197,7 +197,7 @@ describe.skipIf(!connection)("PostgreSQL admitted read facts", () => {
         readModelContextNavigationPages({
           database: agent.writer,
           sessionId: "cache-session",
-          generation: "generation",
+          version: { generation: "generation", rawSeq: 0, updatedAt: 1 },
           through: 0,
           maxEvents: 1,
           readRows: () => {

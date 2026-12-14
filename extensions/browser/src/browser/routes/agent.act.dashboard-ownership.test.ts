@@ -75,11 +75,17 @@ vi.mock("../pw-session-connection.js", async (importOriginal) => ({
 // mock-isolation: Select synthetic action modules without loading a live browser connection.
 vi.mock("../pw-ai-module.js", () => ({
   getPwAiModule: async () => {
+    const currentDocument = {
+      getCurrentHistoryUrlViaPlaywright: async (
+        opts: Parameters<typeof import("../pw-session-connection.js").getPageForTargetId>[0],
+      ) => (await (await import("../pw-session-connection.js")).getPageForTargetId(opts)).url(),
+    };
     if (suite.mode === "transfers") {
       await transferPreparation.module();
       return {
         ...(await import("../pw-tools-core.interactions.content.js")),
         ...(await import("../pw-tools-core.downloads.js")),
+        ...currentDocument,
       };
     }
     if (suite.mode === "state") {
@@ -88,11 +94,13 @@ vi.mock("../pw-ai-module.js", () => ({
         ...(await import("../pw-tools-core.storage.js")),
         ...(await import("../pw-session-actions.js")),
         getPageForTargetId: sessionMocks().getPageForTargetId,
+        ...currentDocument,
       };
     }
     return {
       ...(await import("../pw-tools-core.interactions.execution.js")),
       ...(await import("../pw-tools-core.snapshot.js")),
+      ...currentDocument,
     };
   },
 }));

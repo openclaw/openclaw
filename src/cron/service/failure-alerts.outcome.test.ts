@@ -184,6 +184,80 @@ describe("cron failure alert outcome write-back", () => {
     },
   );
 
+  it.each([
+    ["execution", "not-delivered"],
+    ["execution", "delivered"],
+    ["execution", "unknown"],
+    ["delivery", "not-delivered"],
+    ["delivery", "delivered"],
+    ["delivery", "unknown"],
+  ] as const)(
+    "retries only confirmed non-delivery after %s failure and %s alert",
+    async (failure, initialStatus) => {
+      const store = fixtures.makeStorePath();
+      let now = dueAt;
+      let deliveryStatus = initialStatus;
+      const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
+      job.agentId = "main";
+      job.owner = { agentId: "main", sessionKey: "agent:main:owner" };
+      job.delivery = {
+        mode: failure === "delivery" ? "webhook" : "none",
+        to: "https://primary.example.test",
+        failureDestination: { mode: "webhook", to: "https://alerts.example.test" },
+      };
+      const send = vi.fn<SendCronFailureAlert>(async (params) => {
+        await params.onDeliverySettled({
+          status: deliveryStatus,
+          delivered: deliveryStatus === "unknown" ? undefined : deliveryStatus === "delivered",
+        });
+      });
+      const state = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => now,
+        sendCronFailureAlert: send,
+      });
+      state.deps.runCronFailureRepair = vi.fn();
+      await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+      for (let run = 0; run < 4; run++) {
+        if (run === 2 && initialStatus === "not-delivered") {
+          deliveryStatus = "delivered";
+        }
+        const current = (await loadCronStore(store.storePath)).jobs[0]!;
+        await finalizeCompletedCronRunOutcomes(state, [
+          {
+            jobId: job.id,
+            job: current,
+            activeJobMarker: markCronJobActive(job.id),
+            ...authorCronRunCompletion(
+              current,
+              failure === "execution"
+                ? { status: "error", error: "same execution failure" }
+                : {
+                    status: "ok",
+                    delivered: false,
+                    deliveryAttempted: true,
+                    deliveryError: "same delivery rejection",
+                  },
+            ),
+            startedAt: now,
+            endedAt: now + 10,
+          },
+        ]);
+        await Promise.all(send.mock.results.map((result) => result.value));
+        const attempts = initialStatus === "not-delivered" ? Math.min(run + 1, 3) : 1;
+        expect(send).toHaveBeenCalledTimes(attempts);
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
+          initialStatus === "not-delivered" ? 1 : 0,
+        );
+        expect(state.deps.runCronFailureRepair).not.toHaveBeenCalled();
+        expect((await loadCronStore(store.storePath)).jobs[0]?.state.lastFailureAlertAtMs).toBe(
+          dueAt,
+        );
+        now += 1_000;
+      }
+    },
+  );
+
   it("redacts transport errors and persists them without host SQL", async () => {
     const err = new Error(
       `webhook rejected: token=abcdefghijklmnopqrstuvwxyz123456 ${"x".repeat(2_000)}`,

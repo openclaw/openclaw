@@ -19,6 +19,7 @@ function request(cfg: OpenClawConfig) {
     getRuntimeConfig: () => cfg,
     sessionActivitySummaries: {
       ensure,
+      stopMatching() {},
       beginCompletion: () => undefined,
       handleEvent() {},
       handleLifecycle() {},

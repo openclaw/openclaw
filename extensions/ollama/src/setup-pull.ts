@@ -12,12 +12,21 @@ const OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS = 300_000;
 
 type OllamaPullChunk = {
   status?: string;
+  notice?: string;
   total?: number;
   completed?: number;
   error?: string;
 };
 
-type OllamaPullResult = { ok: true } | { ok: false; message: string };
+export type OllamaPullProgress = {
+  status?: string;
+  notice?: string;
+  /** Bytes summed across layers; absent until the server reports a size. */
+  total?: number;
+  completed?: number;
+};
+
+export type OllamaPullResult = { ok: true } | { ok: false; message: string };
 
 function formatOllamaPullStatus(status: string): { text: string; hidePercent: boolean } {
   const trimmed = status.trim();
@@ -31,6 +40,7 @@ function formatOllamaPullStatus(status: string): { text: string; hidePercent: bo
 
 async function readOllamaPullChunkWithIdleTimeout(
   reader: ReadableStreamDefaultReader<Uint8Array>,
+  serverLabel: string,
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
   return await raceWithTimeout(
     () =>
@@ -41,18 +51,28 @@ async function readOllamaPullChunkWithIdleTimeout(
     () => {
       void reader.cancel().catch(() => undefined);
       throw new Error(
-        `Ollama pull stalled: no data received for ${Math.round(OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS / 1000)}s`,
+        `${serverLabel} pull stalled: no data received for ${Math.round(OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS / 1000)}s`,
       );
     },
   );
 }
 
-async function pullOllamaModelCore(params: {
+/**
+ * Pulls through any server that speaks Ollama's `/api/pull` NDJSON stream (Ollama, llmman).
+ * Setup passes only `onStatus`; the Gateway pull passes the rest.
+ */
+export async function pullOllamaModelCore(params: {
   baseUrl: string;
   modelName: string;
   onStatus?: (status: string, percent: number | null) => void;
+  onProgress?: (progress: OllamaPullProgress) => void;
   signal?: AbortSignal;
+  /** Sends `stream: true`; Ollama streams by default but other servers may not. */
+  requestStream?: boolean;
+  serverLabel?: string;
+  auditContext?: string;
 }): Promise<OllamaPullResult> {
+  const serverLabel = params.serverLabel ?? "Ollama";
   const baseUrl = resolveOllamaApiBase(params.baseUrl);
   const modelName = normalizeOllamaModelName(params.modelName) ?? params.modelName.trim();
   const responseController = new AbortController();
@@ -67,13 +87,15 @@ async function pullOllamaModelCore(params: {
       init: {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: modelName }),
+        body: JSON.stringify(
+          params.requestStream ? { model: modelName, stream: true } : { model: modelName },
+        ),
       },
       signal: params.signal
         ? AbortSignal.any([responseController.signal, params.signal])
         : responseController.signal,
       policy: buildOllamaBaseUrlSsrFPolicy(baseUrl),
-      auditContext: "ollama-setup.pull",
+      auditContext: params.auditContext ?? "ollama-setup.pull",
     });
     clearTimeout(responseTimeout);
     try {
@@ -92,7 +114,7 @@ async function pullOllamaModelCore(params: {
 
       for await (const line of readOllamaNdjsonLines(reader, {
         decoder: new TextDecoder(),
-        read: () => readOllamaPullChunkWithIdleTimeout(reader),
+        read: () => readOllamaPullChunkWithIdleTimeout(reader, serverLabel),
       })) {
         let chunk: OllamaPullChunk | null;
         try {
@@ -108,6 +130,9 @@ async function pullOllamaModelCore(params: {
           return { ok: false, message: `Download failed: ${chunk.error}` };
         }
         if (!chunk.status) {
+          if (chunk.notice) {
+            params.onProgress?.({ notice: chunk.notice });
+          }
           continue;
         }
         if (chunk.status === "success") {
@@ -124,8 +149,10 @@ async function pullOllamaModelCore(params: {
             chunk.status,
             totals.total > 0 ? Math.round((totals.completed / totals.total) * 100) : null,
           );
+          params.onProgress?.({ status: chunk.status, ...totals });
         } else {
           params.onStatus?.(chunk.status, null);
+          params.onProgress?.({ status: chunk.status });
         }
       }
       throw new Error("pull stream ended before success");

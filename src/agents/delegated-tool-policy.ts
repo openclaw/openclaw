@@ -1,12 +1,17 @@
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { AgentConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { listAgentIds, resolveAgentConfig } from "./agent-scope.js";
 import { normalizeInheritedToolDenylist } from "./inherited-tool-deny.js";
 import { resolveSubagentTargetPolicy } from "./subagents/spawn/subagent-target-policy.js";
-import { hasRestrictiveAllowPolicy } from "./tool-policy.js";
+import {
+  attachToolAllowlistIntersection,
+  attachToolExecutionAllowlist,
+  hasRestrictiveAllowPolicy,
+} from "./tool-policy.js";
 
 export type DelegatedToolPolicy = NonNullable<SessionEntry["delegatedToolPolicy"]>;
 export type DelegatedToolPolicyContext = {
@@ -26,14 +31,28 @@ export type DelegatedToolPolicyContext = {
 
 export type DelegatedToolDenyFloor = {
   policyAgentId: string;
+  fallbackDeny?: string[];
+  requesterAllow?: string[];
+  allow?: string[][];
   deny: string[];
+  completionBlocksGrant?: boolean;
   continuation?: Pick<DelegatedToolPolicy, "requesterSessionKey" | "targetAgentId">;
 };
 
+export function canDelegateToolAllowlist(subagents: AgentConfig["subagents"]): boolean {
+  return (
+    subagents?.delegateToolsWithoutOwnAllowlist === true &&
+    Boolean(subagents.delegateToolsTo?.length)
+  );
+}
+
 function hasCurrentDelegationGrant(
   config: OpenClawConfig,
-  requesterSessionKey: string,
-  targetAgentId: string,
+  {
+    requesterSessionKey,
+    targetAgentId,
+    allow,
+  }: Pick<DelegatedToolPolicy, "requesterSessionKey" | "targetAgentId" | "allow">,
 ): boolean {
   const requesterAgentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
   if (!requesterAgentId || requesterAgentId === targetAgentId) {
@@ -41,7 +60,10 @@ function hasCurrentDelegationGrant(
   }
   const requester = resolveAgentConfig(config, requesterAgentId)?.subagents;
   // This exact per-agent grant has no wildcard or global-default fallback.
-  if (!requester?.delegateToolsTo?.includes(targetAgentId)) {
+  if (
+    !requester?.delegateToolsTo?.includes(targetAgentId) ||
+    (allow !== undefined && !canDelegateToolAllowlist(requester))
+  ) {
     return false;
   }
   return resolveSubagentTargetPolicy({
@@ -63,9 +85,7 @@ export function captureDelegatedToolPolicyAssertion(
     return undefined;
   }
   return () => {
-    if (
-      !hasCurrentDelegationGrant(readConfig(), policy.requesterSessionKey, policy.targetAgentId)
-    ) {
+    if (!hasCurrentDelegationGrant(readConfig(), policy)) {
       throw new Error("Delegated tool target authorization changed.");
     }
   };
@@ -89,13 +109,18 @@ export function selectDelegatedToolPolicy(params: {
     (continuation &&
       (params.requesterAgentId !== continuation.targetAgentId ||
         params.targetAgentId !== continuation.targetAgentId)) ||
-    !hasCurrentDelegationGrant(params.config, requesterSessionKey, params.targetAgentId)
+    !hasCurrentDelegationGrant(params.config, {
+      requesterSessionKey,
+      targetAgentId: params.targetAgentId,
+      allow: params.floor?.allow,
+    })
   ) {
     return undefined;
   }
   if (
     !params.floor ||
     (!continuation &&
+      params.floor.allow === undefined &&
       hasRestrictiveAllowPolicy({ allow: [...(params.inheritedToolAllowlist ?? [])] }))
   ) {
     throw new Error(
@@ -107,9 +132,20 @@ export function selectDelegatedToolPolicy(params: {
       "Delegated tool policy owner differs from the executing requester; borrowed restrictions cannot be waived.",
     );
   }
+  if (params.floor.completionBlocksGrant) {
+    throw new Error(
+      "The next agent couldn't start with the requested tools. Send a new message in this chat to continue.",
+    );
+  }
   return {
     requesterSessionKey,
     targetAgentId: params.targetAgentId,
+    ...(params.floor.allow !== undefined
+      ? {
+          allow: params.floor.allow.map((allow) => allow.slice()),
+          requesterAllow: [...(params.floor.requesterAllow ?? params.inheritedToolAllowlist ?? [])],
+        }
+      : {}),
     deny: [...params.floor.deny],
     requesterDeny: normalizeInheritedToolDenylist(params.requesterToolDenylist),
   };
@@ -131,8 +167,16 @@ export function prepareNativeDelegatedToolPolicy(params: {
     inheritedToolAllowlist: context?.inheritedToolAllowlist,
     inheritedToolPolicySource: context?.inheritedToolPolicySource,
   });
+  const floor = context?.delegatedToolDenyFloor;
+  const inheritedToolDenylist = context?.inheritedToolDenylist ?? [];
+  const fallbackDeny = floor?.fallbackDeny;
   return {
     policy,
+    inheritedToolDenylist:
+      fallbackDeny?.length &&
+      (policy || (floor?.continuation && !context?.inheritedToolAllowlist?.length))
+        ? inheritedToolDenylist.concat(fallbackDeny)
+        : inheritedToolDenylist,
     assertCurrent: captureDelegatedToolPolicyAssertion(
       params.config,
       policy,
@@ -150,8 +194,21 @@ export function readDelegatedToolPolicy(value: unknown): DelegatedToolPolicy | u
     typeof value.targetAgentId !== "string" ||
     !isStringArray(value.deny) ||
     !isStringArray(value.requesterDeny) ||
+    (value.allow !== undefined &&
+      (!Array.isArray(value.allow) ||
+        !value.allow.every(isStringArray) ||
+        !isStringArray(value.requesterAllow))) ||
+    (value.allow === undefined && value.requesterAllow !== undefined) ||
     Object.keys(value).some(
-      (key) => !["requesterSessionKey", "targetAgentId", "deny", "requesterDeny"].includes(key),
+      (key) =>
+        ![
+          "requesterSessionKey",
+          "targetAgentId",
+          "allow",
+          "requesterAllow",
+          "deny",
+          "requesterDeny",
+        ].includes(key),
     )
   ) {
     return undefined;
@@ -159,6 +216,12 @@ export function readDelegatedToolPolicy(value: unknown): DelegatedToolPolicy | u
   return {
     requesterSessionKey: value.requesterSessionKey,
     targetAgentId: value.targetAgentId,
+    ...(Array.isArray(value.allow)
+      ? {
+          allow: value.allow.map(normalizeInheritedToolDenylist),
+          requesterAllow: normalizeInheritedToolDenylist(value.requesterAllow),
+        }
+      : {}),
     deny: normalizeInheritedToolDenylist(value.deny),
     requesterDeny: normalizeInheritedToolDenylist(value.requesterDeny),
   };
@@ -168,6 +231,7 @@ export function readDelegatedToolPolicy(value: unknown): DelegatedToolPolicy | u
 export function resolveDelegatedExecutionToolPolicy(params: {
   config?: OpenClawConfig;
   sessionKey: string;
+  spawnedBy: string;
   inheritedToolAllow: string[];
   inheritedToolPolicySource?: "sender";
   delegatedToolPolicy?: DelegatedToolPolicy;
@@ -181,12 +245,26 @@ export function resolveDelegatedExecutionToolPolicy(params: {
     !child ||
     !(child.rest.startsWith("subagent:") || child.rest.startsWith("dashboard:")) ||
     child.agentId !== floor.targetAgentId ||
-    !hasCurrentDelegationGrant(params.config, floor.requesterSessionKey, floor.targetAgentId)
+    !hasCurrentDelegationGrant(params.config, floor)
   ) {
     return undefined;
   }
+  const allow = floor.allow
+    ? [
+        ...floor.allow,
+        ...(params.spawnedBy !== floor.requesterSessionKey
+          ? [attachToolExecutionAllowlist([...(floor.requesterAllow ?? [])])]
+          : []),
+      ]
+    : undefined;
   return {
-    ...(params.inheritedToolAllow.length ? { allow: [...params.inheritedToolAllow] } : {}),
+    ...(allow !== undefined
+      ? allow.length
+        ? { allow: attachToolAllowlistIntersection(allow.flat(), allow) }
+        : {}
+      : params.inheritedToolAllow.length
+        ? { allow: [...params.inheritedToolAllow] }
+        : {}),
     deny: [...floor.deny],
   };
 }

@@ -5,6 +5,7 @@ import type { ExecApprovalDecision } from "../app/exec-approval.ts";
 import type { MentionsCapability } from "../app/mentions.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { isCustodianPanelAvailable } from "../app/panel-availability.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -23,9 +24,9 @@ import { createTimeout } from "../lib/reactive/timers.ts";
 import { showToast } from "../lib/toast.ts";
 import { createApprovalDecisionPresentation } from "./approval-decision-presentation.ts";
 import { registerModalSurface } from "./overlay-registry.ts";
-import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import "../styles/sidebar-menus.css";
 import "../styles/sidebar-issues.css";
+import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import type { SidebarAttentionDismissal } from "./sidebar-attention-dismissals.ts";
 import {
   sidebarInboxEntryMatchesTab,
@@ -38,8 +39,8 @@ import {
   type SidebarAttentionFocus,
   type SidebarAttentionFocusKind,
 } from "./sidebar-attention-focus.ts";
-import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import "../styles/hub-tabs.css";
+import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { createSidebarMentionExit, inboxEntryIdentity } from "./sidebar-inbox-rows.ts";
 import {
   renderSidebarApprovalItem as SidebarApprovalItem,
@@ -51,8 +52,8 @@ import { ISSUE_TABS, type IssueTab } from "./sidebar-issues-tabs.ts";
 import { renderSidebarOutboxItem as SidebarOutboxItem } from "./sidebar-outbox-item.tsx";
 import { HubTabs } from "./solid/hub-tabs.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { Menu, type MenuItem } from "./solid/menu.tsx";
 import "./menu-surface.ts";
+import { Menu, type MenuItem } from "./solid/menu.tsx";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
 export type SidebarAttentionPanelPosition = { left: number } & (
@@ -95,7 +96,9 @@ export async function openSidebarAttentionItem(
   ) {
     const client = context.gateway.snapshot.client;
     try {
-      const { openOwnerInboxAction } = await import("../lib/openclaw-id/open-browser-approval.ts");
+      const { openOwnerInboxAction } = await retryControlUiImport(
+        () => import("../lib/openclaw-id/open-browser-approval.ts"),
+      );
       await openOwnerInboxAction(
         context,
         item.action,
@@ -111,7 +114,9 @@ export async function openSidebarAttentionItem(
     return;
   }
   try {
-    const { custodianAlertStore } = await import("../pages/custodian/custodian-alert-store.ts");
+    const { custodianAlertStore } = await retryControlUiImport(
+      () => import("../pages/custodian/custodian-alert-store.ts"),
+    );
     if (!isCurrent()) {
       return;
     }

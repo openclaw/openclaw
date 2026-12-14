@@ -25,7 +25,7 @@ export function terminalRepositoryGitHubPublication(
   return row.status === "published" || row.status === "failed";
 }
 
-/** Only an explicit retry can reopen a checkpoint that has no prepared or dispatched effect. */
+/** Only an explicit retry can reopen a checkpoint that never recorded a push or PR. */
 export function retryableRepositoryGitHubPublication(
   row: RepositoryGitHubPublicationRow,
   managedInput?: RepositoryGitHubPublicationRow,
@@ -42,8 +42,6 @@ export function retryableRepositoryGitHubPublication(
     row.checkpoint_ref !== null &&
     row.checkpoint_digest !== null &&
     row.head_commit === null &&
-    row.last_effect === null &&
-    row.effect_state === null &&
     row.pushed_head_commit === null &&
     row.pull_request_url === null
   );

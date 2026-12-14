@@ -12,13 +12,26 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 
+function displayStatus(container: SandboxContainerInfo, runtime: RuntimeEnv): void {
+  const status =
+    container.running === null
+      ? "unknown (Docker not found)"
+      : container.running
+        ? "🟢 running"
+        : "⚫ stopped";
+  const match = container.imageMatch === null ? "" : container.imageMatch ? " ✓" : " ⚠️  mismatch";
+  runtime.log(`    Status:  ${status}`);
+  runtime.log(`    ${container.configLabelKind ?? "Image"}:   ${container.image}${match}`);
+}
+
 function displayUsage(container: SandboxContainerInfo, runtime: RuntimeEnv): void {
-  runtime.log(
-    `    Age:     ${formatDurationCompact(Date.now() - container.createdAtMs, { spaced: true }) ?? "0s"}`,
-  );
-  runtime.log(
-    `    Idle:    ${formatDurationCompact(Date.now() - container.lastUsedAtMs, { spaced: true }) ?? "0s"}`,
-  );
+  const now = Date.now();
+  const elapsed = (timestamp: number) =>
+    Number.isFinite(timestamp) && timestamp > 0
+      ? (formatDurationCompact(now - timestamp, { spaced: true }) ?? "0s")
+      : "unknown";
+  runtime.log(`    Age:     ${elapsed(container.createdAtMs)}`);
+  runtime.log(`    Idle:    ${elapsed(container.lastUsedAtMs)}`);
   runtime.log(`    Session: ${container.sessionKey}`);
   runtime.log("");
 }
@@ -51,8 +64,7 @@ export async function sandboxListCommand(
       runtime.log("\n🌐 Sandbox Browser Containers:\n");
       for (const browser of browsers) {
         runtime.log(`  ${browser.containerName}`);
-        runtime.log(`    Status:  ${browser.running ? "🟢 running" : "⚫ stopped"}`);
-        runtime.log(`    Image:   ${browser.image} ${browser.imageMatch ? "✓" : "⚠️  mismatch"}`);
+        displayStatus(browser, runtime);
         runtime.log(`    CDP:     ${browser.cdpPort}`);
         if (browser.noVncPort) {
           runtime.log(`    noVNC:   ${browser.noVncPort}`);
@@ -66,10 +78,7 @@ export async function sandboxListCommand(
     runtime.log("\n📦 Sandbox Runtimes:\n");
     for (const container of containers) {
       runtime.log(`  ${container.runtimeLabel ?? container.containerName}`);
-      runtime.log(`    Status:  ${container.running ? "🟢 running" : "⚫ stopped"}`);
-      runtime.log(
-        `    ${container.configLabelKind ?? "Image"}:   ${container.image} ${container.imageMatch ? "✓" : "⚠️  mismatch"}`,
-      );
+      displayStatus(container, runtime);
       runtime.log(`    Backend: ${container.backendId ?? "docker"}`);
       displayUsage(container, runtime);
     }
@@ -77,8 +86,11 @@ export async function sandboxListCommand(
 
   const entries = opts.browser ? browsers : containers;
   const runningCount = entries.filter((entry) => entry.running).length;
-  const mismatchCount = entries.filter((entry) => !entry.imageMatch).length;
-  runtime.log(`Total: ${entries.length} (${runningCount} running)`);
+  const unknownCount = entries.filter((entry) => entry.running === null).length;
+  const mismatchCount = entries.filter((entry) => entry.imageMatch === false).length;
+  runtime.log(
+    `Total: ${entries.length} (${runningCount} running${unknownCount ? `, ${unknownCount} unknown` : ""})`,
+  );
   if (mismatchCount > 0) {
     runtime.log(`\n⚠️  ${mismatchCount} runtime(s) with config mismatch detected.`);
     const command = formatCliCommand(
@@ -125,9 +137,10 @@ export async function sandboxRecreateCommand(
           ? (item: Pick<SandboxContainerInfo, "sessionKey">) =>
               item.sessionKey === agentPrefix || item.sessionKey.startsWith(`${agentPrefix}:`)
           : undefined;
+      const selection = { matches, requireLiveStatus: true };
       const containers = selected.browser
-        ? await listSandboxBrowsers(matches)
-        : await listSandboxContainers(matches);
+        ? await listSandboxBrowsers(selection)
+        : await listSandboxContainers(selection);
       assertCurrent();
 
       if (containers.length === 0) {

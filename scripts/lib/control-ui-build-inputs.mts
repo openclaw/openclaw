@@ -43,6 +43,9 @@ export async function createControlUiBuildInputs(
     "scripts/lib/build-identity.mts",
     "package.json",
     "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".npmrc",
+    "patches",
     "tsconfig.json",
     // Poster generation reads bundled fonts outside the UI source tree.
     "src/gateway/assets/session-card/Lato-Regular.ttf",

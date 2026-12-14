@@ -72,6 +72,8 @@ import {
 
 const CODEX_HOST_INSPECTION_SUBCOMMANDS = new Set([
   "account",
+  "computer-use",
+  "computeruse",
   "mcp",
   "sessions",
   "skills",

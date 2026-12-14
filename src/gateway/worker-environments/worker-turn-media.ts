@@ -36,6 +36,7 @@ import { MEDIA_MAX_BYTES } from "../../media/store.js";
 import { projectWorkerTextOrImageContent } from "../../worker/assistant-message-projection.js";
 import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../../worker/node-workspace-protocol.js";
 import { isWorkerTranscriptMessageFrameSafe } from "../../worker/transcript-message.js";
+import { chatVideoUploadLimit } from "../chat-attachment-policy.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 const MAX_WORKER_ATTACHMENT_BYTES = 256 * 1024 * 1024;
@@ -210,7 +211,13 @@ export async function prepareWorkerTurnMedia(params: {
             );
             assertCurrent();
             data = await readLocalMediaFile(source, localRoots, {
-              maxBytes: Math.max(MAX_IMAGE_BYTES, MEDIA_MAX_BYTES),
+              maxBytes: Math.max(
+                MAX_IMAGE_BYTES,
+                MEDIA_MAX_BYTES,
+                fact.contentType?.startsWith("video/")
+                  ? chatVideoUploadLimit(turn.config ?? {})
+                  : 0,
+              ),
             });
           } catch (error) {
             assertCurrent();

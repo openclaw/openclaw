@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
 import { Writable, type Duplex } from "node:stream";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -57,7 +58,15 @@ export function rejectBusyUpgrade(socket: Duplex) {
   });
 }
 
-export function relayHeaders(input: IncomingHttpHeaders): Record<string, string> {
+/**
+ * Relays headers without hop-by-hop ones. A thread URL's cache route (inference-provider-config)
+ * replaces the session-id header, which ChatGPT routes prompt-cache affinity by; native turn
+ * metadata keeps the thread's real identity. Without an account to scope it to, routing stays native.
+ */
+export function relayHeaders(
+  input: IncomingHttpHeaders,
+  cacheRoute?: string,
+): Record<string, string> {
   const excluded = new Set(HOP_HEADERS);
   for (const token of (input.connection ?? "").split(",")) {
     excluded.add(token.trim().toLowerCase());
@@ -68,7 +77,27 @@ export function relayHeaders(input: IncomingHttpHeaders): Record<string, string>
       output[key.toLowerCase()] = Array.isArray(value) ? value.join(", ") : value;
     }
   }
+  const accountId = output["chatgpt-account-id"];
+  if (accountId && cacheRoute) {
+    output["session-id"] = cacheRouteId(accountId, cacheRoute);
+  }
   return output;
+}
+
+/** Scoped to the account, so equal keys on different accounts never share a cache route. */
+function cacheRouteId(accountId: string, cacheRoute: string): string {
+  const hex = createHash("sha256")
+    .update(JSON.stringify([accountId, cacheRoute]))
+    .digest("hex");
+  // UUID-shaped (version 8), like the native thread ids this header carries.
+  const variant = ((Number.parseInt(hex[16] ?? "0", 16) & 3) | 8).toString(16);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    "8" + hex.slice(13, 16),
+    variant + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join("-");
 }
 
 export function isCodexCatalogRequest(

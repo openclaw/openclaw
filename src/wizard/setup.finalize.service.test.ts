@@ -33,8 +33,8 @@ describe("ensureGatewayServiceForOnboarding", () => {
     );
 
     expect(result.gateway).toEqual({ status: "ready", action: "reused" });
-    expect(prompter.select).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Gateway service already installed" }),
+    expect(vi.mocked(prompter.select).mock.calls[0]?.[0].options.map(({ value }) => value)).toEqual(
+      ["restart", "reinstall", "skip"],
     );
     expect(service.install).not.toHaveBeenCalled();
     expect(service.restart).not.toHaveBeenCalled();

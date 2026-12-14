@@ -5,7 +5,6 @@ import { BUILTIN_AGENT_HARNESS_METADATA } from "./builtin-openclaw-metadata.js";
 import { projectSettledTurnFinalizationAttemptResult } from "./settled-turn-finalization-result.js";
 import { harnessSupportsTurnScopedToolRestrictions } from "./types.js";
 import type {
-  AgentHarness,
   AgentHarnessAttemptParamsV2,
   AgentHarnessSettledTurnFinalizationAttemptParams,
   AgentHarnessV2,
@@ -127,6 +126,6 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
 }
 
 /** Distinguishes the internal runtime from an untrusted harness that copies its public id. */
-export function isBuiltInOpenClawAgentHarness(harness: AgentHarness): boolean {
+export function isBuiltInOpenClawAgentHarness(harness: object): boolean {
   return builtInOpenClawHarnesses.has(harness);
 }

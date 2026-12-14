@@ -22,7 +22,6 @@ import {
   buildProviderReplayFamilyHooks,
   normalizeModelCompat,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
@@ -65,11 +64,10 @@ import {
 } from "./thinking.js";
 import { buildMinimaxVideoGenerationProvider } from "./video-generation-provider.js";
 
-const FAST_MODE_HOOKS = buildProviderStreamFamilyHooks("minimax-fast-mode");
 const M31_MAX_TOKENS = buildMinimaxApiModelDefinition(MINIMAX_M31_MODEL_ID).maxTokens;
 
 function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
-  const underlying = FAST_MODE_HOOKS.wrapStreamFn?.(ctx) ?? ctx.streamFn ?? streamSimple;
+  const underlying = ctx.streamFn ?? streamSimple;
   return (model, context, options) => {
     if ((ctx.sourceApi ?? model.api) !== "anthropic-messages") {
       return underlying(model, context, options);

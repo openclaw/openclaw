@@ -1,10 +1,13 @@
+import http from "node:http";
 import type { BrowserContext, CDPSession } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test-support.js";
 import type { CdpProtocolSend } from "./cdp-ax.js";
 import { snapshotRoleViaCdpSession } from "./cdp-role-snapshot.js";
 import { snapshotAria, snapshotRoleViaCdp } from "./cdp.js";
+import { assertBrowserFramesAllowed } from "./navigation-guard.js";
 import { withChromiumPage } from "./pw-chromium.test-support.js";
+import { isPolicyDenyNavigationError } from "./pw-session-navigation.js";
 import {
   getDocumentIdentitiesViaPlaywright,
   getPageForTargetId,
@@ -25,6 +28,14 @@ const controlsHtml =
 
 function withSnapshotPage(html: string, run: Parameters<typeof withChromiumPage>[2]) {
   return withChromiumPage(tempDirs.make("openclaw-role-snapshot-"), html, run);
+}
+
+async function expectPolicyDenied(capture: Promise<unknown>) {
+  const error = await capture.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  expect(isPolicyDenyNavigationError(error)).toBe(true);
 }
 
 function appendControls(controls: { id: string; name: string; native?: boolean }[]) {
@@ -400,5 +411,72 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
         },
       );
     }, 30_000);
+
+    it("refuses page-wide snapshots when a frame under an allowed tab is policy-denied", async () => {
+      const served = (body: string) =>
+        http.createServer((_request, response) => {
+          response.setHeader("content-type", "text/html");
+          response.end(body);
+        });
+      const listen = async (server: http.Server) => {
+        await new Promise<void>((resolve) => {
+          server.listen(0, "127.0.0.1", () => resolve());
+        });
+        return (server.address() as { port: number }).port;
+      };
+      const internal = served("<h1>INTERNAL-SECRET</h1>");
+      const internalPort = await listen(internal);
+      // 127.0.0.1 is another site, so Chromium hosts it out of process: only Playwright's
+      // page-wide capture reads it. b.example.localhost shares a.example.localhost's site and process, which is
+      // where the raw CDP capture reads it.
+      const embedder = served(
+        `<p>host</p><iframe src="http://127.0.0.1:${internalPort}/"></iframe><iframe src="http://b.example.localhost:${internalPort}/"></iframe>`,
+      );
+      const embedderPort = await listen(embedder);
+      try {
+        await withSnapshotPage("<p>blank</p>", async ({ page, target }) => {
+          // The tab was loaded outside OpenClaw's navigation fence, as a popup or pre-opened tab is.
+          await page.goto(`http://a.example.localhost:${embedderPort}/`);
+          await expect.poll(() => page.frames().length).toBe(3);
+          const strict = { dangerouslyAllowPrivateNetwork: false };
+          const ssrfPolicy = { ...strict, allowedHostnames: ["a.example.localhost"] };
+          const wsUrl = (
+            (await (await fetch(`${target.cdpUrl}/json/list`)).json()) as {
+              id: string;
+              webSocketDebuggerUrl?: string;
+            }[]
+          ).find((entry) => entry.id === target.targetId)!.webSocketDebuggerUrl!;
+          const assertFramesAllowed = (urls: string[]) =>
+            assertBrowserFramesAllowed({ urls, ssrfPolicy });
+          await expectPolicyDenied(
+            snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, ssrfPolicy, refsMode: "aria" }),
+          );
+          await expectPolicyDenied(snapshotRoleViaCdp({ wsUrl, assertFramesAllowed }));
+          // Without a policy the capture is unchanged, which is what the guard above withholds.
+          const unguarded = await snapshotRoleViaPlaywright({
+            ...target,
+            cdpPolicy: {},
+            refsMode: "aria",
+          });
+          expect(unguarded.snapshot).toContain("INTERNAL-SECRET");
+          expect((await snapshotRoleViaCdp({ wsUrl })).snapshot).toContain("INTERNAL-SECRET");
+          // Allowing every frame host restores the capture.
+          const allowAll = {
+            ...strict,
+            allowedHostnames: ["a.example.localhost", "127.0.0.1", "b.example.localhost"],
+          };
+          const allowed = await snapshotRoleViaPlaywright({
+            ...target,
+            cdpPolicy: {},
+            ssrfPolicy: allowAll,
+            refsMode: "aria",
+          });
+          expect(allowed.snapshot).toContain("INTERNAL-SECRET");
+        });
+      } finally {
+        internal.close();
+        embedder.close();
+      }
+    }, 60_000);
   },
 );

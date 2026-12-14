@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
+  PRESENCE_ACTIVE_WINDOW_MS,
   hasSessionPresenceViewers,
   presenceUserLabel,
   profilePresenceViewer,
@@ -24,6 +25,67 @@ it.each([
     expect(presenceUserLabel(user)).toEqual({ name, isSharedOwner });
   },
 );
+
+it("groups each interleaved snapshot once and regroups a fresh wrapper", () => {
+  let passes = 0;
+  const snapshot = (id: string) => {
+    const presence = [{ user: { id } }];
+    presence[Symbol.iterator] = () => {
+      passes++;
+      return presence.values();
+    };
+    return { presence };
+  };
+  const a = snapshot("a");
+  const b = snapshot("b");
+  const first = projectPresencePayload(a);
+  projectPresencePayload(b);
+  expect(projectPresencePayload(a)).toBe(first);
+  expect(passes).toBe(2);
+  expect(projectPresencePayload({ ...a })).not.toBe(first);
+  expect(passes).toBe(3);
+});
+
+it("reflects new names, watches and disconnects in fresh snapshots", () => {
+  const user = { id: "person", name: "Alex" };
+  const a = { presence: [{ user, watchedSessions: ["first"] }] };
+  const renamed = { user: { ...user, name: "Sam" }, watchedSessions: ["second"] };
+  const b = { presence: [renamed] };
+  const first = projectPresencePayload(a);
+  expect(first.users).toMatchObject([{ name: "Alex", watchedSessions: ["first"] }]);
+  expect(projectPresencePayload(b).users).toMatchObject([
+    { name: "Sam", watchedSessions: ["second"] },
+  ]);
+  const closed = { presence: [{ ...renamed, reason: "disconnect" }] };
+  expect(projectPresencePayload(closed).users).toEqual([]);
+});
+
+it("returns an empty roster for missing, invalid or empty payloads", () => {
+  for (const value of [undefined, null, "invalid", {}, { presence: false }, { presence: [] }]) {
+    expect(projectPresencePayload(value).users).toEqual([]);
+  }
+});
+
+it("reorders a cached roster as activity crosses the idle threshold", () => {
+  const lastActivityAt = 1_000_000;
+  const payload = {
+    presence: [
+      { user: { id: "a", name: "Alex" }, lastActivityAt: lastActivityAt - 1 },
+      { user: { id: "z", name: "Zoe" }, lastActivityAt },
+    ],
+  };
+  const ids = () => projectOnlinePresenceViewers(payload).map((user) => user.id);
+  const threshold = lastActivityAt + PRESENCE_ACTIVE_WINDOW_MS;
+  const clock = vi.spyOn(Date, "now");
+  try {
+    clock.mockReturnValue(threshold - 1);
+    expect(ids()).toEqual(["z", "a"]);
+    clock.mockReturnValue(threshold);
+    expect(ids()).toEqual(["a", "z"]);
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 it("isolates namespaces while merging renamed tabs and excluding disconnected facts", () => {
   const id = "synthetic-shared-id";

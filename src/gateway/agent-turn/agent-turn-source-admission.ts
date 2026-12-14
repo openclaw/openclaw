@@ -19,7 +19,6 @@ import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "../server-methods/gateway-personal-caller.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
-import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { authorizeResolvedSessionMutationAsync } from "../session-sharing.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
@@ -88,7 +87,6 @@ export async function retainAgentTurnOperatorRun({
   getAdmittedSessionId,
   lifecycleStorePath,
   privateCompletion,
-  inputProvenance,
   ...operator
 }: Parameters<typeof retainGatewayOperatorRun>[0] &
   Pick<
@@ -99,7 +97,6 @@ export async function retainAgentTurnOperatorRun({
     | "getAdmittedSessionId"
     | "lifecycleStorePath"
     | "privateCompletion"
-    | "inputProvenance"
   > & { assertInputCurrent: () => void }) {
   let invocationAuthority: Parameters<typeof retainGatewayOperatorRun>[0]["invocationAuthority"];
   if (
@@ -148,16 +145,6 @@ export async function retainAgentTurnOperatorRun({
   let retained: Awaited<ReturnType<typeof retainGatewayOperatorRun>> | undefined;
   try {
     assertInputCurrent();
-    // A returned result starts another turn; only host-held receipts identify peer returns.
-    const returnedResult =
-      privateCompletion ||
-      (inputProvenance?.kind === "inter_session" &&
-        readSessionSendDeliveryAdmission({
-          runId: operator.runId,
-          sessionKey: resolvedSessionKey,
-          sessionId: getAdmittedSessionId(),
-          agentId: activeSessionAgentId,
-        })?.delivery.returnedResult);
     try {
       retained = await retainGatewayOperatorRun({
         ...operator,
@@ -166,7 +153,7 @@ export async function retainAgentTurnOperatorRun({
       });
     } catch (error) {
       if (
-        returnedResult &&
+        privateCompletion &&
         resolvedSessionKey &&
         lifecycleStorePath &&
         !isOperatorAuthorityUnavailable(error)

@@ -101,13 +101,19 @@ function matchWindow(
     }
   }
   let best = { start: 0, score: -1 };
+  let first = 0;
   for (const hit of hits) {
     const start = Math.max(0, Math.min(hit.at - Math.floor(size / 8), text.length - size));
     const seen = new Set<string>();
-    for (const other of hits) {
-      if (other.at >= start && other.end <= start + size) {
-        seen.add(other.token);
+    while (hits[first]!.at < start) {
+      first++;
+    }
+    for (let i = first; i < hits.length; i++) {
+      const other = hits[i]!;
+      if (other.end > start + size) {
+        break;
       }
+      seen.add(other.token);
     }
     const score = [...seen].reduce((sum, token) => sum + idf(token), 0);
     if (score > best.score) {

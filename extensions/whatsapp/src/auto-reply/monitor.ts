@@ -208,6 +208,7 @@ export async function monitorWebChannel(
               buildContext: pluginChannelRuntime.inbound.buildContext,
               // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
               dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
+              onDirectDispatch: () => statusController.noteDirectDispatch(),
             });
             return (await (listenerFactory ?? attachWebInboxToSocket)({
               cfg,

@@ -17,11 +17,11 @@ function positiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-/** Context-sized fallback only; a catalog limit may still apply after removing the saved cap. */
-function defaultCapWithoutSavedValue(model: Record<string, unknown>): number {
+/** A serving limit can narrow, but never enlarge, the model's context window. */
+function servedContextWindow(model: Record<string, unknown>): number {
   const window = positiveNumber(model.contextWindow) ?? DEFAULT_CONTEXT_TOKENS;
   const served = positiveNumber(model.contextTokens) ?? window;
-  return resolveDefaultModelMaxTokens(Math.min(served, window));
+  return Math.min(served, window);
 }
 
 /**
@@ -55,8 +55,10 @@ export const legacyOutputCapCheck: HealthCheck = {
         if (!model || saved === undefined || !LEGACY_SAVED_OUTPUT_CAPS.has(saved)) {
           continue;
         }
-        const next = defaultCapWithoutSavedValue(model);
-        if (next <= saved) {
+        const context = servedContextWindow(model);
+        const next = resolveDefaultModelMaxTokens(context);
+        // A cap sized to at least half the served window is plausibly intentional.
+        if (saved >= context / 2 || next <= saved) {
           continue;
         }
         const id = typeof model.id === "string" && model.id.trim() ? model.id.trim() : "?";

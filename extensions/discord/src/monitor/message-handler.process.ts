@@ -38,6 +38,7 @@ import {
   formatDiscordGroupThreadReply,
 } from "./message-handler.process-reply-runtime.js";
 import { completeDiscordSessionConflict } from "./message-handler.retry.js";
+import { sendDiscordPreflightAudioTranscriptEcho } from "./preflight-audio.js";
 import {
   deliverDiscordReply,
   formatDiscordReplyDeliveryFailure,
@@ -180,7 +181,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     beginDiscordActiveTurnThreadRoute(ctxPayload.SessionKey, {
       accountId,
       sourceChannelId: messageChannelId,
-      sourceMessageId: ctx.canonicalMessageId ?? message.id,
+      sourceMessageId: message.id,
       onThreadAdopted: async (threadId) => {
         // Route identity must change before migration so a successful thread
         // reply remains current-source even when moving the draft later fails.
@@ -606,7 +607,18 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       outboundEchoSourceId: resolveDiscordWebhookId(message) ?? undefined,
       route: { agentId: route.agentId, sessionKey: persistedSessionKey },
       ctxPayload,
-      afterRecord: reactions.queueInitialAckReactionAfterRecord,
+      afterRecord: async () => {
+        reactions.queueInitialAckReactionAfterRecord();
+        if (ctx.preflightAudioTranscript && !abortSignal?.aborted) {
+          await sendDiscordPreflightAudioTranscriptEcho({
+            transcript: ctx.preflightAudioTranscript,
+            cfg,
+            accountId: route.accountId,
+            originatingTo: deliverTarget,
+            messageThreadId: ctx.threadChannel?.id ?? replyPlan.autoThreadContext?.createdThreadId,
+          });
+        }
+      },
       sessionInitRetry: {
         delaysMs: [250, 1_000, 2_500],
         signal: abortSignal,
@@ -644,10 +656,13 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         abortSignal,
         skillFilter: ctx.channelConfig?.skills,
         sourceReplyDeliveryMode,
-        queuedOriginReply:
-          replyToMode === "batched" && sourceReplyToId
-            ? { source: "implicit", replyToId: sourceReplyToId, mode: "first" }
-            : undefined,
+        queuedOriginReply: sourceReplyToId
+          ? {
+              source: "implicit",
+              replyToId: sourceReplyToId,
+              mode: replyToMode === "all" ? "all" : "first",
+            }
+          : undefined,
         typingKeepalive: shouldDisableCoreTypingKeepalive ? false : undefined,
         // The primary turn already owns one correlation; each queued followup
         // needs a fresh owner so its eventual delivery clears room history.

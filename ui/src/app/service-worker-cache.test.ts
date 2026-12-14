@@ -47,6 +47,10 @@ describe("Control UI service worker HTTP recovery", () => {
         headers: new Headers({ Authorization: "Bearer synthetic" }),
       },
       {
+        route: "assets/app-AbCd1234.js",
+        headers: new Headers({ "X-OpenClaw-Gateway-Authorization": "Bearer synthetic" }),
+      },
+      {
         route: "fonts/custom.woff2?v=public-fixture",
         headers: new Headers({ Authorization: "Bearer synthetic" }),
       },

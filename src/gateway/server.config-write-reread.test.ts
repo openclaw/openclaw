@@ -22,11 +22,11 @@ describe("gateway config canonical rereads", () => {
     restoreApplyTimeoutMs: CONFIG_WRITE_TIMEOUT_MS,
   });
 
-  it.each(["config.set", "config.patch"] as const)(
+  it.for(["config.set", "config.patch"] as const)(
     "%s settles when an external edit invalidates the canonical reread",
-    async (method) => {
+    async (method, { signal }) => {
       const configFactory = await import("../config/io.factory.js");
-      const original = await getCurrentConfigObject();
+      const original = await getCurrentConfigObject(signal);
       await writeJsonFile(path.join(path.dirname(original.path), "logging.json"), {
         level: "info",
       });
@@ -36,7 +36,7 @@ describe("gateway config canonical rereads", () => {
         gateway: { reload: { mode: method === "config.set" ? "off" : "hybrid" } },
       });
       invalidateConfigGetResponseCache();
-      const draft = await getCurrentConfigObject();
+      const draft = await getCurrentConfigObject(signal);
       let committed: Awaited<ReturnType<typeof getCurrentConfigObject>> | undefined;
       const createIO = configFactory.createConfigIO;
       vi.spyOn(configFactory, "createConfigIO").mockImplementation((options) => {
@@ -47,7 +47,7 @@ describe("gateway config canonical rereads", () => {
             const written = await io.writeConfigFile(...args);
             if (io.configPath === original.path) {
               invalidateConfigGetResponseCache();
-              committed = await getCurrentConfigObject();
+              committed = await getCurrentConfigObject(signal);
               await fs.writeFile(original.path, "{ external editor incomplete\n");
             }
             return written;

@@ -88,7 +88,7 @@ function fileInfo(overrides: Record<string, unknown> = {}) {
 function privateShare(channel: string, ts: string, thread_ts?: string) {
   return { shares: { private: { [channel]: [{ ts, ...(thread_ts ? { thread_ts } : {}) }] } } };
 }
-const media = { path: "/tmp/a.png", contentType: "image/png", placeholder: "[file]" };
+const media = { path: "/tmp/a.png", size: 1, contentType: "image/png", placeholder: "[file]" };
 function download(
   client: WebClient,
   overrides: Partial<Parameters<typeof downloadSlackFile>[1]> = {},

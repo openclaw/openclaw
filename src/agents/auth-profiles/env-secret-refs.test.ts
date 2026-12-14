@@ -208,7 +208,6 @@ describe("auth-profile references before managed service environment cleanup", (
           if (!inspection && snapshot) {
             closeAuthProfileReadPool({ kind: "database", databasePath: snapshot.location });
           }
-          // Inspection installs a lifecycle wrapper over the original native close spy.
           if (!inspection) {
             close?.mockRestore();
           }

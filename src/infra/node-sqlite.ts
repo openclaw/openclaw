@@ -43,6 +43,13 @@ export function resolveNodeSqliteLocation(location: string): string {
   return resolveSqliteFilesystemPath(location);
 }
 
+export function openPrivateNodeSqliteDatabase(
+  location: string,
+): import("node:sqlite").DatabaseSync {
+  const { DatabaseSync } = requireNodeSqlite();
+  return new DatabaseSync(resolveNodeSqliteLocation(location));
+}
+
 /** Preserve native Windows path prefixes before adding SQLite URI parameters. */
 function resolveSqliteFileUriPath(pathname: string, platform: NodeJS.Platform): string {
   if (platform === "win32") {

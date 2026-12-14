@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
 import { runOpenClawStateWriteTransaction as write } from "../../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import type { CronJob } from "../types.js";
@@ -38,6 +39,18 @@ export function claimCronRunReceiptForTest(storePath: string, job: CronJob, star
   const agentId = job.agentId!;
   const prepared = prepareCronRunReceiptClaim({ storePath, job, agentId, startedAtMs });
   return write(({ db }) => claimCronRunReceiptInDatabaseForTest({ database: db, prepared }));
+}
+
+export function receiptFenceForTest(handle: ReturnType<typeof claimCronRunReceiptForTest>) {
+  return {
+    assertCurrent() {},
+    async beforeAttempt() {},
+    standingGrantAuthority: {
+      context: captureOpenClawStateWorkerContext(),
+      handle,
+      assertCurrent() {},
+    },
+  };
 }
 
 export function claimCronRunReceiptInDatabaseForTest(params: {

@@ -43,25 +43,31 @@ export async function prepareSessionToolListingClientCaps(
   );
 }
 
+/** The refusal of a client-capability tool on a turn without a capable requesting client. */
+export function formatClientCapabilityRefusal(toolName: string, caps: readonly string[]): string {
+  return `${toolName} requires a connected requesting client with ${caps.join(", ")}; ask again from the open Control UI.`;
+}
+
 /**
- * List tools from the session's recorded operator capabilities, so internal
- * wakes retain the same catalog. Current-turn capabilities gate execution;
- * attached-client tools also check their live recipient at the point of effect.
+ * A session that lists one tool set lists client-capability tools on every turn.
+ * A run without one (an isolated cron run or a sessionless call) narrows them to
+ * `narrowListingClientCaps`. Current-turn capabilities gate execution; attached-client
+ * tools also check their live recipient at the point of effect.
  */
-export function filterToolsByClientCaps(
+export function gateToolsByClientCaps(
   tools: AnyAgentTool[],
-  listingClientCaps: string[] | undefined,
   executionClientCaps: string[] | undefined,
+  narrowListingClientCaps?: string[],
 ): AnyAgentTool[] {
-  const listed = new Set(listingClientCaps ?? []);
+  const listed = narrowListingClientCaps && new Set(narrowListingClientCaps);
   const current = new Set(executionClientCaps ?? []);
   return tools
-    .filter((tool) => !tool.requiredClientCaps?.some((cap) => !listed.has(cap)))
+    .filter((tool) => !listed || !tool.requiredClientCaps?.some((cap) => !listed.has(cap)))
     .map((tool) =>
       tool.requiredClientCaps?.some((cap) => !current.has(cap))
         ? gateAgentToolExecution(
             tool,
-            `${tool.name} requires a connected requesting client with ${tool.requiredClientCaps.join(", ")}; ask again from the open Control UI.`,
+            formatClientCapabilityRefusal(tool.name, tool.requiredClientCaps),
           )
         : tool,
     );

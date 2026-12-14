@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createWorkerTranscriptCommitter } from "../../gateway/worker-environments/transcript-commit.js";
 import {
@@ -17,6 +18,7 @@ import {
   mutateMemory,
 } from "./session-actor-memory-publication.test-support.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "./session-message-rewrite.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { withPreparedTranscriptCorrection } from "./session-transcript-correction.js";
@@ -242,6 +244,118 @@ describe("memory transcript reports and edits", () => {
     expect(after.events.at(-1)).toMatchObject({ id: "status-2", content: "second" });
   });
 
+  it("selects one exact keyed correction row and rejects it after a competing append", async () => {
+    const { storage, hydrate, custom } = await fixture();
+    for (const message of [
+      { role: "assistant", idempotencyKey: "target-key", content: "original", timestamp: 1 },
+      { role: "assistant", idempotencyKey: "sibling-key", content: "sibling", timestamp: 1 },
+    ]) {
+      await commitMemory(storage, "session.transcript.appendMessage", {
+        scope,
+        messageJson: JSON.stringify(message),
+        cwd: "/synthetic",
+      });
+    }
+    const before = await hydrate();
+    const indexForKey = (key: string) =>
+      before.events.findIndex(
+        (event) =>
+          isRecord(event) && isRecord(event.message) && event.message.idempotencyKey === key,
+      );
+    const selectedIndex = indexForKey("target-key");
+    const siblingIndex = indexForKey("sibling-key");
+    expect(selectedIndex).toBeGreaterThanOrEqual(0);
+    expect(siblingIndex).toBeGreaterThan(selectedIndex);
+    const selectedJson = before.eventJson![selectedIndex]!;
+    const siblingJson = before.eventJson![siblingIndex]!;
+
+    await expect(
+      withPreparedTranscriptCorrection(
+        scope,
+        async (correction) => {
+          expect(correction.generation).toBe(before.version.generation);
+          const events = await correction.readEvents();
+          expect(events).toEqual([before.events[selectedIndex]]);
+          await custom("status-intervening", "arrived during correction");
+          const target = events[0]! as { message: Record<string, unknown> };
+          await correction.replaceEvents([
+            Object.assign({}, target, {
+              message: Object.assign({}, target.message, { content: "rewrite" }),
+            }),
+          ]);
+        },
+        undefined,
+        "target-key",
+      ),
+    ).rejects.toBeInstanceOf(SqliteTranscriptMutationConflictError);
+
+    const after = await hydrate();
+    expect(after.eventJson?.slice(0, before.eventJson?.length)).toEqual(before.eventJson);
+    expect(after.eventJson?.[selectedIndex]).toBe(selectedJson);
+    expect(after.eventJson?.[siblingIndex]).toBe(siblingJson);
+    expect(after.events.at(-1)).toMatchObject({
+      id: "status-intervening",
+      content: "arrived during correction",
+    });
+    expect(after.version.rawSeq).not.toBe(before.version.rawSeq);
+  });
+
+  it("selects the latest assistant occurrence for a duplicated correction key", async () => {
+    const { storage, hydrate } = await fixture();
+    await commitMemory(storage, "session.metadata.append", {
+      scope,
+      event: {
+        type: "message",
+        id: "assistant-old",
+        parentId: null,
+        timestamp: "2026-10-11T00:00:00.000Z",
+      },
+      options: { appendIntent: "active-branch" },
+      message: {
+        messageJson: JSON.stringify({
+          role: "assistant",
+          idempotencyKey: "replayed-key",
+          content: "old branch",
+          timestamp: 1,
+        }),
+        cwd: "/synthetic",
+        validateTurn: false,
+      },
+    });
+    const before = await hydrate();
+    const assistantSource = before.events.find(
+      (event) => isIndexedSessionEntry(event) && event.id === "assistant-old",
+    );
+    assert(
+      isIndexedSessionEntry(assistantSource) && assistantSource.type === "message",
+      "Expected original assistant source",
+    );
+    await commitMemory(storage, "session.transcript.rewrite", {
+      scope,
+      appendParentId: "assistant-old",
+      version: before.version,
+      entries: [{ ...assistantSource, id: "assistant-copy", parentId: "assistant-old" }],
+      sources: [["assistant-copy", assistantSource]],
+    });
+    const rewritten = await hydrate();
+    const expectedAssistant = rewritten.events.findLast(
+      (event) =>
+        isRecord(event) &&
+        isRecord(event.message) &&
+        event.message.role === "assistant" &&
+        event.message.idempotencyKey === "replayed-key",
+    );
+    expect(expectedAssistant).toMatchObject({ id: "assistant-copy" });
+    await withPreparedTranscriptCorrection(
+      scope,
+      async (correction) => {
+        expect(await correction.readEvents()).toEqual([expectedAssistant]);
+      },
+      undefined,
+      "replayed-key",
+    );
+  });
+
   it("rewrites an unbound anchored message while preserving later appends and rejecting competing edits", async () => {
     const { actor, storage, hydrate } = await fixture();
     for (const content of ["first", "later"]) {
@@ -297,7 +411,7 @@ describe("memory transcript reports and edits", () => {
   it("refuses a worker batch when placement authority closes during acquisition", async () => {
     const { hydrate } = await fixture();
     const before = await hydrate();
-    const committer = createWorkerTranscriptCommitter({ getConfig: () => ({}) });
+    const committer = createWorkerTranscriptCommitter();
     let current = true;
     const commit = committer.commit({
       identity: createTranscriptCommitIdentity(scope.sessionId, 7),
@@ -317,7 +431,7 @@ describe("memory transcript reports and edits", () => {
 
   it("commits and replays ordered worker batches without creating a durable ledger", async () => {
     const { hydrate } = await fixture();
-    const committer = createWorkerTranscriptCommitter({ getConfig: () => ({}) });
+    const committer = createWorkerTranscriptCommitter();
     const params = {
       identity: createTranscriptCommitIdentity(scope.sessionId, 7),
       sessionTarget: scope,

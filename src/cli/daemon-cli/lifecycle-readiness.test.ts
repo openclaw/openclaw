@@ -78,6 +78,27 @@ const { runDaemonStart, runDaemonRestart } = await import("./lifecycle.js");
 // A static recovery import initializes the restart-health mock before its formatter dependency.
 const { waitForGatewayUpdateRecovery } = await import("./lifecycle-context.js");
 
+function mockRestart(preserveDefinition?: boolean) {
+  runServiceRestart.mockImplementation(async (params: RestartParams) => {
+    const json = Boolean(params.opts?.json);
+    await params.postRestartCheck?.({
+      ...createDaemonActionContext({ action: "restart", json }),
+      json,
+      activationAccepted: true,
+      preserveDefinition,
+    });
+    return true;
+  });
+}
+
+function captureFailure() {
+  const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+    throw new Error(`exit ${code}`);
+  });
+  return { writeJson, exit };
+}
+
 describe("Gateway service readiness", () => {
   beforeEach(() => {
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
@@ -89,20 +110,14 @@ describe("Gateway service readiness", () => {
       programArguments: ["openclaw", "gateway", "--port", "18789"],
       environment: {},
     });
-    runServiceStart.mockReset();
-    repairLoadedGatewayServiceForStart.mockReset();
-    runServiceRestart.mockReset().mockImplementation(async (params: RestartParams) => {
-      await params.postRestartCheck?.({
-        activationAccepted: true,
-        json: true,
-        stdout: process.stdout,
-        warnings: [],
-        fail: (message) => {
-          throw new Error(message);
-        },
-      });
-      return true;
+    runServiceStart.mockReset().mockImplementation(async ({ opts, postStartCheck }) => {
+      await postStartCheck(
+        createDaemonActionContext({ action: "start", json: Boolean(opts?.json) }),
+      );
     });
+    repairLoadedGatewayServiceForStart.mockReset();
+    runServiceRestart.mockReset();
+    mockRestart();
     service.restart.mockReset();
     terminateStaleGatewayPids.mockReset();
     readServiceConfig.mockReset().mockResolvedValue({});
@@ -243,23 +258,7 @@ describe("Gateway service readiness", () => {
       waitForReleaseUpdateFailure.mockResolvedValue(
         "Update failed: Candidate crashed. Restored 2026.11.8; Gateway ready.",
       );
-      const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-      vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
-        throw new Error(`exit ${code}`);
-      });
-      runServiceStart.mockImplementation(async ({ postStartCheck }) => {
-        await postStartCheck({
-          ...createDaemonActionContext({ action, json: true }),
-          warnings: [],
-        });
-      });
-      runServiceRestart.mockImplementation(async ({ postRestartCheck }) => {
-        await postRestartCheck({
-          ...createDaemonActionContext({ action, json: true }),
-          warnings: [],
-          activationAccepted: true,
-        });
-      });
+      const { writeJson } = captureFailure();
       await expect(run({ json: true })).rejects.toThrow("exit 1");
       expect(writeJson).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -276,9 +275,6 @@ describe("Gateway service readiness", () => {
     service.readCommand.mockResolvedValue({
       programArguments: ["openclaw", "gateway", "--port", "19789"],
     });
-    runServiceStart.mockImplementation(({ postStartCheck }) =>
-      postStartCheck({ warnings: [], fail: vi.fn() }),
-    );
 
     await runDaemonStart({ json: true });
 
@@ -289,9 +285,6 @@ describe("Gateway service readiness", () => {
 
   it("gives Windows start and restart the same cold-boot readiness allowance", async () => {
     mockProcessPlatform("win32");
-    runServiceStart.mockImplementation(async ({ postStartCheck }) => {
-      await postStartCheck({ warnings: [], fail: vi.fn() });
-    });
 
     await runDaemonStart({ json: true });
     await runDaemonRestart({ json: true });
@@ -312,27 +305,23 @@ describe("Gateway service readiness", () => {
   });
 
   it.each([
-    { preserveDefinition: false, updateMarker: undefined },
-    { preserveDefinition: true, updateMarker: "1" },
+    { installedPort: 18789, preserveDefinition: false, updateMarker: undefined },
+    { installedPort: 19789, preserveDefinition: false, updateMarker: undefined },
+    { installedPort: 19789, preserveDefinition: true, updateMarker: "1" },
   ])(
-    "checks the activated port and listener ownership (preserve=$preserveDefinition, update=$updateMarker)",
-    async ({ preserveDefinition, updateMarker }) => {
+    "checks the activated port $installedPort and listener ownership (preserve=$preserveDefinition, update=$updateMarker)",
+    async ({ installedPort, preserveDefinition, updateMarker }) => {
       vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updateMarker);
-      readCliConfig.mockResolvedValue({ gateway: { port: 19001 } });
-      runServiceRestart.mockImplementation(async (params: RestartParams) => {
-        await params.postRestartCheck?.({
-          ...createDaemonActionContext({ action: "restart", json: true }),
-          json: true,
-          activationAccepted: true,
-          preserveDefinition,
-        });
-        return true;
+      readCliConfig.mockResolvedValue({ gateway: { port: 18789 } });
+      service.readCommand.mockResolvedValue({
+        programArguments: ["openclaw", "gateway", "--port", String(installedPort)],
       });
+      mockRestart(preserveDefinition);
 
       await runDaemonRestart({ json: true });
 
       expect(waitForGatewayHealthyRestart).toHaveBeenCalledWith(
-        expect.objectContaining({ port: preserveDefinition ? 18789 : 19001 }),
+        expect.objectContaining({ port: installedPort }),
       );
       expect(
         requireMockCallArg(waitForGatewayHealthyRestart, "waitForGatewayHealthyRestart")
@@ -350,16 +339,7 @@ describe("Gateway service readiness", () => {
     const { outcome, runtime = "running", code, message } = testCase;
     // The 45s timeout message is the non-Windows startup deadline.
     mockProcessPlatform("linux");
-    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-    vi.spyOn(defaultRuntime, "exit").mockImplementation((exitCode) => {
-      throw new Error(`exit ${exitCode}`);
-    });
-    runServiceStart.mockImplementation(async ({ postStartCheck }) => {
-      await postStartCheck({
-        ...createDaemonActionContext({ action: "start", json: true }),
-        json: true,
-      });
-    });
+    const { writeJson } = captureFailure();
     waitForGatewayHealthyRestart.mockResolvedValue({
       healthy: false,
       staleGatewayPids: [],
@@ -401,20 +381,9 @@ describe("Gateway service readiness", () => {
     async ({ outcome = "still-starting", reason, json, updateMarker, code: expectedExitCode }) => {
       const result = expectedExitCode === 2 ? "still-starting" : "restart-health-failed";
       vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updateMarker);
-      const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const { writeJson, exit } = captureFailure();
       const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
       const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-      const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
-        throw new Error(`exit ${code}`);
-      });
-      runServiceRestart.mockImplementation(async (params: RestartParams) => {
-        await params.postRestartCheck?.({
-          ...createDaemonActionContext({ action: "restart", json }),
-          activationAccepted: true,
-          json,
-        });
-        return true;
-      });
       waitForGatewayHealthyRestart.mockResolvedValue({
         healthy: false,
         staleGatewayPids: [],

@@ -51,19 +51,18 @@ function sanitizeContextJsonString(value: string, preserveSuffix?: string): stri
   );
 }
 
+export function formatContextJson(payload: unknown, preserveSuffix?: string): string {
+  return JSON.stringify(
+    mapNestedStrings(payload, (value) => sanitizeContextJsonString(value, preserveSuffix)),
+  );
+}
+
 export function formatContextJsonBlock(
   label: string,
   payload: unknown,
   preserveSuffix?: string,
 ): string {
-  return [
-    label,
-    "```json",
-    JSON.stringify(
-      mapNestedStrings(payload, (value) => sanitizeContextJsonString(value, preserveSuffix)),
-    ),
-    "```",
-  ].join("\n");
+  return [label, "```json", formatContextJson(payload, preserveSuffix), "```"].join("\n");
 }
 
 /** Preserve a platform-selected window; legacy pending buffers keep their defensive tail cap. */
@@ -81,6 +80,7 @@ export function selectInboundHistoryContext(
       ? resolvePromptHistoryLimit(configuredLimit, 20)
       : 20;
   return {
+    limit,
     boundedHistory: limit > 0 ? history.slice(-limit) : [],
     historyLabel: recent ? "Recent chat history:" : "Chat history since last reply:",
     truncated: history.length > limit,

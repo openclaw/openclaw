@@ -78,7 +78,7 @@ it("refreshes a retained pane from a persisted profile-only selection through th
       } as unknown as ApplicationContext,
       routeState: { routeId: "chat" },
       activeSessionKey: sessionKey,
-      desktopNavigationExpanded: false,
+      showNavigation() {},
       lastLocalePrefSignature: null,
       outboxStoreImport: { load: async () => undefined },
       shellNavigation: {

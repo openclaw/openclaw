@@ -180,7 +180,7 @@ struct ChatTranscriptPresentation {
                 prepared = self.prepare(inputs.history)
             }
             var presentation = self.projectTail(inputs, prepared: prepared)
-            if let replies, replies.history == inputs.history {
+            if let replies, replies.history.matchesForReplyAttribution(inputs.history) {
                 presentation.replyLines = replies.lines
             } else {
                 presentation.replyLines = ChatReplyAttribution.lines(in: prepared.rows)
@@ -364,6 +364,24 @@ struct ChatTranscriptPresentation {
 }
 
 extension ChatTranscriptPresentation.HistorySource {
+    fileprivate func matchesForReplyAttribution(_ other: Self) -> Bool {
+        #if os(iOS)
+        guard self.owner == other.owner, self.session == other.session, self.sessionID == other.sessionID,
+              self.searchActive == other.searchActive, self.calls.count == other.calls.count else { return false }
+        // A tool's diff count is shown on its row, but never enters the rows used for reply attribution.
+        // Keep the rest of the call's equality, including its identity and position.
+        guard zip(self.calls, other.calls).allSatisfy({ pair in
+            let (call, previous) = pair
+            var normalized = call
+            normalized.diffStat = previous.diffStat
+            return normalized == previous
+        }) else { return false }
+        return self.messages == other.messages
+        #else
+        return self == other
+        #endif
+    }
+
     /// An appended text message cannot supply a receipt or retire a prior dispatcher envelope.
     /// Later tools and same-ID corrections still use the full canonical projection.
     fileprivate func plainAppend(after previous: Self) -> ArraySlice<OpenClawChatMessage>? {

@@ -90,7 +90,7 @@ const plugins = [
 ] satisfies PluginCatalogItem[];
 
 const longPlugins = [
-  shopifyPlugin,
+  { ...shopifyPlugin, hasIcon: true },
   installed("linear", "Linear", "Plan work in Linear.", "2026-11-16T10:00:00Z"),
   installed("sentry", "Sentry", "Track runtime errors.", "2026-11-15T10:00:00Z"),
   installed("figma", "Figma", "Inspect design specs.", "2026-11-14T10:00:00Z"),
@@ -282,6 +282,10 @@ describeControlUiE2e("Customize sidebar plugins", () => {
     const headerBefore = await header.boundingBox();
     const railBefore = await rail.boundingBox();
 
+    let lastIconRequested = false;
+    page.on("request", (request) => {
+      lastIconRequested ||= new URL(request.url()).pathname.endsWith("/plugin-icon/workboard");
+    });
     await gateway.setMethodDelay("plugins.list", null);
     await last.waitFor();
     expect(await pluginRows(page).count()).toBe(13);
@@ -292,11 +296,14 @@ describeControlUiE2e("Customize sidebar plugins", () => {
       .poll(() => body.getAttribute("class"))
       .toContain("sidebar-shell__body--scroll-top");
 
+    await link("Shopify AI Toolkit").locator("img").waitFor();
+    expect(lastIconRequested).toBe(false);
     await ninth.click();
     await page.getByRole("heading", { name: "Lossless Claw", level: 1 }).waitFor();
     expect(await ninth.getAttribute("aria-current")).toBe("page");
     expect(await link("Plugins").getAttribute("aria-current")).toBeNull();
     await last.scrollIntoViewIfNeeded();
+    await last.locator("img").waitFor();
     await expect
       .poll(() => body.getAttribute("class"))
       .toContain("sidebar-shell__body--scroll-bottom");

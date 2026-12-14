@@ -34,6 +34,7 @@ const dictationHarness = vi.hoisted(() => {
       this.dispatchEvent(new Event("change"));
       return true;
     });
+    finishForSend = vi.fn(() => this.finishActive());
 
     constructor(
       private options: {
@@ -84,6 +85,7 @@ vi.mock("./composer-microphone-picker.ts", async (importOriginal) => ({
     issue = null;
     realtimeStatus = "ready";
     dictationStatus = "ready";
+    readDictationReady = () => true;
     subscribe() {
       return () => {};
     }

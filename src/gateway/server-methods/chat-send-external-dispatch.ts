@@ -21,12 +21,8 @@ export function runChatSendExternalDispatch<T>(
           params.admission.activeRunAbort.controller.signal,
         )
       : dispatch();
-  // Resume is an explicit authenticated Goal operation, though its transcript input
-  // is hidden/internal. It carries operator authority, not cron-creation authority.
   const assertRepositoryCurrent =
-    params.admission.runtimeGoal &&
-    isDirectGatewayUserClient(params.client) &&
-    params.request.goalOperation
+    params.request.goalContinuation && isDirectGatewayUserClient(params.client)
       ? params.admission.operatorAuthority &&
         (() => params.admission.activeRunAbort.controller.signal.throwIfAborted())
       : externalAuthorityAdmission && assertDashboardReadCurrent;

@@ -15,15 +15,17 @@ import {
 } from "./preauth-websocket-guard.js";
 const log = createSubsystemLogger("browser").child("extension-relay");
 
+export function closeRotatedRelaySocket(ws: WebSocket): void {
+  ws.close(4003, "browser relay key rotated");
+  // A peer can withhold its close frame. Retirement must still finish.
+  setTimeout(() => ws.terminate(), 100).unref();
+}
+
 export function trackAuthenticatedRelaySocket(
   authority: BrowserRelayAuthV2Authority,
   ws: WebSocket,
 ): boolean {
-  if (
-    !authority.registerAuthenticatedConnection(ws, () =>
-      ws.close(4003, "browser relay key rotated"),
-    )
-  ) {
+  if (!authority.registerAuthenticatedConnection(ws, () => closeRotatedRelaySocket(ws))) {
     ws.terminate();
     return false;
   }
@@ -68,15 +70,7 @@ export function authenticateExtensionWebSocket(params: {
     removePreAuthGuard();
     authority.releaseConnection(ws);
   };
-  if (
-    !authority.registerPendingConnection(
-      ws,
-      () => {
-        ws.close(4003, "browser relay key rotated");
-      },
-      params.source,
-    )
-  ) {
+  if (!authority.registerPendingConnection(ws, () => closeRotatedRelaySocket(ws), params.source)) {
     clearTimeout(timer);
     closePreAuthSocket(4013, "browser relay auth capacity reached");
     return;

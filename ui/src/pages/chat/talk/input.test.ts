@@ -269,6 +269,7 @@ describe("realtime Talk microphone inputs", () => {
   });
 
   it("reports an unsupported enumeration instead of a generic access failure", async () => {
+    vi.stubGlobal("isSecureContext", true);
     stubMediaDevices({});
 
     await expect(discoverRealtimeTalkInputs(() => true)).resolves.toEqual({
@@ -278,13 +279,36 @@ describe("realtime Talk microphone inputs", () => {
     });
   });
 
-  it("reports microphone permission denial with actionable guidance", async () => {
-    const getUserMedia = vi.fn().mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+  it("names HTTPS or localhost when an insecure page hides the microphone", async () => {
+    vi.stubGlobal("isSecureContext", false);
+    vi.stubGlobal("navigator", {});
+    const message =
+      "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.";
+
+    await expect(discoverRealtimeTalkInputs(() => true)).resolves.toMatchObject({
+      issue: "insecure-context",
+    });
+    await expect(openMicrophone(undefined)).rejects.toThrow(message);
+  });
+
+  it.each([
+    [
+      "NotAllowedError",
+      "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
+    ],
+    [
+      "NotReadableError",
+      "This browser can’t use the microphone right now. If another app is using it, close that app and try again.",
+    ],
+    ["InvalidStateError", "The browser couldn’t use the microphone from this page. Try again."],
+  ])("reports microphone %s without assuming its cause", async (name, message) => {
+    const cause = new DOMException("Synthetic microphone request failure", name);
+    const getUserMedia = vi.fn().mockRejectedValue(cause);
     stubMediaDevices({ getUserMedia });
 
-    await expect(openMicrophone(undefined)).rejects.toThrow(
-      "Microphone access is blocked. Allow it in browser site settings to list inputs.",
-    );
+    const error: unknown = await openMicrophone(undefined).catch((reason: unknown) => reason);
+    expect(error).toHaveProperty("cause", cause);
+    expect(formatUiError(error)).toBe(message);
   });
 
   it("rejects a legacy WebKit overconstraint without opening a different microphone", async () => {
@@ -394,6 +418,25 @@ describe("realtime Talk microphone inputs", () => {
     expect(formatUiError(error)).toBe(
       "Camera access is blocked. Allow camera access in browser site settings.",
     );
+  });
+
+  it.each([
+    [
+      "NotReadableError",
+      "This browser can’t use the camera right now. If another app is using it, close that app and try again.",
+    ],
+    ["InvalidStateError", "The browser couldn’t use the camera from this page. Try again."],
+  ])("reports a camera %s without assuming its cause", async (name, message) => {
+    const cause = new DOMException("Synthetic browser camera failure", name);
+    const getUserMedia = vi.fn().mockRejectedValue(cause);
+    stubMediaDevices({ getUserMedia });
+
+    const error: unknown = await openRealtimeTalkCamera(undefined).catch(
+      (reason: unknown) => reason,
+    );
+    expect(error).toHaveProperty("cause", cause);
+    expect(formatUiError(error)).toBe(message);
+    expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ video: true });
   });
 
   it("reports a missing camera", async () => {

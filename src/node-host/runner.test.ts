@@ -628,7 +628,7 @@ describe("runNodeHost", () => {
       const permanentRejection = upgradeError({
         httpStatus: 403,
         gatewayErrorType: "proxy_attribution_required",
-        gatewayErrorMessage: "Configure gateway.trustedProxies narrowly",
+        gatewayErrorMessage: "untrusted peer message",
       });
       const rejectTwice = () => {
         options?.onConnectError?.(permanentRejection);
@@ -658,7 +658,7 @@ describe("runNodeHost", () => {
       expect(client.stopAndWait).toHaveBeenCalledOnce();
       expect(mocks.closeMcpManager).toHaveBeenCalledOnce();
       expect(stderr).toHaveBeenCalledWith(
-        "node host gateway permanently rejected connection (proxy_attribution_required): Configure gateway.trustedProxies narrowly; exiting\n",
+        "node host gateway permanently rejected connection (proxy_attribution_required): check gateway.trustedProxies and forwarded client headers; exiting\n",
       );
     });
   });

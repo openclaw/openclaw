@@ -16,6 +16,7 @@ export type TalkFileTranscriptionConfig = {
   workspaceDir: string;
   maxBytes: number;
   ready: boolean;
+  providerRegistry: Map<string, MediaUnderstandingProvider>;
   provider?: string;
   providers: Array<{ id: string; models: string[]; configured: boolean }>;
 };
@@ -104,6 +105,7 @@ export async function resolveTalkFileTranscriptionConfig(
     ...scope,
     maxBytes,
     ready,
+    providerRegistry: registry,
     provider: selectedProvider,
     providers: Array.from(providers, ([id, state]) => ({ id, ...state })),
   };
@@ -182,7 +184,7 @@ export function createTalkFileTranscriptionSession(
             filePath,
             mime: "audio/wav",
           },
-          { signal: cancellation.signal, assertCurrent },
+          { signal: cancellation.signal, assertCurrent, providerRegistry: config.providerRegistry },
         );
         if (!cancellation.signal.aborted) {
           assertCurrent();

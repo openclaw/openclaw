@@ -691,7 +691,9 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         refuse(opts, { code: "malformed", detail: "cap and a 32-byte proofKey are required" });
         return;
       }
-      const profile = decodeInviteProfile(isMemberInvite ? params.existingProfileId : undefined);
+      const profile = isMemberInvite
+        ? decodeInviteProfile(params.existingProfileId, params.placeholder)
+        : {};
       if ("ok" in profile) {
         return refuse(opts, profile);
       }
@@ -705,6 +707,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       opts.respond(true, {
         status: result.status,
         link: await linkAfterWrite(service, opts),
+        ...("profileId" in result && result.profileId ? { profileId: result.profileId } : {}),
         ...(!isMemberInvite
           ? {
               discoveryUrl:

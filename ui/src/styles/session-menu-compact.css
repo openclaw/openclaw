@@ -6,6 +6,11 @@
   background: var(--popover);
 }
 
+/* Both controls stay sticky, but group search must not cover Back. */
+.session-menu--compact .session-menu__group-search {
+  top: var(--menu-item-height);
+}
+
 html[dir="rtl"] .session-menu__chevron,
 html[dir="rtl"] .session-menu__back .session-menu__icon {
   transform: scaleX(-1);

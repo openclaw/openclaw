@@ -1,3 +1,9 @@
+import {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord, readStringValue as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -16,7 +22,7 @@ import {
   type FeishuIngressLifecycle,
 } from "./feishu-ingress.js";
 import { isMentionForwardRequest } from "./mention.js";
-import { normalizeFeishuCommandProbeBody } from "./message-content.js";
+import { normalizeFeishuCommandProbeBody, projectFeishuCommandSource } from "./message-content.js";
 import { parsePostContent } from "./post.js";
 import type { getFeishuSequentialKey } from "./sequential-key.js";
 import { createSequentialQueue } from "./sequential-queue.js";
@@ -32,7 +38,10 @@ type FeishuMessageReceiveHandlerContext = {
   isAccountActive?: () => boolean;
   trackTask?: (task: Promise<void>) => void;
   handleMessage: typeof handleFeishuMessage;
-  resolveDebounceText: (params: { event: FeishuMessageEvent; botOpenId?: string }) => string;
+  resolveDebounceText: (params: {
+    event: FeishuMessageEvent;
+    botOpenId?: string;
+  }) => string | ChannelCommandSource;
   hasProcessedMessage: typeof hasProcessedFeishuMessage;
   getBotOpenId?: (accountId: string) => string | undefined;
   resolveSequentialKey?: typeof getFeishuSequentialKey;
@@ -164,11 +173,13 @@ export function createFeishuMessageReceiveHandler({
     { event, messageDedupeKey, processingClaim }: FeishuMessageDebounceEntry,
     turnAdoptionLifecycle?: FeishuIngressLifecycle,
     preparedContent?: string,
+    preparedCommandSource?: ChannelCommandSource,
   ) => {
     const sequentialKey = resolveSequentialKey({
       accountId,
       event,
       preparedContent,
+      preparedCommandSource,
       botOpenId: getBotOpenId(accountId),
       isControlCommandMessage: (text) =>
         channelRuntime.commands.isControlCommandMessage(text, readConfig()),
@@ -187,6 +198,7 @@ export function createFeishuMessageReceiveHandler({
         cfg,
         event,
         preparedContent,
+        preparedCommandSource,
         botOpenId: getBotOpenId(accountId),
         runtime,
         channelRuntime,
@@ -219,12 +231,14 @@ export function createFeishuMessageReceiveHandler({
     await admittedHandling;
   };
 
-  const resolveDebounceText = (event: FeishuMessageEvent): string => {
-    return resolveText({
-      event,
-      botOpenId: getBotOpenId(accountId),
-    }).trim();
+  const resolveDebounceSource = (event: FeishuMessageEvent): ChannelCommandSource => {
+    const source = resolveText({ event, botOpenId: getBotOpenId(accountId) });
+    return trimChannelCommandSource(
+      typeof source === "string" ? createChannelCommandSource(source) : source,
+    );
   };
+  const resolveDebounceText = (event: FeishuMessageEvent) =>
+    projectFeishuCommandSource(resolveDebounceSource(event));
 
   const recordSuppressedMessageIds = async (
     entries: FeishuMessageDebounceEntry[],
@@ -313,10 +327,13 @@ export function createFeishuMessageReceiveHandler({
               if (!lifecycle) {
                 await recordSuppressedMessageIds(activeEntries, dispatchDedupeKey);
               }
-              const combinedText = activeEntries
-                .map((entry) => resolveDebounceText(entry.event))
-                .filter(Boolean)
-                .join("\n");
+              const combinedSource = joinChannelCommandSources(
+                activeEntries
+                  .map((entry) => resolveDebounceSource(entry.event))
+                  .filter((source) => source.text),
+                "\n",
+              );
+              const combinedText = combinedSource.text;
               const mergedMentions = resolveFeishuDebounceMentions({
                 entries: activeEntries.map((entry) => entry.event),
                 botOpenId: getBotOpenId(accountId),
@@ -334,6 +351,7 @@ export function createFeishuMessageReceiveHandler({
                 },
                 admissionLifecycle,
                 combinedText,
+                combinedSource,
               );
               await settle();
             } catch (err) {

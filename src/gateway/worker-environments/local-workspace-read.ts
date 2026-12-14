@@ -13,9 +13,13 @@ export async function readLocalWorkspacePath(params: {
   assertCurrent?: () => void;
 }) {
   const context = captureWorktreeRunEndContext(process.env);
-  const accept = captureWorktreeRegistryReadGuard(context, "lifecycle");
+  const accept = captureWorktreeRegistryReadGuard(context, "lifecycle", {
+    id: params.worktreeId,
+    ownerKind: "session",
+  });
+  const acceptMissing = captureWorktreeRegistryReadGuard(context, "lifecycle");
   const worktree = await readLiveRegistryWorktreeByPath(context, params.cwd);
-  const assertWorktreeCurrent = accept(worktree);
+  const assertWorktreeCurrent = (worktree ? accept : acceptMissing)(worktree);
   const assertCurrent = () => {
     assertWorktreeCurrent();
     params.assertCurrent?.();

@@ -5,6 +5,14 @@ import {
   createSandboxSshConfig,
 } from "openclaw/plugin-sdk/test-fixtures";
 
+/** An authenticated OpenShell get response for an already admitted runtime. */
+export function trustedOpenShellRuntimeOutput(phase = "Ready"): string {
+  return JSON.stringify({
+    phase,
+    annotations: { "openclaw.ai/creation-source": `v1:${"1".repeat(64)}` },
+  });
+}
+
 export function createOpenShellBackendSandboxConfig(): CreateSandboxBackendParams["cfg"] {
   return {
     mode: "all",

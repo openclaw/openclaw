@@ -1,5 +1,7 @@
+import { REPETITIVE_OUTPUT_ERROR_CODE } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { REPETITIVE_OUTPUT_STOPPED_TEXT } from "../../../packages/agent-core/src/errors.js";
 import type {
   ReplyDeliveryFactsObserver,
   ReplyDeliveryState,
@@ -264,7 +266,26 @@ export function createChatSendReplyDispatch(params: {
             const answer = hasTools
               ? extractAssistantTextForPhase(message, { phase: "final_answer" })
               : extractAssistantPhaseText(message);
-            if (!answer || !extractAssistantPhaseText(projectChatDisplayMessage(message))) {
+            const guardMarkerOnly =
+              message.stopReason === "error" &&
+              message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE &&
+              !message.openclawDeliveryMirror &&
+              Array.isArray(message.content) &&
+              answer === REPETITIVE_OUTPUT_STOPPED_TEXT &&
+              asOptionalRecord(message.content.at(-1))?.type === "text" &&
+              asOptionalRecord(message.content.at(-1))?.text === REPETITIVE_OUTPUT_STOPPED_TEXT &&
+              message.content.slice(0, -1).every((part) => {
+                const block = asOptionalRecord(part);
+                return (
+                  block?.type === "thinking" ||
+                  (block?.type === "text" && typeof block.text === "string" && !block.text.trim())
+                );
+              });
+            if (
+              !answer ||
+              guardMarkerOnly ||
+              !extractAssistantPhaseText(projectChatDisplayMessage(message))
+            ) {
               continue;
             }
             const selected = resolveChatReplyDeliveryFromAnchors({

@@ -371,7 +371,6 @@ async function assertWorkspaceRecoveryBase(params: WorkspaceRecoveryContext): Pr
   const appliedEntries = params.journal.appliedEntries;
   await assertWorkspaceMatchesManifest({
     root: params.root,
-    manifest: { version: 1, baseCommit: null, entries: params.journal.baseEntries },
     entries: baseEntries,
   });
   const baseDirectoryPaths = new Set(params.journal.baseDirectories ?? []);

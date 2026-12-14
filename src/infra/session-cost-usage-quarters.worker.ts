@@ -7,6 +7,11 @@ import {
   iterateSqliteQuerySync,
 } from "./kysely-sync.js";
 import {
+  boundedUsagePayload,
+  chargeUsagePayload,
+  USAGE_CACHE_READ_BYTES,
+} from "./session-cost-usage-expressions.js";
+import {
   decodeUsageCostPartition,
   USAGE_COST_PARTITION_SCOPE,
   readUsageCostPartitionKey,
@@ -52,6 +57,11 @@ export type UsageCostQuarterSnapshotEntry = {
   envelope?: UsageCostRollupEnvelope;
   /** Validity and freshness facts: the envelope's, or the ones stored beside report rows. */
   facts?: UsageCostRollupFacts;
+  /**
+   * Validity and freshness already decided in SQL from the source's fact columns; the
+   * envelope and facts were not read (`readSessionUsageSourceStatesInDatabase`).
+   */
+  checked?: { fresh: boolean; scannedAt: number };
   /** Present only when the caller asked for untimestamped usage. */
   body?: Uint8Array | null;
   /** Expected in-range months, each with its stored quarter row once paired with its partition. */
@@ -62,6 +72,79 @@ export type UsageCostQuarterSnapshotEntry = {
   /** The report rows' source id, with `currentRows`. */
   sourceId?: number;
 };
+
+/**
+ * Requested rollups' partitions in the range's months, each paired with its quarter row
+ * while both share `updated_at` (`null` otherwise: the month awaits its backfill).
+ * Filter in SQLite so unrelated partition blobs never enter the worker heap.
+ */
+export function readUsageCostQuarterMonthsInDatabase(
+  db: EngineConnection,
+  params: {
+    startMs: number;
+    endMs: number;
+    rollupKeys: readonly string[];
+    budget: { remainingBytes: number };
+  },
+): Map<string, Pick<UsageCostQuarterSnapshotEntry, "months" | "missingMonths">> {
+  const found = new Map<string, Pick<UsageCostQuarterSnapshotEntry, "months" | "missingMonths">>();
+  if (params.rollupKeys.length === 0) {
+    return found;
+  }
+  const startMonth = monthKey(params.startMs, "");
+  const endMonth = monthKey(params.endMs, "\uffff");
+  const query = getNodeSqliteKysely<CacheDatabase>(db)
+    .selectFrom("cache_entries as p")
+    .leftJoin("cache_entries as q", (join) =>
+      join
+        .on("q.scope", "=", USAGE_COST_QUARTER_SCOPE)
+        .onRef("q.key", "=", "p.key")
+        .onRef("q.updated_at", "=", "p.updated_at"),
+    )
+    .select((eb) => {
+      // Partition keys are the quoted rollup key, ":" and the `YYYY-MM-01` month.
+      const dateStart = eb(eb.fn<number>("length", ["p.key"]), "-", eb.val(9));
+      const header = eb.fn<number>("octet_length", ["q.value_json"]);
+      const body = eb.fn<number>("length", ["q.blob"]);
+      return [
+        eb
+          .fn<string>("json_extract", [
+            eb.fn<string>("substr", ["p.key", eb.val(1), eb(dateStart, "-", eb.val(2))]),
+            eb.val("$"),
+          ])
+          .as("rollup_key"),
+        eb.fn<string>("substr", ["p.key", dateStart]).as("date"),
+        boundedUsagePayload(eb.ref("q.value_json"), header).as("value_json"),
+        boundedUsagePayload(eb.ref("q.blob"), body).as("blob"),
+        header.as("header_bytes"),
+        body.as("body_bytes"),
+      ];
+    })
+    .where("p.scope", "=", USAGE_COST_PARTITION_SCOPE)
+    .where((eb) =>
+      eb.or(
+        params.rollupKeys.map((key) =>
+          eb.and([
+            eb("p.key", ">=", usageCostPartitionKey(key, startMonth)),
+            eb("p.key", "<=", usageCostPartitionKey(key, endMonth)),
+          ]),
+        ),
+      ),
+    );
+  for (const row of iterateSqliteQuerySync(db, query)) {
+    chargeUsagePayload(params.budget, 2 * (row.header_bytes ?? 0) + (row.body_bytes ?? 0));
+    let entry = found.get(row.rollup_key);
+    if (!entry) {
+      entry = { months: [], missingMonths: 0 };
+      found.set(row.rollup_key, entry);
+    }
+    entry.months.push({ date: row.date, valueJson: row.value_json, blob: row.blob });
+    if (row.value_json === null) {
+      entry.missingMonths += 1;
+    }
+  }
+  return found;
+}
 
 /** Rollup rows of the given keys, while each row keeps the observed `updated_at`. */
 export function readUsageCostRollupRowsInDatabase(
@@ -108,6 +191,7 @@ export function readUsageCostQuarterSnapshotInDatabase(
     pricingFingerprint: string;
     includeBodies: boolean;
     reportSources?: UsageReportSources;
+    windowBudget?: { remainingBytes: number };
     throwIfCancelled: () => void;
   },
 ): Map<string, UsageCostQuarterSnapshotEntry> {
@@ -115,16 +199,19 @@ export function readUsageCostQuarterSnapshotInDatabase(
   const startMonth = monthKey(params.startMs, "");
   const endMonth = monthKey(params.endMs, "\uffff");
   const requested = new Set(params.filePaths);
-  const stored = executeSqliteQuerySync(
-    db,
-    kysely
-      .selectFrom("cache_entries")
-      .select((eb) => eb.fn.countAll<number>().as("count"))
-      .where("scope", "=", USAGE_COST_ROLLUP_SCOPE),
-  ).rows[0]?.count;
+  const budget = params.windowBudget ?? { remainingBytes: USAGE_CACHE_READ_BYTES };
+  const stored = params.windowBudget
+    ? undefined
+    : executeSqliteQuerySync(
+        db,
+        kysely
+          .selectFrom("cache_entries")
+          .select((eb) => eb.fn.countAll<number>().as("count"))
+          .where("scope", "=", USAGE_COST_ROLLUP_SCOPE),
+      ).rows[0]?.count;
   // Key probes cost several times a sequential read: scan the scopes when the report
   // asks for a large share of the cached sessions (the usual all-sessions overview).
-  const scanShare = (count: number) => count * 4 >= (stored ?? 0);
+  const scanShare = (count: number) => stored !== undefined && count * 4 >= stored;
   const entries = new Map<string, UsageCostQuarterSnapshotEntry>();
   const { reportSources } = params;
   if (reportSources?.size) {
@@ -166,15 +253,30 @@ export function readUsageCostQuarterSnapshotInDatabase(
     params.throwIfCancelled();
     const query = kysely
       .selectFrom("cache_entries")
-      .select(["key", "value_json", "updated_at"])
-      .select((eb) => [
-        eb.fn<number>("coalesce", [eb.fn<number>("length", ["blob"]), eb.val(0)]).as("body_bytes"),
-        (params.includeBodies ? eb.ref("blob") : eb.val(null)).as("blob"),
-      ])
+      .select(["key", "updated_at"])
+      .select((eb) => {
+        const header = eb.fn<number>("octet_length", ["value_json"]);
+        const body = eb.fn<number>("coalesce", [eb.fn<number>("length", ["blob"]), eb.val(0)]);
+        return [
+          boundedUsagePayload(eb.ref("value_json"), header).as("value_json"),
+          (params.includeBodies ? boundedUsagePayload(eb.ref("blob"), body) : eb.val(null)).as(
+            "blob",
+          ),
+          header.as("header_bytes"),
+          body.as("body_bytes"),
+        ];
+      })
       .where("scope", "=", USAGE_COST_ROLLUP_SCOPE)
       .$if(keys !== undefined, (batch) => batch.where("key", "in", keys!));
     for (const row of iterateSqliteQuerySync(db, query)) {
-      if (row.value_json === null || !requested.has(row.key) || entries.has(row.key)) {
+      if (!requested.has(row.key) || entries.has(row.key)) {
+        continue;
+      }
+      chargeUsagePayload(
+        budget,
+        2 * (row.header_bytes ?? 0) + (params.includeBodies ? row.body_bytes : 0),
+      );
+      if (row.value_json === null) {
         continue;
       }
       const envelope = decodeUsageCostRollupEnvelope(row.value_json, params.pricingFingerprint);
@@ -219,7 +321,17 @@ export function readUsageCostQuarterSnapshotInDatabase(
           .onRef("p.key", "=", "q.key")
           .onRef("p.updated_at", "=", "q.updated_at"),
       )
-      .select(["q.key", "q.value_json", "q.blob"])
+      .select("q.key")
+      .select((eb) => {
+        const header = eb.fn<number>("octet_length", ["q.value_json"]);
+        const body = eb.fn<number>("length", ["q.blob"]);
+        return [
+          boundedUsagePayload(eb.ref("q.value_json"), header).as("value_json"),
+          boundedUsagePayload(eb.ref("q.blob"), body).as("blob"),
+          header.as("header_bytes"),
+          body.as("body_bytes"),
+        ];
+      })
       .where("q.scope", "=", USAGE_COST_QUARTER_SCOPE)
       .$if(keys !== undefined, (current) => current.where("q.key", "in", keys!))
       // Keys end with their month; skip other months before their blobs are read.
@@ -237,6 +349,7 @@ export function readUsageCostQuarterSnapshotInDatabase(
       if (!target) {
         continue;
       }
+      chargeUsagePayload(budget, 2 * (row.header_bytes ?? 0) + (row.body_bytes ?? 0));
       target.entry.months[target.index] = {
         date: target.entry.months[target.index]!.date,
         valueJson: row.value_json,

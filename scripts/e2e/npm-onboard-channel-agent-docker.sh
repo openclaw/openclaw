@@ -59,6 +59,12 @@ PACKAGE_TGZ="$(docker_e2e_prepare_package_tgz npm-onboard-channel-agent "$PACKAG
 
 docker_e2e_package_mount_args "$PACKAGE_TGZ"
 run_log="$(docker_e2e_run_log npm-onboard-channel-agent)"
+if [ -n "${OPENCLAW_QA_ONBOARD_FINGERPRINT:-}" ]; then
+  DOCKER_E2E_PACKAGE_ARGS+=(
+    -v "$(docker_e2e_abs_path "$OPENCLAW_QA_ONBOARD_FINGERPRINT"):/tmp/onboard-steps.jsonl:rw"
+    -e OPENCLAW_QA_ONBOARD_FINGERPRINT=/tmp/onboard-steps.jsonl
+  )
+fi
 OPENCLAW_TEST_STATE_SCRIPT_B64="$(docker_e2e_test_state_shell_b64 npm-onboard-channel-agent empty)"
 
 echo "Running npm tarball onboard/channel/agent Docker E2E ($CHANNEL)..."
@@ -202,7 +208,7 @@ mock_pid="$(openclaw_e2e_start_mock_openai "$MOCK_PORT" /tmp/openclaw-mock-opena
 MOCK_PORT="$(openclaw_e2e_wait_mock_openai "$MOCK_PORT" 80 400 "" "$mock_pid" /tmp/openclaw-mock-openai.log)"
 
 echo "Running non-interactive onboarding..."
-openclaw onboard --non-interactive --accept-risk \
+onboard_args=(onboard --non-interactive --accept-risk \
   --mode local \
   --auth-choice openai-api-key \
   --secret-input-mode ref \
@@ -212,7 +218,13 @@ openclaw onboard --non-interactive --accept-risk \
   --skip-ui \
   --skip-skills \
   --skip-health \
-  --json >/tmp/openclaw-onboard.json
+  --json)
+if [ -n "${OPENCLAW_QA_ONBOARD_FINGERPRINT:-}" ]; then
+  source scripts/e2e/lib/npm-onboard-channel-agent/memory-fingerprint.sh
+  record_onboard_memory
+  exit 0
+fi
+openclaw "${onboard_args[@]}" >/tmp/openclaw-onboard.json
 
 node scripts/e2e/lib/npm-onboard-channel-agent/assertions.mjs assert-onboard-state "$HOME"
 

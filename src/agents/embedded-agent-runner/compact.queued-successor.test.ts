@@ -74,7 +74,7 @@ const sessionId = "predecessor";
 const sessionKey = "agent:main:queued-successor";
 const owner = { sessionId, lifecycleRevision: "lifecycle", activeWriterRunId: "writer" };
 const successor = { ...owner, sessionId: "successor", previousSessionId: sessionId };
-const hostCommit = { entry: successor, tokensAfter: 40, compactionKind: "context-engine" };
+const hostCommit = { entry: successor, tokensAfter: 40 };
 const unchangedMaintenance = () => ({ changed: false, bytesFreed: 0, rewrittenEntries: 0 });
 const maintain = vi.fn<NonNullable<ContextEngine["maintain"]>>(async () => unchangedMaintenance());
 const target = () => ({
@@ -826,7 +826,6 @@ it("keeps a stock compaction compacted when Stop arrives after its transcript co
     readCompactionAccountingRecorder(runtimeContext)?.recordCompaction?.({
       tokensBefore: 120,
       tokensAfter: 40,
-      compactionKind: "context-engine",
     });
     return completed(sessionId);
   });

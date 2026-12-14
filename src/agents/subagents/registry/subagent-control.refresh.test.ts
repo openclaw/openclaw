@@ -61,6 +61,91 @@ const registerRun = (
     ...overrides,
   });
 
+it.each([0, 20_000])(
+  "stops a live tree without visiting %i unrelated terminal runs",
+  async (history) => {
+    const tree = [
+      ["root", owner],
+      ["branch", "agent:main:subagent:root"],
+      ["sibling", "agent:main:subagent:root"],
+      ["nested", "agent:main:subagent:branch"],
+      ["leaf", "agent:main:subagent:nested"],
+    ] as const;
+    for (const [id, parent] of tree) {
+      const key = `agent:main:subagent:${id}`;
+      await writeSession(id, key);
+      await registerRun(id, key, parent, { queued: true });
+    }
+    const lateKey = "agent:main:subagent:late";
+    await writeSession("late", lateKey);
+    const root = subagentRuns.get("root")!;
+    for (let i = 0; i < history; i++) {
+      const runId = `unrelated-${i}`;
+      subagentRuns.set(runId, {
+        runId,
+        childSessionKey: `agent:main:subagent:${runId}`,
+        requesterSessionKey: "agent:main:history",
+        requesterAgentId: "main",
+        requesterDisplayKey: "Synthetic history",
+        task: "Completed synthetic work",
+        cleanup: "keep",
+        createdAt: 1,
+        execution: { status: "terminal", startedAt: 1, endedAt: 2 },
+      });
+    }
+    const visit = { enumerated: 0, fetched: 0, unrelated: 0 };
+    const values = subagentRuns.values.bind(subagentRuns);
+    const entries = subagentRuns.entries.bind(subagentRuns);
+    const get = subagentRuns.get.bind(subagentRuns);
+    function count(runId: string, kind: "enumerated" | "fetched") {
+      visit[kind]++;
+      if (runId.startsWith("unrelated-")) {
+        visit.unrelated++;
+      }
+    }
+    const counters = [
+      vi.spyOn(subagentRuns, "values").mockImplementation(function* () {
+        for (const row of values()) {
+          count(row.runId, "enumerated");
+          yield row;
+        }
+        return undefined;
+      }),
+      vi.spyOn(subagentRuns, Symbol.iterator).mockImplementation(function* () {
+        for (const row of entries()) {
+          count(row[0], "enumerated");
+          yield row;
+        }
+        return undefined;
+      }),
+      vi.spyOn(subagentRuns, "get").mockImplementation((id) => {
+        const row = get(id);
+        if (row) {
+          count(id, "fetched");
+        }
+        return row;
+      }),
+    ];
+    const result = await killAllControlledSubagentRuns({
+      cfg: getRuntimeConfig(),
+      controller,
+      runs: [root],
+      beforeKill: async () => {
+        await registerRun("late", lateKey, "agent:main:subagent:leaf", { queued: true });
+        return true;
+      },
+    }).finally(() => {
+      counters.forEach((counter) => counter.mockRestore());
+    });
+    const labels = ["root", "branch", "nested", "leaf", "late", "sibling"];
+    expect(result).toMatchObject({ status: "ok", killed: labels.length, labels });
+    for (const id of labels) {
+      expect(subagentRuns.get(id)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+    }
+    expect(visit).toMatchObject({ enumerated: 0, unrelated: 0 });
+  },
+);
+
 it.for(["complete", "reject undefined", "native failure"] as const)(
   "coalesces or retires refresh batches in the enclosing scope before %s",
   async (completion, { signal }) => {

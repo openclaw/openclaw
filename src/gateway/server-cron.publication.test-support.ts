@@ -259,6 +259,29 @@ export function registerGatewayCronPublicationTests({
     );
   });
 
+  it("invalidates only the inventory when a transfer offer changes or is canceled", async () => {
+    const broadcast = vi.fn<GatewayBroadcastFn>();
+    await withCronService(
+      createCronConfig("server-cron-transfer-offer"),
+      async (state) => {
+        const job = await addAgentTurnJob(state, "Daily digest", "synthetic task", {
+          sessionKey: "agent:main:daily",
+        });
+        for (const offerOwnerProfileId of ["first", "second", null]) {
+          broadcast.mockClear();
+          await state.cron.update(job.id, {}, { offerOwnerProfileId });
+          expect(broadcast.mock.calls.filter(([event]) => event !== "cron")).toEqual([
+            ["cron.inventory.changed", undefined, { dropIfSlow: true }],
+          ]);
+        }
+        broadcast.mockClear();
+        await state.cron.update(job.id, {}, { offerOwnerProfileId: null });
+        expect(broadcast.mock.calls.filter(([event]) => event !== "cron")).toEqual([]);
+      },
+      { broadcast },
+    );
+  });
+
   it("does not invalidate inventories or bindings for unchanged runs and state-only persistence", async () => {
     const cfg = createCronConfig("server-cron-unchanged-runs");
     const broadcast = vi.fn();

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -10,6 +9,7 @@ import {
   readRegularFileSync,
   root,
 } from "openclaw/plugin-sdk/file-access-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import * as migrationSdk from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { resolveOAuthDir } from "openclaw/plugin-sdk/state-paths";
@@ -20,13 +20,10 @@ type AuthSource = { name: string; filePath: string; claimPaths: string[] };
 type AuthImportReceipt = { targetDigest: string };
 
 function credentialSetDigest(files: ReadonlyMap<string, string>): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify(
-        [...files].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
-      ),
-    )
-    .digest("hex");
+  const sorted = [...files].toSorted(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+  return sha256Hex(JSON.stringify(sorted));
 }
 
 function comparablePath(value: string): string {
@@ -181,7 +178,7 @@ export const whatsappLegacyStateMigration: PluginDoctorStateMigration = {
     const targetFiles = new Map<string, string>();
     for (const name of targetNames.filter(isWhatsAppBaileysAuthFileName)) {
       const target = await credentials.read(path.join(targetDir, name));
-      targetFiles.set(name, createHash("sha256").update(target.buffer).digest("hex"));
+      targetFiles.set(name, sha256Hex(target.buffer));
     }
     const receiptStore = params.context.openPluginStateKeyedStore<AuthImportReceipt>({
       namespace: "auth-directory-migrations",

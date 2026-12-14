@@ -185,10 +185,7 @@ export function retainConversationBindingFacts(
         applyFacts(current, receipt.facts);
       }
       const catalogue = current.get(factKey("catalogue", conversationRef));
-      if (
-        catalogue?.kind !== "catalogue" ||
-        !["channel", "direct", "group"].includes(catalogue.row.kind)
-      ) {
+      if (catalogue?.kind !== "catalogue" || !catalogue.row.bindable) {
         return null;
       }
       let selected: { key: string; seen: number; updated: number } | undefined;

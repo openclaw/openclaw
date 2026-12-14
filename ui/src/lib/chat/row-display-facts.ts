@@ -1,7 +1,7 @@
 import { ARTIFACT_DOWNLOAD_PATH } from "../../../../packages/gateway-protocol/src/artifact-download.ts";
 import * as json from "../snapshot-json.ts";
 import { readChatThreadMessageIdentity } from "./history-message-identity.ts";
-import { removePairingQrContent } from "./pairing-qr.ts";
+import { removePrivateChatDisplay } from "./private-command-display.ts";
 
 export const MAX_CHAT_THUMBNAILS = 32;
 export const MAX_CHAT_THUMBNAIL_BYTES = 8 * 1024 * 1024;
@@ -119,7 +119,7 @@ export function projectChatRowDisplay(
     Math.max(start, snapshot.messages.length - CHAT_ROW_DISPLAY_WINDOW),
   )) {
     const id = readChatThreadMessageIdentity(message)?.id;
-    if (id && snapshot.rowDisplay[id] && removePairingQrContent(message) === message) {
+    if (id && snapshot.rowDisplay[id] && removePrivateChatDisplay(message) === message) {
       rows[id] = snapshot.rowDisplay[id]!;
     }
   }

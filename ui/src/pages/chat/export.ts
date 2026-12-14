@@ -8,6 +8,7 @@ import {
 } from "../../lib/chat/message-normalizer.ts";
 import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
+import { removePrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { resolveMessageSenderLabel } from "../../lib/chat/sender-label.ts";
 import { downloadTextFile } from "../../lib/download.ts";
 
@@ -36,7 +37,7 @@ export function exportChatMarkdown(messages: unknown[], assistantName: string): 
 }
 
 export function buildChatMarkdown(messages: unknown[], assistantName: string): string | null {
-  const history = visibleChatHistoryMessages(messages);
+  const history = visibleChatHistoryMessages(messages.map(removePrivateChatDisplay));
   const lines: string[] = [];
   const seen = new Set<string>();
   for (const [index, msg] of history.entries()) {

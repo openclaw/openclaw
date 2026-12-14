@@ -13,7 +13,13 @@ import type { PairedDevice, PendingDevice } from "../../lib/nodes/index.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { CapabilityList } from "./capability-list.tsx";
 import { PendingDecisions } from "./entry-actions.tsx";
-import { CommandFact, DeviceFact, DeviceIdentityFacts, MetaLine } from "./view-shared.tsx";
+import {
+  CommandFact,
+  DeviceFact,
+  DeviceIdentityFacts,
+  MetaLine,
+  PermissionFact,
+} from "./view-shared.tsx";
 import type { DevicesProps } from "./view.types.ts";
 
 registerEnglishCatalog(registerDevicesEnglish);
@@ -181,6 +187,7 @@ export function PendingNode(props: { node: NodeListNode; devices: DevicesProps }
         </DeviceFact>
       </Show>
       <CommandFact values={props.node.pendingDeclaredCommands ?? []} />
+      <PermissionFact permissions={props.node.pendingDeclaredPermissions} />
       <DeviceIdentityFacts id={props.node.nodeId} />
     </PendingRow>
   );

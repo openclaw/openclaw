@@ -17,6 +17,7 @@ import {
   RTL_LOCALES,
   SUPPORTED_LOCALES,
 } from "../../src/shared/control-ui-locale.ts";
+import { CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES } from "./control-ui-chat-locale-preloads.ts";
 
 const localeModulePrefix = "virtual:openclaw-control-ui-locale/";
 const localeConfigHintsModulePrefix = "virtual:openclaw-control-ui-locale-config-hints/";
@@ -28,20 +29,6 @@ export const controlUiLocaleErrorNamespaces: readonly string[] = [
   "runtimeErrors",
   "notificationErrors",
   "nativeDeviceEditError",
-];
-const preloadedLocaleNamespaces = [
-  "runtimeErrors",
-  "filePreview",
-  "mcpApp",
-  "worktrees",
-  "newSession",
-  "sessionsView",
-  "mcpServers",
-  "mcpPage",
-  "profilePage",
-  "connection",
-  "attention",
-  "chat",
 ];
 // Vitest rewrites new URL(relative, import.meta.url) to browser self.location.
 const i18nAssetsDir = path.resolve(
@@ -179,7 +166,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
         ]).replaceAll("<", "\\u003c");
         // Namespace data shares a content generation, so parallel hints need only
         // the base chunk hash and one namespace hash per locale.
-        const namespaces = preloadedLocaleNamespaces;
+        const namespaces = CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES;
         const files = Object.values(context.bundle ?? {}).map((output) => output.fileName);
         const hashes: Record<string, string> = {};
         for (const locale of locales) {
@@ -333,7 +320,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
             // per tiny dictionary. Boot/preload and error groups keep their URLs.
             for (const [namespace, source] of sources) {
               if (
-                preloadedLocaleNamespaces.includes(namespace) ||
+                CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(namespace) ||
                 controlUiLocaleErrorNamespaces.includes(namespace) ||
                 Buffer.byteLength(source) > 3 * 1024
               ) {

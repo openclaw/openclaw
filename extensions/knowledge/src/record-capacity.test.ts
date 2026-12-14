@@ -1,16 +1,46 @@
 import { randomUUID } from "node:crypto";
-import { writeFile, stat } from "node:fs/promises";
+import { rename, writeFile, stat, truncate } from "node:fs/promises";
+import path from "node:path";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { capacityFixture } from "./capacity-test-support.js";
 import { contract } from "./contract.js";
 import { readText } from "./files.js";
+import { GitHistory } from "./git-history.js";
 import { inspectRecord } from "./inspection.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
 import { PublicationFiles, type PublicationRole } from "./publication-files.js";
 import { withinBudget } from "./response-budget.js";
-import { useTestTempDirs } from "./test-support.js";
+import { KnowledgeStorage } from "./storage.js";
+import { createVault, plainAccess, useTestTempDirs } from "./test-support.js";
 import { textWindow } from "./text-window.js";
+
+const capacities = vi.hoisted(() => ({ smallScan: false, smallOriginals: false }));
+vi.mock("./scan-primitives.js", async (load) => {
+  const actual = await load<typeof import("./scan-primitives.js")>();
+  return {
+    ...actual,
+    get MAX_ENTRIES() {
+      return capacities.smallScan ? 4 : actual.MAX_ENTRIES;
+    },
+  };
+});
+vi.mock("./git-history.js", async (load) => {
+  const actual = await load<typeof import("./git-history.js")>();
+  return {
+    ...actual,
+    get CLAIM_GROUP_ORIGINAL_BYTES() {
+      return capacities.smallOriginals ? 5 : actual.CLAIM_GROUP_ORIGINAL_BYTES;
+    },
+    get PENDING_ORIGINAL_CHUNKS() {
+      return capacities.smallOriginals ? 2 : actual.PENDING_ORIGINAL_CHUNKS;
+    },
+  };
+});
+afterEach(() => {
+  capacities.smallScan = false;
+  capacities.smallOriginals = false;
+});
 
 const tempDirs = useTestTempDirs();
 
@@ -188,3 +218,143 @@ it("publication keeps auxiliary and descriptor limits through staging and retain
 function pathFor(f: any, relative: any) {
   return f.root + "/" + relative;
 }
+
+async function attachedClaim(
+  writer: KnowledgeStorage,
+  access: ReturnType<typeof plainAccess>,
+  title: string,
+  text: string,
+) {
+  const original = await writer.attach(
+    {
+      requestId: randomUUID(),
+      filename: title + ".bin",
+      attribution: title,
+      offset: 0,
+      data: Buffer.from(text).toString("base64"),
+      final: true,
+    },
+    access,
+  );
+  return {
+    requestId: randomUUID(),
+    title,
+    body: title,
+    attribution: title,
+    evidence: [original.evidence!],
+    claim_kind: "fact" as const,
+    assertion_origin: "source" as const,
+    expectedOntologyFingerprint: await writer.run(
+      access,
+      async (vault) => (await vault.scan()).ontology!.fingerprint,
+    ),
+  };
+}
+
+it("admits only claims that fit alongside their evidence and publication directories", async () => {
+  capacities.smallScan = true;
+  const { config } = await createVault(tempDirs.make("knowledge-capacity-"));
+  const writer = new KnowledgeStorage(config);
+  const access = plainAccess();
+  const first = await attachedClaim(writer, access, "One", "Alder");
+  const inputs = [first, { ...first, requestId: randomUUID(), title: "Two" }];
+  const body = "x".repeat(48_000);
+  const large = Array.from({ length: 720 }, () => ({
+    ...inputs[0]!,
+    requestId: randomUUID(),
+    body,
+  }));
+  await expect(writer.createClaims(large, access, "agent")).rejects.toThrow(/exceed 32 MiB/);
+  await expect(writer.createClaims(inputs, access, "agent")).rejects.toThrow(/exceeds 4 entries/);
+  expect(writer.mutation(access, inputs[0]!.requestId).receipt).toBeNull();
+  await writer.createClaims(inputs.slice(0, 1), access, "agent");
+  expect(await writer.run(access, async (vault) => (await vault.scan()).records.length)).toBe(1);
+});
+
+it("reserves unique originals before accepting a group and releases import capacity on acknowledgement", async () => {
+  capacities.smallOriginals = true;
+  const { config, root } = await createVault(tempDirs.make("knowledge-originals-"));
+  const offline = new KnowledgeStorage(
+    config,
+    undefined,
+    undefined,
+    new GitHistory(root, path.join(root, "missing-git")),
+  );
+  const access = plainAccess();
+  const first = await attachedClaim(offline, access, "First", "Alder");
+  const alias = await attachedClaim(offline, access, "Alias", "Alder");
+  const second = await attachedClaim(offline, access, "Second", "Birch");
+  const other = await attachedClaim(offline, access, "Other", "Birch");
+  await expect(offline.createClaims([first, second], access, "agent")).rejects.toThrow(
+    /split.*same request IDs/i,
+  );
+  expect(offline.mutation(access, first.requestId).receipt).toBeNull();
+  // This file is excluded from ordinary observation, but still exceeds bulk capacity.
+  const cutoff = "artifacts/observation-cutoff.bin";
+  const size = 100 * 1024 * 1024;
+  await writeFile(path.join(root, "private", cutoff), "");
+  await truncate(path.join(root, "private", cutoff), size);
+  const sparse = {
+    path: cutoff,
+    size,
+    sha256: "20492a4d0d84f8beb1767f6616229f85d44c2827b64bdbfb260ee12fa1109e0e",
+  };
+  await expect(
+    offline.createClaims([{ ...first, evidence: [sparse] }], access, "agent"),
+  ).rejects.toThrow(/split.*same request IDs/i);
+  const accepted = await offline.createClaims([first, alias], access, "agent");
+  expect(
+    accepted.every(
+      (receipt) => receipt.state === "published" && receipt.git?.state === "unavailable",
+    ),
+  ).toBe(true);
+  expect((await offline.createClaims([second], access, "agent"))[0]?.requestId).toBe(
+    second.requestId,
+  );
+  await expect(offline.createClaims([other], access, "agent")).rejects.toThrow(
+    /resume.*pending Git checkpoints/i,
+  );
+  expect(offline.mutation(access, other.requestId).receipt).toBeNull();
+
+  const online = new KnowledgeStorage(config);
+  expect(online.resume(access, alias.requestId).git?.state).toBe("committed");
+  expect((await online.createClaims([other], access, "agent"))[0]?.git?.state).toBe("committed");
+});
+
+it("keeps private imports usable after a conversation disappears with Git offline", async () => {
+  capacities.smallOriginals = true;
+  const { config, root } = await createVault(tempDirs.make("knowledge-deleted-conversation-"));
+  const offline = new KnowledgeStorage(
+    config,
+    undefined,
+    undefined,
+    new GitHistory(root, path.join(root, "missing-git")),
+  );
+  const sessionId = randomUUID();
+  const chat = plainAccess({ visibility: "conversation", sessionId });
+  const owner = plainAccess();
+  const first = await attachedClaim(offline, chat, "First", "a");
+  const second = await attachedClaim(offline, chat, "Second", "b");
+  const incoming = await attachedClaim(offline, owner, "Private", "p");
+
+  const [attempt] = await Promise.allSettled([
+    offline.createClaims([first, second], chat, "agent"),
+  ]);
+  await rename(
+    path.join(root, "conversations", sessionId),
+    path.join(path.dirname(root), "removed-chat"),
+  );
+
+  const online = new KnowledgeStorage(config);
+  await online.run(owner, (vault) => vault.scan());
+  const [receipt] = await online.createClaims([incoming], owner, "agent");
+  expect(receipt).toMatchObject({
+    requestId: incoming.requestId,
+    state: "published",
+    git: { state: "committed" },
+  });
+  expect(attempt).toMatchObject({
+    status: "rejected",
+    reason: { message: expect.stringContaining("private Knowledge") },
+  });
+});

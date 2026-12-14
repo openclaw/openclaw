@@ -1,7 +1,7 @@
 // One owner normalizes release intent, frozen lane inputs, and the dispatch envelope.
 import { canonicalizeJsonValue, compareAscii } from "./canonical-json.mjs";
 import { validateQualificationBaselines } from "./release-upgrade-baseline.mjs";
-const purposes = ["publish", "diagnostic", "main-qualification", "postpublish-confidence"];
+const purposes = ["publish", "main-qualification", "postpublish-confidence"];
 const maximumBytes = 128 * 1024;
 const sha = /^[a-f0-9]{40}$/u;
 const packageName = /^@openclaw\/[a-z0-9][a-z0-9._-]*$/u;

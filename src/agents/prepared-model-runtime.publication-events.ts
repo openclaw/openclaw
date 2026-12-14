@@ -32,6 +32,7 @@ type CatalogPublicationChange = {
   previous: CatalogPublication;
   current: CatalogPublication;
   staticCatalog: ModelCatalogSnapshot;
+  readinessChanged?: boolean;
 };
 
 /** Reports model changes only after the catalog owner commits its complete publication. */
@@ -43,30 +44,32 @@ export function notifyPreparedModelCatalogPublication(
     phase: "catalog-published",
     modelFactsChanged:
       change !== undefined &&
-      (change.previous.catalog ?? change.staticCatalog) !==
-        (change.current.catalog ?? change.staticCatalog),
+      (change.readinessChanged === true ||
+        (change.previous.catalog ?? change.staticCatalog) !==
+          (change.current.catalog ?? change.staticCatalog)),
     ...(refreshStatusChanged ? { refreshStatusChanged: true } : {}),
   });
 }
 
 const publicationListeners = new Set<(event: PreparedModelRuntimePublicationEvent) => void>();
+let modelFactsRevision = 0;
 
-type PendingCatalogProviders = Record<
-  PreparedModelCatalogAcquisitionKind,
-  readonly string[] | undefined
+/** Identity for prepared reads that depend on published model facts. */
+export const getPreparedModelFactsRevision = () => modelFactsRevision;
+
+type PendingCatalogProviders = Partial<
+  Record<PreparedModelCatalogAcquisitionKind | "replay", readonly string[]>
 >;
-
-function countPendingProviders(pending: PendingCatalogProviders): number {
-  return (pending.provider?.length ?? 0) + (pending.native?.length ?? 0);
-}
 
 // Catalog views can outlive acquisition. Keep their status getters separate from
 // the reporter that owns the prior runtime and its authority callbacks.
 function createPendingProvidersReader(pending: PendingCatalogProviders) {
-  return () =>
-    countPendingProviders(pending)
-      ? [...new Set([...(pending.provider ?? []), ...(pending.native ?? [])])]
+  return () => {
+    const { provider, native, replay } = pending;
+    return provider?.length || native?.length || replay?.length
+      ? [...new Set([...(provider ?? []), ...(native ?? []), ...(replay ?? [])])]
       : undefined;
+  };
 }
 
 function withCatalogRefreshStatus(
@@ -127,20 +130,24 @@ export function createCatalogAttemptReporter(
     owner.catalogAttempt && isDeepStrictEqual(owner.catalogAttempt.source, source)
       ? owner.catalogAttempt
       : { source, failedProviders: { provider: new Set(), native: new Set() } };
-  const pendingProviders: PendingCatalogProviders = { provider: undefined, native: undefined };
+  const pendingProviders: PendingCatalogProviders = {};
   const readPendingProviders = createPendingProvidersReader(pendingProviders);
   const failed = (
     error: unknown,
     providers?: readonly string[],
     kind: PreparedModelCatalogAcquisitionKind = "provider",
+    publishedNativeCatalog?: ModelCatalogSnapshot,
   ) => {
     if (isCurrent() && !(error instanceof PreparedModelRuntimePublicationSupersededError)) {
       const pending = pendingProviders[kind];
       const scope = providers ?? pending ?? [];
       const failedScope = scope.length ? scope : [undefined];
+      const readinessChanged =
+        publishedNativeCatalog !== undefined && publishedNativeCatalog.authoritative !== false;
       // Empty scopes are admitted work too. Only idle, already-recorded failures are duplicates.
       if (
         pending === undefined &&
+        !readinessChanged &&
         failedScope.every((provider) => attempt.failedProviders[kind].has(provider))
       ) {
         return;
@@ -150,9 +157,12 @@ export function createCatalogAttemptReporter(
       }
       pendingProviders[kind] = undefined;
       owner.catalogAttempt = attempt;
+      if (readinessChanged) {
+        publishedNativeCatalog.authoritative = false;
+      }
       notifyPreparedModelRuntimePublication({
         phase: "catalog-failed",
-        modelFactsChanged: false,
+        modelFactsChanged: readinessChanged,
       });
     }
   };
@@ -161,16 +171,20 @@ export function createCatalogAttemptReporter(
   return {
     setPending: (
       providers: readonly string[] | undefined,
-      kind: PreparedModelCatalogAcquisitionKind = "provider",
+      kind: keyof PendingCatalogProviders = "provider",
     ) => {
       const previous = readPendingProviders();
       pendingProviders[kind] = providers;
       owner.catalogAttempt = attempt;
       if (!isDeepStrictEqual(previous, readPendingProviders())) {
-        notifyPreparedModelRuntimePublication({
-          phase: "catalog-status",
-          modelFactsChanged: false,
-        });
+        if (kind === "replay" && !providers) {
+          notifyPreparedModelCatalogPublication(undefined, true);
+        } else {
+          notifyPreparedModelRuntimePublication({
+            phase: "catalog-status",
+            modelFactsChanged: false,
+          });
+        }
       }
     },
     withRefreshStatus: withCatalogRefreshStatus.bind(
@@ -184,7 +198,7 @@ export function createCatalogAttemptReporter(
       publication?: () => CatalogPublicationChange,
     ) => {
       const previousFailureCount = failedProviderCount();
-      const previouslyPendingCount = countPendingProviders(pendingProviders);
+      const previouslyPending = readPendingProviders();
       const acquisitionKind = kind ?? "provider";
       const remaining = providers
         ? pendingProviders[acquisitionKind]?.filter((provider) => !providers.includes(provider))
@@ -201,7 +215,7 @@ export function createCatalogAttemptReporter(
       const change = publication?.();
       notifyPreparedModelCatalogPublication(
         change,
-        previouslyPendingCount !== countPendingProviders(pendingProviders) ||
+        !isDeepStrictEqual(previouslyPending, readPendingProviders()) ||
           previousFailureCount !== failedProviderCount(),
       );
     },
@@ -219,6 +233,9 @@ export function registerPreparedModelRuntimePublicationListener(
 export function notifyPreparedModelRuntimePublication(
   event: PreparedModelRuntimePublicationEvent,
 ): void {
+  if (event.phase === "failed" || event.modelFactsChanged !== false) {
+    modelFactsRevision++;
+  }
   notifyListeners(publicationListeners, event, (error) => {
     log.warn(`prepared model runtime publication listener failed: ${String(error)}`);
   });

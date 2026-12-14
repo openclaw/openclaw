@@ -18,8 +18,8 @@ export type CronAddOptions = {
   pluginCommandSourceDigest?: string;
   operatorSource?: NonNullable<CronStoredJob["operatorSource"]>["source"];
   operatorSourceExecutionRevision?: string;
-  /** Null authorizes a native CLI account transition on explicit updates only. */
-  inferenceBinding?: CronStoredJob["inferenceBinding"] | null;
+  /** Null removes an inference account that an older release recorded; updates only. */
+  inferenceBinding?: null;
   sourceConversation?: CronStoredJob["sourceConversation"];
   /** Logical sandbox target captured from the admitted creator, never public input. */
   streamSandbox?: CronStoredJob["streamSandbox"];
@@ -31,6 +31,8 @@ export type CronAddOptions = {
   /** Internal create-only policy: an existing owned declaration is never rewritten. */
   keepDeclarationFor?: { agentId: string; sessionKey: string; accountId: string };
   enabledExplicit?: boolean;
+  /** This add attempt failed during planning, before its write. */
+  onPlanRejected?: () => void;
   /** Reserved declaration namespaces require trusted ownership at creation. */
   systemOwned?: boolean;
   /** Trusted creator provenance persisted with new jobs; never accepted from public input. */

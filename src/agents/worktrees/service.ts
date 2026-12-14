@@ -85,12 +85,9 @@ import {
   withWorktreeSources,
   type RepositoryCreationParams,
 } from "./service-preparation.js";
-import {
-  exactStateRetirementSchema,
-  type ExactStateRetirement,
-} from "./snapshot-exact-state-contract.js";
+import { exactStateRetirementSchema } from "./snapshot-exact-state-contract.js";
 import { retireManagedWorktreeSnapshotById } from "./snapshot-host.js";
-import { restoreManagedWorktreeSnapshot } from "./snapshot-restore.js";
+import { restoreManagedWorktreeSnapshot, type WorktreeRestoreRequest } from "./snapshot-restore.js";
 import { collectWorktreeTemplates } from "./template-cache.js";
 import { hasTemplatesAsync } from "./template-registry-async.js";
 import type { WorktreeWarmPoolRequest } from "./template-registry.js";
@@ -747,7 +744,7 @@ export class ManagedWorktreeService {
   }
 
   async restore(
-    params: { id: string; recoverExactState?: ExactStateRetirement } & WorktreeMutationGuard,
+    params: WorktreeRestoreRequest & WorktreeMutationGuard,
   ): Promise<ManagedWorktreeRecord> {
     return await withWorktreeRunEnd(this.env, async () => {
       return await withWorktreeMutationLease({ ...params, env: this.env }, async (guard) => {
@@ -911,15 +908,20 @@ export class ManagedWorktreeService {
         progress.error("templates", error);
         log.warn(`worktree template cleanup deferred: ${String(error)}`);
       }
+      // The last template removal has settled; let the caller stop before orphan cleanup.
+      await params.checkpoint?.(progress.result);
+      assertCurrent();
       const { orphansDeleted, snapshotsPruned } = await collectRetiredWorktreeArtifacts({
         env: this.env,
         getConfig: this.getConfig,
         records,
         expiresBefore: now - SNAPSHOT_RETENTION_MS,
         retryDeferred: params.retryDeferred,
+        beforeOrphanRemoval: params.beforeOrphanRemoval,
         progress,
         orphanFailures: this.orphanCleanupFailures,
         guard: params,
+        beforeRemoval: params.beforeArtifactRemoval,
       });
       try {
         await reapWorktreeRunLeases(this.env, leases.staleScopes, assertCurrent);

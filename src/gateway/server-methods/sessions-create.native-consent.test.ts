@@ -4,7 +4,6 @@ import {
   registerNative,
   useNativeProcessFixture,
 } from "../../agents/harness/acp-native-process.test-support.js";
-import { configFor, modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type * as ModelRuntimeChoice from "../../agents/model-runtime-choice.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -31,19 +30,16 @@ vi.mock("../../agents/model-runtime-choice.js", async (importOriginal) => ({
 useNativeProcessFixture();
 
 it.each([
-  { admin: false, profiled: true },
-  { admin: true, profiled: true },
-  { admin: true, profiled: false },
+  { admin: false, profiled: true, tool: false },
+  { admin: true, profiled: true, tool: false },
+  { admin: true, profiled: false, tool: false },
+  { admin: true, profiled: true, tool: true },
 ])(
-  "only promotes an admin's remembered native runtime at creation (admin=$admin, profiled=$profiled)",
-  ({ admin, profiled }) =>
+  "only promotes a direct admin's remembered native runtime at creation (admin=$admin, profiled=$profiled, tool=$tool)",
+  ({ admin, profiled, tool }) =>
     withOpenClawTestState({ label: "create-native-consent" }, async (state) => {
       const config: OpenClawConfig = {
         tools: { profile: "full", deny: ["browser"] },
-        ...configFor("acp-opencode", "https://native.invalid", {
-          api: "openai-completions",
-          models: [modelDefinition("selected", { reasoning: false })],
-        }),
         agents: {
           defaults: { workspace: state.workspaceDir, model: "acp-opencode/selected" },
           entries: {
@@ -71,7 +67,20 @@ it.each([
           }),
         };
       }
-      const context = createDirectChatContext({ getRuntimeConfig: () => config });
+      if (tool) {
+        client.internal = { ...client.internal, syntheticClient: true };
+      }
+      const context = createDirectChatContext({
+        getRuntimeConfig: () => config,
+        loadGatewayModelCatalog: async () => [
+          {
+            provider: "acp-opencode",
+            id: "selected",
+            name: "Selected",
+            nativeRuntime: "acp-opencode",
+          },
+        ],
+      });
       context.readPreparedGatewayModelCatalog = () => context.loadGatewayModelCatalogSnapshot();
       const key = `agent:main:dashboard:native-create-${admin}`;
       try {
@@ -106,7 +115,7 @@ it.each([
         expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
         const entry = loadSessionEntry({ agentId: "main", sessionKey: key });
         expect([entry?.nativeRuntimeConsent, entry?.permissionMode, entry?.sandboxMode]).toEqual(
-          admin ? [undefined, "full", "off"] : [undefined, undefined, undefined],
+          admin && !tool ? [undefined, "full", "off"] : [undefined, undefined, undefined],
         );
       } finally {
         await native.service.stop?.(native.context);

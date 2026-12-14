@@ -180,7 +180,6 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
             try {
               fs.writeFileSync(configPath, JSON.stringify(config));
               const anchorBefore = fs.readFileSync(database.path);
-              // Early selection precedes runtime engine installation and must ignore ambient selection.
               expect(
                 await withDatabaseEngineSelection(
                   { effectiveEngines: resolveDatabaseFamilyEngines({}) },

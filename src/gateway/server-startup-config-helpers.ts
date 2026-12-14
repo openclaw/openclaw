@@ -13,6 +13,7 @@ import {
   type ReadConfigFileSnapshotWithPluginMetadataResult,
   readConfigFileSnapshotWithPluginMetadata,
 } from "../config/io.js";
+import { logConfigWarningsOnce } from "../config/io.warnings.js";
 import { renderConfigValidationIssueLines } from "../config/issue-location.js";
 import { isNixMode, resolveIsConfigReadOnly } from "../config/paths.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
@@ -111,6 +112,11 @@ export async function loadGatewayStartupConfigSnapshot(params: {
   if (configSnapshot.exists) {
     assertValidGatewayStartupConfigSnapshot(configSnapshot, { includeDoctorHint: true });
   }
+  logConfigWarningsOnce({
+    configPath: configSnapshot.path,
+    warnings: configSnapshot.warnings,
+    logger: params.log,
+  });
 
   const autoEnable = params.minimalTestGateway
     ? { config: configSnapshot.config, changes: [] as string[] }

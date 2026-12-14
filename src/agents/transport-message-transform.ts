@@ -3,12 +3,17 @@
  * unsafe failed turns, maps tool-call ids across model boundaries, and fills
  * strict provider tool-result gaps when supported.
  */
-import type { AiTransformTransportMessages } from "@openclaw/ai";
-import { prepareModelBoundThinkingReplay } from "@openclaw/ai/internal/anthropic";
+import { getAiTransportHost, type AiTransformTransportMessages } from "@openclaw/ai";
+import {
+  prepareModelBoundThinkingReplay,
+  withoutAnthropicProgressUpdateSignature,
+} from "@openclaw/ai/internal/anthropic";
 import { OPENAI_RESPONSES_APIS } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
+  boundToolCallArgumentsForReplay,
   FAILED_ASSISTANT_REPLAY_TEXT,
   isReasoningOnlyLengthAssistantTurn,
+  projectLegacyRuntimeContextMessage,
   resolveFailedAssistantReplay,
 } from "@openclaw/ai/internal/shared";
 import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
@@ -16,6 +21,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isSyntheticMissingToolResult,
   isToolUseResultPairingCanonical,
+  isStoppedRunToolResultText,
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { Context } from "../llm/types.js";
@@ -42,6 +48,7 @@ export function transformTransportMessages(
     : DEFAULT_MISSING_TOOL_RESULT_TEXT;
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
+  const immutable = getAiTransportHost().immutableData;
   let hasCrossModelAsyncCalls = false;
   const transformed = messages.map((msg) => {
     if (msg.role === "toolResult") {
@@ -51,7 +58,8 @@ export function transformTransportMessages(
         isSyntheticMissingToolResult(msg) &&
         (msg.content.length !== 1 ||
           msg.content[0]?.type !== "text" ||
-          msg.content[0].text !== syntheticToolResultText);
+          (msg.content[0].text !== syntheticToolResultText &&
+            !isStoppedRunToolResultText(msg.content[0].text)));
       const result = normalizeRepairText
         ? {
             ...msg,
@@ -68,6 +76,9 @@ export function transformTransportMessages(
       return normalizedId && normalizedId !== msg.toolCallId
         ? { ...result, toolCallId: normalizedId }
         : result;
+    }
+    if (msg.role === "user") {
+      return projectLegacyRuntimeContextMessage(msg, immutable);
     }
     if (msg.role !== "assistant") {
       return msg;
@@ -102,14 +113,23 @@ export function transformTransportMessages(
         continue;
       }
       if (block.type === "text") {
-        content.push(isSameModel ? block : { type: "text", text: block.text });
+        if (isSameModel) {
+          content.push(
+            modelBoundThinkingReplayMode === "drop"
+              ? withoutAnthropicProgressUpdateSignature(block)
+              : block,
+          );
+        } else {
+          content.push({ type: "text", text: block.text });
+        }
         continue;
       }
       if (block.type !== "toolCall") {
         content.push(block);
         continue;
       }
-      let normalizedToolCall = block;
+      let normalizedToolCall =
+        options?.toolArgumentReplay === "raw" ? block : boundToolCallArgumentsForReplay(block);
       if (!isSameModel && block.async) {
         hasCrossModelAsyncCalls = true;
         normalizedToolCall = { ...normalizedToolCall };

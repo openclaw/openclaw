@@ -205,10 +205,7 @@ describe("openclaw-tools progress_card gating", () => {
   it("keeps human-question tools on permitted primary sessions", async () => {
     for (const toolName of ["ask_user", "secrets"] as const) {
       const includeTool = (agentSessionKey?: string) =>
-        shouldIncludePrimarySessionToolForOpenClawTools(toolName, {
-          agentSessionKey,
-          questionInputMode: "native",
-        });
+        shouldIncludePrimarySessionToolForOpenClawTools(toolName, { agentSessionKey });
       expect(includeTool()).toBe(false);
       expect(includeTool("agent:main:main")).toBe(true);
       expect(includeTool("agent:main:subagent:worker")).toBe(false);
@@ -291,14 +288,17 @@ describe("openclaw-tools progress_card gating", () => {
     expect(disabledTools).not.toContain("transcripts");
   });
 
-  it("registers task suggestions only for sessions with an actionable gateway sink", () => {
+  it("lists task suggestions on every session turn and gates them without a gateway sink", async () => {
     const withoutSession = createFastToolNames({
       cwd: "/repo",
       taskSuggestionDeliveryMode: "gateway",
     });
-    const withoutSink = createFastToolNames({
+    const withoutSink = createTestOpenClawTools({
       agentSessionKey: "agent:main:main",
       cwd: "/repo",
+      disableMessageTool: true,
+      disablePluginTools: true,
+      wrapBeforeToolCallHook: false,
     });
     const withSink = createFastToolNames({
       agentSessionKey: "agent:main:main",
@@ -308,8 +308,12 @@ describe("openclaw-tools progress_card gating", () => {
 
     expect(withoutSession).not.toContain("suggest_task");
     expect(withoutSession).not.toContain("dismiss_task");
-    expect(withoutSink).not.toContain("suggest_task");
-    expect(withoutSink).not.toContain("dismiss_task");
+    // The session's list keeps them; a turn whose client cannot show suggestions refuses the call.
+    const suggest = expectToolNamed(withoutSink, "suggest_task");
+    expectToolNamed(withoutSink, "dismiss_task");
+    const refused = await suggest.execute("no-sink", {});
+    expect(refused.details).toMatchObject({ gated: true });
+    expect(JSON.stringify(refused.content)).toContain("Put the follow-up in your reply instead.");
     expect(withSink).toEqual(expect.arrayContaining(["suggest_task", "dismiss_task"]));
   });
 
@@ -383,7 +387,7 @@ function registerPresenters(...presenters: WidgetPresenter[]) {
 
 describe("gateway client capability tool filtering", () => {
   it("exposes one core widget tool for a matching current-channel presenter", async () => {
-    const present = vi.fn(async () => ({
+    const present = vi.fn<ChannelPresenter["present"]>(async () => ({
       ok: true as const,
       value: {
         kind: "message" as const,
@@ -402,6 +406,8 @@ describe("gateway client capability tool filtering", () => {
         agentChannel: "discord",
         agentAccountId: "configured",
         nativeChannelId: "channel-1",
+        currentChannelId: "channel:channel-1",
+        loopbackDeliveryThreadId: "channel-1",
         agentSessionKey: "agent:main:discord",
       });
       const widgetTools = tools.filter((tool) => tool.name === "show_widget");
@@ -420,6 +426,7 @@ describe("gateway client capability tool filtering", () => {
         },
       });
       expect(present).toHaveBeenCalledOnce();
+      expect(present.mock.calls[0]?.[0].context.deliveryContext?.threadId).toBe("channel-1");
     } finally {
       resetPluginRuntimeStateForTest();
     }

@@ -372,7 +372,9 @@ export function createWorkerInferenceStreamAdapter(
           // Remote cancellation can precede local delivery. Stop the turn before
           // the agent persists its terminal message, without sending a cancel back.
           inferenceRequest.signal?.removeEventListener("abort", abort);
-          adapter.onCancelled?.(new Error(outcome.message));
+          if (!inferenceRequest.signal?.aborted) {
+            adapter.onCancelled?.(new Error(outcome.message));
+          }
         }
         finishError(
           outcome.message,

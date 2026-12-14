@@ -29,6 +29,7 @@ import {
 import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { DEFAULT_OLLAMA_EMBEDDING_MODEL, OLLAMA_CLOUD_BASE_URL } from "./defaults.js";
+import { formatOllamaModelPullHint } from "./model-errors.js";
 import { normalizeOllamaWireModelId } from "./model-id.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 import { buildOllamaBaseUrlSsrFPolicy, resolveOllamaApiBase } from "./provider-models.js";
@@ -368,7 +369,7 @@ export async function createOllamaEmbeddingProvider(
           ).catch(() => "unknown error");
           const recovery =
             response.status === 404 && /model.*not found/i.test(detail)
-              ? ` Run \`ollama pull ${client.model}\` on the configured Ollama host.`
+              ? ` ${formatOllamaModelPullHint(client.model)}`
               : "";
           throw new Error(`Ollama embed HTTP ${response.status}: ${detail}${recovery}`);
         }

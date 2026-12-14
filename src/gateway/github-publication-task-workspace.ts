@@ -14,7 +14,7 @@ import { sessionCreatorProfileId } from "../config/sessions/session-entry-proven
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import {
-  prepareGitHubPublicationTaskRequester,
+  admitGitHubPublicationRequester,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
 import type { PublicationSessionRead } from "./github-publication-session.types.js";
@@ -184,11 +184,9 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
   if (existing?.entry) {
     // Access to the conversation does not imply access to a task created by
     // another requester. Authorize its mutation before synchronizing the checkout.
-    const prepared = await prepareGitHubPublicationTaskRequester(
-      requester,
+    const prepared = await admitGitHubPublicationRequester(
       { agentId: parent.agentId, sessionKey: existing.canonicalKey },
-      origin,
-      getConfig,
+      { transfer: requester, origin, getCommittedRuntimeConfig: getConfig },
     );
     using _ = { [Symbol.dispose]: prepared.release };
     gitOptions.beforeRun = createWorkspaceFilesystemSource(filesystem, () => {

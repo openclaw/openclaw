@@ -134,7 +134,6 @@ export async function presentPersonalGitHubPublicationStatusAsync(
         !row.repository ||
         !row.base_branch ||
         !row.source_head_commit ||
-        !row.source_index_tree ||
         !row.workspace_tree))
   ) {
     return { result, confirmation: null };
@@ -151,7 +150,6 @@ export async function presentPersonalGitHubPublicationStatusAsync(
       branch: row.branch,
       baseBranch: row.base_branch!,
       sourceHeadCommit: row.source_head_commit!,
-      sourceIndexTree: row.source_index_tree!,
       workspaceTree: row.workspace_tree!,
     },
   };

@@ -20,6 +20,7 @@ import {
   type RuntimeEnv,
 } from "../runtime-api.js";
 import { resolveMSTeamsRuntimeAccount, withAccountScopedMSTeamsConfig } from "./accounts.js";
+import { registerMSTeamsToolPolicyProjection } from "./channel-policy-state.js";
 import { resolveMSTeamsSdkCloudOptions } from "./cloud.js";
 import { createMSTeamsConversationStoreState } from "./conversation-store-state.js";
 import { formatUnknownError } from "./errors.js";
@@ -318,7 +319,8 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
     pollStore,
     log,
   };
-  handlerDeps.readConfig = createMSTeamsHandlerConfigReader(handlerDeps);
+  const readConfig = createMSTeamsHandlerConfigReader(handlerDeps);
+  handlerDeps.readConfig = readConfig;
   const handleActivity = createMSTeamsActivityHandler(handlerDeps);
 
   // Durable activities belong to the bot identity, not its mutable config label.
@@ -555,64 +557,73 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
   });
 
   await app.initialize();
-  ingress.start();
-
-  const unregisterRoutes: Array<() => void> = [];
-  const webhook = createMSTeamsWebhookHandler(expressApp, (message) => log.warn?.(message));
+  const disposeToolPolicyProjection = registerMSTeamsToolPolicyProjection({
+    accountId,
+    project: readConfig,
+    abortSignal: opts.abortSignal,
+  });
   try {
-    unregisterRoutes.push(
-      registerPluginHttpRoute({
-        path: configuredPath,
-        auth: "plugin",
-        pluginId: "msteams",
-        source: "msteams-webhook",
-        accountId,
-        handler: webhook.handler,
-        legacyListener: legacyListener
-          ? {
-              ...legacyListener,
-              timeouts: { headers: 15_000, request: 30_000, socket: 30_000 },
-            }
-          : undefined,
-        throwOnFailure: true,
-        log: (message) => log.warn?.(message),
-      }),
-    );
-    // Only the Gateway alias yields; compatibility listeners retain their forwarder.
-    const legacyMessagesOwner = resolveMSTeamsLegacyMessagesOwner(accountPolicyCfg);
-    if (accountId === DEFAULT_ACCOUNT_ID && !legacyMessagesOwner) {
+    ingress.start();
+
+    const unregisterRoutes: Array<() => void> = [];
+    const webhook = createMSTeamsWebhookHandler(expressApp, (message) => log.warn?.(message));
+    try {
       unregisterRoutes.push(
         registerPluginHttpRoute({
-          path: "/api/messages",
+          path: configuredPath,
           auth: "plugin",
           pluginId: "msteams",
-          // Same owner as primary routes, so reload handoffs pass between alias and primary.
           source: "msteams-webhook",
           accountId,
           handler: webhook.handler,
+          legacyListener: legacyListener
+            ? {
+                ...legacyListener,
+                timeouts: { headers: 15_000, request: 30_000, socket: 30_000 },
+              }
+            : undefined,
+          throwOnFailure: true,
           log: (message) => log.warn?.(message),
         }),
       );
+      // Only the Gateway alias yields; compatibility listeners retain their forwarder.
+      const legacyMessagesOwner = resolveMSTeamsLegacyMessagesOwner(accountPolicyCfg);
+      if (accountId === DEFAULT_ACCOUNT_ID && !legacyMessagesOwner) {
+        unregisterRoutes.push(
+          registerPluginHttpRoute({
+            path: "/api/messages",
+            auth: "plugin",
+            pluginId: "msteams",
+            // Same owner as primary routes, so reload handoffs pass between alias and primary.
+            source: "msteams-webhook",
+            accountId,
+            handler: webhook.handler,
+            log: (message) => log.warn?.(message),
+          }),
+        );
+      }
+    } catch (error) {
+      for (const unregister of unregisterRoutes) {
+        unregister();
+      }
+      await ingress.stop();
+      throw error;
     }
-  } catch (error) {
-    for (const unregister of unregisterRoutes) {
-      unregister();
-    }
-    await ingress.stop();
-    throw error;
-  }
-  log.info(`msteams provider started on Gateway route ${configuredPath}`);
-  opts.statusSink?.(channelReadyPatch());
+    log.info(`msteams provider started on Gateway route ${configuredPath}`);
+    opts.statusSink?.(channelReadyPatch());
 
-  try {
-    await waitUntilAbort(opts.abortSignal);
-  } finally {
-    await webhook.close();
-    for (const unregister of unregisterRoutes) {
-      unregister();
+    try {
+      await waitUntilAbort(opts.abortSignal);
+    } finally {
+      await webhook.close();
+      for (const unregister of unregisterRoutes) {
+        unregister();
+      }
+      await ingress.stop();
+      opts.statusSink?.(channelStoppedPatch());
     }
-    await ingress.stop();
-    opts.statusSink?.(channelStoppedPatch());
+  } finally {
+    disposeToolPolicyProjection();
   }
 }
 

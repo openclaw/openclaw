@@ -196,7 +196,9 @@ suite.define(() => {
       expect(await gateway.getRequests("doctor.memory.status")).toHaveLength(3);
       await gateway.setOnline(false);
       await gateway.closeLatest();
-      await expect(overview).toContainText("Gateway is offline");
+      await expect(overview).toContainText(
+        "This page isn’t connected to the Gateway, so it can’t show memory status.",
+      );
       expect(await gateway.getRequests("doctor.memory.status")).toHaveLength(3);
       expect(errors).toEqual([]);
     });

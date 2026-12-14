@@ -1,6 +1,6 @@
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { applyMergePatch } from "../../config/merge-patch.js";
-import { tryReadJson } from "../../infra/json-files.js";
+import { readJson, tryReadJson } from "../../infra/json-files.js";
 import type { BundleMcpConfig } from "../../plugins/bundle-mcp.types.js";
 import {
   decodeHeaderEnvPlaceholder,
@@ -109,11 +109,17 @@ export async function writeGeminiSystemSettings(
   ) as Record<string, unknown>;
   return {
     ...(await writeGeminiSettings(settings, inheritedEnv)),
-    prepareCaptureAttempt: (captureKey: string, env: Record<string, string> | undefined) =>
-      writeGeminiSettings(
-        withOpenClawMcpCaptureHeader(settings, captureKey),
+    prepareCaptureAttempt: async (captureKey: string, env: Record<string, string> | undefined) => {
+      const selected = await readJson<Record<string, unknown>>(
+        env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "",
+      );
+      return await writeGeminiSettings(
+        isRecord(selected.mcpServers) && isRecord(selected.mcpServers.openclaw)
+          ? withOpenClawMcpCaptureHeader(selected, captureKey)
+          : selected,
         env,
         "openclaw-gemini-mcp-attempt-",
-      ),
+      );
+    },
   };
 }

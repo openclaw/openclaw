@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -612,3 +613,116 @@ it("records external installation without claiming an updater attempt", () => {
     schemaAfterDoctor: { publishedVersion: 15, contentVersion: 16 },
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "accepts only protected database snapshots owned by successful lane updates",
+  () => {
+    const root = tempDirs.make("openclaw-first-hop-residue-");
+    const modules = path.join(root, "lib/node_modules");
+    const snapshot = path.join(modules, ".openclaw.package-backup-42-123.databases");
+    const receipt = path.join(root, "update.stdout");
+    const inventory = path.join(root, "cleanup.json");
+    const residue = path.join(root, "residue.txt");
+    const bin = path.join(root, "bin");
+    const source = fs.readFileSync(
+      "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+      "utf8",
+    );
+    const functions = source.slice(
+      source.indexOf("record_residue() {"),
+      source.indexOf("wait_service_active() {"),
+    );
+    fs.mkdirSync(snapshot, { recursive: true });
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(snapshot, "state.sqlite"), "retained recovery bytes");
+    fs.writeFileSync(
+      path.join(bin, "openclaw"),
+      '#!/bin/sh\n[ "$*" = "update cleanup --dry-run --json" ] || exit 2\ncat "$CLEANUP_INVENTORY"\nexit "${CLEANUP_EXIT:-0}"\n',
+      { mode: 0o755 },
+    );
+    const completed = { runId: "current-hop", phase: "finished", status: "succeeded" };
+    const artifact = {
+      kind: "database-snapshot",
+      path: snapshot,
+      runs: [completed.runId],
+      outcome: "protected",
+      reason: "awaiting-later-verified-update",
+    };
+    const check = (
+      result: unknown = { status: "ok", run: completed },
+      items = [artifact],
+      cleanupExit = "0",
+      receipts = [receipt],
+    ) => {
+      fs.writeFileSync(receipt, JSON.stringify(result));
+      fs.writeFileSync(
+        inventory,
+        JSON.stringify({ dryRun: true, status: "preview", artifacts: items }),
+      );
+      return runProcess(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail\n${functions}\nrecord_residue "$1"\nassert_no_residue "$1" "\${@:2}"`,
+          "residue-check",
+          residue,
+          ...receipts,
+        ],
+        {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          npm_config_prefix: root,
+          CLEANUP_INVENTORY: inventory,
+          CLEANUP_EXIT: cleanupExit,
+        },
+      );
+    };
+    for (const result of [{ status: "ok", run: completed }, completed]) {
+      const outcome = check(result);
+      assert.equal(outcome.status, 0, outcome.stderr);
+    }
+    const laterReceipt = path.join(root, "later.stdout");
+    writeJson(laterReceipt, { ...completed, runId: "later-hop" });
+    assert.equal(check(undefined, undefined, "0", [receipt, laterReceipt]).status, 0);
+    assert.notEqual(check(undefined, undefined, "0", [laterReceipt]).status, 0);
+    writeJson(laterReceipt, { ...completed, runId: "later-hop", status: "failed" });
+    assert.notEqual(check(undefined, undefined, "0", [receipt, laterReceipt]).status, 0);
+    for (const items of [
+      [],
+      [{ ...artifact, runs: ["earlier-hop"] }],
+      [{ ...artifact, runs: [] }],
+      [{ ...artifact, runs: [completed.runId, "later-hop"] }],
+      [{ ...artifact, outcome: "candidate", reason: "superseded-by-verified-update" }],
+      [{ ...artifact, reason: "pending-update-recovery" }],
+      [{ ...artifact, reason: "unfinished-update-run" }],
+      [{ ...artifact, reason: "orphan-database-snapshot" }],
+    ]) {
+      const outcome = check(undefined, items);
+      assert.notEqual(outcome.status, 0);
+      assert.match(outcome.stderr, /update left transaction residue/);
+    }
+    assert.notEqual(check({ status: "ok", run: { ...completed, status: "failed" } }).status, 0);
+    assert.notEqual(check(undefined, undefined, "1").status, 0);
+    for (const name of [
+      ".openclaw-update-pending",
+      ".openclaw.update-stage-pending",
+      ".openclaw.package-backup-41-122",
+      "openclaw.backup-old",
+      "openclaw.rollback-pending",
+      ".openclaw.package-backup-41-122.databases",
+    ]) {
+      const leftover = path.join(modules, name);
+      fs.mkdirSync(leftover);
+      const outcome = check();
+      assert.notEqual(outcome.status, 0);
+      assert.match(outcome.stderr, /update left transaction residue/);
+      fs.rmdirSync(leftover);
+    }
+    assert.equal(
+      fs.readFileSync(path.join(snapshot, "state.sqlite"), "utf8"),
+      "retained recovery bytes",
+    );
+    fs.rmSync(snapshot, { recursive: true });
+    assert.equal(check(undefined, [], "1").status, 0);
+  },
+);

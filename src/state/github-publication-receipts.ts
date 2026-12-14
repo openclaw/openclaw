@@ -186,7 +186,7 @@ export function captureGitHubPublicationLifecycle(
     if (
       owners.get(identity) !== owner ||
       owner.cells.get(key) !== retained ||
-      owner.pending.size ||
+      (input.publicationKind === "personal" && owner.pending.size > 0) ||
       owner.uncertain
     ) {
       throw new Error(

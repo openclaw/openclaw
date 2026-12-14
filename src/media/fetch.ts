@@ -303,6 +303,7 @@ async function fetchGuardedMediaResponse(
             ? withTrustedExplicitProxyGuardedFetchMode
             : withStrictGuardedFetchMode)({
             url,
+            outboundHttpFamily: "media",
             fetchImpl,
             ...(beforeRequest ? { beforeRequest } : {}),
             init: requestInit,

@@ -74,3 +74,16 @@ export function publishTranscriptScroll(
     observer(event);
   }
 }
+
+/** The only writer of a transcript scrollTop. */
+export function writeTranscriptScroll(
+  element: HTMLElement,
+  top: number,
+  behavior?: ScrollBehavior,
+) {
+  if (behavior) {
+    element.scrollTo({ top, behavior });
+  } else {
+    element.scrollTop = top;
+  }
+}

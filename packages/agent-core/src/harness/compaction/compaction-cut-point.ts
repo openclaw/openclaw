@@ -38,7 +38,7 @@ function countCompactionContentChars(
   return countCompactionContentCharsFromParts(estimateStringChars(text), images, omissionText);
 }
 
-export function countCompactionContentCharsFromParts(
+function countCompactionContentCharsFromParts(
   textChars: number,
   images: number,
   omissionText?: string,
@@ -50,7 +50,7 @@ export function countCompactionContentCharsFromParts(
 }
 
 /** Unrounded contribution; callers merging turns must round only after merging. */
-export function estimateCompactionChars(message: AgentMessage): number {
+function estimateCompactionChars(message: AgentMessage): number {
   if ("excludeFromContext" in message && message.excludeFromContext === true) {
     return 0;
   }

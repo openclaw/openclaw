@@ -8,7 +8,7 @@ import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import { catalogDisplayFacts, catalogItemTextPrefix } from "../chat/session-catalog-display.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentMessage } from "../plugin-sdk/agent-core.js";
-import { withSessionTranscriptWrite } from "../plugin-sdk/session-transcript-runtime.js";
+import { withSessionTranscriptWrite } from "../plugin-sdk/session-transcript-lock-runtime.js";
 
 const SESSION_CATALOG_CONTINUATION_LIMITS = { maxItems: 200, maxBytes: 512 * 1024 };
 export const SESSION_CATALOG_TRANSCRIPT_IMPORT_LIMITS = {

@@ -1,6 +1,7 @@
 import type { Model, ProviderReplayState } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { shortHash } from "../utils/hash.js";
+import type { OpenAIResponsesReasoningReplayMetadata } from "./openai-responses-contracts.js";
 
 export type ProviderReplayContext = Readonly<
   Pick<ProviderReplayState, "provider" | "api" | "model" | "baseUrlHash" | "sessionHash">
@@ -36,6 +37,17 @@ export function buildProviderReplayContext(
     model: model.id,
     baseUrlHash: hashReplayContextValue(model.baseUrl),
     sessionHash: hashReplayContextValue(options?.sessionId),
+  };
+}
+
+export function buildOpenAIResponsesReasoningReplayMetadata(
+  model: Model,
+  options?: { sessionId?: string },
+): OpenAIResponsesReasoningReplayMetadata {
+  return {
+    v: 1,
+    source: "openai-responses",
+    ...buildProviderReplayContext(model, options),
   };
 }
 

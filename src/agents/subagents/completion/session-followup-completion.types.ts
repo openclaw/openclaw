@@ -1,14 +1,26 @@
+import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
+import type { SourceReplyDeliveryMode } from "../../../auto-reply/source-reply-delivery-mode.types.js";
+import type { ChatRef } from "../../../sessions/chat-ref.js";
 import type { AgentWaitResult } from "../../run-wait.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
-export type FollowupReply = AgentWaitResult & { replyText?: string };
+export type FollowupReply = AgentWaitResult & {
+  replyText?: string;
+  preparedReply?: {
+    chat: ChatRef;
+    sessionId: string;
+    lifecycleRevision?: string;
+    payloads: ReplyPayload[];
+  };
+};
 type FollowupCustody = {
-  run<T>(work: () => T): T;
-  /** Re-enters the sending turn's requester, when one was retained, for that person's next turn. */
-  runWithRequester<T>(work: () => Promise<T>): Promise<T>;
   assertCurrent(): void;
   signal: AbortSignal;
   release(): void;
+};
+type RequesterCustody = FollowupCustody & {
+  run<T>(work: () => T): T;
+  runWithRequester<T>(work: () => Promise<T>): Promise<T>;
 };
 export type FollowupRequesterAuthority = {
   bind(params: { entry: SubagentRunRecord; runs: ReadonlyMap<string, SubagentRunRecord> }): void;
@@ -22,9 +34,13 @@ export type FollowupRequest = {
   requesterAgentId: string;
   targetSessionKey: string;
   targetAgentId: string;
-  custody: FollowupCustody;
+  custody: RequesterCustody;
   requesterAuthority?: FollowupRequesterAuthority | undefined;
-  completion?: FollowupCompletionOwner;
+  completion?: FollowupCompletionOwner<FollowupRequest>;
+};
+export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetSessionKey"> & {
+  custody: FollowupCustody & Partial<Pick<RequesterCustody, "run">>;
+  getSourceReplyDeliveryMode?: () => SourceReplyDeliveryMode;
 };
 export type FollowupCohort = { entries: readonly SubagentRunRecord[]; generation: number };
 export type FollowupSuccessor = {
@@ -36,8 +52,10 @@ export type FollowupSuccessor = {
 
 export type FollowupSettlement = { kind: "yielded" } | { kind: "terminal"; reply: FollowupReply };
 /** Logical result custody outlives each physical execution and its projections. */
-export interface FollowupCompletionOwner {
-  readonly request: FollowupRequest;
+export interface FollowupCompletionOwner<
+  Request extends FollowupCompletionRequest = FollowupCompletionRequest,
+> {
+  readonly request: Request;
   readonly signal: AbortSignal;
   readonly accepted: boolean;
   assertCurrent(): void;

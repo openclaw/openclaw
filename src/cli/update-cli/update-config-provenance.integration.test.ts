@@ -222,13 +222,17 @@ it.each([
     [undefined, "beta" as const].map((requestedChannel) => ({ flow, requestedChannel })),
   ),
 ])(
-  "retains env refs through $flow (channel: $requestedChannel)",
+  "retains env refs and memory selections through $flow (channel: $requestedChannel)",
   async ({ flow, requestedChannel }) => {
     await withTempHome(async (home) => {
       controls.root = home;
       vi.stubEnv("UPDATE_PROVENANCE_TOKEN", "synthetic-before");
       vi.stubEnv(POST_CORE_UPDATE_REQUESTED_CHANNEL_ENV, requestedChannel);
+      const memory = {
+        search: { provider: "local", local: { modelPath: "hf:example/embedding.gguf" } },
+      };
       const prepared = await prepareConfig(home, {
+        memory,
         gateway: {
           mode: "local",
           ...(flow === "legacy" ? { bind: "localhost" } : {}),
@@ -302,6 +306,7 @@ it.each([
         ...(flow === "legacy" ? { bind: "loopback" } : { port: 19001 }),
       });
       expect(saved.update?.channel).toBe(requestedChannel);
+      expect(saved.memory).toEqual(memory);
       const after = await configIO.readConfigFileSnapshot();
       expect(after.sourceConfig.gateway?.auth?.token).toBe("synthetic-after");
     });

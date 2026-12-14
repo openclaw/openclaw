@@ -74,6 +74,55 @@ async function fixture() {
 }
 
 describe("resident node manifest capture", () => {
+  it("reuses an exact eligible witness without a file-hash memo and notices edits and new paths", async () => {
+    const { home, workspaceDir } = await fixture();
+    await exec.runExec("git", ["-C", workspaceDir, "init", "--quiet"]);
+    const file = path.join(workspaceDir, "file.txt");
+    await fs.writeFile(file, "before");
+    const capture = async (maxHashMemoBytes = 2) =>
+      parseRemoteWorkspaceManifestEnvelope(
+        await computeWorkspaceManifest({
+          type: "workspace.manifest.remote-capture",
+          input: {
+            argv: [workspaceDir, "a".repeat(40), "eligible", "memo-v1"],
+            home,
+            memo: "[]",
+            maxHashMemoBytes,
+          },
+        }),
+      );
+    const first = await capture();
+    expect(first.memo).toEqual([]);
+    expect(first.metrics.contentHashCount).toBe(1);
+    const unchanged = await capture();
+    expect(unchanged.manifestRef).toBe(first.manifestRef);
+    expect(unchanged.metrics.contentHashCount).toBe(0);
+    const widerMemo = await capture(8192);
+    expect(widerMemo.manifestRef).toBe(first.manifestRef);
+    expect(widerMemo.memo).toHaveLength(1);
+    const narrowMemo = await capture();
+    expect(narrowMemo.manifestRef).toBe(first.manifestRef);
+    expect(narrowMemo.memo).toEqual([]);
+    expect((await capture()).metrics.contentHashCount).toBe(0);
+    const before = await fs.stat(file);
+    await fs.writeFile(file, "after!");
+    await fs.utimes(file, before.atime, before.mtime);
+    const edited = await capture();
+    expect(edited.manifestRef).not.toBe(first.manifestRef);
+    expect(edited.metrics.contentHashCount).toBe(1);
+    await fs.writeFile(path.join(workspaceDir, "new.txt"), "new input");
+    const added = await capture();
+    expect(added.manifestRef).not.toBe(edited.manifestRef);
+    await fs.rm(file);
+    const removed = await capture();
+    expect(removed.manifestRef).not.toBe(added.manifestRef);
+    // Git selection can change without changing any workspace stat identity.
+    const excludes = path.join(home, "external-excludes");
+    await fs.writeFile(excludes, "new.txt\n");
+    await exec.runExec("git", ["-C", workspaceDir, "config", "core.excludesFile", excludes]);
+    expect((await capture()).manifestRef).not.toBe(removed.manifestRef);
+  });
+
   it("captures, memoizes, and detects small edits through parsed workspace exec without spawning", async () => {
     const { manifest: capture, workspaceDir } = await fixture();
     rejectChild();

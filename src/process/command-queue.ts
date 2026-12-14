@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
 import {
   isAgentRunDirectAbortReason,
   resolveAgentRunErrorLifecycleFields,
@@ -223,6 +224,10 @@ function drainLane(
                 : entry.taskIdentity;
             const quietFailure =
               isQuietProbeLane(lane) ||
+              // The requesting plugin reports a skipped fork after receiving the refusal.
+              (taskIdentity?.taskKind === "plugin-session-fork" &&
+                isAgentHarnessPreflightError(err) &&
+                err.code === "SIDE_QUESTION_UNAVAILABLE") ||
               (taskIdentity?.modelFallbackCandidate && readErrorName(err) === "FailoverError");
             if (!quietFailure && !isExpectedNonErrorLaneFailure(err, entry.abortSignal)) {
               diag.error(

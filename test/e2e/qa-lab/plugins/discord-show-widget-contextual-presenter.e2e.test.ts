@@ -704,8 +704,10 @@ describe("Discord show_widget contextual presenter process proof", () => {
         { messageTo: `user:${DISCORD_CHANNEL_ID}` },
         { messageChannel: "slack" },
       ]) {
-        const hidden = await postShowWidget({ gateway, ...DISCORD_CONTEXT, ...mismatch });
-        expect(hidden.status, JSON.stringify({ mismatch, hidden: hidden.body })).toBe(404);
+        // The session lists show_widget; a call without a presenter is refused with its cause.
+        const refused = await postShowWidget({ gateway, ...DISCORD_CONTEXT, ...mismatch });
+        expect(refused.status, JSON.stringify({ mismatch, refused: refused.body })).toBe(403);
+        expect(refused.body).toMatchObject({ error: { type: "tool_call_blocked" } });
       }
       expect(discord.requests.filter((entry) => entry.method === "POST")).toHaveLength(
         postsAfterSuccess,

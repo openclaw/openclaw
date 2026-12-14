@@ -1,8 +1,25 @@
 import type { ConnectParams } from "../../../../packages/gateway-protocol/src/index.js";
+import type { GatewayAuthResult } from "../../auth.js";
 import { roleCanSkipDeviceIdentity } from "../../role-policy.js";
 import type { GatewayRole } from "../../role-policy.types.js";
 
 export type ControlUiPairingKind = "tailscale-device" | "auth-none" | null;
+
+export function isPersonalCredentialUi(state: {
+  isBrowserOperatorUi?: boolean;
+  isWebchat?: boolean;
+  isNativeAppUi?: boolean;
+  authResult: GatewayAuthResult;
+}): boolean {
+  return Boolean(
+    state.isBrowserOperatorUi ||
+    state.isWebchat ||
+    (state.isNativeAppUi &&
+      state.authResult.method === "trusted-proxy" &&
+      !state.authResult.openclawId &&
+      !state.authResult.delegation),
+  );
+}
 
 export function shouldSkipControlUiPairing(params: {
   isControlUi: boolean;

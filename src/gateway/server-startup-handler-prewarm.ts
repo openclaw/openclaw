@@ -172,15 +172,12 @@ export function scheduleGatewayHandlerPrewarm(params: {
 export function scheduleGatewayPrewarm(
   params: Parameters<typeof scheduleGatewayHandlerPrewarm>[0],
 ): GatewayIdleTaskHandle[] {
-  // Leave scarce memory to requests; every warmup has a request-time loader.
-  if (isMemoryPressureHigh()) {
-    return [];
-  }
   const hasIoPressure = createHostIoPressureProbe();
   const shouldDeferTemplates = () =>
     isMemoryPressureHigh() || getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0;
+  const templatePrewarmError = "post-ready sandbox dependency prewarm failed";
   return [
-    scheduleGatewayHandlerPrewarm(params),
+    ...(isMemoryPressureHigh() ? [] : [scheduleGatewayHandlerPrewarm(params)]),
     scheduleGatewayIdleTask({
       id: "startup:dependency-template-prewarm",
       scheduler: params.scheduler,
@@ -198,10 +195,13 @@ export function scheduleGatewayPrewarm(
           getConfig: params.getConfig,
           signal,
           shouldDefer: async () => shouldDeferTemplates() || (await hasIoPressure()),
+        }).catch((error: unknown) => {
+          signal.throwIfAborted();
+          params.log.warn(`${templatePrewarmError}: ${String(error)}`);
         });
       },
       log: params.log,
-      errorMessage: "post-ready sandbox dependency prewarm failed",
+      errorMessage: templatePrewarmError,
     }),
   ];
 }

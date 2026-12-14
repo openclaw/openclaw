@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
 // Guards database-first state ownership by blocking legacy store writes in runtime code.
+import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import * as ts from "typescript/ast";
 import {
   explicitUndefinedLegacyObjectPropertyValue,
@@ -91,6 +93,25 @@ type BranchWrapperAssignment = { index: number; name: string; value: WrapperValu
 
 const databaseFirstLegacyStoreSourceRoots = ["src", "extensions", "packages"];
 const databaseFirstNativeSourceRoots = ["apps/macos/Sources/OpenClaw"];
+const legacyStoreAnalysisInputs = new Set([
+  "scripts/check-database-first-legacy-stores.mts",
+  "scripts/lib/direct-run.mjs",
+  "scripts/lib/legacy-store-path-domain.mts",
+  "scripts/lib/legacy-store-preflight.mts",
+  "scripts/lib/local-check-runtime.mts",
+  "scripts/lib/managed-cleanup-handoff.mts",
+  "scripts/lib/native-typescript.mts",
+  "scripts/lib/repo-root.mjs",
+  "scripts/lib/ts-guard-utils.mts",
+  "scripts/lib/tsx-cli-shim.mjs",
+  "scripts/tsx.mjs",
+  ".npmrc",
+  "node-version.mjs",
+  "package.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "tsconfig.json",
+]);
 const nativeLegacyPortGuardianMigrationPath =
   "apps/macos/Sources/OpenClaw/PortGuardianRecordStore.swift";
 const nativeLegacyPortGuardianFilenamePattern = /\bport-guard\.(?:json|lock)\b/u;
@@ -218,7 +239,8 @@ const legacyStorePattern = new RegExp(
     /\bcron\/(?:runs\/[^"'`]+\.jsonl|jobs\.json|jobs-state\.json)\b/u,
     /\b(?:process-leases|session-toggles|known-users|msteams-conversations|msteams-polls|msteams-sso-tokens|bot-storage|sync-store|thread-bindings|inbound-dedupe|startup-verification|storage-meta|crypto-idb-snapshot|command-deploy-cache|plugin-binding-approvals|plugins\/installs|config-health|port-guard|restart-sentinel|gateway-restart-intent|gateway-supervisor-restart-handoff)\.json\b/u,
     /\b(?:calls|ref-index|config-audit|audit\/(?:file-transfer|openclaw|system-agent|crestodian))\.jsonl\b/u,
-    /\b(?:reply-cache|sent-echoes|events|claims)\.jsonl\b/u,
+    /\b(?:reply-cache|sent-echoes|claims)\.jsonl\b/u,
+    /(?:^|[/\\])events\.jsonl$/u,
     /\bplugin-state\/state\.sqlite\b/u,
     /\btasks\/(?:runs\.sqlite|flows\/registry\.sqlite)\b/u,
     /\bopenclaw-state\.sqlite\b/u,
@@ -317,24 +339,23 @@ function isSourceFile(filePath: string) {
   return sourceFileExtensions.has(path.extname(filePath));
 }
 
-function isGeneratedAssetSourceFile(filePath: string) {
+function isIgnoredSourcePath(filePath: string) {
   const normalized = filePath.replaceAll(path.sep, "/");
   return (
-    /(?:^|\/)extensions\/[^/]+\/(?:assets|dist)\/.+\.[cm]?js$/u.test(normalized) ||
-    /(?:^|\/)packages\/[^/]+\/dist\/.+\.[cm]?js$/u.test(normalized)
-  );
-}
-
-function isGeneratedAssetSourcePath(filePath: string) {
-  return (
-    /(?:^|\/)extensions\/[^/]+\/(?:assets|dist)(?:\/|$)/u.test(
-      filePath.replaceAll(path.sep, "/"),
-    ) || /(?:^|\/)packages\/[^/]+\/dist(?:\/|$)/u.test(filePath.replaceAll(path.sep, "/"))
+    normalized.split("/").includes("node_modules") ||
+    /(?:^|\/)extensions\/[^/]+\/(?:assets|dist)(?:\/|$)/u.test(normalized) ||
+    /(?:^|\/)packages\/[^/]+\/dist(?:\/|$)/u.test(normalized)
   );
 }
 
 function isTestLikeSourceFile(filePath: string) {
   return sourceTestSuffixes.some((suffix) => filePath.endsWith(suffix));
+}
+
+function isProductionSourceFile(filePath: string) {
+  return (
+    isSourceFile(filePath) && !isTestLikeSourceFile(filePath) && !isIgnoredSourcePath(filePath)
+  );
 }
 
 async function collectFiles(
@@ -344,7 +365,7 @@ async function collectFiles(
 ): Promise<string[]> {
   let stat;
   try {
-    stat = await fs.stat(targetPath);
+    stat = await fs.lstat(targetPath);
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
       return [];
@@ -354,6 +375,9 @@ async function collectFiles(
 
   if (stat.isFile()) {
     return includeFile(targetPath) ? [targetPath] : [];
+  }
+  if (!stat.isDirectory()) {
+    return [];
   }
 
   const entries = await fs.readdir(targetPath, { withFileTypes: true });
@@ -377,11 +401,8 @@ async function collectFiles(
 function collectSourceFiles(targetPath: string) {
   return collectFiles(
     targetPath,
-    (filePath) =>
-      isSourceFile(filePath) &&
-      !isTestLikeSourceFile(filePath) &&
-      !isGeneratedAssetSourceFile(filePath),
-    (entryPath, entry) => entry.name === "node_modules" || isGeneratedAssetSourcePath(entryPath),
+    isProductionSourceFile,
+    (entryPath, entry) => entry.isDirectory() && isIgnoredSourcePath(entryPath),
   );
 }
 
@@ -4040,11 +4061,55 @@ export function collectDatabaseFirstLegacyStoreViolations(
  */
 export async function main() {
   const repoRoot = resolveRepoRoot(import.meta.url);
+  const {
+    values: { base },
+  } = parseArgs({ options: { base: { type: "string" } } });
+  const diff =
+    base &&
+    spawnSync(
+      "git",
+      [
+        "diff",
+        "--no-renames",
+        "--name-status",
+        "-z",
+        "--end-of-options",
+        `${base}^{commit}`,
+        "HEAD",
+        "--",
+      ],
+      { cwd: repoRoot, encoding: "utf8", env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } },
+    );
+  const entries = diff && diff.status === 0 ? diff.stdout.split("\0").slice(0, -1) : null;
+  const fullScan =
+    !entries ||
+    entries.some(
+      (file, index) =>
+        index % 2 === 1 && (legacyStoreAnalysisInputs.has(file) || file.startsWith("patches/")),
+    );
+  const changedFiles = fullScan
+    ? null
+    : entries.filter((_, index) => index % 2 === 1 && entries[index - 1] !== "D");
+  const scanTargets = (roots: string[]) =>
+    (
+      changedFiles?.filter((file) => roots.some((root) => file.startsWith(`${root}/`))) ?? roots
+    ).map((file) => path.join(repoRoot, file));
+  const files = await collectDatabaseFirstLegacyStoreSourceFiles(
+    scanTargets(databaseFirstLegacyStoreSourceRoots),
+  );
+  const nativeFiles = (
+    await Promise.all(scanTargets(databaseFirstNativeSourceRoots).map(collectNativeSourceFiles))
+  ).flat();
+  if (changedFiles) {
+    console.log(
+      `Scanning ${files.length + nativeFiles.length} changed production files for legacy-store writes.`,
+    );
+  } else if (base !== undefined) {
+    console.log(
+      `Scanning the full tree: ${entries ? "legacy-store analysis inputs changed" : "PR diff unavailable"}.`,
+    );
+  }
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
-  const sourceRoots = databaseFirstLegacyStoreSourceRoots.map((root) => path.join(repoRoot, root));
-  const files = await collectDatabaseFirstLegacyStoreSourceFiles(sourceRoots);
-  const nativeSourceRoots = databaseFirstNativeSourceRoots.map((root) => path.join(repoRoot, root));
-  const nativeFiles = (await Promise.all(nativeSourceRoots.map(collectNativeSourceFiles))).flat();
   const violations = [];
   // Amortize native root reloads while releasing syntax trees after each batch.
   const batchSize = 32;

@@ -55,30 +55,20 @@ beforeEach(async () => {
 
 afterEach(() => vi.useRealTimers());
 
-it("keeps Resume progress and its saved retry in the goal pill", () => {
-  const onCheck = vi.fn(async () => true);
+it("shows Resume progress in the goal pill while the request is pending", () => {
   const view = mountGoal(
     { ...goal, status: "paused", lastStatusNote: "Previous pause" },
-    {
-      expanded: true,
-      connected: true,
-      resumeRecovery: { pending: true, onCheck },
-    },
+    { expanded: true, connected: true, canAct: true, onGoalAction: vi.fn(), resuming: true },
   );
   const { query } = view;
   expect(query('[role="status"]')).toMatchObject({ textContent: "Resuming goal…" });
   expect(query('[aria-busy="true"]')).not.toBeNull();
   expect(query(".session-run-spinner")).not.toBeNull();
   expect(view.container.textContent).not.toContain("Previous pause");
-  view.update({ resumeRecovery: { pending: false, onCheck } });
-  expect(query('[role="status"]')).toMatchObject({ textContent: "Resume not confirmed" });
-  const retry = query<HTMLButtonElement>(".agent-chat__goal-resume")!;
-  expect(retry.textContent).toBe("Retry resume");
-  retry.click();
-  expect(onCheck).toHaveBeenCalledOnce();
-  view.update({ connected: false });
-  expect(retry.disabled).toBe(true);
-  expect(query(".session-run-spinner")).toBeNull();
+  expect(query('[aria-label="Resume goal"]')).toBeNull();
+  view.update({ resuming: false });
+  expect(query('[aria-busy="true"]')).toBeNull();
+  expect(query('[aria-label="Resume goal"]')).not.toBeNull();
 });
 
 it("replaces a live tick with the authoritative stop time and resumes ticking", () => {
@@ -132,10 +122,9 @@ it("shows Resume alongside Pause for an idle active goal", () => {
   expect(resume()).toBeNull();
 });
 
-it("disables only fresh Resume while the session is busy and preserves receipt recovery", () => {
+it("disables only Resume while the session is busy", () => {
   const onGoalAction = vi.fn();
   const onGoalEdit = vi.fn();
-  const onCheck = vi.fn(async () => true);
   const view = mountGoal(
     { ...goal, status: "blocked" },
     {
@@ -156,7 +145,4 @@ it("disables only fresh Resume while the session is busy and preserves receipt r
   expect(resume.disabled).toBe(false);
   resume.click();
   expect(onGoalAction).not.toHaveBeenCalled();
-  view.update({ resumeBusy: true, resumeRecovery: { pending: false, onCheck } });
-  view.query<HTMLButtonElement>(".agent-chat__goal-resume")!.click();
-  expect(onCheck).toHaveBeenCalledOnce();
 });

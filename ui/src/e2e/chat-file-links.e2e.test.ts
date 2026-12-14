@@ -83,6 +83,7 @@ suite.define(() => {
       await page.route("**/api/chat/media/outgoing/**", (route) =>
         route.fulfill({ status: 200, contentType: "application/json", body: original }),
       );
+      await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`${suite.server.baseUrl}chat`);
       const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
       await composer.fill("Keep this unsent note.");
@@ -91,6 +92,11 @@ suite.define(() => {
       await link.click();
       const fileView = page.locator(".sidebar-file-view:visible");
       await polledText(fileView).toContain("Canal survey");
+      await page
+        .locator(".chat-mobile-host__header")
+        .getByRole("button", { name: "Close" })
+        .click();
+      await page.setViewportSize({ width: 1280, height: 900 });
       expect(page.url()).toBe(chatUrl);
       expect(await composer.inputValue()).toBe("Keep this unsent note.");
       expect(await gateway.getRequests("sessions.files.get")).toHaveLength(0);

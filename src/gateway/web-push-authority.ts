@@ -9,6 +9,7 @@ import {
   WEB_PUSH_USER_PREFERENCES_KEY,
   resolveEffectiveWebPushPreferences,
 } from "../infra/push-web-preferences.js";
+import type { WebPushEventBindings } from "../infra/push-web-store.js";
 import { withBoundWebPushSubscriptions, type BoundWebPushSubscription } from "../infra/push-web.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { getUserPreferenceValues } from "../state/user-preferences.js";
@@ -153,16 +154,23 @@ export async function withCurrentWebPushAuthority<T>(
     sessionKeys?: readonly string[];
     agentId?: string;
     preparePublication?: () => Promise<void>;
+    eventBindings?: WebPushEventBindings;
+    limitPreparation?: <Result>(prepare: () => Promise<Result>) => Promise<Result>;
   },
-  prepare: (authority: WebPushAuthority) => { start: () => T | Promise<T> } | undefined,
+  prepare: (
+    authority: WebPushAuthority & { preferencesCurrent: () => boolean },
+  ) => { start: () => T | Promise<T> } | undefined,
 ): Promise<T | undefined> {
-  const [devicePeer, principal] = await Promise.all([
-    prepareDeviceTokenBindingLookup(),
-    prepareOpenClawIdTunnelPrincipalLookup(),
-  ]);
-  // Session discovery can wait on another store; keep browser registration outside that wait.
-  const delivery = await withNotificationSessionFacts(params, (sessions) =>
-    withBoundWebPushSubscriptions(params.stateDir, async (subscriptions, assertCurrent) => {
+  const { eventBindings, limitPreparation = (operation) => operation() } = params;
+  const [devicePeer, principal] = await limitPreparation(() =>
+    Promise.all([prepareDeviceTokenBindingLookup(), prepareOpenClawIdTunnelPrincipalLookup()]),
+  );
+  const delivery = await withNotificationSessionFacts(params, async (sessions) => {
+    const preparePublication = sessions.publication(params.preparePublication);
+    const run = async (
+      subscriptions: readonly BoundWebPushSubscription[],
+      assertCurrent?: () => void,
+    ) => {
       const options = params.stateDir
         ? { env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir } }
         : {};
@@ -186,13 +194,14 @@ export async function withCurrentWebPushAuthority<T>(
             options,
           );
           let changed = false;
+          let currentSubscriptions = subscriptions;
           const begun = await withCurrentDevicePairingSnapshot(
             params.stateDir,
             (pairedDevices) => {
-              assertCurrent();
+              assertCurrent?.();
               changed =
                 !preferences.isCurrent() ||
-                subscriptions.some((subscription) => {
+                currentSubscriptions.some((subscription) => {
                   const id =
                     subscription.userProfileId &&
                     profile?.readCurrentIdentity(subscription.userProfileId)?.profileId;
@@ -206,21 +215,29 @@ export async function withCurrentWebPushAuthority<T>(
                 cfg,
                 devicePeer,
                 principal,
-                subscriptions,
+                subscriptions: currentSubscriptions,
                 pairedDevices,
                 profile,
                 preferences: preferences.values,
+                preferencesCurrent: preferences.isCurrent,
                 sessions: sessions.read(cfg),
               });
               return {
                 start: () => {
-                  assertCurrent();
+                  assertCurrent?.();
                   // Boxing releases storage and profile leases without retaining provider I/O.
                   return { value: action?.start() };
                 },
               };
             },
-            sessions.publication(params.preparePublication),
+            eventBindings ? undefined : preparePublication,
+            eventBindings
+              ? (start) =>
+                  eventBindings.withCurrent(preparePublication, (current) => {
+                    currentSubscriptions = current;
+                    return start();
+                  })
+              : undefined,
           );
           if (!changed) {
             return begun ? { start: () => begun } : undefined;
@@ -229,8 +246,14 @@ export async function withCurrentWebPushAuthority<T>(
       } finally {
         profile?.release();
       }
-    }),
-  );
+    };
+    if (!eventBindings) {
+      return withBoundWebPushSubscriptions(params.stateDir, run);
+    }
+    await sessions.publication()?.();
+    const action = await limitPreparation(() => run(eventBindings.subscriptions));
+    return action?.start();
+  });
   // Session facts are released; provider completion is awaited by the caller.
   return delivery?.value;
 }

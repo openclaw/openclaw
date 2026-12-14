@@ -200,7 +200,11 @@ it("publishes user and assistant actor previews without background reads or losi
       },
     });
     await expectPreview("Committed answer", 2);
-    expect(reads).toEqual([]);
+    // The appended reply is a display fact: the row's exact read settles it, not a background queue.
+    expect(reads).toEqual([[scope.sessionKey]]);
+    expect(
+      projection.snapshot(query, { includeLastMessage: true }).row?.lastAssistantMessage,
+    ).toMatchObject({ text: "Committed answer" });
 
     release();
     await nextTurn();

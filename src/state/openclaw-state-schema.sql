@@ -104,6 +104,25 @@ CREATE TABLE IF NOT EXISTS skill_workshop_activity (
   PRIMARY KEY (agent_id, skill_name)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS session_inbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_agent_id TEXT NOT NULL,
+  target_session_key TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('subagent_completion', 'final_reply', 'cron_notice', 'session_message')),
+  idempotency_key TEXT NOT NULL UNIQUE,
+  payload_json TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'appended', 'delivered')),
+  send_started_at INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_session_inbox_open
+  ON session_inbox(target_session_key, id) WHERE state <> 'delivered';
+
 CREATE TABLE IF NOT EXISTS audit_events (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
   event_id TEXT NOT NULL UNIQUE,

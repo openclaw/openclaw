@@ -110,7 +110,6 @@ export function buildEmbeddedRunnerConfig(
   params: LiveResolvedModel & {
     agentDir: string;
     cacheRetention: "none" | "short" | "long";
-    compactionModel?: string;
     modelAlias?: string;
     transport?: "sse" | "websocket";
   },
@@ -137,7 +136,6 @@ export function buildEmbeddedRunnerConfig(
       entries: { main: { agentDir: params.agentDir } },
       defaults: {
         models: { [modelKey]: modelConfig },
-        ...(params.compactionModel ? { compaction: { model: params.compactionModel } } : {}),
       },
     },
   };

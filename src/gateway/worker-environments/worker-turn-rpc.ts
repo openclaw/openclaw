@@ -34,6 +34,7 @@ import { createWorkerExecApprovalRpc } from "./worker-exec-approval.js";
 import type { WorkerGatewayToolSink } from "./worker-gateway-tool-contract.js";
 import { createWorkerModelObservationRpc } from "./worker-model-observer.js";
 import { workerSessionToolErrorResult } from "./worker-session-tool-result.js";
+import { createWorkerToolAdmissionRpc } from "./worker-tool-admission.js";
 import { createWorkerComputerRpc } from "./worker-turn-computer-rpc.js";
 import { refreshWorkerGitHubBinding } from "./worker-turn-github-rpc.js";
 import type * as rpc from "./worker-turn-rpc.types.js";
@@ -45,6 +46,10 @@ import {
 
 const processTurnBinding = ({ turnClaim, credentialHash }: WorkerConnectionIdentity) =>
   turnClaim ? { turnClaim, credentialHash } : undefined;
+
+// A worker frame may name only the run that owns its authenticated connection.
+const matchesRequestRun = (identity: WorkerConnectionIdentity, request: { runId: string }) =>
+  request.runId === identity.runId;
 
 const matchesTurnBinding = (
   left: rpc.WorkerProcessTurnBinding,
@@ -60,7 +65,7 @@ class WorkerTranscriptAuthorityError extends Error {
 }
 
 export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
-  const { store, inference, now, withLock } = options;
+  const { store, inference, now, withTurnLock } = options;
   const observedAckCursors = new Map<string, rpc.WorkerTerminalTurnFence>();
   const pendingTerminalTurnFences = new Map<string, rpc.WorkerPendingTerminalTurnFence>();
   const terminalTurnFences = new Map<string, rpc.WorkerTerminalTurnFence>();
@@ -281,7 +286,7 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
     identity: WorkerConnectionIdentity,
     request: WorkerTranscriptCommitParams,
   ): Promise<rpc.WorkerTranscriptCommitServiceResult> =>
-    withLock(identity.environmentId, async () => {
+    withTurnLock(identity.environmentId, async () => {
       const source = sourceFor(identity);
       if (!source) {
         return { ok: false, closeReason: "placement-mismatch" };
@@ -432,7 +437,7 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
       }
       return { ok: false, details: { reason: binding.reason } };
     }
-    if (request.runId !== identity.runId) {
+    if (!matchesRequestRun(identity, request)) {
       return { ok: false, closeReason: "placement-mismatch" };
     }
     return undefined;
@@ -442,7 +447,7 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
     identity: WorkerConnectionIdentity,
     input: WorkerLiveEventParams,
   ): Promise<rpc.WorkerLiveEventServiceResult> => {
-    return await withLock(identity.environmentId, async () => {
+    return await withTurnLock(identity.environmentId, async () => {
       const request = prepareWorkerTurnAdmittedLiveEvent(identity, input);
       const invalid = validateLiveEvent(identity, request);
       if (invalid) {
@@ -466,7 +471,7 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
         (durableAckedSeq ??= placementStore.readWorkerTurnLiveAckCursor(placement));
       const observed = observedAckCursorFor(processTurn);
       const wasNewSequence = request.seq > (observed?.liveSeq ?? readAckedSeq());
-      // The environment lock owns trajectory settlement along with transcript
+      // The turn lock owns trajectory settlement along with transcript
       // commits and terminal fences. Revocation remains immediate during this wait.
       const runOwner = captureWorkerTurnLiveEventOwner(identity);
       const result = await options.liveEvents.apply({ identity, request, source, readAckedSeq });
@@ -550,7 +555,7 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
     request: WorkerInferenceStartParams | WorkerInferenceCancelParams,
     settlement = false,
   ) => {
-    if (request.sessionId !== identity.sessionId || request.runId !== identity.runId) {
+    if (request.sessionId !== identity.sessionId || !matchesRequestRun(identity, request)) {
       return { ok: false, reason: "session-not-attached" } as const;
     }
     return validateAttachedWorkerRequest(identity, request.runEpoch, {
@@ -700,24 +705,22 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
       if (placement === "invalid") {
         return "placement-mismatch" as const;
       }
-      const environmentFailure = validateWorkerConnectionIdentity({
-        store,
-        identity,
-        nowMs: now(),
-      });
-      if (
-        environmentFailure &&
-        !(environmentFailure === "credential-expired" && placement === "durable")
-      ) {
-        return environmentFailure;
-      }
-      return null;
+      const failure = validateWorkerConnectionIdentity({ store, identity, nowMs: now() });
+      return failure && !(failure === "credential-expired" && placement === "durable")
+        ? failure
+        : null;
     },
     commitTranscript,
     pushLiveEvent,
     getToolSurface: (identity: WorkerConnectionIdentity) =>
       withToolSurface(identity, (runtime) => runtime.getSurface(identity)),
     execApproval: createWorkerExecApprovalRpc(options, validateAttachedWorkerRequest),
+    admitTool: createWorkerToolAdmissionRpc(
+      options,
+      (identity, request) =>
+        matchesRequestRun(identity, request) &&
+        validateAttachedWorkerRequest(identity, identity.ownerEpoch, { kind: "session-tool" }).ok,
+    ),
     refreshGitHubBinding,
     invokeGatewayTool,
     cancelGatewayTool: (

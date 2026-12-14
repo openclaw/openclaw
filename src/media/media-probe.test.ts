@@ -50,7 +50,10 @@ beforeEach(() => {
   runFfprobe.mockReset();
 });
 
-async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<MediaProbeResult> {
+async function probeMediaFile(
+  filePath: string,
+  kind: MediaProbeKind | "image",
+): Promise<MediaProbeResult> {
   const [result] = await probeMediaFilesWithinBudget([{ filePath, kind }], {
     budgetMs: 3000,
     concurrency: 1,
@@ -60,6 +63,32 @@ async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<M
 }
 
 describe("probeMediaFile", () => {
+  it("leaves JPEG dimensions unknown until the first scan", async () => {
+    const incomplete = path.join(testDir, "incomplete.jpg");
+    await fs.writeFile(
+      incomplete,
+      Buffer.from("ffd8ffc00011080280012803011100021100031100", "hex"),
+    );
+    await expect(probeMediaFile(incomplete, "image")).resolves.toEqual({});
+    expect(runFfprobe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["video/webm", "audio/webm"],
+    ["video/mp4", "audio/mp4"],
+  ] as const)(
+    "identifies audio-only %s without admitting video with a soundtrack",
+    async (containerMime, audioMime) => {
+      const { probeAudioContainerMime } = await import("./media-probe.js");
+      const audio = { index: 0, codec_type: "audio" };
+      const video = { index: 1, codec_type: "video" };
+      runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio] }));
+      await expect(probeAudioContainerMime(voicePath, containerMime)).resolves.toBe(audioMime);
+      runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio, video] }));
+      await expect(probeAudioContainerMime(voicePath, containerMime)).resolves.toBeUndefined();
+    },
+  );
+
   it("returns audio duration from one bounded file probe", async () => {
     runFfprobe.mockResolvedValueOnce(JSON.stringify({ format: { duration: "12.3456" } }));
 

@@ -66,6 +66,8 @@ it.each([
         sessionKey: "agent:main:abort-durability",
       };
       const sessionId = "abort-durability-session";
+      // A serving Gateway has initialized shared state before its subscriptions start.
+      await replaceSessionEntry(target, { sessionId, updatedAt: 1_000 });
       const runId = "abort-durability-run";
       const identity = { sessionKey: target.sessionKey, sessionId, agentId: target.agentId };
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
@@ -160,7 +162,6 @@ it.each([
         expect(loadSessionEntry(target)?.status).toBeUndefined();
       };
       try {
-        await replaceSessionEntry(target, { sessionId, updatedAt: 1_000 });
         const startEvent = {
           runId,
           sessionId,

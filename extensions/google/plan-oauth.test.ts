@@ -149,6 +149,7 @@ describe("Sign in with Google (AI Ultra)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    pluginState.entries.clear();
   });
 
   it.each([false, true])(
@@ -324,16 +325,22 @@ describe("Sign in with Google (AI Ultra)", () => {
     } as unknown as ProviderAuthContext;
   }
 
-  function stubPlanToken(nonce: () => string | null) {
+  function stubPlanToken(nonce: () => string | null, refreshResponses?: Response[]) {
     const codes: Array<string | null> = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init: RequestInit) => {
         codes.push(formBody(init).get("code"));
+        if (formBody(init).get("grant_type") === "refresh_token" && refreshResponses) {
+          return (
+            refreshResponses.shift() ?? Response.json({ error: "unexpected" }, { status: 500 })
+          );
+        }
         return Response.json({
           access_token: "access",
           expires_in: 3599,
           refresh_token: "refresh",
+          refresh_token_expires_in: 604_800,
           scope: "openid https://www.googleapis.com/auth/generative-language.peruserquota",
           id_token: `e30.${Buffer.from(
             JSON.stringify({
@@ -396,7 +403,7 @@ describe("Sign in with Google (AI Ultra)", () => {
       expect(waitForCallback).toHaveBeenCalledOnce();
       expect(pasteSignal?.aborted).toBe(true);
       expect(close).toHaveBeenCalled();
-      expect(codes).toEqual(["auth-code"]);
+      expect(codes).toEqual(["auth-code", null]);
       expect(result.profiles[0]?.profileId).toBe("google:1076915035");
       expect(note.mock.calls.map(([message]) => message)).toEqual([SIGN_IN_NOTE]);
       expect(text.mock.calls[0]?.[0].message).toBe(PASTE_PROMPT);
@@ -507,6 +514,156 @@ describe("Sign in with Google (AI Ultra)", () => {
 
       expect(urls.map((url) => url.searchParams.get("prompt"))).toEqual([null, "consent", null]);
       expect(urls.some((url) => url.searchParams.has("login_hint"))).toBe(false);
+    },
+  );
+
+  function signInWithRefresh(responses: Response[]) {
+    let nonce: string | null = null;
+    stubPlanToken(() => nonce, responses);
+    return signInContext(async (url) => {
+      nonce = url.searchParams.get("nonce");
+      return `${url.searchParams.get("redirect_uri")}?code=auth-code&state=${url.searchParams.get("state")}`;
+    });
+  }
+
+  it.each([undefined, 86_400])(
+    "validates a fresh grant with the same device key and persists refreshed metadata (lifetime: %s)",
+    async (refreshLifetime) => {
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now);
+      const ctx = signInWithRefresh([
+        useNonce("first-refresh-nonce"),
+        Response.json(
+          {
+            access_token: "validated-access",
+            expires_in: 1800,
+            refresh_token: "rotated-refresh",
+            refresh_token_expires_in: refreshLifetime,
+          },
+          { headers: { "DPoP-Nonce": "rotated-nonce" } },
+        ),
+      ]);
+      const result = await googlePlanAuthMethod.run(ctx);
+      const credential = result.profiles[0]?.credential;
+      const requests = vi.mocked(fetch).mock.calls.map(([, init]) => ({
+        body: formBody(init!),
+        proof: decodeProof(new Headers(init!.headers).get("dpop")!),
+      }));
+      expect(requests.map(({ body }) => body.get("grant_type"))).toEqual([
+        "authorization_code",
+        "refresh_token",
+        "refresh_token",
+      ]);
+      expect(requests[1]?.proof.header.jwk).toEqual(requests[0]?.proof.header.jwk);
+      expect(requests[2]?.proof.header.jwk).toEqual(requests[0]?.proof.header.jwk);
+      expect(requests[1]?.proof.claims.nonce).toBeUndefined();
+      expect(requests[2]?.proof.claims.nonce).toBe("first-refresh-nonce");
+      expect(credential).toMatchObject({
+        access: "validated-access",
+        refresh: "rotated-refresh",
+        expires: now + 1_800_000,
+        refreshExpiresAt: now + (refreshLifetime ?? 604_800) * 1000,
+        dpop: { nonce: "rotated-nonce" },
+      });
+    },
+  );
+
+  it("fails fresh sign-in when Google rejects the device proof after its clock retry", async () => {
+    const ctx = signInWithRefresh([
+      Response.json(
+        { error: "invalid_dpop_proof" },
+        { status: 400, headers: { Date: new Date(Date.now() + 60_000).toUTCString() } },
+      ),
+      Response.json({ error: "invalid_dpop_proof" }, { status: 400 }),
+    ]);
+
+    await expect(googlePlanAuthMethod.run(ctx)).rejects.toMatchObject({
+      name: "ProviderAuthFailure",
+      reason: "grant_rejected",
+      message: expect.stringContaining("Sync this device’s clock"),
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([false, true])(
+    "explains that sign-in cannot repair disabled client access (fresh: %s)",
+    async (fresh) => {
+      const refusal = Response.json(
+        {
+          error: {
+            code: 403,
+            message: "OAuth client is not authorized",
+            details: [{ reason: "SERVICE_DISABLED" }],
+          },
+        },
+        { status: 403 },
+      );
+      let result: Promise<unknown>;
+      if (fresh) {
+        result = googlePlanAuthMethod.run(signInWithRefresh([refusal]));
+      } else {
+        stubTokenEndpoint([refusal]);
+        result = refreshGooglePlanCredential(boundCredential());
+      }
+      await expect(result).rejects.toMatchObject({
+        ...(fresh
+          ? { name: "ProviderAuthFailure", reason: "client_misconfigured" }
+          : { oauthRefreshOutcome: { outcome: "rejected", reason: "unauthorized_client" } }),
+        message: expect.stringContaining("Signing in again won’t help"),
+      });
+      expect(pluginState.entries.size).toBe(0);
+    },
+  );
+
+  it("forces consent after fresh sign-in validation loses the Gemini permission", async () => {
+    const ctx = signInWithRefresh([
+      Response.json({ access_token: "short-scope", expires_in: 3600, scope: "openid email" }),
+    ]);
+    await expect(googlePlanAuthMethod.run(ctx)).rejects.toMatchObject({
+      name: "ProviderAuthFailure",
+      reason: "scope_missing",
+    });
+    let nextUrl: URL | undefined;
+    stubPlanToken(() => nextUrl?.searchParams.get("nonce") ?? null);
+    await googlePlanAuthMethod.run(
+      signInContext(async (url) => {
+        nextUrl = url;
+        return `${url.searchParams.get("redirect_uri")}?code=auth-code&state=${url.searchParams.get("state")}`;
+      }),
+    );
+    expect(nextUrl?.searchParams.get("prompt")).toBe("consent");
+  });
+
+  it.each(["short scope", "scope refusal"] as const)(
+    "forces consent after runtime refresh returns %s and retains structured failure",
+    async (failure) => {
+      stubTokenEndpoint([
+        failure === "short scope"
+          ? Response.json({ access_token: "short-scope", expires_in: 3600, scope: "openid email" })
+          : Response.json(
+              {
+                error: {
+                  code: 403,
+                  message: "Request had insufficient authentication scopes.",
+                  status: "PERMISSION_DENIED",
+                  details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }],
+                },
+              },
+              { status: 403 },
+            ),
+      ]);
+      await expect(refreshGooglePlanCredential(boundCredential())).rejects.toMatchObject({
+        oauthRefreshOutcome: { outcome: "rejected", reason: "invalid_scope" },
+      });
+      let nextUrl: URL | undefined;
+      stubPlanToken(() => nextUrl?.searchParams.get("nonce") ?? null);
+      await googlePlanAuthMethod.run(
+        signInContext(async (url) => {
+          nextUrl = url;
+          return `${url.searchParams.get("redirect_uri")}?code=auth-code&state=${url.searchParams.get("state")}`;
+        }),
+      );
+      expect(nextUrl?.searchParams.get("prompt")).toBe("consent");
     },
   );
 

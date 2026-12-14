@@ -114,6 +114,11 @@ export function isSubagentSessionKey(sessionKey: string | undefined | null): boo
   return hasSessionKeyPrefix(sessionKey, "subagent:");
 }
 
+/** Dashboard chats are conversations in their own right, even when spawned by another chat. */
+export function isDashboardSessionKey(sessionKey: string | undefined | null): boolean {
+  return hasSessionKeyPrefix(sessionKey, "dashboard:");
+}
+
 /** A cron run or subagent ends with its final reply; only its live executor resumes it. */
 export function isOneShotRunSessionKey(sessionKey: string | undefined | null): boolean {
   return isCronRunSessionKey(sessionKey) || isSubagentSessionKey(sessionKey);

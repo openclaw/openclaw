@@ -9,6 +9,7 @@ import {
   getGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import type { SessionEffectAwait } from "../../sessions/session-controller.contracts.js";
 import {
   registerReplyOperationSuccessorBarrier,
   runAfterReplyOperationClear,
@@ -33,10 +34,11 @@ export function bindReplyAdmissionRelease(params: {
   sessionId: string;
   sessionKey: string;
   workSignal?: AbortSignal;
-}): void {
+}): () => SessionEffectAwait | undefined {
   const { operation, admission, databaseClaim, sessionId, sessionKey } = params;
   let handoff: Promise<void> | undefined;
   let releasing: Promise<void> | undefined;
+  let releasePhase: "reply-actor-release" | "reply-database-release" | undefined;
   let sessionActor: Promise<SessionActor | undefined> | undefined;
   const assertReaderOperation = () => {
     operation.abortSignal.throwIfAborted();
@@ -137,14 +139,26 @@ export function bindReplyAdmissionRelease(params: {
     },
   };
   lifecycleAdmissionByOperation.set(operation, operationAdmission);
+  const releaseDatabase = async () => {
+    releasePhase = "reply-database-release";
+    try {
+      await operationAdmission.databaseClaim?.release();
+    } finally {
+      releasePhase = undefined;
+    }
+  };
   const releaseWorkerDatabaseClaim =
     databaseClaim && "kind" in databaseClaim
       ? () => {
           if (!releasing) {
-            const actorSettlement = sessionActor ? releaseSessionActor() : undefined;
-            const settlement = actorSettlement
-              ? undefined
-              : operationAdmission.databaseClaim?.release();
+            let actorSettlement: Promise<void> | undefined;
+            if (sessionActor) {
+              releasePhase = "reply-actor-release";
+              actorSettlement = releaseSessionActor().finally(() => {
+                releasePhase = undefined;
+              });
+            }
+            const settlement = actorSettlement ? undefined : releaseDatabase();
             releasing = (async () => {
               await Promise.allSettled([handoff, settlement, actorSettlement]);
               if (settlement) {
@@ -153,7 +167,7 @@ export function bindReplyAdmissionRelease(params: {
                 try {
                   await actorSettlement;
                 } finally {
-                  await operationAdmission.databaseClaim?.release();
+                  await releaseDatabase();
                 }
               }
             })();
@@ -218,6 +232,7 @@ export function bindReplyAdmissionRelease(params: {
   if (databaseClaim && !("kind" in databaseClaim)) {
     runAfterReplyOperationClear(operation, databaseClaim.release);
   }
+  return () => releasePhase ?? (handoff ? "reply-session-handoff" : undefined);
 }
 
 /** Runs owner work with its admission marked as the initiating lifecycle context. */

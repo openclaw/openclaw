@@ -28,7 +28,11 @@ export function resolveAuthStoreReadOnlyValidUntil(store: AuthProfileStore, now:
   return Math.min(
     ...[
       ...Object.values(store.profiles).map((profile) =>
-        profile.type === "token" ? profile.expires : undefined,
+        profile.type === "token"
+          ? profile.expires
+          : profile.type === "oauth"
+            ? profile.refreshExpiresAt
+            : undefined,
       ),
       ...Object.values(store.usageStats ?? {}).flatMap((stats) => [
         stats.blockedUntil,

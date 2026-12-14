@@ -114,7 +114,7 @@ export {
 };
 export const { prepareTtsRequest } = await import("./tts-request.js");
 export const { maybeApplyTtsToPayloadCore } = await import("./tts-payload.js");
-export const { textToSpeechCore } = await import("./tts-synthesis.js");
+export const { synthesizeTalkSpeech, textToSpeechCore } = await import("./tts-synthesis.js");
 
 export {
   clearRuntimeConfigSnapshot,

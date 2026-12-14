@@ -65,6 +65,7 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
       hasActiveSubagentRun: true,
       startedAt: 1_000,
       endedAt: parentActive ? undefined : 2_000,
+      yieldWaitReasons: parentActive ? undefined : ["children"],
       childSessions: [childKey],
     } satisfies GatewaySessionRow;
     const child = {
@@ -126,6 +127,7 @@ describe("composer run status", () => {
         hasActiveSubagentRun: true,
         startedAt: 1_000,
         endedAt: 2_500,
+        yieldWaitReasons: ["children"],
       };
       const child: GatewaySessionRow = {
         key: "agent:main:subagent:backend",

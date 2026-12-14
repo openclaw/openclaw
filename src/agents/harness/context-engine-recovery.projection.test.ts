@@ -10,7 +10,7 @@ import {
 } from "../../config/sessions/session-transcript-reconcile.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { removeTrailingMidTurnPrecheckAssistantError } from "../embedded-agent-runner/run/attempt-transcript-helpers.js";
+import { normalizeCompactionRecoveryTranscriptTail } from "../embedded-agent-runner/run/attempt-transcript-helpers.js";
 import { truncateOversizedToolResultsInSessionManager } from "../embedded-agent-runner/tool-result-truncation.js";
 import {
   captureCompletedTurnMessageAnchor,
@@ -88,7 +88,7 @@ it.each([false, true])(
         const activeSession = {
           agent: { state: { messages: sessionManager.buildSessionContext().messages } },
         };
-        await removeTrailingMidTurnPrecheckAssistantError({ activeSession, sessionManager });
+        await normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager });
         const joined = reconciliation.waitForSessionTranscriptIndexReconcile({
           agentId: target.agentId,
           path: admission.storePath,

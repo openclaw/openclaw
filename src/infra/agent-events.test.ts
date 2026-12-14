@@ -288,6 +288,44 @@ test("stamps lifecycle session identity and refreshes it after rotation (#88538)
   ]);
 });
 
+test("stamps only the owning exec continuation start with a read-only in-process source", () => {
+  const seen = captureEvents();
+  const context = {
+    agentId: "main",
+    sessionKey: "agent:main:continuation",
+    sessionId: "conversation",
+    execSourceRunId: "launch-A",
+  };
+  registerRun("continuation-B", context);
+  registerRun("ordinary", { ...context, execSourceRunId: undefined });
+  const start = {
+    runId: "continuation-B",
+    stream: "lifecycle",
+    data: { phase: "start", startedAt: 1_234 },
+    execSourceRunId: "forged",
+  };
+  emitAgentEvent(start);
+  emitAgentEvent({ ...start, sessionKey: "agent:main:unrelated" });
+  emitAgentEvent({ ...start, sessionId: "replaced-conversation" });
+  emitAgentEvent({ ...start, runId: "ordinary" });
+  emitAgentEvent({ ...start, data: { phase: "end" } });
+  emitAgentEvent({ ...start, stream: "tool" });
+
+  expect(seen[0]?.runId).toBe("continuation-B");
+  expect(Object.getOwnPropertyDescriptor(seen[0]!, "execSourceRunId")).toEqual({
+    value: "launch-A",
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  expect(Reflect.set(seen[0]!, "execSourceRunId", "replacement")).toBe(false);
+  expect(JSON.stringify(seen[0])).not.toContain('"execSourceRunId"');
+  expect({ ...seen[0] }).not.toHaveProperty("execSourceRunId");
+  for (const event of seen.slice(1)) {
+    expect(event).not.toHaveProperty("execSourceRunId");
+  }
+});
+
 test("rejects lifecycle starts without a finite producer timestamp", () => {
   const seen = captureEvents();
   sendEvent("missing", "lifecycle", { phase: "start" });

@@ -27,7 +27,7 @@ export const boardStore = new SqliteBoardStore({
         current.storePath !== scope.storePath ||
         current.sessionKey !== scope.sessionKey
       ) {
-        throw new BoardValidationError("invalid_operation", "board session changed; retry");
+        throw new BoardValidationError("conflict", "board session changed; retry");
       }
     };
     const memory = captureSessionActorStorageOwner(scope, {

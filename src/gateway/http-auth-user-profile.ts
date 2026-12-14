@@ -64,6 +64,7 @@ export type AuthenticatedHttpUserProfile = {
   operatorRolePolicy?: GatewayOperatorRoleDefinition;
   operatorAccessAuthority?: GatewayOperatorAccessAuthority | null;
   operatorRoleActor?: GatewayOperatorRoleActor;
+  pairedDeviceAccess?: import("./person-device-token.js").PairedDeviceAccess;
   hasCurrentProfileAuthority?: () => boolean;
 };
 
@@ -220,6 +221,17 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
   };
   assertCurrent();
   const options = { assertCurrent };
+  if (params.authResult.deviceTokenPerson) {
+    const person = params.authResult.deviceTokenPerson;
+    const profile = await prepareHttpProfile(person.profileId, 0, assertCurrent, params.cfg);
+    if (profile.authenticatedUserProfile.profileId !== person.profileId) {
+      throw new Error("Personal device credential identity changed");
+    }
+    return {
+      ...profile,
+      personProfileId: profile.authenticatedUserProfile.profileId,
+    };
+  }
   const authenticatedUserId = normalizeOptionalString(params.authResult.user);
   const rolesConfigured = isNamedOperatorRoleEnforcementEnabled(params.cfg);
   const openclawIdPrincipal =

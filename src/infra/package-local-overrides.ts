@@ -374,6 +374,7 @@ export async function applyLocalPackageOverrides(params: {
   packageRoot: string;
   plan: LocalPackageOverridesPlan | null;
   reapply: boolean;
+  builtWorktree?: boolean;
   runtime?: LocalOverrideRuntime;
 }): Promise<LocalPackageOverridesResult> {
   if (!params.plan) {
@@ -417,6 +418,7 @@ export async function applyLocalPackageOverrides(params: {
     packageRoot: params.packageRoot,
     realPackageRoot: packageRootIdentity.realPath,
     plan: params.plan,
+    builtWorktree: params.builtWorktree,
   }).catch(() => null);
   if (!conflicts) {
     return localOverrideInspectionConflict(params.plan);

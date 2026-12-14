@@ -1,4 +1,5 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isWorkboardReadRefused } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { setWorkboardCards } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
@@ -9,11 +10,13 @@ import {
   getWorkboardState,
   notifyWorkboard,
   workboardHasActiveWrites,
+  workboardMutationsReady,
   type WorkboardClientContext,
 } from "./runtime.ts";
 import type { WorkboardRefreshSource, WorkboardUiState } from "./types.ts";
 
 type LoadWorkboardParams = WorkboardClientContext & {
+  source?: WorkboardRefreshSource;
   force?: boolean;
   more?: boolean;
   refreshDiagnostics?: boolean;
@@ -23,11 +26,23 @@ type LoadWorkboardParams = WorkboardClientContext & {
 };
 
 export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolean> {
+  return !getWorkboardState(params.host).dispatching && (await loadWorkboardCards(params));
+}
+
+export async function reloadDispatchedWorkboard(params: WorkboardClientContext): Promise<boolean> {
+  // A disconnect during dispatch leaves the next canonical load to the new connection.
+  return (
+    workboardMutationsReady(getWorkboardState(params.host)) &&
+    (await loadWorkboardCards({ ...params, force: true }))
+  );
+}
+
+async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean> {
   const runtime = getWorkboardRuntime(params.host);
   const state = getWorkboardState(params.host);
   if (
     !params.client ||
-    state.dispatching ||
+    runtime.refusedClient === params.client ||
     workboardHasActiveWrites(state) ||
     (params.more && !state.nextCursor) ||
     (!params.force && !params.more && (state.loaded || state.loadAttempted))
@@ -48,6 +63,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
       : result;
   }
   runtime.loadClient = client;
+  runtime.loadSource = params.source ?? (params.more ? "manual" : "initial");
   state.loadAttempted = true;
   state.loading = true;
   if (!params.preserveError) {
@@ -57,6 +73,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
   state.lastRefreshError = null;
   notifyWorkboard(params.host);
   const loadPromise: Promise<boolean> = Promise.resolve().then(async () => {
+    let method = "workboard.cards.list";
     try {
       if (params.refreshDiagnostics) {
         try {
@@ -117,6 +134,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
         includeId &&
         !cards.some((card) => card.id === includeId)
       ) {
+        method = "workboard.cards.runs";
         const extra = normalizeCardPayload(
           await client.request("workboard.cards.runs", { id: includeId }),
         );
@@ -143,6 +161,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
       state.nextCursor = normalized.nextCursor;
       state.boards = normalized.boards;
       state.statuses = normalized.statuses;
+      delete runtime.refusedClient;
       const recoveredLoadError = runtime.loadError;
       if (recoveredLoadError !== undefined && state.error === recoveredLoadError) {
         state.error = null;
@@ -156,6 +175,9 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
       return true;
     } catch (error) {
       if (runtime.loadPromise === loadPromise) {
+        if (isWorkboardReadRefused(error, method)) {
+          runtime.refusedClient = client;
+        }
         const formattedError = formatError(error);
         if (params.preserveError) {
           state.lastRefreshError = formattedError;
@@ -202,6 +224,7 @@ export async function refreshWorkboard(
   return await loadWorkboard({
     host: params.host,
     client: params.client,
+    source: params.source,
     force: true,
     refreshDiagnostics: params.refreshDiagnostics,
     includeCardId: params.includeCardId,

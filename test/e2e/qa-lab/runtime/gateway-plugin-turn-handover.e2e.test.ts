@@ -14,7 +14,7 @@ import {
 } from "../../../../src/gateway/test-helpers.e2e.js";
 import { resolvePluginArtifactDeclaredSurface } from "../../../../src/plugins/capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "../../../../src/plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../../../../src/plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../../../../src/plugins/declared-surface-hash.js";
 import { seedInstalledPluginIndex } from "../../../../src/plugins/test-helpers/installed-plugin-index.js";
 import { withEnvAsync } from "../../../../src/test-utils/env.js";
 import {

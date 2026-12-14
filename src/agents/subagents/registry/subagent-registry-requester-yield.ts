@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { promoteGoalContinuationYield } from "../../../auto-reply/reply/goal-continuation-return.js";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -193,9 +192,8 @@ export type UnsettledRequesterChild = {
   label?: string;
   startedAt?: number;
   /**
-   * Running children have not ended; completing children ended and still owe
-   * delivery; paused children yielded for an incoming continuation and will
-   * not complete until one arrives.
+   * Running tasks are executing or waiting on their own work; completing tasks
+   * still owe delivery. Paused tasks need an incoming message to continue.
    */
   state: "running" | "completing" | "paused";
   /** True when an earlier requester yield already armed a settle wake for this child. */
@@ -259,9 +257,7 @@ export function listUnsettledRequesterChildrenInRuns(params: {
       }
       state = "running";
     } else if (isSubagentPausedByYield(entry)) {
-      // markSubagentRunPausedAfterYield records a pause as an ended execution
-      // without an outcome; the child resumes only through a continuation.
-      state = "paused";
+      state = entry.waitForMessage ? "paused" : "running";
     } else if (
       wakeArmed ||
       entry.delivery?.status === "pending" ||
@@ -282,6 +278,40 @@ export function listUnsettledRequesterChildrenInRuns(params: {
     });
   }
   return children.toSorted((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+}
+
+/**
+ * Requester runs that spawned the children a yield of this session waits on, read from that
+ * roster. Once the spawning turn yields, its run moves from each child to the frozen batch
+ * wake. Undefined when a child has no recorded spawning run or no completion owner. A child
+ * paused for a message resumes nothing until one arrives, so it awaits no spawning run.
+ */
+export function listAwaitedSubagentSpawningRunIds(params: {
+  requesterSessionKey: string;
+  requesterAgentId: string;
+}): ReadonlySet<string> | undefined {
+  const runIds = new Set<string>();
+  for (const child of listUnsettledRequesterChildrenInRuns({ ...params, runs: subagentRuns })) {
+    // A retired member can still resume its wake to report failure: it stays in the roster.
+    const entry = subagentRuns.get(child.runId);
+    if (!entry || subagentRuns.isCompletionAuthorityRetired(entry)) {
+      return undefined;
+    }
+    if (child.state === "paused") {
+      continue;
+    }
+    const wake = entry.requesterSettleWake;
+    const runId =
+      entry.requesterTurnRunId ??
+      (wake?.requesterYieldBatch === true && wake.batchRunIds?.includes(entry.runId)
+        ? wake.requesterRunId
+        : undefined);
+    if (!runId) {
+      return undefined;
+    }
+    runIds.add(runId);
+  }
+  return runIds;
 }
 
 /** Completion children that a requester turn still claims. */
@@ -624,7 +654,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
       const entries = children(members);
       trackSubagentProgressYield(requesterTurnRunId, entries);
       promoteFollowupYield({ requesterTurnRunId, entries, rearmGeneration });
-      promoteGoalContinuationYield({ requesterTurnRunId, entries, rearmGeneration });
       promoteRequesterCronAuthority({ requesterTurnRunId, batch: entries, rearmGeneration });
       if (rearmGeneration !== undefined && params.requesterAgentId) {
         promoteRequesterFinalAttachment({

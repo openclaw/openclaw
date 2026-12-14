@@ -3,12 +3,12 @@ import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { listChannelAgentTools } from "./channel-tools.js";
 import type { createCoreCodingTools } from "./core-coding-tools.js";
 import type { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
-import type { OpenClawToolsWithListing } from "./openclaw-tools.types.js";
+import type { ListedFactoryOptions } from "./openclaw-tools.plugin-context.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
 
 /** The assembly owns order; these adapters satisfy each preparation request. */
 export type CodingToolAssembly = Generator<
-  | OpenClawToolsWithListing
+  | ListedFactoryOptions
   | { coreTools: Parameters<typeof createCoreCodingTools>[0] }
   | { channelTools: Parameters<typeof listChannelAgentTools>[0] }
   | {

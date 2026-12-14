@@ -314,7 +314,10 @@ it("inherits profile capabilities from hidden foundations", async () => {
     maxTokens: 4096,
     params: { canonicalModelId: "claude-sonnet-4-6" },
   });
-  expect(models.find((model) => model.id === `us.${sonnetId}`)?.thinkingLevelMap).toBeUndefined();
+  expect(models.find((model) => model.id === `us.${sonnetId}`)?.thinkingLevelMap).toEqual({
+    xhigh: null,
+    max: "max",
+  });
   expectModel(models, `global.${sonnetId}`, { input: ["text", "image"] });
   expect(models.find((m) => m.id === `ap.${sonnetId}`)).toBeUndefined();
 });

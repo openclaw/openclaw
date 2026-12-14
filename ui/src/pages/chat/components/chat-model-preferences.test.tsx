@@ -358,6 +358,24 @@ it("refreshes saved and effective speed on a retained target when the frame chan
   expect(view.speed.getAttribute("aria-checked")).toBe("false");
 });
 
+it.each(["idle", "loading"] as const)(
+  "shows the current session effort without allowing edits while the catalog is %s",
+  async (status) => {
+    const view = await controls({ sessionRowCurrent: true });
+    const picker = view.effort.closest("details")!;
+    const pending = { hasSnapshot: false, status };
+    view.update({ modelCatalog: [], modelCatalogState: pending });
+    expect(picker.getAttribute("aria-hidden")).toBe("false");
+    expect(view.effort.textContent).toContain("High");
+    expect(view.effort.getAttribute("aria-disabled")).toBe("true");
+    expect(view.slider.disabled).toBe(true);
+    view.update({ modelCatalogState: { ...pending, retired: true } });
+    expect(picker.getAttribute("aria-hidden")).toBe("true");
+    view.update({ modelCatalogState: pending, sessionRowCurrent: false });
+    expect(picker.getAttribute("aria-hidden")).toBe("true");
+  },
+);
+
 it("keeps known effort visible but disabled until the same connection returns", async () => {
   const view = await controls({});
   const picker = view.container.querySelector<HTMLDetailsElement>(".chat-controls__effort-picker")!;

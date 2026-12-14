@@ -470,3 +470,50 @@ describe("server-owned pending input pagination", () => {
     expect(host.request).toHaveBeenCalledTimes(2);
   });
 });
+
+it.each([false, true])(
+  "keeps newer queue custody when older history resolves (replacement=%s)",
+  async (replacement) => {
+    const consumed = queuedInput("Already delivered", 1);
+    const retained = queuedInput("Still waiting", 22);
+    const entered = createDeferred();
+    const reply = createDeferred<{ sessionId: string; pendingInputs: ChatPendingInputsPage }>();
+    const host = makeHost((params: { pendingBefore?: number }) => {
+      expect(params.pendingBefore).toBe(21);
+      entered.resolve();
+      return reply.promise;
+    });
+    applyChatPendingInputs(host, { items: [consumed], total: 1, queuedCount: 1 });
+    applyChatPendingInputs(host, { items: [input], total: 21, nextBefore: 21, queuedCount: 1 });
+    const reading = loadChatPendingInputs(host, 21);
+    const expected = replacement ? [retained.message.content] : [];
+    try {
+      await Promise.race([
+        entered.promise,
+        reading.then(() => {
+          throw new Error("History settled before the deferred reply");
+        }),
+      ]);
+      applyChatPendingInputs(
+        host,
+        { items: replacement ? [retained] : [], total: 20, queuedCount: expected.length },
+        {
+          receipts: [
+            { runId: consumed.runId!, state: "consumed", consumedByEventId: "older-event" },
+          ],
+          queriedRunIds: [consumed.runId!],
+        },
+      );
+      expect(await queueText(host)).toEqual(expected);
+    } finally {
+      reply.resolve({
+        sessionId,
+        pendingInputs: { items: [consumed], total: 21, queuedCount: 1 },
+      });
+      await reading;
+    }
+    // The page can still navigate, but its queue facts must not replace newer live custody.
+    expect(getChatPendingInputs(host)?.before).toBe(21);
+    expect(await queueText(host)).toEqual(expected);
+  },
+);

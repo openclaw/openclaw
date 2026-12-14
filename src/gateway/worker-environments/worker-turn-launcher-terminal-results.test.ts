@@ -821,10 +821,10 @@ describe("worker turn launcher terminal results", () => {
         sessionId: fx.SESSION_ID,
         sessionKey: fx.SESSION_KEY,
       });
-      // Code Mode presents wrappers around the permitted read tool.
       expect(result.meta.systemPromptReport?.tools.entries.map(({ name }) => name)).toEqual([
         "exec",
         "wait",
+        "openclaw",
       ]);
       const payloadTexts = result.payloads?.map((payload) => payload.text) ?? [];
       expect(payloadTexts).toEqual(visibleText ? [visibleText] : []);

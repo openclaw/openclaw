@@ -150,13 +150,16 @@ describe("worker session tool send delivery", () => {
     await placements.releaseTurn(claim);
     expect(placements.get(PARENT.sessionId)?.state).toBe("local");
 
+    const message = "x".repeat(281);
+    const description = "Gateway verification is complete.";
     const result = await execute({
       identity,
       toolName: "sessions_send",
       request: {
         toolCallId: "send-to-gateway",
         sessionKey: PARENT.sessionKey,
-        message: "Report the Gateway result",
+        message,
+        description,
         timeoutSeconds: 30,
       },
     });
@@ -164,7 +167,7 @@ describe("worker session tool send delivery", () => {
     expect(JSON.parse(result.resultJson)).toMatchObject({ details: { status: "ok" } });
     expect(delivered).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        args: expect.objectContaining({ sessionKey: PARENT.sessionKey }),
+        args: expect.objectContaining({ sessionKey: PARENT.sessionKey, message, description }),
         options: expect.objectContaining({ expectedTargetSessionId: PARENT.sessionId }),
       }),
     );

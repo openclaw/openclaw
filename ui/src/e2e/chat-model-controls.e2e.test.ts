@@ -760,6 +760,42 @@ suite.define(() => {
         expect(await slider.inputValue()).toBe("1");
         expect(await effort.getAttribute("data-chat-thinking-value")).toBe("high");
         expect(await slider.evaluate((node) => node === document.activeElement)).toBe(true);
+        if (route === "chat") {
+          await gateway.waitForRequest("sessions.patch", { match: { thinkingLevel: "high" } });
+          const box = await slider.boundingBox();
+          if (!box) {
+            throw new Error("Compact effort slider must be visible");
+          }
+          const y = box.y + box.height / 2;
+          const low = { thinkingLevel: "low" };
+          const beforeClick = (await gateway.getRequests("sessions.patch", low)).length;
+          await page.mouse.click(box.x + 8, y);
+          await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("Low");
+          expect(
+            (
+              await gateway.waitForRequest("sessions.patch", {
+                after: beforeClick,
+                match: low,
+              })
+            ).params,
+          ).toMatchObject({ key: "agent:main:main", thinkingLevel: "low" });
+
+          const high = { thinkingLevel: "high" };
+          const beforeDrag = (await gateway.getRequests("sessions.patch", high)).length;
+          await page.mouse.move(box.x + 8, y);
+          await page.mouse.down();
+          await page.mouse.move(box.x + box.width - 8, y, { steps: 12 });
+          await page.mouse.up();
+          await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("High");
+          expect(
+            (
+              await gateway.waitForRequest("sessions.patch", {
+                after: beforeDrag,
+                match: high,
+              })
+            ).params,
+          ).toMatchObject({ key: "agent:main:main", thinkingLevel: "high" });
+        }
         await page.keyboard.press("Escape");
         await expect.poll(() => slider.isVisible()).toBe(false);
         await expect

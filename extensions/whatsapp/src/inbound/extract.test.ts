@@ -108,6 +108,7 @@ it.each<[proto.IMessage, string]>([
   [{ templateButtonReplyMessage: { selectedId: "button-1" } }, "button-1"],
   [nativeFlow("{}", "Continue"), "Continue"],
   [nativeFlow('{"id":"shipping-express","title":"Express shipping"}'), "Express shipping"],
+  [nativeFlow('{"id":"shipping-express","title":"   "}'), "shipping-express"],
   [{ pollCreationMessageV4: { message: poll } }, "Lunch?\n- Pizza\n- Sushi"],
   [{ ptvMessage: { caption: "Watch this", mimetype: "video/mp4" } }, "Watch this"],
 ])("extracts text from %j", (message, expected) => {

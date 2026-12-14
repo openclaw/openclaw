@@ -1,3 +1,4 @@
+import { RESTJSONErrorCodes } from "discord-api-types/v10";
 import {
   buildMessagingTarget,
   parseMentionPrefixOrAtUserTarget,
@@ -7,11 +8,14 @@ import {
   type MessagingTargetParseOptions,
 } from "openclaw/plugin-sdk/channel-targets";
 import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
+import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
   normalizeOptionalString,
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { DiscordError } from "./internal/rest-errors.js";
+import { DiscordSendError } from "./send.types.js";
 
 export type DiscordTargetKind = MessagingTargetKind;
 
@@ -98,6 +102,8 @@ export function parseDiscordTarget(
   return buildMessagingTarget("channel", trimmed, trimmed);
 }
 
+const DISCORD_USERNAME_REGEX = /^@?[a-z0-9_.]{2,32}$/i;
+
 /** Outbound sends to `user:<id>` open the Discord DM channel for that user. */
 export function resolveDiscordDirectTarget(params: {
   senderId: string;
@@ -106,11 +112,44 @@ export function resolveDiscordDirectTarget(params: {
   try {
     target = parseDiscordTarget(params.senderId, { defaultKind: "user" });
   } catch {
-    return undefined;
+    target = undefined;
   }
-  return target?.kind === "user" && /^\d+$/.test(target.id)
-    ? { kind: "direct", to: `user:${target.id}` }
+  if (target?.kind === "user" && /^\d+$/.test(target.id)) {
+    return { kind: "direct", to: `user:${target.id}` };
+  }
+  const handle = params.senderId.trim();
+  return DISCORD_USERNAME_REGEX.test(handle)
+    ? {
+        kind: "unreachable",
+        reason: `Discord bots cannot open a DM with ${handle} by username; link the numeric Discord user ID.`,
+      }
     : undefined;
+}
+
+const DISCORD_DIRECT_SEND_REFUSALS: Record<number, string> = {
+  [RESTJSONErrorCodes.CannotSendMessagesToThisUser]:
+    "Discord won't let this bot message you. Allow direct messages from members of a server you share with the bot, or unblock it.",
+  [RESTJSONErrorCodes.CannotSendMessagesToThisUserDueToHavingNoMutualGuilds]:
+    "Discord won't let this bot message you because you don't share a server with it. Join a server the bot is in.",
+  [RESTJSONErrorCodes.UnknownUser]:
+    "Discord has no user with this ID. Link the numeric Discord user ID.",
+};
+
+export function describeDiscordDirectSendFailure(params: { error: unknown }): string | undefined {
+  for (const candidate of collectErrorGraphCandidates(params.error, (current) => [
+    current.cause,
+    current.error,
+  ])) {
+    const reason =
+      (candidate instanceof DiscordError || candidate instanceof DiscordSendError) &&
+      candidate.discordCode !== undefined
+        ? DISCORD_DIRECT_SEND_REFUSALS[candidate.discordCode]
+        : undefined;
+    if (reason) {
+      return reason;
+    }
+  }
+  return undefined;
 }
 
 export function resolveDiscordChannelId(raw: string): string {

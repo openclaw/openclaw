@@ -599,6 +599,10 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
 
         async createSession(opts: Parameters<TuiBackend["createSession"]>[0]) {
           record("createSession", opts);
+          const releasePath = process.env.OPENCLAW_TUI_PTY_CREATE_RELEASE_PATH;
+          while (releasePath && !existsSync(releasePath)) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
           const key = "agent:main:" + opts.key;
           return { ok: true, key, entry: { ...sessionEntry(key), sessionId: "created-session" } };
         }

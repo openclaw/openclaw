@@ -4,19 +4,23 @@ import {
   formatErrorMessage,
   readErrorName,
 } from "@openclaw/normalization-core/error-coercion";
+import pLimit from "p-limit";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isWebPushQuietHours,
   normalizeWebPushDisplayLabel,
   webPushAgentAllowed,
   webPushCategoryEnabled,
+  webPushDeviceCategoryMayNotify,
 } from "../infra/push-web-preferences.js";
 import {
-  hasBoundWebPushSubscriptions,
+  getWebPushEventBindings,
   prepareWebPushNotificationSender,
   type BoundWebPushSubscription,
+  type WebPushSendResult,
 } from "../infra/push-web.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { readUserProfileAliasRevision } from "../state/user-profile-events.js";
 import { resolveControlUiWebPushUrl } from "./control-ui-shared.js";
 import {
   canNotificationRecipientReceive,
@@ -34,13 +38,15 @@ import {
   listCurrentWebPushTargets,
   withCurrentWebPushAuthority,
   webPushTargetClient,
+  type CurrentWebPushTarget,
 } from "./web-push-authority.js";
 import { currentWebPushAgentIcon, prepareWebPushAgentIcon } from "./web-push-avatar.js";
 
 const EVENT_PUSH_TTL_SECONDS = 5 * 60;
+const EVENT_PUSH_PREPARATION_CONCURRENCY = 8;
+const NEEDS_SUMMARY = Symbol("Web Push needs summary");
 const log = createSubsystemLogger("gateway/web-push");
 
-/** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
 /** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
 export function readNotificationSessionLabel(
   intent: NotificationIntent,
@@ -71,179 +77,233 @@ export function createWebPushNotificationDestination(
   viewers?: Pick<SessionViewerPresenceDeclarations, "isViewedOnDevice">,
   getSessionRowProjection?: () => Pick<SessionRowProjection, "readCapabilityEntry"> | undefined,
 ): NotificationDestination {
+  const limitPreparation = pLimit(EVENT_PUSH_PREPARATION_CONCURRENCY);
+  const knownPreferences = new WeakMap<
+    BoundWebPushSubscription,
+    {
+      preferences: CurrentWebPushTarget["preferences"];
+      isCurrent: () => boolean;
+      aliasRevision: number;
+    }
+  >();
   return {
     deliver(intent: NotificationIntent): void {
       let stage = "subscriptions";
       void (async () => {
-        if (!(await hasBoundWebPushSubscriptions())) {
+        const { agentId, sessionKeys, recipient } = intent;
+        const viewedSessionKey =
+          intent.category === "agent-finished" && sessionKeys.length === 1
+            ? sessionKeys[0]
+            : undefined;
+        const isViewed = (subscription: BoundWebPushSubscription) =>
+          viewedSessionKey !== undefined &&
+          viewers?.isViewedOnDevice(subscription.deviceId, viewedSessionKey) === true;
+        const eventBindings = await getWebPushEventBindings((subscription) => {
+          if (isViewed(subscription)) {
+            return false;
+          }
+          const known = knownPreferences.get(subscription);
+          const preferences =
+            known?.aliasRevision === readUserProfileAliasRevision() && known.isCurrent()
+              ? known.preferences
+              : subscription.devicePreferences;
+          return (
+            webPushDeviceCategoryMayNotify(
+              preferences,
+              intent.category,
+              Boolean(subscription.userProfileId),
+            ) &&
+            !isWebPushQuietHours(preferences) &&
+            (intent.accountWide || webPushAgentAllowed(preferences, agentId))
+          );
+        });
+        if (!eventBindings) {
           return;
         }
-        stage = "sender";
-        const sender = await prepareWebPushNotificationSender();
-        stage = "authority";
-        const { agentId, sessionKeys, recipient } = intent;
-        // Mentions are about their sender, so they carry no agent avatar.
-        const preparedIcon =
-          intent.category === "human-mentioned"
-            ? undefined
-            : await prepareWebPushAgentIcon(getRuntimeConfig(), agentId);
-        const groupedResults = await withCurrentWebPushAuthority(
-          { getRuntimeConfig, sessionKeys, agentId, preparePublication: recipient?.prepare },
-          (authority) => {
-            const { cfg } = authority;
-            const recipientProfileId = currentNotificationRecipientProfileId(
-              intent,
-              authority.profile,
-            );
-            if (recipient && !recipientProfileId) {
-              return undefined;
-            }
-            const path = resolveNotificationPath(intent, cfg);
-            if (path === undefined) {
-              return undefined;
-            }
-            const targets = listCurrentWebPushTargets({
-              ...authority,
-              requiredScopes: intent.requiredScopes,
-              ...(intent.visibilityScopes ? { visibilityScopes: intent.visibilityScopes } : {}),
-            });
-            // Only an unambiguous session can be matched against one device's viewer declarations.
-            const viewedSessionKey = sessionKeys.length === 1 ? sessionKeys[0] : undefined;
-            const agentIcon = currentWebPushAgentIcon(cfg, preparedIcon);
-            const agentName = readNotificationAgentName(intent, cfg);
-            let sessionLabel: { value: string | undefined } | undefined;
-            const recipients: Array<{
-              preferences: (typeof targets)[number]["preferences"];
-              sessionLabel?: string;
-              subscription: BoundWebPushSubscription;
-              viaOpenClawId: boolean;
-            }> = [];
-            for (const target of targets) {
-              if (recipient && target.userProfileId !== recipientProfileId) {
-                continue;
+        const publish = async (summary?: { value: string | undefined }) => {
+          stage = "sender";
+          const sender = await limitPreparation(prepareWebPushNotificationSender);
+          stage = "authority";
+          const preparedIcon =
+            intent.category === "human-mentioned"
+              ? undefined
+              : await prepareWebPushAgentIcon(getRuntimeConfig(), agentId);
+          return withCurrentWebPushAuthority<typeof NEEDS_SUMMARY | WebPushSendResult[][]>(
+            {
+              getRuntimeConfig,
+              sessionKeys,
+              agentId,
+              preparePublication: recipient?.prepare,
+              eventBindings,
+              limitPreparation,
+            },
+            (authority) => {
+              const { cfg } = authority;
+              const recipientProfileId = currentNotificationRecipientProfileId(
+                intent,
+                authority.profile,
+              );
+              if (recipient && !recipientProfileId) {
+                return undefined;
               }
-              const { preferences } = target;
-              if (
-                !webPushCategoryEnabled(preferences, intent.category) ||
-                isWebPushQuietHours(preferences) ||
-                !(intent.accountWide || webPushAgentAllowed(preferences, agentId))
-              ) {
-                continue;
+              const path = resolveNotificationPath(intent, cfg);
+              if (path === undefined) {
+                return undefined;
               }
-              if (
-                !canNotificationRecipientReceive(intent, authority, webPushTargetClient(target))
-              ) {
-                continue;
-              }
-              if (
-                !isNotificationSessionInScope({
-                  intent,
-                  snapshot: authority,
-                  profileId: target.userProfileId,
-                  scope: preferences.sessionScope,
-                  readProjection: () => getSessionRowProjection?.(),
-                  readProfileId: (id) => authority.profile?.readCurrentIdentity(id)?.profileId,
-                })
-              ) {
-                continue;
-              }
-              if (
-                intent.category === "agent-finished" &&
-                viewedSessionKey !== undefined &&
-                viewers?.isViewedOnDevice(target.subscription.deviceId, viewedSessionKey) === true
-              ) {
-                // This device already shows the reply; other devices and categories still notify.
-                continue;
-              }
-              if (preferences.detailLevel !== "private") {
-                sessionLabel ??= {
-                  value: readNotificationSessionLabel(
-                    intent,
-                    authority,
-                    getSessionRowProjection?.(),
-                  ),
-                };
-              }
-              recipients.push({
-                preferences,
-                sessionLabel: sessionLabel?.value,
-                subscription: target.subscription,
-                viaOpenClawId: Boolean(target.principal),
+              const targets = listCurrentWebPushTargets({
+                ...authority,
+                requiredScopes: intent.requiredScopes,
+                ...(intent.visibilityScopes ? { visibilityScopes: intent.visibilityScopes } : {}),
               });
-            }
-            const topic = createHash("sha256").update(intent.tag).digest("base64url").slice(0, 32);
-            return {
-              // Starts inside the authority leases and releases them at its first await.
-              start: async () => {
-                // The one bounded summary, only when a detailed recipient passed the recheck.
-                const summary = recipients.some(
-                  ({ preferences }) => preferences.detailLevel === "detailed",
-                )
-                  ? await intent.readSummary?.()
-                  : undefined;
-                // The recipient owner fences dismissal, expiry, session replacement and Gateway
-                // teardown after preparation. No awaited work may separate it from the send.
-                if (recipient && !recipient.isCurrent()) {
-                  return [];
+              const agentIcon = currentWebPushAgentIcon(cfg, preparedIcon);
+              const agentName = readNotificationAgentName(intent, cfg);
+              const aliasRevision = readUserProfileAliasRevision();
+              let sessionLabel: { value: string | undefined } | undefined;
+              const recipients: Array<{
+                preferences: (typeof targets)[number]["preferences"];
+                sessionLabel?: string;
+                subscription: BoundWebPushSubscription;
+                viaOpenClawId: boolean;
+              }> = [];
+              for (const target of targets) {
+                if (recipient && target.userProfileId !== recipientProfileId) {
+                  continue;
                 }
-                const groups = new Map<
-                  string,
-                  {
-                    title: string;
-                    body: string;
-                    icon?: string;
-                    url: string;
-                    subscriptions: BoundWebPushSubscription[];
-                  }
-                >();
-                for (const {
+                const { preferences } = target;
+                knownPreferences.set(target.subscription, {
                   preferences,
-                  sessionLabel: label,
-                  subscription,
-                  viaOpenClawId,
-                } of recipients) {
-                  const copy = renderNotificationCopy(
-                    intent,
-                    preferences.detailLevel,
-                    { sessionLabel: label, agentName },
-                    summary,
-                  );
-                  const prefix = preferences.label ? `${preferences.label} · ` : "";
-                  const title = `${prefix}${copy.title}`;
-                  const body = copy.body;
-                  const icon = preferences.detailLevel === "private" ? undefined : agentIcon;
-                  const url = resolveControlUiWebPushUrl(cfg, path, viaOpenClawId);
-                  const key = JSON.stringify({ title, body, icon, url });
-                  const group = groups.get(key) ?? { title, body, icon, url, subscriptions: [] };
-                  group.subscriptions.push(subscription);
-                  groups.set(key, group);
+                  isCurrent: authority.preferencesCurrent,
+                  aliasRevision,
+                });
+                if (
+                  !webPushCategoryEnabled(preferences, intent.category) ||
+                  isWebPushQuietHours(preferences) ||
+                  !(intent.accountWide || webPushAgentAllowed(preferences, agentId))
+                ) {
+                  continue;
                 }
-                stage = "delivery";
-                return await Promise.all(
-                  [...groups.values()].map((group) =>
-                    sender({
-                      subscriptions: group.subscriptions,
-                      payload: {
-                        title: group.title,
-                        body: group.body,
-                        ...(group.icon ? { icon: group.icon } : {}),
-                        tag: intent.tag,
-                        renotify: false,
-                        url: group.url,
-                      },
-                      deliveryOptions: {
-                        TTL: EVENT_PUSH_TTL_SECONDS,
-                        urgency: intent.urgency,
-                        topic,
-                      },
-                    }),
-                  ),
-                );
-              },
-            };
-          },
-        );
-        if (!groupedResults) {
+                if (
+                  !canNotificationRecipientReceive(intent, authority, webPushTargetClient(target))
+                ) {
+                  continue;
+                }
+                if (
+                  !isNotificationSessionInScope({
+                    intent,
+                    snapshot: authority,
+                    profileId: target.userProfileId,
+                    scope: preferences.sessionScope,
+                    readProjection: () => getSessionRowProjection?.(),
+                    readProfileId: (id) => authority.profile?.readCurrentIdentity(id)?.profileId,
+                  })
+                ) {
+                  continue;
+                }
+                if (isViewed(target.subscription)) {
+                  continue;
+                }
+                if (preferences.detailLevel !== "private") {
+                  sessionLabel ??= {
+                    value: readNotificationSessionLabel(
+                      intent,
+                      authority,
+                      getSessionRowProjection?.(),
+                    ),
+                  };
+                }
+                recipients.push({
+                  preferences,
+                  sessionLabel: sessionLabel?.value,
+                  subscription: target.subscription,
+                  viaOpenClawId: Boolean(target.principal),
+                });
+              }
+              if (
+                !summary &&
+                intent.readSummary &&
+                recipients.some(({ preferences }) => preferences.detailLevel === "detailed") &&
+                (!recipient || recipient.isCurrent())
+              ) {
+                return { start: () => NEEDS_SUMMARY };
+              }
+              if (recipients.length === 0 || (recipient && !recipient.isCurrent())) {
+                return undefined;
+              }
+              const topic = createHash("sha256")
+                .update(intent.tag)
+                .digest("base64url")
+                .slice(0, 32);
+              return {
+                start: () => {
+                  const groups = new Map<
+                    string,
+                    {
+                      title: string;
+                      body: string;
+                      icon?: string;
+                      url: string;
+                      subscriptions: BoundWebPushSubscription[];
+                    }
+                  >();
+                  for (const {
+                    preferences,
+                    sessionLabel: label,
+                    subscription,
+                    viaOpenClawId,
+                  } of recipients) {
+                    const copy = renderNotificationCopy(
+                      intent,
+                      preferences.detailLevel,
+                      { sessionLabel: label, agentName },
+                      summary?.value,
+                    );
+                    const prefix = preferences.label ? `${preferences.label} · ` : "";
+                    const title = `${prefix}${copy.title}`;
+                    const body = copy.body;
+                    const icon = preferences.detailLevel === "private" ? undefined : agentIcon;
+                    const url = resolveControlUiWebPushUrl(cfg, path, viaOpenClawId);
+                    const key = JSON.stringify({ title, body, icon, url });
+                    const group = groups.get(key) ?? {
+                      title,
+                      body,
+                      icon,
+                      url,
+                      subscriptions: [],
+                    };
+                    group.subscriptions.push(subscription);
+                    groups.set(key, group);
+                  }
+                  stage = "delivery";
+                  return Promise.all(
+                    [...groups.values()].map((group) =>
+                      sender({
+                        subscriptions: group.subscriptions,
+                        payload: {
+                          title: group.title,
+                          body: group.body,
+                          ...(group.icon ? { icon: group.icon } : {}),
+                          tag: intent.tag,
+                          renotify: false,
+                          url: group.url,
+                        },
+                        deliveryOptions: {
+                          TTL: EVENT_PUSH_TTL_SECONDS,
+                          urgency: intent.urgency,
+                          topic,
+                        },
+                      }),
+                    ),
+                  );
+                },
+              };
+            },
+          );
+        };
+        let groupedResults = await publish();
+        if (groupedResults === NEEDS_SUMMARY) {
+          groupedResults = await publish({ value: await intent.readSummary?.() });
+        }
+        if (!groupedResults || groupedResults === NEEDS_SUMMARY) {
           return;
         }
         const results = groupedResults.flat();

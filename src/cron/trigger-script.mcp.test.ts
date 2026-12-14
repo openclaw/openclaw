@@ -7,6 +7,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import * as agentTools from "../agents/agent-tools.async.js";
 import * as mcpClientLifecycle from "../agents/mcp-client-lifecycle.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
@@ -42,10 +43,12 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[]) {
   const root = tempDirs.make("openclaw-cron-mcp-");
   const serverPath = path.join(root, "sources.mjs");
   const startLog = path.join(root, "starts.log");
+  const workspace = path.join(root, "workspace");
+  fs.mkdirSync(workspace);
   fs.writeFileSync(serverPath, SOURCES_SERVER);
   const command = (args: string[]) => ({ command: process.execPath, args });
   const config = {
-    agents: { defaults: { workspace: path.join(root, "workspace") } },
+    agents: { defaults: { workspace, skipBootstrap: true } },
     plugins: { enabled: false },
     tools: { deny },
     mcp: {
@@ -112,13 +115,18 @@ it.each([
   }
 });
 
-it.each([
+it.for([
   { caps: "a wildcard", toolsAllow: ["*"] },
   { caps: "no toolsAllow", toolsAllow: undefined },
-])("starts no MCP server for $caps", async ({ toolsAllow }) => {
+])("starts no MCP server for $caps", async ({ toolsAllow }, { signal }) => {
+  vi.spyOn(agentTools, "createOpenClawCodingToolsInternalAsync").mockResolvedValue([]);
   const fixture = createMcpFixture();
   await expect(
-    fixture.evaluate({ script: "return { fire: false, state: typeof MCP };", toolsAllow }),
+    fixture.evaluate({
+      script: "return { fire: false, state: typeof MCP };",
+      toolsAllow,
+      abortSignal: signal,
+    }),
   ).resolves.toEqual({ kind: "evaluated", fire: false, state: "undefined" });
   expect(fixture.starts()).toBe(0);
 });

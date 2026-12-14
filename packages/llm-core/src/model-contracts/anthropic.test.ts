@@ -1,10 +1,6 @@
 import { expect, it } from "vitest";
 import * as claude from "./anthropic.js";
 
-it("supports server compaction for the documented model", () => {
-  expect(claude.supportsClaudeServerCompaction({ id: "claude-fable-5-1" })).toBe(true);
-});
-
 it.each(["opus", "anthropic/claude-opus-4.8"])("supports in-history instructions for %s", (id) => {
   expect(claude.supportsClaudeInHistorySystemMessages({ id })).toBe(true);
   expect(
@@ -130,18 +126,6 @@ it("lets listed Claude capabilities override id rules per flag without changing 
   // Sonnet 5.5 lists disabled thinking as unsupported but keeps its between-tools off mode.
   const betweenTools = { ...listedOn, id: "claude-sonnet-5-5" };
   expect(claude.requiresClaudeMandatoryAdaptiveThinking(betweenTools)).toBe(false);
-});
-
-it("reads server compaction from the listed /v1/models capability", () => {
-  const listed = (serverCompaction: boolean) => ({
-    id: "claude-zzz-9-9",
-    params: { claudeCapabilities: { serverCompaction } },
-  });
-  expect(claude.supportsClaudeServerCompaction({ id: "claude-zzz-9-9" })).toBe(false);
-  expect(claude.supportsClaudeServerCompaction(listed(true))).toBe(true);
-  expect(claude.supportsClaudeServerCompaction({ ...listed(false), id: "claude-fable-5-1" })).toBe(
-    false,
-  );
 });
 
 // Verified live on 2026-11-10 against every listed model on one account.

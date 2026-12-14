@@ -4,18 +4,13 @@ import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import {
-  clearNodeSqliteKyselyCacheForDatabase,
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-} from "../infra/kysely-sync.js";
+import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import {
   readSqliteDatabaseScopedWriteToken,
   sqliteSessionIdWriteScope,
 } from "../infra/sqlite-database-admission.js";
 import { retainAgentDatabase } from "../state/openclaw-agent-db-borrower.js";
-import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -184,7 +179,23 @@ it.each(["before", "after"])(
   },
 );
 
-it.each(["missing", "invalidated", "empty"] as const)(
+it.each(["age", "bytes"] as const)(
+  "evicts by %s while unrelated metadata writes overlap each snapshot",
+  async (limit) => {
+    const current = startCurrent();
+    await addHistory(["old"], () => (limit === "age" ? now - 15 * 86400000 : now - 1000));
+    const { trigger, maxGlobalRuntimeBytes } = nextWindow(current);
+    withCompetingSelectionWrite(
+      (database) => database.prepare("UPDATE session_nodes SET updated_at = updated_at + 1").run(),
+      () => append("session-1", [trigger], limit === "bytes" ? maxGlobalRuntimeBytes : undefined),
+      2,
+      true,
+    );
+    await expectTypes({ "session-1": ["current", "trigger"], history: [] });
+  },
+);
+
+it.each(["missing", "revoked", "empty"] as const)(
   "admits a retention write only for a current selection (%s)",
   async (mode) => {
     const options = { agentId: "main", path: sqlitePath() };
@@ -197,14 +208,8 @@ it.each(["missing", "invalidated", "empty"] as const)(
       mode === "missing"
         ? undefined
         : prepareTrajectoryRuntimeRetention(database.db, { sessionId: "session-1" }, Date.now());
-    if (mode === "invalidated") {
-      executeSqliteQuerySync(
-        database.db,
-        getNodeSqliteKysely<Pick<OpenClawAgentKyselyDatabase, "session_nodes">>(database.db)
-          .updateTable("session_nodes")
-          .set({ updated_at: 11 })
-          .where("session_key", "=", "agent:main:main"),
-      );
+    if (mode === "revoked") {
+      Atomics.store(lease, 0, 0);
     }
     const context: AgentWorkerOperationContext = {
       options,

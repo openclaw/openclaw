@@ -9,7 +9,7 @@ import type { AcpSessionStoreEntry } from "../acp/runtime/session-meta-store.js"
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 export { getAcpSessionManager };
-export { AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
+export { ACPX_STALE_HANDLE, AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
 export {
   IncognitoSessionEndedError,
   IncognitoSessionSyncAccessError,
@@ -17,6 +17,7 @@ export {
 } from "../state/incognito-session-error.js";
 export type { AcpRuntimeErrorCode } from "../acp/runtime/errors.js";
 export { registerAcpRuntimeBackend, unregisterAcpRuntimeBackend } from "../acp/runtime/registry.js";
+export { createLazyAcpElicitationHandler } from "../auto-reply/reply/acp-elicitation-handler-lazy.js";
 /** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
 export { getAcpRuntimeBackend } from "../acp/runtime/registry.js";
 export type {

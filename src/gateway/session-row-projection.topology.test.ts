@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
+import * as combinedStoreRead from "../config/sessions/combined-store-gateway-read.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -237,6 +239,257 @@ function holdTopologyRead() {
   });
   return { entered, release };
 }
+
+it("publishes topology and membership reads while row publications continue", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    for (let index = 0; index < 30; index++) {
+      seedRow(`agent:main:seed-${index}`, { sessionId: `seed-${index}`, updatedAt: 1 });
+    }
+    // Topology and membership reads outlast the publication cadence below, as large stores do.
+    const delay = () => sleep(25);
+    const prepareStores = combinedStoreRead.prepareCombinedSessionStoreForGatewayAsync;
+    vi.spyOn(combinedStoreRead, "prepareCombinedSessionStoreForGatewayAsync").mockImplementation(
+      async (...args) => {
+        await delay();
+        return prepareStores(...args);
+      },
+    );
+    const read = history.withSessionHistoryWorkerDatabases;
+    vi.spyOn(history, "withSessionHistoryWorkerDatabases").mockImplementation(
+      (targets, consume, lane) =>
+        read(
+          targets,
+          (owners) =>
+            consume(
+              owners.map((owner) => ({
+                ...owner,
+                async readMembershipFacts(input) {
+                  await delay();
+                  return owner.readMembershipFacts(input);
+                },
+              })),
+            ),
+          lane,
+        ),
+    );
+    let writes = 0;
+    const write = () => {
+      writes++;
+      seedRow("agent:main:seed-0", { sessionId: "seed-0", updatedAt: 1, label: `tick-${writes}` });
+      if (writes === 3) {
+        seedRow("agent:main:created-during-read", { sessionId: "created", updatedAt: 2 });
+      }
+    };
+    const writer = setInterval(write, 5);
+    const withinBound = async <T>(pending: Promise<T>) => {
+      const deadline = new AbortController();
+      try {
+        return await Promise.race([
+          pending.then((value) => ({ writesAfter: writes, value })),
+          sleep(5_000, undefined, { signal: deadline.signal }).then(() => {
+            throw new Error("projection read livelocked");
+          }),
+        ]);
+      } finally {
+        deadline.abort();
+      }
+    };
+    let projection: Awaited<ReturnType<typeof createSessionRowProjection>> | undefined;
+    try {
+      projection = (await withinBound(createSessionRowProjection({ cfg, modelCatalog: [] }))).value;
+      const active = projection;
+      const context = bindSessionRowProjection(requestContext(cfg), () => active);
+      const listed = vi.fn();
+      const writesBefore = writes;
+      sessionChanges.emit({ all: true, scope: "stores" });
+      const prepared = await withinBound(
+        Promise.all([
+          active.prepareSelection(),
+          active.prepareMembership(),
+          sessionReadHandlers["sessions.list"]!({
+            req: { type: "req", id: "livelock", method: "sessions.list" },
+            params: {},
+            context,
+            client: null,
+            isWebchatConnect: () => false,
+            respond: listed,
+          }),
+        ]),
+      );
+      // Publications kept arriving while the reads completed.
+      expect(prepared.writesAfter).toBeGreaterThan(writesBefore);
+      expect(listed).toHaveBeenCalledWith(true, expect.objectContaining({ count: 31 }));
+    } finally {
+      clearInterval(writer);
+    }
+    try {
+      await projection.ensureMaterialized();
+      expect(projection.snapshot({ agentId: "main", key: "agent:main:seed-0" }).row?.label).toBe(
+        `tick-${writes}`,
+      );
+      expect(
+        projection.capture({ agentId: "main", key: "agent:main:created-during-read" }),
+      ).toBeDefined();
+    } finally {
+      projection.dispose();
+    }
+  }));
+
+it("serves sessions.list while every worker read is slower than one row's writes", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    for (let index = 0; index < 5; index++) {
+      seedRow(`agent:main:seed-${index}`, { sessionId: `seed-${index}`, updatedAt: 1 });
+    }
+    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    // Row-facts, membership, and topology reads all outlast the write cadence below.
+    const delay = () => sleep(25);
+    const prepareStores = combinedStoreRead.prepareCombinedSessionStoreForGatewayAsync;
+    vi.spyOn(combinedStoreRead, "prepareCombinedSessionStoreForGatewayAsync").mockImplementation(
+      async (...args) => {
+        await delay();
+        return prepareStores(...args);
+      },
+    );
+    const read = history.withSessionHistoryWorkerDatabases;
+    vi.spyOn(history, "withSessionHistoryWorkerDatabases").mockImplementation(
+      (targets, consume, lane) =>
+        read(
+          targets,
+          (owners) =>
+            consume(
+              owners.map((owner) => ({
+                ...owner,
+                async readMembershipFacts(input) {
+                  await delay();
+                  return owner.readMembershipFacts(input);
+                },
+                async readRowFacts(input) {
+                  await delay();
+                  return owner.readRowFacts(input);
+                },
+              })),
+            ),
+          lane,
+        ),
+    );
+    let writes = 0;
+    const writer = setInterval(() => {
+      writes++;
+      seedRow("agent:main:seed-0", { sessionId: "seed-0", updatedAt: 1, label: `tick-${writes}` });
+    }, 5);
+    const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+    const list = async (id: string) => {
+      const respond = vi.fn();
+      await sessionReadHandlers["sessions.list"]!({
+        req: { type: "req", id, method: "sessions.list" },
+        params: {},
+        context,
+        client: null,
+        isWebchatConnect: () => false,
+        respond,
+      });
+      return respond.mock.calls[0] as [
+        boolean,
+        { sessions: Array<{ key: string; label?: string }> },
+      ];
+    };
+    try {
+      // The busy row is dirty and still changing when the list starts.
+      await sleep(30);
+      sessionChanges.emit({ all: true, scope: "stores" });
+      const deadline = new AbortController();
+      const writesBefore = writes;
+      const listed = await Promise.race([
+        list("busy"),
+        sleep(5_000, undefined, { signal: deadline.signal }).then(() => {
+          throw new Error("sessions.list waited for a changing row to settle");
+        }),
+      ]).finally(() => deadline.abort());
+      expect(writes).toBeGreaterThan(writesBefore);
+      expect(listed[0]).toBe(true);
+      expect(listed[1].sessions).toHaveLength(5);
+    } finally {
+      clearInterval(writer);
+    }
+    try {
+      // Writes made during the busy list appear on the next request.
+      const [ok, result] = await list("after");
+      expect(ok).toBe(true);
+      expect(result.sessions.find((row) => row.key === "agent:main:seed-0")?.label).toBe(
+        `tick-${writes}`,
+      );
+    } finally {
+      projection.dispose();
+    }
+  }));
+
+it("refuses sessions.list retryably when a new store's first read never completes", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    let cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const projection = await createSessionRowProjection({
+      cfg,
+      getConfig: () => cfg,
+      modelCatalog: [],
+    });
+    const entered = createDeferredCore();
+    const read = history.withSessionHistoryWorkerDatabases;
+    vi.spyOn(history, "withSessionHistoryWorkerDatabases").mockImplementation(
+      (targets, consume, lane) =>
+        read(
+          targets,
+          (owners) =>
+            consume(
+              owners.map((owner) => ({
+                ...owner,
+                readMembershipFacts() {
+                  entered.resolve();
+                  return new Promise<never>(() => {});
+                },
+              })),
+            ),
+          lane,
+        ),
+    );
+    const storePath = path.join(state.root, "cold.sqlite");
+    cfg = { ...cfg, session: { store: storePath } };
+    setRuntimeConfigSnapshot(cfg);
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: "agent:main:cold", storePath },
+      { sessionId: "cold", updatedAt: 1 },
+    );
+    sessionChanges.emit({ all: true, scope: "config" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const respond = vi.fn();
+      const listed = Promise.resolve(
+        sessionReadHandlers["sessions.list"]!({
+          req: { type: "req", id: "cold", method: "sessions.list" },
+          params: {},
+          context: bindSessionRowProjection(requestContext(cfg), () => projection),
+          client: null,
+          isWebchatConnect: () => false,
+          respond,
+        }),
+      );
+      const outcome = listed.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await outcome).toMatchObject({ code: "UNAVAILABLE", retryable: true });
+      expect(respond).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      projection.dispose();
+    }
+  }));
 
 it("publishes an initially unseen retired-agent event from its default store", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {

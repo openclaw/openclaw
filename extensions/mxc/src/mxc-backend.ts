@@ -500,6 +500,8 @@ export function createMxcSandboxBackendHandle(params: {
             "--payload-file",
             payloadFile.payloadFile,
           ],
+          // The SDK may resolve host executables relative to the launcher cwd.
+          cwd: path.dirname(process.execPath),
           env: buildLauncherEnv(),
           stdinMode: usePty ? "pipe-open" : "pipe-closed",
           finalizeToken: payloadFile satisfies MxcExecFinalizeToken,
@@ -569,6 +571,7 @@ export function createMxcSandboxBackendHandle(params: {
         ];
         try {
           const result = await runCommandBuffered(argv, {
+            cwd: path.dirname(process.execPath),
             baseEnv: buildLauncherEnv(),
             input: execInput,
             maxOutputBytes: { stdout: 10 * 1024 * 1024, stderr: 10 * 1024 * 1024 },

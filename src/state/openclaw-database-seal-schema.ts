@@ -45,6 +45,8 @@ export function sqliteDatabaseSealSchemaFor(kind: "agent" | "state" | "other") {
     schema.update(OPENCLAW_STATE_SCHEMA_SQL);
   }
   return {
+    // Not stored: tells an agent version migration from a same-version catalog change.
+    version: kind === "agent" ? OPENCLAW_AGENT_SCHEMA_VERSION : undefined,
     schemaIdentity: hash.digest("hex"),
     identity: {
       runtime: JSON.stringify(runtime),

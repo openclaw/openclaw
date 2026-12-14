@@ -288,7 +288,7 @@ function claimSessionControllerMailboxSelection(
     input.claim = claim;
     logSessionControllerSourceClaim(input, "selected");
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(first.mailbox.owner.aliases);
   if (first.ready) {
     first.ready(claim);
   } else if (first.task) {

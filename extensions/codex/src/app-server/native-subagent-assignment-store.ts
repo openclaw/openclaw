@@ -90,7 +90,7 @@ export function createNativeSubagentAssignmentStore(params: {
               customType: "openclaw.system-note",
               display: true,
               content:
-                `Native subagent ${assignment.childThreadId} finished with status ${undelivered.status}, but its completion could not be delivered. Automatic delivery has stopped. Inspect its native Codex thread history${assignment.nativeTurnId ? ` at turn ${assignment.nativeTurnId}` : ""}; child session key: ${assignment.runId}.`.slice(
+                `A Codex subagent finished with status ${undelivered.status}, but its result couldn't be delivered to this chat, and OpenClaw has stopped trying. Its result is in the subagent's Codex thread history (thread ${assignment.childThreadId}${assignment.nativeTurnId ? `, turn ${assignment.nativeTurnId}` : ""}; child session key: ${assignment.runId}).`.slice(
                   0,
                   2_048,
                 ),

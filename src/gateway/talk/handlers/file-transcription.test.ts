@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import type {
   MediaUnderstandingCapabilityConfig,
@@ -67,13 +69,13 @@ function fileRpc(
     logGateway: { warn: vi.fn() },
   };
   const invoke = createTalkHandlerCaller(handlers);
-  const start = (method: string, params: Record<string, unknown> = {}) => {
+  const start = (method: string, params: Record<string, unknown> = {}, requester = client) => {
     const respond = vi.fn();
-    const completed = invoke(method, { params, respond, context, client });
+    const completed = invoke(method, { params, respond, context, client: requester });
     return { respond, completed };
   };
-  const call = async (method: string, params: Record<string, unknown> = {}) => {
-    const { respond, completed } = start(method, params);
+  const call = async (method: string, params: Record<string, unknown> = {}, requester = client) => {
+    const { respond, completed } = start(method, params, requester);
     await completed;
     return respond;
   };
@@ -307,6 +309,85 @@ describe("configured file transcription through Talk RPCs", () => {
         await release.promise;
       },
     );
+  });
+
+  it("returns only the scoped file result when the socket drops during close", async () => {
+    const entered = createDeferred();
+    const release = createDeferred();
+    const sessionKey = "agent:main:recover-dictation";
+    const client = {
+      connId: "dictation-file-owner",
+      recoveryScope: "authenticated-dictation-owner",
+      connect: {
+        role: "operator",
+        scopes: ["operator.admin"],
+        client: { id: "openclaw-control-ui", mode: "webchat" },
+      },
+    };
+    const replacement = { ...client, connId: "dictation-file-replacement" };
+    await withOpenClawTestState({ label: "talk-file-dictation-recovery" }, async (state) => {
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      await replaceSessionEntry(
+        { sessionKey, agentId: "main" },
+        { sessionId: "original-session", updatedAt: 1 },
+      );
+      await withFileProvider(
+        async (requests) => {
+          const { open, append, call, context, events, start } = fileRpc(
+            cfg,
+            talkSessionHandlers,
+            client,
+          );
+          const recordingId = await open(
+            { sessionKey, recoverDraft: true },
+            { recoverDraft: true },
+          );
+          const lookup = { sessionKey, recordingId };
+          expectRespondOk(await append(recordingId));
+          const closing = start("talk.session.close", { sessionId: recordingId });
+          try {
+            await awaitGateBeforeSettlement(
+              entered.promise,
+              closing.completed,
+              "STT did not start",
+            );
+            cleanupTalkConnection(client.connId, context.logGateway);
+            expect(requests[0]?.signal?.aborted).toBe(false);
+            expectRespondOk(await call("talk.dictation.recovery", lookup, replacement), {
+              status: "pending",
+            });
+          } finally {
+            release.resolve();
+            await closing.completed;
+          }
+          expect(events.filter((event) => event.text)).toEqual([]);
+          expect(requests).toHaveLength(1);
+          expectRespondOk(
+            await call("talk.dictation.recovery", lookup, {
+              ...replacement,
+              recoveryScope: "different-authenticated-owner",
+            }),
+            { status: "unavailable" },
+          );
+          expectRespondOk(await call("talk.dictation.recovery", lookup, replacement), {
+            status: "ready",
+            text: "Turn the lights on",
+          });
+          await replaceSessionEntry(
+            { sessionKey, agentId: "main" },
+            { sessionId: "replacement-session", updatedAt: 2 },
+          );
+          expectRespondOk(await call("talk.dictation.recovery", lookup, replacement), {
+            status: "unavailable",
+          });
+        },
+        async () => {
+          entered.resolve();
+          await release.promise;
+        },
+      );
+    });
   });
 
   it.each(["buffered", "finalizing"])(
@@ -606,7 +687,12 @@ describe("configured file transcription through Talk RPCs", () => {
       });
       const sessionId = await open({}, { sessionId: expect.any(String) });
       await append(sessionId);
+      const discovery = vi.spyOn(capabilityProviders, "resolvePluginCapabilityProviders");
+      onTestFinished(() => discovery.mockRestore());
       expectRespondOk(await call("talk.session.close", { sessionId }));
+      expect(discovery).not.toHaveBeenCalledWith(
+        expect.objectContaining({ key: "mediaUnderstandingProviders" }),
+      );
       expect(requests).toHaveLength(1);
       expect(requests[0]?.model).toBe("whisper");
     });

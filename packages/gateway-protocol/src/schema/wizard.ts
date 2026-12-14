@@ -1,7 +1,7 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { NonEmptyString } from "./primitives.js";
+import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
 import {
   SetupInferenceActivationRecoverySchema,
   SetupInferenceActivationRejectionSchema,
@@ -25,10 +25,15 @@ export const WizardStartParamsSchema = closedObject({
   channel: Type.Optional(NonEmptyString),
 });
 
+const McpBrowserLogin = { sessionId: NonEmptyString, serverName: NonEmptyString };
+
 export const McpAuthLoginParamsSchema = Type.Union([
+  closedObject(McpBrowserLogin),
   closedObject({
-    sessionId: NonEmptyString,
-    serverName: NonEmptyString,
+    ...McpBrowserLogin,
+    // Only a browser card has an originating conversation. Settings and CLI have none.
+    sessionKey: ChatSendSessionKeyString,
+    agentId: NonEmptyString,
   }),
   closedObject({
     serverName: NonEmptyString,

@@ -336,7 +336,7 @@ it.each([
             });
             if (unavailableProject) {
               expect(message).toContain("Project unregistered is not available to you");
-              expect(message).not.toContain("Moved this conversation");
+              expect(message).not.toContain('"status":"moved"');
               expect(completed).toBeUndefined();
               expect(loadSessionEntryReadOnly(target)?.sessionRoot).toBe(state.workspaceDir);
               return;

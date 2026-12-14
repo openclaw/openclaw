@@ -165,13 +165,17 @@ async function invokeWithNativeAuth(
   return calls;
 }
 
-async function executableScript(source: string): Promise<string> {
+async function executableScript(source: string, version = "2.1.299"): Promise<string> {
   // realpath: macOS tmpdir is a /var -> /private/var symlink and the approval
   // plan canonicalizes argv[0]; raw mkdtemp paths pass on Linux but fail here.
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-node-claude-")));
   tempDirs.push(dir);
   const file = path.join(dir, "claude-test.cjs");
-  await fs.writeFile(file, `#!${process.execPath}\n${source}\n`, { mode: 0o700 });
+  await fs.writeFile(
+    file,
+    `#!${process.execPath}\nif (process.argv.at(-1) === "--version") { process.stdout.write(${JSON.stringify(`${version} (Claude Code)\n`)}); process.exit(0); }\n${source}\n`,
+    { mode: 0o700 },
+  );
   return file;
 }
 
@@ -208,6 +212,16 @@ function runCommand(
 }
 
 describe("Claude CLI node command", () => {
+  it("refuses an older node runtime before sending the prompt", async () => {
+    const executable = await executableScript(
+      'process.stdout.write("prompt was consumed");',
+      "2.1.296",
+    );
+    await expect(runCommand(executable, { stdin: "@/private/config.json" })).rejects.toThrow(
+      "requires Claude Code 2.1.299 or newer for managed input; found 2.1.296",
+    );
+  });
+
   it.runIf(process.platform !== "win32").each([true, false])(
     "finishes an admitted launch when node policy changes during Claude prompt staging (revoke=%s)",
     async (revoke) => {
@@ -392,6 +406,7 @@ process.stdout.write(JSON.stringify({
   rawPresent: Object.hasOwn(process.env, "CLAUDE_CODE_OAUTH_TOKEN") || Object.hasOwn(process.env, "ANTHROPIC_API_KEY"),
   scrubPresent: Object.hasOwn(process.env, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"),
   gitInstructionsDisabled: process.env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS,
+  fileMentionsDisabled: process.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS,
 }) + "\\n");`,
         {
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
@@ -415,6 +430,7 @@ process.stdout.write(JSON.stringify({
         rawPresent: false,
         scrubPresent: false,
         gitInstructionsDisabled: "1",
+        fileMentionsDisabled: "1",
       });
       expect(invocationResult(calls)).toMatchObject({
         ok: true,
@@ -423,71 +439,24 @@ process.stdout.write(JSON.stringify({
     },
   );
 
-  it.each([undefined, true] as const)(
-    "uses native-only credential isolation only when requested (%s)",
-    async (nativeAuthOnly) => {
-      const calls = await invokeWithNativeAuth(
-        `
-process.stdout.write(JSON.stringify({
-  type: "result",
-  apiKey: process.env.ANTHROPIC_API_KEY,
-  oauth: process.env.CLAUDE_CODE_OAUTH_TOKEN,
-  scrub: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB,
-  otherProvider: process.env.Openai_Api_Key,
-  contextWindow: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
-  color: process.env.NO_COLOR,
-  longContext: process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT,
-}) + "\\n");`,
-        {
-          ANTHROPIC_API_KEY: "node-native-api-key",
-          CLAUDE_CODE_OAUTH_TOKEN: "node-native-oauth",
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
-          Openai_Api_Key: "synthetic-other-provider",
-        },
-        {
-          ...(nativeAuthOnly ? { nativeAuthOnly } : {}),
-          env: {
-            CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000",
-            NO_COLOR: "1",
-            CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
-          },
-        },
-      );
-      expect(invocationResult(calls)).toMatchObject({ ok: true });
-      expect(JSON.parse(progressText(calls))).toEqual({
-        type: "result",
-        ...(nativeAuthOnly
-          ? {}
-          : {
-              apiKey: "node-native-api-key",
-              oauth: "node-native-oauth",
-              otherProvider: "synthetic-other-provider",
-            }),
-        scrub: "1",
-        contextWindow: "100000",
-        color: "1",
-        longContext: "1",
-      });
-    },
-  );
-
-  it("streams stdin-driven stdout and cleans up a node-local system prompt file", async () => {
+  it.each(["--session-id", "--resume"])("replaces system prompt file with %s", async (flag) => {
     const executable = await executableScript(`
 const fs = require("node:fs");
-const promptFlag = process.argv.indexOf("--append-system-prompt-file");
-const promptPath = process.argv[promptFlag + 1];
+const argv = process.argv.slice(2);
+const promptPath = argv[argv.findIndex((arg) => arg.endsWith("system-prompt-file")) + 1];
 const systemPrompt = fs.readFileSync(promptPath, "utf8");
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => { input += chunk; });
 process.stdin.on("end", () => {
-  process.stdout.write(JSON.stringify({ type: "result", session_id: "node-session", result: input }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "result", session_id: "node-session", result: input, argv }) + "\\n");
   process.stderr.write("node stderr\\nprompt=" + promptPath + "\\ncontent=" + systemPrompt);
 });`);
     const calls: Calls = [];
+    const argv = ["-p", flag, "node-session"];
     const result = await runCommand(
       executable,
-      { stdin: "hello from gateway", systemPrompt: "node system prompt" },
+      { argv, stdin: "hello from gateway", systemPrompt: "node system prompt" },
       { client: client(calls) },
     );
     expectSuccessfulRun(result);
@@ -498,14 +467,16 @@ process.stdin.on("end", () => {
     expect(result.stderr).toContain("content=node system prompt");
     const promptPath = result.stderr.match(/^prompt=(.+)$/mu)?.[1];
     expect(promptPath).toBeTruthy();
-    await expect(fs.stat(promptPath ?? "")).rejects.toThrow();
+    const parsed = JSON.parse(progress) as { argv: string[] };
+    expect(parsed.argv).toEqual([...argv, "--system-prompt-file", promptPath]);
+    await expect(fs.stat(promptPath ?? "")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it.for(["job-unavailable", "job-create-failed", "job-observation-failed"] as const)(
     "retains prompt artifacts and command success after %s certification",
     async (reason, { signal }) => {
       const executable = await executableScript(
-        'process.stderr.write(process.argv[process.argv.indexOf("--append-system-prompt-file") + 1]);',
+        'process.stderr.write(process.argv[process.argv.indexOf("--system-prompt-file") + 1]);',
       );
       const certification: ProcessExtinctionResult =
         reason === "job-unavailable"
@@ -613,7 +584,7 @@ await awaitRelease(${JSON.stringify(marker)}, "read");
 writeFileSync(${JSON.stringify(marker)}, readFileSync(process.argv[1], "utf8"));`;
         const executable = await executableScript(`
 const { spawn } = require("node:child_process");
-const prompt = process.argv[process.argv.indexOf("--append-system-prompt-file") + 1];
+const prompt = process.argv[process.argv.indexOf("--system-prompt-file") + 1];
 const child = spawn(process.execPath, ["--input-type=module", "-e",
   ${JSON.stringify(descendant)}, prompt
 ], { stdio: ["ignore", "ignore", "ignore", 3] });
@@ -736,17 +707,24 @@ process.stdout.write(Buffer.concat([
   });
 
   it.each([
-    { name: "spawn", command: "/definitely/not/a/claude-command", error: "ENOENT" },
-    { name: "secret input", command: process.execPath, error: "secret delivery failed" },
-    { name: "progress", command: process.execPath, error: "progress delivery failed" },
-  ])("surfaces $name failures in the invocation result", async ({ name, command, error }) => {
+    { name: "spawn", error: "ENOENT" },
+    { name: "secret input", error: "secret delivery failed" },
+    { name: "progress", error: "progress delivery failed" },
+  ])("surfaces $name failures in the invocation result", async ({ name, error }) => {
+    const command = await executableScript(
+      'process.stdout.write("progress"); setInterval(() => {}, 1000);',
+    );
     const request = { argv: ["-p"], idleTimeoutMs: 1_000, timeoutMs: 5_000 };
     const fail = () => {
       throw new Error(error);
     };
-    const overrides: Partial<Parameters<typeof runClaudeCliNodeCommand>[0]> = {
-      argv: [command, "-e", 'process.stdout.write("progress"); setInterval(() => {}, 1000)'],
-    };
+    const overrides: Partial<Parameters<typeof runClaudeCliNodeCommand>[0]> = {};
+    if (name === "spawn") {
+      const spawn = vi
+        .spyOn(getProcessSupervisor(), "spawn")
+        .mockRejectedValueOnce(new Error(error));
+      onTestFinished(() => spawn.mockRestore());
+    }
     if (name === "secret input") {
       overrides.secretInput = { fd: 3, createData: fail };
     }

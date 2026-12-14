@@ -178,6 +178,7 @@ export class GatewayChatClient implements TuiBackend {
         : { fitScopesToApprovedGrant: narrowTuiScopesToGrant }),
       caps: [
         GATEWAY_CLIENT_CAPS.AGENT_KIND,
+        GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
         GATEWAY_CLIENT_CAPS.PLUGIN_APPROVALS,
         GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
         GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS,

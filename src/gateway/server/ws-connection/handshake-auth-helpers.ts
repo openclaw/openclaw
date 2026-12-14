@@ -76,16 +76,9 @@ export function shouldAllowSilentLocalPairing(params: {
   if (params.hasBrowserOriginHeader && !params.isControlUi && !params.isWebchat) {
     return false;
   }
-  if (params.reason === "metadata-upgrade") {
-    // Metadata-only reconnect refreshes stay automatic even when the operator
-    // disabled autoApproveLocal, to avoid approval churn after benign client or
-    // OS metadata changes. Direct-local refresh is limited to first-party
-    // native app UI clients; node-host, Browser, and Control-UI metadata
-    // pinning stays on the explicit approval path.
+  if (params.reason === "metadata-upgrade" && !params.isControlUi && !params.isWebchat) {
     return (
       !params.hasBrowserOriginHeader &&
-      !params.isControlUi &&
-      !params.isWebchat &&
       ((params.locality === "direct_local" && params.isNativeAppUi === true) ||
         params.locality === "cli_container_local" ||
         params.locality === "shared_secret_loopback_local")
@@ -95,12 +88,7 @@ export function shouldAllowSilentLocalPairing(params: {
   if (params.autoApproveLocal === false) {
     return false;
   }
-  if (params.reason === "scope-upgrade") {
-    // Silently widening an existing row grants nothing a fresh local identity
-    // could not get through silent initial pairing — but only when this
-    // connect proved local-grade credentials itself. Identity-proxy methods
-    // (tailscale, trusted-proxy) and bearer device tokens never did, so their
-    // rows remain a durable scope cap.
+  if (params.reason === "scope-upgrade" || params.reason === "metadata-upgrade") {
     return (
       params.authMethod === "none" ||
       params.authMethod === "token" ||
@@ -291,6 +279,8 @@ export function resolveUnauthorizedHandshakeContext(params: {
     case "token_mismatch":
     case "password_mismatch":
     case "device_token_mismatch":
+    case "issuer-generation-stale":
+    case "legacy-browser-token":
       recommendedNextStep = "update_auth_credentials";
       break;
     case "rate_limited":

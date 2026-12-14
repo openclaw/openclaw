@@ -14,7 +14,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { registerChatAbortController } from "../chat-abort.js";
-import type { OffloadedRef } from "../chat-attachments.js";
+import { discardPreparedInboundMedia, type OffloadedRef } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { runAgentResetPhase } from "../server-methods/agent-reset-phase.js";
@@ -36,7 +36,6 @@ import {
   persistAgentSessionPhase,
   type AgentSessionPersistResult,
 } from "./agent-session-persist.js";
-import { finishAgentTurnPreparation } from "./agent-turn-admission-cleanup.js";
 import { createAgentTurnPreparationSource } from "./agent-turn-preparation-source.js";
 import {
   authorizeAgentTurnSession,
@@ -646,14 +645,22 @@ export function createAgentTurnService(
           dedupeLifecycle.handlePreparationFailure(assertAdmissionCurrent)(error);
         }
       } finally {
-        await finishAgentTurnPreparation({
-          transferred: gatewayAdmissionTransferred,
-          cleanupRunAbort: () => earlyRunAbort?.cleanup(),
-          releaseGatewayAdmission,
-          getOffloadedRefs: () => preparedOffloadedRefs,
-          clearUnaccepted: dedupeLifecycle.clearUnaccepted,
-          settleSourceWork: preparationSource.settle,
-        });
+        try {
+          if (!gatewayAdmissionTransferred) {
+            earlyRunAbort?.cleanup();
+            releaseGatewayAdmission();
+          }
+        } finally {
+          try {
+            // Persistence may transfer media while owner cleanup awaits; read custody afterward.
+            await discardPreparedInboundMedia(preparedOffloadedRefs);
+            dedupeLifecycle.clearUnaccepted();
+          } finally {
+            if (!gatewayAdmissionTransferred) {
+              preparationSource.settle();
+            }
+          }
+        }
       }
     };
     try {

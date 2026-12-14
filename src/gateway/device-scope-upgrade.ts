@@ -1,6 +1,7 @@
 import type { ScopeUpgradeResult } from "../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { getPairedDevice, getPendingDevicePairing } from "../infra/device-pairing.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
 import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
@@ -242,7 +243,7 @@ export class ScopeUpgradeCoordinator {
     return {
       status: "approved",
       requestId: entry.requestId,
-      deviceToken: token.token,
+      deviceToken: deviceAuthTokenForWire(token),
       scopes: token.scopes,
     };
   }

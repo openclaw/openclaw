@@ -4,7 +4,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { applyPatch } from "diff";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasErrnoCode } from "../../../infra/errno.js";
@@ -66,17 +65,11 @@ describe("edit tool", () => {
     return result;
   }
 
-  function expectPatch(
-    result: Awaited<ReturnType<typeof executeEdit>>,
-    original: string,
-    expected: string,
-  ) {
+  function expectChanged(result: Awaited<ReturnType<typeof executeEdit>>) {
     const details = result.details as EditToolDetails;
-    expect(details.changed).toBe(true);
     if (!details.changed) {
       throw new Error("Expected changed edit details");
     }
-    expect(applyPatch(original, details.patch)).toBe(expected);
     return details;
   }
 
@@ -98,7 +91,7 @@ describe("edit tool", () => {
       [{ oldText: "export const RETRY MAX = 3;", newText: "export const RETRY_MAX = 5;" }],
       expected,
     );
-    const details = expectPatch(result, original, expected);
+    const details = expectChanged(result);
     expect(details.diff).toContain(
       "+1 export const RETRY_MAX = 5; // \u518D\u8A66\u884C\uFF08\u6700\u5927\uFF13\u56DE\uFF09\uFF71\uFF72\uFF73 \u2014 \u8A2D\u5B9A",
     );
@@ -242,7 +235,7 @@ describe("edit tool", () => {
       ],
       expected,
     );
-    expectPatch(result, original, expected);
+    expectChanged(result);
   });
 
   it("preserves the correct duplicate line after a fuzzy replacement", async () => {
@@ -253,7 +246,7 @@ describe("edit tool", () => {
       [{ oldText: "replace me\n", newText: "after\n" }],
       expected,
     );
-    expectPatch(result, original, expected);
+    expectChanged(result);
   });
 
   it("accepts and strips model-added metadata while keeping required fields strict", async () => {

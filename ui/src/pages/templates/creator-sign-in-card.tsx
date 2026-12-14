@@ -56,13 +56,13 @@ export function TemplateCreatorSignInCard(props: {
   }
   return (
     <openclaw-chat-clawhub-card>
-      <div class="card chat-clawhub-card template-creator__sign-in">
-        <div class="chat-clawhub-card__listing">
+      <div class="card row clawhub-wrap chat-clawhub-card template-creator__sign-in">
+        <div class="row chat-clawhub-card__listing">
           <span class="chat-clawhub-card__icon" aria-hidden="true">
             <img src={clawHubLogo} alt="" />
           </span>
-          <span class="chat-clawhub-card__identity">
-            <strong class="card-title chat-clawhub-card__name">
+          <span class="stack chat-clawhub-card__identity">
+            <strong class="card-title row clawhub-wrap chat-clawhub-card__name">
               {t("templatesDraft.clawHub")}
             </strong>
             <span
@@ -85,7 +85,7 @@ export function TemplateCreatorSignInCard(props: {
             </Show>
           </span>
         </div>
-        <div class="chat-clawhub-card__actions">
+        <div class="row clawhub-wrap chat-clawhub-card__actions">
           <Show
             when={manual() && pending()}
             fallback={

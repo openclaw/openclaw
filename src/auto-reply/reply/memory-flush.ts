@@ -1,19 +1,8 @@
-import { resolveAnthropicServerCompactionPlan } from "@openclaw/ai/internal/anthropic";
-import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { estimateMessagesTokens } from "../../agents/compaction.js";
-import { exceedsContextWindow } from "../../agents/context-pressure.js";
-import { resolveModelExtraParamSources } from "../../agents/model-extra-params.js";
-import { normalizeStaticProviderModelId } from "../../agents/model-selection-normalize.js";
-import { normalizeProviderId } from "../../agents/model-selection.js";
+import { estimateMessagesTokens } from "../../agents/compaction-planning.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
-import {
-  findConfiguredProviderModel,
-  resolveMergedModelProviderConfig,
-} from "../../config/model-provider-config.js";
 import { resolveFreshSessionTotalTokens, type SessionEntry } from "../../config/sessions.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TranscriptTokenEstimate } from "./agent-runner-memory-transcript-context.js";
 
 export { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
@@ -36,81 +25,6 @@ export function estimatePromptTokensForMemoryFlush(prompt?: string): number | un
   }
   const message: AgentMessage = { role: "user", content: trimmed, timestamp: Date.now() };
   return Math.ceil(estimateMessagesTokens([message]));
-}
-
-export function resolveResponsesServerCompactionThreshold(params: {
-  contextWindowTokens: number;
-  cfg?: OpenClawConfig;
-  provider?: string;
-  modelId?: string;
-}): number | undefined {
-  const provider = params.provider?.trim();
-  const modelId = params.modelId?.trim();
-  if (!provider || !modelId) {
-    return undefined;
-  }
-  const normalizedProvider = normalizeProviderId(provider);
-  const normalizeModelId = (value: string) =>
-    normalizeStaticProviderModelId(normalizedProvider, value).trim().toLowerCase();
-  const providerConfig = resolveMergedModelProviderConfig(params.cfg, provider);
-  const configuredModel = findConfiguredProviderModel(
-    providerConfig,
-    provider,
-    modelId,
-    normalizeModelId,
-  );
-  const { defaultParams, modelParams } = resolveModelExtraParamSources({
-    config: params.cfg,
-    provider,
-    modelId,
-  });
-  const extraParams = { ...defaultParams, ...modelParams };
-  const compactionModel = {
-    provider,
-    api: configuredModel?.api ?? providerConfig?.api,
-    baseUrl: configuredModel?.baseUrl ?? providerConfig?.baseUrl,
-    contextWindow: configuredModel?.contextWindow ?? params.contextWindowTokens,
-  };
-  if (normalizedProvider === "anthropic") {
-    // The default Anthropic trigger matches the local threshold on documented windows, so only an explicit opt-in
-    // (which may target any Claude model or a raised trigger) needs local compaction held back.
-    if (extraParams.anthropicServerCompaction !== true) {
-      return undefined;
-    }
-    return resolveAnthropicServerCompactionPlan(
-      { ...compactionModel, api: compactionModel.api ?? "anthropic-messages" },
-      extraParams,
-    ).threshold;
-  }
-  return resolveOpenAIResponsesServerCompactionPlan(
-    {
-      ...compactionModel,
-      api:
-        compactionModel.api ?? (normalizedProvider === "openai" ? "openai-responses" : undefined),
-      baseUrl:
-        compactionModel.baseUrl ??
-        (normalizedProvider === "openai" ? "https://api.openai.com/v1" : undefined),
-      compat: configuredModel?.compat,
-      contextTokens: configuredModel?.contextTokens ?? params.contextWindowTokens,
-    },
-    extraParams,
-  ).threshold;
-}
-
-/**
- * Threshold maintenance is not admission: a failed pre-turn compaction fails the
- * turn only when the prompt cannot fit the window. Otherwise the turn proceeds.
- */
-export function settleFailedPreflightCompaction<T>(
-  entry: T,
-  reason: string,
-  tokenCount: number | undefined,
-  contextWindowTokens: number,
-): T {
-  if (exceedsContextWindow(tokenCount, contextWindowTokens)) {
-    throw new Error(`Preflight compaction required but failed: ${reason}`);
-  }
-  return entry;
 }
 
 export function shouldRunPreflightCompaction(params: {

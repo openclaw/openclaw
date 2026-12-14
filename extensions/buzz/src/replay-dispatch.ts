@@ -141,6 +141,49 @@ export function createBuzzReplayDispatchQueue(params: { onTaskError: (error: unk
   };
 }
 
+/** Coalesce overflow into one active recovery and one pending time range per room. */
+export function createBuzzDroppedEventRecovery(params: {
+  recover: (channelId: string, range: { since: number; until: number }) => Promise<void>;
+  signal: AbortSignal;
+}) {
+  const dropped = new Map<string, { since: number; until: number }>();
+  let started = false;
+  const run = async (channelId: string, range: { since: number; until: number }) => {
+    try {
+      while (range.since <= range.until && !params.signal.aborted) {
+        const pass = { ...range };
+        range.since = Number.POSITIVE_INFINITY;
+        range.until = Number.NEGATIVE_INFINITY;
+        await params.recover(channelId, pass);
+      }
+    } finally {
+      dropped.delete(channelId);
+    }
+  };
+  return {
+    record(channelId: string, createdAt: number) {
+      const range = dropped.get(channelId);
+      if (range) {
+        range.since = Math.min(range.since, createdAt);
+        range.until = Math.max(range.until, createdAt);
+        return;
+      }
+      const next = { since: createdAt, until: createdAt };
+      dropped.set(channelId, next);
+      if (started) {
+        void run(channelId, next);
+      }
+    },
+    // Initial subscription history can overflow before the tracker is ready.
+    start() {
+      started = true;
+      for (const [channelId, range] of dropped) {
+        void run(channelId, range);
+      }
+    },
+  };
+}
+
 export function resolveBuzzRoomHistoryLimit(roomCount: number): number {
   const totalCapacity = BUZZ_REPLAY_DISPATCH_MAX_PENDING + REPLAY_DISPATCH_CONCURRENCY;
   return Math.min(REPLAY_HISTORY_MAX_PER_ROOM, Math.floor(totalCapacity / roomCount));

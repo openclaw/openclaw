@@ -11,6 +11,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import { performGatewaySessionReset } from "../session-reset-service.js";
 import {
   expectHistoryError,
   expectHistoryPayload,
@@ -48,6 +49,12 @@ it("reads a linked predecessor across two resets and refuses a detached same-key
     const middle = await seed("main", key, "middle");
     await upsertSessionEntryCore(middle, { previousSessionId: first.sessionId });
     await seed("main", key, "current");
+    const reset = await performGatewaySessionReset({
+      key,
+      reason: "reset",
+      commandSource: "gateway:sessions.reset",
+    });
+    expect(reset.ok).toBe(true);
     const request = historyRpc(await createHistoryReadContext(), key);
     const client = identifiedClient("field-reader");
     client.connect.scopes = ["operator.read"];

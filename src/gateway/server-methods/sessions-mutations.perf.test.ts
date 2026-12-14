@@ -141,9 +141,9 @@ test.for([
       if (noop) {
         respond.mockImplementation(() => projected.resolve());
       }
-      const request = sessionMutationHandlers[
-        count === 1 ? "sessions.patch" : "sessions.patchMany"
-      ]!({
+      const method = count === 1 ? "sessions.patch" : "sessions.patchMany";
+      const request = sessionMutationHandlers[method]!({
+        req: { type: "req", id: "archived-metadata", method },
         params:
           count === 1
             ? { key: keys[0], ...patch }
@@ -297,6 +297,7 @@ test.each([{ color: "purple" }, { label: "Renamed" }, { label: " Taken " }])(
       const thinkingReads = vi.spyOn(thinking, "resolveThinkingProfile");
       try {
         await sessionMutationHandlers["sessions.patch"]!({
+          req: { type: "req", id: "patch-session", method: "sessions.patch" },
           params: { key: targetKey, ...patch },
           respond,
           context: createSessionMutationContext({
@@ -391,6 +392,7 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
     try {
       const respond = vi.fn();
       await sessionMutationHandlers["sessions.patchMany"]!({
+        req: { type: "req", id: "archive-sessions", method: "sessions.patchMany" },
         params: { targets, patch: { archived: true } },
         respond,
         context: createSessionMutationContext({}, undefined, {

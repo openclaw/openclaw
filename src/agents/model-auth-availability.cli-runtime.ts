@@ -86,9 +86,16 @@ export function createCliRuntimeModelAuthEvaluator(
           configuredRuntimePolicy,
         ) ?? normalizedProvider);
     const normalizedRuntimeProvider = normalizeProviderId(runtimeProvider);
-    const binding = resolveCliRuntimeModelBackendBinding({ provider, runtime: runtimeProvider });
     const runtimeOwners =
       params.metadataSnapshot?.owners?.cliBackends.get(normalizedRuntimeProvider);
+    const binding = resolveCliRuntimeModelBackendBinding({
+      provider,
+      runtime: runtimeProvider,
+      config:
+        runtimeOwners?.length && normalizedRuntimeProvider !== normalizedProvider
+          ? params.cfg
+          : undefined,
+    });
     // Agent harnesses can use provider auth without registering a CLI backend.
     if (
       !binding &&
@@ -151,11 +158,11 @@ export function createCliRuntimeModelAuthEvaluator(
       }
     }
     const runtimeAuth = { id: runtimeProvider, source: "native" as const };
-    if (normalizedRuntimeProvider === normalizedProvider) {
-      return runtimeOwners?.length ? { ...evaluation, runtimeAuth } : undefined;
-    }
     const runtimeAuthMode =
       params.preparedRuntimeAuthModes?.[normalizeProviderIdForAuth(runtimeProvider)];
+    if (normalizedRuntimeProvider === normalizedProvider && typeof runtimeAuthMode !== "object") {
+      return runtimeOwners?.length ? { ...evaluation, runtimeAuth } : undefined;
+    }
     if (runtimeAuthMode !== undefined) {
       // Without a forwarded account, the prepared native login owns readiness.
       return {

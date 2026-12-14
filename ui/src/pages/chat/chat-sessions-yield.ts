@@ -9,7 +9,6 @@ import {
   isToolResultContentType,
 } from "../../../../src/chat/tool-content.js";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.js";
-import { t } from "../../i18n/index.ts";
 import type { ChatItem, ToolCard } from "../../lib/chat/chat-types.ts";
 import {
   isStandaloneToolMessageForDisplay,
@@ -26,7 +25,11 @@ import {
 } from "./chat-thread-items.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
-import { chatItemStartsUserTurn, readProjectedContinuation } from "./chat-turn-boundary.ts";
+import {
+  chatItemStartsUserTurn,
+  projectedContinuationBoundary,
+  readProjectedContinuation,
+} from "./chat-turn-boundary.ts";
 
 function readYieldReceipt(card: ToolCard): Record<string, unknown> | null {
   const details = asRecord(card.details);
@@ -253,15 +256,6 @@ function scanSessionsYieldItems(
           timestamp: timestamp !== null && timestamp > 0 ? timestamp : null,
           ...(lastYield.runId ? { runId: lastYield.runId } : {}),
         };
-        // Without words of its own, a message wait is a runtime status.
-        if (!acknowledgment && asRecord(lastYield.args)?.waitFor === "message") {
-          boundary.push({
-            kind: "notice",
-            key: `yield-status:${item.key}:${lastYield.id}`,
-            text: t("chat.waitingForMessage"),
-            timestamp: timestamp ?? 0,
-          });
-        }
       }
       laterActivity = true;
     }
@@ -458,16 +452,7 @@ function projectContinuations(items: ChatItem[]): ChatItem[] {
     const opens = marked && continued !== runId;
     continued = marked ? runId : null;
     return opens
-      ? [
-          {
-            kind: "notice",
-            key: `resume:${item.key}`,
-            handoffBoundary: true,
-            text: "",
-            timestamp: rawMessageTimestamp(item.message) ?? 0,
-          },
-          item,
-        ]
+      ? [projectedContinuationBoundary(item.key, rawMessageTimestamp(item.message) ?? 0), item]
       : [item];
   });
 }

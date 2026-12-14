@@ -30,11 +30,7 @@ import {
 import { resolveListedDefaultAccountId } from "./account-helpers.js";
 import { getBundledChannelSetupPlugin } from "./bundled.js";
 import type { ManifestChannelPlugin } from "./manifest-channel-plugin.types.js";
-import {
-  isSafeManifestChannelId,
-  readOwnRecordValue,
-  resolveReadOnlyChannelCommandDefaults,
-} from "./read-only-command-defaults.js";
+import { isSafeManifestChannelId, readOwnRecordValue } from "./read-only-command-defaults.js";
 import { listChannelPlugins } from "./registry.js";
 import {
   loadSetupChannelPluginFromManifestRecord,
@@ -275,8 +271,6 @@ function canUseManifestChannelPlugin(record: PluginManifestRecord, channelId: st
   }
   return record.channelCatalogMeta?.id === channelId || !record.setupSource;
 }
-
-export { resolveReadOnlyChannelCommandDefaults };
 
 function rebindChannelPluginConfig(
   config: ChannelPlugin["config"],

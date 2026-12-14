@@ -1,5 +1,6 @@
 // QA Lab product proof for the legacy Codex auth doctor migration matrix.
-import { afterEach, describe, it } from "vitest";
+import fs from "node:fs/promises";
+import { afterEach, describe, expect, it } from "vitest";
 import { closeOpenClawAgentDatabasesForTest } from "../../../../src/state/openclaw-agent-db.js";
 import {
   createOpenClawTestInstance,
@@ -49,6 +50,15 @@ describe("Codex doctor migration product proof", () => {
         oauthAccess: "test-access",
         shape,
       });
+
+      const afterRepair = await fs.readFile(instance.configPath, "utf8");
+      const repeat = await instance.cli(["doctor", "--fix", "--yes", "--non-interactive"], {
+        timeoutMs: 120_000,
+      });
+      expect(repeat.code, repeat.stderr).toBe(0);
+      const afterRepeat = await fs.readFile(instance.configPath, "utf8");
+      expect(JSON.parse(afterRepair).plugins?.entries?.codex?.enabled).toBe(true);
+      expect(afterRepeat === afterRepair).toBe(true);
 
       console.log(
         `[qa-codex-doctor-migration-product-proof] ${JSON.stringify({

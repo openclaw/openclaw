@@ -19,6 +19,8 @@ import {
 } from "./dynamic-tool-profile.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+  isJsonObject,
+  type JsonObject,
   type CodexDynamicToolSpec,
 } from "./protocol.js";
 import type {
@@ -87,8 +89,10 @@ const CODEX_RUNTIME_GUIDANCE = [
   "Automatic compaction does not end a task: continue from the summary without restarting finished work or repeating delivered updates.",
 ];
 
+const CODEX_CODE_MODE_READ_GUIDANCE =
+  "Search with `rg` or `rg --files` when available. Batch independent reads in one `functions.exec` with `Promise.allSettled`; keep dependent, mutating, or approval-gated steps sequential.";
+
 const CODEX_NATIVE_TOOL_GUIDANCE = [
-  "Search with `rg` or `rg --files` when available. Batch independent reads in one `functions.exec` with `Promise.allSettled`; keep dependent, mutating, or approval-gated steps sequential.",
   "Shell command text is code: `JSON.stringify()` is not shell escaping, and backticks or `$()` in `cmd` still execute. Never repurpose `$HOME` or `$CODEX_HOME`.",
   "If automatic approval review rejects an action you cannot complete more safely, name the action and the stated reason.",
   "Connected app tools are exposed directly or load through `tool_search`; app mentions look like `[$app-name](app://connector_id)`. Plugins are not invoked directly: use their skills, apps, and `mcp__server__tool` tools.",
@@ -121,16 +125,22 @@ function buildCodexBaseInstructions(
   params: CodexThreadPromptContext,
   options: {
     dynamicTools?: readonly CodexDynamicToolSpec[];
+    config?: JsonObject;
     nativeCodeModeEnabled?: boolean;
     nativeModelProvider?: string;
     preparedRuntimePrompt?: PreparedCodexThreadPrompt;
   } = {},
 ): string {
   const nativeToolsEnabled = options.nativeCodeModeEnabled !== false;
+  const feature = options.config?.["features.code_mode"];
+  const codeModeEnabled =
+    nativeToolsEnabled &&
+    feature !== false &&
+    !(isJsonObject(feature) && feature.enabled === false);
   const promptMode = params.promptMode ?? "full";
   const toolNames = [
     ...listDynamicToolNames(options.dynamicTools),
-    ...(nativeToolsEnabled ? ["exec"] : []),
+    ...(codeModeEnabled ? ["exec"] : []),
   ];
   // Supervision strips the outer plan because auth and routing stay native. Only this prompt
   // resolver is used here, so the thread's provider owns its guidance as a regular run's does.
@@ -172,9 +182,11 @@ function buildCodexBaseInstructions(
     }),
     promptMode === "none"
       ? undefined
-      : [...CODEX_RUNTIME_GUIDANCE, ...(nativeToolsEnabled ? CODEX_NATIVE_TOOL_GUIDANCE : [])].join(
-          "\n",
-        ),
+      : [
+          ...CODEX_RUNTIME_GUIDANCE,
+          ...(codeModeEnabled ? [CODEX_CODE_MODE_READ_GUIDANCE] : []),
+          ...(nativeToolsEnabled ? CODEX_NATIVE_TOOL_GUIDANCE : []),
+        ].join("\n"),
   );
 }
 
@@ -198,6 +210,7 @@ export function resolveCodexOpenClawBaseInstructions(
   options: Pick<
     CodexThreadConfigurationOptions,
     | "dynamicTools"
+    | "config"
     | "nativeCodeModeEnabled"
     | "nativeModelProvider"
     | "preparedRuntimePrompt"

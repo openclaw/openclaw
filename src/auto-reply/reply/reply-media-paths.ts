@@ -13,6 +13,7 @@ import {
   resolveSandboxPathMapping,
   toRelativeWorkspacePath,
 } from "../../agents/path-policy.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { createSandboxBridgeReadFile } from "../../agents/sandbox-media-paths.js";
 import {
   assertMediaNotDataUrl,
@@ -145,9 +146,7 @@ type ReplyMediaSourcePreparationParams = {
   allowHostWorkspace?: boolean;
   messageProvider?: string;
   accountId?: string;
-  groupId?: string;
-  groupChannel?: string;
-  groupSpace?: string;
+  requesterOrigin?: RequesterOrigin;
   requesterSenderId?: string;
   requesterSenderName?: string;
   requesterSenderUsername?: string;
@@ -270,9 +269,7 @@ export function createReplyMediaSourcePreparer(
       requesterSenderName: params.requesterSenderName,
       requesterSenderUsername: params.requesterSenderUsername,
       requesterSenderE164: params.requesterSenderE164,
-      groupId: params.groupId,
-      groupChannel: params.groupChannel,
-      groupSpace: params.groupSpace,
+      requesterOrigin: params.requesterOrigin,
     });
     const localMediaMaxBytes = params.localMediaMaxBytes;
     const persistPromise = (async () => {

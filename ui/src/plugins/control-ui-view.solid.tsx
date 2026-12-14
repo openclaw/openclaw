@@ -27,7 +27,14 @@ import type { ControlUiRegistration } from "./control-ui-capability.ts";
 import { observeSolidBridgeProperties } from "./control-ui-properties.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
 
-type ViewKind = "pages" | "panels" | "accessories" | "widgets" | "inlineViews" | "replacements";
+type ViewKind =
+  | "pages"
+  | "panels"
+  | "accessories"
+  | "widgets"
+  | "inlineViews"
+  | "noticeViews"
+  | "replacements";
 
 type ViewRegistration = ControlUiRegistration<{ mount: ControlUiView<unknown> }>;
 type PluginViewProps = {

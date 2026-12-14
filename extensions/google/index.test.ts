@@ -53,8 +53,8 @@ describe("google provider plugin hooks", () => {
         modelId: "gemini-3.1-pro-preview",
       } as never),
     ).toEqual({
+      preserveSignedThinkingBeforeCompaction: true,
       sanitizeMode: "full",
-      appendOnlyRuntimeContext: false,
       sanitizeToolCallIds: true,
       toolCallIdMode: "strict",
       sanitizeThoughtSignatures: {

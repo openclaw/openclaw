@@ -652,7 +652,6 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
           runtime: ctx.runtime,
           channelRuntime: ctx.channelRuntime,
           abortSignal: ctx.abortSignal,
-          mediaMaxMb: account.config.mediaMaxMb,
           slashCommand: account.config.slashCommand,
           setStatus: ctx.setStatus as (next: Record<string, unknown>) => void,
         });

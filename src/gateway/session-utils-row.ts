@@ -4,13 +4,14 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readAgentConfigEntry } from "../agents/agent-scope-config.js";
-import { countRunningBackgroundProcesses } from "../agents/bash-process-observation.js";
+import { readBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { resolveModelContextTokenProjection } from "../agents/context.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
+import { readLiveSessionSubagentYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import { buildSessionSwarmSummary } from "../agents/subagents/registry/subagent-session-swarm-summary.js";
 import {
   sessionWorktreeAvailability,
@@ -68,6 +69,7 @@ import type {
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 import {
+  applySessionYieldWait,
   resolveEstimatedSessionCostUsd,
   prepareGatewaySessionBackgroundProcessScope,
   readStoreChildSessionLinks,
@@ -210,11 +212,12 @@ export function readSessionRowInputs(params: {
   return {
     inputs: {
       worktreeState:
-        entry?.worktree && params.preparedWorktree !== undefined
+        entry?.worktree && params.preparedWorktree
           ? sessionWorktreeAvailability(params.preparedWorktree, key)
           : undefined,
       cfg,
       key,
+      storePath,
       entry,
       lightweight,
       preparedRuntimeOwnership: params.preparedRuntimeOwnership,
@@ -448,6 +451,7 @@ export function materializeSessionRow(
     ),
     ...definedSessionRowField("lastInteractionAt", entry?.lastInteractionAt),
     ...definedSessionRowField("lastActivityAt", entry?.lastActivityAt),
+    ...definedSessionRowField("promptCacheExpiresAt", entry?.promptCacheExpiresAt),
     ...definedSessionRowField("sessionId", entry?.sessionId),
     ...definedSessionRowField("lifecycleRevision", entry?.lifecycleRevision),
     ...definedSessionRowField("systemSent", entry?.systemSent),
@@ -539,6 +543,7 @@ export function materializeSessionRow(
     source: Object.freeze({
       parsedKey: parseAgentSessionKey(key),
       backgroundProcessScope: prepareGatewaySessionBackgroundProcessScope(input),
+      storePath: input.storePath,
       // Materialization already owns config and workspace-entry invalidation.
       unscopedHostRoot: Boolean(
         entry &&
@@ -595,12 +600,27 @@ type SessionRowMaterialization = ReturnType<typeof materializeSessionRow> & {
   rowPatched?: boolean;
 };
 
+export function readSessionRowYieldWait(
+  { row, source }: SessionRowMaterialization,
+  background = readBackgroundProcessActivity(source.backgroundProcessScope),
+) {
+  return {
+    background,
+    subagent: readLiveSessionSubagentYieldWait({
+      sessionKey: row.key,
+      agentId: source.agentId,
+      storePath: source.storePath,
+      entry: source.entry,
+    }),
+  };
+}
+
 export function presentSessionRow(
   materialized: ReturnType<typeof materializeSessionRow>,
   options: Partial<ReturnType<typeof readSessionRowInputs>["presentation"]> & {
     now: number;
     childActivity?: SessionChildActivity;
-    backgroundProcessCount?: number;
+    yieldWait?: ReturnType<typeof readSessionRowYieldWait>;
     preparedRunState?: ReturnType<typeof projectGatewaySessionRunState>;
   },
 ): GatewaySessionRow {
@@ -611,12 +631,7 @@ export function presentSessionRow(
   // Stamp the temporal projection, not the reusable materialized inputs.
   // Completed list caches retain this sample when they replay the finished row.
   row.snapshotAt = now;
-  const backgroundProcessCount =
-    options.backgroundProcessCount ??
-    countRunningBackgroundProcesses(source.backgroundProcessScope);
-  if (backgroundProcessCount > 0) {
-    row.backgroundProcessCount = backgroundProcessCount;
-  }
+  applySessionYieldWait(row, options.yieldWait ?? readSessionRowYieldWait(materialized));
   const subagentRuns =
     options.subagentRuns ?? buildSubagentRunReadIndexFromRuns({ ...source.subagentRunInputs, now });
   const { subagent, fields } =

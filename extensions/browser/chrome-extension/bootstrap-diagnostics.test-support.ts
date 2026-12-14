@@ -173,6 +173,9 @@ export function createBootstrapDiagnostic() {
       bridge.attachCdpClientSocket = (socket) => {
         const client = Math.min(++nextClient, 1_000_000);
         const callbacks = original.call(bridge, {
+          get bufferedAmount() {
+            return socket.bufferedAmount;
+          },
           send: (raw) => {
             observe(client, true, raw);
             socket.send(raw);

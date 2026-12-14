@@ -10,7 +10,7 @@ import {
 } from "../provider-types.js";
 import type { Model, ModelRequestHeaders } from "../types.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
-import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import {
   buildGoogleInteractionsSimpleThinking,
   type GoogleApiType,
@@ -294,22 +294,25 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     description: tool.description || "",
     parameters: googleToolParameters(tool.parameters),
   }));
+  const input = convertMessages(
+    { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
+    context,
+    videoSlots,
+  );
+  const prompt = context.systemPrompt
+    ? prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt)
+    : undefined;
+  const relocation = prompt?.relocation;
+  if (relocation) {
+    input.unshift({
+      type: "user_input",
+      content: [{ type: "text", text: relocation.relocatable }],
+    });
+  }
   return {
     model: model.id,
-    // Video admission follows the provider-normalized input (official AI Studio
-    // Flash models), not the canonical text/image model input.
-    input: convertMessages(
-      { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
-      context,
-      videoSlots,
-    ),
-    ...(context.systemPrompt
-      ? {
-          system_instruction: sanitizeSurrogates(
-            stripSystemPromptCacheBoundary(context.systemPrompt),
-          ),
-        }
-      : {}),
+    input,
+    ...(prompt ? { system_instruction: relocation?.remainingPrompt ?? prompt.instructions } : {}),
     ...(tools && tools.length > 0 ? { tools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generation_config: generationConfig } : {}),
     store: false,

@@ -311,12 +311,6 @@ function createApprovalIosPushDelivery<TRequest extends ApprovalRequestLike>(par
         params.log.warn?.(
           `${params.driver.approvalKind} approvals: iOS request push reached no devices approvalId=${request.id} attempted=${attempted}`,
         );
-        if (
-          approvalDeliveriesById.get(request.id)?.requestPushPromise ===
-          deliveryState.requestPushPromise
-        ) {
-          approvalDeliveriesById.delete(request.id);
-        }
         return false;
       }
       return true;

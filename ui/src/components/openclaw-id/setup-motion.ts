@@ -25,7 +25,8 @@ export function createSetupMotion() {
     },
     observe: () => {
       let step = body.dataset.step;
-      let height = body.getBoundingClientRect().height;
+      // CSS height uses layout pixels, not the opening dialog's visually scaled bounds.
+      let height = body.offsetHeight;
       let animation: Animation | undefined;
       const observer = new MutationObserver(() => {
         const nextStep = body.dataset.step;
@@ -69,11 +70,11 @@ export function createSetupMotion() {
         }
         messages.clear();
         step = nextStep;
-        const from = animation ? body.getBoundingClientRect().height : height;
+        const from = animation ? body.offsetHeight : height;
         animation?.cancel();
         animation = undefined;
         body.style.overflow = "";
-        height = body.getBoundingClientRect().height;
+        height = body.offsetHeight;
         if (matchMedia("(prefers-reduced-motion: reduce)").matches || Math.abs(height - from) < 1) {
           return;
         }

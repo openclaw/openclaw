@@ -212,10 +212,17 @@ suite.define(() => {
           });
         }
         await imageCookie(context, "images.example");
+        const faviconRequests: string[] = [];
+        page.on("request", (request) => {
+          if (new URL(request.url()).pathname.endsWith("/link-favicon/github.com")) {
+            faviconRequests.push(request.url());
+          }
+        });
         const gateway = await installReader(
           page,
           `Review the [issue](${issue.url}), the [pull request](${pull.url}), and the [commit](${commit.url}) without losing this conversation.`,
           {
+            automaticallyFetchFavicons: true,
             featureMethods: [
               "chat.startup",
               "chat.metadata",
@@ -306,7 +313,14 @@ suite.define(() => {
         // A link inside the reader opens its own tab; the same item from chat selects that tab.
         await tabCount(panelHeader, 2);
         expect(context.pages()).toHaveLength(1);
-        await named(panelHeader, "tab", issue.title).click();
+        const issueTab = named(panelHeader, "tab", issue.title);
+        // Enter through the padding, then cross onto the clipped label without choosing the tab.
+        await issueTab.hover({ position: { x: 3, y: 2 } });
+        const hint = page.locator(".tooltip-surface:popover-open .tooltip-content");
+        await expect.poll(() => hint.allTextContents()).toEqual([issue.title]);
+        await issueTab.locator(".tabstrip-tab__label").hover();
+        expect(await hint.allTextContents()).toEqual([issue.title]);
+        await issueTab.click();
         await heading(panel, issue.title);
 
         await named(chat, "link", "pull request").click();
@@ -360,6 +374,7 @@ suite.define(() => {
         await named(panelHeader, "tab", commit.title).click();
         await heading(panel, commit.title);
         await expect.poll(() => panelHeader.locator(".tabstrip-tab__icon svg").count()).toBe(3);
+        expect(faviconRequests).toEqual([]);
         await clickButton(panel, "Refresh item");
         await expect
           .poll(async () =>

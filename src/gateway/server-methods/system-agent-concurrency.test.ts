@@ -5,6 +5,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { getCommandLaneSnapshot } from "../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { CommandLane } from "../../process/lanes.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
@@ -55,15 +56,18 @@ describe("openclaw.chat concurrency", () => {
     ]);
     const activeAtResponse: number[] = [];
     const context = { systemAgentSessions: sessions } as unknown as GatewayRequestContext;
-    const handleChat = (sessionId: string) =>
-      systemAgentHandlers["openclaw.chat"]!({
-        params: { sessionId, message: "yes" },
+    const handleChat = (sessionId: string) => {
+      const params = { sessionId, message: "yes" };
+      return systemAgentHandlers["openclaw.chat"]!({
+        req: gatewayRequest(sessionId, "openclaw.chat", params),
+        params,
         client: defaultClient,
         context,
         respond: () => {
           activeAtResponse.push(getCommandLaneSnapshot(CommandLane.SystemAgent).activeCount);
         },
       } as never);
+    };
 
     const first = handleChat("s1");
     const second = handleChat("s2");

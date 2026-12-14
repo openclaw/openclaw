@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -8,6 +8,8 @@ import { resolveSessionArtifactDirectory } from "./paths.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 
 export const MAX_COLD_ARCHIVE_BYTES = 64 * 1024 * 1024;
+
+export class SessionColdArchiveError extends Error {}
 
 type SessionColdFile = Pick<
   SessionColdArchive,
@@ -19,7 +21,7 @@ function verifySessionColdArchiveBytes(bytes: Buffer, archive: SessionColdFile):
     bytes.length !== archive.archive_bytes ||
     createHash("sha256").update(bytes).digest("hex") !== archive.archive_sha256
   ) {
-    throw new Error(
+    throw new SessionColdArchiveError(
       `Cold transcript archive ${archive.archive_name} failed verification. Restore it from a verified backup.`,
     );
   }
@@ -27,7 +29,7 @@ function verifySessionColdArchiveBytes(bytes: Buffer, archive: SessionColdFile):
 }
 
 function missingSessionColdArchive(archiveName: string, cause: unknown): Error {
-  return new Error(
+  return new SessionColdArchiveError(
     `Cold transcript archive ${archiveName} is missing or unreadable. Restore it from a backup; its transcript has not been replaced with empty history.`,
     { cause },
   );
@@ -129,6 +131,11 @@ export const sessionColdRecordSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type SessionColdRecord = z.infer<typeof sessionColdRecordSchema>;
+
+export function sessionColdFileRevision(filename: string): string {
+  const { dev, ino, mtimeNs, ctimeNs, size } = statSync(filename, { bigint: true });
+  return `${dev}:${ino}:${mtimeNs}:${ctimeNs}:${size}`;
+}
 
 export function verifyPublishedSessionColdArchive(
   storePath: string,

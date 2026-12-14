@@ -4,7 +4,7 @@ import type { CompactionRequestBudget } from "../sessions/compaction/preparation
 import { estimateCompactedRequestTokens } from "../sessions/compaction/request-budget.js";
 import type { BeforeCompactionHookMetrics } from "./compaction-hook-metrics.types.js";
 
-export function estimateCompactionMessageTokens(
+function estimateCompactionMessageTokens(
   messages: AgentMessage[],
   estimateTokensFn: (message: AgentMessage) => number,
 ): number | undefined {

@@ -161,6 +161,7 @@ export function registerGitBuildContextTests() {
       vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", inheritedUpdateContext);
       vi.stubEnv("sourceRuntimePrepared", undefined);
       vi.stubEnv("OPENCLAW_UPDATE_RESTART_CMD", inheritedRestartCommand);
+      vi.stubEnv("OPENCLAW_RUN_NODE_SKIP_DTS_BUILD", undefined);
       const target = await repository();
       const foreign = path.join(root, "foreign-checkout");
       const ownership = path.join(foreign, ".artifacts", "dist-artifacts.lock");
@@ -223,7 +224,7 @@ if (!preloadArgs.every((arg) => process.execArgv.includes(arg))) {
 require('node:fs').appendFileSync(${JSON.stringify(commandContext)}, JSON.stringify({
   command: process.argv[2], updateContext: process.env.OPENCLAW_UPDATE_IN_PROGRESS,
   sourceRuntimePrepared: process.env.sourceRuntimePrepared, restartCommand: process.env.OPENCLAW_UPDATE_RESTART_CMD,
-  cacheRoot: process.env.BUILD_ALL_CACHE_ROOT
+  cacheRoot: process.env.BUILD_ALL_CACHE_ROOT, skipDeclarations: process.env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD
 }) + '\\n');
 if (process.argv[2] === 'build') {
   require('node:module').registerHooks({ resolve(specifier, context, next) {
@@ -286,6 +287,7 @@ ${pnpmSource}
             sourceRuntimePrepared: "false",
             restartCommand: "",
             cacheRoot,
+            skipDeclarations: "1",
           })),
         ),
       );

@@ -9,6 +9,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { useCanvasSandboxFixture } from "./canvas-sandbox.test-support.ts";
 import { timedText } from "./chat-flow-fixtures.test-support.ts";
+import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -53,14 +54,7 @@ suite.define(() => {
         const dialog = page.getByRole("dialog", { name: "Comment", exact: true });
         const input = dialog.getByRole("textbox");
         const paragraph = page.getByText("A paragraph to comment on.", { exact: true });
-        await paragraph.evaluate((element) => {
-          const range = document.createRange();
-          range.selectNodeContents(element);
-          const selection = window.getSelection();
-          selection?.removeAllRanges();
-          selection?.addRange(range);
-        });
-        await paragraph.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
+        await selectTextAndReleasePointer(paragraph);
         await page.getByRole("button", { name: "Add to chat", exact: true }).click();
         await dialog.waitFor();
         expect(await page.evaluate(() => CSS.highlights.has("openclaw-comment"))).toBe(true);

@@ -1,3 +1,5 @@
+import { Buffer } from "node:buffer";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import {
   copyInternalToolResultState,
@@ -6,6 +8,7 @@ import {
 import { getAgentToolAssistantTurnId } from "../../packages/agent-core/src/tool-execution-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { CODE_MODE_NODES_TOOL_ID, isCodeModeSwarmAvailable } from "./code-mode-bridge.js";
@@ -23,6 +26,7 @@ import {
 } from "./code-mode-errors.js";
 import { runCodeModeExec, runWait } from "./code-mode-execution.js";
 import { runCodeModeScriptHeadless } from "./code-mode-headless.js";
+import { isCodeModeTruncationMarker, takeRetainedCodeModeValue } from "./code-mode-json.js";
 import { describeCodeModeNamespacesForPrompt } from "./code-mode-namespaces.js";
 import { markCodeModePermissionChangeResult } from "./code-mode-permission-change.js";
 import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
@@ -32,6 +36,7 @@ import {
   readRunId,
   resolveCodeModeConfig,
 } from "./code-mode-runtime.js";
+import { telemetry } from "./code-mode-state.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import { executionTitleSchema } from "./schema/typebox.js";
@@ -125,7 +130,9 @@ function formatCodeModeCatalogIndex(
 ): string {
   const priority = (entry: CodeModeCatalogBinding) =>
     entry.id === `openclaw:core:${entry.name}` &&
-    (isCoreCodingSurfaceToolName(entry.name) || entry.name === AUTOMATIONS_TOOL_NAME)
+    (isCoreCodingSurfaceToolName(entry.name) ||
+      entry.name === AUTOMATIONS_TOOL_NAME ||
+      entry.name === "progress_card")
       ? 0
       : entry.output
         ? 1
@@ -136,8 +143,7 @@ function formatCodeModeCatalogIndex(
     .toSorted((a, b) => priority(a) - priority(b) || a.callableName.localeCompare(b.callableName))
     .map((entry) => ({
       id: entry.id,
-      // On-demand tools run only as their own top-level call; guest calls refuse them.
-      line: `- ${entry.callableName} ${entry.input ?? "unknown"} -> ${entry.output ?? "?"}${entry.call ? " [top-level call only; not from exec]" : ""}`,
+      line: `- ${entry.callableName} ${entry.input ?? "unknown"} -> ${entry.output ?? "?"}`,
       pinned: priority(entry) === 0,
     }));
   const lines = rows.map((row) => row.line);
@@ -276,6 +282,48 @@ function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeMode
   );
 }
 
+function renderCompletedText(
+  result: { output?: unknown[]; value?: unknown; warnings?: string[] },
+  runtime: ToolSearchRuntime | undefined,
+): string {
+  const render = (value: unknown) => {
+    if (isCodeModeTruncationMarker(value)) {
+      return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
+    }
+    const retained = takeRetainedCodeModeValue(value);
+    if (retained) {
+      const full = runtime?.ownToolText(retained.json) ?? retained.json;
+      const budget = Buffer.byteLength(JSON.stringify(retained.marker));
+      const fullBytes = Buffer.byteLength(full);
+      if (fullBytes <= budget) {
+        return full;
+      }
+      const cut = (bytes: number) =>
+        `\n… ${bytes} bytes cut; full result: results.load(${JSON.stringify(retained.marker.reference.id)}) in a later exec …\n`;
+      const half = Math.floor((budget - Buffer.byteLength(cut(fullBytes))) / 2);
+      const head = truncateUtf8Prefix(full, half);
+      const tail = truncateUtf8Suffix(full.slice(head.length), half);
+      return `${head}${cut(fullBytes - Buffer.byteLength(head) - Buffer.byteLength(tail))}${tail}`;
+    }
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    return runtime?.ownToolText(text) ?? text;
+  };
+  const parts = (result.output ?? []).map((entry) =>
+    render(
+      isRecord(entry) && entry.type === "text"
+        ? entry.text
+        : isRecord(entry) && entry.type === "json"
+          ? entry.value
+          : entry,
+    ),
+  );
+  if (result.value !== null && result.value !== undefined) {
+    parts.push(render(result.value));
+  }
+  parts.push(...(result.warnings ?? []));
+  return parts.join("\n") || "(no output)";
+}
+
 export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
   // The surface planner owns activation. Capture limits once so an admitted
@@ -285,13 +333,35 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   const formatResult = (
     rawResult: Awaited<ReturnType<typeof runCodeModeExec | typeof runWait>>,
     runtime: ToolSearchRuntime | undefined,
+    toolCallId: string,
     signal?: AbortSignal,
   ) => {
     const result = normalizeCodeModeTimeoutResult(rawResult);
     markCodeModePermissionChangeResult(result, signal);
-    const controlResult = formatToolSearchControlResult(result, runtime, {
-      terminalBatchStatus: result.status,
-    });
+    const controlResult = formatToolSearchControlResult(
+      runtime ? { ...result, telemetry: telemetry(runtime) } : result,
+      runtime,
+      {
+        terminalBatchStatus: result.status,
+        ...(result.status === "completed"
+          ? {
+              modelContent: [
+                {
+                  type: "text" as const,
+                  text: renderCompletedText(result, runtime),
+                },
+              ],
+            }
+          : { modelPayload: result }),
+      },
+    );
+    if (result.status === "completed") {
+      runtime?.clearToolText();
+    }
+    const images = runtime?.drainValueDeliveryImages(toolCallId);
+    if (images?.length) {
+      controlResult.content.push(...images);
+    }
     runtime?.sourceReplyCell.attach(controlResult, result.status);
     return copyInternalToolResultState(controlResult, {
       ...controlResult,
@@ -336,7 +406,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
           runtime = value;
         },
       });
-      const formatted = formatResult(result, runtime, signal);
+      const formatted = formatResult(result, runtime, toolCallId, signal);
       if (start && catalogCalls > 0 && runtime?.completedReadCalls === catalogCalls) {
         start.codeModeReadResult = getInternalToolResultProvenance(formatted);
       }
@@ -370,7 +440,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
           runtime = value;
         },
       });
-      return formatResult(result, runtime, signal);
+      return formatResult(result, runtime, toolCallId, signal);
     },
   } as AnyAgentTool);
   return [execTool, waitTool];

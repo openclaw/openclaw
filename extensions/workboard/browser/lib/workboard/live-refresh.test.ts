@@ -1,5 +1,6 @@
 import "../../test/host.setup.ts";
 import { setTimeout as delay } from "node:timers/promises";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
@@ -111,6 +112,31 @@ it("defers during edits and resumes after the local draft closes", async () => {
   Object.assign(state, { draftOpen: false, editingCardId: null });
   resumeWorkboardLiveRefresh(host);
   await waitForReads();
+});
+
+it("stops live retries for a missing cards method until a new client loads", async () => {
+  vi.useFakeTimers();
+  const read = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new GatewayProtocolRequestError({
+        code: "INVALID_REQUEST",
+        message: "unknown method: workboard.cards.list",
+      }),
+    )
+    .mockReturnValue(cardsResponse("Restored"));
+  const { host, client, state, listCalls, waitForReads } = setup(read);
+  handleWorkboardChanged(host, { epoch: "epoch-a", revision: 1 });
+  await vi.advanceTimersByTimeAsync(5000);
+  configureWorkboardLiveRefresh({ host, client });
+  handleWorkboardChanged(host, { epoch: "epoch-a", revision: 2 });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(listCalls()).toBe(1);
+  expect(state.lastRefreshError).toContain("unknown method");
+  configureWorkboardLiveRefresh({ host, client: { ...client } });
+  handleWorkboardChanged(host, { epoch: "epoch-b", revision: 1 });
+  await waitForReads(2);
+  expect(state.cards[0]?.title).toBe("Restored");
 });
 
 it("retries transient failures and treats a new epoch as authoritative", async () => {

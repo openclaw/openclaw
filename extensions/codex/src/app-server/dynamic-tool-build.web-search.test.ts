@@ -5,6 +5,7 @@ import {
   type createOpenClawCodingTools,
 } from "openclaw/plugin-sdk/agent-harness";
 import type { EmbeddedRunAttemptParamsV2 as RunParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { gateAgentToolExecution } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { shouldEnableCodexAppServerNativeToolSurface } from "./dynamic-tool-build.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
@@ -32,6 +33,8 @@ type SearchCase = Partial<
   fetchAllowlist?: string[];
   nativeProviderWebSearchSupport?: "unsupported";
   unprepared?: boolean;
+  /** Source tools listed on the turn but refused by it, as a fixed tool listing builds them. */
+  refused?: string[];
 };
 
 let tempDir: string;
@@ -129,6 +132,19 @@ it.each([
     config: { tools: { toolsBySender: { "id:restricted-sender": { deny: ["web_search"] } } } },
     allowed: false,
   }),
+  searchCase("a listed managed web_search the sender is refused", {
+    senderId: "restricted-sender",
+    config: {
+      tools: {
+        web: { search: { provider: "brave" } },
+        toolsBySender: { "id:restricted-sender": { deny: ["web_search"] } },
+      },
+    },
+    source: ["web_search", "message"],
+    refused: ["web_search"],
+    exposed: ["web_search", "message"],
+    allowed: false,
+  }),
   searchCase("a native provider without hosted search", {
     nativeProviderWebSearchSupport: "unsupported",
     source: ["web_search", "message"],
@@ -167,7 +183,16 @@ it.each([
         senderId: params.senderId,
         runtimeToolAllowlist: params.toolsAllow,
       })));
-  const factory = vi.fn((_options: ToolOptions) => testCase.source.map(createRuntimeDynamicTool));
+  const factory = vi.fn((_options: ToolOptions) =>
+    testCase.source.map((name) =>
+      testCase.refused?.includes(name)
+        ? gateAgentToolExecution(
+            createRuntimeDynamicTool(name),
+            `${name} is outside the tools this run allows. Do not retry ${name}.`,
+          )
+        : createRuntimeDynamicTool(name),
+    ),
+  );
   setCodexTestToolFactory(params, factory);
   const persistent = vi.fn();
   const allowed = vi.fn();

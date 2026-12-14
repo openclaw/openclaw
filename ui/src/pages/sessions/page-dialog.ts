@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveSessionRenamePatch, resolveSessionRenameValue } from "../../lib/session-rename.ts";
@@ -25,7 +26,9 @@ export function createSessionsDialog(onError: (error: unknown) => void) {
     try {
       let showInputDialog: InputDialogOpener;
       try {
-        ({ showInputDialog } = await import("../../components/input-dialog.tsx"));
+        ({ showInputDialog } = await retryControlUiImport(
+          () => import("../../components/input-dialog.tsx"),
+        ));
       } catch (error) {
         onError(error);
         return null;

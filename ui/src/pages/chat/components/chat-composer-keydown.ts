@@ -29,6 +29,7 @@ type ComposerKeyDownDeps = {
   ) => void;
   queueSubmit: (draft: string) => void;
   showAbortableUi: boolean;
+  onStop?: () => void;
   alternateFollowUpMode?: ChatFollowUpMode;
   goalComposer: GoalComposer;
 };
@@ -47,6 +48,7 @@ export function createComposerKeyDownHandler({
   submitDraft,
   queueSubmit,
   showAbortableUi,
+  onStop,
   alternateFollowUpMode,
   goalComposer,
 }: ComposerKeyDownDeps): (event: KeyboardEvent) => void {
@@ -158,12 +160,26 @@ export function createComposerKeyDownHandler({
       if (handled) {
         state.editRevision += 1;
         event.preventDefault();
-        restoreHistoryCaret(target, event.key);
+        const revision = state.editRevision;
+        const key = event.key;
+        if (handled instanceof Promise) {
+          state.pendingRecallRevision = revision;
+          void handled.then((recalled) => {
+            if (state.pendingRecallRevision === revision) {
+              state.pendingRecallRevision = null;
+            }
+            if (recalled && state.editRevision === revision) {
+              restoreHistoryCaret(target, key);
+            }
+          });
+        } else {
+          restoreHistoryCaret(target, key);
+        }
         return;
       }
     }
 
-    if (event.key === "Escape" && stopRunFromEscape({ state, props, showAbortableUi })) {
+    if (event.key === "Escape" && stopRunFromEscape({ state, props, onStop })) {
       event.preventDefault();
       return;
     }
@@ -171,7 +187,7 @@ export function createComposerKeyDownHandler({
     const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
     if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
       // Holding send is one action, even after the draft clears into the queue.
-      if (event.repeat) {
+      if (event.repeat || state.pendingRecallRevision === state.editRevision) {
         event.preventDefault();
         return;
       }
@@ -214,24 +230,22 @@ export function createComposerKeyDownHandler({
   };
 }
 
-/** Escape stops the visible run after composer menus, dictation, and replies decline it. */
 export function stopRunFromEscape({
   state,
   props,
-  showAbortableUi,
-}: Pick<ComposerKeyDownDeps, "state" | "props" | "showAbortableUi">): boolean {
+  onStop,
+}: Pick<ComposerKeyDownDeps, "state" | "props" | "onStop">): boolean {
   if (
     state.skillMenu.state.skillMenuOpen ||
     state.slashMenu.state.slashMenuOpen ||
     state.mentionMenu.open ||
     props.replyTarget ||
     state.dictation?.active ||
-    !showAbortableUi ||
-    !props.onAbort
+    !onStop
   ) {
     return false;
   }
-  props.onAbort();
+  onStop();
   return true;
 }
 

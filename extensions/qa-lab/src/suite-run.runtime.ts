@@ -367,10 +367,14 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
                   runtimeErrorClass: "capture-missing",
                   bootStateLines: [],
                 } satisfies RuntimeParityCell;
+                const cell: RuntimeParityCell = cellResult.runtimeParityCell ?? fallbackCell;
+                if (scenarioResult.restartTrace) {
+                  cell.restartTrace = scenarioResult.restartTrace;
+                }
                 return {
                   status: scenarioResult.status,
                   details: scenarioResult.details,
-                  cell: cellResult.runtimeParityCell ?? fallbackCell,
+                  cell,
                 };
               },
             });

@@ -236,7 +236,7 @@ function prepareGatewaySessionStoreTarget(
 }
 
 /** Prepare discovery before a writer uses transaction-local rows in the same routing selection. */
-export function prepareGatewaySessionStoreTargetLookup(
+function prepareGatewaySessionStoreTargetLookup(
   params: GatewaySessionStoreLookupParams,
 ): GatewaySessionStorePlan<GatewaySessionStoreTargetWithStore> {
   const normalized = { ...params, key: normalizeOptionalString(params.key) ?? "" };

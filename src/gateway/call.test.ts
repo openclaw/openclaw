@@ -918,6 +918,8 @@ describe("buildGatewayConnectionDetails", () => {
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).not.toContain("user:pass");
       expect((error as Error).message).not.toContain("secret-token");
+      expect((error as Error).message).toContain("Tailscale Serve for HTTPS remote access");
+      expect((error as Error).message).not.toContain("Funnel");
     }
   });
 });

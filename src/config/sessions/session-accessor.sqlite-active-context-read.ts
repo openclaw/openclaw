@@ -273,54 +273,6 @@ export function createSessionTranscriptActiveContextReader(
       window?.boundaryType === "compaction"
         ? (window.firstKeptActivePosition ?? window.boundaryActivePosition)
         : window?.boundaryActivePosition;
-    const activeMetadata = selectActiveTranscriptMetadataRows(projection.database);
-    const metadata = covered
-      ? covered.rows
-          .filter((row) => !fence || row.event_seq < fence.beforeRawSeq)
-          .slice(0, limits ? limits.maxEvents + 1 : undefined)
-      : iterateSqliteQuerySync(
-          projection.database.db,
-          activeMetadata
-            .where("active.session_id", "=", projection.resolved.sessionId)
-            .$if(fence !== undefined, (query) =>
-              query.where("active.event_seq", "<", fence!.beforeRawSeq),
-            )
-            .where((eb) => {
-              const eligible = eb.and([
-                eb("active.context_eligible", "=", 1),
-                ...(!limits && startPosition !== undefined
-                  ? [eb("active.active_position", ">=", startPosition)]
-                  : []),
-              ]);
-              return retainedPositions.length > 0
-                ? eb.or([
-                    eligible,
-                    eb(
-                      "active.message_position",
-                      "in",
-                      transcriptPositionSet(projection, retainedPositions),
-                    ),
-                  ])
-                : eligible;
-            })
-            .orderBy("active.active_position", "desc")
-            .$if(limits !== undefined, (query) => query.limit(limits!.maxEvents + 1)),
-        );
-    const selection = selectBoundedContextRows(metadata, headerBytes, limits);
-    const { selectedRows } = selection;
-    const timing = currentSqliteOperationTiming();
-    if (timing) {
-      timing.hydrationActiveEvents = projection.state.activeEventCount;
-      // Truncation consumed one rejected row; byte stops must not imply SQL exhaustion.
-      timing.hydrationMetadataRows = covered
-        ? undefined
-        : selectedRows.length + Number(selection.truncated);
-      timing.hydrationMetadataLimit = !covered && limits ? limits.maxEvents + 1 : undefined;
-      timing.hydrationExhausted = !covered && limits ? Number(!selection.truncated) : undefined;
-      timing.hydrationDependencyRows = undefined;
-    }
-    let { serializedBytes, truncated } = selection;
-    const contextSequences = selectedRows.map((row) => row.event_seq);
     let boundary = covered
       ? undefined
       : executeSqliteQueryTakeFirstSync(
@@ -373,10 +325,78 @@ export function createSessionTranscriptActiveContextReader(
         }
       }
     }
+    const activeMetadata = selectActiveTranscriptMetadataRows(projection.database);
+    // Stored facts classify superseded prompt checkpoints; rows without facts stay ordinary.
+    // Restart markers are not checkpoints: they retire earlier prompt overrides.
+    const checkpointNavigation =
+      /* kysely-allow-raw: fixed stored-facts navigation column joined by the metadata query. */ sql.ref<string>(
+        "facts.dependency_navigation_json",
+      );
+    const checkpointField = (path: string) =>
+      jsonPathValue(projection.database.db, checkpointNavigation, sql.lit(path));
+    const promptCheckpoint = /* kysely-allow-raw: stored dependency navigation classifies checkpoints without payload reads. */ sql<
+      number | null
+    >`CASE WHEN ${isPostgresSqlConnection(projection.database.db) ? jsonNativeFieldsValid(projection.database.db, checkpointNavigation) : sql.lit(1)}
+      THEN CASE WHEN ${checkpointField("$.customType")} = 'openclaw.system-prompt'
+        AND ${checkpointField("$.data.restart")}
+          <> ${jsonPathValue(projection.database.db, sql.lit('{"value":true}'), sql.lit("$.value"))}
+      THEN 1 END END`;
+    const boundarySeq = boundary?.seq;
+    // Actor metadata cannot classify prompt checkpoints, so rows always come from this query.
+    const metadata = iterateSqliteQuerySync(
+      projection.database.db,
+      activeMetadata
+        .select(promptCheckpoint.as("prompt_checkpoint"))
+        .where("active.session_id", "=", projection.resolved.sessionId)
+        .$if(fence !== undefined, (query) =>
+          query.where("active.event_seq", "<", fence!.beforeRawSeq),
+        )
+        .where((eb) => {
+          const eligible = eb.and([
+            eb("active.context_eligible", "=", 1),
+            ...(!limits && startPosition !== undefined
+              ? [eb("active.active_position", ">=", startPosition)]
+              : []),
+          ]);
+          return retainedPositions.length > 0
+            ? eb.or([
+                eligible,
+                eb(
+                  "active.message_position",
+                  "in",
+                  transcriptPositionSet(projection, retainedPositions),
+                ),
+              ])
+            : eligible;
+        })
+        .orderBy("active.active_position", "desc")
+        .$if(limits !== undefined, (query) => query.limit(limits!.maxEvents + 1)),
+    );
+    const selection = selectBoundedContextRows(
+      metadata,
+      headerBytes,
+      limits,
+      boundary && {
+        serialized_bytes: boundary.serialized_bytes,
+        matches: (row) => row.event_seq === boundarySeq,
+      },
+    );
+    const { selectedRows, boundaryReserved } = selection;
+    const timing = currentSqliteOperationTiming();
+    if (timing) {
+      timing.hydrationActiveEvents = projection.state.activeEventCount;
+      // Truncation consumed one rejected row; byte stops must not imply SQL exhaustion.
+      timing.hydrationMetadataRows = selectedRows.length + Number(selection.truncated);
+      timing.hydrationMetadataLimit = limits ? limits.maxEvents + 1 : undefined;
+      timing.hydrationExhausted = limits ? Number(!selection.truncated) : undefined;
+      timing.hydrationDependencyRows = undefined;
+    }
+    let { truncated } = selection;
+    const contextSequences = selectedRows.map((row) => row.event_seq);
     contextSequences.sort((left, right) => left - right);
     let injectedBoundarySeq: number | undefined;
     if (boundary && !contextSequences.includes(boundary.seq)) {
-      if (!limits || serializedBytes + boundary.serialized_bytes <= limits.maxBytes) {
+      if (!limits || boundaryReserved) {
         injectedBoundarySeq = boundary.seq;
         contextSequences.unshift(boundary.seq);
       } else {
@@ -482,6 +502,7 @@ export function createSessionTranscriptActiveContextReader(
     if (timing) {
       timing.hydrationDependencyRows = dependencyCandidates.length;
     }
+    // The fitter keeps the reserved boundary after required background payloads.
     const fitted = fitBackgroundResultDependencies(
       contextSequences.map((seq) => ({
         seq,
@@ -493,9 +514,10 @@ export function createSessionTranscriptActiveContextReader(
       dependencyCandidates,
       headerBytes,
       limits?.maxBytes,
+      boundaryReserved ? boundary?.seq : undefined,
     );
     contextSequences.splice(0, contextSequences.length, ...fitted.rows.map((row) => row.seq));
-    serializedBytes = fitted.serializedBytes;
+    const serializedBytes = fitted.serializedBytes;
     if (
       materializeEvents &&
       options.maxMaterializedBytes !== undefined &&

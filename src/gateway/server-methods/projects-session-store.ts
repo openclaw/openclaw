@@ -185,7 +185,16 @@ export async function loadProjectRecentCandidates(
   memoryStores: MemoryProjectStores,
   profileIds: ReadonlySet<string>,
 ) {
-  const durable = await projection.projectRecentCandidates(profileIds);
+  const options = { metadataOnly: true };
+  do {
+    await projection.prepareSelection(options);
+  } while (projection.needsSelectionPreparation(options));
+  // The retained broad selection owns the creator index sessions.list keeps current.
+  const durable = prepareSessionRowSelection(
+    projection,
+    {},
+    { ordered: true, metadataPrepared: true },
+  ).createdEntries(profileIds);
   const privateEntries = new Map<string, { key: string; entry: SessionEntry; agentId: string }>();
   for (const source of memoryStores) {
     for (const { sessionKey, entry } of source.entries) {

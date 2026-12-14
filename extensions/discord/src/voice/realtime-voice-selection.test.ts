@@ -282,7 +282,6 @@ defineDiscordVoiceTests(
         const replacement = lastRealtimeBridge();
         expect(replacement.session).not.toBe(original.session);
         expect(replacement.bridgeParams.instructions).toContain("Budget comes first.");
-        expect(replacement.bridgeParams.instructions).toContain("quoted conversation history");
         expect(original.session.close).toHaveBeenCalledExactlyOnceWith({ disposition: "detach" });
         expect(selectionOwner().read()).toMatchObject({ voice: "cedar" });
         expect(

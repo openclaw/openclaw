@@ -65,8 +65,10 @@ export function isSharedCodexFallbackJoinError(error: unknown): boolean {
  */
 export function rekeySharedClientEntry(
   entry: SharedCodexAppServerClientEntry,
-  key: string,
+  keyFor: (options: CodexAppServerStartOptions) => string,
+  fallback: CodexAppServerStartOptions,
 ): boolean {
+  const key = keyFor(fallback);
   const state = getSharedCodexAppServerClientState();
   if (state.clients.get(entry.key) !== entry) {
     return false;

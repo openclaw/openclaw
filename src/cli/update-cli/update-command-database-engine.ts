@@ -43,15 +43,49 @@ export async function withUpdateDatabaseEngine<T>(
     }
     throw createUpdateConfigFailure(snapshot);
   }
+  return await withConfiguredUpdateDatabaseEngine(snapshot.sourceConfig, configEnv, () =>
+    run(true),
+  );
+}
+
+async function withConfiguredUpdateDatabaseEngine<T>(
+  config: ConfigFileSnapshot["sourceConfig"],
+  env: NodeJS.ProcessEnv,
+  run: () => Promise<T>,
+): Promise<T> {
   // Candidate Doctor owns config recovery; admission only needs the authored engine choice.
   const [{ resolveDatabaseEngineSelection }, { withDatabaseEngineSelection }] = await Promise.all([
     import("../../infra/database-engine/config.js"),
     import("../../infra/database-engine/context.js"),
   ]);
-  const selection = await resolveDatabaseEngineSelection(snapshot.sourceConfig, configEnv);
+  const selection = await resolveDatabaseEngineSelection(config, env);
   return await withDatabaseEngineSelection(selection, async () => {
     const { preparePostgresPoolForUpdate } = await import("../../infra/postgres-sync/pool.js");
     await preparePostgresPoolForUpdate("openclaw update repair");
-    return await run(true);
+    return await run();
   });
+}
+
+/** Record acceptance on the shared-state owner before admitting work that can touch other stores. */
+export async function withUpdateFinishDatabaseEngines<T>(
+  env: NodeJS.ProcessEnv,
+  recordHistory: () => T,
+  finish: (recorded: T) => Promise<void>,
+): Promise<void> {
+  const { configEnv, snapshot, readFailed, sourceInvalid } =
+    await readUpdateDatabaseEngineConfig(env);
+  if (readFailed || sourceInvalid) {
+    throw createUpdateConfigFailure(snapshot);
+  }
+  const config = snapshot.sourceConfig;
+  const { resolveDatabaseFamilyEngines } = await import("../../infra/database-engine/registry.js");
+  if (resolveDatabaseFamilyEngines(config).state === "sqlite") {
+    const { withDatabaseEngineSelection } = await import("../../infra/database-engine/context.js");
+    const recorded = withDatabaseEngineSelection(
+      { effectiveEngines: resolveDatabaseFamilyEngines({}) },
+      recordHistory,
+    );
+    return await withConfiguredUpdateDatabaseEngine(config, configEnv, () => finish(recorded));
+  }
+  return await withConfiguredUpdateDatabaseEngine(config, configEnv, () => finish(recordHistory()));
 }

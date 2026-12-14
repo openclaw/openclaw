@@ -2,6 +2,8 @@ import { mapErrorCauseChain } from "@openclaw/normalization-core/error-coercion"
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { redactSensitiveText, stringifyNonErrorCause } from "../error-format.js";
 
+export const ACPX_STALE_HANDLE = "ACPX_STALE_HANDLE";
+
 export const ACP_ERROR_CODES = [
   "ACP_BACKEND_MISSING",
   "ACP_BACKEND_UNAVAILABLE",
@@ -17,6 +19,7 @@ const ACP_ERROR_CODE_SET = new Set<AcpRuntimeErrorCode>(ACP_ERROR_CODES);
 
 /** Error type used at ACP runtime boundaries so callers can preserve structured failure codes. */
 export class AcpRuntimeError extends Error {
+  static readonly sessionChangedBeforeSend = "ACP_SESSION_CHANGED_BEFORE_SEND";
   readonly code: AcpRuntimeErrorCode;
   /**
    * Backend-specific structured failure code (e.g. acpx "SESSION_RESUME_REQUIRED"),

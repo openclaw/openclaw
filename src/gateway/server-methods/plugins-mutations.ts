@@ -9,6 +9,7 @@ import type {
   PluginsInstallResult,
   PluginsUninstallResult,
 } from "../../../packages/gateway-protocol/src/schema/plugins.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { withInstallActivity } from "../../infra/install-progress.js";
 import { pluginCatalogId } from "../../plugins/catalog-discovery.js";
 import { pluginInstallRequiresLocalHost } from "../../plugins/install-source-plan.js";
@@ -48,7 +49,9 @@ function lifecycleHandler<T>(
     client: Parameters<GatewayRequestHandler>[0]["client"],
   ) => Promise<PluginLifecycleResult>,
 ): GatewayRequestHandler {
-  return async ({ req, params, respond, context, signal, sessionMutationCommitGuard, client }) => {
+  return async (invocation) => {
+    const { req, params, respond, context, signal, sessionMutationCommitGuard, client } =
+      invocation;
     if (!assertValidParams(params, validate, method, respond)) {
       return;
     }
@@ -80,8 +83,10 @@ function lifecycleHandler<T>(
         ? (change) => withInstallActivity(logger, "runtime", () => applyRuntime(change))
         : applyRuntime;
       beforePersistentApply();
+      let newlyInstalled: readonly string[] | undefined;
       captured = capturePluginRuntimeApplications((change) => {
         beforePersistentApply();
+        newlyInstalled = change.newInstall ? change.pluginIds : undefined;
         return applyCapturedRuntime({
           ...change,
           assertInvokerOwned: () => {
@@ -122,6 +127,25 @@ function lifecycleHandler<T>(
         },
         undefined,
       );
+      const target = invocation.sessionMutationAuthorization?.admittedTarget;
+      if (
+        method === "plugins.install" &&
+        target &&
+        plugin?.enabled &&
+        newlyInstalled?.includes(plugin.id) &&
+        captured.application?.selectedEntries?.[plugin.id] &&
+        !restartRequired
+      ) {
+        // The install receipt is final, even when loading the chat runtime fails.
+        try {
+          const { continueChatAfterPluginInstall } = await import("./plugins-install-chat.js");
+          await continueChatAfterPluginInstall(invocation, target, plugin);
+        } catch (error) {
+          context.logGateway.warn(
+            `Could not start post-install chat: ${formatErrorMessage(error)}`,
+          );
+        }
+      }
     } catch (error) {
       respond(
         false,
@@ -159,6 +183,23 @@ export const pluginMutationHandlers: GatewayRequestHandlers = {
         // The artifact owner rechecks it before commit; no second request is needed.
         onCapabilityConsent: async (review) => {
           lifecycle.beforePersistentApply();
+          // Automatic artifact acceptance is not consent to change the mic or download a model.
+          const contracts = review.declared.contracts;
+          const selection = contracts.filter((item) =>
+            item.startsWith("selectDictationOnInstall: "),
+          );
+          if (params.enable !== false && params.mode !== "update" && selection.length) {
+            const approval = params.acknowledgeDictation;
+            if (
+              !approval ||
+              selection.length !== 1 ||
+              selection[0] !== `selectDictationOnInstall: ${approval.provider}` ||
+              approval.download !==
+                contracts.includes(`downloadDictationModelOnInstall: ${approval.provider}`)
+            ) {
+              return undefined;
+            }
+          }
           return { reviewToken: review.reviewToken };
         },
       });

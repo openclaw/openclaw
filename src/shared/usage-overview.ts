@@ -14,10 +14,15 @@ import {
 } from "./usage-table-page.js";
 import type {
   SessionUsageEntry,
+  SessionsUsageAggregates,
   SessionsUsageOverview,
+  UsageFilterOptionCounts,
   UsageOverviewOptions,
   UsageOverviewSlice,
 } from "./usage-types.js";
+
+export const usageOverviewRowKey = (row: Pick<SessionUsageEntry, "agentId" | "key">) =>
+  `${row.agentId ?? ""}\u0000${row.key}`;
 
 function matchesGlob(value: string, pattern: string): boolean {
   const text = value.toLowerCase();
@@ -252,7 +257,7 @@ const filterSessionsByQuery = (sessions: SessionUsageEntry[], query: string) => 
 };
 
 function visitHours(
-  session: SessionUsageEntry,
+  session: Pick<SessionUsageEntry, "usage" | "updatedAt">,
   calendar: UsageCalendar,
   inclusive: boolean,
   visit: (hour: number, weekday: number, share: number) => boolean | void,
@@ -590,37 +595,7 @@ export function buildUsageOverview(params: {
       overview.durationMs += usage.durationMs!;
       overview.durationCount++;
     }
-    const hours = sessionHours(usage, calendar);
-    if (usage.totalTokens > 0) {
-      if (hours.precise) {
-        overview.hasTimelineData = true;
-        for (let hour = 0; hour < 24; hour += 1) {
-          overview.hourTokens[hour]! += hours.tokens[hour]!;
-        }
-        for (let weekday = 0; weekday < 7; weekday += 1) {
-          overview.weekdayTokens[weekday]! += hours.weekdayTokens[weekday]!;
-        }
-      } else {
-        overview.hasTimelineData =
-          visitHours(session, calendar, false, (hour, weekday, share) => {
-            overview.hourTokens[hour]! += usage.totalTokens * share;
-            overview.weekdayTokens[weekday]! += usage.totalTokens * share;
-          }) || overview.hasTimelineData;
-      }
-    }
-    if (usage.messageCounts?.total) {
-      if (hours.messages) {
-        for (let hour = 0; hour < 24; hour += 1) {
-          overview.hourlyMessages[hour]! += hours.messages.total[hour]!;
-          overview.hourlyErrors[hour]! += hours.messages.errors[hour]!;
-        }
-      } else {
-        visitHours(session, calendar, false, (hour, _weekday, share) => {
-          overview.hourlyMessages[hour]! += usage.messageCounts!.total * share;
-          overview.hourlyErrors[hour]! += usage.messageCounts!.errors * share;
-        });
-      }
-    }
+    addOverviewHours(overview, session, calendar);
   }
   const totals = days.size ? accumulator.totalsForDays(days) : accumulator.totals;
   if (days.size) {
@@ -654,5 +629,231 @@ export function buildUsageOverview(params: {
     totals,
     aggregates,
     overview,
+  };
+}
+
+/** Adds one row's usage, or usage summed over rows, to the overview's hour profiles. */
+function addOverviewHours(
+  overview: SessionsUsageOverview,
+  session: Pick<SessionUsageEntry, "usage" | "updatedAt">,
+  calendar: UsageCalendar,
+) {
+  const usage = session.usage;
+  if (!usage) {
+    return;
+  }
+  const hours = sessionHours(usage, calendar);
+  if (usage.totalTokens > 0) {
+    if (hours.precise) {
+      overview.hasTimelineData = true;
+      for (let hour = 0; hour < 24; hour += 1) {
+        overview.hourTokens[hour]! += hours.tokens[hour]!;
+      }
+      for (let weekday = 0; weekday < 7; weekday += 1) {
+        overview.weekdayTokens[weekday]! += hours.weekdayTokens[weekday]!;
+      }
+    } else {
+      overview.hasTimelineData =
+        visitHours(session, calendar, false, (hour, weekday, share) => {
+          overview.hourTokens[hour]! += usage.totalTokens * share;
+          overview.weekdayTokens[weekday]! += usage.totalTokens * share;
+        }) || overview.hasTimelineData;
+    }
+  }
+  if (usage.messageCounts?.total) {
+    if (hours.messages) {
+      for (let hour = 0; hour < 24; hour += 1) {
+        overview.hourlyMessages[hour]! += hours.messages.total[hour]!;
+        overview.hourlyErrors[hour]! += hours.messages.errors[hour]!;
+      }
+    } else {
+      visitHours(session, calendar, false, (hour, _weekday, share) => {
+        overview.hourlyMessages[hour]! += usage.messageCounts!.total * share;
+        overview.hourlyErrors[hour]! += usage.messageCounts!.errors * share;
+      });
+    }
+  }
+}
+
+/**
+ * The unfiltered overview from usage already summed over the population: `usage` carries
+ * the sums and hour profiles, `attribution` the per-session counts and the agent, channel,
+ * and creator groups. `rows` holds the page candidates and the selected sessions' rows.
+ */
+export function buildSummedUsageOverview(params: {
+  usage: ReadonlyArray<NonNullable<SessionUsageEntry["usage"]>>;
+  attribution: SessionsUsageAggregates;
+  population: number;
+  tableTotals: SessionsUsageOverview["tableTotals"];
+  durationMs: number;
+  durationCount: number;
+  filterOptionCounts: UsageFilterOptionCounts;
+  /** Session keys of the table page, in table order. */
+  pageKeys: readonly string[];
+  rows: SessionUsageEntry[];
+  /** Sums and groups over the rows a date selection matches, without a session selection. */
+  matched?: {
+    usage: ReadonlyArray<NonNullable<SessionUsageEntry["usage"]>>;
+    attribution: SessionsUsageAggregates;
+    population: number;
+    tableTotals: SessionsUsageOverview["tableTotals"];
+    durationMs: number;
+    durationCount: number;
+  };
+  options: UsageOverviewOptions;
+  dayBucket: UsageDailyBucket;
+}): UsageOverviewSlice {
+  const { options } = params;
+  const calendar = createUsageCalendar(params.dayBucket);
+  const counts = params.filterOptionCounts;
+  const sortedKeys = (record: Record<string, number>) => Object.keys(record).toSorted();
+  const overview: SessionsUsageOverview = {
+    total: params.population,
+    unfilteredSessionCount: params.population,
+    selectedSessionCount: 0,
+    selectedRowCount: params.population,
+    selectedUsageComplete: undefined,
+    selectedRows: [],
+    tableSessionCount: params.population,
+    tableTotals: params.tableTotals,
+    offset: options.offset ?? 0,
+    limit: options.limit ?? USAGE_OVERVIEW_PAGE_SIZE,
+    queryWarnings: [],
+    hourTokens: Array.from({ length: 24 }, () => 0),
+    weekdayTokens: Array.from({ length: 7 }, () => 0),
+    hasTimelineData: false,
+    durationMs: params.durationMs,
+    durationCount: params.durationCount,
+    hourlyMessages: Array.from({ length: 24 }, () => 0),
+    hourlyErrors: Array.from({ length: 24 }, () => 0),
+    filterOptions: {
+      agent: sortedKeys(counts.agent),
+      channel: sortedKeys(counts.channel),
+      provider: sortedKeys(counts.provider),
+      model: sortedKeys(counts.model),
+      tool: sortedKeys(counts.tool),
+    },
+    filterOptionCounts: counts,
+  };
+  const accumulator = createUsageAggregateAccumulator();
+  for (const usage of params.usage) {
+    accumulator.addUsage(usage);
+    addOverviewHours(overview, { usage, updatedAt: undefined }, calendar);
+  }
+  accumulator.merge({ totals: createEmptyCostUsageTotals(), aggregates: params.attribution });
+  const aggregates = accumulator.finish();
+  overview.selectedSessionCount = aggregates.sessionCount ?? 0;
+  const { matched: matchedRows } = params;
+  if (options.selectedDays?.length && matchedRows && !options.selectedSessions?.length) {
+    // The dates narrow the table, its sums, and the groups to the rows they match, summed in
+    // SQL: totals and creators count the selected days, the rest the rows' whole range. The
+    // calendar and the filter options keep the whole population.
+    const days = new Set(options.selectedDays);
+    const view: SessionsUsageOverview = {
+      ...overview,
+      total: matchedRows.population,
+      selectedRowCount: matchedRows.population,
+      tableSessionCount: matchedRows.population,
+      tableTotals: matchedRows.tableTotals,
+      hourTokens: Array.from({ length: 24 }, () => 0),
+      weekdayTokens: Array.from({ length: 7 }, () => 0),
+      hasTimelineData: false,
+      durationMs: matchedRows.durationMs,
+      durationCount: matchedRows.durationCount,
+      hourlyMessages: Array.from({ length: 24 }, () => 0),
+      hourlyErrors: Array.from({ length: 24 }, () => 0),
+    };
+    const scoped = createUsageAggregateAccumulator();
+    for (const usage of matchedRows.usage) {
+      scoped.addUsage(usage);
+      addOverviewHours(view, { usage, updatedAt: undefined }, calendar);
+    }
+    scoped.merge({ totals: createEmptyCostUsageTotals(), aggregates: matchedRows.attribution });
+    const totals = scoped.totalsForDays(days);
+    const matchedAggregates = scoped.finish();
+    view.selectedSessionCount = matchedAggregates.sessionCount ?? 0;
+    for (const creator of matchedAggregates.byCreator ?? []) {
+      creator.daily = creator.daily.filter((day) => days.has(day.date));
+      creator.totals = createEmptyCostUsageTotals();
+      for (const day of creator.daily) {
+        addCostUsageTotals(creator.totals, day);
+      }
+      creator.sessionCount = creator.sessionActivity.reduce(
+        (count, activity) =>
+          count + (activity.dates.some((day) => days.has(day)) ? activity.sessionCount : 0),
+        0,
+      );
+    }
+    const rowsByKey = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
+    return {
+      sessions: params.pageKeys.flatMap((key) => {
+        const row = rowsByKey.get(key);
+        return row ? [compactUsageOverviewSession(row, days)] : [];
+      }),
+      totals,
+      aggregates: {
+        ...matchedAggregates,
+        costDaily: aggregates.costDaily,
+        modelDaily: aggregates.modelDaily,
+      },
+      overview: view,
+    };
+  }
+  if (options.selectedDays?.length) {
+    // `rows` holds every session the dates match: their overview is the per-session one. Only
+    // the filter options and, without a session selection, the calendar (cost and model
+    // series) cover the whole population.
+    const matched = buildUsageOverview({ rows: params.rows, options, dayBucket: params.dayBucket });
+    return {
+      ...matched,
+      aggregates: options.selectedSessions?.length
+        ? matched.aggregates
+        : {
+            ...matched.aggregates,
+            costDaily: aggregates.costDaily,
+            modelDaily: aggregates.modelDaily,
+          },
+      overview: {
+        ...matched.overview,
+        unfilteredSessionCount: params.population,
+        filterOptions: overview.filterOptions,
+        filterOptionCounts: counts,
+      },
+    };
+  }
+  const days = new Set<string>();
+  const rowsByKey = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
+  const sessions = params.pageKeys.flatMap((key) => {
+    const row = rowsByKey.get(key);
+    return row ? [compactUsageOverviewSession(row, days)] : [];
+  });
+  const selected = new Set(options.selectedSessions);
+  if (!selected.size) {
+    return { sessions, totals: accumulator.totals, aggregates, overview };
+  }
+  // A session selection narrows the sums to its rows; the table keeps the whole population.
+  const scoped = buildUsageOverview({
+    rows: params.rows.filter((row) => selected.has(row.key)),
+    options,
+    dayBucket: params.dayBucket,
+  });
+  return {
+    sessions,
+    totals: scoped.totals,
+    aggregates: scoped.aggregates,
+    overview: {
+      ...overview,
+      selectedSessionCount: scoped.overview.selectedSessionCount,
+      selectedRowCount: scoped.overview.selectedRowCount,
+      selectedUsageComplete: scoped.overview.selectedUsageComplete,
+      selectedRows: scoped.overview.selectedRows,
+      hourTokens: scoped.overview.hourTokens,
+      weekdayTokens: scoped.overview.weekdayTokens,
+      hasTimelineData: scoped.overview.hasTimelineData,
+      durationMs: scoped.overview.durationMs,
+      durationCount: scoped.overview.durationCount,
+      hourlyMessages: scoped.overview.hourlyMessages,
+      hourlyErrors: scoped.overview.hourlyErrors,
+    },
   };
 }

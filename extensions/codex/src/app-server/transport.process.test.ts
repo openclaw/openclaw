@@ -259,7 +259,11 @@ process.stdin.on("end", () => process.exit(0));
         ...quiescing,
         [stoppedRoot, { ...stoppedSentinel, ppid: 1, pgid: stoppedSentinel.pgid + 1 }],
       ],
-      "root-resumed": [...repeat(runningTree, 4), ...repeat(rootStoppedTree), stoppedTree],
+      "root-resumed": [
+        ...repeat(runningTree, process.platform === "linux" ? 32 : 4),
+        ...repeat(rootStoppedTree),
+        stoppedTree,
+      ],
       traced: [...quiescing, [stoppedRoot, { ...stoppedSentinel, state: "t" }]],
       uninterruptible: [...repeat(runningTree), ...repeat(blockedTree)],
       "unconfirmed-termination": [...repeat(runningTree), ...repeat(blockedTree)],

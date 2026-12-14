@@ -1,5 +1,6 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import {
+  formatSharedInstallGatewayFailure,
   formatUpdateFailureFact,
   selectUpdateFailureReportSteps,
 } from "./update-failure-facts-format.js";
@@ -66,23 +67,34 @@ const UPDATE_RUN_DETAILS =
 const PLUGIN_RETRY_FACT = "plugin-maintenance-retry";
 
 /** Keep generated advice in its own bounded ledger field, never in plugin output. */
-export function createPluginMaintenanceRetry(action: "update" | "reload", ids: readonly unknown[]) {
+export function createPluginMaintenanceRetry(
+  action: "update" | "reload",
+  ids: readonly unknown[],
+  consent = false,
+) {
   const prefix = `openclaw plugins ${action}`;
   const reload = action === "reload";
-  const format = (command: string) => `Run \`${command}\` to retry${reload ? " activation" : ""}.`;
-  const safeIds =
-    ids.length > 0 &&
-    ids.every(
-      (id) =>
-        typeof id === "string" &&
-        /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id),
-    );
-  let command = safeIds ? `${prefix} ${ids.join(" ")}` : "";
-  let message = format(command);
+  // The plain update command shows the widened capabilities and asks before applying them.
+  const format = (command: string, plugins: string) =>
+    consent
+      ? `${plugins} new permissions: run \`${command}\` to review and approve.`
+      : `Run \`${command}\` to retry${reload ? " activation" : ""}.`;
+  const safeIds = ids.filter(
+    (id): id is string =>
+      typeof id === "string" &&
+      /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id),
+  );
+  let command = ids.length > 0 && safeIds.length === ids.length ? `${prefix} ${ids.join(" ")}` : "";
+  let message = format(
+    command,
+    `${new Intl.ListFormat("en", { type: "conjunction" }).format(safeIds)} ${safeIds.length === 1 ? "wants" : "want"}`,
+  );
   // The failure fact has its own 200-character cap. Never truncate a command or emit an unsafe ID.
   if (!command || message.length > 200) {
     command = `${prefix} ${reload ? "--help" : "--all"}`;
-    message = reload ? `Run \`${command}\` for reload options.` : format(command);
+    message = reload
+      ? `Run \`${command}\` for reload options.`
+      : format(command, "Some plugins want");
   }
   return { command, fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
 }
@@ -202,6 +214,7 @@ export function renderUpdateRunSummary(
           : keptServing && run.verification.serviceRunning
             ? run.verification.runningVersion
             : undefined);
+    const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
     const stepName = failedStep ? ` Failed step: ${failedStep.step}.` : "";
     return [
       headline,
@@ -212,10 +225,14 @@ export function renderUpdateRunSummary(
               : `The previous version (${serving}) is still serving.`,
           ]
         : []),
-      `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE} (${reason}).${detail ? ` ${detail}` : ""}${stepName}`,
-      run.origin?.nextAction && !options.manualCommand
-        ? `Next: ${run.origin.nextAction.replace(/\s+/gu, " ")}`
-        : nextStep,
+      sharedGatewayBlocker
+        ? `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}. ${sharedGatewayBlocker}`
+        : `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE} (${reason}).${detail ? ` ${detail}` : ""}${stepName}`,
+      sharedGatewayBlocker && !options.manualCommand
+        ? UPDATE_RUN_DETAILS
+        : run.origin?.nextAction && !options.manualCommand
+          ? `Next: ${run.origin.nextAction.replace(/\s+/gu, " ")}`
+          : nextStep,
     ].join("\n");
   }
   const repaired = run.steps
@@ -281,8 +298,9 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
         )) &&
       [...FAILED_PHASE_DESCRIPTIONS.values(), UNKNOWN_FAILED_PHASE].some(
         (description) =>
-          failure.startsWith(`${operation} failed ${description} (`) &&
-          /\)\.(?: .+)?$/u.test(failure),
+          (failure.startsWith(`${operation} failed ${description} (`) &&
+            /\)\.(?: .+)?$/u.test(failure)) ||
+          failure.startsWith(`${operation} failed ${description}. `),
       )
     ) {
       return true;

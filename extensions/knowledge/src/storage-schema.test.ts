@@ -88,6 +88,8 @@ it.each([1, 2, 3, 4, 5])(
     expect(after.tables).toStrictEqual([
       "attachment_chunks",
       "attachment_uploads",
+      "claim_git_originals_v1",
+      "claim_publications_v1",
       "git_files",
       "git_jobs",
       "history",
@@ -100,6 +102,7 @@ it.each([1, 2, 3, 4, 5])(
       "observations",
       "recent_records_v1",
       "recent_requests_v1",
+      "scribe_checkpoints_v1",
       "session_activity",
     ]);
   },

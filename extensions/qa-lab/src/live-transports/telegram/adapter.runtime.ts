@@ -582,6 +582,7 @@ export async function createTelegramQaTransportAdapter(
           participantAliases: participants.map((participant) => participant.alias),
           forumTopicId: credential.forumTopicId,
         },
+        readTelegramBotApiMessageWrites: () => activeApiProxy?.messageWriteStatuses(),
         readTelegramMessages: (replyToId?: string) => {
           assertTransportHealthy();
           return ledger.readUpdates(replyToId);

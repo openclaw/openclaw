@@ -68,9 +68,6 @@ export function createWorktreeGcPrefilter() {
     if (state.kind === "live" || state.kind === "foreign") {
       return "worktree has a live or foreign lock";
     }
-    if (entry?.branch !== undefined && entry.branch !== `refs/heads/${record.branch}`) {
-      return "branch-moved";
-    }
     return undefined;
   };
 }

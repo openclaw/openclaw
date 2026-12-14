@@ -105,6 +105,9 @@ it("reads remote skill status, cards and binary requirements through the workspa
         ],
       },
     });
+    expect((await call("skills.status", { projection: "names" })).response).toEqual({
+      skills: [{ name: "available" }, { name: "installer" }, { name: "missing" }],
+    });
     expect(JSON.stringify(status.response)).not.toContain("# Remote card");
     expect(await call("skills.skillCard", { skillKey: "available" })).toMatchObject({
       ok: true,

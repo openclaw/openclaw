@@ -14,14 +14,18 @@ export type PluginInstallUpdate = PluginInstallRecord & { pluginId: string };
 
 export { buildNpmResolutionFields as buildNpmResolutionInstallFields } from "../infra/npm-registry-spec.js";
 
+export const PLUGIN_INSTALL_TIMESTAMP_KEYS = [
+  "resolvedAt",
+  "installedAt",
+  "acceptedSurfaceAt",
+] as const satisfies readonly (keyof PluginInstallRecord)[];
+
+const UNSET_PLUGIN_INSTALL_TIMESTAMPS = Object.fromEntries(
+  PLUGIN_INSTALL_TIMESTAMP_KEYS.map((key) => [key, undefined]),
+);
+
 export const artifactKey = (record: PluginInstallRecord | undefined) =>
-  record &&
-  hashStableJson({
-    ...record,
-    resolvedAt: undefined,
-    installedAt: undefined,
-    acceptedSurfaceAt: undefined,
-  });
+  record && hashStableJson({ ...record, ...UNSET_PLUGIN_INSTALL_TIMESTAMPS });
 
 type NpmInstallPathRecord = Pick<PluginInstallRecord, "source" | "installPath">;
 

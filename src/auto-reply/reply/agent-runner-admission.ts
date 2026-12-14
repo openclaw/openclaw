@@ -14,10 +14,12 @@ import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
+import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
@@ -156,12 +158,25 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
       deferredLifecycle,
       scheduledMessageActionTurnCapability: cronAdmission?.messageActionTurnCapability,
       async close() {
+        const trace = {
+          config: params.followupRun.run.config,
+          attributes: { runId },
+          omitErrorMessage: true,
+        };
         try {
-          await deferredLifecycle.complete();
-        } finally {
-          await drainAgentRunTerminalWrites(preparedRunAdmission.operationalRunInstance).finally(
-            closeAdmission,
+          markReplyRunStep(params.replyOperation, "deferred-lifecycle");
+          await measureDiagnosticsTimelineSpan(
+            "reply.execution_close.deferred_lifecycle",
+            () => deferredLifecycle.complete(),
+            trace,
           );
+        } finally {
+          markReplyRunStep(params.replyOperation, "terminal-writes");
+          await measureDiagnosticsTimelineSpan(
+            "reply.execution_close.terminal_writes",
+            () => drainAgentRunTerminalWrites(preparedRunAdmission.operationalRunInstance),
+            trace,
+          ).finally(closeAdmission);
         }
       },
     };

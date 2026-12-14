@@ -30,7 +30,7 @@ import type {
 } from "../../plugins/session-catalog.js";
 import { truncateSanitizedExternalContent } from "../../security/external-content.js";
 import { recordSessionStateEventAsync } from "../../sessions/session-state-events.js";
-import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import { ADMIN_SCOPE, authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import {
@@ -41,6 +41,7 @@ import { resolveOperatorSessionCreation } from "../session-creation-provenance.j
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { buildModelsListResult } from "./models-list-result.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
 import type { SessionMutationAuthorization } from "./shared-types.js";
@@ -487,6 +488,8 @@ export async function copySessionCatalogToGateway(params: {
       }),
     ...(model.preferredModel ? { model: model.preferredModel } : {}),
     ...(params.client?.connect ? { requestingOperatorScopes: params.clientScopes } : {}),
+    callerCanConsentToNativeRuntime:
+      params.clientScopes.includes(ADMIN_SCOPE) && !isSyntheticGatewayCaller(params.client),
     ...(params.client?.authenticatedUserProfile
       ? { requestingOperatorProfileId: params.client.authenticatedUserProfile.profileId }
       : {}),

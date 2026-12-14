@@ -222,6 +222,7 @@ export type WorkerAdmissionScope = {
   port: MessagePort;
   owner: SqliteWorkerOperationContext;
   active: boolean;
+  schemaMaintenancePath?: string;
 };
 // Source brokers and built plugin backends can load separate module copies in
 // one Worker. Share the carrier, while each operation still owns its private port.

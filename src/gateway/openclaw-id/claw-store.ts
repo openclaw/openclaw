@@ -109,7 +109,13 @@ export type InviteReport = {
   resolution?: "approved" | "denied" | "expired";
   resolved_at?: number;
   /** Owner-selected local profile; never part of a signed cap or Discovery publication. */
-  existingProfile?: { id: string; displayName: string | null; fallbackReason?: string };
+  existingProfile?: {
+    id: string;
+    displayName: string | null;
+    fallbackReason?: string;
+    /** The Gateway created this unlinked profile for the invite. */
+    placeholder?: true;
+  };
 };
 
 /** Refuses recovery if an awaited lookup belongs to a root or binding that has since changed. */
@@ -319,11 +325,13 @@ export async function writeStoredClaw(
   record: StoredClaw,
   assertCurrent?: () => void,
   roles: readonly PreparedMemberRole[] = [],
+  onCommitted?: () => void,
 ): Promise<void> {
   const store = openStore();
   const entries = new Map(Object.entries(clawStoreRows(record)));
   if (!roles.length) {
     await store.replace(entries, assertCurrent);
+    onCommitted?.();
     return;
   }
   const { setCanonicalUserProfileRolesWithCoreState } =
@@ -331,26 +339,20 @@ export async function writeStoredClaw(
   // A merged profile can hold several member accounts. Settle its actual
   // committed role transition once, even when import prepared both.
   const publications = new Map(roles.map((role) => [role.assignment.profileId, role]));
-  try {
-    await setCanonicalUserProfileRolesWithCoreState(
-      store.prepare(entries),
-      roles.map((role) => role.assignment),
-      {
-        assertCurrent: () => {
-          assertCurrent?.();
-          for (const role of roles) {
-            role.assertCurrent();
-          }
-        },
-        onCommitted: (profileId) => {
-          publications.get(profileId)?.onCommitted(profileId);
-        },
-        onRoleChanged: (change) => {
-          publications.get(change.profileId)?.onRoleChanged(change);
-        },
+  await setCanonicalUserProfileRolesWithCoreState(
+    store.prepare(entries),
+    roles.map((role) => role.assignment),
+    {
+      onCommitted,
+      assertCurrent: () => {
+        assertCurrent?.();
+        for (const role of roles) {
+          role.assertCurrent();
+        }
       },
-    );
-  } finally {
-    await Promise.all([...publications.values()].map((role) => role.settle()));
-  }
+      onRoleCommitted: (change) => {
+        publications.get(change.profileId)?.onRoleCommitted(change);
+      },
+    },
+  );
 }

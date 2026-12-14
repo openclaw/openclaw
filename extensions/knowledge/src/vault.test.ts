@@ -118,6 +118,24 @@ it("file symlinks and path traversal are not followed", async () => {
   expect(data.issues.some((i) => i.code === "invalid-evidence")).toBeTruthy();
   expect(data.records.some((r) => r.path === "notes/secret.md")).toBe(false);
 });
+
+it("reuses a verified catalog through an alias of the vault's parent directory", async () => {
+  const base = tempDirs.make("knowledge-parent-alias-");
+  const physical = path.join(base, "physical");
+  const alias = path.join(base, "alias");
+  await mkdir(path.join(physical, "vault"), { recursive: true });
+  await symlink(physical, alias, "junction");
+  const vault = new SampleVault(
+    path.join(alias, "vault"),
+    { visibility: "sample" },
+    false,
+    undefined,
+    {},
+  );
+  const catalog = await vault.scan();
+  expect(await vault.scan()).toBe(catalog);
+});
+
 it("duplicate keys, unknown scope, YAML alias expansion and oversize records are diagnosed", async () => {
   const { root, vault } = await fixture();
   const original = await readFile(path.join(root, "people/alex-rivera.md"), "utf8");

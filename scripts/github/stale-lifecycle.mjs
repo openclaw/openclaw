@@ -135,7 +135,7 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
     return result("preserve", "changed-during-observation");
   }
   const protectedReason =
-    cheapProtection(pr) ||
+    cheapProtection(pr, "stale") ||
     snapshot.ownershipProtection ||
     securityProtection(comments, pr) ||
     snapshot.historyProtection ||
@@ -552,7 +552,8 @@ export async function runStaleLifecycle({
     ? items
     : items.filter(
         (pr) =>
-          !cheapProtection(pr) && now() >= time(pr.created_at) + policyFor(pr).inactiveDays * DAY,
+          !cheapProtection(pr, "stale") &&
+          now() >= time(pr.created_at) + policyFor(pr).inactiveDays * DAY,
       );
   const slice = selectScanSlice(candidates, checkpoint, exact ? targets.length : detailLimit);
   const decisions = [];

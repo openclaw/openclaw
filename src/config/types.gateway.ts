@@ -86,6 +86,11 @@ export type GatewayPortalIngressConfig = NonNullable<
   NonNullable<GatewayConfigInput["portals"]>["ingress"]
 >;
 
+/** Gateway-host portals the Gateway opens at startup, keyed by stable name. */
+export type GatewayPortalPermanentConfig = NonNullable<
+  NonNullable<GatewayConfigInput["portals"]>["permanent"]
+>;
+
 export type GatewayRemoteConfig = NonNullable<GatewayConfigInput["remote"]>;
 
 /** Gateway config reload strategy for managed installs. */

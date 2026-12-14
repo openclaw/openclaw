@@ -14,8 +14,8 @@ import {
 } from "./crabbox-worker-node-enrollment.test-support.js";
 
 const require = createRequire(import.meta.url);
-const archive = Buffer.from("verified worker archive".repeat(3));
-const runtimeArchive = Buffer.from("verified runtime archive".repeat(3));
+const archive = Buffer.from("verified worker archive".repeat(12));
+const runtimeArchive = Buffer.from("verified runtime archive".repeat(12));
 const workerToken = "Bearer synthetic-worker-archive-token";
 const runtimeToken = "Bearer synthetic-bootstrap-token";
 const resumedRange = `bytes=${Math.floor(archive.length * 0.4)}-`;
@@ -502,16 +502,13 @@ describe("bootstrap artifact download retries", () => {
   );
 
   it.each(["headers", "body"] as const)(
-    "retries a stalled %s attempt after two idle minutes, retaining received bytes",
+    "retries a stalled %s attempt after 15 idle seconds, retaining received bytes",
     async (stall) => {
       const result = await download([{ durationMs: 5 * 60_000, stall }, "success"]);
       expectDownload(result, 0, {
-        elapsedMs: 2 * 60_000 + 250,
+        elapsedMs: 15_000 + 250,
         requests: [workerToken, workerToken],
-        ranges: [
-          undefined,
-          stall === "body" ? `bytes=${Math.floor(archive.length * 0.4)}-` : undefined,
-        ],
+        ranges: [undefined, stall === "body" ? resumedRange : undefined],
         aborted: [workerToken],
       });
       expect(result.output).toContain(

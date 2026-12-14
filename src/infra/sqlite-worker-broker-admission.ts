@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { serialize } from "node:v8";
 import { getChildLogger } from "../logging/logger.js";
+import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
 import { INCOGNITO_AGENT_SQLITE_BASENAME } from "../state/openclaw-agent-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
@@ -131,6 +132,10 @@ export function captureSqliteWorkerOpen(
   assertCurrent?: () => void,
   custody: SqliteWorkerOpenCustody = {},
 ): PreparedSqliteWorkerOpen {
+  validateSqliteWorkerModuleUrl(options.moduleUrl);
+  const capturedModule = pluginInstanceInvocation
+    .getStore()
+    ?.instance.resolveModuleSource?.(fileURLToPath(options.moduleUrl));
   const { createAdmission, preparation, retireIdle, ...native } = custody;
   const inCaller = AsyncLocalStorage.snapshot();
   const ownedAdmission = options.admission;
@@ -188,7 +193,7 @@ export function captureSqliteWorkerOpen(
           },
         }
       : {}),
-    moduleUrl: new URL(options.moduleUrl),
+    moduleUrl: capturedModule ? pathToFileURL(capturedModule) : new URL(options.moduleUrl),
     databasePath,
     input: serialize(options.input),
     existingOnly: options.existingOnly === true,
@@ -203,7 +208,6 @@ function validateSqliteWorkerModuleUrl(moduleUrl: URL): void {
 }
 
 export async function prepareSqliteWorkerDatabaseAdmission(options: PreparedSqliteWorkerOpen) {
-  validateSqliteWorkerModuleUrl(options.moduleUrl);
   const databasePath = path.resolve(options.databasePath);
   const inputHash = createHash("sha256").update(options.input).digest("hex");
   const identity = await prepareSqliteDatabaseAdmissionAsync({

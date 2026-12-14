@@ -5,6 +5,7 @@ import type { BrowserBatchAbort, BrowserBatchActionResult } from "./client-actio
 import type { BrowserActRequest } from "./client-actions.types.js";
 import type { BrowserDownloadResult } from "./download-types.js";
 import { assertBrowserNavigationResultAllowed } from "./navigation-guard.js";
+import { filterObservedBrowserState } from "./pw-observation-policy.js";
 import { pageTargetInfo } from "./pw-session-connection.js";
 import {
   beginActionDownloadCaptureOnPage,
@@ -266,7 +267,10 @@ export async function runActionExecution<T extends Record<string, unknown>>(
     if (isBrowserObservedDialogBlockedError(failure)) {
       return await withOperationTarget({
         blockedByDialog: true as const,
-        browserState: failure.browserState,
+        browserState: await filterObservedBrowserState(failure.browserState, {
+          ...navigationPolicy,
+          signal: opts.signal,
+        }),
       });
     }
     if (

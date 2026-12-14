@@ -401,23 +401,27 @@ async function listMemoryWorkspacePublicArtifacts(params: {
       contentType,
     });
   };
-  const workspaceEntries = new Set(
-    (await fs.readdir(params.workspaceDir, { withFileTypes: true }).catch(() => []))
-      .filter((entry) => entry.isFile())
-      .map((entry) => entry.name),
-  );
+  const workspaceEntries = await fs
+    .readdir(params.workspaceDir, { withFileTypes: true })
+    .catch(() => []);
 
-  if (workspaceEntries.has("MEMORY.md")) {
+  if (workspaceEntries.some((entry) => entry.name === "MEMORY.md" && entry.isFile())) {
     const absolutePath = path.join(params.workspaceDir, "MEMORY.md");
     addArtifact("memory-root", "MEMORY.md", absolutePath);
   }
 
   const memoryDir = path.join(params.workspaceDir, "memory");
-  const memoryFiles = await walkDirectory(memoryDir, {
-    symlinks: "skip",
-    include: (entry) => entry.kind === "file" && entry.name.endsWith(".md"),
-  });
-  for (const { path: absolutePath } of memoryFiles.entries.toSorted((left, right) =>
+  const memoryFiles = workspaceEntries.some(
+    (entry) => entry.name === "memory" && entry.isDirectory(),
+  )
+    ? (
+        await walkDirectory(memoryDir, {
+          symlinks: "skip",
+          include: (entry) => entry.kind === "file" && entry.name.endsWith(".md"),
+        })
+      ).entries
+    : [];
+  for (const { path: absolutePath } of memoryFiles.toSorted((left, right) =>
     left.path.localeCompare(right.path),
   )) {
     const relativePath = path.relative(params.workspaceDir, absolutePath).replace(/\\/g, "/");

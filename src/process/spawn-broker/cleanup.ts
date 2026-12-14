@@ -17,6 +17,7 @@ import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../supervisor/cancellation-policy.js
 import {
   isOwnProcfs,
   isOwnProcfsAsync,
+  readLiveProcessGroups,
   readProcessGroupMembers,
   readLinuxProcessGroupMembersAsync,
   readLinuxProcessGroupMemberAsync,
@@ -30,8 +31,14 @@ export type BrokerChildGroupIdentity = {
   isLeaderAlive?: () => boolean;
 };
 
-/** Once the original group is absent or its leader identity changes, never signal its number again. */
-export function isBrokerChildGroupAlive(identity: BrokerChildGroupIdentity): boolean {
+/**
+ * Once the original group is absent or its leader identity changes, never signal its number again.
+ * A caller checking many groups passes one shared census as `liveGroups`.
+ */
+export function isBrokerChildGroupAlive(
+  identity: BrokerChildGroupIdentity,
+  liveGroups: () => ReadonlySet<number> | undefined = readLiveProcessGroups,
+): boolean {
   if (isProcessGroupGone(identity.pid)) {
     return false;
   }
@@ -43,6 +50,11 @@ export function isBrokerChildGroupAlive(identity: BrokerChildGroupIdentity): boo
     }
     // After the native exit, a live positive PID can only be a replacement.
     if (!isPidDefinitelyDead(identity.pid)) {
+      return false;
+    }
+    // Zombies keep a group alive for kill(-pgid, 0); under a PID 1 that never reaps
+    // orphans they would hold this custody until the broker restarts.
+    if (liveGroups()?.has(identity.pid) === false) {
       return false;
     }
     return identity.startedAt === null || current === null || current === identity.startedAt;
@@ -194,9 +206,13 @@ async function signalRevalidatedGroupMembersAsync(
   return identities.size;
 }
 
-function terminateRetainedBrokerChildGroup(identity: BrokerChildGroupIdentity) {
+export function terminateRetainedProcessGroup(
+  identity: BrokerChildGroupIdentity,
+  initialSignal: "SIGTERM" | "SIGKILL" = "SIGTERM",
+) {
   let retired = false;
   let forced = false;
+  let delivered = false;
   let signalError: unknown;
   // Once the host denies a group signal, members are signaled one by one on every tick.
   let denied: unknown;
@@ -223,6 +239,7 @@ function terminateRetainedBrokerChildGroup(identity: BrokerChildGroupIdentity) {
     phase = value;
     try {
       process.kill(-identity.pid, value);
+      delivered = true;
     } catch (error) {
       if (isDeniedProcessGroupProbe(error, value)) {
         denied = error;
@@ -245,7 +262,8 @@ function terminateRetainedBrokerChildGroup(identity: BrokerChildGroupIdentity) {
     const graceEndsAt = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
     const deadline = graceEndsAt + 2000;
     try {
-      signal("SIGTERM");
+      signal(initialSignal);
+      forced = initialSignal === "SIGKILL";
       for (;;) {
         if (retired || !isBrokerChildGroupAlive(identity)) {
           break;
@@ -270,7 +288,13 @@ function terminateRetainedBrokerChildGroup(identity: BrokerChildGroupIdentity) {
       retired = true;
     }
   })();
-  return { force, settled };
+  return {
+    force,
+    settled,
+    get signaled() {
+      return delivered || signaled.size > 0;
+    },
+  };
 }
 
 /** Preserve a lost broker's tree cleanup across host restart and process exit. */
@@ -283,7 +307,7 @@ export function terminateLostBrokerChild(
     if (groupIdentity.pid !== pid) {
       throw new SpawnBrokerError("Spawn broker cleanup identity changed");
     }
-    return terminateRetainedBrokerChildGroup(groupIdentity);
+    return terminateRetainedProcessGroup(groupIdentity);
   }
   const termination = killProcessTree(pid, { detached, graceMs: GRACEFUL_CANCEL_TIMEOUT_MS });
   const deadline = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS + 2000;

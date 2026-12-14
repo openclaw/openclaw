@@ -2,15 +2,18 @@
 import type { ProviderRefusalReview } from "@openclaw/llm-core/diagnostics";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { AgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type {
   CliSessionBinding,
   SessionContextBudgetStatus,
   SessionSystemPromptReport,
 } from "../../config/sessions/types.js";
+import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
 import type { AgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agent-terminal-snapshot.js";
+import type { FailoverReason } from "../failover/signal.js";
 import type { FallbackAttempt } from "../model-fallback.types.js";
 import type { ReplyExpectation } from "../reply-completion.js";
 import type { AgentRuntimeCredentialSource } from "../runtime-plan/credential-source.types.js";
@@ -18,6 +21,13 @@ import type { NormalizedUsage } from "../usage.js";
 
 export type EmbeddedAgentMeta = {
   sessionId: string;
+  requestedFastMode?: FastMode;
+  cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
+  cyberAccessProgramFallback?: AccessProgramFallback;
+  cyberAccessProgramRepair?: {
+    previous: "standard" | "daybreak_blue" | "daybreak_red";
+    program: "standard" | "daybreak_blue" | "daybreak_red";
+  };
   sessionFile?: string;
   provider: string;
   model: string;
@@ -39,6 +49,7 @@ export type EmbeddedAgentMeta = {
   runtimeModelSelection?: ProviderModelRef;
   /** Redacted credential source selected for the terminal physical model attempt. */
   credentialSource?: AgentRuntimeCredentialSource;
+  authProfileIdHash?: string;
   fallbackAttempts?: FallbackAttempt[];
   cliSessionBinding?: CliSessionBinding;
   clearCliSessionBinding?: boolean;
@@ -62,6 +73,8 @@ export type EmbeddedAgentMeta = {
   usage?: NormalizedUsage;
   /** Terminal cumulative usage for turn-level diagnostics and persisted CLI transcript accounting. */
   diagnosticUsage?: NormalizedUsage;
+  /** The hidden accounting write's terminal outcome; neither outcome is a delivery receipt. */
+  cliUsageWrite?: "recorded" | "blocked";
   /**
    * Usage from the last individual API call (not accumulated across tool-use
    * loops or compaction retries). Used for context-window utilization display
@@ -70,6 +83,7 @@ export type EmbeddedAgentMeta = {
    * actual context size.
    */
   lastCallUsage?: NormalizedUsage;
+  promptCacheExpiresAt?: number;
   contextBudgetStatus?: SessionContextBudgetStatus;
   /**
    * True when code mode owned the model tool surface for this run. Config
@@ -98,6 +112,7 @@ export type EmbeddedAgentMeta = {
 export type TraceAttempt = {
   provider: string;
   model: string;
+  authProfileIdHash?: string;
   result:
     | "success"
     | "timeout"
@@ -196,7 +211,6 @@ export type EmbeddedAgentRunMeta = {
     kind:
       | "context_overflow"
       | "compaction_failure"
-      | "compaction_replay_refresh_required"
       | "role_ordering"
       | "image_size"
       | "retry_limit"
@@ -204,10 +218,13 @@ export type EmbeddedAgentRunMeta = {
       | "hook_block";
     message: string;
     code?: string;
+    reason?: FailoverReason;
+    rateLimitResetAt?: number;
     /** True only when model fallback can retry this terminal error without repeating side effects. */
     fallbackSafe?: boolean;
     /** True when the payload includes a trusted structured terminal tool summary. */
     terminalPresentation?: boolean;
+    notice?: string;
   };
   failureSignal?: EmbeddedRunFailureSignal;
   /** Bounded, sanitized unresolved Code Mode failure for operator diagnostics. */

@@ -667,7 +667,6 @@ it.each(["root admission", "wrong generation"] as const)(
       }
       await upsertSessionEntryCore(target, { sessionId: SESSION.sessionId, updatedAt: 1 });
       const committer = createWorkerTranscriptCommitter({
-        getConfig: () => ({ session: { store: target.storePath } }),
         store: createWorkerTranscriptCommitStore({ database }),
       });
       const userText = "Keep this example\nMEDIA:./user.png";

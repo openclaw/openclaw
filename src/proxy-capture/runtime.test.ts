@@ -239,7 +239,8 @@ it("masks a short request credential in both bodies and headers only for that ex
     ["ordinary", { Accept: "mint" }],
   ] as const) {
     captureHttp({
-      url: "http://localhost/api/chat",
+      url: "http://localhost/api/mint?route=mint",
+      meta: { route: "local-mint", attempts: 1 },
       method: "POST",
       flowId,
       requestHeaders: {
@@ -266,6 +267,13 @@ it("masks a short request credential in both bodies and headers only for that ex
       "X-Trace-Id": `trace ${value}`,
       "Content-Type": `text/plain; id=${value}`,
     });
+    for (const event of captured) {
+      expect(event.path).toBe(`/api/${value}?route=${value}`);
+      expect(JSON.parse(String(event.metaJson))).toMatchObject({
+        route: `local-${value}`,
+        attempts: 1,
+      });
+    }
     expect(request?.contentType).toBe(`text/plain; id=${value}`);
     expect(JSON.parse(String(response?.headersJson))).toEqual({
       "x-backend-note": `bad key ${value}`,
@@ -275,6 +283,21 @@ it("masks a short request credential in both bodies and headers only for that ex
     expect(captured.map((event) => event.dataText)).toEqual(
       Array(2).fill(body.replace("mint", value)),
     );
+  }
+});
+
+it("redacts only stored URL fields, including values spanning path segments", async () => {
+  captureHttp({
+    url: "https://api.example/orders/north/west?keep=%2f",
+    method: "GET",
+    requestHeaders: { Cookie: "flag=t; region=north/west" },
+    response: new Response("ok"),
+  });
+  await vi.waitFor(() =>
+    expect(events.map((event) => event.kind)).toEqual(["request", "response"]),
+  );
+  for (const event of events) {
+    expect(event).toMatchObject({ host: "api.example", path: "/orders/***?keep=%2f" });
   }
 });
 

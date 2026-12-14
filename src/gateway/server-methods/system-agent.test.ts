@@ -826,7 +826,11 @@ describe("openclaw.chat", () => {
     );
     const invoke = async (params: Record<string, unknown>) => {
       const { calls, respond } = makeRespond();
-      await systemAgentHandler("openclaw.chat.history")({ params, respond } as never);
+      await systemAgentHandler("openclaw.chat.history")({
+        req: { type: "req", id: "system-agent-history", method: "openclaw.chat.history" },
+        params,
+        respond,
+      } as never);
       return calls[0];
     };
 
@@ -846,6 +850,7 @@ describe("openclaw.chat", () => {
     transcriptStoreMocks.readTranscriptTailAsync.mockReturnValueOnce(read.promise);
     const { calls, respond } = makeRespond();
     const pending = systemAgentHandler("openclaw.chat.history")({
+      req: { type: "req", id: "system-agent-history-read", method: "openclaw.chat.history" },
       params: {},
       respond,
     } as never);
