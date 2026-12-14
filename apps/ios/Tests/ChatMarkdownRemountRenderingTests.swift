@@ -105,6 +105,33 @@ final class ChatMarkdownRemountRenderingTests: XCTestCase {
         XCTAssertGreaterThan(try check(appearance).count, narrow.count, "The long code line must wrap")
     }
 
+    func testWideDisplayEquationStartsAtItsFirstTerm() throws {
+        let equation = String(repeating: "x^{2}+", count: 24) + "1"
+        let host = UIHostingController(rootView: ChatMarkdownRenderer(
+            text: "$$ \(equation) $$",
+            context: .assistant,
+            variant: .standard,
+            typography: .response,
+            textColor: OpenClawChatTheme.assistantText))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 300, height: 200)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        func scroller(in view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.contentSize.width > scroll.bounds.width { return scroll }
+            for child in view.subviews {
+                if let scroll = scroller(in: child) { return scroll }
+            }
+            return nil
+        }
+        let scroll = try XCTUnwrap(scroller(in: host.view))
+        XCTAssertEqual(scroll.contentOffset.x, -scroll.adjustedContentInset.left, accuracy: 1)
+    }
+
     private func draw(
         _ markdown: String, in container: UIViewController, appearance: Appearance, cache: ChatCompletedMarkdownCache?)
         throws -> Data
