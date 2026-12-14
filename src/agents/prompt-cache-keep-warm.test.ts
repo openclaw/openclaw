@@ -2475,7 +2475,7 @@ describe("keep-warm eligibility", () => {
                 model: "gpt-5.6",
                 usage: expect.objectContaining({
                   input: 10,
-                  output: 5,
+                  output: 300,
                   cost: { total: 0, status: "unavailable" },
                 }),
               }),

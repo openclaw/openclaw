@@ -353,11 +353,11 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       return await this.summarizeAndCommit(options, billed);
     } finally {
       for (const data of billed) {
-        await withSessionManagerWrite(this.sessionManager, () =>
-          this.sessionManager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data),
-        ).catch((error: unknown) =>
-          log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),
-        );
+        await this.sessionManager
+          .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data)
+          .catch((error: unknown) =>
+            log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),
+          );
       }
     }
   }

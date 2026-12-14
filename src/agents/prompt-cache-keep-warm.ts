@@ -13,6 +13,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
 import { observeSessionTranscriptDatabase } from "../config/sessions/prepared-session-store.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "../config/sessions/session-accessor.sqlite-visible-cursor.js";
 import { isExplicitChatFork } from "../config/sessions/session-entry-lineage.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
@@ -883,7 +884,10 @@ async function recordIdleSummaryUsage(
   const key = candidateKey(source.agentId, source.sessionKey);
   const scheduled = state.candidates.get(key);
   try {
-    const manager = await SessionManager.openAsync(source);
+    const manager = await SessionManager.openAsync(source, undefined, {
+      maxBytes: TRANSCRIPT_LIMITS.maxBytes,
+      maxEvents: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
+    });
     for (const receipt of receipts) {
       await manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt);
     }
