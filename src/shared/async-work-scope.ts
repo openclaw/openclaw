@@ -36,6 +36,7 @@ export class AsyncWorkScope {
   private readonly pending = new Set<Promise<unknown>>();
   private readonly controller = new AbortController();
   private phase: "open" | "closing" | "closed" = "open";
+  private retiredByDrain = false;
 
   constructor(private readonly failures?: Set<unknown>) {}
 
@@ -49,6 +50,11 @@ export class AsyncWorkScope {
 
   get isClosing(): boolean {
     return this.phase !== "open";
+  }
+
+  /** A natural drain, not an explicit close, allows a mailbox to take custody. */
+  get isRetired(): boolean {
+    return this.retiredByDrain;
   }
 
   private enter<T>(run: () => T): T {
@@ -141,6 +147,9 @@ export class AsyncWorkScope {
   }
 
   async drain(): Promise<void> {
+    if (this.phase === "open") {
+      this.retiredByDrain = true;
+    }
     this.beginClose();
     // An admitted parent can register a cleanup tail while it settles.
     while (this.pending.size > 0) {
@@ -292,6 +301,11 @@ export function runOutsideAsyncWorkScope<T>(run: () => T): T {
     currentWorkScopeAncestry.enterWith(undefined);
     return run();
   });
+}
+
+/** A newly admitted mailbox turn no longer belongs to its naturally drained dispatcher. */
+export function runOutsideRetiredAsyncWorkScope<T>(run: () => T): T {
+  return currentWorkScope.getStore()?.isRetired ? runOutsideAsyncWorkScope(run) : run();
 }
 
 export function getAsyncWorkSignal(): AbortSignal | undefined {

@@ -7,8 +7,10 @@ import { admitFollowupRunLifecycle } from "../auto-reply/reply/queue/lifecycle.j
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { withSessionTurn } from "./session-controller.admission.js";
 import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
 import {
@@ -130,6 +132,66 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
+  it.each(["retired", "explicit close", "unlabelled close", "input cancelled"] as const)(
+    "preserves queued-turn custody when the dispatcher is %s",
+    async (mode) => {
+      const active = activeOperation("predecessor");
+      const barrier = createDeferredCore();
+      registerReplyOperationSuccessorBarrier({
+        operation: active,
+        sessionId: active.sessionId,
+        sessionKeys: [key],
+        start: () => barrier.promise,
+      });
+      const scope = new AsyncWorkScope();
+      const cancel = new AbortController();
+      const input = reserveSource();
+      const reason = new Error("explicit shutdown");
+      const ran = vi.fn(async () => {
+        getAsyncWorkSignal()?.throwIfAborted();
+        return "delivered";
+      });
+      const turn = scope.run(() =>
+        withSessionTurn(
+          {
+            sessionKey: key,
+            sessionId: "queued",
+            controllerInput: input,
+            abortSignal: cancel.signal,
+          },
+          ran,
+        ),
+      );
+      const settled = turn.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      if (mode === "explicit close") {
+        scope.beginClose(reason);
+      } else if (mode === "unlabelled close") {
+        scope.beginClose();
+      } else if (mode === "input cancelled") {
+        cancel.abort(reason);
+      }
+      await scope.drain();
+      active.complete();
+      barrier.resolve(undefined);
+      if (mode === "retired") {
+        expect(await settled).toEqual({ value: "delivered" });
+        expect(ran).toHaveBeenCalledOnce();
+      } else {
+        expect(await settled).toHaveProperty("error");
+        if (mode === "explicit close") {
+          expect(await settled).toEqual({ error: reason });
+        } else if (mode === "unlabelled close") {
+          expect(await settled).toEqual({ error: scope.signal.reason });
+        } else {
+          expect(ran).not.toHaveBeenCalled();
+        }
+      }
+    },
+  );
+
   it("does not pass a yielding turn's transcript writer to its queued follow-up", async () => {
     const active = activeOperation("publishing");
     const released = createDeferredCore();
