@@ -176,7 +176,7 @@ function fixture(now: number) {
       byAgent: [],
       byChannel: [],
       daily: [],
-      byCreator: [usageCreator(maya, 400, 1, 1_100_000), usageCreator(priya, 19, 4, 260_000)],
+      byCreator: [usageCreator(maya, 400, 1, 1_100_000), usageCreator(priya, 27, 4, 260_000)],
     },
   };
   const profile = (person: typeof maya, role: string, createdDaysAgo: number) => ({
@@ -255,7 +255,7 @@ function fixture(now: number) {
     usage,
     pullRequests,
     images,
-    profiles: [profile(maya, "admin", 400), profile(priya, "member", 19)],
+    profiles: [profile(maya, "admin", 400), profile(priya, "member", 27)],
   };
 }
 
@@ -868,6 +868,31 @@ suite.define(() => {
       },
     ));
 
+  it("aligns Activity search and session groups with the person profile", () =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1500, height: 900 } },
+      async ({ page }) => {
+        await openProfile(page, null, "dark");
+        const edges = (selector: string) =>
+          page
+            .locator(selector)
+            .first()
+            .evaluate((element) => {
+              const { left, right } = element.getBoundingClientRect();
+              return [left, right];
+            });
+        const toolbar = await edges(".activity-feed__toolbar");
+        const group = await edges(".activity-feed__day");
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await settleUsage(page);
+        const profile = await edges(".activity-profile__usage");
+        expect(profile[1]! - profile[0]!).toBe(840);
+        expect(toolbar).toEqual(profile);
+        expect(group).toEqual(profile);
+      },
+    ));
+
   it("keeps a person's search in place and shows sessions before usage arrives", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 400, height: 900 } },
@@ -894,10 +919,17 @@ suite.define(() => {
         await gateway.waitForRequest("sessions.usage");
         await profile.locator("[data-activity-session]").first().waitFor();
         expect(await profile.locator(".activity-profile__curve").count()).toBe(0);
+        const placeholder = profile.locator(".activity-profile__plot svg[aria-hidden=true]");
+        expect(await placeholder.isVisible()).toBe(true);
         expect(await top()).toBe(initial);
         await gateway.resolveDeferred("sessions.usage", data.usage);
         await settleUsage(page);
         expect(await top()).toBe(initial);
+        const plot = (await profile.locator(".activity-profile__plot").boundingBox())!;
+        const joined = (await profile.locator(".activity-profile__joined").boundingBox())!;
+        expect(joined.x).toBeGreaterThanOrEqual(plot.x);
+        expect(joined.x + joined.width).toBeLessThanOrEqual(plot.x + plot.width);
+        expect(joined.y + joined.height).toBeLessThanOrEqual(plot.y);
       },
     ));
 
@@ -925,6 +957,7 @@ suite.define(() => {
         const failed = page.locator(".activity-profile__usage-failed");
         await failed.waitFor();
         expect(await failed.textContent()).toContain("Usage unavailable");
+        expect(await page.locator(".activity-profile__plot svg").count()).toBe(0);
         const reads = (await gateway.getRequests("sessions.usage")).length;
         expect(reads).toBe(1);
         await failed.getByRole("button", { name: "Retry" }).click();

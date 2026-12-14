@@ -1,8 +1,6 @@
 main.content--activity-page {
-  --activity-inset: max(
-    calc(var(--content-inline-padding) + var(--space-4)),
-    calc((100% - 1088px) / 2)
-  );
+  --activity-gutter: calc(var(--content-inline-padding) + var(--space-4));
+  --activity-inset: max(var(--activity-gutter), calc((100% - 840px) / 2));
 
   padding-inline: 0;
   overflow: hidden;
@@ -44,14 +42,14 @@ openclaw-activity-page {
   display: contents;
 }
 
-.activity-feed__toolbar,
 .activity-run-inspector-back,
 #activity-mode-panel > .run-inspector {
-  margin-inline: var(--activity-inset);
+  margin-inline: max(var(--activity-gutter), calc((100% - 1088px) / 2));
 }
 
 .activity-feed__toolbar {
   display: flex;
+  margin-inline: var(--activity-inset);
   flex: 0 0 auto;
   flex-wrap: wrap;
   align-items: center;
@@ -505,7 +503,7 @@ openclaw-activity-page {
 
 @media (max-width: 640px) {
   main.content--activity-page {
-    --activity-inset: 0px;
+    --activity-gutter: 0px;
   }
 
   .activity-feed__people-row {
@@ -590,8 +588,6 @@ openclaw-activity-page {
 
 .activity-profile > :not(.activity-profile__wash) {
   position: relative;
-  max-width: 840px;
-  margin-inline: auto;
 }
 
 /* The person's color washes the top of the page and fades into it. */
@@ -687,12 +683,36 @@ openclaw-activity-page {
   width: 54px;
 }
 
-.activity-profile__usage-summary > .skeleton {
-  display: block;
+.activity-profile__usage-placeholder {
+  display: grid;
+  grid-template-columns: minmax(0, 72px) minmax(0, 88px) minmax(0, 64px);
+  gap: 8px;
   width: 240px;
-  max-width: 100%;
-  height: 12px;
-  margin-block: 2px;
+  align-items: center;
+}
+
+.activity-profile__usage-placeholder > .skeleton {
+  height: 10px;
+}
+
+.activity-profile__plot-placeholder {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--skeleton-base);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+
+.activity-profile__axis-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.activity-profile__axis-placeholder > .skeleton {
+  width: 32px;
+  height: 8px;
 }
 
 .activity-profile__avatar .viewer-avatar--profile {
@@ -875,6 +895,10 @@ openclaw-activity-page {
   border-bottom: 1px solid var(--border);
 }
 
+.activity-profile__usage:not(.activity-profile__usage--collapsed) {
+  padding-bottom: 16px;
+}
+
 .activity-profile__usage-head {
   display: flex;
   align-items: center;
@@ -945,7 +969,7 @@ openclaw-activity-page {
 .activity-profile__plot {
   position: relative;
   height: var(--activity-profile-plot-height, 40px);
-  margin-top: 14px;
+  margin-top: 20px;
 }
 
 .activity-profile__plot--joined .activity-profile__curve {
@@ -1000,9 +1024,11 @@ openclaw-activity-page {
 
 .activity-profile__joined {
   position: absolute;
-  top: 50%;
-  padding-right: 10px;
-  transform: translate(-100%, -50%);
+  bottom: calc(100% + 2px);
+  left: 0;
+  width: var(--activity-profile-joined);
+  min-width: max-content;
+  text-align: right;
   color: var(--muted);
   font-size: 10.5px;
   line-height: 14px;
@@ -1047,6 +1073,10 @@ openclaw-activity-page {
   white-space: nowrap;
   transform: translateX(-50%);
   pointer-events: none;
+}
+
+.activity-profile__plot--joined .activity-profile__tip {
+  bottom: calc(100% + 18px);
 }
 
 .activity-profile__tip[data-edge="start"] {

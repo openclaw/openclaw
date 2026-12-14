@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, createUniqueId, For, Loading, onCleanup, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Loading,
+  onCleanup,
+  Repeat,
+  Show,
+} from "solid-js";
 import type { ActivityUsageResult } from "../../../../src/shared/usage-types.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
@@ -409,7 +418,7 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean }) {
           </Show>
         </svg>
         <Show when={props.usage.joinedIndex !== null && joinedX() !== null}>
-          <span class="activity-profile__joined" style={{ left: `${joinedX()! * 100}%` }}>
+          <span class="activity-profile__joined">
             {t("activity.profile.joined", {
               date: formatDate(props.usage.days[props.usage.joinedIndex!]!.date, {
                 month: "short",
@@ -573,17 +582,39 @@ export function PersonUsageBlock(props: {
     patchSettings({ activityProfileUsageCollapsed: next });
   }
   const summaryPlaceholder = () => (
-    <span class="activity-profile__usage-summary" aria-hidden="true">
-      <span class="skeleton skeleton-line" />
+    <span
+      class="activity-profile__usage-summary activity-profile__usage-placeholder"
+      aria-hidden="true"
+    >
+      <Repeat count={3}>{() => <span class="skeleton skeleton-line" />}</Repeat>
     </span>
   );
-  const reserved = () => (
+  const reserved = (loading: boolean) => (
     <>
       <div
         class="activity-profile__plot"
         style={{ "--activity-profile-plot-height": `${phone() ? 32 : 40}px` }}
-      />
-      <div class="activity-profile__axis" />
+        aria-hidden="true"
+      >
+        <Show when={loading}>
+          <svg
+            class="activity-profile__plot-placeholder"
+            viewBox="0 0 400 40"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M4 28 Q40 28 60 18 T120 20 T180 18 T240 16 T300 14 T360 17 Q380 24 396 18"
+              vector-effect="non-scaling-stroke"
+            />
+          </svg>
+        </Show>
+      </div>
+      <div class="activity-profile__axis activity-profile__axis-placeholder" aria-hidden="true">
+        <Show when={loading}>
+          <Repeat count={4}>{() => <div class="skeleton" />}</Repeat>
+        </Show>
+      </div>
     </>
   );
   return (
@@ -625,8 +656,8 @@ export function PersonUsageBlock(props: {
           </Loading>
         </div>
         <Show when={!collapsed()}>
-          <Loading on={personId()} fallback={reserved()}>
-            <Show when={usage()} fallback={reserved()}>
+          <Loading on={personId()} fallback={reserved(true)}>
+            <Show when={usage()} fallback={reserved(!failed())}>
               {(current) => <UsagePlot usage={current()} phone={phone()} />}
             </Show>
           </Loading>
