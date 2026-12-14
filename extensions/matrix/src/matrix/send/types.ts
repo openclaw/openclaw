@@ -91,6 +91,7 @@ export type MatrixSendOpts = {
   threadId?: string | number | null;
   timeoutMs?: number;
   deliveryQueueId?: string;
+  queuedDelivery?: boolean;
   deliveryPartIndex?: number;
   deliveryPartCount?: number;
   partialDelivery?: "missing-attachment";

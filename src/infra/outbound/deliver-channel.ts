@@ -182,6 +182,10 @@ function createPluginHandler(
   if (!messageText && !outbound?.sendText) {
     return null;
   }
+  const queuedDelivery =
+    params.queuedDelivery === true ||
+    params.deliveryQueueId !== undefined ||
+    params.requiredUnknownSendReconciliation === true;
   const baseCtx = {
     cfg: params.cfg,
     to: params.to,
@@ -205,6 +209,7 @@ function createPluginHandler(
     gatewayClientScopes: params.gatewayClientScopes,
     conversationReadOrigin: params.conversationReadOrigin,
     deliveryQueueId: params.deliveryQueueId,
+    ...(queuedDelivery ? { queuedDelivery: true } : {}),
     preparedMessageId: params.preparedMessageId,
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
     onPlatformSendDispatch: params.onPlatformSendDispatch,
@@ -330,10 +335,6 @@ function createPluginHandler(
     ...resolveCtx(overrides),
     onDeliveryResult: onMessageDeliveryResult,
   });
-  const queuedDelivery =
-    params.queuedDelivery === true ||
-    params.deliveryQueueId !== undefined ||
-    params.requiredUnknownSendReconciliation === true;
   const supportsMediaPayload =
     outbound?.sendPayloadGroupsMedia === true &&
     (!queuedDelivery ||

@@ -516,6 +516,12 @@ describe("sendMessageMatrix missing attachment file", () => {
     });
   });
 
+  it("keeps a captioned queued missing file on raw 404 without a notice", async () => {
+    const { error, mediaUrl } = missingFile();
+    await expect(send("Answer", { mediaUrl, queuedDelivery: true })).rejects.toBe(error);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
   it("keeps the answer and notice within the chunk limit", async () => {
     resolveTextChunkLimitMock.mockReturnValue(80);
     chunkMarkdownTextWithModeMock.mockImplementation(splitTextAtLimit);
