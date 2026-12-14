@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonExtractText } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
+  prepareSqliteQueryIterator,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
@@ -152,4 +153,63 @@ export function readTranscriptReportEvent(
   const row = getReportEventReader(database.db)({ sessionId, seq });
   const event: unknown = row ? JSON.parse(row.event_json) : undefined;
   return asOptionalRecord(event);
+}
+
+export function* readTranscriptReportEvents(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  sequences: Iterable<number>,
+): IterableIterator<Record<string, unknown>> {
+  type SequenceRange = { firstSeq: number; lastSeq: number };
+  let readRange: ((range: SequenceRange) => Iterable<{ event_json: string }>) | undefined;
+
+  function* readRun({ firstSeq, lastSeq }: SequenceRange) {
+    if (firstSeq === lastSeq) {
+      const event = readTranscriptReportEvent(database, sessionId, firstSeq);
+      if (event) {
+        yield event;
+      }
+      return;
+    }
+    readRange ??= prepareSqliteQueryIterator<SequenceRange, { event_json: string }>(
+      database.db,
+      (parameter) =>
+        getSessionKysely(database.db)
+          .selectFrom("transcript_events")
+          .select(transcriptEventJsonSql(database.db).as("event_json"))
+          .where("session_id", "=", sessionId)
+          .where(
+            "seq",
+            ">=",
+            parameter((range) => range.firstSeq),
+          )
+          .where(
+            "seq",
+            "<=",
+            parameter((range) => range.lastSeq),
+          )
+          .orderBy("seq", "asc"),
+    );
+    for (const row of readRange({ firstSeq, lastSeq })) {
+      const event = asOptionalRecord(JSON.parse(row.event_json));
+      if (event) {
+        yield event;
+      }
+    }
+  }
+
+  let run: SequenceRange | undefined;
+  for (const seq of sequences) {
+    if (run && seq === run.lastSeq + 1) {
+      run.lastSeq = seq;
+      continue;
+    }
+    if (run) {
+      yield* readRun(run);
+    }
+    run = { firstSeq: seq, lastSeq: seq };
+  }
+  if (run) {
+    yield* readRun(run);
+  }
 }

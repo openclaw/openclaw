@@ -35,6 +35,7 @@ import { selectTranscriptMaintenanceSuffix } from "./session-transcript-maintena
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import {
   readTranscriptReportEvent,
+  readTranscriptReportEvents,
   readTranscriptReportNavigation,
 } from "./session-transcript-report-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
@@ -101,11 +102,18 @@ export function readSessionTranscriptMaintenance(
               candidates,
             },
           );
-          events = navigation.readCustomBranch(request.leafEntryId, customType, (seq) =>
-            candidates.has(seq)
-              ? readTranscriptReportEvent(database, target.sessionId, seq)
-              : undefined,
-          );
+          if (request.operation === "code-mode-store" && !isPostgresSqlConnection(database.db)) {
+            const sequences = navigation.customBranchSequences(request.leafEntryId, candidates);
+            if (sequences) {
+              events = readTranscriptReportEvents(database, target.sessionId, sequences);
+            }
+          } else {
+            events = navigation.readCustomBranch(request.leafEntryId, customType, (seq) =>
+              candidates.has(seq)
+                ? readTranscriptReportEvent(database, target.sessionId, seq)
+                : undefined,
+            );
+          }
         }
         return {
           kind: "transcript-maintenance" as const,

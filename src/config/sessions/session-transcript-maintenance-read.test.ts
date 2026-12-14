@@ -220,6 +220,71 @@ it("replays matching custom bodies and skips unrelated entries on the selected b
     expect(replay).toThrow();
   }));
 
+it("streams consecutive Code Mode bodies and folds each before decoding the next", () =>
+  withSessionState("maintenance-code-mode-body-runs", async ({ scope }) => {
+    const body = "durable Code Mode value ".repeat(512);
+    const entry = (id: string, parentId: string | null, type: string = customType) => ({
+      type: "custom",
+      id,
+      parentId,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType: type,
+      data: storeWrite(body + id),
+    });
+    const first = entry("first", null);
+    const second = entry("second", first.id);
+    const unrelated = entry("unrelated", second.id, "other");
+    const isolated = entry("isolated", unrelated.id);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      first,
+      second,
+      unrelated,
+      isolated,
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
+    const prepare = (event: unknown) => {
+      const payload = prepareTranscriptPayload(database.db, JSON.stringify(event));
+      expect(payload.event_json).toBeNull();
+      return payload;
+    };
+    const corrupt = Buffer.from([1, 2, 3]);
+    update({ ...prepare(unrelated), event_zstd: corrupt, seq: 3 });
+    const replay = () =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId: isolated.id,
+      }).store;
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["bodies"],
+      (sql) => (sql.includes("openclaw_transcript_payload_decode") ? "bodies" : null),
+    );
+    try {
+      expect(replay()).toEqual({
+        writes: new Map([["key", { value: body + isolated.id, networkContent: true }]]),
+        incremental: false,
+      });
+      expect(reads.counts.bodies).toBe(2);
+      expect(reads.rowCounts.bodies).toBe(3);
+
+      update({ ...prepare(second), event_zstd: corrupt, seq: 2 });
+      expect(replay).toThrow("Corrupt transcript body");
+      update({
+        ...prepare({ ...first, data: { ...first.data, networkContent: { key: "invalid" } } }),
+        seq: 1,
+      });
+      reads.counts.bodies = 0;
+      reads.rowCounts.bodies = 0;
+      expect(replay).toThrow("invalid content provenance");
+      expect(reads.counts.bodies).toBe(1);
+      expect(reads.rowCounts.bodies).toBe(1);
+    } finally {
+      reads.restore();
+    }
+  }));
+
 function checkpoint(result: SessionTranscriptMaintenanceFacts, leafEntryId: string | null) {
   assert(result.version?.generation && result.version.rawSeq !== null);
   return {
