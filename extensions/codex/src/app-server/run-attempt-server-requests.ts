@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { withVideoAudio } from "../video-inspect.js";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import { terminateCodexBackgroundTerminals } from "./attempt-client-cleanup.js";
 import { isCodexAppServerApprovalRequest } from "./client.js";
@@ -365,7 +366,7 @@ export function createCodexAttemptServerRequestController(
         } else {
           recordDynamicToolResult({ call, response, durationMs: toolDurationMs });
         }
-        return protocolResponse as JsonValue;
+        return withVideoAudio(protocolResponse) as JsonValue;
       } catch (error) {
         pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
         recordDynamicToolResult({

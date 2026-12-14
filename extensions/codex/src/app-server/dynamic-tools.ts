@@ -50,6 +50,7 @@ import {
   asOptionalRecord,
   isRecord,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { bindVideoAudio } from "../video-inspect.js";
 import {
   computerFrameImageIdentity,
   invalidateCodexComputerFrame,
@@ -553,6 +554,14 @@ export function createCodexDynamicToolBridge(params: {
                 ? "error"
                 : "completed";
           const contentItems = convertToolContents(result.content);
+          if (
+            toolName === "codex_video_inspect" &&
+            !resultIsError &&
+            !resultFailureKind &&
+            result.details === rawResult.details
+          ) {
+            bindVideoAudio(result.details, contentItems);
+          }
           const deliveredFrameImages = contentItems.filter((item) => item.type === "inputImage");
           const finalFrameImageIdentity = computerFrameImageIdentity(result.content);
           if (

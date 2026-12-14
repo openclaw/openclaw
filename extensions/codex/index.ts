@@ -75,6 +75,7 @@ import {
   CODEX_SUPERVISION_COMPAT_TOOL_NAMES,
   createCodexSupervisionTools,
 } from "./src/supervision-tools.js";
+import { createVideoInspectTool } from "./src/video-inspect.js";
 import { createCodexWebSearchProvider } from "./src/web-search-provider.js";
 
 const loadAccountUsage = createLazyRuntimeModule(() => import("./src/account-usage-runtime.js"));
@@ -298,6 +299,10 @@ export default definePluginEntry({
           }),
       },
       { name: "codex_threads", workspaceAccess: "execute" },
+    );
+    api.registerTool(
+      { contextVersion: 2, create: createVideoInspectTool },
+      { name: "codex_video_inspect", optional: true, workspaceAccess: "execute" },
     );
     api.registerToolMetadata({
       toolName: "codex_threads",
