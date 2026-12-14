@@ -85,6 +85,87 @@ export type AuthorizedResolveQuestionOverGatewayParams = ResolveQuestionOverGate
   authorize: QuestionResolutionAuthorizer;
 };
 
+export type ResolveSecretQuestionOverGatewayParams = {
+  cfg: OpenClawConfig;
+  questionId: string;
+  value: string;
+  caller: ChannelQuestionCaller;
+  clientDisplayName?: string;
+};
+
+/** Stores one secret answer without returning the value to the caller. */
+export async function resolveSecretQuestionOverGateway(
+  params: ResolveSecretQuestionOverGatewayParams,
+): Promise<
+  | ResolveQuestionOverGatewayDenial
+  | { status: "stored"; questionId: string }
+  | { status: "already-terminal"; reason: "already-terminal" | "not-found" }
+> {
+  if (!QUESTION_RECORD_ID_PATTERN.test(params.questionId)) {
+    throw new Error("secret question resolution requires a valid question record id");
+  }
+  if (!params.value) {
+    throw new Error("secret question resolution requires a non-empty value");
+  }
+  const gatewayOptions = {
+    config: params.cfg,
+    scopes: ["operator.questions" as const],
+    clientDisplayName:
+      params.clientDisplayName ??
+      `Secret question (${params.caller.senderId?.trim() || "unknown"})`,
+  };
+  const context = getInProcessGatewayToolContext();
+  if (!context || context.localEmbedded) {
+    throw new Error("native question resolution requires the hosted Gateway");
+  }
+  const request = bindAgentToolGatewayRequest({ hostedOnly: true });
+  let getResult: QuestionGetResult;
+  try {
+    getResult = await request<QuestionGetResult>({
+      ...gatewayOptions,
+      method: "question.get",
+      params: { id: params.questionId },
+    });
+  } catch (error) {
+    return terminalResolution(error);
+  }
+  if (getResult.question.status !== "pending") {
+    return { status: "already-terminal", reason: "already-terminal" };
+  }
+  const question =
+    getResult.question.questions.length === 1 ? getResult.question.questions[0] : undefined;
+  if (!question?.isSecret || !question.secretStore) {
+    throw new Error("question is not a store-bound secret question");
+  }
+  const { authorizePendingAgentQuestionChannelAnswer } =
+    await import("../agents/harness/gateway-question.js");
+  if (
+    !params.caller.senderId?.trim() ||
+    !(await authorizePendingAgentQuestionChannelAnswer({
+      cfg: params.cfg,
+      questionId: params.questionId,
+      sessionKey: getResult.question.sessionKey,
+      caller: params.caller,
+    }))
+  ) {
+    return { status: "denied" };
+  }
+  try {
+    await request<QuestionResolveResult>({
+      ...gatewayOptions,
+      method: "question.resolve",
+      params: {
+        id: params.questionId,
+        answers: { answers: { [question.questionId]: [params.value] } },
+        resolvedBy: params.caller.senderId?.trim() || undefined,
+      },
+    });
+  } catch (error) {
+    return terminalResolution(error);
+  }
+  return { status: "stored", questionId: params.questionId };
+}
+
 export async function resolveQuestionOverGateway(
   params: ResolveQuestionOverGatewayParamsV2,
 ): Promise<ResolveQuestionOverGatewayResult | ResolveQuestionOverGatewayDenial>;

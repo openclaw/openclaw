@@ -24,6 +24,7 @@ export async function sendQuestionToolPrompt(params: {
   questionId: string;
   questions: readonly QuestionRequestQuestion[];
   config?: OpenClawConfig;
+  messageChannel?: string;
   send: QuestionPromptSend;
   signal?: AbortSignal;
 }): Promise<void> {
@@ -38,11 +39,39 @@ export async function sendQuestionToolPrompt(params: {
       return;
     }
     const controlUiBase = resolveControlUiSessionLinkBase(params.config);
-    const text = controlUiBase
-      ? `🔑 Agent requests credential ${binding.name} (${binding.kind}). Reply is disabled for secrets — open to provide it: ${controlUiBase}/ask/${encodeURIComponent(questionId)}`
-      : "Credential request unavailable here: no reachable Control UI link. Open a trusted Control UI or native app and retry, or ask the operator to enable Control UI and configure gateway.publicOrigin. Never send credentials in chat.";
-    await send({ text, channelData: { askUser: { questionId } } });
-    if (!controlUiBase) {
+    const discordNative = params.messageChannel?.toLowerCase() === "discord";
+    const text = discordNative
+      ? `🔑 Agent requests credential ${binding.name} (${binding.kind}). Use the button to enter it privately; do not reply with the secret.`
+      : controlUiBase
+        ? `🔑 Agent requests credential ${binding.name} (${binding.kind}). Reply is disabled for secrets — open to provide it: ${controlUiBase}/ask/${encodeURIComponent(questionId)}`
+        : "Credential request unavailable here: no reachable Control UI link. Open a trusted Control UI or native app and retry, or ask the operator to enable Control UI and configure gateway.publicOrigin. Never send credentials in chat.";
+    // Correlation binds native entry to the pending protected-store question.
+    await send({
+      text,
+      channelData: {
+        askUser: { questionId },
+        ...(discordNative
+          ? {
+              discord: {
+                // Opening a modal is not a submission. Keep the trigger available if dismissed.
+                components: {
+                  reusable: true,
+                  // The adapter renders payload.text as fallback text; do not duplicate it in blocks.
+                  modal: {
+                    title: `Enter ${binding.name}`.slice(0, 45),
+                    callbackData: `ocq-secret:${questionId}`,
+                    triggerLabel: "Enter credential",
+                    triggerStyle: "primary",
+                    fields: [{ type: "text", name: "secret", label: "Credential", required: true }],
+                  },
+                },
+              },
+            }
+          : {}),
+      },
+    });
+    if (!discordNative && !controlUiBase) {
+      // A visible blocker is not a delivered entry form; cancel the pending wait.
       throw new QuestionPromptUnavailableError(text);
     }
     return;

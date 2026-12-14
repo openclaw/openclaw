@@ -223,6 +223,7 @@ export function createSecretsTool(params: {
                   questionId,
                   questions: request.questions,
                   config: params.config,
+                  messageChannel: params.questionPrompt?.messageChannel,
                   send: publishOwnPrompt,
                   signal: prompt.signal,
                 }),
