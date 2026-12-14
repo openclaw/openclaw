@@ -742,16 +742,20 @@ async function runRealtimeVoiceAgentConsult(
         (payload) => getReplyPayloadMetadata(payload)?.precedingInputAnswer !== true,
       );
       const text = collectRealtimeVoiceAgentConsultVisibleText(
-        currentInputPayloads.map((payload) => {
-          const flags: Parameters<typeof collectRealtimeVoiceAgentConsultVisibleText>[0][number] =
-            payload;
-          return {
-            text: parseReplyDirectives(typeof payload.text === "string" ? payload.text : "").text,
-            isError: flags.isError,
-            isReasoning: flags.isReasoning,
-            isCommentary: flags.isCommentary,
-          };
-        }),
+        receipts.chatMediaDelivery
+          ? currentInputPayloads.map((payload) => {
+              const flags: Parameters<
+                typeof collectRealtimeVoiceAgentConsultVisibleText
+              >[0][number] = payload;
+              return {
+                text: parseReplyDirectives(typeof payload.text === "string" ? payload.text : "")
+                  .text,
+                isError: flags.isError,
+                isReasoning: flags.isReasoning,
+                isCommentary: flags.isCommentary,
+              };
+            })
+          : currentInputPayloads,
       );
       if (!text) {
         const mediaDelivery = receipts.chatMediaDelivery?.(runId);

@@ -589,7 +589,18 @@ describe("realtime voice agent consult runtime", () => {
 
   it("speaks the caption without the media directive", async () => {
     const { runtime } = createAgentRuntime([{ text: "Here is the chart.\nMEDIA:/tmp/chart.png" }]);
-    await expect(runConsult(runtime, {}, true)).resolves.toEqual({ text: "Here is the chart." });
+    await expect(
+      runConsult(runtime, {}, true, { chatMediaDelivery: () => undefined }),
+    ).resolves.toEqual({ text: "Here is the chart." });
+  });
+
+  it("returns standalone consult replies unchanged", async () => {
+    for (const text of ["[Open the report](file:///tmp/report.html)", "MEDIA:/tmp/chart.png"]) {
+      const warn = vi.fn();
+      const { runtime } = createAgentRuntime([{ text }]);
+      await expect(runConsult(runtime, { logger: { warn } })).resolves.toEqual({ text });
+      expect(warn).not.toHaveBeenCalled();
+    }
   });
 
   it("acknowledges a media-only Talk reply only when the chat attachment was delivered", async () => {
