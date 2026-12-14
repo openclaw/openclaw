@@ -6570,6 +6570,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.8d42a9b935209011","source":"Attachment"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ed957fdbf38a99cd","source":"Loading photo"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f207bfe572fa02c8","source":"Photo"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.22cd29abc08b260b","source":"Queue next"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.bbbc693d37d1e48d","source":"Voice note"},
     {"path":"apps/ios/Sources/RootSidebarSessionSkeleton.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a44693e976a74ae8","source":"Pinned"},
     {"path":"apps/ios/Sources/RootSidebarSessionSkeleton.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.222a42ea8b6f19e5","source":"Sessions"},
