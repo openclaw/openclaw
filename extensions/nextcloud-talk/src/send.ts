@@ -73,8 +73,9 @@ async function postNextcloudTalkBot(params: {
     body: params.signedValue,
     secret,
   });
+  const url = `${baseUrl}/ocs/v2.php/apps/spreed/api/v1/bot/${params.path}`;
   const guarded = await fetchWithSsrFGuard({
-    url: `${baseUrl}/ocs/v2.php/apps/spreed/api/v1/bot/${params.path}`,
+    url,
     beforeRequest: params.beforeRequest,
     init: {
       method: "POST",
@@ -92,7 +93,14 @@ async function postNextcloudTalkBot(params: {
     ),
     timeoutMs: NEXTCLOUD_TALK_SEND_TIMEOUT_MS,
   });
-  return { ...guarded, signature };
+  return {
+    ...guarded,
+    signature,
+    confirmedEndpoint:
+      guarded.finalUrl === url &&
+      !guarded.response.redirected &&
+      (!guarded.response.url || guarded.response.url === new URL(url).href),
+  };
 }
 
 export async function sendMessageNextcloudTalk(
@@ -120,7 +128,7 @@ export async function sendMessageNextcloudTalk(
   const message = convertMarkdownTables(text.trim(), tableMode);
 
   await opts.onPlatformSendDispatch?.();
-  const { response, release, signature } = await postNextcloudTalkBot({
+  const { response, release, signature, confirmedEndpoint } = await postNextcloudTalkBot({
     context,
     path: `${roomToken}/message`,
     payload: {
@@ -161,18 +169,31 @@ export async function sendMessageNextcloudTalk(
     }
 
     let messageId = "unknown";
+    let acceptedInRoom = false;
     let timestamp: number | undefined;
     try {
       const data = await readProviderJsonResponse<{
         ocs?: {
+          meta?: { status?: string };
           data?: {
+            token?: string;
+            roomToken?: string;
+            conversationId?: string;
             id?: number | string;
             timestamp?: number;
           };
         };
       }>(response, "Nextcloud Talk send");
-      if (data.ocs?.data?.id != null) {
-        messageId = String(data.ocs.data.id);
+      const posted = data.ocs?.data;
+      if (typeof posted?.id === "string" || typeof posted?.id === "number") {
+        messageId = String(posted.id);
+        acceptedInRoom =
+          confirmedEndpoint &&
+          /^[a-zA-Z0-9_-]+$/u.test(roomToken) &&
+          (data.ocs?.meta?.status === undefined || data.ocs.meta.status === "ok") &&
+          [posted.token, posted.roomToken, posted.conversationId].every(
+            (value) => value === undefined || value === roomToken,
+          );
       }
       if (typeof data.ocs?.data?.timestamp === "number") {
         timestamp = data.ocs.data.timestamp;
@@ -196,7 +217,7 @@ export async function sendMessageNextcloudTalk(
                 {
                   channel: "nextcloud-talk",
                   messageId: receiptMessageId,
-                  conversationId: roomToken,
+                  ...(acceptedInRoom ? { conversationId: roomToken } : {}),
                 },
               ]
             : [],

@@ -187,6 +187,48 @@ it.each(["message", "reaction", "preflight"] as const)(
   15_000,
 );
 
+it.each(["direct", "redirect", "conflict"] as const)(
+  "reports accepting room evidence for %s delivery",
+  async (scenario) => {
+    await withServer(
+      (request, response) => {
+        request.resume();
+        if (scenario === "redirect" && request.url === BOT_PATH + "/message") {
+          response.writeHead(307, { location: BOT_PATH.replace("abc123", "other") + "/message" });
+          response.end();
+          return;
+        }
+        response.writeHead(201, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            ocs: {
+              meta: { status: "ok" },
+              data: { id: 42, ...(scenario === "conflict" ? { token: "other" } : {}) },
+            },
+          }),
+        );
+      },
+      async (baseUrl) => {
+        const result = await sendMessageNextcloudTalk("room:abc123", "hello", {
+          cfg: {
+            channels: {
+              "nextcloud-talk": {
+                baseUrl,
+                botSecret: "test-secret",
+                network: { dangerouslyAllowPrivateNetwork: true },
+              },
+            },
+          },
+        });
+        expect(result.messageId).toBe("42");
+        expect(result.receipt.parts[0]?.raw?.conversationId).toBe(
+          scenario === "direct" ? "abc123" : undefined,
+        );
+      },
+    );
+  },
+);
+
 it.each([403, 502])("distinguishes definitive refusal from unconfirmed HTTP %i", async (status) => {
   await withServer(
     (request, response) => {
