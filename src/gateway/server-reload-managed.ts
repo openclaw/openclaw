@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { clearRetiredMcpOAuth } from "../agents/mcp-config-mutation.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
+import { isGoalWaitEnabled } from "../config/sessions/goal-wait-config.js";
 import { publishSystemEventStoreConfig } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { applyLoggingConfig } from "../logging/logger.js";
@@ -113,6 +114,11 @@ export function startManagedGatewayConfigReloader(
       throw error;
     }
   };
+  // The applied runtime value of the opt-in goal-wait switch. The switch has one
+  // owner - the applied runtime configuration - and this mirrors it only to
+  // detect the false -> true edge that must repair a stored wait without a
+  // restart.
+  let appliedGoalWait = isGoalWaitEnabled(params.initialConfig);
   let activeGmailRestartAbortController: AbortController | null = null;
   const abortActiveGmailRestart = () => {
     activeGmailRestartAbortController?.abort();
@@ -422,13 +428,36 @@ export function startManagedGatewayConfigReloader(
       configCandidatePending = false;
       publishDeferredAppliedConfigHash();
     },
-    onConfigApplied: (plan, nextConfig) => {
+    onConfigApplied: async (plan, nextConfig) => {
       // Applied runtime identity owns config-derived process memos; accepted
       // source-only changes must not evict caches for the still-active config.
       if (plan.changedPaths.some((path) => path === "logging" || path.startsWith("logging."))) {
         applyLoggingConfig(nextConfig.logging);
       }
       resetSkillSnapshotConfigFingerprintCache();
+      // Only the applied false -> true edge repairs: while the switch is off a
+      // stored wait is inert, so enabling it must pick up the work that state
+      // held back without a restart or fresh chat traffic. Turning it off arms
+      // nothing - the timers resolve the applied value at fire time.
+      const nextGoalWait = isGoalWaitEnabled(nextConfig);
+      const enabled = !appliedGoalWait && nextGoalWait;
+      appliedGoalWait = nextGoalWait;
+      if (enabled) {
+        try {
+          const { repairGoalWaitsForSwitchEnable } =
+            await import("../auto-reply/reply/goal-wait-startup.js");
+          const repair = await repairGoalWaitsForSwitchEnable();
+          if (repair.pending > 0 || repair.woke > 0) {
+            params.logReload.info(
+              `goal: switch enabled, reconciled ${repair.pending + repair.woke} stored wait(s) (${repair.woke} woken)`,
+            );
+          }
+        } catch (error) {
+          params.logReload.warn(
+            `goal: switch repair failed after enabling the feature: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
     },
     onConfigRevisionApplied: publishAppliedConfigHash,
     hasOutstandingGatewayRestart,

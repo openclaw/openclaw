@@ -246,7 +246,8 @@ export function buildSessionGoalWait(
   }
   // Exactly one wait per goal (design decision of this round): a stored wait is
   // refused a second one, loudly and without touching the store, so two waits can
-  // never be concurrent. The refusal spends no wait budget.
+  // never be concurrent and the process timer never has to tell two of them apart.
+  // The refusal spends no wait budget.
   if (accounted.wait) {
     throw new SessionGoalWaitRejectionError(
       "goal-wait-already-armed",
