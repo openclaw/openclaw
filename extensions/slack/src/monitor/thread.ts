@@ -34,7 +34,9 @@ const threadStarterCache = createStaleWhileRevalidateCache<SlackThreadStarter | 
   cacheable: (starter) => starter !== null,
 });
 
-function formatSlackFilePlaceholder(files: SlackFile[] | undefined): string {
+function formatSlackFilePlaceholder(
+  files: Parameters<typeof formatSlackFileReferenceList>[0],
+): string {
   return `[attached: ${formatSlackFileReferenceList(files)}]`;
 }
 
@@ -91,7 +93,7 @@ export function resolveSlackHistoryMessageText(
     text?: string;
     blocks?: unknown[];
     attachments?: SlackAttachment[];
-    files?: SlackFile[];
+    files?: Parameters<typeof formatSlackFileReferenceList>[0];
   },
   readText = normalizeOptionalString,
 ): string | undefined {

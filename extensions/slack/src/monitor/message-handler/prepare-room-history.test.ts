@@ -282,7 +282,12 @@ describe("Slack platform-authoritative automatic room history", () => {
       ts: "19.000",
       user: "U2",
       text: "Thursday",
-      blocks: [{ type: "table", rows: [[{ type: "raw_text", text: "Retained schedule" }]] }],
+      blocks: [
+        {
+          type: "table" as const,
+          rows: [[{ type: "raw_text" as const, text: "Retained schedule" }]],
+        },
+      ],
       files: [imageFile("F1")],
     };
     vi.spyOn(app.client.conversations, "history").mockResolvedValue({
