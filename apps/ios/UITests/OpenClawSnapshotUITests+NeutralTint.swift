@@ -3,19 +3,22 @@ import XCTest
 
 extension OpenClawSnapshotUITests {
     /// A toolbar button that names no color uses primary ink. The app's default tint used to be the brand red,
-    /// so Done and the primary fix in the Connection problem sheet, and Done in the session Dashboard, were red.
+    /// so Done and the primary fix in the Connection problem sheet, and the session Dashboard's close, were red.
     func testSheetToolbarButtonsUseNeutralInk() throws {
         let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "neutral-tint")
-        let sheets = [("connection-problem", "Connection problem"), ("session-dashboard", "Dashboard")]
+        let sheets = [
+            ("connection-problem", "Connection problem", "Done"),
+            ("session-dashboard", "Dashboard", "SessionDashboard.Close"),
+        ]
         for appearance in ["light", "dark"] {
-            for (fixture, title) in sheets {
+            for (fixture, title, close) in sheets {
                 self.launchApp(for: target, appearance: appearance, additionalArguments: [
                     "--openclaw-root-sheet-fixture", fixture,
                 ])
                 let app = try XCTUnwrap(self.app)
                 let bar = app.navigationBars[title]
                 XCTAssertTrue(bar.waitForExistence(timeout: 8), "The \(title) sheet did not open")
-                XCTAssertTrue(bar.buttons["Done"].waitForExistence(timeout: 3))
+                XCTAssertTrue(bar.buttons[close].waitForExistence(timeout: 3))
                 self.attachScreenshot(named: "\(fixture)-\(appearance)")
                 let buttons = bar.buttons.allElementsBoundByIndex.filter(\.isHittable)
                 if fixture == "connection-problem" {
