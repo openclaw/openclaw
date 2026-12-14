@@ -63,7 +63,7 @@
   overflow-y: auto;
 }
 
-.chat-activity-pills[data-navigates] + .chat-footer__context {
+.chat-activity-pills[data-navigates]:not([hidden]) + .chat-footer__context {
   padding-block: 0 4px;
 }
 
