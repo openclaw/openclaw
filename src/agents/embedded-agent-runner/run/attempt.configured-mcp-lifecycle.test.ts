@@ -33,6 +33,7 @@ beforeAll(async () => {
   vi.doUnmock("../../agent-tools.async.js");
   vi.doUnmock("../../tool-fs-policy.js");
   vi.doUnmock("../../model-auth.js");
+  vi.doUnmock("../../model-selection.js");
   vi.doMock("../../agent-bundle-mcp-tools.js", async () => {
     const materialize = await import("../../agent-bundle-mcp-materialize.js");
     return {

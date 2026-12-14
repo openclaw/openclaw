@@ -37,6 +37,7 @@ import {
 import { compactionErrorMessage } from "./agent-session-utils.js";
 import { formatNoModelSelectedMessage } from "./auth-guidance.js";
 import {
+  CheckpointSummaryError,
   collectCheckpointMessages,
   createColdCheckpointRequest,
   readCheckpointReplyText,
@@ -762,7 +763,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         ...hooksHandled,
         outcome: { status: "failed", reason: `Auto-compaction failed: ${errorMessage}` },
       });
-      warm.onError?.(error);
+      if (!(error instanceof CheckpointSummaryError) || error.hasRequestFailure) {
+        warm.onError?.(error);
+      }
       return undefined;
     } finally {
       if (this.autoCompactionAbortController === abortController) {

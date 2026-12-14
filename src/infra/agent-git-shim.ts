@@ -40,6 +40,7 @@ is_probe() {
   unfiltered_fetch=
   fetch_filter=
   fetch_depth=
+  bundle_fetch=
   shallow_change=
   argument_count=$#
   while [ "$#" -gt 0 ]; do
@@ -56,17 +57,19 @@ is_probe() {
         fetch_remote=
         all_fetch=
         skip_value=
-        literal=
-        for arg do
+        fetch_separator=
+        while [ "$#" -gt 0 ]; do
+          arg=$1; shift
           if [ "$skip_value" = 1 ]; then skip_value=; continue; fi
-          if [ "$literal" = 1 ]; then
+          if [ -n "$fetch_separator" ]; then
             [ -n "$fetch_remote" ] || fetch_remote=$arg
             break
           fi
           case $arg in
-            --) literal=1; continue ;;
-            -j|-o|-s|-X) skip_value=1; continue ;;
-            -m) multiple_fetch=1; continue ;;
+            --|--end-of-options)
+              if [ "$command" = fetch ]; then fetch_separator=$((argument_count - $#)); fi
+              continue ;;
+            --recurse-submodules) continue ;;
             --?*)
               name=\${arg%%=*}
               for option in --depth --deepen --shallow-since --shallow-exclude --unshallow --update-shallow; do
@@ -75,14 +78,25 @@ is_probe() {
               case --filter in "$name"*) explicit_filter=1; unfiltered_fetch= ;; esac
               case --no-filter in "$name"*) explicit_filter=1; unfiltered_fetch=1 ;; esac
               case --all in "$name"*) all_fetch=1 ;; esac
-              case --no-all in "$name"*) all_fetch= ;; esac
+              case --no-all in "$name"*) all_fetch=0 ;; esac
               case --multiple in "$name"*) multiple_fetch=1 ;; esac
               case --no-multiple in "$name"*) multiple_fetch= ;; esac
               case $arg in *=*) continue ;; esac
-              for option in --upload-pack --jobs --depth --shallow-since --shallow-exclude --deepen --submodule-prefix --recurse-submodules-default --refmap --server-option --negotiation-tip --filter --strategy --strategy-option --cleanup; do
+              if [ "$command" = pull ]; then
+                case --jobs in "$name"*) continue ;; esac
+              fi
+              for option in --upload-pack --jobs --depth --shallow-since --shallow-exclude --deepen --submodule-prefix --recurse-submodules-default --refmap --server-option --negotiation-tip --negotiation-restrict --negotiation-include --filter --strategy --strategy-option --cleanup; do
                 case $option in "$name"*) skip_value=1 ;; esac
               done ;;
-            -*) ;;
+            -?*)
+              case $command in
+                fetch) flags=\${arg%%[jo]*} ;;
+                pull) flags=\${arg%%[jorsSX]*} ;;
+              esac
+              case $flags in *m*) multiple_fetch=1 ;; esac
+              case $command:\${arg#"$flags"} in
+                fetch:[jo]|pull:[osX]) skip_value=1 ;;
+              esac ;;
             *) [ -n "$fetch_remote" ] || fetch_remote=$arg ;;
           esac
         done
@@ -117,9 +131,27 @@ is_probe() {
   done
   return 1
 }
+resolve_fetch_path() {
+  local_path=
+  case $url in /*) local_path=$url ;; *)
+    case \${url%%:*} in "$url"|*/*)
+      if [ -z "$fetch_cwd" ]; then
+        if [ "$command" = pull ]; then
+          fetch_cwd=$("$git" "$@" rev-parse --show-toplevel) || return 1
+        else
+          fetch_cwd=$("$git" "$@" -c 'alias.openclaw-fetch-cwd=!pwd -P' openclaw-fetch-cwd) || return 1
+        fi
+      fi
+      local_path=$fetch_cwd/$url ;;
+    esac ;;
+  esac
+}
+is_fetch_bundle() {
+  [ -n "$local_path" ] && [ -f "$local_path" ] &&
+    "$git" "$@" bundle list-heads "$local_path" >/dev/null 2>&1
+}
 query_repository() {
   query=$1; shift
-  # Keep Git's global options (-C, -c, --git-dir, ...) on repository queries.
   tail_count=$(($# - global_count))
   prefix_count=$global_count
   while [ "$prefix_count" -gt 0 ]; do
@@ -145,54 +177,97 @@ $remote_settings
 '*) ;; *) return 1 ;; esac ;;
     log_follow) "$git" "$@" config --bool --get log.follow 2>/dev/null ;;
     register_remotes)
-      remotes=$("$git" "$@" remote) || return 1
       fetch_cwd=
-      if [ -n "$fetch_remote" ] && [ "$multiple_fetch" != 1 ]; then
-        case "
+      bundle_remote=
+      single_remote=
+      if [ "$command" = fetch ] && [ "$explicit_filter" = 1 ] && [ -z "$fetch_remote" ] &&
+          [ -z "$all_fetch" ] && [ "$("$git" "$@" config --bool --get fetch.all)" = true ]; then
+        IFS=' .' read -r git_label version_label major minor release <<EOF
+$("$git" version)
+EOF
+        if [ "$major" -gt 2 ] || { [ "$major" = 2 ] && [ "$minor" -ge 44 ]; }; then
+          all_fetch=1
+        fi
+      fi
+      if [ -n "$fetch_remote" ] && [ "$all_fetch" != 1 ] && [ "$multiple_fetch" != 1 ] &&
+          ! "$git" "$@" config --get-all "remotes.$fetch_remote" >/dev/null 2>&1; then
+        single_remote=1
+      fi
+      if [ "$command" = fetch ] && [ "$single_remote" = 1 ]; then
+        remotes=$fetch_remote
+      else
+        remotes=$("$git" "$@" remote) || return 1
+        if [ "$single_remote" = 1 ]; then
+          case "
 $remotes
 " in *"
 $fetch_remote
 "*) ;;
-          *)
-            if ! "$git" "$@" config --get-all "remotes.$fetch_remote" >/dev/null 2>&1; then
-              remotes="$remotes
-$fetch_remote"
-            fi ;;
-        esac
+            *) remotes="$remotes
+$fetch_remote" ;;
+          esac
+        fi
+      fi
+      if [ "$command" = fetch ] && [ "$explicit_filter" = 1 ]; then
+        if [ "$all_fetch" = 1 ]; then
+          [ -z "$fetch_remote" ] || return 0
+          skip_all=$("$git" "$@" config --bool --get-regexp '^remote\\..*\\.(skipfetchall|skipdefaultupdate)$')
+          while IFS= read -r remote; do
+            [ -n "$remote" ] || continue
+            skip=
+            while IFS= read -r setting; do
+              case $setting in
+                "remote.$remote.skipfetchall "*|"remote.$remote.skipdefaultupdate "*) skip=\${setting##* } ;;
+              esac
+            done <<EOF
+$skip_all
+EOF
+            [ "$skip" != true ] || continue
+            [ -z "$bundle_remote" ] || return 0
+            bundle_remote=$remote
+          done <<EOF
+$remotes
+EOF
+          remotes=$bundle_remote
+        elif [ -z "$fetch_remote" ]; then
+          url=$("$git" "$@" ls-remote --get-url) || return 1
+          resolve_fetch_path "$@" || return 1
+          if is_fetch_bundle "$@"; then
+            bundle_fetch=1
+            return 0
+          fi
+        elif [ "$single_remote" = 1 ]; then
+          bundle_remote=$fetch_remote
+        fi
       fi
       while IFS= read -r remote; do
         [ -n "$remote" ] || continue
-        url=$("$git" "$@" ls-remote --get-url "$remote") || return 1
-        case $url in /*) ;; *)
-          # A colon is an SSH separator only before the first slash.
-          case \${url%%:*} in "$url"|*/*)
-            if [ -z "$fetch_cwd" ]; then
-              if [ "$command" = pull ]; then
-                fetch_cwd=$("$git" "$@" rev-parse --show-toplevel) || return 1
-              else
-                # Let Git own -C, explicit gitdirs and bare-repository setup.
-                fetch_cwd=$("$git" "$@" -c 'alias.openclaw-fetch-cwd=!pwd -P' openclaw-fetch-cwd) || return 1
-              fi
-            fi
-            raw_url=$url
-            case $remote_settings in *"
-remote.$remote.url "*)
-              raw_url=\${remote_settings#*"
-remote.$remote.url "}
-              raw_url=\${raw_url%%"
-"*} ;;
-            esac
-            # Preserve other fetch/push URLs while anchoring the first fetch URL.
-            "$git" "$@" config --local --fixed-value --replace-all "remote.$remote.url" "$fetch_cwd/$url" "$raw_url" || return 1 ;;
-          esac ;;
+        url=$("$git" "$@" ls-remote --get-url -- "$remote") || return 1
+        resolve_fetch_path "$@" || return 1
+        if is_fetch_bundle "$@"; then
+          [ "$remote" != "$bundle_remote" ] || bundle_fetch=1
+          continue
+        fi
+        case $remote in -*)
+          echo 'OpenClaw: prefix a repository path that starts with a dash with ./ so Git can fetch missing objects from it.' >&2
+          return 1 ;;
         esac
-        # Native multi/group selection rejects --filter; keep each remote's promises usable later.
+        if [ -n "$local_path" ] && [ "$local_path" != "$url" ]; then
+          raw_url=$url
+          case $remote_settings in *"
+remote.$remote.url "*)
+            raw_url=\${remote_settings#*"
+remote.$remote.url "}
+            raw_url=\${raw_url%%"
+"*} ;;
+          esac
+          "$git" "$@" config --local --fixed-value --replace-all "remote.$remote.url" "$local_path" "$raw_url" || return 1
+        fi
         for setting in promisor:true partialclonefilter:blob:none; do
           key=remote.$remote.\${setting%%:*}
           value=\${setting#*:}
           case $remote_settings in *"
 $key "*)
-            # Last config value wins, including command-local overrides.
             actual=\${remote_settings##*"
 $key "}
             actual=\${actual%%"
@@ -668,15 +743,19 @@ if ! is_probe "$@"; then
   if [ "$shallow_change" = 1 ] || [ -n "$fetch_depth" ]; then
     check_shared_shallow "$@" || exit 2
   fi
-  if [ -n "$fetch_filter$fetch_depth" ]; then
-    # Native Git owns promisor registration; only standalone projections get a depth cap.
-    tail_count=$(($# - global_count - 1))
+  if [ -n "$fetch_filter$fetch_depth$bundle_fetch" ]; then
     prefix_count=$((global_count + 1))
+    if [ "$bundle_fetch" = 1 ]; then
+      prefix_count=$#
+      [ -z "$fetch_separator" ] || prefix_count=$((fetch_separator - 1))
+    fi
+    tail_count=$(($# - prefix_count))
     while [ "$prefix_count" -gt 0 ]; do
       set -- "$@" "$1"; shift; prefix_count=$((prefix_count - 1))
     done
     [ -z "$fetch_filter" ] || set -- "$@" "--filter=$fetch_filter"
     [ -z "$fetch_depth" ] || set -- "$@" "--depth=$fetch_depth"
+    [ "$bundle_fetch" != 1 ] || set -- "$@" --no-filter
     while [ "$tail_count" -gt 0 ]; do
       set -- "$@" "$1"; shift; tail_count=$((tail_count - 1))
     done
