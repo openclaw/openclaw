@@ -20,8 +20,6 @@ const INTERNAL_RUNTIME_MARKER_LINE_PATTERNS = [
   (marker) => new RegExp(`(?:^|\\r?\\n)[ \\t]*${escapeRegExp(marker)}[ \\t]*(?=\\r?\\n|$)`, "g"),
 );
 const ESCAPED_INTERNAL_RUNTIME_CONTEXT_BEGIN = escapeRegExp(INTERNAL_RUNTIME_CONTEXT_BEGIN);
-// Runtime producers escape nested opening delimiters. Consume every closing
-// marker before the next opener so marker-shaped payload text cannot escape.
 const INLINE_INTERNAL_RUNTIME_CONTEXT_BLOCK_RE = new RegExp(
   `${ESCAPED_INTERNAL_RUNTIME_CONTEXT_BEGIN}(?:(?!${ESCAPED_INTERNAL_RUNTIME_CONTEXT_BEGIN})[\\s\\S])*${escapeRegExp(INTERNAL_RUNTIME_CONTEXT_END)}`,
   "g",
@@ -38,8 +36,6 @@ function isStandaloneMarkerAt(text: string, marker: string, offset: number): boo
 }
 
 function stripInlineInternalRuntimeContextBlocks(text: string): string {
-  // Keep standalone blocks with their canonical stripping owner and preserve
-  // ordinary prose that only mentions a single internal marker.
   return text.replace(
     INLINE_INTERNAL_RUNTIME_CONTEXT_BLOCK_RE,
     (block, offset: number, value: string) =>
@@ -59,7 +55,6 @@ function isPromptDataTagLine(line: string, kind: "open" | "close"): boolean {
 }
 
 function unwrapPromptDataWrapperLines(text: string): string {
-  // Both removable tag forms contain "<", including headers followed by an opener.
   if (!text.includes("<")) {
     return text;
   }
@@ -74,7 +69,6 @@ function unwrapPromptDataWrapperLines(text: string): string {
 }
 
 export function stripInternalRuntimeScaffolding(text: string): string {
-  // Removal and whitespace normalization cannot introduce a missing "<".
   const hasAngleMarker = text.includes("<");
   let stripped = text;
   if (hasAngleMarker) {
@@ -85,7 +79,6 @@ export function stripInternalRuntimeScaffolding(text: string): string {
   }
   stripped = stripInternalRuntimeContext(stripped, { preserveSurroundingWhitespace: true });
   if (hasAngleMarker) {
-    // Global replacement resets lastIndex, including between nested payload fields.
     for (const pattern of INTERNAL_RUNTIME_MARKER_LINE_PATTERNS) {
       stripped = stripped.replace(pattern, "");
     }

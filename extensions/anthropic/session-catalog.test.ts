@@ -140,7 +140,6 @@ async function expectClaudeCatalogEventually(
   );
 }
 
-/** Polls until the provider's watches vouch for coverage and an unchanged tree costs no home I/O. */
 async function expectClaudeCatalogQuiescent<Spy extends { mockClear: () => void }>(
   home: string,
   spies: readonly Spy[],
@@ -263,8 +262,6 @@ async function writeDesktopSession(
 
 const DESKTOP_SESSION_ID = "local_11111111-1111-1111-1111-111111111111";
 
-// Fixed synthetic stores with Chromium's encoding byte. The first three use
-// Snappy literal/copy records; the others cover mixed encodings, deletion and WAL alignment.
 const DESKTOP_TABLES = {
   Release:
     "0wHwoQAonwFfaHR0cHM6Ly9jbGF1ZGUuYWkAAWRmcmFtZS1zdG9yZQEBAAAAAAAAAXsiaWQiOiJjZy0yMjIyMjIyMi0yMjIyLTIyMjItMjIyMi0yMjIyMjIyMjIyMjIiLCJuYW1lIjoiUmVsZWFzZSJ9eyJjb2RlOmxvY2FsXzExMTExMTExLTExMTEtMTExMS0xMTExLTExMTExMTExMTExMSI6IppuACQifQAAAAABAAAAAefpa/4AAQN4ALQBAAAAAAEAAAAAj9ki1AAAuQEPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABX+4CLJHVH2w==",
@@ -408,7 +405,6 @@ async function writeLongPagedTranscript(params: {
   return oldUser;
 }
 
-// Cap positional reads on one transcript; a zero cap simulates mid-window EOF.
 function injectTranscriptShortReads(
   sessionId: string,
   plan: (input: {
@@ -700,7 +696,6 @@ describe("Claude session catalog", () => {
           marker: remote ? { uuid: "history-1" } : { offset: expect.any(Number) },
         },
       });
-      // Names are display metadata, not unique labels; the first resume must fork.
       expect(createSessionEntry.mock.calls[0]?.[0]).toMatchObject({
         displayName: name,
         spawnedCwd: cwd,
@@ -821,9 +816,6 @@ describe("Claude session catalog", () => {
     return await provider?.list({});
   }
 
-  // An OpenClaw session that merely routes its turns through the Claude CLI keeps
-  // its own sidebar row, in whatever group the operator filed it under. Listing
-  // its thread here would hide that row inside the Claude catalog instead.
   it.each([true, false])(
     "lists bound CLI sessions only when adopted (adopted=%s)",
     async (adopted) => {
@@ -1291,7 +1283,6 @@ describe("Claude session catalog", () => {
     const homeCalls = (spy: (typeof spies)[number]) =>
       spy.mock.calls.filter(([target]) => typeof target === "string" && target.startsWith(home));
 
-    // Polls re-read until the watch vouches for coverage; from then on an unchanged tree is free.
     await expectClaudeCatalogQuiescent(home, spies, homeCalls, first);
     now += 15_001;
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
@@ -1674,7 +1665,6 @@ describe("Claude session catalog", () => {
     const sessionId = "short-read-session";
     const oldUser = await writeLongPagedTranscript({ home, sessionId });
 
-    // The fixture spans multiple 128 KiB windows; each is filled in 4 KiB reads.
     injectTranscriptShortReads(sessionId, ({ length }) => Math.min(length, 4096));
 
     const latest = await readPage({ threadId: sessionId, limit: 2 }, home);
@@ -1699,7 +1689,6 @@ describe("Claude session catalog", () => {
     const sessionId = "truncated-read-session";
     await writeLongPagedTranscript({ home, sessionId, truncated: true });
 
-    // Return one partial reverse read, then simulate truncation with zero bytes.
     injectTranscriptShortReads(sessionId, ({ length, call, firstPosition }) =>
       firstPosition === 0 ? length : call === 0 ? Math.min(length, 8) : 0,
     );
@@ -2070,8 +2059,6 @@ describe("Claude session catalog", () => {
         "local Claude sessions are unavailable in isolated state",
       );
     }
-    // Node starts are outside the process-HOME guard: they must surface the
-    // truthful capability error, not the isolation rejection.
     await expect(
       provider.startTerminalSession?.({
         allowProcessHomeFallback: false,
@@ -2197,4 +2184,3 @@ describe("Claude session catalog", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

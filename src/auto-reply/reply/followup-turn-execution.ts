@@ -8,6 +8,7 @@ import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain-state.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
+import type { TypingMode } from "../../config/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
@@ -27,12 +28,13 @@ import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
+import { consumePendingGroupHistory } from "./queue/ambient-context.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
-import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
 import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { resolveReplySourceTurnId, setChannelSourceTurnId } from "./source-turn-id.js";
@@ -85,7 +87,30 @@ function buildFollowupTemplateContext(turn: AdmittedFollowupTurn): TemplateConte
   };
 }
 
-/** Adapts an admitted queued turn to the canonical agent execution owner. */
+function isFollowupProgressAllowed(
+  turn: AdmittedFollowupTurn,
+  defaults: FollowupRunnerParams,
+  terminalReplyExpectation = resolveFollowupReplyExpectation(turn),
+): boolean {
+  return (
+    turn.sendPolicy === "allow" &&
+    turn.queued.currentInboundEventKind !== "room_event" &&
+    (defaults.opts?.progressRequiresReply !== true ||
+      isRequiredReplyExpectation(terminalReplyExpectation))
+  );
+}
+
+export function resolveFollowupTypingMode(
+  turn: AdmittedFollowupTurn,
+  defaults: FollowupRunnerParams,
+  progressAllowed = isFollowupProgressAllowed(turn, defaults),
+): TypingMode {
+  if (!progressAllowed || defaults.typingMode === "never") {
+    return "never";
+  }
+  return isAutomaticTranscriptFollowup(turn.queued) ? "message" : defaults.typingMode;
+}
+
 export async function executeFollowupTurn(params: {
   turn: AdmittedFollowupTurn;
   defaults: FollowupRunnerParams;
@@ -98,10 +123,7 @@ export async function executeFollowupTurn(params: {
   turn.queued.run.terminalReplyExpectation = terminalReplyExpectation;
   const roomEvent = turn.queued.currentInboundEventKind === "room_event";
   const deliveryAllowed = () => turn.sendPolicy === "allow" && !roomEvent;
-  const progressAllowed = () =>
-    deliveryAllowed() &&
-    (sourceOpts?.progressRequiresReply !== true ||
-      isRequiredReplyExpectation(terminalReplyExpectation));
+  const progressAllowed = () => isFollowupProgressAllowed(turn, defaults, terminalReplyExpectation);
   const currentVerboseLevel = (): VerboseLevel => {
     const level =
       turn.queued.run.verboseLevelOverride ??
@@ -118,7 +140,6 @@ export async function executeFollowupTurn(params: {
   const shouldEmitToolResult = () =>
     progressAllowed() && (forceToolResultProgress || shouldEmitVerboseToolResult());
   const shouldEmitToolOutput = () => progressAllowed() && currentVerboseLevel() === "full";
-  // Quiet channel drafts consume typed activity without enabling formatted result text.
   const shouldEmitStructuredProgress = () =>
     progressAllowed() &&
     (sourceOpts?.suppressDefaultToolProgressMessages === true || shouldEmitToolResult());
@@ -191,16 +212,10 @@ export async function executeFollowupTurn(params: {
             return (await settleProgressVisibilityCallbackResult(callback(...args))).visible;
           })
       : undefined;
-  // An automatic turn may end silent, so it never starts typing before visible text.
   const quietUntilText = isAutomaticTranscriptFollowup(turn.queued);
   const baseTypingSignals = createTypingSignaler({
     typing: defaults.typing,
-    mode:
-      !progressAllowed() || defaults.typingMode === "never"
-        ? "never"
-        : quietUntilText
-          ? "message"
-          : defaults.typingMode,
+    mode: resolveFollowupTypingMode(turn, defaults, progressAllowed()),
   });
   const signalExecutionActivity =
     baseTypingSignals.signalExecutionActivity ?? baseTypingSignals.signalRunStart;
@@ -213,14 +228,11 @@ export async function executeFollowupTurn(params: {
     signalToolStart: () => enqueueProgress(baseTypingSignals.signalToolStart),
     signalExecutionActivity: () =>
       enqueueProgress(() =>
-        // Each queued follow-up gets a fresh controller (followup-runner createFollowupTyping),
-        // so "active" here means this run's own visible text started typing.
         quietUntilText && !defaults.typing.isActive() ? undefined : signalExecutionActivity(),
       ),
   };
   const progressOpts: InternalGetReplyOptions = {
     ...sourceOpts,
-    // Derived follow-ups take execution capabilities from their queued input.
     cronCreatorAuthorityCapability: undefined,
     sourceReplyDeliveryMode: turn.queued.run.sourceReplyDeliveryMode,
     bootstrapContextMode: turn.queued.run.bootstrapContextMode,
@@ -228,7 +240,6 @@ export async function executeFollowupTurn(params: {
     scheduledAutomation: turn.queued.run.scheduledAutomation,
     internalEventExecution: turn.queued.run.internalEventExecution,
     userTurnTranscriptRecorder: turn.queued.userTurnTranscriptRecorder,
-    // The source runner owns callbacks; the queued input owns this execution's authority.
     operatorAuthority: turn.queued.operatorAuthority,
     abortSignal: turn.operation.abortSignal,
     toolsAllow: turn.queued.toolsAllow,
@@ -253,7 +264,6 @@ export async function executeFollowupTurn(params: {
     onItemEvent: wrapVisibility<Parameters<NonNullable<InternalGetReplyOptions["onItemEvent"]>>>(
       sourceOpts?.onItemEvent ? (item) => sourceOpts.onItemEvent!(item) : undefined,
       (item) =>
-        // Model waits bypass verbosity; preambles still need their explicit draft owner.
         item.kind === "model-wait"
           ? progressAllowed()
           : (progressAllowed() && item.kind === "preamble" && draftOwnsCommentaryProgress) ||
@@ -296,7 +306,6 @@ export async function executeFollowupTurn(params: {
             (forceToolResultProgress || verboseToolResult || lifecycleToolResult);
           callback = callbackAllowed ? sourceOpts?.onToolResult : undefined;
         } else if (
-          turn.queued.run.sourceReplyDeliveryMode === "message_tool_only" &&
           !transientToolResultProgress &&
           !verboseToolResult &&
           !requiresDurableToolResult
@@ -305,7 +314,6 @@ export async function executeFollowupTurn(params: {
         }
         if (callback) {
           const visible = (await settleProgressVisibilityCallbackResult(callback(payload))).visible;
-          // Ordinary progress delegates completely; fast-mode hints retain a durable fallback.
           if (visible || !fastModeAutoProgress) {
             return visible;
           }
@@ -328,14 +336,11 @@ export async function executeFollowupTurn(params: {
   const drainPendingWork = () => {
     pendingWorkDrain ??= (async () => {
       await drainPendingToolTasks({ tasks: pendingWorkTasks });
-      // This terminal owner gets one bounded wait. Retire the accounting handoff
-      // so timed-out tool delivery cannot start a second idle window.
       pendingToolTasks.clear();
     })();
     return pendingWorkDrain;
   };
   const sessionCtx = buildFollowupTemplateContext(turn);
-  // Canonical execution settles this memoized failure through the existing refusal owner.
   const channelAdmissionFailure =
     turn.preflightError !== undefined && isChannelRunAuthorizationError(turn.preflightError);
   if (turn.preflightError && !turn.preflightFailurePayload && !channelAdmissionFailure) {
@@ -344,12 +349,10 @@ export async function executeFollowupTurn(params: {
       : new Error(formatErrorMessage(turn.preflightError));
   }
   const recorder = turn.queued.userTurnTranscriptRecorder;
-  // Keep ingress retryable through preparation; adoption transfers durable input custody.
   const sourceMessage = await recorder?.resolveMessage();
   turn.operation.abortSignal.throwIfAborted();
   const sourceTurnId = resolveReplySourceTurnId({
     sourceTurnId: sourceMessage?.idempotencyKey ?? turn.queued.sourceTurnId,
-    // System message IDs deduplicate queue work, not external input admission.
     admissionRunId:
       turn.queued.run.inputProvenance?.kind === "internal_system"
         ? undefined
@@ -369,8 +372,6 @@ export async function executeFollowupTurn(params: {
   let execution: AgentTurnExecutionResult;
   const runStartedAt = Date.now();
   try {
-    // A session event rejected for stale policy is re-admitted by its owner under the
-    // same durable source id; reject it before admission records that source claim.
     turn.queued.run.internalEventExecution?.assertCurrent?.();
     await inputAdmission.admitUserTurn(recorder);
     accepted = true;
@@ -384,9 +385,6 @@ export async function executeFollowupTurn(params: {
         outcome: { kind: "rejected", payload: turn.preflightFailurePayload },
       };
     } else {
-      // A queued turn continues the session like an ordinary turn, so it adopts passive
-      // notices queued after its prompt was prepared (for example drop:old evictions).
-      // Producer-owned turns consume only their own occurrence, as in ordinary admission.
       if (
         turn.session.kind === "session" &&
         !turn.preflightError &&
@@ -430,9 +428,9 @@ export async function executeFollowupTurn(params: {
       if (gatewayOwnsCompletion) {
         turn.queued.run.mediaNormalizationOwner = "gateway";
       }
+      turn.queued.currentInboundContext = consumePendingGroupHistory(turn.queued);
       const execute = () =>
         executeAgentTurn({
-          recoveryMemoryFlushAttempted: turn.memoryFlushAttempted,
           implicitChildSettlement: "turn-end",
           completionSource: gatewayOwnsCompletion ? "reply-dispatch" : undefined,
           commandBody: turn.queued.prompt,
@@ -470,13 +468,9 @@ export async function executeFollowupTurn(params: {
             });
           },
         });
-      // Queued execution outlives its ingress scope. Re-enter the exact source
-      // custody after lazy collection binds it, so runtime appends consume all sources.
       turn.operation.abortSignal.throwIfAborted();
-      // Only the original fresh ingress can recreate authority for this new run.
-      // Maintenance copies and synthetic turns must not reuse the source factory.
       const run = turn.queued.run;
-      const capability =
+      const channelOwner =
         run.senderIsOwner &&
         isFreshChannelCronAuthorityTurn({
           messageProvider: run.messageProvider,
@@ -491,6 +485,14 @@ export async function executeFollowupTurn(params: {
               getCommandOwnerAuthority(run)?.isCurrent,
             )
           : undefined;
+      const capability =
+        channelOwner ??
+        (!roomEvent &&
+        !run.scheduledAutomation &&
+        !run.inputProvenance &&
+        !run.suppressNextUserMessagePersistence
+          ? turn.queued.createPersonalCronEditor?.(turn.runId, turn.queued.operatorAuthority)
+          : undefined);
       progressOpts.cronCreatorAuthorityCapability = capability;
       const runWithInput = () => withCurrentUserTurnInput(recorder, execute);
       execution = capability
@@ -529,7 +531,6 @@ export async function executeFollowupTurn(params: {
           ),
       }).emit("error", error);
     }
-    // Input is already accepted. A setup failure must surface without replaying it.
     turn.operation.fail("run_failed", error);
     execution = {
       runId: turn.runId,
@@ -542,7 +543,6 @@ export async function executeFollowupTurn(params: {
       },
     };
   }
-  // Only the queued sources own this execution result.
   recordReplyOperationAgentTurn(
     turn.queued.replyOperationRunStates,
     turn.operation,

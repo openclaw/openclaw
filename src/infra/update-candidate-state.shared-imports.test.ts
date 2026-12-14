@@ -27,7 +27,6 @@ afterEach(() => {
   vi.doUnmock("./update-candidate-state.postgres.js");
   vi.restoreAllMocks();
 });
-// Vitest wraps factory errors; surface the import cause in JSON failure reports.
 function rethrowImportCause(error: unknown): never {
   throw error instanceof Error && error.cause instanceof Error ? error.cause : error;
 }

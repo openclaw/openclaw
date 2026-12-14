@@ -5,8 +5,6 @@ import type {
   PublishablePluginPackageCandidate,
 } from "./plugin-publication-collector.ts";
 
-// Any change here can alter the package inventory for both registries. Range
-// selectors and workflow triggers must keep this closure in sync.
 export const PLUGIN_PUBLICATION_SHARED_AUTHORITY_PATHS = [
   "scripts/lib/bounded-response.mjs",
   "package.json",
@@ -38,6 +36,7 @@ export const PLUGIN_NPM_RELEASE_AUTHORITY_PATHS = [
   "scripts/openclaw-npm-extended-stable-release.mjs",
   "scripts/plugin-npm-publish.sh",
   "scripts/plugin-npm-release-admission.py",
+  "scripts/plugin-release-branch-admission.py",
   "scripts/plugin-npm-prepared-release.mjs",
   "scripts/plugin-npm-release-check.ts",
   "scripts/plugin-npm-release-plan.ts",

@@ -4,19 +4,13 @@ import {
   isRecord,
 } from "@openclaw/normalization-core/record-coerce";
 
-/** One configured model reference plus its config path and field-owned syntax. */
 export type ConfiguredModelRef = {
   path: string;
   value: string;
   kind: "selector" | "literal";
-  /**
-   * Capability-owned selectors do not select a conversational model runtime: `decision`
-   * models, and `media` models that generate images, video or music.
-   */
   capability?: "decision" | "media";
 };
 
-/** Agent config keys that can contain direct model references. */
 export const AGENT_MODEL_CONFIG_KEYS = [
   "model",
   "utilityModel",
@@ -25,7 +19,6 @@ export const AGENT_MODEL_CONFIG_KEYS = [
   "pdfModel",
 ] as const;
 
-/** Visit raw selector refs without changing values, order, or fallback indices. */
 export function visitModelSelectorRefs(
   value: unknown,
   path: string,
@@ -50,14 +43,12 @@ export function visitModelSelectorRefs(
   }
 }
 
-/** List raw refs from one string or primary/fallback model selector. */
 export function listModelRefsFromConfigValue(value: unknown): string[] {
   const refs: string[] = [];
   visitModelSelectorRefs(value, "", (_path, ref) => refs.push(ref));
   return refs;
 }
 
-/** Collect configured model references from agents, tools, channels, hooks, and message config. */
 export function collectConfiguredModelRefs(
   config: unknown,
   options: { includeChannelModelOverrides?: boolean } = {},
@@ -117,9 +108,6 @@ export function collectConfiguredModelRefs(
       asOptionalRecord(agent.subagents)?.model,
       "selector",
     );
-    if (isRecord(agent.compaction)) {
-      pushModelRef(`${path}.compaction.model`, agent.compaction.model, "selector");
-    }
     if (isRecord(agent.models)) {
       for (const modelRef of Object.keys(agent.models)) {
         pushModelRef(`${path}.models.${modelRef}`, modelRef, "literal");
@@ -198,7 +186,6 @@ export function collectConfiguredModelRefs(
   return refs;
 }
 
-/** Collect only configured model reference values. */
 export function collectConfiguredModelRefValues(
   config: unknown,
   options?: { includeChannelModelOverrides?: boolean },

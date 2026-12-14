@@ -80,7 +80,6 @@ describe("session hook runner methods", () => {
       const { runner } = createHookRunnerWithRegistry([
         readerHook((_event, context) => {
           inFlight = requireTranscript(context).readTail(readOptions);
-          // Preserve both the async handler and synchronous immediately-fulfilled regression.
           return mode === "pending" ? Promise.resolve() : undefined;
         }),
       ]);

@@ -2,13 +2,33 @@ import { Value } from "typebox/value";
 import { SkillLibraryWorkshopSchema } from "../../../packages/gateway-protocol/src/schema/worker-skill-workshop.js";
 import type { SkillLibraryAuthoringCapability } from "../../skills/library/authoring.js";
 import { decodeSkillLibraryFile, validateSkillLibraryPath } from "../../skills/library/bundle.js";
+import { SkillLibraryError } from "../../skills/skill-library-error.js";
+import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { ToolInputError, type AnyAgentTool } from "./common.js";
 import { jsonResult } from "./tool-results.js";
 
 const libraryActions = SkillLibraryWorkshopSchema.properties.action.enum.join(" | ");
 const libraryArguments = `Actions: ${libraryActions}. List takes only action; read uses skill_id from list, not name. Update uses skill_id and expected_revision from read.`;
 
-/** Personal-library authoring, present only while the run owner granted a library capability. */
+const UNGRANTED_REFUSAL =
+  "skill_library needs a skill-authoring grant, and this turn has none: only a message from a signed-in person in Control UI carries one. Ask again from the open Control UI.";
+
+export function createUngrantedSkillLibraryTool(): AnyAgentTool {
+  return gateAgentToolExecution(
+    createSkillLibraryTool({
+      target: "personal",
+      defaultTarget: "personal",
+      multipleProfiles: false,
+      expired: true,
+      bind: () => {},
+      invoke: async () => {
+        throw new SkillLibraryError("AUTHORITY_EXPIRED", UNGRANTED_REFUSAL);
+      },
+    }),
+    UNGRANTED_REFUSAL,
+  );
+}
+
 export function createSkillLibraryTool(capability: SkillLibraryAuthoringCapability): AnyAgentTool {
   const schema = SkillLibraryWorkshopSchema;
   return {
@@ -65,7 +85,6 @@ export function createSkillLibraryTool(capability: SkillLibraryAuthoringCapabili
         });
       }
       if ("content" in result) {
-        // Whole guidance or visible omission: supporting bytes never spill into model context.
         const artifactPath = raw.artifact_path ?? "SKILL.md";
         validateSkillLibraryPath(artifactPath);
         const artifact =

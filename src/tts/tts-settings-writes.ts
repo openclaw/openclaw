@@ -1,4 +1,3 @@
-// TTS preference mutations stay off the agent prompt's read-only import path.
 import type { TtsAutoMode, TtsProvider } from "../config/types.js";
 import { canonicalizeSpeechProviderId } from "./provider-registry.js";
 import { updateTtsPrefsSync } from "./tts-settings-write-worker.js";

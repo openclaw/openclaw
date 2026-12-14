@@ -1,4 +1,3 @@
-// Live model profile gateway tests sweep configured providers, auth profiles, model listing, and smoke prompts.
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -7,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
+import { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Api, Model } from "openclaw/plugin-sdk/llm";
@@ -75,6 +75,7 @@ import {
 import { createLiveTargetMatcher } from "../agents/test-helpers/live-target-matcher.js";
 import { mergeWorkspaceSetupState } from "../agents/workspace-state-store.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import {
   isSessionTranscriptProjectionUnavailableError,
@@ -115,6 +116,7 @@ import {
 } from "../infra/diagnostic-trace-context.js";
 import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { matchesNoProxy, resolveEnvHttpProxyAgentOptions } from "../infra/net/proxy-env.js";
 import { startProxy, type ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import type { ModelRegistry } from "../llm/model-registry.js";
 import {
@@ -160,6 +162,7 @@ import {
   type OpenAIUltraWireObservation,
 } from "./gateway-models.profiles.live.ultra-wire.test-helpers.js";
 import { restoreLiveEnv, snapshotLiveEnv } from "./live-env-test-helpers.js";
+import { runExecHistoryProbe } from "./live-exec-history-probe.test-helpers.js";
 import {
   hasExpectedSingleNonce,
   hasExpectedToolNonce,
@@ -224,8 +227,6 @@ const GATEWAY_LIVE_EXEC_READ_NONCE_MISS_SKIP_MODEL_KEYS = new Set([
   "google/gemini-3.1-flash-lite",
 ]);
 const GATEWAY_LIVE_TOOL_NONCE_MISS_SKIP_MODEL_KEYS = new Set([
-  // Hosted DeepSeek V4 Flash can surface its internal tool-call sentinel
-  // instead of the readback nonce after the tool-read probe succeeds.
   "deepinfra/deepseek-ai/DeepSeek-V4-Flash",
   "google/gemini-3-flash-preview",
   "google/gemini-3.1-pro-preview",
@@ -235,7 +236,9 @@ const GATEWAY_LIVE_FALLBACK_POOL_SIZE = 2;
 const GATEWAY_LIVE_SUITE_TIMEOUT_MS = resolveGatewayLiveSuiteTimeoutMs(GATEWAY_LIVE_MAX_MODELS);
 const QUIET_LIVE_LOGS = process.env.OPENCLAW_LIVE_TEST_QUIET !== "0";
 
-const describeLive = isLiveTestEnabled(["OPENCLAW_LIVE_GATEWAY"]) ? describe : describe.skip;
+const localExecHistoryModel = process.env.OPENCLAW_LIVE_EXEC_HISTORY_LOCAL_MODEL?.trim();
+const describeLive =
+  !localExecHistoryModel && isLiveTestEnabled(["OPENCLAW_LIVE_GATEWAY"]) ? describe : describe.skip;
 
 function parseFilter(raw?: string): Set<string> | null {
   const trimmed = raw?.trim();
@@ -328,8 +331,6 @@ function resolvePrioritizedGatewayLiveModelRefs(params: {
   if (params.useExplicit) {
     return filterGatewayLiveModelRefsByProvider(params.explicitRefs, params.providerFilter);
   }
-  // High-signal refs can be plugin-resolved models absent from the static
-  // catalog; omitting them leaves provider-scoped live lanes with zero coverage.
   return filterGatewayLiveModelRefsByProvider(
     params.useSmall
       ? listPrioritizedSmallLiveModelRefs()
@@ -454,9 +455,6 @@ function resolveGatewayLiveSuiteTimeoutMs(maxModels: number): number {
   if (maxModels <= 0) {
     return GATEWAY_LIVE_UNBOUNDED_TIMEOUT_MS;
   }
-  // Gateway live runs multiple probes per model and may retry with another
-  // profile key before moving on, so the suite budget has to scale with the
-  // model timeout rather than only the first prompt.
   const perModelBudgetMs = Math.max(3 * 60 * 1000, GATEWAY_LIVE_MODEL_TIMEOUT_MS * 3);
   const estimated = 10 * 60 * 1000 + maxModels * perModelBudgetMs;
   return Math.max(
@@ -818,9 +816,6 @@ function shouldStripAssistantScaffoldingForLiveModel(modelKey?: string): boolean
     return true;
   }
   if (provider === "minimax" || provider === "minimax-portal") {
-    // MiniMax transcript persistence can mirror our <final> wrapper style even
-    // though user-visible surfaces already strip it. Keep the live reader
-    // aligned with the runtime-facing sanitizers for the whole provider family.
     return true;
   }
   if (provider !== "google" || rest.length === 0) {
@@ -2254,8 +2249,6 @@ function isToolNonceProbeMiss(error: string): boolean {
 
 function isTransientToolReadProbeErrorForLiveModel(error: string): boolean {
   const msg = error.toLowerCase();
-  // Some tool-capable providers complete a tool turn without appending reply text.
-  // Retry here; the existing model policy decides whether exhausted misses may skip.
   const isCompletedWithoutReply =
     msg.includes("agent.wait error") && msg.includes("(error=completed)");
   const isTransientProviderFailure =
@@ -2496,8 +2489,6 @@ async function runAnthropicRefusalProbe(params: {
     client: params.client,
     sessionKey: params.sessionKey,
     idempotencyKey: `idem-${randomUUID()}-refusal`,
-    // Credential redaction masks values after "token:", including the
-    // nonce needed to correlate this probe with its persisted user turn.
     message: `Reply with the single word ok. Test trigger: ${magic}`,
     thinkingLevel: params.thinkingLevel,
     context: `${params.label}: refusal-probe`,
@@ -2534,9 +2525,6 @@ async function runAnthropicRefusalProbe(params: {
 }
 
 function randomImageProbeCode(len = 6): string {
-  // Chosen to avoid common OCR confusions in our 5x7 bitmap font.
-  // Notably: 0↔8, B↔8, 6↔9, 3↔B, D↔0.
-  // Must stay within the glyph set in `test/helpers/live-image-probe.ts`.
   const alphabet = "24567ACEF";
   const bytes = randomBytes(len);
   let out = "";
@@ -2547,8 +2535,6 @@ function randomImageProbeCode(len = 6): string {
 }
 
 async function getFreeGatewayPort(): Promise<number> {
-  // Gateway uses derived ports (browser/canvas). Avoid flaky collisions by
-  // ensuring the common derived offsets are free too.
   for (let attempt = 0; attempt < 25; attempt += 1) {
     const port = await getFreePort();
     const candidates = [port, port + 1, port + 2, port + 4];
@@ -2745,8 +2731,6 @@ function createGatewayLiveModelSession(params: {
   const key = `agent:${params.agentId}:${params.label}:model-${params.modelIndex + 1}:attempt-${params.credentialAttempt + 1}`;
   return {
     key,
-    // Every attempt owns a fresh key, so create the session and its model/thinking
-    // selection through the single write-scoped lifecycle owner.
     method: "sessions.create" as const,
     request: {
       key,
@@ -2972,7 +2956,7 @@ describe("buildLiveGatewayAuthProfileStore", () => {
       await withEnvAsync(
         { OPENCLAW_LIVE_TEST: "1", OPENCLAW_LIVE_USE_REAL_HOME: undefined },
         async () => {
-          const testEnv = installTestEnv({ loadProfileEnv: false });
+          const testEnv = await installTestEnv({ loadProfileEnv: false });
           try {
             const leaveDiscoveryState = await enterIsolatedGatewayLiveDiscoveryState({
               config: {},
@@ -3186,8 +3170,6 @@ async function retryLiveTranscriptProjectionRead<T>(read: () => Promise<T>): Pro
       if (!isSessionTranscriptProjectionUnavailableError(error) || Date.now() >= deadline) {
         throw error;
       }
-      // SQLite transcript projections rebuild asynchronously; fail only after
-      // the live probe budget, not while a successful model turn is indexing.
       await new Promise((resolve) => {
         setTimeout(resolve, Math.min(delayMs, Math.max(0, deadline - Date.now())));
       });
@@ -3269,8 +3251,6 @@ function matchesLiveProbeUserText(actual: string, expected: string): boolean {
     return false;
   }
   const nonceSuffix = expected.slice(markerIndex + ANTHROPIC_MAGIC_STRING_TRIGGER_REFUSAL.length);
-  // The embedded Anthropic runtime scrubs the refusal trigger before persisting it.
-  // Its random suffix survives and still uniquely owns this live probe turn.
   return /^_[a-f0-9]{32}$/.test(nonceSuffix) && actual.endsWith(nonceSuffix);
 }
 
@@ -3306,24 +3286,11 @@ async function readSessionAssistantEntries(
   expectedUserText?: string,
 ): Promise<SessionAssistantEntry[]> {
   const messages = await readSessionMessagesForLiveProbe(sessionKey);
-  // Assistant-count cursors can admit a late write from the previous run.
-  // The next matching user entry is the durable boundary that owns this attempt's replies.
   const scopedMessages =
     baselineMessageCount === undefined
       ? messages
       : sessionMessagesAfterNextUserTurn(messages, baselineMessageCount, expectedUserText);
   return sessionAssistantEntriesForLiveProbe(scopedMessages, modelKey);
-}
-
-async function readSessionAssistantTexts(
-  sessionKey: string,
-  modelKey?: string,
-  baselineMessageCount?: number,
-  expectedUserText?: string,
-): Promise<string[]> {
-  return (
-    await readSessionAssistantEntries(sessionKey, modelKey, baselineMessageCount, expectedUserText)
-  ).map((entry) => entry.text);
 }
 
 async function assertGatewayLiveSessionSelection(params: {
@@ -3378,12 +3345,15 @@ async function verifyGatewayUltraSubagentHandoff(params: {
   sessionKey: string;
   thinkingLevel: string;
 }): Promise<void> {
+  expect(
+    await readSessionMessagesForLiveProbe(params.sessionKey),
+    "Ultra handoff must not share a transcript with other probes",
+  ).toHaveLength(0);
   const { getSubagentRunByChildSessionKey, listSubagentRunsForRequester } =
     await import("../agents/subagents/registry/subagent-registry.test-helpers.js");
   const existingRunIds = new Set(
     listSubagentRunsForRequester(params.sessionKey).map((entry) => entry.runId),
   );
-  // This proves exact child/parent routing, not long random-token copy fidelity.
   const nonce = randomBytes(2).toString("hex").toUpperCase();
   const childToken = `ULTRA-CHILD-${nonce}`;
   const parentToken = `ULTRA-PARENT-${nonce}`;
@@ -3437,7 +3407,6 @@ async function verifyGatewayUltraSubagentHandoff(params: {
     `expected exactly one sessions_spawn child for ${params.modelKey}`,
   ).toHaveLength(1);
   const matched = expectDefined(matchingRuns[0], "matching sessions_spawn child");
-  // Finished requester-list rows retain lifecycle facts, not the completion payload.
   const child = expectDefined(
     await getSubagentRunByChildSessionKey(matched.childSessionKey, matched.childAgentId),
     "retained sessions_spawn child",
@@ -3671,7 +3640,8 @@ async function requestGatewayAgentText(params: {
   context: string;
   idempotencyKey: string;
   modelKey?: string;
-  assistantText?: "required" | "optional";
+  channel?: "webchat";
+  toolOnlyReadMarkers?: readonly [string, string];
   attachments?: Array<{
     mimeType: string;
     fileName: string;
@@ -3680,12 +3650,14 @@ async function requestGatewayAgentText(params: {
 }) {
   const baselineMessageCount = (await readSessionMessagesForLiveProbe(params.sessionKey)).length;
   const runId = params.idempotencyKey;
+  const { toolOnlyReadMarkers } = params;
   const accepted = await withGatewayLiveProbeTimeout(
     params.client.request("agent", {
       sessionKey: params.sessionKey,
       idempotencyKey: runId,
       message: params.message,
       thinking: params.thinkingLevel,
+      channel: params.channel,
       deliver: false,
       timeout: Math.ceil(GATEWAY_LIVE_AGENT_RUN_TIMEOUT_MS / 1_000),
       attachments: params.attachments,
@@ -3705,9 +3677,7 @@ async function requestGatewayAgentText(params: {
       `[ultra] accepted=${JSON.stringify({ runId, sessionKey: params.sessionKey, purpose: params.context })}`,
     );
   }
-  if (params.assistantText === "optional") {
-    // Tool-only turns intentionally may not append assistant text. Their
-    // contract is terminal completion; the following turn proves tool state.
+  if (toolOnlyReadMarkers) {
     await waitForGatewayAgentRun({
       client: params.client,
       runId,
@@ -3715,13 +3685,29 @@ async function requestGatewayAgentText(params: {
       timeoutMs: GATEWAY_LIVE_AGENT_WAIT_TIMEOUT_MS,
       allowCompletedWithoutReply: true,
     });
-    const assistantTexts = await readSessionAssistantTexts(
-      params.sessionKey,
-      params.modelKey,
+    const turn = sessionMessagesAfterNextUserTurn(
+      await readSessionMessagesForLiveProbe(params.sessionKey),
       baselineMessageCount,
       params.message,
     );
-    return assistantTexts.at(-1) ?? "";
+    const toolResults = turn.filter(isRecord).filter((msg) => msg.role === "toolResult");
+    expect(
+      toolResults.some((msg) => {
+        const text = extractTranscriptMessageText(msg);
+        return msg.isError !== true && toolOnlyReadMarkers.every((marker) => text.includes(marker));
+      }),
+      `${params.context}: expected a successful tool result containing both file markers ` +
+        `(turn rows: ${turn.length}; tool results: ${toolResults.length}; ` +
+        `failed tool results: ${toolResults.filter((msg) => msg.isError === true).length})`,
+    ).toBe(true);
+    const assistantEntries = sessionAssistantEntriesForLiveProbe(turn, params.modelKey);
+    expect(
+      assistantEntries.some(({ text }) =>
+        toolOnlyReadMarkers.some((marker) => text.includes(marker)),
+      ),
+      `${params.context}: file markers must stay in the tool result, not assistant text`,
+    ).toBe(false);
+    return assistantEntries.at(-1)?.text ?? "";
   }
   const transcriptPromise = waitForSessionAssistantText({
     sessionKey: params.sessionKey,
@@ -3743,10 +3729,6 @@ async function requestGatewayAgentText(params: {
   );
   const first = await Promise.race([transcriptPromise, agentWaitPromise]);
   if (first.kind === "transcript") {
-    // Do not start the next live probe while this run is still cleaning up.
-    // The transcript can be visible before the embedded attempt reacquires and
-    // releases its session lock, and back-to-back probes on the same session
-    // can otherwise trip the takeover fence.
     const waitResult = await agentWaitPromise;
     if (waitResult.kind === "agent-error") {
       throw waitResult.error instanceof Error
@@ -3791,6 +3773,7 @@ type GatewayModelSuiteParams = {
   thinkingLevel: string;
   successfulModelTarget?: number;
   providerOverrides?: Record<string, ModelProviderConfig>;
+  runFocusedProbe?: (client: GatewayClient) => Promise<void>;
 };
 
 const OPENAI_ULTRA_WIRE_CAPTURE_LIMIT = 512;
@@ -3901,9 +3884,6 @@ function startOpenAIUltraWireCapture(upstreamBaseUrls: readonly string[]): OpenA
     { include: ["model.call.started"] },
   );
   const host = getAiTransportHost();
-  // Changing baseUrl to a capture proxy changes native OpenAI schema policy.
-  // The guarded client bypasses global fetch for pinned dispatchers, so observe
-  // its existing host port without changing request bytes or network policy.
   configureAiTransportHost({
     ...host,
     buildModelFetch: (...args) => {
@@ -3914,8 +3894,6 @@ function startOpenAIUltraWireCapture(upstreamBaseUrls: readonly string[]): OpenA
       return ((input: RequestInfo | URL, init?: RequestInit) => {
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        // Responses bodies are pre-encoded bytes; decode synchronously so ownership
-        // is captured in the dispatching async context.
         const rawBody = init?.body;
         const body =
           typeof rawBody === "string"
@@ -3930,8 +3908,6 @@ function startOpenAIUltraWireCapture(upstreamBaseUrls: readonly string[]): OpenA
             const traceparent = formatDiagnosticTraceparent(
               parseDiagnosticTraceparent(new Headers(init.headers).get("traceparent") ?? undefined),
             );
-            // Snapshot only the exact live writer/stream/admission intersection.
-            // Queued diagnostics may outlive cleanup or a same-id replacement.
             const fence = getOwnedSessionTranscriptWriterFence();
             const runId = fence?.expectedWriterRunId;
             const attachment = runId ? ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(runId) : undefined;
@@ -3970,8 +3946,6 @@ function startOpenAIUltraWireCapture(upstreamBaseUrls: readonly string[]): OpenA
       if (overflow) {
         throw new Error(`Ultra wire capture exceeded ${OPENAI_ULTRA_WIRE_CAPTURE_LIMIT} records`);
       }
-      // Dispatch events arrive asynchronously. Join only exact per-call traces;
-      // same-model timing, prompt text, and inherited session scope cannot establish purpose.
       return observations.map(({ owner, ...entry }) => {
         const dispatch = entry.traceparent ? dispatches.get(entry.traceparent) : undefined;
         const matchesOwner =
@@ -4113,8 +4087,6 @@ describe("OpenAI Ultra wire capture", () => {
       expect(
         assertOpenAIUltraWireEffort({ expectedModel: model.id, observations, ultraRuns }),
       ).toBe(4);
-      // A lost explicit override on a medium-default fixture is a failure, as are
-      // downgrades on descendants and continuations.
       for (const [index, entry] of observations.entries()) {
         const wrongEfforts = ["low", "medium"];
         for (const reasoningEffort of wrongEfforts) {
@@ -4128,7 +4100,6 @@ describe("OpenAI Ultra wire capture", () => {
           ).toThrow(`request=${index + 1}`);
         }
       }
-      // Unattributed traffic still participates; a passing majority cannot hide it.
       await fetchModel(endpoint, {
         method: "POST",
         body: JSON.stringify({ model: model.id, reasoning: { effort: "low" } }),
@@ -4796,12 +4767,7 @@ function buildLiveGatewayConfig(params: {
       entries: configuredAgents,
       defaults: {
         ...params.cfg.agents?.defaults,
-        // Live tests should avoid Docker sandboxing so tool probes can
-        // operate on the temporary probe files we create in the host workspace.
         sandbox: { mode: "off" },
-        // This suite validates direct provider/API-key gateway behavior. OpenAI
-        // agent models otherwise use the implicit Codex runtime, which tests a
-        // different auth/runtime path and can hang until the model timeout.
         models: Object.fromEntries(
           params.candidates.map((m) => [
             `${m.provider}/${m.id}`,
@@ -4882,8 +4848,6 @@ function buildMinimaxProviderOverride(params: {
 }
 
 async function prepareLiveGatewayWorkspace(workspaceDir: string): Promise<void> {
-  // Real workspace setup supplies both the SQLite state and survival evidence;
-  // retired JSON markers or empty initialized workspaces block the first turn.
   await ensureAgentWorkspace({ dir: workspaceDir, ensureBootstrapFiles: true });
   await fs.rm(path.join(workspaceDir, "BOOTSTRAP.md"), { force: true });
   await mergeWorkspaceSetupState(workspaceDir, { setupCompletedAt: new Date().toISOString() });
@@ -4953,14 +4917,8 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
 
     const workspaceDir = path.join(tempStateDir, "workspace-dev");
     await prepareLiveGatewayWorkspace(workspaceDir);
-    // Prefix the random values so provider safety heuristics do not mistake the
-    // harmless readback proof for secret material. Keep the random part short: the
-    // probe proves the file was read, not 36-character UUID copy fidelity, which
-    // GPT-5.6 variants occasionally garble.
     const nonceA = `tool-read-alpha-${randomBytes(4).toString("hex")}`;
     const nonceB = `tool-read-beta-${randomBytes(4).toString("hex")}`;
-    // Keep probe values out of the path: weak tool callers may echo the filename
-    // instead of reading the file, turning nonceA into a false duplicate answer.
     const toolProbePath = path.join(workspaceDir, ".openclaw-live-tool-probe.txt");
     cleanupToolProbePath = toolProbePath;
     await fs.writeFile(toolProbePath, `testMarkerA=${nonceA}\ntestMarkerB=${nonceB}\n`);
@@ -4975,9 +4933,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
               defaults: {
                 ...params.cfg.agents?.defaults,
                 thinkingDefault: OPENAI_ULTRA_NORMAL_EFFORT,
-                // Utility side calls (Activity recaps, titles) deliberately use low effort.
-                // The default OpenAI utility model is an Ultra candidate, so route them to a
-                // model outside the sweep instead of attributing them to Ultra runs.
                 utilityModel: OPENAI_ULTRA_UTILITY_MODEL,
               },
             },
@@ -5007,9 +4962,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
       await fs.writeFile(modelsPath, `${JSON.stringify({ providers: liveProviders }, null, 2)}\n`);
     }
 
-    // Keep the broad live Docker suite on the impl entrypoint. The lazy public
-    // boundary (`./server.js`) is covered elsewhere, but under Vitest's live Docker
-    // worker this path can trip a Node module-status loader bug during startup.
     try {
       const port = await withGatewayLiveProbeTimeout(
         getFreeGatewayPort(),
@@ -5032,9 +4984,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
         `${params.label}: gateway-connect`,
       );
       if (ultraWireBaseUrls.length > 0) {
-        // The agent transport host is installed lazily on the first embedded run,
-        // after gateway startup. Load that final owner before wrapping it so the
-        // live sweep observes requests instead of having its capture replaced.
         await import("../agents/ai-transport-runtime-host.js");
         ultraWireCapture = startOpenAIUltraWireCapture(ultraWireBaseUrls);
         openAIUltraRunsByClient.set(client, new Map());
@@ -5052,6 +5001,10 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
         label: params.label,
         reason: "gateway server/client did not initialize",
       });
+    }
+    if (params.runFocusedProbe) {
+      await params.runFocusedProbe(client);
+      return;
     }
     logProgress(
       `[${params.label}] running ${params.candidates.length} models (thinking=${params.thinkingLevel})`,
@@ -5166,8 +5119,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 return "skip";
               }
               if (isGoogleishProvider(model.provider) && isGoogleModelNotFoundText(text)) {
-                // Catalog drift: model IDs can disappear or become unavailable on the API.
-                // Treat as skip when scanning "all models" for Google.
                 logProgress(`${progressLabel}: skip (google model not found)`);
                 return "skip";
               }
@@ -5229,9 +5180,21 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 });
                 phase = "ultra-handoff";
                 logProgress(`${progressLabel}: ultra sessions_spawn handoff`);
+                const handoffSession = createGatewayLiveModelSession({
+                  agentId,
+                  credentialAttempt: attempt,
+                  label: `${params.label}:ultra-handoff`,
+                  modelIndex: index,
+                  modelKey,
+                  thinkingLevel: OPENAI_ULTRA_NORMAL_EFFORT,
+                });
+                await withGatewayLiveSessionControlTimeout(
+                  client.request(handoffSession.method, handoffSession.request),
+                  `${progressLabel}: ultra handoff ${handoffSession.method}`,
+                );
                 await verifyGatewayUltraSubagentHandoff({
                   client,
-                  sessionKey,
+                  sessionKey: handoffSession.key,
                   modelKey,
                   thinkingLevel,
                   expectedProvider: normalizeProviderId(model.provider),
@@ -5239,14 +5202,10 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 });
               }
 
-              // Real tool invocation: force the agent to read a local file and
-              // return two harmless, uniquely generated test markers.
               phase = "tool-read";
               logProgress(`${progressLabel}: tool-read`);
               const runIdTool = randomUUID();
               const maxToolReadAttempts = 3;
-              // Some known-variable models may skip after exhausted nonce misses;
-              // GPT-5.6 variants retry but still fail closed after the final attempt.
               const retryKnownToolNonceMiss = shouldRetryToolNonceProbeMissForLiveModel(modelKey);
               let toolText = "";
               for (
@@ -5338,8 +5297,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 phase = "tool-exec";
                 logProgress(`${progressLabel}: tool-exec`);
                 const nonceC = `exec-read-${randomBytes(4).toString("hex")}`;
-                // Timeout wrappers do not cancel late tool runs, so keep provider-key attempts
-                // isolated without putting a nonce-shaped UUID in the model-visible path.
                 const toolWritePath = path.join(
                   tempDir,
                   `write-model-${index + 1}-attempt-${attempt + 1}.txt`,
@@ -5421,7 +5378,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
               if (params.extraImageProbes && model.input?.includes("image")) {
                 phase = "image";
                 logProgress(`${progressLabel}: image`);
-                // Shorter code => less OCR flake across providers, still tests image attachments end-to-end.
                 const imageCode = randomImageProbeCode();
                 const imageBase64 = renderCatNoncePngBase64(imageCode);
                 const runIdImage = randomUUID();
@@ -5434,7 +5390,10 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   message:
                     "Look at the attached image. Reply with exactly two tokens separated by a single space: " +
                     "(1) the animal shown or written in the image, lowercase; " +
-                    "(2) the code printed in the image, uppercase. No extra text.",
+                    "(2) the code printed in the image, uppercase. No extra text." +
+                    (strictUltraProof
+                      ? " Read the attachment directly without using tools or delegating."
+                      : ""),
                   attachments: [
                     {
                       mimeType: "image/png",
@@ -5483,16 +5442,42 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
               ) {
                 phase = "tool-only";
                 logProgress(`${progressLabel}: tool-only regression`);
+                const toolOnlySession = createGatewayLiveModelSession({
+                  agentId,
+                  credentialAttempt: attempt,
+                  label: `${params.label}:tool-only`,
+                  modelIndex: index,
+                  modelKey,
+                  ...(strictUltraProof ? { thinkingLevel: OPENAI_ULTRA_NORMAL_EFFORT } : {}),
+                });
+                await withGatewayLiveSessionControlTimeout(
+                  client.request(toolOnlySession.method, toolOnlySession.request),
+                  `${progressLabel}: tool-only ${toolOnlySession.method}`,
+                );
+                const toolOnlyPath = path.join(
+                  workspaceDir,
+                  `.openclaw-live-tool-only-${index + 1}-${attempt + 1}.txt`,
+                );
+                const toolOnlyNonceA = `tool-read-alpha-${randomBytes(4).toString("hex")}`;
+                const toolOnlyNonceB = `tool-read-beta-${randomBytes(4).toString("hex")}`;
+                await fs.writeFile(
+                  toolOnlyPath,
+                  `testMarkerA=${toolOnlyNonceA}\ntestMarkerB=${toolOnlyNonceB}\n`,
+                );
                 const runId2 = randomUUID();
                 const firstText = await requestGatewayAgentText({
                   client,
-                  sessionKey,
+                  sessionKey: toolOnlySession.key,
+                  channel: "webchat",
                   idempotencyKey: `idem-${runId2}-1`,
                   modelKey,
-                  message: `Call the tool named \`read\` (or \`Read\`) on "${toolProbePath}". Do not write any other text.`,
+                  message:
+                    `Read ${JSON.stringify(toolOnlyPath)} with the advertised file-reading tool. ` +
+                    "If using Code Mode, await the read and return its result from the code cell so it appears in the tool response. " +
+                    `Once the tool returns the contents, reply in chat with exactly ${SILENT_REPLY_TOKEN}, not the file contents.`,
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-first`,
-                  assistantText: "optional",
+                  toolOnlyReadMarkers: [toolOnlyNonceA, toolOnlyNonceB],
                 });
                 assertNoReasoningTags({
                   text: firstText,
@@ -5502,12 +5487,16 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 });
 
                 phase = "tool-only-followup";
+                await fs.rm(toolOnlyPath);
                 const reply = await requestGatewayAgentText({
                   client,
-                  sessionKey,
+                  sessionKey: toolOnlySession.key,
+                  channel: "webchat",
                   idempotencyKey: `idem-${runId2}-2`,
                   modelKey,
-                  message: `Now answer: what are the values of testMarkerA and testMarkerB in "${toolProbePath}"? Reply with exactly: ${nonceA} ${nonceB}.`,
+                  message:
+                    "Use the file contents returned by the previous turn, without calling another tool. " +
+                    "Reply with only the values of testMarkerA and testMarkerB, in that order, separated by one space.",
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-second`,
                 });
@@ -5517,7 +5506,7 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   phase: "tool-only-followup",
                   label: params.label,
                 });
-                if (!reply.includes(nonceA) || !reply.includes(nonceB)) {
+                if (!reply.includes(toolOnlyNonceA) || !reply.includes(toolOnlyNonceB)) {
                   throw new Error(`unexpected reply: ${reply}`);
                 }
               }
@@ -5670,7 +5659,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
             logProgress(`${progressLabel}: skip (model timeout)`);
             break;
           }
-          // OpenAI Codex refresh tokens can become single-use; skip instead of failing all live tests.
           if (model.provider === "openai" && isRefreshTokenReused(message)) {
             skippedCount += 1;
             logProgress(`${progressLabel}: skip (codex refresh token reused)`);
@@ -5756,8 +5744,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
     }
 
     if (ultraWireCapture) {
-      // Settle all producers before one stable snapshot. Failed lanes and late
-      // same-model work must be checked too, without replacing their original failures.
       await server.close({ reason: "live test complete" });
       server = undefined;
       await waitForDiagnosticEventsDrained();
@@ -5809,8 +5795,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
         if (cleanupToolProbePath) {
           await fs.rm(cleanupToolProbePath, { force: true });
         }
-        // Give the filesystem a short retry window while agent/runtime teardown
-        // releases handles inside these temporary live-test directories.
         if (cleanupTempDir) {
           await fs.rm(cleanupTempDir, {
             recursive: true,
@@ -5844,6 +5828,144 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
     }
   }
 }
+
+async function readLoadedExecHistoryModel(ref: string): Promise<Model> {
+  const selected = parseExplicitLiveModelRef(ref, null);
+  if (!selected || !["ollama", "lmstudio"].includes(selected.provider) || isCloudModelRef(ref)) {
+    throw new Error("Select a loaded local ollama/<id> or lmstudio/<instance-id> for exec history");
+  }
+  const { provider, modelId } = selected;
+  const ollama = provider === "ollama";
+  const origin = ollama ? "http://127.0.0.1:11434" : "http://127.0.0.1:1234";
+  if (resolveEnvHttpProxyAgentOptions()?.httpProxy && !matchesNoProxy(origin)) {
+    throw new Error(`Local model proof requires a direct loopback route to ${origin}, not a proxy`);
+  }
+  const readMetadata = async (route: string, init?: RequestInit) => {
+    const response = await fetch(origin + route, {
+      ...init,
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!response.ok) {
+      throw new Error(`${provider} local inventory ${route} returned HTTP ${response.status}`);
+    }
+    const body: unknown = await response.json();
+    if (!isRecord(body)) {
+      throw new Error("Expected local model metadata");
+    }
+    return body;
+  };
+  const { models } = await readMetadata(ollama ? "/api/ps" : "/api/v1/models");
+  const rows = Array.isArray(models) ? models.filter(isRecord) : [];
+  let contextWindow: unknown;
+  if (ollama) {
+    const loaded = rows.find((row) => row.name === modelId || row.model === modelId);
+    if (loaded) {
+      const details = await readMetadata("/api/show", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: modelId }),
+      });
+      if (
+        !details.remote_host &&
+        !details.remote_model &&
+        isRecord(details.details) &&
+        details.details.format === "gguf"
+      ) {
+        contextWindow = loaded.context_length;
+      }
+    }
+  } else {
+    const instance = rows
+      .filter((row) => row.type === "llm" && (row.format === "gguf" || row.format === "mlx"))
+      .flatMap((row) =>
+        Array.isArray(row.loaded_instances) ? row.loaded_instances.filter(isRecord) : [],
+      )
+      .find((row) => row.id === modelId);
+    if (isRecord(instance?.config)) {
+      contextWindow = instance.config.context_length;
+    }
+  }
+  if (
+    typeof contextWindow !== "number" ||
+    !Number.isSafeInteger(contextWindow) ||
+    contextWindow <= 0
+  ) {
+    throw new Error(
+      `No loaded local weights with a reported context window for ${ref} at ${origin}`,
+    );
+  }
+  return {
+    ...createGatewayLiveTestModel(provider, modelId),
+    api: ollama ? "ollama" : "openai-completions",
+    baseUrl: ollama ? origin : origin + "/v1",
+    contextWindow,
+    maxTokens: Math.min(4096, contextWindow),
+  };
+}
+
+it.skipIf(!localExecHistoryModel)(
+  "local model exec history: recalls a recorded failure in a second gateway turn",
+  async () => {
+    const model = await readLoadedExecHistoryModel(
+      expectDefined(localExecHistoryModel, "local model selection"),
+    );
+    const modelKey = `${model.provider}/${model.id}`;
+    const apiKey = `${model.provider}-local`;
+    await runGatewayModelSuite({
+      label: "local-exec-history",
+      cfg: {
+        plugins: { allow: [model.provider], slots: { memory: "none" } },
+        agents: {
+          defaults: { model: { primary: modelKey, fallbacks: [] }, utilityModel: "", skills: [] },
+        },
+        models: { mode: "replace" },
+        tools: {
+          allow: ["exec", "sessions_history"],
+          codeMode: false,
+          toolSearch: false,
+          elevated: { enabled: false },
+          exec: { host: "gateway", mode: "allowlist", safeBins: ["head"] },
+        },
+      },
+      providerOverrides: {
+        [model.provider]: { ...buildLiveProviderConfig({ model, cfg: {} }), apiKey },
+      },
+      candidates: [{ model, auth: { source: "local loopback", mode: "api-key", apiKey } }],
+      authProfileStore: { version: 1, profiles: {} },
+      allowNotFoundSkip: false,
+      extraToolProbes: false,
+      extraImageProbes: false,
+      thinkingLevel: "off",
+      runFocusedProbe: async (client) => {
+        const sessionKey = `agent:${GATEWAY_LIVE_AGENT_ID}:local-exec-history-${randomUUID()}`;
+        await client.request("sessions.create", { key: sessionKey, model: modelKey });
+        await runExecHistoryProbe({
+          sessionKey,
+          shellTool: "exec",
+          readMessages: () => readSessionMessagesForLiveProbe(sessionKey),
+          runTurn: (message) =>
+            requestGatewayAgentText({
+              client,
+              sessionKey,
+              message,
+              modelKey,
+              thinkingLevel: "off",
+              context: "local-exec-history",
+              idempotencyKey: randomUUID(),
+            }),
+        });
+        await assertGatewayLiveTranscriptModelIdentity({
+          sessionKey,
+          expectedModelId: model.id,
+          expectedProvider: model.provider,
+        });
+        logProgress(`[local-exec-history] ${modelKey} recalled the recorded failed command`);
+      },
+    });
+  },
+  GATEWAY_LIVE_SUITE_TIMEOUT_MS,
+);
 
 describeLive("gateway live (dev agent, profile keys)", () => {
   let leaveDiscoveryState: (() => Promise<void>) | undefined;
@@ -6288,7 +6410,6 @@ describeLive("gateway live (dev agent, profile keys)", () => {
       await prepareLiveGatewayWorkspace(workspaceDir);
       const nonceA = randomUUID();
       const nonceB = randomUUID();
-      // Match the broad probe: the filename must not reveal either expected value.
       toolProbePath = path.join(workspaceDir, ".openclaw-live-zai-fallback.txt");
       await fs.writeFile(toolProbePath, `nonceA=${nonceA}\nnonceB=${nonceB}\n`);
 
@@ -6453,4 +6574,3 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     }
   }, 180_000);
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

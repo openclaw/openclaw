@@ -1,4 +1,3 @@
-// Gateway WebSocket connect completion sends hello-ok and commits post-handshake state.
 import { GATEWAY_CLIENT_CAPS } from "../../../../packages/gateway-protocol/src/client-info.js";
 import {
   GATEWAY_SERVER_CAPS,
@@ -121,8 +120,6 @@ export async function sendGatewayHello(
     deviceToken,
     bootstrapDeviceTokens,
   } = state;
-  // Only an upstream-verified identity owns principal recovery; owner profiles
-  // attribute shared-secret/device connections without changing their recovery scope.
   const authenticatedPrincipal = authResult.user
     ? (authenticatedUserProfileId ?? authResult.user)
     : undefined;
@@ -150,7 +147,6 @@ export async function sendGatewayHello(
     sessionRowProjection,
   });
   if (scopes.includes(ADMIN_SCOPE)) {
-    // What this process runs with, which startup flags can set apart from the config file.
     snapshot.authMode = resolvedAuth.mode;
     Object.assign(snapshot, context.handler.gatewayExposure);
   }
@@ -178,16 +174,11 @@ export async function sendGatewayHello(
   const controlUiLocation = ingress
     ? { origin: ingress.publicOrigin, basePath: controlUiBasePath }
     : resolveControlUiLinkLocation(context.configSnapshot);
-  // A browser that came through the OpenClaw ID tunnel is on the linked claw's origin, and the
-  // tunnel forwards paths unchanged. Member links use that address; controlUiUrl stays the public
-  // one because the tunnel admits members only.
   const clawOrigin =
     context.handler.ingressAttribution.kind === "openclaw-id-tunnel" &&
     context.configSnapshot.gateway?.controlUi?.enabled !== false
       ? resolveOpenClawIdClawOrigin()
       : undefined;
-  // Gateway runtime provenance is independent of the UI artifact source.
-  // Consumers use the source field to decide whether UI build comparison applies.
   const controlUiBuildSource = context.configSnapshot.gateway?.controlUi?.root
     ? ("configured" as const)
     : ("bundled" as const);
@@ -215,7 +206,6 @@ export async function sendGatewayHello(
       : undefined;
   const helloOk = {
     type: "hello-ok",
-    // Admission already verified range overlap; this field reports the server's current protocol.
     protocol: PROTOCOL_VERSION,
     server: {
       version: resolveRuntimeServiceVersion(process.env),
@@ -239,17 +229,18 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE,
         SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
         GATEWAY_SERVER_CAPS.BOARD_WIDGET_PUT_CANVAS_DOC,
-        GATEWAY_SERVER_CAPS.CHAT_HISTORY_RANGE_RESTORE,
         GATEWAY_SERVER_CAPS.CHAT_INPUT_CUSTODY,
         GATEWAY_SERVER_CAPS.CHAT_SEND_ROUTING_CONTRACT,
-        // Configured UI roots may serve an older route contract than this Gateway.
         ...(controlUiBuildSource === "bundled" &&
         context.configSnapshot.gateway?.controlUi?.enabled !== false
           ? [GATEWAY_SERVER_CAPS.CONTROL_UI_BROWSER_FOCUS]
           : []),
+        GATEWAY_SERVER_CAPS.GATEWAY_HTTP_AUTHORIZATION,
         GATEWAY_SERVER_CAPS.GATEWAY_RESTART_TARGET_SAFE,
+        GATEWAY_SERVER_CAPS.IOS_AGENT_FINISHED,
         GATEWAY_SERVER_CAPS.LOCAL_STATE_OWNER_ROUTING,
         GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER,
+        GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_PROFILE_ID,
         GATEWAY_SERVER_CAPS.MODELS_AUTH_LOGIN_OWNER,
         GATEWAY_SERVER_CAPS.CHANNELS_PAIRING_LIST_OWNER,
         GATEWAY_SERVER_CAPS.CHANNELS_PAIRING_APPROVE_OWNER,
@@ -272,6 +263,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.NODE_WORKER_EXEC_MEMORY_BOUNDARY,
         GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_QUIESCENCE,
         GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_RESULT,
+        GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_GIT_INSPECTION,
         GATEWAY_SERVER_CAPS.NODE_WORKER_ENVIRONMENT_SESSION,
         GATEWAY_SERVER_CAPS.NODE_WORKER_HOST_DIAGNOSTICS,
         GATEWAY_SERVER_CAPS.NODE_WORKER_IDLE_RETENTION,
@@ -281,13 +273,16 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.NODE_WORKER_PORTAL_STREAM,
         GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT,
         GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT,
+        GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP,
         GATEWAY_SERVER_CAPS.PROFILE_BINDING,
         GATEWAY_SERVER_CAPS.PUBLISHED_MODEL_CATALOG,
+        GATEWAY_SERVER_CAPS.SKILL_PLUGIN_CATALOG_NAMES,
         GATEWAY_SERVER_CAPS.PROGRESS_CARD_AGENT_SCOPE,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_CHAT_METADATA,
         ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS)
           ? [GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS]
           : []),
+        GATEWAY_SERVER_CAPS.SESSION_ABORT_KEEPS_QUEUE,
         GATEWAY_SERVER_CAPS.SESSION_APPROVAL_RECIPIENTS,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_MODEL_CATALOG,
         GATEWAY_SERVER_CAPS.PERSONAL_SESSION_PINS,
@@ -344,13 +339,15 @@ export async function sendGatewayHello(
       maxPayload: MAX_PAYLOAD_BYTES,
       maxBufferedBytes: MAX_BUFFERED_BYTES,
       tickIntervalMs: TICK_INTERVAL_MS,
-      attachments: resolveChatAttachmentPolicy(context.configSnapshot),
+      attachments: resolveChatAttachmentPolicy(
+        context.configSnapshot,
+        connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.CHAT_VIDEO_UPLOAD) &&
+          context.configSnapshot.gateway?.uploads?.enabled !== false,
+      ),
       allowedSessionVisibilities: allowedSessionVisibilities(context.configSnapshot),
       hasMultipleSessionSharingIdentities: hasMultipleResidentSessionSharingIdentities(),
     },
   };
-  // Capture the advertised fact before bootstrap bookkeeping can await. Committed
-  // policy changes must retire this hello, never overwrite it with a newer claim.
   if (role === "operator" && activityClient) {
     activityClient.recoveryScope = recoveryScope;
     activityClient.profileActivity = { viewerId: profileActivityViewerId };
@@ -397,7 +394,6 @@ export async function sendGatewayHello(
   }
   let helloWriteStarted = false;
   try {
-    // Bootstrap bookkeeping can await; read live ingress and suspension at delivery.
     if (role === "operator") {
       const identity = resolveControlUiIdentity(context.configSnapshot, resolvedAuth);
       if (identity) {
@@ -410,9 +406,6 @@ export async function sendGatewayHello(
             setCloseCause("browser-identity-route-changed");
             close(1012, "browser identity route changed");
           };
-          // Hello is frozen for this connection. Bind its route lifetime before
-          // delivery can await, so a vanished claim cannot remain advertised
-          // and a returning one cannot stay unadvertised.
           signal.addEventListener("abort", renew, { once: true });
           context.handler.socket.once("close", () => signal.removeEventListener("abort", renew));
         }
@@ -506,9 +499,7 @@ export async function sendGatewayHello(
           handoff: bootstrapHandoff,
           broadcast: buildRequestContext().broadcast,
         });
-      } catch {
-        // The durable uncertain row remains the status-reconciliation path.
-      }
+      } catch {}
     }
   }
   let authProvided = authMethod;
@@ -552,8 +543,6 @@ export async function sendGatewayHello(
             nodeSession.nodeId,
             pairingGeneration,
           );
-          // A rapid same-generation reconnect may take over the durable
-          // first-connection claim; generation lookup excludes stale replacements.
           if (currentSession) {
             scheduleNodeConnectionNotification(requestContext.nodeRegistry, currentSession, {
               isFirstConnection: connection.firstConnection,
@@ -592,9 +581,6 @@ export async function sendGatewayHello(
     presence: snapshot.presence.length,
     stateVersion: snapshot.stateVersion.presence,
   });
-  // Post-connect refresh only needs a cached/config snapshot for UI state;
-  // live channel probes here pulled slow Discord/Telegram HTTP checks into
-  // reply-adjacent websocket handshakes.
   if (shouldScheduleBackgroundHealthRefresh(refreshHealthSnapshot, Date.now())) {
     void refreshHealthSnapshot({ probe: false }).catch((err: unknown) =>
       logHealth.error(`post-connect health refresh failed: ${formatError(err)}`),
@@ -607,8 +593,6 @@ export async function sendGatewayHello(
     client.socket.readyState === WEBSOCKET_OPEN_READY_STATE &&
     !context.handler.isClosed()
   ) {
-    // The row is already in hello's snapshot. Notify established readers now,
-    // without queueing this connection's redundant snapshot ahead of hello.
     buildRequestContext().publishPresence();
   }
 }

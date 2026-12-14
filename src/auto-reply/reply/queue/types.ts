@@ -1,8 +1,11 @@
 import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
+import type { PreparedCandidateModelProfile } from "../../../agents/model-profile.types.js";
 import type {
   FollowupRun,
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
+import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
+import type { HistoryEntry } from "../history.types.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -40,17 +43,55 @@ export function bindReplyOperationQueueDisposition(
   };
 }
 
-/** Admission-owned image facts stay out of the public FollowupRun contract. */
+type QuietGroupRow = {
+  line: string;
+  senderIds: readonly string[];
+  editable?: {
+    entry: HistoryEntry;
+    format: (body: string, captionInQuote?: boolean) => string | undefined;
+  };
+};
+export type QueuedGroupHistory = Pick<
+  NonNullable<GetReplyOptions["pendingGroupHistory"]>,
+  "owner" | "key" | "includesSender" | "retainQueuedRows"
+> & {
+  own: QuietGroupRow[];
+  ownBlock?: string;
+  replyTarget?: {
+    entry: HistoryEntry;
+    original: string;
+    renderEdit: () => { quote: string; historyWithoutCaption: string } | undefined;
+  };
+  active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
+  spare: number;
+  carried: QuietGroupRow[];
+  truncated?: true;
+  attached?: true;
+};
+
+export function bindQueuedGroupHistory(
+  run: FollowupRun,
+  history: QueuedGroupHistory | undefined,
+): void {
+  if (history) {
+    Object.defineProperty(run, "pendingGroupHistory", { value: history });
+  }
+}
+
 export type InternalFollowupRun = FollowupRun & {
-  /** Concrete transport destination captured alongside the logical reply target. */
+  pendingGroupHistory?: QueuedGroupHistory;
+  run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
   originatingDeliveryTo?: string;
-  /** Bounded background data expires with this turn; retries attach it only once. */
+  groupParticipation?: {
+    agentName?: string;
+    replyToText?: string;
+    promptComponentByMode?: Record<SourceReplyDeliveryMode, string>;
+  };
   ambientOverflowContext?: {
     entries: Array<{ sequence: number; line: string }>;
     attached?: true;
   };
   currentTurnImagesPrepared?: true;
-  /** Fact indexes are relative to this run's media array. */
   mediaImageLayout?: MediaImageLayout;
 };
 

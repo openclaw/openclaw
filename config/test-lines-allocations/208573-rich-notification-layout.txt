@@ -1,7 +1,0 @@
-# Rich chat-app notification layout and Detailed summaries: the summarizer's own suite
-# (timeout, failure, refusal, utility-chain fallback and one summary per intent), the cross-channel
-# contract test rendering the linked title through the real Slack, Telegram and Discord adapters,
-# session-title, private-title and automation-skip cases in the delivery suites, and review
-# regressions: a literal Telegram linked title and fenced command through the real delivery
-# planner, chat-fenced approval commands, and a person taking over an automation's own session.
-404

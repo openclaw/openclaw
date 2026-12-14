@@ -1,4 +1,3 @@
-// Doctor health contribution tests cover plugin-provided health checks.
 import fs from "node:fs";
 import nodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -193,7 +192,6 @@ const mocks = vi.hoisted(() => ({
     async (): Promise<readonly HealthFinding[]> => [],
   ),
   applyWizardMetadata: vi.fn((cfg: unknown) => cfg),
-  logConfigUpdated: vi.fn(),
   isRecord: vi.fn(
     (value: unknown): value is Record<string, unknown> =>
       typeof value === "object" && value !== null && !Array.isArray(value),
@@ -476,8 +474,9 @@ vi.mock("../version.js", async () => ({
   resolveIsNixMode: vi.fn(() => false),
 }));
 
-vi.mock("../commands/doctor/shared/config-flow-steps.js", () => ({
-  restoreDoctorConfigEnvRefs: (cfg: OpenClawConfig) => cfg,
+vi.mock("../commands/doctor/shared/config-flow-steps.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/doctor/shared/config-flow-steps.js")>()),
+  restoreDoctorConfigReferences: (_contracts: unknown, cfg: OpenClawConfig) => cfg,
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({
@@ -591,10 +590,6 @@ vi.mock("./doctor-startup-channel-maintenance.js", async (importOriginal) => ({
 vi.mock("../commands/onboard-helpers.js", () => ({
   applyWizardMetadata: mocks.applyWizardMetadata,
   randomToken: vi.fn(() => "generated-gateway-token"),
-}));
-
-vi.mock("../config/logging.js", () => ({
-  logConfigUpdated: mocks.logConfigUpdated,
 }));
 
 vi.mock("../utils.js", async (importOriginal) => {
@@ -821,7 +816,6 @@ describe("doctor health contributions", () => {
       expect(ctx.retirementOnly).toBe(true);
       expect(routes).toHaveBeenCalledOnce();
       expect(mocks.repairCronCodexModelRefsAfterConfigWrite).toHaveBeenCalledOnce();
-      // The initial writer and strict final validation each read the persisted config.
       expect(mocks.readConfigFileSnapshot).toHaveBeenCalledTimes(2);
       expect(mocks.replaceConfigFile.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.repairCronCodexModelRefsAfterConfigWrite.mock.invocationCallOrder[0]!,
@@ -1021,8 +1015,6 @@ describe("doctor health contributions", () => {
   });
 
   it("reports unapplied fixes and holds change panels when write validation refuses the candidate", async () => {
-    // Regression: unknown root key repaired + type error elsewhere. Doctor used to
-    // print "Doctor changes — gatway", then crash with a raw Error and persist nothing.
     const cfg = {
       agents: { defaults: { heartbeat: { every: 5 } } },
     } as unknown as OpenClawConfig;
@@ -1072,14 +1064,10 @@ describe("doctor health contributions", () => {
       createDoctorHealthContribution("doctor:test-later", "Test later", laterRun),
     ]);
 
-    // The refusal is a rendered warning, not a crash. Later repairs consume the
-    // candidate config, so the loop stops before they persist state derived
-    // from a config that never reached disk (same invariant as cron deferral).
     expect(laterRun).not.toHaveBeenCalled();
     expect(ctx.configWriteRefusal).toBe("validation");
     expect(ctx.configResultWriteCommitted).not.toBe(true);
     expect(ctx.cfgForPersistence).toEqual(cfg);
-    // Never print "Doctor changes" for changes that were not persisted.
     expect(mocks.note).not.toHaveBeenCalledWith(expect.anything(), "Doctor changes");
     expect(mocks.note).toHaveBeenCalledWith(
       expect.stringContaining("No config changes were written"),
@@ -1101,7 +1089,6 @@ describe("doctor health contributions", () => {
     expect(deferredPanels[0]?.[0]).not.toContain("doctor --fix");
     expect(mocks.runLegacyStateMigrations).not.toHaveBeenCalled();
 
-    // A later write pass must not retry the identical candidate or duplicate the warning.
     mocks.note.mockClear();
     mocks.replaceConfigFile.mockClear();
     await requireDoctorContribution("doctor:write-config").run(ctx);
@@ -1110,8 +1097,6 @@ describe("doctor health contributions", () => {
   });
 
   it("describes only the failed later write after an earlier pass committed", async () => {
-    // First write pass commits; a later health repair then produces a candidate the
-    // writer refuses. The warning must not claim the whole run wrote nothing.
     const cfg = { gateway: { mode: "local" } } as OpenClawConfig;
     const ctx = createDoctorContext({
       cfg,
@@ -1124,7 +1109,6 @@ describe("doctor health contributions", () => {
     await requireDoctorContribution("doctor:write-config-migrations").run(ctx);
     expect(ctx.configResultWriteCommitted).toBe(true);
 
-    // A later repair mutates the candidate; the final write pass is refused.
     ctx.cfg = {
       ...ctx.cfg,
       agents: { defaults: { heartbeat: { every: 5 } } },
@@ -1175,7 +1159,6 @@ describe("doctor health contributions", () => {
     expect(mocks.applyWizardMetadata).not.toHaveBeenCalled();
     expect(mocks.note).toHaveBeenCalledWith("- gatway", "Doctor changes");
     expect(ctx.configResultWriteCommitted).toBe(true);
-    // Panels print exactly once even when the final writer runs again.
     mocks.note.mockClear();
     await requireDoctorContribution("doctor:write-config").run(ctx);
     expect(mocks.note).not.toHaveBeenCalledWith(expect.anything(), "Doctor changes");
@@ -3015,7 +2998,10 @@ describe("doctor health contributions", () => {
       });
       const ctx = createDoctorContext();
       await requireDoctorContribution("doctor:final-config-validation").run(ctx);
-      expect(ctx.postInstallDoctorResult).toMatchObject({ status: "error" });
+      expect(ctx.postInstallDoctorResult).toMatchObject({
+        status: "error",
+        failureFacts: [{ message: expect.stringContaining("gateway.port: Expected number") }],
+      });
       expect(ctx.healthFindings).toContainEqual(
         expect.objectContaining({
           path: "gateway.port",
@@ -3042,4 +3028,3 @@ describe("doctor health contributions", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

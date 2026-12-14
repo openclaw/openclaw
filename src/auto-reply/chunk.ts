@@ -24,13 +24,6 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js"
 
 export type TextChunkProvider = ChannelId;
 
-/**
- * Chunking mode for outbound messages:
- * - "length": Split only when exceeding textChunkLimit (default)
- * - "newline": Prefer breaking on "soft" boundaries. Historically this split on every
- *   newline; now it only breaks on paragraph boundaries (blank lines) unless the text
- *   exceeds the length limit.
- */
 export type ChunkMode = "length" | "newline";
 
 const DEFAULT_CHUNK_LIMIT = 4000;
@@ -90,12 +83,6 @@ export function resolveChunkMode(
   );
 }
 
-/**
- * Split text on newlines, trimming line whitespace.
- * Blank lines are folded into the next non-empty line as leading "\n" prefixes.
- * Leading and trailing blank lines are capped to the available UTF-16 space.
- * Long lines can be split by length (default) or kept intact via splitLongLines:false.
- */
 export function chunkByNewline(
   text: string,
   maxLineLength: number,
@@ -126,7 +113,6 @@ export function chunkByNewline(
     }
 
     const lineValue = trimLines ? trimmed : line;
-    // Blank-line prefixes must leave room for the leading cluster.
     const maxPrefix = pendingBlankLines
       ? Math.max(0, lineLimit - firstGraphemeClusterLength(lineValue))
       : 0;
@@ -157,15 +143,6 @@ export function chunkByNewline(
   return chunks;
 }
 
-/**
- * Split text into chunks on paragraph boundaries (blank lines), preserving lists and
- * single-newline line wraps inside paragraphs.
- *
- * - Only breaks at paragraph separators ("\n\n" or more, allowing whitespace on blank lines)
- * - Packs multiple paragraphs into a single chunk up to `limit`
- * - Falls back to length-based splitting when a single paragraph exceeds `limit`
- *   (unless `splitLongParagraphs` is disabled)
- */
 export function chunkByParagraph(
   text: string,
   limit: number,
@@ -179,8 +156,6 @@ export function chunkByParagraph(
   }
   const splitLongParagraphs = opts?.splitLongParagraphs !== false;
 
-  // Unicode separators delimit prose but remain literal content inside code.
-  // CR/CRLF retain their existing single-newline normalization.
   let normalizationCodeRegions: ReturnType<typeof findCodeRegions> | undefined;
   const paragraphNormalized = text.replace(/\u2029/g, (separator: string, index: number) =>
     isInsideCode(index, (normalizationCodeRegions ??= findCodeRegions(text))) ? separator : "\n\n",
@@ -197,9 +172,6 @@ export function chunkByParagraph(
         : "\n",
   );
 
-  // Fast-path: if there are no blank-line paragraph separators, do not split.
-  // (We *do not* early-return based on `limit` — newline mode is about paragraph
-  // boundaries, not only exceeding a length limit.)
   const paragraphRe = /\n[\t ]*\n+/;
   if (!paragraphRe.test(normalized)) {
     if (normalized.length <= limit || !splitLongParagraphs) {
@@ -215,12 +187,11 @@ export function chunkByParagraph(
 
   const parts: string[] = [];
   const separators: string[] = [];
-  const re = /\n[\t ]*\n+/g; // paragraph break: blank line(s), allowing whitespace
+  const re = /\n[\t ]*\n+/g;
   let lastIndex = 0;
   for (const match of normalized.matchAll(re)) {
     const idx = match.index;
 
-    // Blank lines inside code are content, not disposable paragraph separators.
     if (isInsideCode(idx, codeRegions)) {
       continue;
     }
@@ -272,8 +243,6 @@ export function chunkTextWithMode(text: string, limit: number, mode: ChunkMode):
 export function chunkMarkdownTextWithMode(text: string, limit: number, mode: ChunkMode): string[] {
   const normalizedLimit = normalizeChunkLimit(limit);
   if (mode === "newline") {
-    // Paragraph chunking is fence-safe because we never split at arbitrary indices.
-    // If a paragraph must be split by length, defer to the markdown-aware chunker.
     const paragraphChunks = chunkByParagraph(text, normalizedLimit, {
       splitLongParagraphs: false,
     });
@@ -300,9 +269,7 @@ function splitByNewline(
 
 export function chunkText(text: string, limit: number): string[] {
   return chunkTextByBreakResolver(text, limit, (window) => {
-    // 1) Prefer a newline break inside the window (outside parentheses).
     const { lastNewline, lastWhitespace } = scanParenAwareBreakpoints(window, 0, window.length);
-    // 2) Otherwise prefer the last whitespace (word boundary) inside the window.
     return lastNewline > 0 ? lastNewline : lastWhitespace;
   });
 }
@@ -341,7 +308,6 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
       break;
     }
 
-    // A reopen applies to one continuation; the split below records the next one.
     reopenFence = undefined;
     const windowEnd = Math.min(text.length, start + contentLimit);
     const softBreak = pickSafeBreakIndex(text, start, windowEnd, breakSpans);
@@ -365,7 +331,6 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
         fenceToSplit = undefined;
       } else {
         const maxIdxIfNeedNewline = start + (contentLimit - (closeLine.length + 1));
-        // A synthetic reopen makes any remaining physical opener bytes continuation body.
         const minProgressIdx = Math.min(
           text.length,
           reopenPrefix
@@ -420,7 +385,6 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
       rawChunk = rawChunk.endsWith("\n") ? `${rawChunk}${closeLine}` : `${rawChunk}\n${closeLine}`;
       reopenFence = fenceToSplit;
     } else if (!initialFence) {
-      // Only prose separators are disposable; fenced whitespace can be code indentation.
       nextStart = skipWhitespaceGraphemes(text, breakIdx, 1);
       nextStart = skipLeadingNewlines(text, nextStart);
     }
@@ -433,7 +397,6 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
 
 function resolveFenceReopenLine(fence: FenceSpan, limit: number): string {
   const markerLine = `${fence.indent}${fence.marker}`;
-  // Reserve the closing marker, two newlines, and one body character.
   if (fence.openLine.length + markerLine.length + 3 <= limit) {
     return fence.openLine;
   }
@@ -457,7 +420,6 @@ function pickSafeBreakIndex(
   end: number,
   spans: ReadonlyArray<{ start: number; end: number }>,
 ): number {
-  // Windows may overlap after a soft break, so seek once before advancing through protected spans.
   let fenceIndex = 0;
   let high = spans.length;
   while (fenceIndex < high) {

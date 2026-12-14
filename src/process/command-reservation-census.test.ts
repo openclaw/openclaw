@@ -16,7 +16,6 @@ afterEach(() => {
   vi.mocked(childProcess.spawnSync).mockReset();
 });
 
-// Orphaned by its shell, like a command whose killed spawner never bound it.
 async function spawnOrphan(): Promise<number> {
   const shell = spawn(
     "/bin/sh",
@@ -32,7 +31,6 @@ describe.skipIf(process.platform === "win32")("command reservation census", () =
   it("names only same-account processes born at reservation time", async () => {
     const reservedAtMs = Date.now();
     const orphan = await spawnOrphan();
-    // This process's own workers are not candidates, even when born in the window.
     const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       stdio: "ignore",
     });

@@ -3,7 +3,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { sql } from "kysely";
+import { sql, type SqlBool } from "kysely";
 import type { DoctorSessionScanScope } from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
 import { publishSessionEntryCacheInvalidation } from "../../../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { invalidateSessionEntryMaintenanceAgeFact } from "../../../config/sessions/session-accessor.sqlite-maintenance-age.js";
@@ -81,13 +81,13 @@ const DOCTOR_SESSION_REWRITE_BATCH_SIZE = 64;
 
 type StartupSessionRow = Parameters<typeof parseSqliteSessionEntryRecord>[0] & {
   session_key: string;
+  has_cut_leaf: SqlBool;
 };
 
 export function iterateDoctorSessionKeyBatches(sessionKeys: readonly string[]): string[][] {
   return chunkItems(uniqueStrings(sessionKeys).toSorted(), DOCTOR_SESSION_REWRITE_BATCH_SIZE);
 }
 
-/** Select legacy state before loading raw rows into canonical validation or runtime projection. */
 export async function scanDoctorSessionEntryRecords(
   scope: DoctorSessionScanScope,
   visit: (record: { sessionKey: string; entry: Record<string, unknown> }) => void,
@@ -109,7 +109,6 @@ export async function scanDoctorSessionEntryRecords(
       expectedIdentity.birthtime,
     );
   };
-  // The snapshot owner removes its copy immediately; its reader must not enter the idle cache.
   const readDatabase = captured
     ? withFreshOpenClawAgentDatabaseReadOnly
     : withOpenClawAgentDatabaseReadOnly;
@@ -153,7 +152,18 @@ export async function scanDoctorSessionEntryRecords(
             database.db,
             query
               .select(["current_session_id", "updated_at"])
-              .select(legacyState.as("legacy_state")),
+              .select(legacyState.as("legacy_state"))
+              .select((eb) =>
+                eb
+                  .exists(
+                    eb
+                      .selectFrom("transcript_event_identities as leaf")
+                      .select("leaf.seq")
+                      .whereRef("leaf.session_id", "=", "session_nodes.current_session_id")
+                      .where("leaf.event_type", "=", "leaf"),
+                  )
+                  .as("has_cut_leaf"),
+              ),
           )) {
             visitStartupRow(row, database);
             if (row.legacy_state) {
@@ -174,7 +184,6 @@ export async function scanDoctorSessionEntryRecords(
     }
     assertSourceCurrent();
     if (readCustodiedDrainedSqliteSource(scope.storePath)) {
-      // The backup owner has already drained WAL under the same maintenance custody.
       const inPlace = withArtifactPreservingStateReads(
         () => scan(databaseOptions, expectedIdentity),
         { agentDatabases: true },
@@ -182,7 +191,6 @@ export async function scanDoctorSessionEntryRecords(
       assertSourceCurrent();
       return inPlace;
     }
-    // The child pins the original source identity; the reader keeps its private identity.
     await using capturedSnapshot = {
       preparation: startSqliteReadOnlyLocationAsync(scope.storePath, {
         preserveSourceArtifacts: true,
@@ -207,7 +215,6 @@ export async function scanDoctorSessionEntryRecords(
   }
 }
 
-/** Rotated cuts copied a tree and appended a leaf; in-place cuts marked the displaced branch. */
 function readUncountedCutWindow(
   database: Pick<OpenClawAgentDatabase, "db">,
   entry: Record<string, unknown> | null,
@@ -257,7 +264,6 @@ function readUncountedCutWindow(
   return undefined;
 }
 
-/** Normalize legacy entries before canonical reads; clean stores stay read-only. */
 export async function repairLegacyStartupSessionEntries(
   scope: DoctorSessionScanScope,
   assertCurrent: () => void,
@@ -309,7 +315,7 @@ export async function repairLegacyStartupSessionEntries(
     (row, database) => {
       const entry = parseSqliteSessionEntryRecord(row);
       visitStartupEntry(entry, row.session_key);
-      if (readUncountedCutWindow(database, entry) !== undefined) {
+      if (row.has_cut_leaf && readUncountedCutWindow(database, entry) !== undefined) {
         cutKeys.add(row.session_key);
       }
     },
@@ -385,9 +391,7 @@ export async function repairLegacyStartupSessionEntries(
                       sourceJson: JSON.stringify(source),
                     });
                   }
-                } catch {
-                  // Invalid legacy provenance cannot restore authority; row recovery reports its absence.
-                }
+                } catch {}
               }
               entryRepair.pendingInputOrigins = { sessionId: entry.sessionId, inputs };
             }
@@ -413,7 +417,6 @@ export async function repairLegacyStartupSessionEntries(
   return { repaired, terminalUnmatched };
 }
 
-/** Rewrites bounded entry batches after rereading each authoritative row inside its commit. */
 export function rewriteDoctorSessionEntries(
   params: {
     scope: DoctorSessionScanScope;
@@ -524,7 +527,6 @@ export function rewriteDoctorSessionEntries(
                 continue;
               }
               const jsonPath = `$.${JSON.stringify(key)}`;
-              // Keep untouched numeric values in SQL instead of rounding them through JSON.parse.
               if (isPostgresSqlConnection(database.db)) {
                 patched =
                   value === undefined
@@ -550,7 +552,6 @@ export function rewriteDoctorSessionEntries(
             if (previousFields.get("status") !== JSON.stringify(transformed.status)) {
               runOutcome = transformed;
             }
-            // Invalid identities remain for canonical-key repair; scalar migration cannot certify them.
             const parsedEntry = parseSqliteSessionEntryRecord({
               ...row,
               entry_json: entryJson,
@@ -640,7 +641,6 @@ export function rewriteDoctorSessionEntries(
                 .where("session_id", "=", row.current_session_id),
             );
           }
-          // Repair rows do not yet supply complete canonical runtime and side-table facts.
           publishSessionEntryCacheInvalidation(database, { sessionKey });
           batchRewritten += 1;
         }

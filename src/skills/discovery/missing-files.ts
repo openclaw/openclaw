@@ -11,7 +11,6 @@ import type { Skill } from "../loading/skill-contract.js";
 export type MissingSkillFile = { skill: string; file: string; line: number; target: string };
 type Reference = ReturnType<typeof findMarkdownFileReferences>[number];
 
-// Unanchored mentions of source files can assume the project or the OpenClaw installation.
 const SOURCE_PATH = /^(?:\.agents|\.github|apps|docs|extensions|packages|scripts|src|test|ui)\//u;
 
 function isInScope(candidate: string, roots: readonly string[]): boolean {
@@ -31,13 +30,11 @@ function isMissingReference(
   skillDirs: ReadonlyMap<string, string>,
 ): boolean {
   let name = ref.target;
-  if (ref.kind === "link") {
+  if (ref.kind !== "path") {
     name = name.split(/[?#]/u, 1)[0] ?? "";
     try {
       name = decodeURIComponent(name);
-    } catch {
-      // An unescaped percent sign can be part of a local filename.
-    }
+    } catch {}
   }
   const anchored = name.startsWith("{baseDir}/") || name.startsWith("../");
   name = name.replace(/^\{baseDir\}\//u, "");
@@ -69,14 +66,14 @@ function isMissingReference(
     }
   }
 
+  const checkType = ref.kind === "link" && name.endsWith("/") ? "isDirectory" : "isFile";
   return [...candidates].every(
     (candidate) =>
       isInScope(candidate, boundaries) &&
-      !fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(),
+      !fs.statSync(candidate, { throwIfNoEntry: false })?.[checkType](),
   );
 }
 
-/** References in each skill file to files that are not there, resolved as the agent reads them. */
 export function findMissingSkillFiles(
   skills: readonly Skill[],
   projectDirs: readonly string[],
@@ -139,9 +136,6 @@ export function findMissingSkillFiles(
     for (const ref of findMarkdownFileReferences(content)) {
       if (isMissingReference(ref, skill.baseDir, dir, collection, roots, skillDirs)) {
         findings.push({ skill: skill.name, file, line: ref.line, target: ref.target });
-        if (mode === "status") {
-          break;
-        }
       }
     }
   }
@@ -152,7 +146,6 @@ export function findMissingSkillFiles(
       if (mode === "lint") {
         throw error;
       }
-      // Status can still report other skills if this skill changed after discovery.
     }
   }
   return findings;

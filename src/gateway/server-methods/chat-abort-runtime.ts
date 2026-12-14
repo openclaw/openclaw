@@ -30,7 +30,6 @@ import {
 } from "./chat-aborted-partial.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 
-/** Stops registry-owned work that has no active executor to reach through ordinary abort. */
 export function abortDormantSubagentSession(
   initialParams: Omit<ChatSessionAbortParams, "ops">,
   dormant: NonNullable<ReturnType<typeof captureDormantSubagentStop>>,
@@ -40,8 +39,6 @@ export function abortDormantSubagentSession(
   const cfg = params.session?.ok
     ? params.session.value.cfg
     : (params.context.getRuntimeConfig() ?? {});
-  // The dormant child does not grant cancellation authority. Capture its live
-  // parent source and carry that exact requester claim through the awaited kill.
   const parentRunId = dormant.parent.runId;
   const parentKey = dormant.parent.sessionKey;
   const controllerAgentId = resolveChatRunOwnerAgentId({
@@ -51,7 +48,6 @@ export function abortDormantSubagentSession(
   const capturedParent = parentRunId
     ? getRpcSourceForGateway(parentRunId, params.context.resolveGatewayContext)
     : undefined;
-  // The parent turn is the one running in the parent chat; membership, not copied ids, selects it.
   const parentOwners = new Set(
     findSessionControllerEntries(
       parentKey,
@@ -70,8 +66,6 @@ export function abortDormantSubagentSession(
       : undefined;
   const assertCurrent = () => {
     params.assertCurrent?.();
-    // Registry generation and controller scope protect the child obligation;
-    // the source checks below independently protect its parent requester.
     dormant.assertCurrent(cfg, controllerAgentId);
     if (params.requester.isAdmin) {
       return;
@@ -116,7 +110,6 @@ export function abortDormantSubagentSession(
       ) {
         return;
       }
-      // The event owner prepares current row truth; cancellation retains its exact result.
       emitSessionsChanged(params.context, {
         sessionKey: params.sessionKey,
         agentId: params.agentId,
@@ -233,7 +226,6 @@ export function abortDormantSubagentSession(
 
 type DescendantStop = Awaited<ReturnType<typeof abortControlledSubagents>>;
 
-/** One Stop's report over several stopped runs: every child counts, any failure fails it. */
 function mergeDescendantStops(merged: DescendantStop, next: DescendantStop): DescendantStop {
   if (!merged || !next) {
     return merged ?? next;
@@ -290,8 +282,6 @@ export async function abortChatRunsForSessionKeyWithPartials(
     : undefined;
   let descendants: Awaited<ReturnType<typeof abortControlledSubagents>>;
   let failure: { error: unknown } | undefined;
-  // Authority over work with no recorded owner (the session's creator) needs the loaded
-  // session: load it before choosing how much of the session this Stop cancels.
   const preparedEarly = Boolean(params.cascadeDescendants && !plan.canCascade && prepare);
   try {
     if (preparedEarly) {
@@ -322,12 +312,6 @@ export async function abortChatRunsForSessionKeyWithPartials(
       if (prepare && !preparedEarly) {
         await prepare();
       }
-      // A user's run-less Stop also stops what the stopped turns started: each stopped run
-      // cascades to its own descendants, as an exact-run Stop does. Work this Stop did not
-      // stop, such as a preserved side run, another person's run or an earlier finished
-      // turn, keeps its children; sessions.abort and /stop stop the whole session. Native
-      // children follow their turn's exec custody, which ends when the turn unwinds, so it
-      // is captured for every selected run before any parent stops.
       const custody = params.announceRunStopped
         ? new Map(
             plan.selectedRunIds.map((runId) => [
@@ -366,13 +350,10 @@ export async function abortChatRunsForSessionKeyWithPartials(
   } catch (error) {
     failure = { error };
   }
-  // Cancellation consumed these buffers before awaited descendant work could fail.
   await settleChatAbortPersistence(() => plan.finish(), failure);
   return {
     ...result,
-    aborted:
-      result.aborted ||
-      Boolean(descendants?.killed || descendants?.continuationRetired || descendants?.execAborted),
+    aborted: result.aborted || Boolean(descendants?.killed || descendants?.continuationRetired),
     descendants,
   };
 }

@@ -33,14 +33,6 @@ pass locally and push once. Do not run the full local suite or use
 See [failed CI test selection](/reference/scripts/pr-tooling#rerun-failed-ci-tests)
 for targets, classification, and command options.
 
-Oxlint's `max-lines` rule warns when files exceed the per-scope limits in
-`.oxlintrc.json`; these warnings remain visible in lint logs and do not fail CI.
-Local `pnpm check:changed` rejects over-cap changed files and separately checks
-new violations and growth; untouched overages found by broad lint are warnings.
-PR CI reports numeric ratchet violations as warnings too. The suppression
-baseline ratchet remains strict locally. See [surface ratchets](/ci/local-proof#surface-ratchets) for
-comparison bases and shrink-only maintenance.
-
 ## Released mobile apps against a candidate Gateway
 
 The existing mobile release E2E suites build candidate apps against a published
@@ -575,9 +567,10 @@ provider cache hits.
 
 Each transport route makes four requests: an initial long conversation, two
 tool-result continuations, and a new user turn. It checks serialized prefix stability,
-provider cache identity, and cached-token usage while moving transient runtime
-context beyond the cacheable history. Failures identify the first differing
-segment with digests; output does not include prompt contents. Usage records
+provider cache identity, and cached-token usage while appending distinct runtime
+context snapshots and retaining every earlier snapshot in the cached prefix.
+Failures identify the first differing segment with digests; output does not
+include prompt contents. Usage records
 include input, output, cache reads and writes, and request gaps so provider
 availability and cache misses remain distinguishable from changed inputs.
 

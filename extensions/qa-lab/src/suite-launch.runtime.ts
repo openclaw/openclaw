@@ -112,8 +112,6 @@ type QaSuiteExecutionPlan = {
 
 const MAX_SHARED_FLOW_PARTITIONS = 4;
 const MAX_ISOLATED_FLOW_CONCURRENCY = 8;
-// Three is the audited ceiling for concurrent Gateway and process-group lifecycles.
-// Raising it risks cleanup overlap and shared port/listener contention.
 const MAX_PARALLEL_SCRIPT_CONCURRENCY = 3;
 const ISOLATED_FLOW_WORKER_START_STAGGER_MS = 1_500;
 const CREDENTIAL_POOL_UNAVAILABLE_CODES = new Set(["NO_CREDENTIAL_AVAILABLE", "POOL_EXHAUSTED"]);
@@ -196,7 +194,6 @@ function createQaPartitionEvidenceOwner(params: {
   const failure = (details: string, final: boolean, status: "fail" | "blocked" = "fail") => {
     const diagnostics = buildQaSuiteEvidenceSummary({
       artifactPaths: [],
-      // This diagnostic identifies the requested lane, not a connected transport.
       channelId: params.channel ?? normalizeQaTransportId(undefined),
       ...options(),
       env: process.env,
@@ -321,8 +318,6 @@ function createQaPartitionEvidenceOwner(params: {
       normalized.at(-1)!.scenarioId = scenario.id;
       const previous = parentFailures.get(index);
       if (previous !== undefined) {
-        // This successful dispatch settles only its own infrastructure failure.
-        // Child observations and the child's selected result remain independent.
         const selectedResult = normalized.at(-1)!.result.evidenceOccurrenceId!;
         const id = invocation.begin(index, previous, { diagnostic: true });
         invocation.complete(id, { status: "pass", entries: [] });
@@ -498,8 +493,6 @@ async function resolveQaFlowChannelGroups(
       },
     ];
   }
-  // Package-only live lanes mount the QA harness without its dev tree. Load
-  // Crabline only for Crabline-owned runs so unrelated transports stay isolated.
   const { isCrablineServerChannel, OPENCLAW_CRABLINE_DEFAULT_CHANNEL } =
     await import("@openclaw/crabline");
   if (runParams.expandScenarioChannels) {
@@ -533,8 +526,6 @@ async function resolveQaFlowChannelGroups(
       },
     ];
   }
-  // One Crabline process serves one channel. Mixed logical suites therefore
-  // launch one flow partition per channel and aggregate them at this owner.
   return channels.map((channel) => ({
     channel,
     scenarios: scenarios.filter(
@@ -792,7 +783,6 @@ async function runUnifiedQaSuite(params: {
     driver: params.runParams?.channelDriver,
     cells: params.plan.expectedCells,
   });
-  // Only an explicitly selected single flow may replace the unified suite's mock default.
   const [selectedScenario] = params.plan.scenarios;
   const selectedProviderMode =
     params.runParams?.providerMode === undefined &&
@@ -890,12 +880,15 @@ async function runUnifiedQaSuite(params: {
     const channelGroups = params.plan.channelGroups;
     const runFlowSuite = await loadQaFlowSuiteRuntime();
     for (const channelGroup of channelGroups) {
-      const sharedFlowScenarios = channelGroup.scenarios.filter(
-        (scenario) => !scenarioRequiresIsolatedQaSuiteWorker(scenario),
-      );
-      const isolatedFlowScenarios = channelGroup.scenarios.filter(
-        scenarioRequiresIsolatedQaSuiteWorker,
-      );
+      const sharedFlowScenarios: QaSeedScenarioWithSource[] = [];
+      const isolatedFlowScenarios: QaSeedScenarioWithSource[] = [];
+      for (const scenario of channelGroup.scenarios) {
+        if (params.runParams?.runtimePair || scenarioRequiresIsolatedQaSuiteWorker(scenario)) {
+          isolatedFlowScenarios.push(scenario);
+        } else {
+          sharedFlowScenarios.push(scenario);
+        }
+      }
       const runtimeFlowScenarios = isolatedFlowScenarios.flatMap((scenario) =>
         resolveQaScenarioRuntimeRoute(scenario, providerMode, params.runParams),
       );
@@ -904,10 +897,6 @@ async function runUnifiedQaSuite(params: {
         (scenario) => !runtimeScenarioSet.has(scenario),
       );
       const flowExclusiveKey = channelGroup.exclusiveKey;
-      // Isolated adapters may use the caller's full suite budget; every partition
-      // still has weight one in the global scheduler below.
-      // A rejected worker cannot return its completed prefix or active scenario.
-      // Single-scenario fail-fast tasks keep retries and failure evidence attributable.
       const sharedFlowPartitions = failFast
         ? sharedFlowScenarios.map((scenario) => [scenario])
         : flowExclusiveKey
@@ -917,9 +906,6 @@ async function runUnifiedQaSuite(params: {
               concurrency,
               channelGroup.isolatesAdapterInstances ? concurrency : MAX_SHARED_FLOW_PARTITIONS,
             );
-      // Channel-driver flow workers each launch a gateway plus transport harness.
-      // Serializing their isolated workers keeps state-mutating smoke checks from
-      // flaking under concurrent child gateways while preserving non-driver speed.
       const isolatedFlowConcurrencyLimit = flowExclusiveKey ? 1 : MAX_ISOLATED_FLOW_CONCURRENCY;
       const isolatedFlowConcurrency = Math.min(
         concurrency,
@@ -987,8 +973,6 @@ async function runUnifiedQaSuite(params: {
           };
         };
         const task = {
-          // One channel's credential and Gateway state stay serial unless each adapter create()
-          // owns an isolated runtime. Distinct channels may always run together.
           exclusiveKey: flowExclusiveKey,
           evidenceOwners: [owner],
           weight: partition.concurrency,
@@ -1039,8 +1023,6 @@ async function runUnifiedQaSuite(params: {
               if (!isChannelCredentialPoolUnavailable(error, channelGroup.channel)) {
                 throw error;
               }
-              // Preserve other channels' evidence, but keep the suite failed: maturity
-              // docs must not publish until every required channel can run.
               const details = `channel credential unavailable: ${formatErrorMessage(error)}`;
               if (flowExclusiveKey && channelGroup.channel) {
                 unavailableChannelCredentialDetails.set(channelGroup.channel, details);
@@ -1127,7 +1109,6 @@ async function runUnifiedQaSuite(params: {
             ...(kind === "script"
               ? preparedScriptEnv && { env: preparedScriptEnv, envMode: "replace" as const }
               : {
-                  // Native children consume the runtime prepared before partition dispatch.
                   env: { OPENCLAW_E2E_USE_PREBUILT_DIST: "1" },
                 }),
             preparedDockerEvidence: kind === "script" ? preparedDockerEvidence : undefined,
@@ -1239,8 +1220,6 @@ async function runUnifiedQaSuite(params: {
     };
   };
   const runPartitionTasks = async (tasks: readonly QaUnifiedPartitionTask[], maxWeight: number) => {
-    // Retry inside the scheduled task so its weight and exclusive key stay held;
-    // one failed channel must not replay partitions that already completed.
     const retryingTasks = tasks.map((task) => ({
       ...task,
       run: async () => {
@@ -1260,8 +1239,6 @@ async function runUnifiedQaSuite(params: {
             }
           });
         } catch (error) {
-          // Failed partitions still own durable failure evidence; rejecting here would
-          // discard completed siblings and prevent the unified artifacts from existing.
           if (!failure) {
             throw error;
           }
@@ -1275,8 +1252,6 @@ async function runUnifiedQaSuite(params: {
         })
       : await runWeightedUnifiedPartitionTasks(retryingTasks, maxWeight);
   };
-  // Native children opt out of their destructive global build only after this
-  // scheduler has established the shared runtime they consume concurrently.
   if (concurrentTestFileScenariosByKind.has("vitest")) {
     await prepareQaSuiteNativeRuntime(repoRoot);
   }
@@ -1307,8 +1282,6 @@ async function runUnifiedQaSuite(params: {
       progress?.recordResults(progressEntries(scriptPreparationFailure.scenarioResults));
     }
   }
-  // Unmarked scripts may rebuild shared checkout state. Run them exclusively
-  // after every flow and native partition settles, then start only audited peers.
   const serialScriptPartitionResults =
     concurrentFailed || scriptPreparationFailure
       ? []
@@ -1479,8 +1452,6 @@ export async function runQaSuite(runParams?: QaSuiteRunParams): Promise<QaSuiteR
           }
         : {}),
       onEvidence: (summary) => {
-        // Only this invocation's callback supplies retry custody. A suite-wide
-        // cleanup error does not invent a failure for an otherwise passing cell.
         continuation = structuredClone(summary);
         runParams?.onEvidence?.(summary);
       },
@@ -1504,8 +1475,6 @@ export async function runQaSuite(runParams?: QaSuiteRunParams): Promise<QaSuiteR
   return {
     executionKind: "flow",
     expectedCells: plan.expectedCells,
-    // Cell projections are canonical sets; repeated scheduled instances retain
-    // their separate start/unknown state in occurrence evidence above.
     observedCells: [
       ...new Map(
         plan.expectedCells
@@ -1521,4 +1490,3 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
   const runFlowSuite = await loadQaFlowSuiteRuntime();
   return runFlowSuite(params);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

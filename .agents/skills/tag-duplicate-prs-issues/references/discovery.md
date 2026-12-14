@@ -2,35 +2,23 @@
 
 ## Step 1: Read The Target
 
-Start by reading the target itself.
-Use live GitHub for current target state.
+Read current GitHub state.
 
 For a PR:
 
 ```bash
-gh pr view <number> --json number,title,state,mergedAt,body,closingIssuesReferences,files,comments,reviews,statusCheckRollup
+gh pr view <number> --repo openclaw/openclaw --json number,title,state,mergedAt,body,closingIssuesReferences,files,comments,reviews,statusCheckRollup
 ```
 
 For an issue:
 
 ```bash
-gh issue view <number> --json number,title,state,body,comments,closedAt
+gh issue view <number> --repo openclaw/openclaw --json number,title,state,body,comments,closedAt
 ```
 
-Record:
-
-- target type and number
-- title
-- problem statement
-- proposed intent
-- subsystem
-- whether it is open, closed, or merged
-- whether there is already a likely duplicate thread mentioned by humans
+Record type, number, title, problem, intent, subsystem, state and any duplicate threads people identified.
 
 ## Step 2: Search Broadly With Gitcrawl
-
-Use `gitcrawl` first because it is the local OpenClaw history and clustering source.
-Do not switch to broad live GitHub search unless `gitcrawl` is missing data, stale, or failing.
 
 Start with the target and nearby threads:
 
@@ -55,13 +43,13 @@ gitcrawl cluster-detail openclaw/openclaw --id <cluster-id> --member-limit 20 --
 For PRs, verify likely code overlap with live file data:
 
 ```bash
-gh pr view <candidate-pr> --json number,title,state,mergedAt,files,body,comments,reviews
+gh pr view <candidate-pr> --repo openclaw/openclaw --json number,title,state,mergedAt,files,body,comments,reviews
 ```
 
 For issues, verify likely duplicate issue state and comments live:
 
 ```bash
-gh issue view <candidate-issue> --json number,title,state,body,comments,closedAt
+gh issue view <candidate-issue> --repo openclaw/openclaw --json number,title,state,body,comments,closedAt
 ```
 
 ## Step 3: Use Live GitHub Search For Gaps

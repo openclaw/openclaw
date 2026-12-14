@@ -20,7 +20,7 @@ export const requestId = Type.String({
   pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
 });
 const mutationRequestIdDescription =
-  "Generate a lowercase UUID per distinct mutation, not a source ID or slug. Reuse only with the identical payload after an uncertain response.";
+  "Fresh lowercase UUID for this write, not a record ID or a previous write’s receipt ID. Reuse only for an identical retry.";
 const requiredMutationRequestId = Type.String({
   ...requestId,
   description: mutationRequestIdDescription,
@@ -104,7 +104,6 @@ const CreateClaim = Type.Object(
   },
   { additionalProperties: false },
 );
-// Remove Optional markers inherited from the portable (multi-kind) envelope.
 export const ClaimInput = CreateClaim;
 export type ClaimInput = Static<typeof ClaimInput>;
 export const RelationshipInput = Type.Object(
@@ -118,7 +117,6 @@ export const RelationshipInput = Type.Object(
   { additionalProperties: false },
 );
 export type RelationshipInput = Static<typeof RelationshipInput>;
-/** Lifecycle changes are explicit, revision-fenced operations, not editable fields. */
 const target = {
   requestId,
   id,
@@ -263,6 +261,7 @@ export type ExtractSectionInput = Static<typeof ExtractSectionInput>;
 export const SupersedeInput = Type.Object(
   {
     ...mergeCommon,
+    requestId: requiredMutationRequestId,
     by: pageFence(
       "The existing active claim that replaces them (usually the outcome), with its current revision and hash. It is not rewritten.",
     ),
@@ -358,22 +357,21 @@ export const CorrectInput = Type.Object(
   },
   { additionalProperties: false },
 );
-/** The tool schema names the replacement shape instead of repeating both write inputs; correct() validates CorrectInput. */
 export const CorrectToolInput = Type.Object(
   {
     ...correctFields,
+    requestId: requiredMutationRequestId,
     replacement: Type.Object(
       { kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]) },
       {
         additionalProperties: true,
         description:
-          'For a date change: {kind:"claim",occurred_at}. Otherwise supply a complete same-kind create payload without inner fences.',
+          'Date only: {kind:"claim",occurred_at}. Other claim: {kind:"claim",title,body,claim_kind,assertion_origin,attribution,evidence}; preserve applicable entities. Relationship: use its create fields. No inner fences.',
       },
     ),
   },
   { additionalProperties: false },
 );
-/** Validation failures for a correction, checking the replacement against its own kind. */
 export function correctInputErrors(input: unknown): string[] {
   const replacement = isObject(input) ? input.replacement : undefined;
   const kind = isObject(replacement) ? replacement.kind : undefined;

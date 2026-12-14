@@ -13,7 +13,6 @@ import { clawhubVerdictKey, type ClawHubSkillSecurityVerdict } from "../../lib/s
 
 registerSkillsBrowserEnglish();
 
-/** A skill's own mark: its image, else its emoji, else the default skill icon. */
 export function SkillTile(props: {
   emoji?: string;
   imageUrl?: string;
@@ -59,7 +58,6 @@ export function SkillStatusChips(props: { skill: SkillStatusEntry; showBundledBa
   );
 }
 
-/** The registry reference an installed ClawHub skill was added from, as search results name it. */
 export function installedReference(skill: SkillStatusEntry): string | null {
   const link = skill.clawhub;
   if (!link?.valid) {
@@ -107,10 +105,8 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
         ? "warn"
         : skill.disabled
           ? "muted"
-          : available
-            ? missingFiles
-              ? "muted"
-              : "ok"
+          : available && !missingFiles
+            ? "ok"
             : "warn";
   const label = flagged
     ? t(blocked ? "skillsPage.verdict.blocked" : "skillsPage.verdict.review")
@@ -121,7 +117,7 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
             ? "skillsPage.tabs.disabled"
             : available
               ? missingFiles
-                ? "skillsPage.brokenLinks"
+                ? "skillsPage.missingFiles"
                 : "eligible" in skill
                   ? "skillsPage.tabs.ready"
                   : "skillsPage.enabled"
@@ -161,7 +157,7 @@ export function SkillStateStatus(props: SkillStateProps & { showLabel?: boolean 
       title={status().tooltip}
     >
       <span class="settings-status__dot" aria-hidden="true" />
-      {props.showLabel ? (
+      {props.showLabel || status().tone === "warn" || status().tone === "danger" ? (
         status().label
       ) : (
         <span class="plugin-catalog-card__status-label">{status().label}</span>

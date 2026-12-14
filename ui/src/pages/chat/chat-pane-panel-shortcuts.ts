@@ -45,7 +45,6 @@ export const SIDEBAR_PANEL_SHORTCUTS = {
   processes: undefined,
 };
 
-/** Keyboard and panel metadata use the same availability policy. */
 export function resolveSidebarPanelShortcut(
   event: KeyboardEvent,
   context: () => PanelContext,

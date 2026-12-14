@@ -110,6 +110,25 @@ beforeEach(() => {
   f = new ProfileFixture();
 });
 
+it("moves focus into the editor, to a rejected field, and back to Edit profile", async () => {
+  expect(document.activeElement).toBe(f.input("name"));
+  f.click("Show advanced");
+  f.field("website", "not a url");
+  f.button("Save and publish").focus();
+  const result = f.pending("Save and publish");
+  result.resolve({
+    ok: false,
+    status: 400,
+    data: { ok: false, details: ["website: Invalid URL format"] },
+    errorMessage: "HTTP 400",
+  });
+  await settle();
+  expect(f.input("website").getAttribute("aria-invalid")).toBe("true");
+  expect(document.activeElement).toBe(f.input("website"));
+  f.click("Cancel");
+  expect(document.activeElement).toBe(f.button("Edit profile"));
+});
+
 it("loads a changed locale without replacing the edited profile input", async () => {
   const input = f.input("name");
   input.focus();
@@ -240,6 +259,7 @@ it.each([
   const saved = mode === "saved";
   const hidden = mode === "hidden";
   const pending = f.pending("Import from relays");
+  expect(f.button("Save and publish").disabled).toBe(true);
   if (mode === "live draft") {
     f.field("displayName", "Typed during import");
   }
@@ -305,6 +325,18 @@ it.each([
     expect(f.button(action).disabled).toBe(false);
   },
 );
+
+it("preserves the host's actionable transport error and the unsaved draft", async () => {
+  const notice = "Check that the proxy forwards the Gateway authorization header.";
+  f.request.mockRejectedValueOnce(new Error("transport rejected"));
+  f.formatError.mockReturnValue(notice);
+  f.click("Save and publish");
+  await f.waitForText(notice);
+  expect(f.request).toHaveBeenCalledTimes(1);
+  expect(f.input("name").value).toBe("Alice Updated");
+  expect(f.button("Save and publish").disabled).toBe(false);
+  expect(f.refresh).not.toHaveBeenCalled();
+});
 
 it.each([
   ["Save and publish", "Couldn’t confirm whether OpenClaw saved the profile."],

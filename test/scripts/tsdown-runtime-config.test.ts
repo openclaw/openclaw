@@ -1,4 +1,3 @@
-// Covers bundling rules encoded in the root tsdown config.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -12,7 +11,6 @@ import tsdownConfig, {
   STATE_SCHEMA_INLINE_PLUGIN_NAME,
 } from "../../tsdown.config.ts";
 
-// Keep config assertions aligned with tsdown's nested, async plugin slots.
 async function resolvePluginNames(plugins: TsdownPluginOption): Promise<string[]> {
   const resolved = await plugins;
   if (!resolved) {
@@ -150,7 +148,6 @@ describe("tsdown config", () => {
       "package-update-activation-recovery",
       "native-hook-relay/entry",
       "infra/sqlite-readonly-location.worker",
-      // Regression: the transcript reader moved out of the shared graph.
       "config/sessions/session-transcript.worker",
     ]) {
       const inlinePlugins = (await resolvePluginNames(runtimeGraph(entry).plugins)).filter(
@@ -179,18 +176,19 @@ describe("tsdown config", () => {
       "chunkFileNames",
       "native-hook-relay/[name]-[hash].mjs",
     );
-    // Only the shared graph may publish the global plugin ownership manifest.
     expect(await resolvePluginNames(relay.plugins)).not.toContain(
       "openclaw:runtime-dependency-ownership",
     );
   });
 
-  it("builds the two broker attachments together outside the shared Gateway graph", async () => {
+  it("builds broker attachments together outside the shared Gateway graph", async () => {
+    const envFile = "infra/container-env-file.resource";
     const sqlite = "infra/sqlite-readonly-native-resource";
     const plugin = "plugins/plugin-capture-native-resource";
     const graph = runtimeGraph(sqlite);
+    expect(graph).toBe(runtimeGraph(envFile));
     expect(graph).toBe(runtimeGraph(plugin));
-    expect(Object.keys(entrySources(graph)).toSorted()).toEqual([sqlite, plugin]);
+    expect(Object.keys(entrySources(graph)).toSorted()).toEqual([envFile, sqlite, plugin]);
     expect(graph.outputOptions).toMatchObject({
       codeSplitting: true,
       chunkFileNames: "native-resource-private/[name]-[hash].mjs",
@@ -227,6 +225,10 @@ describe("tsdown config", () => {
   it.each([
     ["infra/device-identity", "src/infra/device-identity.ts"],
     [
+      "process/supervisor/service-child-windows-task-launcher",
+      "src/process/supervisor/service-child-windows-task-launcher.ts",
+    ],
+    [
       "config/sessions/session-transcript-reconcile",
       "src/config/sessions/session-transcript-reconcile.ts",
     ],
@@ -247,6 +249,7 @@ describe("tsdown config", () => {
       [runtimeGraph("plugins/runtime/index"), false, false],
       [runtimeGraph("plugins/plugin-capture-native-resource"), true, false],
       [runtimeGraph("state/openclaw-state-lease-heartbeat.worker"), true, false],
+      [runtimeGraph("process/supervisor/service-child-group-anchor"), true, true],
       [runtimeGraph("config/sessions/disk-budget.worker"), true, true],
       [runtimeGraph("infra/fs-safe-copy.worker"), true, true],
       [runtimeGraph("infra/sqlite-readonly-location.worker"), true, true],

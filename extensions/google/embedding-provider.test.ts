@@ -283,8 +283,6 @@ describe("Gemini embedding provider", () => {
       Response.json(
         {
           error: {
-            // Padding pushes the RetryInfo detail well past core's 500-char
-            // ProviderHttpError.errorBody preview, matching real ~1KB+ Gemini bodies.
             message: `echo ${credential} ${"quota exceeded ".repeat(40)}`,
             ...createGeminiRetryInfoPayload("5s").error,
           },

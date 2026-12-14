@@ -58,7 +58,6 @@ it("settles a stale-build turn when a lost shared node rejects its stop acknowle
     validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
     workspaceTransfer: workspaceTransfer({ closeAll: vi.fn(async () => {}) }),
   });
-  // This regression discovers loss after stale-build rejection, not during fresh admission.
   let leaseLost = false;
   const inspect = vi.fn(async () =>
     leaseLost ? { status: "destroyed" as const } : { status: "active" as const, sharedHost: true },

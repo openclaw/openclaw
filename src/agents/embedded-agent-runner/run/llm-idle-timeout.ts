@@ -23,6 +23,7 @@ import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
 import { getLastToolActivityMs, onToolActivity } from "../../../shared/tool-activity-heartbeat.js";
 import {
   EXPLICIT_LOCAL_HOSTNAMES,
+  isBareLocalProviderHostname,
   isLocalProviderHostname,
   isSelfHostedProviderId,
 } from "../../model-provider-local.js";
@@ -39,13 +40,7 @@ const DEFAULT_LLM_IDLE_TIMEOUT_MS = 120_000;
 const SELF_HOSTED_LLM_IDLE_TIMEOUT_MS = 300_000;
 const CLOUD_LLM_FIRST_EVENT_TIMEOUT_MS = DEFAULT_LLM_IDLE_TIMEOUT_MS;
 const LOCAL_LLM_FIRST_EVENT_TIMEOUT_MS = 300_000;
-// Cron has its own outer watchdog; stream stalls must fail early enough for
-// the existing model fallback chain to try the next configured candidate.
 const CRON_LLM_IDLE_TIMEOUT_MS = 60_000;
-const LOCAL_PROVIDER_AUTH_MARKERS = new Set(["custom-local", "ollama-local"]);
-function isBareProviderHostname(hostname: string): boolean {
-  return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(hostname);
-}
 
 function findConfiguredProviderConfig(
   cfg: OpenClawConfig | undefined,
@@ -61,10 +56,6 @@ function findConfiguredProviderConfig(
   );
 }
 
-function hasLocalProviderAuthMarker(apiKey: unknown): boolean {
-  return typeof apiKey === "string" && LOCAL_PROVIDER_AUTH_MARKERS.has(apiKey.trim().toLowerCase());
-}
-
 type LlmTimeoutParams = {
   cfg?: OpenClawConfig;
   runTimeoutMs?: number;
@@ -72,11 +63,6 @@ type LlmTimeoutParams = {
   model?: { baseUrl?: string; id?: string; provider?: string };
 };
 
-/**
- * Classifies the model endpoint locality shared by the idle and first-event
- * watchdogs. Explicit remote providers and Ollama `*:cloud` models retain
- * hosted timing behind local relays, including those managed by localService.
- */
 function resolveRuntimeModelLocality(params?: LlmTimeoutParams) {
   const providerConfig = findConfiguredProviderConfig(params?.cfg, params?.model?.provider);
   if (providerConfig?.remote === true) {
@@ -94,9 +80,11 @@ function resolveRuntimeModelLocality(params?: LlmTimeoutParams) {
         Boolean(
           hostname &&
           (EXPLICIT_LOCAL_HOSTNAMES.has(hostname) ||
-            (isBareProviderHostname(hostname) &&
-              (providerConfig?.localService ||
-                hasLocalProviderAuthMarker(providerConfig?.apiKey)))),
+            isBareLocalProviderHostname(
+              hostname,
+              providerConfig?.apiKey,
+              Boolean(providerConfig?.localService),
+            )),
         )),
   };
 }
@@ -107,7 +95,6 @@ function resolveLlmTimeoutBounds(params?: LlmTimeoutParams) {
     params?.cfg?.agents?.defaults?.timeoutSeconds,
   );
   const hasExplicitRunTimeout = runTimeoutMs !== undefined;
-  // Unlimited runs omit the sentinel but still retain provider liveness defaults.
   const boundedRunTimeoutMs =
     hasExplicitRunTimeout && runTimeoutMs < MAX_TIMER_TIMEOUT_MS ? runTimeoutMs : undefined;
   const timeoutBounds = [
@@ -126,8 +113,6 @@ function resolveLlmTimeoutMs(
   const { boundedRunTimeoutMs, agentTimeoutMs, timeoutBounds } = resolveLlmTimeoutBounds(params);
   const { isLocalRuntimeModel, isSelfHostedRuntimeModel } = resolveRuntimeModelLocality(params);
   const modelRequestTimeoutMs = asPositiveFiniteNumber(params?.modelRequestTimeoutMs);
-  // Provider opt-ins can exceed class defaults, while finite run/agent budgets still win.
-  // An unlimited run does not disable this independent request-liveness budget.
   if (modelRequestTimeoutMs !== undefined) {
     return clampTimeoutMs(Math.min(modelRequestTimeoutMs, ...timeoutBounds));
   }
@@ -147,8 +132,6 @@ function resolveLlmTimeoutMs(
     return isLocalRuntimeModel ? 0 : classIdleTimeoutMs;
   }
   const boundedCron = boundedRunTimeoutMs !== undefined && params?.trigger === "cron";
-  // Local endpoints have no idle ceiling. Explicit cron budgets also own
-  // self-hosted stalls; ordinary self-hosted runs retain their 300s tolerance.
   if (isLocalRuntimeModel || (boundedCron && isSelfHostedRuntimeModel)) {
     return clampTimeoutMs(budgetMs);
   }
@@ -167,17 +150,6 @@ export function resolveLlmFirstEventTimeoutMs(params?: LlmTimeoutParams): number
   return resolveLlmTimeoutMs("first-event", params);
 }
 
-/**
- * Wraps a stream function with idle timeout detection for both stream creation
- * and iterator progress. Each successful `next()` resets the timer; a timeout
- * aborts the provider request and surfaces the same Error to the caller.
- * Creation ends at provider acceptance or stream activity, not when a producer
- * returns its stream object. `scope: "creation-only"` leaves local providers
- * free of gap policing after that boundary.
- *
- * When `runId` is provided, run-scoped tool activity can reset the active wait
- * and recent activity before stream creation bridges into the first wait.
- */
 export function streamWithIdleTimeout(
   baseFn: StreamFn,
   timeoutMs: number,
@@ -211,7 +183,6 @@ export function streamWithIdleTimeout(
       name = "LlmIdleTimeoutError",
     ) => {
       return setTimeout(() => {
-        // The request fails first; retain time for attempt cleanup and retry admission.
         endWatchdogRequest?.(Date.now() + SESSION_WATCHDOG_WARNING_MS);
         if (requestDeadline?.reject === reject) {
           requestTimedOut = true;
@@ -238,7 +209,6 @@ export function streamWithIdleTimeout(
         accepted: false,
       };
     });
-    // A synchronous producer can time out before a consumer starts iterating.
     void requestTimeout.catch(() => {});
     const clearRequestDeadline = () => {
       clearTimeout(requestDeadline?.timer);
@@ -257,7 +227,6 @@ export function streamWithIdleTimeout(
       }
       requestDeadline.accepted = true;
       unsubscribeCreationActivity();
-      // Acceptance can precede factory resolution and iterator admission.
       if (guardIterationGaps && !iterationWatchdogActive) {
         watchdogDeadlineAtMs = Date.now() + timeoutMs;
         if (firstEventTimeoutMs === timeoutMs) {
@@ -289,8 +258,6 @@ export function streamWithIdleTimeout(
       clearRequestDeadline();
       streamAbortController.abort(sourceSignal?.reason);
     };
-    // Mirror caller cancellation into the provider request while still allowing
-    // this wrapper to abort independently on idle timeout.
     if (sourceSignal?.aborted) {
       abortFromSourceSignal();
     } else {
@@ -329,8 +296,6 @@ export function streamWithIdleTimeout(
         const iterator = originalAsyncIterator();
         let returning: Promise<IteratorResult<AssistantMessageEvent>> | undefined;
         const returnIterator = (value?: unknown) => {
-          // Defer invocation until the promise is stored: plugin return hooks
-          // can reenter cleanup synchronously.
           returning ??= trackCleanup(() =>
             Promise.resolve().then(
               () => iterator.return?.(value) ?? { done: true as const, value: undefined },
@@ -354,8 +319,6 @@ export function streamWithIdleTimeout(
           if (!sourceSignal) {
             return;
           }
-          // Allow the terminal partial reply, but never refresh this grace on chunks
-          // or heartbeats: a provider ignoring cancellation must not keep next() alive.
           if (isAgentRunRestartAbortReason(sourceSignal.reason) && !restartAbortExpired) {
             if (!settled) {
               restartAbortTimer ??= setTimeout(() => {
@@ -370,10 +333,7 @@ export function streamWithIdleTimeout(
           }
         };
         sourceSignal?.addEventListener("abort", abortIteration, { once: true });
-        // Consume pre-stream tool activity once; reusing it shortens later chunk budgets.
         let streamFirstArmDone = false;
-        // Police parked consumers until the native producer settles. Content-free
-        // activity resets only connection liveness.
         let settled = false;
 
         const clearTimers = () => {
@@ -415,12 +375,10 @@ export function streamWithIdleTimeout(
             lastProgressAt = now;
             watchdogLastProgressAt = Date.now();
           }
-          // Session-watchdog deadlines stay in the wall-clock domain.
           watchdogDeadlineAtMs = Math.min(
             Date.now() + effectiveTimeout,
             watchdogLastProgressAt + progressTimeoutMs,
           );
-          // Heartbeats preserve the progress deadline; only real progress resets it.
           if (
             progress &&
             progressTimer &&
@@ -457,7 +415,6 @@ export function streamWithIdleTimeout(
             return;
           }
           settled = true;
-          // A completed native producer may still have a queued terminal reply.
           clearTimeout(restartAbortTimer);
           rejectIdleTimeout = undefined;
           clearTimers();
@@ -465,10 +422,6 @@ export function streamWithIdleTimeout(
           unsubscribeStreamToolActivity?.();
           cleanupSourceSignal();
         };
-        // Producer completion must not invoke result() decorators: they may
-        // clear repair state that queued events still need when consumed.
-        // Without native completion, preserve structural streams' historical
-        // pending-next guard: a parked consumer cannot prove producer silence.
         void producerCompletion?.then(settle, settle);
         let iteratorFinished = false;
         const releaseAbortListener = () => {
@@ -497,8 +450,6 @@ export function streamWithIdleTimeout(
                     pendingAborts.add(reject);
                   }
                   armTimer(false);
-                  // Ordinary cancellation rejects this wait before a provider's
-                  // mirrored-signal rejection can replace the caller's abort reason.
                   pendingNext = streamIterator.next();
                   void pendingNext.then(resolve, reject);
                   if (sourceSignal?.aborted) {
@@ -515,16 +466,10 @@ export function streamWithIdleTimeout(
               }
 
               rejectIdleTimeout = undefined;
-              // Native producer completion lets us safely police parked consumers.
-              // Structural streams retain their pending-next-only guard.
-              // A notifying producer owns progress, including content-free events.
-              // Structural streams without notifications retain the yield fallback.
               armTimer(!producerReportsActivity);
               return result;
             } catch (error) {
               finishIterator();
-              // The caller's race can finish before the iterator's admitted
-              // work. Its owner retains both operations through settlement.
               void trackCleanup(() => Promise.allSettled([pendingNext, returnIterator()])).catch(
                 () => recordAgentCleanupFailure(),
               );
@@ -558,8 +503,6 @@ export function streamWithIdleTimeout(
       const streamPromise = withSourceAbort(withRequestTimeout(source));
       return streamPromise.then(wrapStream, (error: unknown) => {
         cleanupSourceSignal();
-        // Cancellation can win before an iterator exists. Retain late setup
-        // and close its eventual stream through the same captured work owner.
         void trackCleanup(async () => {
           const late = await source.catch(() => undefined);
           if (late) {

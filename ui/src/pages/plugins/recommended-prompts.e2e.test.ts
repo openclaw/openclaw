@@ -25,7 +25,6 @@ import {
   teardownPluginsE2e,
 } from "./plugins.e2e.test-support.ts";
 
-// Browser + mock Gateway boundary proof, not real plugin installation/runtime proof.
 const prompts: [string, string, string] = [
   "Plan my week — keep the author's exact wording & punctuation.",
   "Find free time for a project review.",
@@ -225,7 +224,6 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await page.reload();
       await recommendation(page).first().waitFor();
       await settleLaunch(page);
-      // The mock request log belongs to the new document after reload.
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
     } finally {
       await context.close();
@@ -553,7 +551,6 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await composer(page).waitFor();
       await navigate(page, "/settings/plugins/calendar-plus");
       await recommendation(page).first().waitFor();
-      // Reject real modal preparation once; keep the confirmation owner and retry flow intact.
       await page.evaluate(() => {
         const get = customElements.get.bind(customElements);
         customElements.get = function (tag) {
@@ -613,6 +610,32 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       }
       await proof(page, "enable-consent");
       await gateway.deferNext("plugins.setEnabled");
+      await enable.evaluate((original) => {
+        const record = (event?: Event) => {
+          const target = event?.composedPath()[0];
+          const element = target instanceof Element ? target : null;
+          const control = element?.closest("button, [role=switch]");
+          const label = control?.getAttribute("aria-label") ?? control?.textContent;
+          const panel = document.querySelector("[data-plugin-consent]");
+          const confirm = panel?.querySelector("button.primary");
+          console.debug(
+            "[plugin-consent]",
+            JSON.stringify({
+              event: event?.type ?? "armed",
+              target: element?.localName,
+              classes: element?.getAttribute("class")?.slice(0, 100),
+              control: label?.trim().slice(0, 80),
+              dialogOpen: panel?.closest("dialog")?.open ?? false,
+              confirmDisabled: confirm?.matches(":disabled, [aria-disabled=true]") ?? null,
+              originalConfirm: confirm === original,
+            }),
+          );
+        };
+        record();
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          window.addEventListener(type, record, { capture: true, once: true });
+        }
+      });
       await enable.click();
       expect((await gateway.waitForRequest("plugins.setEnabled", { after: 2 })).params).toEqual({
         pluginId: "calendar-plus",
@@ -663,8 +686,6 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await gateway.resolveDeferred("sessions.create");
       await expectUnsent(page, gateway, prompts[2]);
       await proof(page, "multiline-composer");
-      // Meaningful negative control: this profile can open the real human picker,
-      // but prefill/ordinary edits above did not. Never dismiss UI for proof captures.
       await page.setViewportSize({ width: 1440, height: 1000 });
       await composer(page).fill("");
       await page.keyboard.insertText("@");
@@ -705,7 +726,6 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await expect.poll(() => input.getAttribute("data-composer-overflow")).toBeNull();
       await expect.poll(() => overlay.isVisible()).toBe(true);
       await input.focus();
-      // Synthetic DOM events prove native visibility ownership, not an OS IME session.
       const composition = await input.evaluate((el) => {
         el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "に" }));
         return { composing: el.hasAttribute("data-composing"), color: getComputedStyle(el).color };

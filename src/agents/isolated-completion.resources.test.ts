@@ -29,7 +29,6 @@ it.for(["overlap", "callback-tail", "cancel-tail", "auth-tail", "auth-failure"] 
   "retains standalone isolated completion resources through %s",
   async (mode, testContext) => {
     if (mode === "cancel-tail" && process.versions.bun) {
-      // Restore this probe when transformed Fetch bodies forward cancellation under Bun.
       testContext.skip();
     }
     const roots = createSyncSuiteTempRootTracker("isolated-completion-resources");
@@ -186,7 +185,6 @@ it.for(["overlap", "callback-tail", "cancel-tail", "auth-tail", "auth-failure"] 
                   }
                   return new Response(
                     new ReadableStream<Uint8Array>({
-                      // The rejected response hook must cancel this unread body.
                       async cancel(reason) {
                         workStarted.resolve();
                         const pending = (async () => {

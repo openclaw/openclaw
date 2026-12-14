@@ -7,6 +7,7 @@ import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/s
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptEvent,
+  appendTranscriptMessage,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
@@ -18,23 +19,97 @@ import { applyLoggingConfig } from "../../logging/logger.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  withOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { chatHistoryActivityBytes } from "../chat-history-budget.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import { readChatHistoryMessageId } from "../session-history-tail.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
-import {
-  appendLocal,
-  historyPayload,
-  historyRpc,
-  seedCliHistory,
-  withCliHistory,
-  writeCliRows,
-} from "./chat-history-fixture.test-support.js";
+import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
+
+function appendLocal(
+  scope: Parameters<typeof appendTranscriptMessage>[0],
+  role: string,
+  content: unknown,
+  timestamp?: number,
+  extra: Record<string, unknown> = {},
+  eventId?: string,
+) {
+  return appendTranscriptMessage(scope, {
+    message: { role, content, timestamp, ...extra },
+    eventId,
+  });
+}
+
+async function seedCliHistory(
+  state: OpenClawTestState,
+  sessionKey: string,
+  incognito = false,
+  entry: Parameters<typeof upsertSessionEntryCore>[1] = {},
+  projectsDir = path.join(state.home, ".claude", "projects"),
+) {
+  await captureRuntimeConfigAsyncReader()();
+  const scope = { agentId: "main", sessionKey, sessionId: randomUUID() };
+  const cliSessionId = randomUUID();
+  const timestamp = Date.parse("2026-09-01T10:00:00Z");
+  await upsertSessionEntryCore(scope, {
+    sessionId: scope.sessionId,
+    updatedAt: incognito ? Date.now() : timestamp,
+    ...(incognito ? { incognito: true as const } : {}),
+    providerOverride: "claude-cli",
+    modelOverride: "claude-sonnet-4-6",
+    cliSessionBindings: { "claude-cli": { sessionId: cliSessionId } },
+    ...entry,
+  });
+  const projectDir = path.join(projectsDir, "synthetic-history");
+  await fs.mkdir(projectDir, { recursive: true });
+  const sourcePath = path.join(projectDir, `${cliSessionId}.jsonl`);
+  return {
+    scope,
+    cliSessionId,
+    timestamp,
+    sourcePath,
+    append: appendLocal.bind(null, scope),
+    native: cliMessage.bind(null, cliSessionId),
+    write: (rows: unknown[]) => writeCliRows(sourcePath, rows),
+  };
+}
+
+function cliMessage(
+  sessionId: string,
+  uuid: string,
+  role: string,
+  content: string | Record<string, unknown>[],
+  timestamp: number,
+  parentUuid: string | null = null,
+) {
+  return {
+    type: role,
+    uuid,
+    parentUuid,
+    sessionId,
+    timestamp: new Date(timestamp).toISOString(),
+    message: { role, content },
+  };
+}
+
+function writeCliRows(sourcePath: string, rows: unknown[]) {
+  return fs.writeFile(sourcePath, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+}
+
+function withCliHistory(
+  run: (fixture: Awaited<ReturnType<typeof seedCliHistory>>) => Promise<void>,
+) {
+  return withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    await run(await seedCliHistory(state, "agent:main:cli-history"));
+  });
+}
 
 it("keeps delivered replies and only omits the acknowledgement after a final source send", () =>
   withCliHistory(async ({ scope, timestamp, native, append, write }) => {
@@ -76,6 +151,105 @@ it("keeps delivered replies and only omits the acknowledgement after a final sou
     );
     expect(ids(page)).not.toContain("sent-ack");
   }));
+
+it.each(["silent", "visible", "error"] as const)(
+  "keeps only the expected activity after a silent CLI turn followed by %s",
+  (outcome) =>
+    withCliHistory(async ({ scope, timestamp, native, append, write }) => {
+      let time = timestamp;
+      const turn = (id: string, finalText: string, sourceSend = false) => {
+        const prompt = native(id, "user", "Background check", ++time);
+        const call = native(
+          id + "-call",
+          "assistant",
+          [
+            {
+              type: "tool_use",
+              id,
+              name: sourceSend ? "mcp__openclaw__message" : "mcp__openclaw__exec",
+              input: sourceSend ? { action: "send", message: "Delivered answer" } : { command: id },
+            },
+          ],
+          ++time,
+        );
+        const result = native(
+          id + "-result",
+          "user",
+          [
+            {
+              type: "tool_result",
+              tool_use_id: id,
+              content: sourceSend
+                ? [
+                    {
+                      type: "text",
+                      text: "Recorded reply in the current chat history via internal-ui. This send did not deliver it to an external channel.",
+                    },
+                  ]
+                : "Checked",
+            },
+          ],
+          ++time,
+          call.uuid,
+        );
+        const final = native(
+          id + "-final",
+          "assistant",
+          [{ type: "text", text: finalText }],
+          ++time,
+          result.uuid,
+        );
+        return [
+          { ...prompt, isMeta: true },
+          call,
+          result,
+          { ...final, message: { ...final.message, stop_reason: "end_turn" } },
+        ];
+      };
+      const sent = turn("delivered-send", "NO_REPLY", true);
+      await append(
+        "assistant",
+        "Delivered answer",
+        time - 1,
+        { provider: "openclaw", model: "delivery-mirror" },
+        "delivered",
+      );
+      const rows = [...sent, ...turn("silent-check", "NO_REPLY")];
+      if (outcome === "visible") {
+        rows.push(...turn("visible-check", "Visible answer"));
+      } else if (outcome === "error") {
+        rows.push(...turn("failed-check", "Failure").slice(0, -1));
+        await append(
+          "assistant",
+          "The check failed.",
+          ++time,
+          { stopReason: "error" },
+          "failed-answer",
+        );
+      }
+      await write(rows);
+      const read = await historyReader(scope.sessionKey);
+      const page = await read({});
+      const visibleIds = ids(page);
+      expect(visibleIds).toEqual(expect.arrayContaining(["delivered", "delivered-send-call"]));
+      if (outcome === "visible") {
+        expect(visibleIds).toEqual(
+          expect.arrayContaining(["visible-check-call", "visible-check-final"]),
+        );
+      } else if (outcome === "error") {
+        expect(visibleIds).toEqual(expect.arrayContaining(["failed-check-call", "failed-answer"]));
+      }
+      for (const snapshot of [page, await read({ messageId: "silent-check-call" })]) {
+        expect(messageWithId(snapshot, "silent-check-call")).toMatchObject({
+          __openclaw: { silentTurnActivity: true },
+        });
+        expect(messageWithId(snapshot, "silent-check-call")).not.toHaveProperty("__openclaw.runId");
+      }
+      expect(messageWithId(page, "delivered-send-call")).not.toHaveProperty(
+        "__openclaw.silentTurnActivity",
+      );
+    }),
+);
 
 const foundMessage = (content: string) => ({
   ok: true,
@@ -443,7 +617,6 @@ it("shares archive visibility across CLI previews and full messages", async () =
           ],
           ["native-pair", "assistant", 600, "Hidden native pair"],
           ["native-visible", "assistant", 3000, "Visible native original"],
-          // Missing native announce context must not revive an ID rejected by canonical history.
           ["reused-hidden", "assistant", 4000, "Native copy of hidden ID"],
         ] as const
       ).map(([uuid, role, timestamp, content]) => ({
@@ -494,7 +667,7 @@ it("retains metadata-only imports on anchored history reads", async () => {
 it("advances offset pages when imports only add metadata", async () => {
   await withCliHistory(async ({ scope, timestamp, append, native, write }) => {
     const localIds: string[] = [];
-    const importedRows: ReturnType<typeof native>[] = [];
+    const importedRows: ReturnType<typeof cliMessage>[] = [];
     for (let index = 0; index < 6; index += 1) {
       const content = `Deduplicated answer ${index}`;
       const messageTimestamp = timestamp + index;
@@ -753,9 +926,6 @@ it("does not substitute byte-capped tails for missing imported anchors", async (
   });
 });
 
-// Closed interval: old-question, old-answer, reset. The latest window starts at
-// fresh-question (or at a retained old-answer), and the bound Claude CLI
-// transcript adds a post-reset CLI-only answer.
 async function withPreResetCliHistory(
   keepOldAnswer: boolean,
   bindCli: boolean,
@@ -786,16 +956,12 @@ async function withPreResetCliHistory(
       ...(keepOldAnswer ? { firstKeptEntryId: "old-answer" } : {}),
     });
     await append("user", "Fresh question", resetAt + 1, {}, "fresh-question");
-    // Reset clears CLI bindings, so the bound Claude transcript only knows
-    // post-reset rows; this CLI-only row makes the merge expand.
     await write([native("cli-only-answer", "assistant", "CLI-only answer", resetAt + 2)]);
     await run(await historyReader(scope.sessionKey));
   });
 }
 
 it("keeps reopened cursors bound across reset markers", async () => {
-  // Walk old-answer -> newer (closing reset marker) -> older. The marker is also
-  // indexed in the current window; the bound walk must match the unbound one.
   const walk = async (bindCli: boolean) => {
     const pages: Array<{ ids: unknown[]; windowReset?: boolean }> = [];
     await withPreResetCliHistory(false, bindCli, async (read) => {
@@ -825,7 +991,6 @@ it("paginates reopened intervals into retained messages", async () => {
     const reopened = await read({ messageId: "old-question", limit: 1 });
     expect(ids(reopened)).toEqual(["old-question"]);
 
-    // old-answer lives in both the closed interval and the current index.
     const newer = await read({ cursor: reopened.newerCursor, limit: 1 });
     expect(newer.windowReset).toBeUndefined();
     expect(ids(newer)).toEqual(["old-answer"]);

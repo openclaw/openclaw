@@ -18,7 +18,6 @@ const COPY_TREE_FS_CONCURRENCY = 16;
 type PreservedEntry = "none" | "other" | "metadata";
 
 async function isOwnedMirrorStage(directory: string): Promise<boolean> {
-  // The empty .git file never crosses the mirror. Don't open a user's repository metadata.
   const owner = path.join(directory, MIRROR_OWNER_DIR);
   if (!(await lstatIfExists(owner, "ENOENT"))?.isDirectory()) {
     return false;
@@ -27,22 +26,53 @@ async function isOwnedMirrorStage(directory: string): Promise<boolean> {
   return marker?.isFile() === true && marker.size === 0;
 }
 
-function createExcludeMatcher(excludeDirs?: readonly string[]) {
+function createExcludeMatcher(
+  hostRoot: string,
+  relativeDir: string,
+  excludeDirs?: readonly string[],
+) {
   const literalNames = excludeDirs === NESTED_GIT_EXCLUDE_DIRS;
   const excluded = new Set((excludeDirs ?? []).map((d) => normalizeLowercaseStringOrEmpty(d)));
-  return (name: string) =>
-    excluded.has(literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name));
+  let aliases: Promise<ShadowMatcher> | undefined;
+  return async (name: string) => {
+    if (excluded.has(literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name))) {
+      return true;
+    }
+    if (
+      excluded.size === 0 ||
+      (process.platform !== "win32" &&
+        /^[ -~]+$/u.test(name) &&
+        [...excluded].every((entry) => /^[ -~]+$/u.test(entry)))
+    ) {
+      return false;
+    }
+    const relative = (entry: string) => (relativeDir ? `${relativeDir}/${entry}` : entry);
+    aliases ??= createMirrorShadowMatcher(hostRoot, [...excluded].map(relative));
+    return (await aliases)(relative(name));
+  };
 }
 
-const excludedAtRoot = createExcludeMatcher(DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS);
-const excludedBelowRoot = createExcludeMatcher(NESTED_GIT_EXCLUDE_DIRS);
+function nestedMirrorExclusions(excludeDirs?: readonly string[]) {
+  return excludeDirs?.some((entry) => normalizeLowercaseStringOrEmpty(entry) === ".git")
+    ? NESTED_GIT_EXCLUDE_DIRS
+    : undefined;
+}
+
 export async function isMirrorWorkdir(
   root: string,
   parts: string[],
   checkRoot: boolean,
 ): Promise<boolean> {
-  if (parts.some((part, index) => (index === 0 ? excludedAtRoot(part) : excludedBelowRoot(part)))) {
-    return false;
+  for (const [index, part] of parts.entries()) {
+    if (
+      await createExcludeMatcher(
+        root,
+        parts.slice(0, index).join("/"),
+        index === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS,
+      )(part)
+    ) {
+      return false;
+    }
   }
   let local = root;
   for (const part of checkRoot ? ["", ...parts] : parts) {
@@ -86,7 +116,6 @@ export async function createMirrorShadowMatcher(
     const parts = shadow.split("/");
     const parents = [];
     let local = root;
-    // Inspect the boundary before publishing any siblings; never walk through a link.
     for (const part of parts) {
       parents.push(local);
       local = path.join(local, part);
@@ -110,7 +139,6 @@ export async function createMirrorShadowMatcher(
         if (name === part) {
           continue;
         }
-        // Avoid lookups for unrelated ASCII names. Windows may have a short-name alias.
         if (
           process.platform !== "win32" &&
           /^[ -~]+$/u.test(part + name) &&
@@ -127,7 +155,6 @@ export async function createMirrorShadowMatcher(
             if (!left || !right || !sameFileIdentity(left, right)) {
               continue nextShadow;
             }
-            // A Windows stat can report zero for an unknown device or inode.
             const knownIdentity =
               process.platform !== "win32" ||
               (left.dev !== 0n && left.ino !== 0n && right.dev !== 0n && right.ino !== 0n);
@@ -136,7 +163,6 @@ export async function createMirrorShadowMatcher(
             }
           }
         }
-        // Missing entries and distinct hard links have no conclusive inode comparison.
         const aliases = probePathSuffixAliasesSync({
           directory: parent ?? parents.at(-1)!,
           left: part,
@@ -162,14 +188,13 @@ export type MirrorBaselineCapture = {
   isShadow?: ShadowMatcher;
 };
 
-// Compare only names, file bytes and permissions that the mirror transports.
 async function mirrorSignature(
   file: string,
   relative: string,
-  excludeDirs?: readonly string[],
-  options?: Partial<MirrorBaselineCapture> & { host?: boolean },
+  excludeDirs: readonly string[] | undefined,
+  options: Partial<MirrorBaselineCapture> & { host?: boolean; hostRoot: string },
 ): Promise<string | undefined> {
-  if (options?.isShadow && (await options.isShadow(relative))) {
+  if (options.isShadow && (await options.isShadow(relative))) {
     return undefined;
   }
   const stat = await runLimitedFs(lstatIfExists, file, "ENOENT");
@@ -177,14 +202,14 @@ async function mirrorSignature(
   if (stat?.isFile()) {
     signature = await runLimitedFs(regularFileSignature, file, stat.mode);
   } else if (stat?.isDirectory()) {
-    if (options?.host && (await runLimitedFs(isOwnedMirrorStage, file))) {
+    if (options.host && (await runLimitedFs(isOwnedMirrorStage, file))) {
       return undefined;
     }
     const hash = createHash("sha256");
-    const excluded = createExcludeMatcher(excludeDirs);
-    const nested = excluded(".git") ? NESTED_GIT_EXCLUDE_DIRS : undefined;
+    const excluded = createExcludeMatcher(options.hostRoot, relative, excludeDirs);
+    const nested = nestedMirrorExclusions(excludeDirs);
     for (const name of (await runLimitedFs(() => fs.readdir(file))).toSorted()) {
-      if (!excluded(name)) {
+      if (!(await excluded(name))) {
         const child = await mirrorSignature(
           path.join(file, name),
           relative ? relative + "/" + name : name,
@@ -200,12 +225,19 @@ async function mirrorSignature(
   } else {
     return undefined;
   }
-  options?.entries?.set(relative, signature);
+  options.entries?.set(relative, signature);
   return signature;
 }
 
-export async function captureMirrorBaseline(stagedRoot: string, capture: MirrorBaselineCapture) {
-  await mirrorSignature(stagedRoot, "", DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS, capture);
+export async function captureMirrorBaseline(
+  stagedRoot: string,
+  capture: MirrorBaselineCapture,
+  hostRoot: string,
+) {
+  await mirrorSignature(stagedRoot, "", DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS, {
+    ...capture,
+    hostRoot,
+  });
 }
 
 type MirrorMerge = { baseline: ReadonlyMap<string, string>; recoveryRoot: string };
@@ -250,9 +282,6 @@ async function publishMirrorFile(params: {
     await fs.mkdir(owner);
     await fs.writeFile(path.join(owner, ".git"), "", { flag: "wx" });
     await runLimitedFs(fs.copyFile, params.source, incoming);
-    // Establish a working no-replace operation on this volume while the
-    // workspace name is still untouched. A streaming fallback would re-open
-    // the same copy-back race.
     try {
       await install(incoming, ready);
     } catch (error) {
@@ -276,8 +305,6 @@ async function publishMirrorFile(params: {
         return kept;
       }
     }
-    // Compare the actual file relinquishing the destination name. A save
-    // after this rename wins the exclusive install instead.
     if (params.base !== undefined && (await lstatIfExists(params.target, "ENOENT"))?.isFile()) {
       try {
         await fs.rename(params.target, previous);
@@ -317,7 +344,6 @@ async function publishMirrorFile(params: {
     throw error;
   } finally {
     if (!restore) {
-      // If cleanup fails or is interrupted, mark the stage until the last payload is gone.
       for (const file of [incoming, ready, previous]) {
         await runLimitedFs(fs.rm, file, { force: true });
       }
@@ -356,6 +382,7 @@ async function reportMirrorFailure(
 }
 
 async function reconcileMirrorPath(params: {
+  hostRoot: string;
   sourcePath?: string;
   isShadow?: ShadowMatcher;
   merge?: MirrorMerge;
@@ -364,14 +391,12 @@ async function reconcileMirrorPath(params: {
   replace: boolean;
   excludeDirs?: readonly string[];
 }): Promise<PreservedEntry> {
-  // A nested mount is host-owned. Never open, move, or reconcile its local entry.
   if (params.isShadow && (await params.isShadow(params.relativePath))) {
     return "other";
   }
   const targetStats = await runLimitedFs(lstatIfExists, params.targetPath, "ENOENT");
   const preserveHost = targetStats && !targetStats.isDirectory() && !targetStats.isFile();
   const sourceStats = params.sourcePath ? await runLimitedFs(fs.lstat, params.sourcePath) : null;
-  // Source symlinks and special files never cross the sandbox boundary.
   const sourceDir = sourceStats?.isDirectory() ? params.sourcePath : undefined;
   const sourceFile = sourceStats?.isFile() ? params.sourcePath : undefined;
   if (!sourceDir && !sourceFile) {
@@ -400,7 +425,6 @@ async function reconcileMirrorPath(params: {
     if (remote === base) {
       return "other";
     }
-    // Regular files compare the host version at publication, after staging the download.
     if (preserveHost || !sourceFile) {
       const local = preserveHost
         ? "other"
@@ -432,6 +456,7 @@ async function reconcileMirrorPath(params: {
         await runLimitedFs(fs.rm, params.targetPath, { force: true });
       }
       const preservedEntries = await reconcileMirrorDirectory({
+        hostRoot: params.hostRoot,
         sourceDir,
         targetDir: params.targetPath,
         merge: sourceDir ? merge : undefined,
@@ -440,7 +465,6 @@ async function reconcileMirrorPath(params: {
         replace: params.replace,
         excludeDirs: params.excludeDirs,
       });
-      // A remote file cannot replace a directory containing preserved host entries.
       if (sourceFile && preservedEntries === "metadata") {
         throw new Error(
           `OpenShell mirror cannot replace ${JSON.stringify(params.relativePath)}: the host directory contains protected mirror or repository data; download the sandbox file directly with the OpenShell CLI before another mirrored command discards it.`,
@@ -453,7 +477,6 @@ async function reconcileMirrorPath(params: {
       return "none";
     };
     if (sourceFile && merge) {
-      // Stage the replacement before retiring any directory contents.
       prepareDirectory = async () => {
         const local = await mirrorSignature(
           params.targetPath,
@@ -464,7 +487,7 @@ async function reconcileMirrorPath(params: {
         if (local === remote) {
           return "other";
         }
-        return local === base ? await reconcileDirectoryEntry() : "conflict";
+        return local === base && (await reconcileDirectoryEntry()) === "none" ? "none" : "conflict";
       };
     } else {
       const kept = await reconcileDirectoryEntry();
@@ -473,8 +496,6 @@ async function reconcileMirrorPath(params: {
       }
     }
   } else if (targetStats && !(merge && sourceFile)) {
-    // Unlink before copying so a host hardlink cannot redirect the new content
-    // into an inode outside the workspace.
     await runLimitedFs(fs.rm, params.targetPath, { force: true });
   }
   if (sourceFile && merge) {
@@ -508,6 +529,7 @@ async function reconcileMirrorPath(params: {
 }
 
 async function reconcileMirrorDirectory(params: {
+  hostRoot: string;
   isShadow?: ShadowMatcher;
   merge?: MirrorMerge;
   sourceDir?: string;
@@ -517,19 +539,26 @@ async function reconcileMirrorDirectory(params: {
   excludeDirs?: readonly string[];
 }): Promise<PreservedEntry> {
   const { sourceDir } = params;
-  const isExcluded = createExcludeMatcher(params.excludeDirs);
-  const nestedExcludeDirs = isExcluded(".git") ? NESTED_GIT_EXCLUDE_DIRS : undefined;
+  const isExcluded = createExcludeMatcher(params.hostRoot, params.relativePath, params.excludeDirs);
+  const nestedExcludeDirs = nestedMirrorExclusions(params.excludeDirs);
   await runLimitedFs(fs.mkdir, params.targetDir, { recursive: true });
   const sourceEntries = new Set(sourceDir ? await runLimitedFs(() => fs.readdir(sourceDir)) : []);
   const targetEntries = params.replace
     ? await runLimitedFs(() => fs.readdir(params.targetDir))
     : [];
-  // Finish every mutation before returning an error and releasing the workspace lease.
+  const entries = [...new Set([...sourceEntries, ...targetEntries])];
+  const excludedEntries = new Set<string>();
+  for (const entry of entries) {
+    if (await isExcluded(entry)) {
+      excludedEntries.add(entry);
+    }
+  }
   const results = await Promise.allSettled(
-    [...new Set([...sourceEntries, ...targetEntries])]
-      .filter((entry) => !isExcluded(entry))
+    entries
+      .filter((entry) => !excludedEntries.has(entry))
       .map((entry) =>
         reconcileMirrorPath({
+          hostRoot: params.hostRoot,
           merge: params.merge,
           isShadow: params.isShadow,
           sourcePath:
@@ -541,7 +570,9 @@ async function reconcileMirrorDirectory(params: {
         }),
       ),
   );
-  let preservedEntries: PreservedEntry = targetEntries.some(isExcluded) ? "metadata" : "none";
+  let preservedEntries: PreservedEntry = targetEntries.some((entry) => excludedEntries.has(entry))
+    ? "metadata"
+    : "none";
   const errors: unknown[] = [];
   for (const result of results) {
     if (result.status === "rejected") {
@@ -594,17 +625,25 @@ export async function replaceDirectoryContents(params: {
   merge?: MirrorMerge;
   sourceDir: string;
   targetDir: string;
-  /** Root names to exclude; .git stays excluded at every depth when listed. */
   excludeDirs?: readonly string[];
 }): Promise<void> {
-  await reconcileMirrorDirectory({ ...params, relativePath: "", replace: true });
+  await reconcileMirrorDirectory({
+    ...params,
+    hostRoot: params.targetDir,
+    relativePath: "",
+    replace: true,
+  });
 }
 
 export async function stageDirectoryContents(params: {
   sourceDir: string;
   targetDir: string;
-  /** Root names to exclude; .git stays excluded at every depth when listed. */
   excludeDirs?: readonly string[];
 }): Promise<void> {
-  await reconcileMirrorDirectory({ ...params, relativePath: "", replace: false });
+  await reconcileMirrorDirectory({
+    ...params,
+    hostRoot: params.sourceDir,
+    relativePath: "",
+    replace: false,
+  });
 }

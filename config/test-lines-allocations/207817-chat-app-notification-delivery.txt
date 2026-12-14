@@ -1,2 +1,0 @@
-# Exact net regression-test lines above the allowance: chat app DM delivery enforces one test per delivery rule (DM only, origin skip, viewer skip, link and access rechecks, role fail-closed, preferences, quiet hours, refused sends, approval audience and forwarding dedupe) plus the settings view state.
-267

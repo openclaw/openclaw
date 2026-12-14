@@ -26,7 +26,6 @@ type SystemAgentChatReplyAction = "none" | "exit" | "open-tui" | "open-setup";
 export type SystemAgentChatReply = {
   text: string;
   action: SystemAgentChatReplyAction;
-  /** Host history must not retain the original input of a refused run. */
   policyBlocked?: true;
   applied?: boolean;
   agentDraft?: "hatch";
@@ -486,7 +485,6 @@ export class ChatWizardHost {
       assertPersistentEffectCurrent: () => void,
     ) => Promise<HostedWizardRunResult>;
   }): Promise<ChatWizardResult> {
-    // A masked channel handoff belongs only to the immediately preceding wizard.
     this.lastSensitiveChannel = undefined;
     const completion: ActiveWizardBridge["completion"] = {
       status: "applied",
@@ -495,7 +493,6 @@ export class ChatWizardHost {
         : {}),
     };
     const session = new WizardSession(async (prompter, _signal, owner) => {
-      // Publish the bridge before a setup callback can use its retained authority.
       await Promise.resolve();
       const assertPersistentEffectCurrent = () => {
         owner.assertPersistentEffectCurrent();

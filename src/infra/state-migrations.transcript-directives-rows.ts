@@ -26,11 +26,6 @@ type TranscriptRowPlan = {
   seq: number;
 };
 
-/**
- * Candidate rows without decoding every payload. Identity rows hold the masked value in
- * `event_json`; compressed rows always carry a navigation projection that keeps
- * `message.provider`, so only matching compressed rows are decoded.
- */
 function transcriptCandidateFilter(
   database: EngineConnection,
   scope: HistoricalTranscriptRepairScope,
@@ -43,7 +38,6 @@ function transcriptCandidateFilter(
       ? maskedProvider
       : /* kysely-allow-raw: directive rows still need the decoded payload predicate. */ sql<boolean>`(${transcriptEventJsonSql(database)} LIKE '%[[%' OR ${maskedProvider})`;
   const eb = expressionBuilder<TranscriptDirectiveMigrationDatabase, "transcript_events">();
-  // Cold payloads remain archive-owned, including exceptional inline representations.
   const hot = eb(
     "transcript_events.session_id",
     "not in",
@@ -52,11 +46,6 @@ function transcriptCandidateFilter(
   return eb.case().when(hot).then(candidate).else(sql.lit(false)).end();
 }
 
-/**
- * Candidate sessions after the cursor, from one rowid-order scan. Ordering, DISTINCT or a
- * session range would walk the primary-key index and fetch every row out of order, which
- * is several times slower on large databases.
- */
 export function listTranscriptCandidateSessions(
   database: EngineConnection,
   scope: HistoricalTranscriptRepairScope,
@@ -66,14 +55,11 @@ export function listTranscriptCandidateSessions(
   const postgres = isPostgresSqlConnection(database);
   const candidate = transcriptCandidateFilter(database, scope);
   const sessions = new Set<string>();
-  // A decoded WHERE can retain every UDF allocation in one native step, even
-  // with iterate(). Return each evaluated row so the native handle scope ends.
   for (const row of iterateSqliteQuerySync(
     database,
     db
       .selectFrom("transcript_events")
       .select(["session_id", postgres ? sql.lit(true).as("candidate") : candidate.as("candidate")])
-      // PostgreSQL has no JS decoder and its bridge buffers results; retain its native filter.
       .$if(postgres, (query) => query.where(candidate)),
   )) {
     if (row.candidate && row.session_id > afterSessionId) {
@@ -146,6 +132,5 @@ export function* planTranscriptSession(params: {
       bytes = 0;
     }
   }
-  // An empty final batch still commits the session cursor after its last repair.
   yield { rows: planned, complete: true };
 }

@@ -23,7 +23,6 @@ import {
   startTestGatewayServer,
 } from "./test-helpers.server.js";
 
-// Automatic metadata repair owns the same lease as this fixture's manual reload.
 vi.mock("./server-runtime-services.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./server-runtime-services.js")>()),
   scheduleGatewayPostReadyMaintenance: () => {},
@@ -74,8 +73,6 @@ it("stays ready and serves metadata throughout an admitted call drain", async (c
     await waitForGatewayStartup(claim.port);
     socket = await connectWebchatClient({ port: claim.port, scopes: ["operator.admin"] });
     const connected = socket;
-    // Complete catalog acquisition before holding a call: retained acquisition
-    // drains before call quiescence and may legitimately change reader status.
     const refreshed = await rpcReq<{ pendingProviders?: string[] }>(connected, "models.list", {
       agentId: "main",
       refresh: true,
@@ -111,7 +108,6 @@ it("stays ready and serves metadata throughout an admitted call drain", async (c
     const instance = getPluginInstance(record);
     assert(instance);
     const draining = createDeferredCore();
-    // Expire only this drain observation; native Gateway owners keep their clocks.
     const within = settlement.settlesWithin;
     const withCleanupDeadline = cleanupTimeout.withPluginHostCleanupTimeout;
     drainObservations.push(

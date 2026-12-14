@@ -131,7 +131,6 @@ suite.define(() => {
         ].map((file) => controlUiE2eBuiltModuleRequest(`ui/src/${file}`).source),
       ),
     ).toEqual({ titlebarRegistered: false, requested: [false, false] });
-    // The panel collapses itself; the Sessions rail item reopens it.
     const sidebarPanel = page.locator(".sidebar-shell");
     await visible(sidebarPanel);
     await page
@@ -183,7 +182,6 @@ suite.define(() => {
           if (navigation.closest(".shell--mobile-nav")) {
             return bounds.right;
           }
-          // Measure the painted/hit-testable edge, including a clipped fixed-width panel.
           let left = 0;
           let right = bounds.width;
           while (right - left > 0.01) {
@@ -238,8 +236,7 @@ suite.define(() => {
                 : [...document.querySelectorAll<HTMLElement>('[aria-label="Expand sidebar"]')].find(
                     (element) => element.checkVisibility(),
                   )!
-              : // Sessions reopens a collapsed panel; while open it opens the agent menu.
-                shell.classList.contains("shell--nav-collapsed")
+              : shell.classList.contains("shell--nav-collapsed")
                 ? document.querySelector<HTMLElement>('[data-navigation-view="sessions"]')!
                 : document.querySelector<HTMLElement>(
                     'openclaw-app-sidebar [aria-label="Collapse sidebar"]',
@@ -358,7 +355,6 @@ suite.define(() => {
         moving: false,
       });
       if (destination === "session") {
-        // Home stays mounted during navigation; wait before resolving its replacement composer.
         await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
       }
       const composer = page.locator(
@@ -374,7 +370,6 @@ suite.define(() => {
 
   it("keeps restored sidebar focus from opening its tooltip", async () => {
     const page = await openPage({ hasTouch: true, nativeNav: false });
-    // People is a view button with a tooltip; the panel's own button collapses it.
     const toggle = page.locator('[data-navigation-view="online"]');
     const sidebarPanel = page.locator(".sidebar-shell");
     const openTooltip = page.locator("openclaw-tooltip[open]");
@@ -385,7 +380,6 @@ suite.define(() => {
       .locator("openclaw-app-sidebar")
       .getByRole("button", { name: "Collapse sidebar", exact: true });
 
-    // Safari tap leaves post-collapse focus restoration to the shell.
     await collapse.evaluate((element) => {
       for (const type of ["pointerdown", "pointerup"]) {
         element.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch" }));
@@ -472,7 +466,6 @@ suite.define(() => {
 
     await page.locator(".macos-titlebar-controls__sidebar").click();
     await expectShellClass(page, "shell--nav-collapsed");
-    // New session lives in the Sessions panel header, so it closes with the panel.
     await visible(newThread, false);
     await page.locator(".sidebar-rail__bottom .sidebar-issues-button").waitFor();
     await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").waitFor();
@@ -492,7 +485,6 @@ suite.define(() => {
       .first()
       .boundingBox();
     expect(titleBox).not.toBeNull();
-    // The session title continues the titlebar row instead of floating away from it.
     expect(titleBox!.x - (toolbarBox!.x + toolbarBox!.width)).toBeCloseTo(8, 0);
     const titlebarControls = toolbar.locator("button:visible");
     const centerlines = await titlebarControls.evaluateAll((buttons) =>
@@ -528,7 +520,6 @@ suite.define(() => {
     await page.mouse.move(600, 400);
     await capture(page, railProofDir, "native-web-top-left-controls.png");
     const inbox = attention;
-    // Home is unavailable in this narrow feature catalog; enter Inbox from the profile button.
     await rail.locator(".sidebar-identity-card").focus();
     await page.keyboard.press("Shift+Tab");
     await expect
@@ -558,7 +549,6 @@ suite.define(() => {
         .toEqual([!canGoBack, canGoBack]);
     }
 
-    // New session lives in the Sessions panel header, so the titlebar reopens the panel first.
     await page.locator(".macos-titlebar-controls__sidebar").click();
     await expectShellClass(page, "shell--nav-collapsed", false);
     await newThread.click();
@@ -658,7 +648,6 @@ suite.define(() => {
     const trigger = navigationDrawerToggle(page);
     const readFocusLocation = () =>
       page.evaluate(() => {
-        // Native dialog tab order may hand focus to browser chrome, but not the inert page.
         if (!document.hasFocus()) {
           return "browser-chrome";
         }
@@ -701,7 +690,6 @@ suite.define(() => {
       }),
     ).toBe(false);
 
-    // The drawer opens on Sessions.
     const row = navigation.locator(".sidebar-recent-session").first();
     await row.hover();
     await row.click({ button: "right" });
@@ -711,7 +699,6 @@ suite.define(() => {
     await count(sessionMenu, 0);
     await visible(dialog);
 
-    // Unlike a native picker, a disclosure can open in inert content to probe Escape ownership.
     await page.evaluate(() => {
       const details = document.createElement("details");
       details.id = "background-navigation-disclosure";
@@ -738,7 +725,7 @@ suite.define(() => {
     await trigger.click();
     const inbox = navigation.locator(".sidebar-issues-button");
     await inbox.click();
-    const attentionDialog = page.getByRole("dialog", { name: "Inbox" });
+    const attentionDialog = page.getByRole("dialog", { name: "Notifications" });
     await attentionDialog.waitFor();
     await attr(attentionDialog, "aria-modal", "true");
     const attentionControls = attentionDialog.locator("button, a[href], summary");
@@ -813,17 +800,16 @@ suite.define(() => {
       await toast.waitFor();
       await expect.poll(() => toast.textContent()).toContain("Codex hidden");
       const drawerToastGeometry = await host.evaluate((node) => {
-        // Toasts stack inside a fixed lane container; that container owns placement.
         let lane = node.querySelector<HTMLElement>(".app-toast");
         while (lane && getComputedStyle(lane).position !== "fixed") {
           lane = lane.parentElement;
         }
         return {
-          computedTop: lane ? Math.round(Number.parseFloat(getComputedStyle(lane).top)) : null,
+          bottomGap: lane ? window.innerHeight - lane.getBoundingClientRect().bottom : null,
           placement: node.dataset.toastPlacement,
         };
       });
-      expect(drawerToastGeometry).toEqual({ placement: "overlay", computedTop: 20 });
+      expect(drawerToastGeometry).toEqual({ placement: "overlay", bottomGap: 20 });
       const dismiss = toast.getByRole("button", { name: "Dismiss" });
       await dismiss.click({ trial: true });
 
@@ -867,7 +853,6 @@ suite.define(() => {
     await expectShellClass(page, "shell--mobile-nav");
     await visible(page.locator(".macos-titlebar-controls"), false);
     await visible(page.locator(".topbar-nav-toggle"));
-    // Keep the brand clear of the native traffic-light cluster.
     await expect
       .poll(() =>
         page.locator(".topbar-brand").evaluate((element) => element.getBoundingClientRect().x),
@@ -880,13 +865,9 @@ suite.define(() => {
 
   it("hides the drawer hamburger at narrow widths when the native toggle is present", async () => {
     const page = await openPage({ nativeNav: true, width: 900 });
-    // The native titlebar toggle drives the drawer via the window event, so
-    // the web hamburger would be a duplicate control.
     await visible(page.locator(".topbar-nav-toggle"), false);
     await nativeEvent(page, "openclaw:native-toggle-sidebar");
     await expectShellClass(page, "shell--nav-drawer-open");
-    // Closing through the native toggle restores focus to the content anchor,
-    // not the hidden hamburger the drawer recorded as its trigger.
     await nativeEvent(page, "openclaw:native-toggle-sidebar");
     await expectShellClass(page, "shell--nav-drawer-open", false);
     await expect

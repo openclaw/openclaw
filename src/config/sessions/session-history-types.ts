@@ -1,4 +1,3 @@
-import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SerializedJsonArrayIndex } from "../../gateway/serialized-json.js";
 import type {
   SessionArtifactReadQuery,
@@ -44,7 +43,6 @@ import type {
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 export type ChatHistoryResponsePage = {
-  restoreRangeContinues?: true;
   messages: unknown[];
   activity?: AgentHistoryActivity[];
   messagesBytes: number;
@@ -74,10 +72,6 @@ export type ChatHistoryPageAnchor = Pick<ChatHistoryPageCursor, "sessionId" | "s
 };
 
 export type ChatHistoryPage = {
-  /** Source rows already reduced to references in an earlier bounded chunk. */
-  replacedSourceRows?: number;
-  /** One-based merged positions from the same current index as this page. */
-  verifiedRange?: { startSeq: number; endSeq: number };
   messageModelIndex?: SerializedJsonArrayIndex;
   encodedResponse?: Omit<ChatHistoryResponsePage, "messages" | "activity"> & {
     messages: Uint8Array<ArrayBuffer>;
@@ -91,8 +85,6 @@ export type ChatHistoryPage = {
   activity?: AgentHistoryActivity[];
   responseOffset?: number;
   anchor?: ChatHistoryPageAnchor;
-  // Numeric offsets cannot address a retained transcript; anchored pages carry
-  // source-bound message cursors instead.
   pagination?: {
     offset: number;
     totalMessages: number;
@@ -102,7 +94,6 @@ export type ChatHistoryPage = {
 };
 
 export type ChatHistoryPageParams = {
-  /** Keep scoped channel user rows plain until the Gateway's viewer display pass. */
   deferChannelUserDisplay?: boolean;
   encodeResponse?: boolean;
   deflateResponse?: boolean;
@@ -123,15 +114,12 @@ export type ChatHistoryPageParams = {
   offset: number | undefined;
   messageId: string | undefined;
   pageCursor?: ChatHistoryPageCursor;
-  restoreRange?: ChatHistoryParams["restoreRange"];
   ignoreCliSessionImports?: boolean;
   cliHistoryProjectsDir?: string;
 };
 
-/** A hidden wake that resumes work this session started: a background command, a restart, or a child. */
 type ProjectedContinuationSource = "exec" | "restart" | "subagent";
 
-/** Hidden input's meaning for the next visible row: `true` starts a turn, a source continues one. */
 export type PendingTurnBoundary = boolean | ProjectedContinuationSource;
 
 type SessionHistoryTranscriptMeta = {
@@ -290,7 +278,7 @@ export type SessionHistoryWorkerRequest =
     }
   | {
       kind: "transcript-binding";
-      params: { target: SessionTranscriptReadScope };
+      params: { target: SessionTranscriptReadScope; ancestorOfSessionId?: string };
     }
   | { kind: "rpc"; params: ChatHistoryPageParams & { sessionId: string; storePath: string } }
   | { kind: "rpc-message"; params: ChatHistoryMessageParams & { storePath: string } }

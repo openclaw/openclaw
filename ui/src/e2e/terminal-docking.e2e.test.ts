@@ -22,7 +22,6 @@ const inputSession = (request: { params?: unknown }) =>
   (request.params as { sessionId: string }).sessionId;
 const lastInputSession = async (gateway: Awaited<ReturnType<typeof installMockGateway>>) =>
   inputSession((await gateway.getRequests("terminal.input")).at(-1)!);
-// Short native input markers prove routing; longer labels only repeat input and echo work.
 async function typeInTerminal(page: Page, panel: Locator, text: string) {
   await terminalCanvas(panel).click();
   await page.keyboard.type(text);
@@ -170,7 +169,6 @@ suite.define(() => {
             await sidebar.getByRole("link", { name: label, exact: true }).click();
             await header.getByText(label, { exact: true }).waitFor();
           };
-          // Keep an independent Files panel in B while moving A’s terminal.
           await selectChat("Other conversation");
           await openChatSidePanelType(activePane, "Files");
           await selectChat("Docking check");
@@ -198,7 +196,6 @@ suite.define(() => {
             }
             await expect.poll(() => liveTabs(bottom).count()).toBe(2);
             await bottom.locator(".tabstrip-tab").first().click();
-            // A visible first canvas does not mean the remaining restored sessions have booted.
             const restoreAfter = await gateway.deferNext("terminal.attach");
             await openChatSidePanelType(activePane, "Terminal");
             await gateway.waitForRequest("terminal.attach", { after: restoreAfter });
@@ -244,7 +241,6 @@ suite.define(() => {
               );
               await openPicker();
               if (picker === "keyboard") {
-                // Chat chrome delegates unadvertised printable keys to the composer.
                 const labels = await menu
                   .getByRole("menuitemradio")
                   .evaluateAll((elements) =>
@@ -299,7 +295,6 @@ suite.define(() => {
             expect(await activePane.locator('[data-panel-slot="workspace"]').count()).toBe(1);
           }
           if (populated) {
-            // B stays mounted while A hands its restored tabs to the bottom host.
             await selectChat("Docking check");
             await openChatSidePanelType(activePane, "Terminal");
             await embedded.locator(".tp-session-menu--inline").waitFor();

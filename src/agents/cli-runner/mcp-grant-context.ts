@@ -26,7 +26,6 @@ import type { RunCliAgentParams } from "./types.js";
 
 const cliMcpDelegationCapability = Symbol("cliMcpDelegationCapability");
 
-/** Final tool projection and host-only requester capture share the prepared CLI turn. */
 export function finalizeCliMcpGrant(
   context: McpLoopbackRequestContext | undefined,
   toolsAllow: string[] | undefined,
@@ -54,7 +53,6 @@ export function finalizeCliMcpGrant(
     context: {
       ...context,
       ...(toolsAllow !== undefined ? { toolsAllow: [...toolsAllow] } : {}),
-      // Only parent-observed native startup can fill this pending authority.
       ...(nativeAuthorityPending ? { nativeCronCreatorToolAllowlist: null } : {}),
     },
     ...(cronRequesterGrantIssuer ? { cronRequesterGrantIssuer } : {}),
@@ -143,7 +141,6 @@ export function buildCliMcpGrantContext(params: {
   modelProvider: string;
   modelId: string;
 }): McpLoopbackRequestContext {
-  // MCP owns a canonical main target even when the native callback is sessionless.
   const sessionKey = canonicalizeMainSessionAlias({
     cfg: params.config,
     agentId: params.agentId,
@@ -171,20 +168,17 @@ export function buildCliMcpGrantContext(params: {
   const groupChannel = normalizeOptionalString(params.run.groupChannel);
   const groupSpace = normalizeOptionalString(params.run.groupSpace);
   const spawnedBy = normalizeOptionalString(params.run.spawnedBy);
-  // A tool-policy surface that is not a delivery channel ("voice") still filters tools, as it
-  // does for an embedded run.
   const policyProvider = normalizeOptionalLowercaseString(params.run.messageProvider);
   const messageProvider =
     resolveGatewayMessageChannel(params.run.messageChannel ?? params.run.messageProvider) ??
     (isToolPolicyMessageProvider(policyProvider) ? policyProvider : undefined);
   const currentChannelId = normalizeOptionalString(params.run.currentChannelId);
+  const nativeChannelId = normalizeOptionalString(params.run.chatId);
   const grantedToolsAllow = params.run.cliToolAvailability?.openClaw;
   const delegationCapability = readCliMcpDelegationCapability(params.run);
   const factoryInputProvenance =
     params.run.inputProvenance ??
     readCurrentUserInputProvenance(params.run, params.run.promptOrigin === "host");
-  // Trusted message-only completions stay restricted even when source routing
-  // is missing; the message tool must fail closed instead of widening authority.
   const sourceReplyOnly =
     params.run.inputProvenance?.kind === "inter_session" &&
     params.run.inputProvenance.sourceTool === "subagent_announce" &&
@@ -205,7 +199,6 @@ export function buildCliMcpGrantContext(params: {
     ...(params.run.trustedInternalHandoff
       ? { trustedInternalHandoff: params.run.trustedInternalHandoff }
       : {}),
-    // A direct input recorded by the host is a factory fact, never a requester-policy input.
     ...(params.run.trustedInternalHandoff || params.run.inputProvenance?.kind === "internal_system"
       ? { inputProvenance: params.run.inputProvenance }
       : factoryInputProvenance
@@ -228,10 +221,9 @@ export function buildCliMcpGrantContext(params: {
     ...(normalizeOptionalString(params.run.cwd) ? { cwd: params.run.cwd?.trim() } : {}),
     ...(params.run.toolOverrides?.webSearch === false ? { webSearchDisabled: true as const } : {}),
     ...(params.run.toolBindings ? { toolBindings: structuredClone(params.run.toolBindings) } : {}),
-    // Compaction lists the session's tools only so its request prefix matches the turns'.
-    ...(params.run.controlOperation ? { toolCallsRefused: true as const } : {}),
-    // Same enforcement point for the fallback delegation gate, so an
-    // unrestricted run keeps its exact prior grant shape.
+    ...(params.run.toolExecutionAllow || params.run.controlOperation
+      ? { toolExecutionAllow: [...(params.run.toolExecutionAllow ?? [])] }
+      : {}),
     ...(delegationCapability ? { delegationCapability } : {}),
     ...(params.run.scheduledToolPolicy
       ? { scheduledToolPolicy: { ...params.run.scheduledToolPolicy } }
@@ -255,6 +247,7 @@ export function buildCliMcpGrantContext(params: {
     gatewayUiCommandTarget: params.run.gatewayUiCommandTarget,
     ...(params.run.pinnedWidgetAuthoring === true ? { pinnedWidgetAuthoring: true } : {}),
     currentChannelId,
+    ...(nativeChannelId ? { nativeChannelId } : {}),
     currentThreadTs: normalizeOptionalString(params.run.currentThreadTs),
     currentMessageId:
       params.run.currentMessageId == null

@@ -63,7 +63,6 @@ type PreparedPass = {
 
 const PYTHON = "/usr/bin/python3";
 const MAX_RESULT_BYTES = 2_000_000;
-// Code Mode receives details alone; reserve headroom below its default 10 MiB inbox.
 const MAX_REPORT_BYTES = 8 * 1024 * 1024;
 const waitForRequest = `import pathlib,sys,time
 p=pathlib.Path(sys.argv[1])
@@ -79,7 +78,6 @@ assert len(data)<=2000000
 with os.fdopen(os.open(sys.argv[-1],os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),'wb') as f: f.write(data)
 sys.argv=sys.argv[2:]
 runpy.run_path(script,run_name='__main__')`;
-// This process owns the exchange directory through normal exit and cooperative cancellation.
 const runReview = `import contextlib,json,os,pathlib,runpy,shutil,signal,sys
 root=os.path.realpath(sys.argv[1]); script=os.path.realpath(sys.argv[2]); directory=sys.argv[3]
 assert os.path.commonpath([root,script])==root
@@ -151,7 +149,6 @@ function helperArgs(params: ReviewParams, directory: string): string[] {
   return args;
 }
 
-/** Exchange validation binds execution identity; canonical helper alone interprets reviewer output. */
 function readPreparedPass(
   raw: string,
   params: ReviewParams,
@@ -175,7 +172,10 @@ function readPreparedPass(
     typeof request.run_id !== "string" ||
     !/^[a-zA-Z0-9_-]+$/.test(request.run_id) ||
     !(request.model === null || typeof request.model === "string") ||
-    !(request.thinking === null || typeof request.thinking === "string") ||
+    !(
+      request.thinking === null ||
+      (typeof request.thinking === "string" && /^[a-z][a-z0-9 _-]*$/i.test(request.thinking))
+    ) ||
     !(
       request.engine_timeout_seconds == null ||
       (Number.isFinite(request.engine_timeout_seconds) && request.engine_timeout_seconds > 0)
@@ -250,11 +250,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
       }
       const params = input;
       const operation = new AbortController();
-      // The caller's timeoutSeconds bounds the whole call: helper capture, pass
-      // admission, reviewer passes, and delivery. Helper subprocesses cannot
-      // outlive it (a blocked Git read kept the call pending
-      // past its budget with no error). An omitted timeout keeps the parent
-      // lifetime plus the helper's per-pass timer exactly as before.
       const budget = new AbortController();
       const budgetSeconds = params.timeoutSeconds;
       let budgetTimer: ReturnType<typeof setTimeout> | undefined;
@@ -264,9 +259,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
         callerSignals.push(budget.signal);
       }
       const callerSignal = AbortSignal.any(callerSignals);
-      // The budget promise settles first only through rejection; a completed
-      // call wins the race below. Cleanup keeps running behind an abandoned
-      // work promise, so a stalled sandbox kill cannot extend the caller's wait.
       const budgetExceeded =
         budgetSeconds === undefined
           ? null
@@ -381,7 +373,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                 scope.assertCurrent();
                 const config =
                   context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config ?? {};
-                // A sandbox caller never supplies host configuration or grants host tool access.
                 const callerOverride = {
                   agents: {
                     defaults: { systemAgent: { agentId: scope.agentId } },
@@ -431,14 +422,12 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     cwd,
                   ];
                   if (params.model !== undefined) {
-                    argv.push("--model", scope.model);
+                    argv.push(`--model=${scope.model}`);
                   }
                   if (first.thinking !== null) {
-                    argv.push("--thinking", first.thinking);
+                    argv.push(`--thinking=${first.thinking}`);
                   }
                   if (timeoutSeconds !== null) {
-                    // Updated helpers delegate this limit to the process runner. Preserve
-                    // the native attempt timer for older helpers instead of refusing them.
                     argv.push(
                       "--timeout",
                       first.timeout_owner === "host" ? "0" : String(Math.ceil(timeoutSeconds)),
@@ -459,7 +448,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     maxOutputBytes: { stdout: MAX_RESULT_BYTES, stderr: 64_000 },
                     terminateOnOutputLimit: true,
                     killProcessTree: true,
-                    // Native startup must finish its abort cleanup before forced termination.
                     killGraceMs: 5_000,
                     beforeInput: () => {
                       scope.assertCurrent();
@@ -523,7 +511,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                       );
                     }
                   } catch (error) {
-                    // The helper owns the outcome; retiring its exchange can reject a late submit.
                     if (!scope.signal.aborted && helperSettled.signal.aborted) {
                       return completeResult(await helperRun!, engineFailure);
                     }

@@ -1,4 +1,3 @@
-// WhatsApp monitor inbox behavior split by ownership.
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { describe, expect, it, vi } from "vitest";
@@ -67,7 +66,6 @@ async function primeCapturedReplyWithSuccessor(params: {
   await waitForMessageCalls(onMessage, 1);
   const inbound = inboundMessage(onMessage);
 
-  // Model the health monitor replacing controller A while its captured reply remains live.
   socketRef.current = null;
   shouldRetryDisconnect = false;
   const successorSock = {
@@ -420,7 +418,6 @@ describe("web monitor inbox socket lifecycle", () => {
       upsertId: "local-timeout-terminal",
       retryPolicy: fastReconnectPolicy(2),
     });
-    // Keep durable inbound settlement and its read receipt outside the socket clock.
     await waitForInboundWorkDrained();
     vi.useFakeTimers();
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
@@ -428,7 +425,6 @@ describe("web monitor inbox socket lifecycle", () => {
     let sendTimeoutIndex = -1;
     try {
       sock.sendMessage.mockImplementationOnce(() => {
-        // The adapter schedules this send's timeout immediately after the socket call.
         sendTimeoutIndex = setTimeoutSpy.mock.calls.length;
         return new Promise(() => {});
       });
@@ -556,7 +552,6 @@ describe("web monitor inbox socket lifecycle", () => {
     try {
       sock.sendPresenceUpdate.mockClear();
       sock.sendPresenceUpdate.mockImplementationOnce(() => {
-        // The adapter schedules this operation's timeout immediately after the socket call.
         presenceTimeoutIndex = setTimeoutSpy.mock.calls.length;
         return new Promise(() => {});
       });
@@ -587,9 +582,6 @@ describe("web monitor inbox socket lifecycle", () => {
     vi.useFakeTimers();
     try {
       const messageId = nextMessageId("read-receipt-timeout");
-      // A WhatsApp socket whose read-receipt acknowledgement never resolves
-      // (e.g. a stalled Baileys privacy IQ query) would otherwise hang the
-      // inbound delivery pipeline forever.
       sock.readMessages.mockImplementationOnce(() => new Promise(() => {}));
 
       sock.ev.emit(
@@ -604,14 +596,12 @@ describe("web monitor inbox socket lifecycle", () => {
       );
       await waitForMessageCalls(onMessage, 1);
 
-      // The read receipt is attempted on the stalled socket...
       await vi.waitFor(() => {
         expect(sock.readMessages).toHaveBeenCalledWith([
           { remoteJid: "999@s.whatsapp.net", id: messageId, participant: undefined, fromMe: false },
         ]);
       });
 
-      // ...and is bounded by the socket operation timeout rather than hanging.
       await vi.advanceTimersByTimeAsync(DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs);
       await vi.waitFor(() => {
         const loggedTimeoutFailure = logSpy.mock.calls.some(
@@ -684,8 +674,6 @@ describe("web monitor inbox socket lifecycle", () => {
     }
   });
 
-  // Reconnects may rotate the self identity from a phone JID to a LID; the
-  // matching e164 must keep the captured reply usable across that rotation.
   it("socket session accepts a successor with equivalent LID and phone identity", async () => {
     const { inbound, successorSock, close } = await primeCapturedReplyWithSuccessor({
       upsertId: "outbound-successor-lid",
@@ -708,8 +696,6 @@ describe("web monitor inbox socket lifecycle", () => {
     }
   });
 
-  // A re-linked successor can belong to another account, so mismatched self
-  // identity must fail closed instead of sending the captured reply there.
   it("socket session refuses a successor with a mismatched self identity", async () => {
     const { inbound, successorSock, close } = await primeCapturedReplyWithSuccessor({
       upsertId: "outbound-successor-mismatch",

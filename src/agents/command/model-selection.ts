@@ -5,7 +5,6 @@ import {
   normalizeThinkLevel,
   type ThinkLevel,
 } from "../../auto-reply/thinking.js";
-import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
 import { hasSessionAutoModelSelection } from "../../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -13,6 +12,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { isValidAgentHarnessSessionStoreEntry } from "../../sessions/agent-harness-session-key.js";
@@ -55,6 +55,7 @@ import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
+import { prepareProvisionalModelProfile } from "../model-profile-selection.js";
 import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
 import { dedupeModelCatalogEntries } from "../model-selection-shared.js";
@@ -71,6 +72,7 @@ import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../operator-model-policy.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
+import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import {
   normalizeThinkingCatalogProviders,
   resolveEffectiveAgentRuntime,
@@ -82,35 +84,7 @@ import {
   parseAgentCommandModelRef,
 } from "./model-ref.js";
 import { prepareCommandModelCatalog } from "./model-selection-catalog.js";
-import type { AgentAttemptResult } from "./runtime-loaders.js";
 import type { AgentCommandOpts, AgentRunContext } from "./types.js";
-
-export function withCommandThinkingClamp(
-  result: AgentAttemptResult,
-  params: {
-    requestedLevel?: ThinkLevel;
-    candidateThinkLevel?: ThinkLevel;
-    provider: string;
-    model: string;
-  },
-): AgentAttemptResult {
-  const thinking = result.meta.requestShaping?.thinking ?? params.candidateThinkLevel;
-  const thinkingClamp = formatThinkingLevelClampNotice({
-    requested: params.requestedLevel,
-    effective: thinking,
-    provider: result.meta.agentMeta?.provider ?? params.provider,
-    model: result.meta.agentMeta?.model ?? params.model,
-  });
-  return thinkingClamp
-    ? {
-        ...result,
-        meta: {
-          ...result.meta,
-          requestShaping: { ...result.meta.requestShaping, thinking, thinkingClamp },
-        },
-      }
-    : result;
-}
 
 export async function resolveEmbeddedModelSelection(params: {
   cfg: OpenClawConfig;
@@ -146,7 +120,6 @@ export async function resolveEmbeddedModelSelection(params: {
   const configuredDefaultAuthProfileId = splitTrailingAuthProfile(
     resolveNativeModelPrimary(params.cfg, params.sessionAgentId) ?? "",
   ).profile;
-  // No configured model leaves only session, channel, and explicit selections to run.
   const defaultProvider = configuredDefaultRef?.provider ?? DEFAULT_PROVIDER;
   const defaultModel = configuredDefaultRef?.model;
   let provider = defaultProvider;
@@ -196,11 +169,8 @@ export async function resolveEmbeddedModelSelection(params: {
     !isValidAgentHarnessSessionStoreEntry(params.sessionKey, sessionEntry) &&
     !params.suppressVisibleSessionEffects
   ) {
-    // Validate legacy model-only locks on a clone so repair rejects before mutation.
-    // Durable harness locks own their model metadata and bypass generic repair entirely.
     const initialEntry = sessionEntry;
     const entry = { ...sessionEntry };
-    // Without a configured model there is no default to reset to; keep the user's pin.
     const resetToDefaultModel = () =>
       defaultModel !== undefined &&
       applyModelOverrideToSessionEntry({
@@ -212,7 +182,6 @@ export async function resolveEmbeddedModelSelection(params: {
       entry,
       defaultProvider,
       defaultModel,
-      // A selectable cataloged or configured route is a deliberate pick, not a lost wrapper.
       isKnownRoute: (ref) =>
         visibilityPolicy.allows(ref) &&
         Boolean(findModelInCatalog(visibilityPolicy.catalog, ref.provider, ref.model)),
@@ -230,7 +199,6 @@ export async function resolveEmbeddedModelSelection(params: {
         model: directOverride.model,
       };
       if (!hasExplicitRunOverride) {
-        // A capability change must fail the turn without erasing the user's pin.
         assertModelSupportsChat(
           findModelInCatalog(
             visibilityPolicy.catalog,
@@ -275,8 +243,6 @@ export async function resolveEmbeddedModelSelection(params: {
     ? null
     : await resolveStoredModelOverrideCoreAsync({
         sessionEntry,
-        // A prepared command store holds only this session, so its parent's pick is read
-        // on demand. A complete one-off override never consults the inherited pick.
         loadSessionEntry:
           explicitProviderOverride && explicitModelOverride
             ? undefined
@@ -356,6 +322,19 @@ export async function resolveEmbeddedModelSelection(params: {
   if (normalizedChannelOverride && !hasEffectiveStoredOverride) {
     provider = normalizedChannelOverride.provider;
     model = normalizedChannelOverride.model;
+  }
+  const producingRunModel = subagentRuns.getCompletionProducingRunModel(
+    params.sessionKey,
+    params.opts,
+  );
+  if (
+    producingRunModel &&
+    !normalizedChannelOverride &&
+    !hasEffectiveStoredOverride &&
+    !isModelSelectionLocked(sessionEntry)
+  ) {
+    provider = producingRunModel.provider;
+    model = producingRunModel.model;
   }
   if (storedModelOverride) {
     const candidateProvider = storedProviderOverride || defaultProvider;
@@ -608,7 +587,6 @@ export async function resolveEmbeddedModelSelection(params: {
     params.pluginsEnabled &&
     (primaryConfiguredThinkLevel !== "off" || thinkingRuntime !== "openclaw")
   ) {
-    // Read the admitted observation even when static/configured reasoning is already known.
     const { loadProviderScopedThinkingCatalog } = await import("../model-catalog.runtime.js");
     const runtimeCatalog = normalizeThinkingCatalogProviders(
       await loadProviderScopedThinkingCatalog({
@@ -622,7 +600,6 @@ export async function resolveEmbeddedModelSelection(params: {
     );
     const refreshedModel = findModelInCatalog(runtimeCatalog, provider, model);
     if (refreshedModel) {
-      // Replace this route's row whole; later fallback routes retain their prepared capabilities.
       catalogForThinking = createModelVisibilityPolicy({
         cfg: params.cfg,
         catalog: dedupeModelCatalogEntries([refreshedModel, ...catalogForThinking]),
@@ -636,6 +613,18 @@ export async function resolveEmbeddedModelSelection(params: {
     }
   }
   const thinkingCatalog = catalogForThinking.length > 0 ? catalogForThinking : undefined;
+  const thinkingModel = findModelInCatalog(catalogForThinking, provider, model);
+  const preparedModelProfile = prepareProvisionalModelProfile({
+    sessionEntry: sessionEntryForAttempt ?? sessionEntry,
+    config: params.cfg,
+    agentId: params.sessionAgentId,
+    provider,
+    modelId: model,
+    wireModelId: thinkingModel?.id,
+    modelParams: thinkingModel?.params,
+    runtime: thinkingRuntime,
+    policy: resolveProviderModelProfilePolicy({ provider }),
+  });
   const primaryThinking = resolveThinkingSelection({
     cfg: params.cfg,
     agentId: params.sessionAgentId,
@@ -644,13 +633,13 @@ export async function resolveEmbeddedModelSelection(params: {
     level: primaryConfiguredThinkLevel,
     catalog: thinkingCatalog,
     agentRuntime: thinkingRuntime,
+    preparedModelProfile,
   });
   if (!primaryThinking.supported) {
     const explicitThink = Boolean(params.thinkOnce || params.thinkOverride);
     const isSubagentSpawnRun = params.isSubagentLane && isSubagentSessionKey(params.sessionKey);
     const closestOnce =
       params.opts.thinkingOnceClosest === true && params.thinkOnce && !params.thinkOverride;
-    // Machine-selected preferences fall back to a supported level per candidate.
     if (
       explicitThink &&
       !isSubagentSpawnRun &&
@@ -690,7 +679,6 @@ export async function resolveEmbeddedModelSelection(params: {
   }
 
   assertOperatorModelAllowed(operatorAuthority, { provider, model });
-  // Fallback tokens must not adopt entries from a store without a nonempty session key.
   const sessionFile = params.sessionKey ?? params.sessionId;
   if (params.sessionKey && !params.suppressVisibleSessionEffects) {
     sessionEntry ??= params.sessionStore[params.sessionKey];
@@ -713,6 +701,7 @@ export async function resolveEmbeddedModelSelection(params: {
     autoFallbackPrimaryProbe,
     sessionEntryForAttempt,
     thinkingCatalog,
+    preparedModelProfile,
     ...(loadDeferredThinkingCatalog ? { loadDeferredThinkingCatalog } : {}),
     immutableThinkLevel,
     effectiveTurnThinkLevel: primaryThinking.requestedLevel,

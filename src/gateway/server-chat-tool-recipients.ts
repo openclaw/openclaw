@@ -41,8 +41,6 @@ export function createToolEventRecipientRegistry(
   };
 
   const prune = (updated: ChatRunToolRecipientState) => {
-    // Refreshes can move expiry later; a conservative lower bound avoids a
-    // full run scan on each tool event while retaining exact expiry cleanup.
     nextPruneAt = Math.min(
       nextPruneAt,
       updated.finalizedAt
@@ -82,7 +80,6 @@ export function createToolEventRecipientRegistry(
       entry.updatedAt = Date.now();
       prune(entry);
     }
-    // Pruning may retire this finalized run; never return its former audience.
     return store.runs.get(runId)?.toolRecipient?.connIds;
   };
 
