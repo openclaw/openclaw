@@ -218,12 +218,12 @@ it("built uninstall preserves discovered link targets and removes only identity-
   );
 });
 
-it.skipIf(process.platform === "win32")(
-  "built uninstall preserves an unconfigured looping link and its healthy sibling",
-  async () => {
+it.skipIf(process.platform === "win32").each(["workspace-support", "workspace-support/child"])(
+  "built uninstall preserves a looping link through %s and its healthy sibling",
+  async (target) => {
     const fixture = await createFixture();
     await fs.rm(fixture.support, { recursive: true });
-    await fs.symlink("workspace-support", fixture.support, "dir");
+    await fs.symlink(target, fixture.support, "dir");
     await fixture.writeConfig(false);
     const claim = path.join(
       fixture.state,
@@ -240,10 +240,10 @@ it.skipIf(process.platform === "win32")(
     fixture.run();
     await expectMissing(fixture.config);
     await expectMissing(claim);
-    await expect(fs.readlink(fixture.support)).resolves.toBe("workspace-support");
+    await expect(fs.readlink(fixture.support)).resolves.toBe(target);
     await expect(fs.readFile(mainFile, "utf8")).resolves.toBe(before);
     fixture.run();
-    await expect(fs.readlink(fixture.support)).resolves.toBe("workspace-support");
+    await expect(fs.readlink(fixture.support)).resolves.toBe(target);
     fixture.run("--workspace");
     await expectMissing(fixture.support);
     await expectMissing(mainFile);

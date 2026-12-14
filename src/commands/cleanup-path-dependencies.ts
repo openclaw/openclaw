@@ -107,8 +107,10 @@ export async function collectCleanupPathDependencies(targets: readonly string[])
       // Enumerate every spelling's ancestors, even after a tail fails. Only
       // following a link is deduplicated; raw pivots before ".." still matter.
       for (const current of ancestors.toReversed()) {
+        // Capture a link itself before expanding descendants so its identity
+        // can close a cycle even when its target contains that same link.
         const probe =
-          via && (current === via.requested || current.startsWith(`${via.requested}${path.sep}`))
+          via && current.startsWith(`${via.requested}${path.sep}`)
             ? `${via.target}${current.slice(via.requested.length)}`
             : current;
         const captured = await inspectPath(current, probe);
