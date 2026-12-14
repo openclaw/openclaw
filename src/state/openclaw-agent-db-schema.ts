@@ -231,12 +231,19 @@ function ensureAgentSchema(
       const requiresStorageMigration = crossesVersion(AGENT_STORAGE_SCHEMA_VERSION);
       const requiresSnapshotMigration = crossesVersion(SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION);
       const requiresTrajectoryMigration = crossesVersion(AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION);
+      const requiresJsonPredicateMigration = crossesVersion(AGENT_JSON_PREDICATE_SCHEMA_VERSION);
       const trajectorySchemaSql = requiresTrajectoryMigration
         ? withoutTrajectoryPayloadColumns(schemaSql)
         : schemaSql;
-      const storageSchemaSql = requiresSnapshotMigration
-        ? withoutSessionEntrySnapshotsSchema(trajectorySchemaSql)
+      const predicateSafeSchemaSql = requiresJsonPredicateMigration
+        ? trajectorySchemaSql.replace(
+            /\nCREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references\b[^;]*;\n/gu,
+            "",
+          )
         : trajectorySchemaSql;
+      const storageSchemaSql = requiresSnapshotMigration
+        ? withoutSessionEntrySnapshotsSchema(predicateSafeSchemaSql)
+        : predicateSafeSchemaSql;
       const migrationSchemaSql = requiresStorageMigration
         ? withLegacyAgentStorageSchema(storageSchemaSql, previousVersion)
         : storageSchemaSql;
@@ -297,7 +304,7 @@ function ensureAgentSchema(
           migrateAgentPendingInputEndingsInTransaction(db);
         }
         migrateSessionAccessVersionSteps(db, crossesVersion);
-        if (previousVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION) {
+        if (previousVersion < AGENT_JSON_PREDICATE_SCHEMA_VERSION) {
           repairCanonicalSqliteIndexes(db, pathname, schemaSql, {
             verifyPhysicalIntegrity: false,
             integrity,

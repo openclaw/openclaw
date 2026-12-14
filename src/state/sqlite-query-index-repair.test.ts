@@ -123,8 +123,8 @@ const cases = [
       }
       cache.run("malformed", "{broken");
       db.exec(`
-        UPDATE session_nodes SET entry_valid = -1 WHERE session_key != 'agent:main:c';
-        UPDATE session_nodes SET entry_valid = 1 WHERE session_key = 'agent:main:c';
+        UPDATE session_nodes SET entry_valid = -1, has_optional_references = 1 WHERE session_key != 'agent:main:c';
+        UPDATE session_nodes SET entry_valid = 1, has_optional_references = 0 WHERE session_key = 'agent:main:c';
         INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
           SELECT current_session_id, session_key, 1, 1 FROM session_nodes;
         INSERT INTO session_input_completions
