@@ -20,7 +20,6 @@ import { readPersonalGitHubPublicationInDatabase } from "./github-personal-publi
 import {
   callPersonalPublicationRpc,
   createPersonalPublicationFixture,
-  readPersonalPublicationFixtureStatus,
 } from "./github-personal-publication.test-support.js";
 import { personalGitHubStatusAsync } from "./github-personal-status.js";
 import { createGitHubPublicationRequesterFixture } from "./github-publication-requester.test-support.js";
@@ -87,7 +86,12 @@ describe("publication as the requesting person", () => {
         expect(published.status).toBe("needs_confirmation");
         expect(commands.some((argv) => argv.includes("push") || argv.includes("POST"))).toBe(false);
         await expect(fixture.coordinator.requestForSessionV2(input)).resolves.toEqual(published);
-        const pending = await readPersonalPublicationFixtureStatus(fixture, published.requestId);
+        const pending = await fixture.coordinator.personalStatusAsync(
+          fixture.action,
+          fixture.action,
+          published.requestId,
+          undefined,
+        );
         const respond = await callPersonalPublicationRpc(fixture, "sessions.github.confirm", {
           sessionKey: SESSION_KEY,
           requestId: published.requestId,
