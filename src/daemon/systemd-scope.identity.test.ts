@@ -151,9 +151,9 @@ it("keeps the selected user unit but checks its current system name before write
   });
   const check = vi.spyOn(systemdSystem, "assertNoSystemSystemdOwnership").mockResolvedValue();
   await assertNoSystemGatewayOwnership(env);
-  expect(check.mock.calls.map(([unit]) => unit).sort()).toEqual([
-    `${current}.service`,
+  expect(check.mock.calls.map(([unit]) => unit)).toEqual([
     `${legacy}.service`,
+    `${current}.service`,
   ]);
 });
 

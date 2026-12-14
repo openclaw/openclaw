@@ -207,7 +207,7 @@ export function systemdGatewayOwnershipUnits(env: GatewayServiceEnv, selected: s
   if (isNamedProfile(env) && env.OPENCLAW_SERVICE_KIND?.trim() !== NODE_SERVICE_KIND) {
     const [current, legacy] = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
     if (legacy && selected === `${legacy}.service`) {
-      return [`${current}.service`, selected];
+      return [selected, `${current}.service`];
     }
   }
   return [selected];
