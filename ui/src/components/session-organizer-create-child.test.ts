@@ -5,7 +5,10 @@ import { createNestedSession, isCreatingNestedSession } from "./session-organize
 import { createChildSession } from "./session-organizer-operations.runtime.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
 
-vi.mock("../lib/toast.ts", () => ({ showToast: vi.fn() }));
+vi.mock("../lib/toast.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/toast.ts")>()),
+  showToast: vi.fn(),
+}));
 
 describe("persistent child-session creation", () => {
   it("deduplicates within a Gateway but does not lock the same parent key on another Gateway", async () => {
