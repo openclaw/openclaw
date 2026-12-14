@@ -4010,7 +4010,7 @@ macos_gateway_runtime_before_install() {
 
 macos_gateway_runtime_from_status() {
     "$1" -e '
-function runtime() {
+async function runtime() {
   const fs = require("node:fs");
   const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
   const [installRoot, method, before] = process.argv.slice(1);
@@ -4028,8 +4028,9 @@ function runtime() {
   if (!root && method === "git" && state !== "running" && entry?.endsWith("/git-install/openclaw-launcher.mjs")) {
     const prefix = require("node:path").dirname(entry);
     const fromCheckout = require("node:module").createRequire(installRoot + "/package.json");
-    fromCheckout("tsx/cjs");
-    const paths = fromCheckout("./src/infra/git-release-paths.ts");
+    const { pathToFileURL } = require("node:url");
+    await import(pathToFileURL(fromCheckout.resolve("tsx/esm")));
+    const paths = await import(pathToFileURL(installRoot + "/src/infra/git-release-paths.ts"));
     root = fs.realpathSync((paths.servingGitReleaseSlot ?? paths.gitReleaseSlot)(prefix));
   }
   if (method === "git" && state !== "running" && service?.command && !root) return "missing-root";
@@ -4041,7 +4042,7 @@ function runtime() {
   if (commonDir(root) !== commonDir(installRoot)) return "unknown";
   return state === "stopped" && service.command ? "stopped " + root : "unverified";
 }
-try { console.log(runtime()); } catch { console.log(process.argv[2] === "git" ? "unverified" : "unknown"); }
+runtime().then(console.log, () => console.log(process.argv[2] === "git" ? "unverified" : "unknown"));
 ' "${2:-}" "${3:-}" "${4:-}"
 }
 
