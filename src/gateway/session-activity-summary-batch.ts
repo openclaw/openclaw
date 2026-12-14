@@ -6,6 +6,7 @@ import type {
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
+import { projectAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import {
   extractAssistantTextForPhase,
   isAssistantTextContentBlockType,
@@ -37,7 +38,8 @@ type Row = { event: unknown; seq: number };
 export const ACTIVITY_SUMMARY_MAX_BYTES = 128 * 1024;
 
 function activityMessage({ event, seq }: Row): Record<string, unknown> | undefined {
-  const message = asOptionalRecord(projectTranscriptEntryMessage(event, seq));
+  const entry = asOptionalRecord(projectTranscriptEntryMessage(event, seq));
+  const message = entry && projectAssistantDisplayContent(entry);
   return message?.role === "assistant" &&
     Array.isArray(message.content) &&
     extractAssistantTextForPhase(message, { phase: "final_answer" })

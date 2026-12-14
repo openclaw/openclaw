@@ -140,7 +140,7 @@ it("bounds progress text once per transcript entry", async () => {
   expectPrompt(1, "", [`assistant: ${"A".repeat(395)} … ${"B".repeat(400)}`]);
 });
 
-it("counts the signed final answer once across a tool call and its linked delivery", async () => {
+it.each([false, true])("counts a linked signed tool reply once (rewrite %s)", async (rewrite) => {
   const content = [
     { type: "text", text: "Checking availability." },
     { type: "toolCall", id: "check", name: "check", arguments: {} },
@@ -150,7 +150,14 @@ it("counts the signed final answer once across a tool call and its linked delive
       textSignature: JSON.stringify({ v: 1, phase: "final_answer" }),
     },
   ];
-  await append([transcriptMessage("message-3", null, { role: "assistant", content })]);
+  const attachment = { type: "attachment", attachment: { kind: "document", label: "booking.pdf" } };
+  await append([
+    transcriptMessage("message-3", null, {
+      role: "assistant",
+      content,
+      ...(rewrite ? { openclawDisplayContent: [...content, attachment] } : {}),
+    }),
+  ]);
   await ensure();
   expectPrompt(1, "", ["assistant: Booked."]);
   await append([delivery("copy", "message-3", "Booked.")]);
