@@ -30,6 +30,7 @@ export type FieldDescriptor = {
 type SnapshotValueNode = {
   role?: string;
   name?: string;
+  description?: string;
   value?: string | number | boolean;
   children?: SnapshotValueNode[];
 };
@@ -124,6 +125,16 @@ export class SensitiveSnapshotValues {
     if (field) {
       this.add(live);
       this.add(rendered);
+    } else if (rendered) {
+      // Unknown scalars are only evidence for this control's own labels.
+      const local = new SensitiveSnapshotValues();
+      local.add(rendered);
+      if (node.name) {
+        node.name = local.redact(node.name);
+      }
+      if (node.description) {
+        node.description = local.redact(node.description);
+      }
     }
   }
 
@@ -376,7 +387,19 @@ export async function collectSensitiveAXFields(
           // its role or accessible name was overridden.
           const caption = node.name?.sources?.find((source) => source.attribute === "value");
           sensitive.add(axValue(caption?.value));
-          sensitive.addField({ role: axValue(node.role), name: axValue(node.name), value }, field);
+          const control = {
+            role: axValue(node.role),
+            name: axValue(node.name),
+            description: axValue(node.description),
+            value,
+          };
+          sensitive.addField(control, field);
+          if (node.name && control.name !== axValue(node.name)) {
+            node.name = { value: control.name };
+          }
+          if (node.description && control.description !== axValue(node.description)) {
+            node.description = { value: control.description };
+          }
           if (!value && !field?.value) {
             return;
           }

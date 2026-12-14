@@ -1,7 +1,11 @@
 import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import type { Frame, Page } from "playwright-core";
-import { assertBrowserFramesAllowed } from "./navigation-guard.js";
+import {
+  assertBrowserFramesAllowed,
+  type BrowserNavigationPolicyOptions,
+  withBrowserNavigationPolicy,
+} from "./navigation-guard.js";
 import { getPageForTargetId, assertPageNavigationCompletedSafely } from "./pw-session.js";
 import type { SnapshotUrlEntry } from "./snapshot-urls.js";
 
@@ -36,20 +40,25 @@ export async function collectSnapshotUrls(page: Page | Frame): Promise<SnapshotU
   return Array.isArray(urls) ? urls : [];
 }
 
-export async function prepareSnapshotPageViaPlaywright(opts: {
-  cdpUrl: string;
-  cdpPolicy: SsrFPolicy;
-  targetId?: string;
-  ssrfPolicy?: SsrFPolicy;
-  spansFrames?: boolean;
-}): Promise<Page> {
+export async function prepareSnapshotPageViaPlaywright(
+  opts: {
+    cdpUrl: string;
+    cdpPolicy: SsrFPolicy;
+    targetId?: string;
+    signal?: AbortSignal;
+    spansFrames?: boolean;
+  } & BrowserNavigationPolicyOptions,
+): Promise<Page> {
   const page = await getPageForTargetId(opts);
-  if (opts.ssrfPolicy) {
+  if (opts.ssrfPolicy || opts.browserProxyMode) {
+    const policy = withBrowserNavigationPolicy(opts.ssrfPolicy, opts);
+    const signal = opts.signal ? { signal: opts.signal } : {};
     await assertPageNavigationCompletedSafely({
       cdpUrl: opts.cdpUrl,
       page,
       response: null,
-      ssrfPolicy: opts.ssrfPolicy,
+      ...policy,
+      ...signal,
       targetId: opts.targetId,
     });
     if (opts.spansFrames) {
@@ -58,7 +67,8 @@ export async function prepareSnapshotPageViaPlaywright(opts: {
           .frames()
           .filter((frame) => frame !== page.mainFrame())
           .map((frame) => frame.url()),
-        ssrfPolicy: opts.ssrfPolicy,
+        ...policy,
+        ...signal,
       });
     }
   }

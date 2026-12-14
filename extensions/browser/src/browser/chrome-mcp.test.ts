@@ -481,7 +481,13 @@ describe("chrome MCP page parsing", () => {
       take_snapshot: () =>
         snapshotResult(
           snapshotWithControls(
-            { id: "detached", role: "textbox", name: "Detached", value: "secret" },
+            {
+              id: "detached",
+              role: "textbox",
+              name: "654321",
+              description: "Code 654321",
+              value: "654321",
+            },
             { id: "caption", role: "button", name: "SECRET-PIN" },
             { id: "copy", role: "StaticText", name: "Copy SECRET-PIN" },
           ),
@@ -491,7 +497,7 @@ describe("chrome MCP page parsing", () => {
 
     const root = await takeChromeMcpSnapshot(targets[0]!);
     expect(root.children?.[0]?.value).toBe(REDACTED_FIELD_VALUE);
-    expect(JSON.stringify(root)).not.toContain("SECRET-PIN");
+    expect(JSON.stringify(root)).not.toMatch(/SECRET-PIN|654321/);
   });
 
   it("isolates one stale field in a large snapshot and stops on abort", async () => {

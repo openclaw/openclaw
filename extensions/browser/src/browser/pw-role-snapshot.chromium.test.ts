@@ -679,6 +679,39 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
       );
     }, 30_000);
 
+    it("rejects selector traversal and proxy-denied frames before marking inputs", async () => {
+      await withSnapshotPage("<main></main>", async ({ page, target }) => {
+        await page.route("http://8.8.8.8/**", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: '<input type=password value="SECRET-PIN">',
+          }),
+        );
+        await page.setContent('<iframe id="main" src="http://8.8.8.8/test"></iframe>');
+        const opts = {
+          ...target,
+          cdpPolicy: {},
+          ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },
+        };
+        const input = page.frameLocator("iframe#main").locator("input");
+        await input.waitFor();
+        await expect(
+          snapshotRoleViaPlaywright({
+            ...opts,
+            selector: "iframe#main >> internal:control=enter-frame >> body",
+          }),
+        ).rejects.toThrow("crossed a frame boundary");
+        await expect(
+          snapshotRoleViaPlaywright({
+            ...opts,
+            frameSelector: "iframe#main",
+            browserProxyMode: "explicit-browser-proxy",
+          }),
+        ).rejects.toThrow("proxy-routed");
+        expect(await input.getAttribute("data-openclaw-password")).toBeNull();
+      });
+    }, 30_000);
+
     it("refuses page-wide snapshots when a frame under an allowed tab is policy-denied", async () => {
       const served = (body: string) =>
         http.createServer((_request, response) => {

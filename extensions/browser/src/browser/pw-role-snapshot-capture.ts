@@ -3,7 +3,11 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Frame } from "playwright-core";
 import { snapshotRoleViaCdpSession } from "./cdp-role-snapshot.js";
-import { assertBrowserFramesAllowed } from "./navigation-guard.js";
+import {
+  assertBrowserFramesAllowed,
+  type BrowserNavigationPolicyOptions,
+  withBrowserNavigationPolicy,
+} from "./navigation-guard.js";
 import {
   buildRoleSnapshotFromAiSnapshot,
   finalizeRoleSnapshot,
@@ -34,27 +38,30 @@ import {
 } from "./sensitive-field-values.js";
 import { appendSnapshotUrls } from "./snapshot-urls.js";
 
-export async function snapshotRoleViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  selector?: string;
-  frameSelector?: string;
-  refsMode?: "role" | "aria";
-  options?: RoleSnapshotOptions;
-  urls?: boolean;
-  maxChars?: number;
-  limit?: number;
-  timeoutMs?: number;
-  signal?: AbortSignal;
-  cdpPolicy: SsrFPolicy;
-  ssrfPolicy?: SsrFPolicy;
-  delta?: { mode: RoleSnapshotIdentityMode; previousKeys?: ReadonlySet<string> };
-}): Promise<RoleSnapshotResult> {
+export async function snapshotRoleViaPlaywright(
+  opts: {
+    cdpUrl: string;
+    targetId?: string;
+    selector?: string;
+    frameSelector?: string;
+    refsMode?: "role" | "aria";
+    options?: RoleSnapshotOptions;
+    urls?: boolean;
+    maxChars?: number;
+    limit?: number;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    cdpPolicy: SsrFPolicy;
+    delta?: { mode: RoleSnapshotIdentityMode; previousKeys?: ReadonlySet<string> };
+  } & BrowserNavigationPolicyOptions,
+): Promise<RoleSnapshotResult> {
+  const policy = withBrowserNavigationPolicy(opts.ssrfPolicy, opts);
   const page = await prepareSnapshotPageViaPlaywright({
     cdpUrl: opts.cdpUrl,
     cdpPolicy: opts.cdpPolicy,
     targetId: opts.targetId,
-    ssrfPolicy: opts.ssrfPolicy,
+    ...policy,
+    signal: opts.signal,
     spansFrames: opts.refsMode === "aria",
   });
 
@@ -177,10 +184,10 @@ export async function snapshotRoleViaPlaywright(opts: {
     signal: opts.signal,
     deadlineMs: captureDeadline,
     run: async (assertCurrent) => {
-      if (frame && opts.ssrfPolicy) {
+      if (frame && (policy.ssrfPolicy || policy.browserProxyMode)) {
         await assertBrowserFramesAllowed({
           urls: [frame.url()],
-          ssrfPolicy: opts.ssrfPolicy,
+          ...policy,
           signal: opts.signal,
         });
         assertCurrent();
@@ -213,6 +220,17 @@ export async function snapshotRoleViaPlaywright(opts: {
       let result: Awaited<ReturnType<typeof snapshotRoleViaCdpSession>>;
       let captureOwnsRoot = false;
       try {
+        // A Playwright selector can enter another document independently
+        // of the frame option. Never mark a root outside the selected frame.
+        if (
+          selector &&
+          (policy.ssrfPolicy || policy.browserProxyMode) &&
+          (await root.ownerFrame()) !== (frame ?? page.mainFrame())
+        ) {
+          throw new Error(
+            "Snapshot selector crossed a frame boundary. Select the frame explicitly.",
+          );
+        }
         result = await withPageScopedCdpClient({
           page,
           frame,
