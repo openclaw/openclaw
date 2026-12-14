@@ -204,33 +204,19 @@ describe("matrix channel message adapter", () => {
       { replyToId: "$reply", threadId: "$thread" },
     );
 
+    expect(matrixPlugin.outbound?.sendPayloadGroupsMedia).toBe(true);
+    expect(matrixPlugin.outbound?.deliveryCapabilities?.durableFinal).not.toMatchObject({
+      payload: true,
+    });
+    expect(adapter.durableFinal?.capabilities).not.toMatchObject({ payload: true });
+    expect(adapter.durableFinal?.reconcileUnknownSendKinds).toEqual({ text: true, media: true });
+
     await verifyChannelMessageAdapterCapabilityProofs({
       adapterName: "matrixMessageAdapter",
       adapter,
       proofs: {
         text: proveText,
         media: proveMedia,
-        payload: async () => {
-          const outbound = matrixPlugin.outbound;
-          if (!outbound?.sendPayload) {
-            throw new Error("Expected Matrix payload sender");
-          }
-          expect(outbound.sendPayloadGroupsMedia).toBe(true);
-          mocks.sendMessageMatrix.mockClear();
-          await outbound.sendPayload({
-            ...sendContext,
-            text: "caption",
-            payload: {
-              text: "caption",
-              mediaUrls: ["https://example.org/a.pdf", "https://example.org/b.pdf"],
-            },
-          });
-          expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(2);
-          expect(mocks.sendMessageMatrix.mock.calls.map((call) => call[2]?.mediaUrl)).toEqual([
-            "https://example.org/a.pdf",
-            "https://example.org/b.pdf",
-          ]);
-        },
         replyTo: proveReplyThread,
         thread: proveReplyThread,
         messageSendingHooks: () => {

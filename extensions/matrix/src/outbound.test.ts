@@ -270,6 +270,55 @@ describe("matrixOutbound cfg threading", () => {
     });
   });
 
+  it("keeps grouped durable media on raw 404 without a missing-attachment notice", async () => {
+    const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+    mocks.sendMessageMatrix
+      .mockResolvedValueOnce(senderResult("caption", ["$image", "media"]))
+      .mockRejectedValueOnce(failure);
+
+    const error = await sendPayload(
+      {
+        text: "caption",
+        mediaUrls: [
+          "https://example.org/a.png",
+          "https://example.org/missing.pdf",
+          "https://example.org/b.png",
+        ],
+      },
+      { accountId: "default", deliveryQueueId: "queue-1" },
+    ).catch((caught: unknown) => caught);
+
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(2);
+    expect(mockOptions(mocks.sendMessageMatrix, 1)).not.toHaveProperty("partialDelivery");
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      cause: failure,
+      deliveryResult: { messageIds: ["$image"], visibleReplySent: true },
+    });
+  });
+
+  it("does not notice a deferred missing attachment after an unknown-id result", async () => {
+    const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+    mocks.sendMessageMatrix.mockRejectedValueOnce(failure).mockResolvedValueOnce({
+      messageId: "unknown",
+      roomId: "!room:example",
+      primaryMessageId: "unknown",
+      receipt: { platformMessageIds: [], parts: [], sentAt: 1 },
+      content: "report.pdf",
+    });
+
+    await expect(
+      sendPayload(
+        {
+          text: "",
+          mediaUrls: ["https://example.org/missing.pdf", "https://example.org/report.pdf"],
+        },
+        { accountId: "default" },
+      ),
+    ).rejects.toBe(failure);
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(2);
+  });
+
   it("combines media payload receipts without inventing replies on later events", async () => {
     mocks.sendMessageMatrix
       .mockResolvedValueOnce(

@@ -11,6 +11,7 @@ import type {
   ChannelMessageSendTextContext,
 } from "../../channels/message/types.js";
 import type { ChannelOutboundAdapter, ChannelPlugin } from "../../channels/plugins/types.public.js";
+import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveStateDir } from "../../config/state-dir.js";
 import * as mediaCapabilityModule from "../../media/read-capability.js";
@@ -1113,6 +1114,81 @@ describe("deliverOutboundPayloads", () => {
     await deliverMatrix({ payloads: [{ text: "single caption", mediaUrl: mediaUrls[0] }] });
     expect(sendPayload).toHaveBeenCalledOnce();
     expect(sendMedia).toHaveBeenCalledOnce();
+  });
+
+  it("adopts the normalized partial aggregate over grouped progress singletons on failure", async () => {
+    const mediaUrls = ["https://example.com/first.png", "https://example.com/second.png"];
+    const singleton = (messageId: string) => ({
+      channel: "matrix" as const,
+      messageId,
+      receipt: createMessageReceiptFromOutboundResults({
+        results: [{ messageId }],
+        kind: "media",
+      }),
+    });
+    const aggregateReceipt = createMessageReceiptFromOutboundResults({
+      results: [{ messageId: "media-1" }, { messageId: "media-2" }],
+      kind: "media",
+    });
+    aggregateReceipt.parts = aggregateReceipt.parts.map((part, index) => ({ ...part, index }));
+    const failure = new Error("second attachment failed");
+    const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+      await ctx.onDeliveryResult?.(singleton("media-1"));
+      await ctx.onDeliveryResult?.(singleton("media-2"));
+      throw createChannelPartialDeliveryError(failure, {
+        messageIds: ["media-1", "media-2"],
+        receipt: aggregateReceipt,
+        content: "caption",
+        visibleReplySent: true,
+      });
+    });
+    const capabilities = { text: true, media: true, payload: true };
+    setMatrixMessageAdapter(
+      {
+        id: "matrix",
+        durableFinal: { capabilities },
+        send: { text: vi.fn(), payload: async (ctx) => await sendPayload(ctx) },
+      },
+      {
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+        sendPayloadGroupsMedia: true,
+        deliveryCapabilities: { durableFinal: capabilities },
+      },
+    );
+    const onPayloadDeliveryOutcome = vi.fn();
+    const onDeliveryResult = vi.fn();
+
+    const results = await deliverMatrix({
+      payloads: [{ text: "caption", mediaUrls }],
+      bestEffort: true,
+      onPayloadDeliveryOutcome,
+      onDeliveryResult,
+    });
+
+    expect(results).toHaveLength(1);
+    expect(results[0]?.receipt?.platformMessageIds).toEqual(["media-1", "media-2"]);
+    expect(results[0]?.receipt?.parts.map((part) => [part.platformMessageId, part.index])).toEqual([
+      ["media-1", 0],
+      ["media-2", 1],
+    ]);
+    expect(onDeliveryResult).toHaveBeenCalledTimes(2);
+    expect(onPayloadDeliveryOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "failed",
+        sentBeforeError: true,
+        results: [
+          expect.objectContaining({
+            receipt: expect.objectContaining({
+              parts: [
+                expect.objectContaining({ platformMessageId: "media-1", index: 0 }),
+                expect.objectContaining({ platformMessageId: "media-2", index: 1 }),
+              ],
+            }),
+          }),
+        ],
+      }),
+    );
   });
 
   it.each(["cancellation", "owner loss"])(

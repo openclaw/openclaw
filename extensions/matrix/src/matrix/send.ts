@@ -135,7 +135,8 @@ export async function sendMessageMatrix(
           })
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
-      let missingAttachment = opts.partialDelivery === "missing-attachment" && !storedPlan;
+      let missingAttachment =
+        opts.partialDelivery === "missing-attachment" && !storedPlan && !durableIdentity;
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
           cfg,
@@ -175,7 +176,12 @@ export async function sendMessageMatrix(
             mediaLocalRoots: opts.mediaLocalRoots,
             mediaReadFile: opts.mediaReadFile,
           }).catch((error: unknown) => {
-            if (error instanceof MediaFetchError && error.status === 404 && messageText.trim()) {
+            if (
+              !durableIdentity &&
+              error instanceof MediaFetchError &&
+              error.status === 404 &&
+              messageText.trim()
+            ) {
               missingAttachment = true;
               return undefined;
             }
@@ -249,13 +255,7 @@ export async function sendMessageMatrix(
           await prepareContent(buildTextContent(chunk, textRelation), "text", chunk);
         }
         plannedEvents = durableIdentity
-          ? createMatrixPlannedEvents({ identity: durableIdentity, events }).map((event) =>
-              missingAttachment
-                ? Object.assign({}, event, {
-                    transactionId: `${event.transactionId}_missing-attachment`,
-                  })
-                : event,
-            )
+          ? createMatrixPlannedEvents({ identity: durableIdentity, events })
           : events.map((event) => ({
               content: event.content,
               receiptKind: event.receiptKind,
@@ -277,17 +277,15 @@ export async function sendMessageMatrix(
             planned.transactionId || undefined,
             durableIdentity
               ? async (dispatch) => {
-                  if (!missingAttachment) {
-                    await persistMatrixDeliveryPlan({
-                      identity: durableIdentity,
-                      accountId: opts.accountId,
-                      roomId,
-                      transactionScopeId: transactionScopeId!,
-                      wireEventType: dispatch.eventType,
-                      events: plannedEvents,
-                      dispatch,
-                    });
-                  }
+                  await persistMatrixDeliveryPlan({
+                    identity: durableIdentity,
+                    accountId: opts.accountId,
+                    roomId,
+                    transactionScopeId: transactionScopeId!,
+                    wireEventType: dispatch.eventType,
+                    events: plannedEvents,
+                    dispatch,
+                  });
                   await opts.onPlatformSendDispatch?.();
                 }
               : opts.onPlatformSendDispatch,

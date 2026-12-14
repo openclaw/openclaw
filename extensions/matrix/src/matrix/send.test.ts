@@ -423,37 +423,23 @@ describe("sendMessageMatrix durable delivery", () => {
     expect(recovered.receipt?.parts[1]).not.toHaveProperty("replyToId");
   });
 
-  it("reuses the transaction without writing a partial plan when a missing-file send is retried", async () => {
-    const acceptedTransactions = new Map<string, string>();
-    mockDurableSend((transactionId) => {
-      const existingId = acceptedTransactions.get(transactionId);
-      if (existingId) {
-        return existingId;
-      }
-      acceptedTransactions.set(transactionId, "$text");
-      return "$text";
-    });
-    loadOutboundMediaFromUrlMock.mockRejectedValue(
-      new MediaFetchError("http_error", "missing", { status: 404 }),
-    );
+  it("keeps a captioned durable missing file on raw 404 without dispatch or a plan", async () => {
+    mockDurableSend(() => "$text");
+    const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+    loadOutboundMediaFromUrlMock.mockRejectedValue(failure);
+    const onPlatformSendDispatch = vi.fn();
     const opts = {
       accountId: "default",
       mediaUrl: "https://example.org/missing.pdf",
       deliveryQueueId: "queue-missing-file",
       deliveryPartIndex: 0,
       deliveryPartCount: 1,
+      onPlatformSendDispatch,
     };
-    await expect(send("Answer", opts)).rejects.toMatchObject({
-      sentBeforeError: true,
-      deliveryResult: { messageIds: ["$text"] },
-    });
-    await expect(send("Answer", opts)).rejects.toMatchObject({
-      sentBeforeError: true,
-      deliveryResult: { messageIds: ["$text"] },
-    });
-    expect(acceptedTransactions.size).toBe(1);
-    expect(loadOutboundMediaFromUrlMock).toHaveBeenCalledTimes(2);
-    expect(sendMessage.mock.calls[1]?.slice(0, 3)).toEqual(sendMessage.mock.calls[0]?.slice(0, 3));
+    await expect(send("Answer", opts)).rejects.toBe(failure);
+    await expect(send("Answer", opts)).rejects.toBe(failure);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(onPlatformSendDispatch).not.toHaveBeenCalled();
     const deliveryIdentity = resolveMatrixDurableDeliveryIdentity({
       queueId: "queue-missing-file",
       partIndex: 0,
@@ -471,38 +457,10 @@ describe("sendMessageMatrix durable delivery", () => {
         wireEventType: "m.room.message",
       }),
     ).resolves.toBeNull();
-    withResolvedRuntimeMatrixClientMock.mockImplementationOnce(
-      async (_opts: unknown, run: (resolved: typeof client) => Promise<unknown>) =>
-        await run(client),
-    );
-    const recovered = await reconcileMatrixUnknownSend({
-      cfg: {},
-      queueId: "queue-missing-file",
-      channel: "matrix",
-      to: "room:!room:example",
-      accountId: "default",
-      enqueuedAt: 1,
-      payloads: [{ text: "Answer", mediaUrl: "https://example.org/missing.pdf" }],
-      retryCount: 0,
-    });
-    expect(recovered).toMatchObject({ status: "unresolved", retryable: false });
-    expect(recovered.status === "unresolved" ? recovered.error : "").toContain(
-      "no persisted event plan",
-    );
-    expect(acceptedTransactions.size).toBe(1);
   });
 
-  it("sends the file on retry when a missing attachment becomes available", async () => {
-    const acceptedTransactions = new Map<string, string>();
-    mockDurableSend((transactionId) => {
-      const existingId = acceptedTransactions.get(transactionId);
-      if (existingId) {
-        return existingId;
-      }
-      const eventId = acceptedTransactions.size === 0 ? "$text" : "$file";
-      acceptedTransactions.set(transactionId, eventId);
-      return eventId;
-    });
+  it("sends the file on durable retry when a missing attachment becomes available", async () => {
+    mockDurableSend(() => "$file");
     loadOutboundMediaFromUrlMock
       .mockRejectedValueOnce(new MediaFetchError("http_error", "missing", { status: 404 }))
       .mockResolvedValueOnce({
@@ -518,13 +476,12 @@ describe("sendMessageMatrix durable delivery", () => {
       deliveryPartIndex: 0,
       deliveryPartCount: 1,
     };
-    await expect(send("Answer", opts)).rejects.toMatchObject({
-      deliveryResult: { messageIds: ["$text"] },
-    });
+    await expect(send("Answer", opts)).rejects.toMatchObject({ status: 404 });
+    expect(sendMessage).not.toHaveBeenCalled();
     const result = await send("Answer", opts);
     expect(result.messageId).toBe("$file");
     expect(result.receipt?.parts).toMatchObject([{ platformMessageId: "$file", kind: "media" }]);
-    expect(acceptedTransactions.size).toBe(2);
+    expect(sendMessage).toHaveBeenCalledOnce();
   });
 });
 
