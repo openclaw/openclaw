@@ -381,7 +381,7 @@ function createStreamFnWithExtraParams(
     const cacheRetentionDefault =
       cachePreference &&
       !(
-        Object.hasOwn(extraParams, "cacheRetention") &&
+        extraParams.cacheRetention !== undefined &&
         parseCacheRetention(extraParams.cacheRetention) === undefined
       ) &&
       !(

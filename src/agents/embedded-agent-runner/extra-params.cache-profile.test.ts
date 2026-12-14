@@ -220,6 +220,7 @@ function preparedAgent(
   retention?: CacheRetention,
   stream?: StreamFn,
   planOverrides?: Partial<Parameters<typeof buildAgentRuntimePlan>[0]>,
+  plugin?: Partial<ProviderPlugin>,
 ) {
   const model = makeProviderModelFixture({
     ...openaiModel,
@@ -227,7 +228,7 @@ function preparedAgent(
     compat: { sendSessionIdHeader: true },
   });
   const modelProfile = cacheProfile(retention, "embedded", model);
-  const { handle } = prepare({ model, modelProfile });
+  const { handle } = prepare({ model, modelProfile, plugin });
   const plan = buildAgentRuntimePlan({
     provider: model.provider,
     modelId: model.id,
@@ -329,6 +330,46 @@ describe("prepared cache runtime consumer", () => {
       expect(JSON.parse(new TextDecoder().decode(wire.requestBodies[0]))).toMatchObject({
         prompt_cache_options: { ttl: "30m" },
       });
+    },
+  );
+  it.each([
+    { retention: "none", source: "override" },
+    { retention: "short", source: "override" },
+    { retention: "long", source: "override" },
+    { retention: "none", source: "provider" },
+    { retention: "short", source: "provider" },
+    { retention: "long", source: "provider" },
+  ] as const)(
+    "treats undefined $source options as absent for a $retention profile",
+    async ({ retention, source }) => {
+      const prepared: Pick<StreamOptions, "cacheRetention" | "promptCacheTtl"> = {
+        cacheRetention: undefined,
+        promptCacheTtl: undefined,
+      };
+      const { agent, model } = preparedAgent(
+        retention,
+        undefined,
+        { extraParamsOverride: prepared },
+        source === "provider"
+          ? { prepareExtraParams: ({ extraParams }) => ({ ...extraParams, ...prepared }) }
+          : undefined,
+      );
+      completeWire();
+      const result = await (
+        await agent.streamFn(
+          model,
+          { messages: [] },
+          { apiKey: "fixture-key", sessionId: "cache-session" },
+        )
+      ).result();
+      expect(result.stopReason).toBe("stop");
+      expect(wire.requests[0]?.prompt_cache_key).toBe(
+        retention === "none" ? undefined : "cache-session",
+      );
+      expect(wire.requests[0]?.prompt_cache_options).toEqual(
+        retention === "long" ? { ttl: "30m" } : undefined,
+      );
+      expect(wire.headers[0]?.session_id).toBe(retention === "none" ? undefined : "cache-session");
     },
   );
   it("preserves custom delegation, late explicit options, and changed-route absence", async () => {
