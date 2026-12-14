@@ -2,6 +2,7 @@ import {
   getRenderedMarkdownMathSource,
   isTransparentMarkdownMathColor,
 } from "../../../components/markdown-math-element.ts";
+import { phraseQueryPattern } from "../../../lib/text-match.ts";
 
 type SearchTarget = Text | HTMLElement;
 type BlockText = {
@@ -13,7 +14,13 @@ type BlockText = {
 };
 export type HighlightViewport = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
 type Match = { from: number; to: number; range?: Range };
-type NodeMatches = { node: SearchTarget; matches: Match[]; clip: Element | null };
+type EquationPart = { text: string; prefix: boolean; suffix: boolean };
+type NodeMatches = {
+  node: SearchTarget;
+  matches: Match[];
+  clip: Element | null;
+  equationParts?: EquationPart[];
+};
 export type HighlightBlockMatches = { content: BlockText; nodes: NodeMatches[] };
 
 const BLOCK_SELECTOR =
@@ -168,6 +175,7 @@ function matchText(
   pattern: RegExp,
   reveal?: Range,
   matched = new Map<SearchTarget, NodeMatches>(),
+  rendered = false,
 ): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
@@ -234,8 +242,17 @@ function matchText(
         if (!previous?.get(node)?.has(`${from}:${to}`)) {
           entry.matches.push({ from, to });
         }
-      } else if (!entry.matches.length) {
-        entry.matches.push({ from: 0, to: node.childNodes.length });
+      } else {
+        if (!entry.matches.length) {
+          entry.matches.push({ from: 0, to: node.childNodes.length });
+        }
+        if (rendered && (start < starts[index]! || end > ends[index]!)) {
+          (entry.equationParts ??= []).push({
+            text: text.slice(starts[index]! + from, starts[index]! + to),
+            prefix: start < starts[index]!,
+            suffix: end > ends[index]!,
+          });
+        }
       }
     }
     if (reveal && matched.size) {
@@ -255,16 +272,26 @@ function matchText(
 
 export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
 
-function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
+function matchesFor(
+  content: BlockText,
+  pattern: RegExp,
+  reveal?: Range,
+  renderedProjection = false,
+): NodeMatches[] {
   const matched = new Map<SearchTarget, NodeMatches>();
-  let matches = matchText(content, pattern, reveal, matched);
+  let matches = matchText(content, pattern, reveal, matched, renderedProjection);
   if (!reveal && content.rendered) {
-    matches = matchText(content.rendered, pattern, undefined, matched);
+    matches = matchText(content.rendered, pattern, undefined, matched, true);
   }
-  if (reveal && matches.length !== 1) {
+  if (
+    reveal &&
+    matches.length !== 1 &&
+    (!renderedProjection || !matches.some((entry) => entry.equationParts))
+  ) {
     return matches;
   }
-  return matches.flatMap((entry) => {
+  let equationReveal: NodeMatches[] | undefined;
+  const resolved = matches.flatMap((entry) => {
     const { node } = entry;
     if (!(node instanceof HTMLElement)) {
       return entry;
@@ -296,16 +323,43 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
       }
       return NodeFilter.FILTER_SKIP;
     });
-    const rendered = matchText(glyphs, pattern, reveal);
+    const mixed = entry.equationParts ? new Map<SearchTarget, NodeMatches>() : undefined;
+    const equationRange =
+      reveal && entry.equationParts && !equationReveal
+        ? node.ownerDocument.createRange()
+        : undefined;
+    for (const { text, prefix, suffix } of entry.equationParts ?? []) {
+      const part = phraseQueryPattern(text);
+      if (part) {
+        matchText(
+          glyphs,
+          new RegExp((prefix ? "^" : "") + part.source + (suffix ? "(?=\\s*$)" : ""), part.flags),
+          equationRange,
+          mixed,
+        );
+      }
+    }
+    const rendered =
+      reveal && mixed?.size
+        ? [...mixed.values()]
+        : matchText(glyphs, pattern, matches.length === 1 ? reveal : undefined, mixed);
     if (rendered.length) {
       for (const part of rendered) {
         part.clip = part.clip ?? entry.clip;
       }
+      if (reveal && equationRange && !equationRange.collapsed && mixed?.size) {
+        reveal.setStart(equationRange.startContainer, equationRange.startOffset);
+        reveal.setEnd(equationRange.endContainer, equationRange.endOffset);
+        equationReveal = rendered;
+      }
       return rendered;
     }
-    reveal?.selectNodeContents(node);
+    if (matches.length === 1) {
+      reveal?.selectNodeContents(node);
+    }
     return entry;
   });
+  return equationReveal ?? resolved;
 }
 
 export function createSearchHighlightMatcher(pattern: RegExp) {
@@ -321,7 +375,7 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
       let firstMeasured = false;
       for (const projection of projections) {
         const range = element.ownerDocument.createRange();
-        const [match] = matchesFor(projection, pattern, range);
+        const [match] = matchesFor(projection, pattern, range, projection === content.rendered);
         const measured = match !== undefined;
         if (
           !range.collapsed &&

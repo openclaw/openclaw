@@ -398,6 +398,39 @@ describe("Control UI lazy LaTeX rendering", () => {
     );
   });
 
+  it("reveals the visible equation segment when a match continues into prose", async () => {
+    const tex = String.raw`\text{${"Opening balance ".repeat(18)}25 ms}`;
+    const content = String.raw`\(${tex}\) elapsed.`;
+    const host = mount(content);
+    host.className = "chat-text";
+    host.style.width = "180px";
+    await typeset(host);
+    await document.fonts.ready;
+    const viewport = host.querySelector<HTMLElement>(".markdown-math-inline-group")!;
+    const search = compileTranscriptSearch("25 ms elapsed");
+    expect(search.matches!({ role: "assistant", content })).toBe(true);
+    const matcher = search.highlightMatcher!;
+    const match = matcher.firstMatch(host)!;
+    expect(match.clip).toBe(viewport);
+    expect(match.range.toString().replaceAll("\u00a0", " ")).toBe("25 ms");
+    expect(match.range.getBoundingClientRect().left).toBeGreaterThan(
+      viewport.getBoundingClientRect().right,
+    );
+    revealInlineInScrollRegion(viewport, match.range);
+    expect(match.range.getBoundingClientRect().right).toBeLessThanOrEqual(
+      viewport.getBoundingClientRect().right + 1,
+    );
+    expect(
+      matcher
+        .matchBlock(host)
+        .nodes.flatMap(({ node, matches }) =>
+          node instanceof Text ? matches.map(({ from, to }) => node.data.slice(from, to)) : [],
+        )
+        .join("")
+        .replaceAll("\u00a0", " "),
+    ).toBe("25 ms elapsed");
+  });
+
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {
     const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance}\]`;
     const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {
