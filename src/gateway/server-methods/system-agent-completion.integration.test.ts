@@ -772,7 +772,7 @@ it.for([
             servers: {
               docs: { enabled: false, command: "/usr/bin/true", env: { SAFE_LABEL: "present" } },
               ...(pathControlUnset
-                ? { ["docs\u202Ecopy"]: { enabled: false, command: "/usr/bin/true" } }
+                ? { "docs\u202Ecopy": { enabled: false, command: "/usr/bin/true" } }
                 : {}),
             },
           };
