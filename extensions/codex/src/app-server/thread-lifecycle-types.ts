@@ -23,6 +23,7 @@ type CodexAppServerThreadLifecycle = {
   preserveExistingBinding?: true;
   rotatedContextEngineBinding?: boolean;
   activeTurnIds?: string[];
+  resumeInstructionSources?: readonly string[];
 };
 
 export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding & {
@@ -33,6 +34,7 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
   clearInheritedServiceTier?: true;
   preparedServiceTier?: CodexServiceTier | null;
   preparedOpenClawBaseInstructions?: string;
+  preparedInstructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
   preparedEffectiveConfig?: CodexConfigReadResponse;
   preparedToolResultMaxBytes?: number;
 };

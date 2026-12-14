@@ -21,6 +21,10 @@ import {
   installTalkBrowserFixtures,
   TALK_READY_HISTORY_MESSAGE,
 } from "./browser-talk-start-stop.fixtures.ts";
+import {
+  controlUiE2eBuiltModuleRequest,
+  failControlUiModuleForDocuments,
+} from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { ONE_PIXEL_PNG_B64 } from "./new-session-page.test-support.ts";
 
@@ -304,6 +308,30 @@ async function exercisePhoneRecording(
 }
 
 suite.define(() => {
+  it("keeps dictation when a new build retires the microphone meter", () =>
+    suite.withPage({ permissions: ["microphone"], serviceWorkers: "block" }, async ({ page }) => {
+      const { gateway, textarea, admit, emit, close } = await openDictation(page);
+      const meter = controlUiE2eBuiltModuleRequest("ui/src/pages/chat/talk/microphone-meter.ts");
+      const failure = await failControlUiModuleForDocuments(page, meter);
+      const origin = await page.evaluate(() => performance.timeOrigin);
+      await button(page, "Dictation", true).click();
+      await admit();
+      const stop = button(page, "Stop and keep text", true);
+      await stop.waitFor();
+      await setPhoneProofMeter(page);
+      await expect.poll(failure.documentCount).toBe(1);
+      await emit("Keep this draft.");
+      await expectDraft(textarea, "Keep this draft.");
+      await stop.click();
+      await gateway.waitForRequest("talk.session.close");
+      await emit("Keep this draft.", true);
+      await close();
+      await expect.poll(() => textarea.isEditable()).toBe(true);
+      await expectDraft(textarea, "Keep this draft.");
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    }));
+
   it.each(["empty", "draft", "active"] as const)("keeps mobile chat controls stable: %s", (entry) =>
     suite.withPage(phone, ({ page }) => exercisePhoneRecording(page, entry)),
   );

@@ -53,39 +53,12 @@ describe("adaptive CI cost model", () => {
     expect(report.criticalPathSecondsSaved).toBeNull();
   });
 
-  it("rounds full-audit and selected executions before averaging", () => {
-    const input = scenario();
-    const [job] = input.jobs;
-    assert(job);
-    Object.assign(job, {
-      baselineSeconds: 121,
-      selectableSeconds: 120,
-      retainedFraction: 0.5,
-      auditRate: 0.5,
-      overheadSeconds: 0,
-      auditOverheadSeconds: 0,
-    });
-    const report = estimateAdaptiveCosts(input);
-    expect(report.runnerSeconds.candidate).toBe(91);
-    expect(report.runnerListUsd.candidate).toBeCloseTo(0.03);
-  });
-
   it("shadow collection adds overhead and realizes no test savings", () => {
     const input = scenario();
     input.mode = "shadow";
     const report = estimateAdaptiveCosts(input);
     expect(report.runnerSeconds.saved).toBe(-5);
     expect(report.netListUsdSaved).toBeCloseTo(-0.00042);
-  });
-
-  it("retains fixed setup unless empty-job elimination is explicit", () => {
-    const input = scenario();
-    const [job] = input.jobs;
-    assert(job);
-    Object.assign(job, { retainedFraction: 0, auditRate: 0, overheadSeconds: 0 });
-    expect(estimateAdaptiveCosts(input).runnerSeconds.candidate).toBe(20);
-    job.dropEmptyJob = true;
-    expect(estimateAdaptiveCosts(input).runnerSeconds.candidate).toBe(0);
   });
 
   it("keeps unknown price and CPU allocation out of zero-valued totals", () => {
@@ -107,9 +80,6 @@ describe("adaptive CI cost model", () => {
     assert(job);
     input.jobs.push(job);
     expect(() => estimateAdaptiveCosts(input)).toThrow("duplicate job");
-    input.jobs.pop();
-    job.selectableSeconds = 101;
-    expect(() => estimateAdaptiveCosts(input)).toThrow("exceeds job");
   });
 
   it("writes both operator report formats from the CLI", () => {

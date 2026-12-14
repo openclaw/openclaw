@@ -414,7 +414,7 @@ export async function prepareUpdate(params: {
       if (
         !firstSwitch &&
         target.kind === "git" &&
-        !(params.sha && (superseded || serving.selection?.sourceRollback)) &&
+        !(pin && params.sha && (superseded || serving.selection?.sourceRollback)) &&
         (await gitTargetIsCurrent(target, servingSha, remainingMs()))
       ) {
         return await current(target.version);
@@ -571,7 +571,7 @@ export async function prepareUpdate(params: {
         );
       }
       await verifyServingRelease(serving);
-      releaseRoot = staging ? await publishStaging(staging) : prepared.releaseRoot;
+      releaseRoot = await publishStaging(staging);
       staging = undefined;
       if (target.kind === "git") {
         const repaired = await runCommandWithTimeout(

@@ -53,12 +53,30 @@ public enum ToolDisplayRegistry {
 
     /// src/agents/tool-display-call.ts: only OpenClaw's loopback bridges share its operation wording.
     public static func operationCall(name: String?, args: AnyCodable?) -> (name: String?, args: AnyCodable?) {
-        let name = name.map { raw in
+        self.unwrapDispatcher(name: self.localName(name), args: self.decodedArguments(args))
+    }
+
+    package static func operationName(name: String?, args: AnyCodable?) -> String? {
+        let name = self.localName(name)
+        guard self.isDispatcher(name) else { return name }
+        return self.unwrapDispatcher(name: name, args: self.decodedArguments(args)).name
+    }
+
+    private static func isDispatcher(_ name: String?) -> Bool {
+        let key = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return key == "dispatch_action" || key == "tool_call"
+    }
+
+    private static func localName(_ name: String?) -> String? {
+        name.map { raw in
             for prefix in ["mcp__openclaw__", "mcp_openclaw_"] where raw.hasPrefix(prefix) {
                 return String(raw.dropFirst(prefix.count))
             }
             return raw
         }
+    }
+
+    private static func decodedArguments(_ args: AnyCodable?) -> AnyCodable? {
         // Some runtimes retain a JSON string rather than an argument object (web tool-cards.ts:coerceArgs).
         var args = args
         if let raw = args?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -67,12 +85,11 @@ public enum ToolDisplayRegistry {
         {
             args = value
         }
-        return self.unwrapDispatcher(name: name, args: args)
+        return args
     }
 
     private static func unwrapDispatcher(name: String?, args: AnyCodable?) -> (name: String?, args: AnyCodable?) {
-        guard let key = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              ["dispatch_action", "tool_call"].contains(key),
+        guard self.isDispatcher(name),
               let arguments = args?.dictionaryValue,
               let id = arguments["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !id.isEmpty
