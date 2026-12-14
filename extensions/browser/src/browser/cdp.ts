@@ -158,6 +158,7 @@ export async function createTargetViaCdp(opts: {
   signal?: AbortSignal;
   waitForNavigationResult?: boolean;
   allowOperatorPages?: true;
+  onTargetCreateStart?: () => void;
   onTargetCreated?: (targetId: string) => void;
   onTargetFailed?: (targetId: string) => Promise<void> | void;
 }): Promise<{ targetId: string; finalUrl?: string }> {
@@ -211,6 +212,7 @@ export async function createTargetViaCdp(opts: {
         async (send) => {
           opts.signal?.throwIfAborted();
           const params = { url: opts.url, background: true };
+          opts.onTargetCreateStart?.();
           const created = (await send("Target.createTarget", params)) as { targetId?: string };
           const targetId = created?.targetId?.trim() ?? "";
           if (!targetId) {

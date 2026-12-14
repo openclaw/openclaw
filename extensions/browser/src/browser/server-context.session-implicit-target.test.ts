@@ -1097,7 +1097,16 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       }
       return new Response("{}", { status: 200 });
     }) as typeof globalThis.fetch;
+    let ws2Listed!: () => void;
+    const ws2ListedPromise = new Promise<void>((resolve) => {
+      ws2Listed = resolve;
+    });
+    let releaseWs2Reply!: () => void;
+    const releaseWs2ReplyPromise = new Promise<void>((resolve) => {
+      releaseWs2Reply = resolve;
+    });
     vi.spyOn(cdpModule, "createTargetViaCdp").mockImplementation(async (opts) => {
+      opts.onTargetCreateStart?.();
       cdpTargets.unshift({
         id: "FAILED_WS1_TARGET",
         title: "",
@@ -1108,6 +1117,7 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       opts.onTargetCreated?.("FAILED_WS1_TARGET");
       await opts.onTargetFailed?.("FAILED_WS1_TARGET");
 
+      opts.onTargetCreateStart?.();
       cdpTargets.unshift({
         id: "SUCCEEDED_WS2_TARGET",
         title: "",
@@ -1115,21 +1125,34 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
         type: "page",
         webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/page/SUCCEEDED_WS2_TARGET",
       });
+      ws2Listed();
+      await releaseWs2ReplyPromise;
       opts.onTargetCreated?.("SUCCEEDED_WS2_TARGET");
       return { targetId: "SUCCEEDED_WS2_TARGET", finalUrl: "http://127.0.0.2/ws2" };
     });
 
     try {
       const { tabOps, selectionOps } = createRawCdpOps();
-      const openedA = await withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
+      const openAPromise = withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
         tabOps.openTab("http://127.0.0.2/ws2"),
       );
+      await ws2ListedPromise;
+
+      let siblingSettled = false;
+      const chooseBPromise = withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
+        selectionOps.ensureTabAvailable(undefined),
+      ).then((tab) => {
+        siblingSettled = true;
+        return tab;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(siblingSettled).toBe(false);
+
+      releaseWs2Reply();
+      const [openedA, chosenB] = await Promise.all([openAPromise, chooseBPromise]);
       expect(openedA.targetId).toBe("SUCCEEDED_WS2_TARGET");
       expect(closeCalls).toBe(1);
-
-      const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
-        selectionOps.ensureTabAvailable(undefined),
-      );
       expect(chosenB.targetId).toBe("EXISTING_UNOWNED");
     } finally {
       globalThis.fetch = origFetch;

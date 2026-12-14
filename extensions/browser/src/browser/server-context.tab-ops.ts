@@ -494,7 +494,17 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
 
       await assertBrowserNavigationAllowed({ url, ...ssrfPolicyOpts });
       const cdpActionTimeouts = getRemoteCdpActionTimeouts();
-      const finishCdpCreate = beginInFlightTargetOpen(runtime, selectionSessionKey);
+      let finishCdpCreate: (() => void) | undefined = beginInFlightTargetOpen(
+        runtime,
+        selectionSessionKey,
+      );
+      const ensureCdpCreateOpen = () => {
+        finishCdpCreate ??= beginInFlightTargetOpen(runtime, selectionSessionKey);
+      };
+      const releaseCdpCreate = () => {
+        finishCdpCreate?.();
+        finishCdpCreate = undefined;
+      };
       let createdViaCdp: Awaited<ReturnType<typeof createTargetViaCdp>> | null = null;
       try {
         createdViaCdp = await createTargetViaCdp({
@@ -506,21 +516,18 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           ...(ssrfPolicyOpts.allowOperatorPages ? { allowOperatorPages: true } : {}),
           ...(cdpActionTimeouts ? { timeouts: cdpActionTimeouts } : {}),
           ...(opts?.signal ? { signal: opts.signal } : {}),
-          ...(selectionSessionKey
-            ? {
-                onTargetCreated: (targetId) => {
-                  createdTargetId = targetId;
-                  claimInFlightTargetId(runtime, inFlightToken, targetId, selectionSessionKey);
-                  finishCdpCreate();
-                },
-                onTargetFailed: async (failedTargetId) => {
-                  if (createdTargetId === failedTargetId) {
-                    createdTargetId = undefined;
-                  }
-                  await settleFailedRawCdpTarget(failedTargetId);
-                },
-              }
-            : {}),
+          onTargetCreateStart: ensureCdpCreateOpen,
+          onTargetCreated: (targetId) => {
+            createdTargetId = targetId;
+            claimInFlightTargetId(runtime, inFlightToken, targetId, selectionSessionKey);
+            releaseCdpCreate();
+          },
+          onTargetFailed: async (failedTargetId) => {
+            if (createdTargetId === failedTargetId) {
+              createdTargetId = undefined;
+            }
+            await settleFailedRawCdpTarget(failedTargetId);
+          },
         }).catch(() => null);
         if (createdViaCdp?.targetId) {
           createdTargetId = createdViaCdp.targetId;
@@ -532,7 +539,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           );
         }
       } finally {
-        finishCdpCreate();
+        releaseCdpCreate();
       }
       opts?.signal?.throwIfAborted();
       if (!createdViaCdp && createdTargetId) {
