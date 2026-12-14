@@ -151,17 +151,25 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       clip = clip?.parentElement?.closest(".markdown-table__viewport") ?? null;
                       rect = range.getBoundingClientRect();
                     }
+                    const otherMathClips = match.mathClips?.slice(1);
                     while (clip) {
-                      const before = clip.scrollLeft;
-                      revealInlineInScrollRegion(clip, inlineTarget);
-                      if (clip instanceof HTMLElement && clip.scrollHeight > clip.clientHeight) {
-                        revealInScrollRegion(clip, range);
+                      const region = clip;
+                      const before = region.scrollLeft;
+                      const otherTargets = otherMathClips
+                        ?.filter((part) => region.contains(part.clip))
+                        .map((part) => part.inlineTarget ?? part.range);
+                      revealInlineInScrollRegion(region, inlineTarget, otherTargets);
+                      if (
+                        region instanceof HTMLElement &&
+                        region.scrollHeight > region.clientHeight
+                      ) {
+                        revealInScrollRegion(region, range);
                         rect = range.getBoundingClientRect();
                       }
-                      if (clip.classList.contains("markdown-table__viewport")) {
-                        tablePans.preview(clip, before);
+                      if (region.classList.contains("markdown-table__viewport")) {
+                        tablePans.preview(region, before);
                       }
-                      clip = clip.parentElement?.closest(".markdown-table__viewport") ?? null;
+                      clip = region.parentElement?.closest(".markdown-table__viewport") ?? null;
                     }
                     if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
                       const height = element.scrollHeight;

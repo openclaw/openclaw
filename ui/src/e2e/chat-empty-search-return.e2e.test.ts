@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { chatDelta, sendChat } from "./chat-flow-fixtures.test-support.ts";
 import {
+  captureUiProof,
   chatMessage,
   chatThreadDistanceFromBottom,
   controlUiSessionUrl,
@@ -458,6 +459,212 @@ suite.define(() => {
       await pane.getByRole("button", { name: "Close search" }).click();
       await expect.poll(readColumn).toBe(chosen);
     });
+  });
+
+  it("reveals both halves of a Find match in two display equations in one table", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 560, height: 844 },
+        colorScheme: "light",
+        deviceScaleFactor: 1,
+        reducedMotion: "reduce",
+      },
+      async ({ page }) => {
+        const sessionId = "find-shared-table";
+        const key = `agent:main:dashboard:${sessionId}`;
+        const question = "What did the instruments record?";
+        const labels = ["calibration", "offset"];
+        const query = labels.join(" ");
+        const terms = Array.from({ length: 36 }, (_, i) => `r_{${i + 1}}`).join("+");
+        const content = [
+          "| Calibration run | Instrument serial | Equations | Capture window | Sensor location | Report archive |",
+          "| --- | --- | --- | --- | --- | --- |",
+          String.raw`| field-validation-2026-12-14T11:30:00Z | CAL-HG35XL5-REFERENCE-2026-BATCH-14 | \[${terms}+\text{calibration}\] \[\text{offset}+${terms}\] | December/reference/trailing-averages/validated | northern-calibration-wing/chamber-42/RACK-208 | reporting/archive/2026-12-14/finalized.csv |`,
+        ].join("\n");
+        const gateway = await installMockGateway(page, {
+          sessionKey: key,
+          sessions: [{ key, kind: "direct", label: "Instrument readings", sessionId }],
+          historyMessages: [
+            chatMessage("user", question, {
+              timestamp: 1_800_000_000_000,
+              __openclaw: { id: "question", seq: 1 },
+            }),
+            chatMessage("assistant", content, {
+              timestamp: 1_800_000_001_000,
+              __openclaw: { id: "answer", seq: 2 },
+            }),
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await waitForControlUiGatewayReady(page);
+        const pane = page.locator(".chat-pane-cache__pane--active");
+        const prompt = pane.getByText(question, { exact: true });
+        const thread = pane.locator(".chat-thread");
+        const table = thread.locator(".markdown-table__viewport");
+        const search = pane.getByRole("textbox", { name: "Search loaded messages", exact: true });
+        await prompt.waitFor();
+        const displaySelector = "openclaw-markdown-math[data-display='true']";
+        await browserExpect(table.locator(displaySelector).locator(".katex-html")).toHaveCount(2);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await waitForTranscriptScrollIdle(thread);
+        const read = () =>
+          table.evaluate(
+            (viewport, { labels: expectedLabels, displaySelector: selector }) => {
+              const bounds = viewport.getBoundingClientRect();
+              const left = bounds.left + viewport.clientLeft;
+              const right = left + viewport.clientWidth;
+              const style = getComputedStyle(viewport);
+              const start = left + (Number.parseFloat(style.scrollPaddingLeft) || 0);
+              const end = right - (Number.parseFloat(style.scrollPaddingRight) || 0);
+              const head = viewport.querySelector("thead")!.getBoundingClientRect();
+              const threadBounds = viewport.closest(".chat-thread")!.getBoundingClientRect();
+              const displays = viewport.querySelectorAll(selector);
+              const cell = displays[0]?.closest("td");
+              const ranges = [...(CSS.highlights.get("openclaw-chat-search") ?? [])];
+              const parts = Array.from(displays, (clip, i) => {
+                const label = expectedLabels[i]!;
+                const walker = document.createTreeWalker(
+                  clip.querySelector(".katex-html")!,
+                  NodeFilter.SHOW_TEXT,
+                );
+                let node = walker.nextNode();
+                while (node) {
+                  if (node.textContent?.includes(label)) {
+                    break;
+                  }
+                  node = walker.nextNode();
+                }
+                if (!node) {
+                  throw new Error("Missing rendered label: " + label);
+                }
+                const index = node.textContent!.indexOf(label);
+                const glyphRange = new Range();
+                glyphRange.setStart(node, index);
+                glyphRange.setEnd(node, index + label.length);
+                const glyph = glyphRange.getBoundingClientRect();
+                const clipBounds = clip.getBoundingClientRect();
+                const clipLeft = clipBounds.left + clip.clientLeft;
+                const clipRight = clipLeft + clip.clientWidth;
+                return {
+                  clipLeft,
+                  y: (clipBounds.top + clipBounds.bottom) / 2,
+                  offset: clip.scrollLeft,
+                  max: clip.scrollWidth - clip.clientWidth,
+                  scrollable: getComputedStyle(clip).overflowX === "auto",
+                  contentLeft: glyph.left - left + viewport.scrollLeft,
+                  neededInnerPan: Math.ceil(glyph.right - clipRight),
+                  innerVisible: glyph.left >= clipLeft - 1 && glyph.right <= clipRight + 1,
+                  visible:
+                    glyph.left >= start &&
+                    glyph.right <= end &&
+                    glyph.top >= threadBounds.top &&
+                    glyph.bottom <= threadBounds.bottom,
+                  highlight: ranges
+                    .filter(
+                      (range): range is Range =>
+                        range instanceof Range && clip.contains(range.startContainer),
+                    )
+                    .map((range) => range.toString())
+                    .join(""),
+                };
+              });
+              return {
+                left,
+                offset: viewport.scrollLeft,
+                max: viewport.scrollWidth - viewport.clientWidth,
+                header: { x: (left + right) / 2, y: (head.top + head.bottom) / 2 },
+                sameCell: Boolean(cell) && displays[1]?.closest("td") === cell,
+                parts,
+              };
+            },
+            { labels, displaySelector },
+          );
+        const readPan = () => table.evaluate((viewport) => viewport.scrollLeft);
+        const panTable = async (target: number) => {
+          const { header, offset } = await read();
+          await page.mouse.move(header.x, header.y);
+          await page.mouse.wheel(Math.round(target - offset), 0);
+          await expect.poll(readPan).toBe(target);
+        };
+        const start = await read();
+        expect(start.sameCell).toBe(true);
+        expect(start.max).toBeGreaterThan(0);
+        expect(start.parts.every((part) => part.scrollable && part.max > 180)).toBe(true);
+        expect(start.parts.map((part) => part.innerVisible)).toEqual([false, true]);
+        const secondLeft = start.parts[1]!.clipLeft - start.left + start.offset;
+        await panTable(Math.round(Math.min(start.max, Math.max(0, secondLeft - 60))));
+        const intermediate = await read();
+        const second = intermediate.parts[1]!;
+        await page.mouse.move(Math.max(second.clipLeft, intermediate.left) + 55, second.y);
+        await page.mouse.wheel(165, 0);
+        await expect.poll(async () => (await read()).parts[1]!.offset).toBeGreaterThan(95);
+        const panned = await read();
+        expect(panned.offset).toBe(intermediate.offset);
+        const first = panned.parts[0]!;
+        const chosen = Math.round(
+          first.contentLeft - Math.min(first.max, first.neededInnerPan) + 42,
+        );
+        expect(chosen).toBeLessThanOrEqual(panned.max);
+        await panTable(chosen);
+
+        const composer = pane.locator(".agent-chat__composer-combobox textarea");
+        const openFind = async () => {
+          await composer.press("ControlOrMeta+f");
+          await browserExpect(search).toBeFocused();
+        };
+        await openFind();
+        const before = await read();
+        expect(before.offset).toBe(chosen);
+        expect(before.parts.every((part) => !part.innerVisible && !part.highlight)).toBe(true);
+        await captureUiProof(suite, page, "shared-table-math", "before-find.png");
+        await search.evaluate((input) => {
+          input.addEventListener(
+            "input",
+            (event) => {
+              input.setAttribute("data-trusted-input", String(event.isTrusted));
+            },
+            { once: true },
+          );
+        });
+        await page.keyboard.insertText(query);
+        await browserExpect(search).toHaveValue(query);
+        await browserExpect(search).toHaveAttribute("data-trusted-input", "true");
+        await prompt.waitFor({ state: "detached" });
+        await expect
+          .poll(async () =>
+            (await read()).parts.map(({ innerVisible, visible, highlight }) => ({
+              innerVisible,
+              visible,
+              highlight,
+            })),
+          )
+          .toEqual(labels.map((highlight) => ({ innerVisible: true, visible: true, highlight })));
+        const found = await read();
+        expect(found.parts[0]!.offset).toBeGreaterThan(before.parts[0]!.offset);
+        expect(found.parts[1]!.offset).toBeLessThan(before.parts[1]!.offset);
+        expect(found.offset).toBeLessThan(before.offset);
+        await captureUiProof(suite, page, "shared-table-math", "after-find.png");
+
+        const escape = async () => {
+          await search.press("Escape");
+          await search.waitFor({ state: "detached" });
+          await prompt.waitFor();
+          await waitForTranscriptScrollIdle(thread);
+        };
+        await escape();
+        await expect.poll(readPan).toBe(chosen);
+        expect((await read()).parts.every((part) => !part.highlight)).toBe(true);
+
+        await openFind();
+        await page.keyboard.insertText(query);
+        await expect.poll(readPan).toBeLessThan(chosen);
+        const laterPan = (await readPan()) + 60;
+        await panTable(laterPan);
+        await escape();
+        expect(await readPan()).toBe(laterPan);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+      },
+    );
   });
 
   it("keeps the chosen message visible after dismissing search (end of results)", async () => {
