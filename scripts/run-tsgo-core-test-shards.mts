@@ -25,7 +25,12 @@ import { isCiLikeEnv } from "./lib/vitest-local-scheduling.mts";
 import { prepareTsgoCommand, runPreparedTsgoCommand } from "./run-tsgo.mts";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
-async function runShard(config: string, env: NodeJS.ProcessEnv, evidenceId: string) {
+async function runShard(
+  config: string,
+  env: NodeJS.ProcessEnv,
+  evidenceId: string,
+  concurrency: number,
+) {
   const command = await prepareTsgoCommand(
     [
       "-p",
@@ -37,6 +42,7 @@ async function runShard(config: string, env: NodeJS.ProcessEnv, evidenceId: stri
     ],
     env,
     repoRoot,
+    concurrency,
   );
   let verified = false;
   const code = command
@@ -78,13 +84,16 @@ async function runTsgoCoreTestShards(
           return;
         }
         const startedAt = performance.now();
-        const { code, verified } = await runShard(shard.config, env, shard.evidenceId).catch(
-          (error: unknown) => {
-            stopped = true;
-            failureCode = 1;
-            throw error;
-          },
-        );
+        const { code, verified } = await runShard(
+          shard.config,
+          env,
+          shard.evidenceId,
+          concurrency,
+        ).catch((error: unknown) => {
+          stopped = true;
+          failureCode = 1;
+          throw error;
+        });
         console.error(
           `[tsgo:${shard.name}] ${code === 0 ? "passed" : `failed (exit ${code})`} in ${((performance.now() - startedAt) / 1000).toFixed(1)}s`,
         );

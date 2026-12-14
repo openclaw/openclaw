@@ -18,12 +18,19 @@ import {
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { readPositiveEnvInt } from "./lib/numeric-options.mjs";
 import { findRepoRoot } from "./lib/repo-root.mjs";
+import { TSGO_CORE_TEST_SHARDS, TSGO_ROOT_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
 import {
   getSparseTsgoGuardError,
   isMetadataOnlyCommand,
   shouldSkipSparseTsgoGuardError,
 } from "./lib/tsgo-sparse-guard.mts";
 import { prepareProtocolValidators } from "./prepare-protocol-validators.mjs";
+
+const SERIAL_TEST_CONFIGS = [
+  "test/tsconfig/tsconfig.extensions.test.json",
+  ...TSGO_CORE_TEST_SHARDS.map(({ config }) => config),
+  ...TSGO_ROOT_TEST_SHARDS.map(({ config }) => config),
+];
 
 const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 
@@ -41,6 +48,7 @@ export async function prepareTsgoCommand(
   args: string[],
   baseEnv: NodeJS.ProcessEnv = process.env,
   cwd = process.cwd(),
+  graphConcurrency = 1,
 ) {
   const sparseGuardError = getSparseTsgoGuardError(args, { cwd });
   if (sparseGuardError) {
@@ -54,13 +62,18 @@ export async function prepareTsgoCommand(
 
   const root = findRepoRoot(cwd) ?? cwd;
   const project = readFlagValue(args, "-p") ?? readFlagValue(args, "--project");
-  const productionProject =
-    project === undefined || isMetadataOnlyCommand(args)
-      ? undefined
-      : (["core", "extensions"] as const).find(
-          (name) => path.resolve(cwd, project) === path.join(root, `tsconfig.${name}.json`),
-        );
-  const memoryCapacityBytes = productionProject
+  const projectPath =
+    project === undefined || isMetadataOnlyCommand(args) ? undefined : path.resolve(cwd, project);
+  const productionProject = (["core", "extensions"] as const).find(
+    (name) => projectPath === path.join(root, `tsconfig.${name}.json`),
+  );
+  // The serial budget assumes only one test compiler graph in this runner.
+  const serialTestProject =
+    projectPath !== undefined &&
+    graphConcurrency === 1 &&
+    SERIAL_TEST_CONFIGS.some((config) => projectPath === path.join(root, config));
+  const boundedProject = productionProject ?? (serialTestProject ? "test" : undefined);
+  const memoryCapacityBytes = boundedProject
     ? (await import("./lib/process-memory.mts")).readProcessMemoryCapacity({}).capacityBytes
     : undefined;
   const hostResources = {
@@ -73,7 +86,7 @@ export async function prepareTsgoCommand(
     args,
     resolveLocalCheckEnv(baseEnv),
     hostResources,
-    productionProject,
+    boundedProject,
   );
 
   const compilerPath = resolveRepoToolBinPath(
