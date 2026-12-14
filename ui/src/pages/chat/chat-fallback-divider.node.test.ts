@@ -247,6 +247,9 @@ describe("model fallback transcript dividers", () => {
         reply("d", 13_000, { previousModel: "fixture/c", omitted: 4 }),
         userTurn(14_000),
         reply("d", 15_000),
+        // The model that last answered, not the previous selection, handed the context off.
+        switchTo("c", "b", 16_000),
+        reply("c", 17_000, { previousModel: "fixture/d", omitted: 5 }),
       ]);
       expect(items).toEqual([
         handoff("a", "b", 12),
@@ -260,6 +263,7 @@ describe("model fallback transcript dividers", () => {
           description: "Reason: empty response",
         }),
         handoff("c", "d", 4),
+        handoff("d", "c", 5),
       ]);
     });
   });

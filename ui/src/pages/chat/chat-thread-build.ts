@@ -208,13 +208,17 @@ export function buildChatItems(
     to: string;
     description?: string;
     added?: true;
+    /** A selection names the selected origin; the view records the model that last answered. */
+    selected?: true;
   };
   let transitions: Transition[] = [];
   const handoffs = new Map<string, ContextHandoffFact>();
   const settleHandoff = () => {
     const target = transitions.findLast((transition) => handoffs.has(transition.to));
     if (target) {
-      const { index, timestamp, from, to, description } = target;
+      const { index, timestamp, to, description } = target;
+      const handoff = handoffs.get(to)!;
+      const from = (target.selected && handoff.previousModel) || target.from;
       items[index] = {
         kind: "notice",
         key: items[index]!.key,
@@ -223,7 +227,7 @@ export function buildChatItems(
         label: t("chat.systemNotice.contextHandoff", { from, to }),
         modelChange: { from, to },
         handoffDetail: t("chat.systemNotice.contextHandoffDetail", {
-          omitted: String(handoffs.get(to)!.omitted),
+          omitted: String(handoff.omitted),
         }),
         ...(description ? { description } : {}),
         text: "",
@@ -289,6 +293,7 @@ export function buildChatItems(
           index: items.length - 1,
           timestamp: modelNotice.timestamp,
           ...modelNotice.modelChange,
+          selected: true,
         });
       }
     }
