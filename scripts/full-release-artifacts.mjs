@@ -8,6 +8,8 @@ import { isDeepStrictEqual } from "node:util";
 import { validateDockerReleaseManifest } from "./docker-release-artifacts.mjs";
 import {
   candidateRequestSha256,
+  releaseFieldMismatch,
+  retainedCandidateArtifactMismatch,
   validateFullReleaseCandidateBinding,
   validateFullReleaseCandidateRequest,
 } from "./full-release-candidate-contract.mjs";
@@ -440,7 +442,7 @@ function verifyRetainedArtifact({
 }
 
 export async function selectPublicationArtifactSource(selectionInput, env, providedClient) {
-  const { validatePublicationArtifactSelection } =
+  const { validatePublicationArtifactSelection, publicationSelectionMismatch } =
     await import("./lib/full-release-publication-inputs.mjs");
   const { createReleaseEvidenceClient, restoreOriginalPublicationAdmission } =
     await import("./release-ci-summary.mjs");
@@ -470,10 +472,8 @@ export async function selectPublicationArtifactSource(selectionInput, env, provi
       source.candidateSha === env.TARGET_SHA &&
       source.repository === env.GITHUB_REPOSITORY &&
       current?.qualificationAdmission &&
-      source.qualificationAdmission &&
-      source.targetContextRef === current.targetContextRef &&
-      isDeepStrictEqual(source.publicationSelection, current.publicationSelection),
-    "Selected publication artifact source differs from the admitted candidate or publication selection.",
+      source.qualificationAdmission,
+    "Selected publication artifact source differs from the admitted candidate.",
   );
   await client.verifyQualificationAdmission({
     descriptor: source.qualificationAdmission,
@@ -485,10 +485,16 @@ export async function selectPublicationArtifactSource(selectionInput, env, provi
   });
   const request = validateFullReleaseCandidateRequest(JSON.parse(env.CANDIDATE_REQUEST_JSON));
   const candidate = validateFullReleaseCandidateBinding(plan.candidate);
-  requireValue(
-    isDeepStrictEqual({ ...candidate.request, toolingSha: request.toolingSha }, request),
-    "Selected publication candidate request differs from the admitted workload inputs.",
-  );
+  const mismatch =
+    (source.targetContextRef !== current.targetContextRef
+      ? releaseFieldMismatch("targetContextRef", source.targetContextRef, current.targetContextRef)
+      : publicationSelectionMismatch(source.publicationSelection, current.publicationSelection)) ??
+    retainedCandidateArtifactMismatch(
+      candidate.request,
+      { ...request, toolingSha: source.workflow.sha },
+      true,
+    );
+  requireValue(!mismatch, "Selected publication artifact source: " + mismatch);
   await verifySealedFullReleaseCandidate({
     binding: candidate,
     consumerRunId: env.GITHUB_RUN_ID,

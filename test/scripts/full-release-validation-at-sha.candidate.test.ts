@@ -35,6 +35,7 @@ describe("candidate-owned full release dispatch entry point", () => {
   it.each([
     { dryRun: false, preview: "miss" },
     { dryRun: true, preview: "miss" },
+    { dryRun: true, preview: "changed baseline" },
     { dryRun: true, preview: "unavailable" },
     { dryRun: true, preview: "inventory unavailable" },
     { dryRun: true, preview: "changelog-only" },
@@ -43,6 +44,7 @@ describe("candidate-owned full release dispatch entry point", () => {
   ] as const)("selects release reuse ($dryRun, $preview)", ({ dryRun, preview }) => {
     const aggregatePreview = {
       miss: undefined,
+      "changed baseline": undefined,
       unavailable: null,
       "inventory unavailable":
         "Evidence reuse preview: start fresh — could not list prior successful validation runs",
@@ -87,9 +89,13 @@ describe("candidate-owned full release dispatch entry point", () => {
               targetSha,
               toolingSha: priorQ,
               releaseProfile: id === 59 ? "full" : "stable",
-              upgradeSurvivorBaseline: frozenBaselines.upgradeBaseline,
-              upgradeSurvivorBaselines: (id === 58
-                ? [frozenBaselines.upgradeBaseline]
+              packagePublished: id === 58,
+              upgradeSurvivorBaseline:
+                preview === "changed baseline"
+                  ? "openclaw@2026.7.9"
+                  : frozenBaselines.upgradeBaseline,
+              upgradeSurvivorBaselines: (preview === "changed baseline"
+                ? ["openclaw@2026.7.8", "openclaw@2026.7.9"]
                 : frozenBaselines.upgradeSurvivorBaselines
               ).join(" "),
             }),
@@ -114,6 +120,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       return;
     }
     expect(result.stdout, result.stderr).toContain("actions/runs/52 (attempt 3)");
+    expect(result.stderr).toContain("packagePublished differs: retained=true, requested=false");
     expect(result.stderr).not.toContain("Pinned recovery unavailable");
     if (preview === "unavailable") {
       expect(result.stderr).toContain("Evidence reuse preview unavailable: lookup exited 1");

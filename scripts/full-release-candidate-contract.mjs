@@ -2,12 +2,16 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { canonicalAsciiJson, compareAscii } from "./lib/canonical-json.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { resolveUpgradeSurvivorConfigStepsForBaseline } from "./e2e/lib/upgrade-survivor/config-recipe.mts";
+import { canonicalAsciiJson, canonicalizeJsonValue, compareAscii } from "./lib/canonical-json.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import {
   normalizeUpgradeSurvivorBaselineSpec,
   parseUpgradeSurvivorBaselineSpecs,
   parseUpgradeSurvivorScenarios,
+  isPackageRecoveryScenario,
+  supportsUpgradeSurvivorScenarioAtBaseline,
 } from "./lib/upgrade-survivor-policy.mjs";
 
 const RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMAS = new Set([
@@ -317,6 +321,74 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
 
 export function canonicalFullReleaseCandidateRequestJson(value) {
   return canonicalAsciiJson(validateRecordedFullReleaseCandidateRequest(value));
+}
+
+function baselinePreparationRecipes(request) {
+  const scenarios = request.upgradeSurvivorScenarios.length
+    ? request.upgradeSurvivorScenarios
+    : ["base", "legacy-operator-state"];
+  return scenarios
+    .filter((scenario) => !isPackageRecoveryScenario(scenario))
+    .map((scenario) =>
+      [
+        ...new Set(
+          request.upgradeSurvivorBaselines
+            .filter((baseline) => supportsUpgradeSurvivorScenarioAtBaseline(scenario, baseline))
+            .map((baseline) =>
+              JSON.stringify(
+                canonicalizeJsonValue(
+                  resolveUpgradeSurvivorConfigStepsForBaseline(
+                    scenario,
+                    baseline.slice("openclaw@".length),
+                  ),
+                ),
+              ),
+            ),
+        ),
+      ].toSorted(compareAscii),
+    );
+}
+
+export function retainedCandidateArtifactMismatch(
+  recorded,
+  requested,
+  allowValidationBaselineChange,
+) {
+  const retained = validateRecordedFullReleaseCandidateRequest(recorded);
+  const current = validateRecordedFullReleaseCandidateRequest(requested);
+  for (const field of Object.keys(current)) {
+    if (
+      allowValidationBaselineChange &&
+      (field === "upgradeBaseline" || field === "upgradeSurvivorBaselines")
+    ) {
+      continue;
+    }
+    if (!isDeepStrictEqual(retained[field], current[field])) {
+      return releaseFieldMismatch(field, retained[field], current[field]);
+    }
+  }
+  if (
+    allowValidationBaselineChange &&
+    !isDeepStrictEqual(retained.upgradeSurvivorBaselines, current.upgradeSurvivorBaselines) &&
+    !isDeepStrictEqual(baselinePreparationRecipes(retained), baselinePreparationRecipes(current))
+  ) {
+    return releaseFieldMismatch(
+      "upgradeSurvivorBaselines (preparation recipes)",
+      retained.upgradeSurvivorBaselines,
+      current.upgradeSurvivorBaselines,
+    );
+  }
+  return undefined;
+}
+
+export function releaseFieldMismatch(field, retained, requested) {
+  return (
+    field +
+    " differs: retained=" +
+    (JSON.stringify(retained) ?? "<absent>") +
+    ", requested=" +
+    (JSON.stringify(requested) ?? "<absent>")
+  );
 }
 
 export function candidateRequestSha256(value) {

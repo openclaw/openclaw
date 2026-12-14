@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  retainedCandidateArtifactMismatch,
   validateFullReleaseCandidateBinding,
   validateFullReleaseCandidateRequest,
   validateRecordedFullReleaseCandidateRequest,
@@ -1628,12 +1629,20 @@ function validateCandidatePlanBinding(plan, expectedCandidateRequest) {
   }
   if (plan.candidate !== null) {
     const candidate = validateFullReleaseCandidateBinding(plan.candidate);
+    const retained = retainedPublicationArtifactSource(plan);
+    const producerRequest = {
+      ...request,
+      toolingSha: retained?.workflow.sha ?? request.toolingSha,
+    };
+    const mismatch = plan.publicationArtifactSource
+      ? retainedCandidateArtifactMismatch(candidate.request, producerRequest, true)
+      : undefined;
+    if (mismatch) {
+      throw new Error("Selected publication artifact source: " + mismatch);
+    }
     if (
-      JSON.stringify(candidate.request) !==
-        JSON.stringify({
-          ...request,
-          toolingSha: retainedPublicationArtifactSource(plan)?.workflow.sha ?? request.toolingSha,
-        }) ||
+      (!plan.publicationArtifactSource &&
+        JSON.stringify(candidate.request) !== JSON.stringify(producerRequest)) ||
       (Object.hasOwn(plan, "targetVersion") && plan.targetVersion !== candidate.package.version)
     ) {
       throw new Error("release candidate binding request differs from the execution plan");

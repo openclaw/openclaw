@@ -11,6 +11,7 @@ import { selectPublicationArtifactSource } from "../../scripts/full-release-arti
 import { buildFullReleaseCandidateBinding } from "../../scripts/full-release-candidate-contract.mjs";
 import {
   buildReleaseExecutionPlanArtifact,
+  qualificationChildDispatchInputs,
   validateReleaseExecutionPlanArtifact,
   releaseExecutionPlanSha256,
   releaseChildSpec,
@@ -1467,6 +1468,7 @@ function selectionFixture(
     workloadChanged?: boolean;
     preflightFirst?: boolean;
     bothNpmExecuted?: boolean;
+    changedBaseline?: boolean;
   } = {},
 ) {
   const retained = publicationReuseFixture(false, true);
@@ -1487,6 +1489,17 @@ function selectionFixture(
     candidateVersion: "2026.8.1",
     releaseProfile: "stable",
     publicationArtifactSource: { runId: "51", runAttempt: 1 },
+    qualificationBaselines: options.changedBaseline
+      ? {
+          upgradeBaseline: "openclaw@2026.7.35",
+          upgradeSurvivorBaselines: [
+            "openclaw@2026.6.34",
+            "openclaw@2026.7.8",
+            "openclaw@2026.7.9",
+            "openclaw@2026.7.35",
+          ],
+        }
+      : undefined,
   });
   const request = f.plan.candidateRequest;
   const candidate = fullReleaseCandidateManifestFixture({
@@ -1756,14 +1769,14 @@ function selectionFixture(
     TARGET_SHA: f.c,
     PARENT_WORKFLOW_SHA: current.q,
     SOURCE_ADMISSION_JSON: JSON.stringify(current.source),
-    CANDIDATE_REQUEST_JSON: JSON.stringify({ ...candidate.request, toolingSha: current.q }),
+    CANDIDATE_REQUEST_JSON: JSON.stringify(current.plan.candidateRequest),
     RELEASE_TAG: "v" + candidate.package.version,
   };
   return { f, current, client, env, candidate, archives, artifacts, qualified };
 }
 
-async function selectedPublicationFixture(preflightFirst = false) {
-  const { f, current, client, env } = selectionFixture({ preflightFirst });
+async function selectedPublicationFixture(preflightFirst = false, changedBaseline = false) {
+  const { f, current, client, env } = selectionFixture({ preflightFirst, changedBaseline });
   const selected = await selectPublicationArtifactSource(
     { runId: "51", runAttempt: 1 },
     env,
@@ -2115,8 +2128,17 @@ describe("explicit publication artifact selection", () => {
     expect(selected.outputs.publication_artifacts_reused).toBe("true");
     expect(client.verifyRetainedPublicationArtifacts).toHaveBeenCalledOnce();
   });
-  it("seals and authenticates historical bytes through final verification and publication", async () => {
-    const { f, current, client, selected, finalClient } = await selectedPublicationFixture();
+  it.each([false, true])("retains bytes (baseline %s)", async (changedBaseline) => {
+    const { f, current, client, selected, finalClient } = await selectedPublicationFixture(
+      false,
+      changedBaseline,
+    );
+    if (changedBaseline) {
+      expect(current.plan.candidateRequest.upgradeBaseline).not.toBe(
+        selected.candidate.request.upgradeBaseline,
+      );
+      expect(current.plan.candidateRequest.upgradeBaseline).toBe("openclaw@2026.7.35");
+    }
     const options = {
       repository: current.repository,
       runId: current.runId,
@@ -2146,6 +2168,47 @@ describe("explicit publication artifact selection", () => {
       finalClient.downloadArtifactArchive = downloadArchive;
     }
     expect(evidence.current.conclusion).toBe("success");
+    if (changedBaseline) {
+      const admission = current.client.verifyQualificationAdmission({
+        descriptor: current.source.qualificationAdmission,
+        repository: current.repository,
+        candidateSha: current.c,
+        qualificationSha: current.q,
+        workflowRef: current.branch,
+        inputs: current.plan.qualificationInputs,
+      });
+      for (const role of ["normalCi", "pluginPrereleaseCandidate", "releaseChecksCandidate"]) {
+        const childInputs = qualificationChildDispatchInputs(
+          role,
+          admission,
+          selected.candidate,
+          readFileSync(".github/workflows/" + releaseChildSpec(role).workflow, "utf8"),
+          readFileSync(".github/workflows/full-release-validation.yml", "utf8"),
+        );
+        expect(JSON.parse(childInputs.qualification_baselines_json).upgradeBaseline).toBe(
+          "openclaw@2026.7.35",
+        );
+      }
+      await expect(
+        validateReleaseRunEvidence(
+          {
+            ...options,
+            reuseRequest: {
+              targetSha: current.c,
+              releaseProfile: current.manifest.releaseProfile,
+              runReleaseSoak: current.manifest.runReleaseSoak,
+              validationInputs: {
+                ...current.manifest.validationInputs,
+                qualificationBaselinesJson: f.manifest.validationInputs.qualificationBaselinesJson,
+              },
+            },
+          },
+          finalClient,
+        ),
+      ).rejects.toThrow(
+        'upgradeBaseline differs: retained="openclaw@2026.7.35", requested="openclaw@2026.7.9"',
+      );
+    }
     expect(client.verifyRetainedPublicationArtifacts).toHaveBeenLastCalledWith(
       expect.anything(),
       expect.objectContaining({ RELEASE_TAG: "v" + selected.candidate.package.version }),
@@ -2177,16 +2240,18 @@ describe("explicit publication artifact selection", () => {
       "historical producers",
     );
   });
-  it("rejects changed candidate workload inputs", async () => {
+  it("rejects changed candidate preparation inputs with both effective values", async () => {
     const { client, env, candidate } = selectionFixture();
     env.CANDIDATE_REQUEST_JSON = JSON.stringify({
       ...candidate.request,
       toolingSha: env.PARENT_WORKFLOW_SHA,
-      releaseSoak: !candidate.request.releaseSoak,
+      sharedImagePolicy: "existing-only",
     });
     await expect(
       selectPublicationArtifactSource({ runId: "51", runAttempt: 1 }, env, client),
-    ).rejects.toThrow("admitted workload inputs");
+    ).rejects.toThrow(
+      'sharedImagePolicy differs: retained="no-push-artifact", requested="existing-only"',
+    );
     expect(client.verifyRetainedPublicationArtifacts).not.toHaveBeenCalled();
   });
   it.each([

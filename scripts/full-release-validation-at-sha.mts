@@ -25,6 +25,8 @@ import { checkCandidateNotesCoverage } from "./check-release-notes-range.mts";
 import {
   buildFullReleaseCandidateRequest,
   type FullReleaseCandidateRequest,
+  releaseFieldMismatch,
+  retainedCandidateArtifactMismatch,
   validateFullReleaseCandidateBinding,
 } from "./full-release-candidate-contract.mjs";
 import {
@@ -65,7 +67,10 @@ import {
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
 import { manifestContextFromEnvironment } from "./lib/full-release-manifest.mjs";
-import { npmPreparationJobName } from "./lib/full-release-publication-inputs.mjs";
+import {
+  npmPreparationJobName,
+  publicationSelectionMismatch,
+} from "./lib/full-release-publication-inputs.mjs";
 import { execPlainGh, plainGhAuthenticatedEnv } from "./lib/plain-gh.mjs";
 import {
   validateCandidateChangelog,
@@ -1278,6 +1283,7 @@ async function findPublicationArtifactSource(
   request: FullReleaseCandidateRequest,
   targetContextRef: string,
   publicationSelection: PublicationSelection,
+  allowValidationBaselineChange: boolean,
 ) {
   const { createReleaseEvidenceClient } = await import("./release-ci-summary.mjs");
   const { witnessedRun } = await import("./lib/full-release-publication-artifacts.mjs");
@@ -1325,9 +1331,7 @@ async function findPublicationArtifactSource(
       source.runId !== runId ||
       source.repository !== REPOSITORY ||
       source.validationPurpose !== "publish" ||
-      source.candidateSha !== request.targetSha ||
-      source.targetContextRef !== targetContextRef ||
-      !isDeepStrictEqual(source.publicationSelection, publicationSelection)
+      source.candidateSha !== request.targetSha
     ) {
       continue;
     }
@@ -1348,8 +1352,17 @@ async function findPublicationArtifactSource(
       continue;
     }
     const candidate = validateFullReleaseCandidateBinding(plan.candidate);
-    // Match the hosted selector's complete request; Q may differ.
-    if (!isDeepStrictEqual({ ...candidate.request, toolingSha: request.toolingSha }, request)) {
+    const mismatch =
+      (source.targetContextRef !== targetContextRef
+        ? releaseFieldMismatch("targetContextRef", source.targetContextRef, targetContextRef)
+        : publicationSelectionMismatch(source.publicationSelection, publicationSelection)) ??
+      retainedCandidateArtifactMismatch(
+        candidate.request,
+        { ...request, toolingSha: candidate.request.toolingSha },
+        allowValidationBaselineChange,
+      );
+    if (mismatch) {
+      console.warn(`Skipping publication artifact source ${runId}: ${mismatch}`);
       continue;
     }
     // Gate success can outlive the child receipts. Check the original dispatches
@@ -2770,6 +2783,21 @@ async function main() {
         }),
         targetContextRef,
         publicationIntent.publicationSelection,
+        Boolean(
+          admissionWorkflowSha &&
+          runStatus(
+            "git",
+            [
+              "grep",
+              "-Fq",
+              "retainedCandidateArtifactMismatch(",
+              admissionWorkflowSha,
+              "--",
+              "scripts/full-release-validation-policy.mjs",
+            ],
+            { stdio: ["ignore", "pipe", "pipe"] },
+          ).status === 0,
+        ),
       );
       if (source) {
         aggregatePreview = preview(!args.dryRun) ?? null;

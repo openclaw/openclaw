@@ -113,6 +113,12 @@ export function buildFullReleaseCandidateBinding(input: {
   manifest: FullReleaseCandidateRecord;
 }): RecordedFullReleaseCandidateBinding;
 export function canonicalFullReleaseCandidateRequestJson(value: unknown): string;
+export function retainedCandidateArtifactMismatch(
+  recorded: unknown,
+  requested: unknown,
+  allowValidationBaselineChange: boolean,
+): string | undefined;
+export function releaseFieldMismatch(field: string, retained: unknown, requested: unknown): string;
 export function candidateRequestSha256(value: unknown): string;
 export function fullReleaseCandidateArtifactName(requestSha256: string): string;
 export function validateFullReleaseCandidateRequest(value: unknown): FullReleaseCandidateRequest;

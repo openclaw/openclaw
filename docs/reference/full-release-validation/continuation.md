@@ -69,6 +69,13 @@ including in dry-run. GitHub still authenticates the selected bytes
 and receipts. An explicit `publication_artifact_source_json` takes precedence;
 an empty value opts out without disabling ordinary evidence reuse.
 
+A changed upgrade baseline can retain the original bytes when the survivor
+scenarios still require the same preparation recipes. The new admission,
+execution plan, and affected child checks use the new baselines; the original
+producer receipt is not rewritten or treated as evidence for those checks.
+Changes to packaging or publication identity still reject the source. The
+lookup reports the mismatching field and both effective values.
+
 A stable final retry with a compatible final producer keeps those bytes
 instead of reusing beta product evidence and rebuilding final artifacts.
 To prefer ordinary beta-to-final evidence lookup on that retry, pass an empty pin.
