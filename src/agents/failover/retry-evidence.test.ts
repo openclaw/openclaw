@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { classifyFailoverSignal } from "./classify.js";
 import {
   classifyRateLimitWindow,
   hasOrganizationTpmRateLimitEvidence,
   resolveRetryAfterMs,
+  shouldRetryFailoverSignal,
 } from "./retry-evidence.js";
 
 const NOW_MS = Date.parse("2015-10-21T07:27:00.000Z");
@@ -13,6 +15,20 @@ const expectDelay = (message: string, expected: number | undefined, errorBody?: 
 const tpm = "429 Rate limit reached for gpt in organization org-synthetic on tokens per min (TPM)";
 const retryInfo = (retryDelay: string, type = "RetryInfo") => ({
   error: { details: [{ retryDelay, "@type": `type.googleapis.com/google.rpc.${type}` }] },
+});
+
+it.each(
+  [
+    "OpenAI Responses stream ended before a terminal response event",
+    "Responses stream closed before a terminal response event",
+    "Returned HTTP 200 with an empty stream",
+    "Connection closed before any response event",
+  ].flatMap((message) => [message, `${message}; request ID: req_stream`]),
+)("keeps incomplete Responses streams eligible for transient recovery: %s", (message) => {
+  const signal = { message };
+  const classification = classifyFailoverSignal(signal);
+  expect(classification).toMatchObject({ kind: "reason", reason: "timeout" });
+  expect(shouldRetryFailoverSignal({ classification, signal })).toBe(true);
 });
 
 describe("resolveRetryAfterMs", () => {

@@ -1,3 +1,4 @@
+import { RETRY_AFTER_TEXT_RE, parseRetryAfterTextSeconds } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -100,9 +101,8 @@ export function appendProviderFailureDetail(
     ? "Provider reported a failure without error details."
     : plain
         .replace(/^Error Code [^:]+:\s*/iu, "")
-        .replace(
-          /\b(?:please\s+)?(?:try again|retry)\s+(?:in|after)\s+~?\d+(?:\.\d+)?\s*(?:milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b[.!]?/giu,
-          "",
+        .replace(new RegExp(RETRY_AFTER_TEXT_RE, "gi"), (instruction, delay: string) =>
+          parseRetryAfterTextSeconds(delay.trim()) !== undefined ? "" : instruction,
         )
         .trim();
   const code =

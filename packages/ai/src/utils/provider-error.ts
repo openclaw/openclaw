@@ -239,8 +239,8 @@ export function projectProviderError(
         })}`;
         if (message.length <= 4096) {
           projection.errorMessage = message;
-          return projection;
         }
+        return projection;
       }
       suffixes.push(`; request ID: ${requestId}`);
     }

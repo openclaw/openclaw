@@ -219,13 +219,26 @@ describe("provider failures in configured shared rooms", () => {
       }
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
       const returned = result.runResult.payloads;
+      if (ctx === dm) {
+        expect(returned).toHaveLength(siblings.length);
+        siblings.forEach((sibling, index) => expect(returned?.[index]).toBe(sibling));
+        expect(terminal.text).toBe(originalText);
+        expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
+        expect(result.terminalFailurePayload).toMatchObject({ isError: true });
+        expect(result.terminalFailurePayload?.text).toContain("Provider detail: external/");
+        expect(result.terminalFailurePayload?.text).toContain("HTTP 500");
+        expect(result.terminalFailurePayload?.text?.replaceAll("\\", "")).toContain(
+          "private-account upstream failure",
+        );
+        return;
+      }
       expect(returned).toHaveLength(siblings.length + 1);
       siblings.forEach((sibling, index) => expect(returned?.[index]).toBe(sibling));
       expect(warning.text).toBe("⚠️ Tool returned HTTP 503");
       const notice = returned?.at(-1);
       expect(notice).toBe(terminal);
       expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
-      if (ctx === room || ctx === dm) {
+      if (ctx === room) {
         expect(notice?.text).toBe(originalText);
         return;
       }

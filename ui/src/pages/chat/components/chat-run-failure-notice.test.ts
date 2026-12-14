@@ -144,6 +144,14 @@ it("preserves a saved rate-limit model name before the catalog is available", ()
   expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
 });
 
+it("loads a pre-diagnostic saved failure summary without new metadata", () => {
+  drawNotice(failure("OpenClaw couldn't finish this reply"));
+  expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
+  expect(part("description")?.textContent).toBeUndefined();
+  expect(container.textContent).not.toContain("Provider detail:");
+  expect(container.textContent).not.toContain("undefined");
+});
+
 it.each(
   ["openai", "fixture-proxy"].flatMap((provider) => [
     {

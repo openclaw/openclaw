@@ -296,6 +296,25 @@ it("still forwards provider-authored usage-limit guidance", () => {
   ).toBe(`⚠️ ${hint}`);
 });
 describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (provider) => {
+  it.each(["1 day", "0.5 days", "1 msec", "Infinity milliseconds"])(
+    "does not repeat timed retry advice after recovery is disabled: %s",
+    (delay) => {
+      const payload = knownReply(
+        new FailoverError("Rate-limit recovery is disabled", {
+          provider,
+          model: "fixture",
+          reason: "rate_limit",
+          status: 429,
+          rateLimitRetriesExhausted: 0,
+          rawError: `429 rate limit exceeded. Please retry in ${delay}.`,
+        }),
+      );
+      expect(payload?.text).toMatch(/rate.limit recovery is disabled|is rate-limited/iu);
+      expect(payload?.text).toContain("rate limit exceeded");
+      expect(payload?.text?.split("\n\nProvider detail: ")[1]).not.toContain(delay);
+    },
+  );
+
   it.each([{}, { Provider: "cron", Surface: "cron" }, { ChatType: "group" }])(
     "does not disclose provider diagnostics without a confirmed direct audience: %j",
     (sessionCtx) => {

@@ -62,7 +62,7 @@ export function isProviderRequestSizeCeilingError(errorMessage?: string): boolea
 }
 
 export const INCOMPLETE_ASSISTANT_STREAM_RE =
-  /^(?:[\w -]*stream ended (?:before (?:message_?stop|(?:a )?terminal (?:finish reason|response event|event))|without (?:a terminal )?finish[_ ]reason|with an incomplete frame)|Responses stream ended with unresolved tool calls)[.!]?$/i;
+  /^(?:[\w -]*stream (?:ended|closed) (?:before (?:message_?stop|(?:a )?terminal (?:finish reason|response event|event))|without (?:a terminal )?finish[_ ]reason|with an incomplete frame)|Responses stream ended with unresolved tool calls|Returned HTTP 2\d{2} with an empty stream|Connection closed before any response event)[.!]?(?:; request ID: [\w.:-]{1,128})?$/i;
 export const MALFORMED_SSE_MESSAGE_RE =
   /^Error reading response: malformed server-sent event JSON\.$/i;
 export const TERMINATED_TRANSPORT_MESSAGE_RE = /^terminated$/i;

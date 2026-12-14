@@ -131,6 +131,20 @@ describe("projectProviderError", () => {
     expect(projectProviderError(error).errorMessage).toBe(error.message);
   });
 
+  it("preserves a valid structured envelope when adding the request ID would exceed the bound", () => {
+    const body = { error: { code: "model_not_found", message: "x".repeat(3980) } };
+    const message = `400: ${JSON.stringify(body)}`;
+    expect(message.length).toBeLessThan(4096);
+    const projection = projectProviderError(
+      Object.assign(new Error(message), {
+        status: 400,
+        headers: new Headers({ "x-request-id": "r".repeat(128) }),
+      }),
+    );
+    expect(projection.errorMessage.length).toBeLessThanOrEqual(4096);
+    expect(JSON.parse(projection.errorMessage.slice(5))).toMatchObject(body);
+  });
+
   it("does not invoke request ID or header accessors", () => {
     const error = new Error("Provider unavailable");
     const getter = () => {
