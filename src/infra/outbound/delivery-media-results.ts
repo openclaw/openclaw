@@ -18,6 +18,7 @@ export type RoutedDeliveryEvidence = {
   caption?: "missing" | "rejected";
   captionPages?: readonly (DeliveryPlacementEvidence | "unknown")[];
   captionRemainder?: string;
+  embeddedCaption?: { prefix: string; rest: string };
 };
 
 export const mediaResultsByOutcome = new WeakMap<
@@ -53,9 +54,14 @@ export function resolveMediaReceipt(params: {
   threadId?: string | number | null;
   mediaProgress: NonNullable<ChannelPartialDeliveryError["deliveryResult"]["mediaProgress"]>;
   fileCount: number;
+  caption?: string;
   priorMedia?: readonly MediaSendResult[];
 }):
-  | { media: MediaSendResult[]; captionPages?: RoutedDeliveryEvidence["captionPages"] }
+  | {
+      media: MediaSendResult[];
+      captionPages?: RoutedDeliveryEvidence["captionPages"];
+      embeddedCaption?: RoutedDeliveryEvidence["embeddedCaption"];
+    }
   | undefined {
   const { channel, receipt, progress, placement, threadId, priorMedia } = params;
   const { accepted, attempted, replaced = 0 } = params.mediaProgress;
@@ -142,11 +148,24 @@ export function resolveMediaReceipt(params: {
   if (!placement.targets.length && !placement.threads.length) {
     return { media: Array.from({ length: accepted }, () => placement), captionPages };
   }
-  const files = receipt.parts.filter((part) => part.kind === "media");
+  const files = receipt.parts.filter((part) => part.kind === "media" || part.kind === "voice");
+  const firstFile = files[0];
+  const caption = params.caption;
+  let embeddedCaption: RoutedDeliveryEvidence["embeddedCaption"];
+  if (firstFile && caption && pages.length && !replaced && files.length === accepted) {
+    for (const report of reports.get(firstFile.platformMessageId) ?? []) {
+      const chunk =
+        "content" in report && typeof report.content === "string" ? report.content : undefined;
+      if (chunk && chunk.length < caption.length && caption.startsWith(chunk)) {
+        embeddedCaption = { prefix: chunk, rest: caption.slice(chunk.length).trimStart() };
+        break;
+      }
+    }
+  }
   const media = Array.from({ length: accepted }, (_, index): MediaSendResult => {
     const part = files[index];
     const local = files.length === accepted && part ? observe(part) : "unknown";
     return local === "unknown" ? "rejected" : local;
   });
-  return { media, captionPages };
+  return { media, captionPages, embeddedCaption };
 }

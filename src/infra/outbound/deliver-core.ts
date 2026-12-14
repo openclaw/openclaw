@@ -369,6 +369,7 @@ export async function deliverOutboundPayloadsCore(
     let textOnly = false;
     let caption: "missing" | "rejected" | undefined;
     let captionRemainder: string | undefined;
+    let embeddedCaption: RoutedDeliveryEvidence["embeddedCaption"];
     let captionPages: RoutedDeliveryEvidence["captionPages"];
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
     const recordPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
@@ -390,6 +391,7 @@ export async function deliverOutboundPayloadsCore(
           caption,
           captionRemainder,
           captionPages,
+          embeddedCaption,
         });
       }
       payloadOutcomes.push(recordedOutcome);
@@ -607,9 +609,11 @@ export async function deliverOutboundPayloadsCore(
                     threadId: preparedTarget.threadId,
                     mediaProgress: { accepted: 1, attempted: 1 },
                     fileCount: 1,
+                    caption: unit.caption,
                   })
                 : undefined;
             captionPages ??= resolved?.captionPages;
+            embeddedCaption ??= resolved?.embeddedCaption;
             mediaResults.push(
               !recorded && delivery.outcome === "not_sent" && results.length === resultIndex
                 ? undefined
@@ -701,12 +705,13 @@ export async function deliverOutboundPayloadsCore(
             content &&
             mediaProgress &&
             mediaProgress.accepted + (mediaProgress.replaced ?? 0) === mediaProgress.attempted &&
-            receipt?.parts.some((part) => part.kind === "text") &&
-            payloadSummary.text.startsWith(content) &&
-            content.length < payloadSummary.text.length
+            receipt?.parts.length &&
+            content !== payloadSummary.text
           ) {
             caption = "missing";
-            captionRemainder = payloadSummary.text.slice(content.length);
+            if (payloadSummary.text.startsWith(content)) {
+              captionRemainder = payloadSummary.text.slice(content.length);
+            }
           }
           if (mediaProgress && receipt?.parts.length) {
             const { accepted, attempted, replaced = 0 } = mediaProgress;
@@ -719,6 +724,7 @@ export async function deliverOutboundPayloadsCore(
               mediaProgress,
               fileCount: payloadSummary.mediaUrls.length,
               priorMedia: mediaResults,
+              caption: payloadSummary.text,
             });
             if (resolved) {
               if (permanent && accepted + replaced === attempted) {
@@ -732,6 +738,7 @@ export async function deliverOutboundPayloadsCore(
                 mediaResults.unshift(...Array<MediaSendResult>(replaced).fill("rejected"));
               }
               captionPages = resolved.captionPages;
+              embeddedCaption = resolved.embeddedCaption;
               if (permanent) {
                 while (mediaResults.length < attempted) {
                   mediaResults.push("rejected");

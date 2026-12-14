@@ -373,6 +373,8 @@ when initialization must finish before the child runs.
     For channels that accept both current top-level DM keys and legacy nested keys, use the helpers from `plugin-sdk/channel-config-helpers`: `resolveChannelDmAccess`, `resolveChannelDmPolicy`, `resolveChannelDmAllowFrom`, and `normalizeChannelDmPolicy` keep account-local values ahead of inherited root values. Pair the same resolver with doctor repair through `normalizeLegacyDmAliases` so runtime and migration read the same contract.
     Native approval and owner-delivery adapters use `resolveCommandOwnerEntries({ cfg, channelId, accountId })` from the same subpath before their channel-specific ID normalization. It filters account-qualified `commands.ownerAllowFrom` selectors and preserves existing global selector syntax; it is a configuration projection, not a turn admission. Channels with server-local IDs can use `collectAccountCommandOwnerWarnings({ cfg, channelId, accountIds })` in Doctor to report ambiguous multi-account global grants without changing them.
 
+    For equivalent forms of a native identity, `commands.resolveOwnerComparisonKey` can return an additional, namespaced equality key for a configured command owner or sender. Return no key unless the input’s identity type is known. This key is not used to format config, resolve destinations, or grant ownership from the channel allowlist.
+
     The scoped, top-level, and hybrid config adapter builders read allowlists and
     default targets from the account returned by `resolveAccount`. To use a
     different, lightweight account shape for these read-only accessors, provide
@@ -1090,7 +1092,8 @@ A permanent refusal can block retry of the whole group.
 
 Record each accepted message in `receipt.parts`.
 
-- Use `kind: "media"` for each file and `kind: "text"` for each separate caption
+- Use `kind: "media"` for a file or `kind: "voice"` for a native voice note.
+  Use `kind: "text"` for each separate caption
   page. Keep the provider's order. Set `index` to the zero-based position among
   **all** parts. A photo, a caption page, and a second photo have indexes 0, 1,
   and 2.
@@ -1109,6 +1112,10 @@ For example, if the receipt places the file here and its separate caption
 elsewhere, only the caption needs a retry. This also applies to a single
 `sendMedia` request that returns a compound receipt before a later file fails,
 or one that throws a partial-delivery error with valid `mediaProgress`.
+
+If a file event carries the beginning of a caption, report that chunk as the
+event's `content` in the delivery progress callback. OpenClaw can retry that
+prefix when the file went elsewhere and every continuation reached the chat.
 
 OpenClaw checks each caption page separately. If the receipt reports rooms or
 threads, a page missing that information has unknown placement. A different

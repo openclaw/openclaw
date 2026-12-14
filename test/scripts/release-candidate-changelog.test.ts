@@ -134,6 +134,52 @@ describe("candidate publication changelog scope", () => {
     publish(f.commit());
   });
 
+  it("publishes from a shallow checkout when the audited ancestor is beyond the first fetch", () => {
+    const f = createFixture();
+    const audited = f.targetSha;
+    for (let i = 0; i < 97; i++) {
+      f.git("commit", "--allow-empty", "-qm", "release history " + i);
+    }
+    f.writeSelected(clean, clean, false, audited);
+    const target = f.commit();
+    const shallow = tempDirs.make("openclaw-publisher-notes-");
+    const git = fixtureGit(shallow, "Release Fixture", "release-fixture@example.com", true);
+    f.git("config", "uploadpack.allowFilter", "true");
+    git("init", "-q", "--initial-branch=main");
+    git("remote", "add", "origin", pathToFileURL(f.root).href);
+    git("fetch", "--no-tags", "--depth=1", "origin", target);
+    git("update-ref", "--no-deref", "HEAD", target);
+    const args = [
+      resolve("scripts/check-release-notes-range.mts"),
+      "v" + version,
+      target,
+      "example/project",
+      f.root,
+    ];
+    const run = (...options: string[]) =>
+      spawnSync(process.execPath, [...args, ...options], { cwd: shallow, encoding: "utf8" });
+    expect(run().status).toBe(1);
+    expect(git("rev-list", "--count", "HEAD")).toBe("1");
+    const result = run("--deepen-from-origin");
+    expect(result.status, result.stderr).toBe(0);
+    expect(git("rev-list", "--count", audited + "..HEAD")).toBe("98");
+  });
+
+  it("rejects an available audited commit outside the release history in publication fetch mode", () => {
+    const f = createFixture();
+    const unrelated = f.git("commit-tree", "HEAD^{tree}", "-m", "different history");
+    f.writeSelected(clean, clean, false, unrelated);
+    expect(() =>
+      checkFinalReleaseNotes({
+        rootDir: f.root,
+        repository: "example/project",
+        tag: "v" + version,
+        targetSha: f.commit(),
+        deepenFromOrigin: true,
+      }),
+    ).toThrow("The release notes need an audited record on the final release's history.");
+  });
+
   it("publishes test and prose changes without dismissing changes to the same shipped code", () => {
     const f = createFixture();
     const path = "src/reply.ts";

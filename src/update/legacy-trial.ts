@@ -109,10 +109,9 @@ export async function captureLegacyTrial(
 export async function disarmLegacyTrial(
   root: string | null,
   buildId: string | null,
-  captured?: LegacyTrial,
+  trial: LegacyTrial,
 ): Promise<LegacyTrialReceipt | undefined> {
-  const trial = captured ?? (await captureLegacyTrial(root, buildId));
-  if (!root || !trial || trial.buildId !== buildId) {
+  if (!root || trial.buildId !== buildId) {
     return undefined;
   }
   const prefix = resolvePrefix();
