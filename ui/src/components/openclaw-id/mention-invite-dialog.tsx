@@ -83,20 +83,17 @@ export function showMentionInviteDialog(params: {
       let emailInput: HTMLInputElement | undefined;
       let closeButton: HTMLButtonElement | undefined;
       let retryButton: HTMLButtonElement | undefined;
-      let completionButton: HTMLButtonElement | undefined;
+      let mentionButton: HTMLButtonElement | undefined;
+      const completionButton = () => (mentionButton?.isConnected ? mentionButton : closeButton);
       const inviteLink = createInviteLinkState(
         () => created()?.invite,
         error,
-        () => completionButton ?? closeButton,
+        completionButton,
         () => link()?.invites,
       );
       let peopleCurrent: (() => boolean) | undefined;
-      const shareable = () =>
-        ownerBrowser() &&
-        !peopleState() &&
-        peopleCurrent?.() &&
-        created()?.invite.publication === "ready" &&
-        !inviteLink.ended();
+      const ready = () => ownerBrowser() === true && created()?.invite.publication === "ready";
+      const shareable = () => ready() && !peopleState() && peopleCurrent?.() && !inviteLink.ended();
       const guardCopy = nativeListener(
         "click",
         (event) => {
@@ -212,7 +209,7 @@ export function showMentionInviteDialog(params: {
         setBusy(false);
         onSettled(() => {
           if (document.activeElement === document.body && (retryButton || inviteLink.ended())) {
-            (completionButton ?? (retryButton?.isConnected ? retryButton : closeButton))?.focus();
+            (retryButton?.isConnected ? retryButton : completionButton())?.focus();
           }
         });
       };
@@ -385,7 +382,7 @@ export function showMentionInviteDialog(params: {
                       class="ocid-access__link-copy"
                       ref={elementRef((row) => () => {
                         if (!modal.settled && row.contains(document.activeElement)) {
-                          completionButton?.focus();
+                          completionButton()?.focus();
                         }
                       })}
                     >
@@ -414,17 +411,16 @@ export function showMentionInviteDialog(params: {
                   <openclaw-modal-actions>
                     <Show
                       when={
-                        !ownerBrowser() ||
-                        made().invite.publication !== "ready" ||
-                        (made().person &&
-                          (peopleState() ||
-                            inviteLink.ended() ||
-                            document.activeElement === closeButton))
+                        !ready() ||
+                        !made().person ||
+                        peopleState() ||
+                        inviteLink.ended() ||
+                        document.activeElement === closeButton
                       }
                     >
                       <button
                         type="button"
-                        class="btn"
+                        class={["btn", { primary: ready() && !made().person }]}
                         ref={(element) => (closeButton = element)}
                         onClick={() => modal.finish(undefined)}
                       >
@@ -453,14 +449,14 @@ export function showMentionInviteDialog(params: {
                         {t("common.retry")}
                       </button>
                     </Show>
-                    <Show when={ownerBrowser() && made().invite.publication === "ready"}>
+                    <Show when={ready() && made().person}>
                       <button
                         type="button"
                         class="btn primary"
-                        ref={(element) => (completionButton = element)}
+                        ref={(element) => (mentionButton = element)}
                         onClick={() => modal.finish(made().person)}
                       >
-                        {made().person ? t("chat.mentions.inviteMention") : t("common.close")}
+                        {t("chat.mentions.inviteMention")}
                       </button>
                     </Show>
                   </openclaw-modal-actions>
