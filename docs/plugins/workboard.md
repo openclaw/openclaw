@@ -702,10 +702,12 @@ An archived worker session is a separate pre-claim refusal: dispatch also
 attempts to write recovery guidance to the card's worker log, without using a
 retry. Restore the worker session to continue it.
 
-If a worker cannot be started after a card is claimed, Workboard blocks the
-card, clears the claim, records the run-start failure, and appends a worker
-log line - visible in the Control UI, CLI JSON, agent tools, and card
-diagnostics.
+If a worker fails to start after Workboard claims the card, check `startFailures`
+in that dispatch's JSON output for the reason. If Workboard records the block,
+it clears the claim and saves the reason in the card comments. To read the error
+for a blocked attempt later, reopen the card, select **Details**, and find the
+attempt under **Technical details**. This failure does not add a separate
+worker-log entry.
 
 ### Entry points
 

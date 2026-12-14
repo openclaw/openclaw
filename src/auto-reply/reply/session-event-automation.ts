@@ -277,6 +277,7 @@ export async function settleSessionEventTurn(params: {
       agentId: params.agentId,
       jobId: automation.job.id,
       runStartedAt: automation.job.state.runningAtMs ?? params.runStartedAt,
+      idempotencyKey: `cron-current-completion:${runId}`,
       turn,
       conversation: { sessionKey: params.sessionKey },
       displayOnly: true,
