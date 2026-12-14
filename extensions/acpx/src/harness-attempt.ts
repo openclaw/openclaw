@@ -910,7 +910,10 @@ export async function runAcpHarnessAttempt(params: {
     const fixedText = [instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR);
     // The switch cap also bounds the attachment text restored for that history.
     const textAllowanceBytes = Math.min(
-      promptByteRoom - Buffer.byteLength(fixedText) - separatorBytes - Buffer.byteLength(CONTEXT_HEADER),
+      promptByteRoom -
+        Buffer.byteLength(fixedText) -
+        separatorBytes -
+        Buffer.byteLength(CONTEXT_HEADER),
       switched?.maxBytes ?? Number.POSITIVE_INFINITY,
     );
     const textAllowanceTokens =

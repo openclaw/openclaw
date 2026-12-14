@@ -906,7 +906,7 @@ export function selectNativeSwitchHistory(params: {
   const cap = handoffMaxBytes(params.contextTokens ?? DEFAULT_CONTEXT_TOKENS, transcriptMaxBytes);
   const { messageBytes } = params;
   let kept = Infinity;
-  for (let maxBytes = cap; ; ) {
+  for (let maxBytes = cap; ;) {
     const view = selectSwitchView({
       messages: params.messages,
       pendingStart: params.messages.length,
@@ -928,7 +928,11 @@ export function selectNativeSwitchHistory(params: {
       ? view.messages.reduce((sum, message) => sum + messageBytes(message), 0) - cap
       : 0;
     if (over <= 0 || view.messages.length >= kept) {
-      return { messages: view.messages, maxBytes: cap, ...(view.record && { record: view.record }) };
+      return {
+        messages: view.messages,
+        maxBytes: cap,
+        ...(view.record && { record: view.record }),
+      };
     }
     kept = view.messages.length;
     maxBytes -= over;
