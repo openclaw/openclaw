@@ -778,7 +778,7 @@ export async function prepareUpdate(params: {
         const selected = () => fs.realpath(slot).catch(() => null);
         try {
           await verifyServingRelease(serving);
-          if (rebuilt === (await selected())) await fs.unlink(slot);
+          await (rebuilt === (await selected()) ? fs.unlink(slot) : undefined);
         } catch {}
         if (rebuilt !== (await selected())) {
           await discardBuild(rollbackRoot);

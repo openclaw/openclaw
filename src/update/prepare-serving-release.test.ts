@@ -805,13 +805,14 @@ describe("preparing the selected Git release", () => {
       };
       const legacySlot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
       if (invoker === "nested retry") {
-        const symlink = fs.symlink;
+        const rename = fs.rename;
         const failure = vi
-          .spyOn(fs, "symlink")
-          .mockImplementation((target, link, type) =>
-            path.dirname(link) === path.dirname(legacySlot)
+          .spyOn(fs, "rename")
+          .mockImplementation((source, destination) =>
+            destination === legacySlot &&
+            path.basename(source).startsWith(".openclaw.release-link-")
               ? Promise.reject(new Error("The legacy release link could not be replaced"))
-              : symlink(target, link, type),
+              : rename(source, destination),
           );
         try {
           expect((await prepare()).status).toBe("failed");
