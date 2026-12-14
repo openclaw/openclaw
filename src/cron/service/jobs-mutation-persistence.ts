@@ -88,15 +88,15 @@ function resolveWatcherSourceMatch(
     return "replacement";
   }
   const bothDirect = before.directGatewayCapture === true && after.directGatewayCapture === true;
-  const scopedDelivery = deliveryOnly && after.directGatewayCapture && before.source.snapshot.grant;
+  const directDelivery = deliveryOnly && after.directGatewayCapture;
   const sameGrant =
-    bothDirect || scopedDelivery
+    bothDirect || directDelivery
       ? isDeepStrictEqual(watcherGrantSnapshot(before.source), watcherGrantSnapshot(after.source))
       : isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
   if (sameGrant && (intervalEdit || bothDirect)) {
     return "same";
   }
-  if (scopedDelivery && sameGrant) {
+  if (directDelivery && sameGrant && before.source.snapshot.grant) {
     return "retry-only";
   }
   return after.directGatewayCapture &&

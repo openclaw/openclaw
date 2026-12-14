@@ -905,11 +905,11 @@ describe("cron trigger evaluation", () => {
     expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
   });
 
-  function directBrowserSource(requestHost: string, grantGeneration = "device") {
+  function browserSource(requestHost: string, scoped: boolean, grantGeneration = "device") {
     return {
       ...gatewaySource,
       snapshot: operatorRecoverySnapshotFixture("owner", grantGeneration, {
-        grant: grantedSource.snapshot.grant,
+        grant: scoped ? grantedSource.snapshot.grant : null,
         sourceIngress: "control-ui",
         authPolicy: {
           generation: "",
@@ -923,7 +923,8 @@ describe("cron trigger evaluation", () => {
   }
 
   const deliveryCases = [
-    { label: "ok", direct: undefined, scoped: false, status: "ok", armed: false },
+    { label: "legacy ok", direct: undefined, scoped: false, status: "ok", armed: false },
+    { label: "legacy error", direct: undefined, scoped: false, status: "error", armed: true },
     { label: "unknown", direct: undefined, scoped: false, status: "unknown", armed: true },
     { label: "error", direct: true, scoped: true, status: "error", armed: true },
     { label: "host change", direct: true, scoped: true, status: "ok", armed: false },
@@ -934,14 +935,12 @@ describe("cron trigger evaluation", () => {
   ] as const;
   it.each(deliveryCases)("delivery on $label", async ({ label, direct, scoped, status, armed }) => {
     const reset = Date.now() + 3_600_000;
-    const operatorSource = direct
-      ? directBrowserSource("first.example")
-      : scoped
-        ? grantedSource
-        : gatewaySource;
-    const renewed = direct
-      ? directBrowserSource("second.example", label === "new grant" ? "changed" : "device")
-      : operatorSource;
+    const operatorSource = browserSource("first.example", scoped);
+    const renewed = browserSource(
+      "second.example",
+      scoped,
+      label === "new grant" ? "changed" : "device",
+    );
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob: async ({ job }) => {
