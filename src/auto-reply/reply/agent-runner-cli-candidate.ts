@@ -414,6 +414,7 @@ export async function runCliFallbackCandidate(
               turn.followupRun.run.runtimePolicySessionKey ?? turn.runtimePolicySessionKey,
             agentId: turn.followupRun.run.agentId,
             jobId: turn.followupRun.run.scheduledAutomation?.job.id,
+            assertCurrent: turn.followupRun.run.scheduledAutomation?.assertCurrent,
             onExecutionStarted: turn.followupRun.run.scheduledAutomation
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,

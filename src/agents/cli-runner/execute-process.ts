@@ -346,7 +346,8 @@ export async function executeCliProcess(params: {
       model: context.modelId,
       backend: context.backendResolved.id,
     });
-  const onLaunch = runParams.jobId ? signalSpawn : undefined;
+  const onLaunch = runParams.beforePrompt ? signalSpawn : undefined;
+  const assertLaunchCurrent = onLaunch ? runParams.assertCurrent : undefined;
   if (!onLaunch) {
     signalSpawn();
   }
@@ -404,6 +405,7 @@ export async function executeCliProcess(params: {
         context,
         execute: (request) => {
           request.abortSignal?.throwIfAborted();
+          assertLaunchCurrent?.();
           onLaunch?.();
           return execute(request);
         },
@@ -502,6 +504,7 @@ export async function executeCliProcess(params: {
             prepareTargetSpawn: context.preparedBackend.prepareCredentialUse,
             prepareInput: params.stdin ? context.preparedBackend.prepareCredentialUse : undefined,
             onInputSubmitted: onLaunch,
+            assertCurrent: assertLaunchCurrent,
             runId: runParams.runId,
             scopeKey,
             replaceExistingScope: Boolean(params.useResume && scopeKey),

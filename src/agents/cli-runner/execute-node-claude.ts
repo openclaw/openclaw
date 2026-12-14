@@ -181,6 +181,7 @@ export async function executeNodeClaudeRun(params: {
         return hardTimeoutResult();
       }
       return await invokeNodeClaudeCliRun({
+        assertCurrent: params.onDispatch ? contextParams.assertCurrent : undefined,
         onDispatchReady: approval ? undefined : params.onDispatch,
         nodeId: params.nodePlacement.nodeId,
         argv: params.executionArgs,

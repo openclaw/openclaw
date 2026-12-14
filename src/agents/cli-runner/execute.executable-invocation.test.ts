@@ -132,6 +132,7 @@ it.each([
   const context = buildPreparedCliRunContext({ backend: { command } });
   const events: string[] = [];
   context.params.jobId = "scheduled";
+  context.params.beforePrompt = vi.fn(async () => {});
   if (mode === "stopped") {
     const operation = createReplyOperation({
       sessionKey: "agent:main:stopped-plugin",
