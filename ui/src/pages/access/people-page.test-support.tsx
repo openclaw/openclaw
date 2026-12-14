@@ -9,6 +9,14 @@ import type { Invite, MemberRecoveryUse, StatusResult } from "./types.ts";
 
 export const disposers: Array<() => void> = [];
 
+export function disposePages() {
+  disposers
+    .splice(0)
+    .toReversed()
+    .forEach((dispose) => dispose());
+  document.body.replaceChildren();
+}
+
 export const pendingInvite: Invite = {
   inviteId: "inv-1",
   label: "member@example.test",

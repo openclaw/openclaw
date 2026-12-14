@@ -122,10 +122,8 @@ export function createDiscoveryClient(params: {
         signal,
         waitSeconds * 1000 + REQUEST_DEADLINE_MS,
       ),
-    ackMail: (clawId: string, cursor: string, incorrectEmail: string[] = []) => {
-      const query = new URLSearchParams(incorrectEmail.map((id) => ["incorrect_email", id]));
-      return call<void>("ackMail", { claw_id: clawId }, { cursor }, query.size ? `?${query}` : "");
-    },
+    ackMail: (clawId: string, cursor: string) =>
+      call<void>("ackMail", { claw_id: clawId }, { cursor }),
     unlinkClaw: (unlink: SignedStatement<"ClawUnlink">) =>
       call<UnlinkClawResponse>("unlinkClaw", { claw_id: unlink.body.claw_id }, { unlink }),
     sendOwnerNotice: (clawId: string, payload: Extract<MailboxPayload, { kind: "notice" }>) =>

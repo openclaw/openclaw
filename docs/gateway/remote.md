@@ -54,17 +54,20 @@ Gateway. Older versions can acknowledge delivery without saving a wrong-email
 refusal. The upgraded Worker returns HTTP 503 for a signed `incorrect_email`
 acknowledgment until the mailbox can save the refusal.
 
-Upgrade the configured OpenClaw ID issuer, apply its database migrations, and
-configure its trusted Discovery service. With a saved test invitation, confirm
-that the issuer returns HTTP 204 for a Gateway-signed
+Upgrade the OpenClaw ID issuer, apply its D1 migrations through `0005`, and
+set `DISCOVERY_URL` to the trusted Discovery service. With a saved test invitation,
+confirm that the issuer returns HTTP 204 for a Gateway-signed
 `PUT /invite-recipients/<claw-id>` only after it durably stores the replacement
 recipient snapshot.
 
-Then upgrade the Gateway. Wait for it to backfill saved invitations before
-updating the loader. Send a test redemption to the Gateway with a different
-verified email address. Check that the sending browser shows **Incorrect email**
-instead of waiting for approval. Confirm that the invited person can still
-request access with the original link.
+Upgrade the Gateway and verify that it publishes the saved invitations before
+updating the loader. Publishing recipients alone does not report wrong emails.
+The Gateway must also send signed wrong-email results, and the loader must read
+them from Discovery. Send a test redemption to the Gateway with a different
+verified email address. A refusal before sign-in does not test this path.
+Check that the sending browser shows **Incorrect email** instead of waiting for
+approval. Confirm that the invited person can still request access with the
+original link.
 
 The snapshot contains the signed invitation audience and expiry, indexed by the
 invite ID and proof-key hash. It does not contain the link secret or redemption

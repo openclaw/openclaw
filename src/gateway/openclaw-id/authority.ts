@@ -732,9 +732,6 @@ export function createOpenClawIdAuthority(
         }
         if (current) {
           const next = { ...current, discovery: { ...current.discovery, ...update } };
-          if (!next.discovery.pending_mailbox_ack) {
-            delete next.discovery.pending_mailbox_ack;
-          }
           const discoveredOwnerId = next.discovery.owner_account_id;
           if (
             !next.owner_profile ||

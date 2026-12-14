@@ -7,6 +7,7 @@ import { InviteForm } from "./invite-form.tsx";
 import { createPeopleMotion } from "./people-motion.ts";
 import {
   button,
+  disposePages,
   disposers,
   linked,
   mountPage,
@@ -30,11 +31,7 @@ vi.mock("./owner-signing.ts", () => ({
 
 describe("Access page", () => {
   afterEach(() => {
-    disposers
-      .splice(0)
-      .toReversed()
-      .forEach((dispose) => dispose());
-    document.body.replaceChildren();
+    disposePages();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });

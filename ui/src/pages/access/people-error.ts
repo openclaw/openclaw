@@ -47,8 +47,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   invite_not_pending:
     "This request is no longer waiting for approval. Refresh this page to see its status.",
   invite_unknown: "This invitation is no longer available. Refresh this page to see its status.",
-  invite_publication_pending:
-    "Your invitation was saved, but the link isn’t ready yet. Select Retry to finish setting up the same link.",
+  invite_publication_pending: "Your invitation was saved, but the link isn’t ready yet.",
   invite_registration_unconfirmed: `Could not confirm whether the invitation was saved. ${RETRY_INVITE}`,
   invite_used: `${INVITE_USED} Refresh this page to see its status.`,
   target_mismatch:
@@ -123,7 +122,11 @@ export function inviteGuidance(
 ): PeopleError {
   const code =
     publication === "pending" ? "invite_publication_pending" : "invite_registration_unconfirmed";
-  return { message: MESSAGES[code]!, diagnostic: diagnosticText(undefined, code, redact) };
+  const message =
+    publication === "pending"
+      ? `${MESSAGES[code]} Select Retry to finish setting up the same link.`
+      : MESSAGES[code]!;
+  return { message, diagnostic: diagnosticText(undefined, code, redact) };
 }
 
 export function peopleError(

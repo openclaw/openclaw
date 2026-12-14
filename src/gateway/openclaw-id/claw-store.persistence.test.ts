@@ -15,7 +15,7 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import * as stateWriter from "../../state/openclaw-state-worker-store.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
-import { fullClaw, id, NOW } from "./claw-store.test-support.js";
+import { fullClaw } from "./claw-store.test-support.js";
 import { stageGatewayKey } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
@@ -30,10 +30,6 @@ it("saves an escaped full-capacity claw and restores every section after reopeni
 }) => {
   state.applyEnv();
   const record = fullClaw();
-  record.discovery.pending_mailbox_ack = {
-    cursor: "100",
-    incorrectEmail: Array.from({ length: 100 }, (_, n) => ({ id: id(n), expiresAt: NOW + n })),
-  };
   await writeStoredClaw(record);
   await closeOpenClawStateDatabaseAsync();
   expect(await readStoredClaw()).toMatchObject(record);

@@ -4,6 +4,7 @@ import { render } from "@solidjs/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   button,
+  disposePages,
   disposers,
   hostFor,
   linked,
@@ -23,11 +24,7 @@ vi.mock("./owner-signing.ts", () => ({
 
 describe("Access page recovery history", () => {
   afterEach(() => {
-    disposers
-      .splice(0)
-      .toReversed()
-      .forEach((dispose) => dispose());
-    document.body.replaceChildren();
+    disposePages();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });

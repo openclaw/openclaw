@@ -2,11 +2,15 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import type { PeopleError } from "./people-error.ts";
 
-export function OperationError(props: { error?: PeopleError | null; children?: JSX.Element }) {
+export function OperationError(props: {
+  error?: PeopleError | null;
+  page?: boolean;
+  children?: JSX.Element;
+}) {
   return (
     <Show when={props.error} keyed>
       {(failure) => (
-        <div class="ocid-access__error callout danger" role="alert">
+        <div class={["ocid-access__error", { "callout danger": props.page }]} role="alert">
           <p>{failure.message}</p>
           {props.children}
           <Show when={failure.diagnostic}>

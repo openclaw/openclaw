@@ -409,32 +409,6 @@ describe("OpenClaw ID tunnel API", () => {
         proof_key: bytesToBase64url(invite.proofKey),
       }),
     ).toEqual({ status: 200, body: { status: "applied", seq: 1 } });
-    const publication = {
-      claw_id: claw.clawId,
-      invite_id: invite.inviteId,
-      secret_hash: invite.cap.body.secret_hash,
-    };
-    expect(await call(claw.w1, "POST", "invite-publication", publication)).toEqual({
-      status: 200,
-      body: { status: "ready" },
-    });
-    const member = formatIrohEndpointKey(randomBytes(32));
-    expect(
-      await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: "publication-member",
-          role: "operator",
-          peer_keys: [member],
-          invite_id: null,
-        }),
-        "tunnel",
-      ),
-    ).toMatchObject({ ok: true });
-    expect(await call(member, "POST", "invite-publication", publication)).toMatchObject({
-      status: 403,
-      body: { error: { code: "not_owner" } },
-    });
     const view = await call(claw.w1, "GET", "membership");
     expect(view.body.invites).toEqual([
       expect.objectContaining({ inviteId: invite.inviteId, status: "open", role: "viewer" }),

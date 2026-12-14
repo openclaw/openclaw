@@ -92,26 +92,10 @@ it("rejects undefined and unusable invite roles before submission", async () => 
   };
   const request = vi.fn();
   await expect(
-    createInvite(
-      request,
-      link,
-      "person@example.test",
-      "deleted",
-      false,
-      undefined,
-      "wss://gateway.example.test",
-    ),
+    createInvite(request, link, "person@example.test", "deleted", false),
   ).rejects.toMatchObject({ code: "role_undefined" });
   await expect(
-    createInvite(
-      request,
-      link,
-      "person@example.test",
-      "Research Team",
-      false,
-      undefined,
-      "wss://gateway.example.test",
-    ),
+    createInvite(request, link, "person@example.test", "Research Team", false),
   ).rejects.toMatchObject({ code: "role_invalid" });
   expect(request).not.toHaveBeenCalled();
 });

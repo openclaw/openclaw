@@ -2,7 +2,6 @@ import type { UsersMentionableParams, UsersMentionableResult } from "@openclaw/g
 import { createStore } from "solid-js";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
-import type { ApplicationContext } from "../../../app/context.ts";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { MAX_HUMAN_MENTIONS } from "../../../lib/chat/human-mentions.ts";
@@ -15,7 +14,7 @@ export type HumanMentionDirectory = {
   ownerKey: string;
   params: UsersMentionableParams;
   inviteAccessAvailable?: boolean;
-  inviteContext?: ApplicationContext;
+  inviteNew?: boolean;
   members?: readonly { identityId: string }[];
 };
 
@@ -143,7 +142,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       directory?.client === next?.client &&
       directory?.ownerKey === next?.ownerKey &&
       directory?.inviteAccessAvailable === next?.inviteAccessAvailable &&
-      directory?.inviteContext === next?.inviteContext &&
+      directory?.inviteNew === next?.inviteNew &&
       JSON.stringify(directory?.params) === JSON.stringify(next?.params)
     );
   }
@@ -301,7 +300,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
 
   function canInviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
     return (
-      directory?.inviteContext !== undefined &&
+      directory?.inviteNew === true &&
       draft.search?.kind === "ready" &&
       host.getMentions().length < MAX_HUMAN_MENTIONS
     );
@@ -355,14 +354,14 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
         ? null
         : state.search.result.users[state.index]
           ? paneDomId(paneId, `mention-option-${state.index}`)
-          : directory?.inviteContext && state.index === state.search.result.users.length
+          : directory?.inviteNew && state.index === state.search.result.users.length
             ? paneDomId(paneId, "mention-option-invite")
             : null,
     activeLabel: () =>
       state.search?.kind !== "ready"
         ? ""
         : (state.search.result.users[state.index]?.displayName ??
-          (directory?.inviteContext && state.index === state.search.result.users.length
+          (directory?.inviteNew && state.index === state.search.result.users.length
             ? t("chat.mentions.inviteNew")
             : "")),
     inviteNew: (host: HumanMentionMenuHost) => setState((draft) => engine?.inviteNew(draft, host)),

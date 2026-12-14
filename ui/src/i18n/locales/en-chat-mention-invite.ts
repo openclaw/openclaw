@@ -18,9 +18,8 @@ const catalog = {
       inviteAnyway: "Create a new link anyway",
       inviteCreated: "Invite link for {email}",
       inviteCopy: "Copy link",
-      inviteRetry: "Retry invitation for {email}",
       inviteShare:
-        "Send this link privately. Anyone with it can request access, but only you can approve them. It expires {date}.",
+        "Send this link privately. Anyone with it can request access, but only you can approve them. It expires in 7 days.",
       inviteMention: "Mention them",
       inviteNotMentionable:
         "The invite is ready, but they can't be mentioned in this conversation. Their role or this conversation doesn't allow invited people.",

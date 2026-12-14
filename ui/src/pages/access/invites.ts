@@ -63,8 +63,8 @@ export async function createInvite(
   email: string,
   role: MemberRole,
   confirmedAdmin: boolean,
-  profile: { existingProfileId: string } | { placeholder: true } | undefined,
-  gatewayUrl: string,
+  profile?: { existingProfileId: string } | { placeholder: true },
+  gatewayUrl?: string,
 ): Promise<CreatedInvite> {
   requireDefinedRole(link, role, confirmedAdmin);
   const now = Math.floor(Date.now() / 1000);
@@ -96,7 +96,7 @@ export async function createInvite(
     expiresAt: now + PENDING_REDEMPTION_TTL_SECONDS,
     publication: "ready",
     registration: Object.freeze({
-      gatewayUrl,
+      gatewayUrl: gatewayUrl ?? "",
       clawId: link.clawId ?? "",
       rootPub: link.rootPub ?? "",
       hostname: link.hostname ?? "",
@@ -125,6 +125,9 @@ async function submitPreparedInvite(
       ...(registered?.profileId ? { profileId: registered.profileId } : {}),
     };
   } catch (error) {
+    if (!invite.registration.gatewayUrl) {
+      throw error;
+    }
     const code = peopleErrorCode(error);
     if (code === "invite_publication_pending") {
       return { ...invite, publication: "pending" };

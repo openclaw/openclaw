@@ -25,7 +25,7 @@ export function InviteForm(props: {
   invites?: Invite[];
   error?: PeopleError | null;
   existingProfiles?: ExistingProfile[];
-  isCurrent: (invite: CreatedInvite) => boolean;
+  isCurrent: (invite: CreatedInvite) => boolean | undefined;
   onRetry: (invite: CreatedInvite) => Promise<CreatedInvite | undefined>;
   onReset?: () => void;
   onCreate: (
@@ -86,8 +86,10 @@ export function InviteForm(props: {
       );
     }
   };
+  const canCopy = (invite: CreatedInvite) =>
+    invite.publication === "ready" && props.isCurrent(invite);
   const copy = async (invite: CreatedInvite) => {
-    if (!link.canUse() || !props.isCurrent(invite)) {
+    if (!link.canUse() || !canCopy(invite)) {
       return;
     }
     try {
@@ -266,9 +268,9 @@ export function InviteForm(props: {
               >
                 Invite someone
               </button>
-              <Show when={!link.ended()}>
+              <Show when={!link.ended() && canCopy(made) !== undefined}>
                 <Show
-                  when={made.publication === "ready" && props.isCurrent(made)}
+                  when={canCopy(made)}
                   fallback={
                     <div class="ocid-access__link">
                       <div class="ocid-access__actions" ref={elementRef(link.restoreOnRemoval)}>
@@ -315,7 +317,7 @@ export function InviteForm(props: {
         <Show when={!created()}>
           <SandboxRoleNotice roles={props.roles} setup={props.sandboxSetup} />
         </Show>
-        <OperationError error={link.ended() ?? props.error} />
+        <OperationError error={link.ended() ?? props.error} page />
       </div>
       <p class="ocid-access__hint" id="ocid-access-role-hint">
         Invites cannot grant owner access. Connected services keep their own permissions.

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { signMembershipChange } from "./owner-signing.ts";
-import { peopleError } from "./people-error.ts";
+import { inviteGuidance, peopleError } from "./people-error.ts";
 
 const unchanged = (text: string) => text;
 const refusal = (code: string, message = "raw authority detail") =>
@@ -87,7 +87,10 @@ describe("People error copy", () => {
   });
 
   it("keeps issuer guidance in the details of a saved invitation", () => {
-    const error = peopleError({ code: "invite_publication_pending" }, "update", unchanged);
+    const error = inviteGuidance("pending", unchanged);
+    const generic = peopleError({ code: "invite_publication_pending" }, "update", unchanged);
+    expect(generic.message).toMatch(/saved.*ready/i);
+    expect(generic.message).not.toContain("Retry");
     expect(error.message).toContain("same link");
     expect(error.message).not.toMatch(/issuer|Gateway|operator/i);
     expect(error.diagnostic).toContain("OpenClaw ID issuer");

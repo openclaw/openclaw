@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import { afterAll, expect, onTestFinished, vi } from "vitest";
 import {
@@ -22,6 +23,11 @@ import {
   type MembershipTarget,
   type StatementSigner,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+  readRequestText,
+} from "../../../test/helpers/gateway-integration-fixtures.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import { serializePluginStoreJson } from "../../plugin-state/plugin-store-validation.js";
@@ -224,6 +230,25 @@ export async function linkedClaw(
 }
 
 export type LinkedClaw = Awaited<ReturnType<typeof linkedClaw>>;
+
+export async function inviteIssuer(status: (body: string) => number | Promise<number> = () => 204) {
+  const requests: { body: string; signature: string | null; path: string }[] = [];
+  const issuer = createServer((request, response) => {
+    void readRequestText(request)
+      .then(async (body) => {
+        requests.push({
+          body,
+          signature: request.headers["openclaw-signature"]?.toString() ?? null,
+          path: request.url ?? "",
+        });
+        response.writeHead(await status(body)).end();
+      })
+      .catch(() => response.destroy());
+  });
+  const issuerUrl = (await listenLoopback(issuer)) + "/api/auth";
+  onTestFinished(() => closeHttpServer(issuer));
+  return { config: { enabled: true, issuerUrl }, requests };
+}
 
 export function acknowledgedInviteIssuer(): GatewayOpenClawIdConfig {
   const issuerUrl = "https://issuer.example.test/api/auth";

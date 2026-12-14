@@ -646,6 +646,10 @@
   overflow-wrap: anywhere;
 }
 
+.ocid-access__error:not(.callout) {
+  color: var(--danger);
+}
+
 .ocid-access__person > .ocid-access__error,
 .ocid-access__row-error > .ocid-access__error {
   margin-top: var(--space-2);

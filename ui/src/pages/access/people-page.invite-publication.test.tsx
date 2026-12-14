@@ -10,7 +10,7 @@ import {
 import { createInvite, retryInvitePublication } from "./invites.ts";
 import {
   button,
-  disposers,
+  disposePages,
   linked,
   mountPage,
   pendingInvite,
@@ -36,11 +36,7 @@ const pending = () =>
   });
 
 afterEach(() => {
-  disposers
-    .splice(0)
-    .toReversed()
-    .forEach((dispose) => dispose());
-  document.body.replaceChildren();
+  disposePages();
   vi.restoreAllMocks();
 });
 
@@ -113,20 +109,25 @@ it("retries only publication for the original invite URL", async () => {
   ).rejects.toMatchObject({ message: "Owner required", details: { code: "not_owner" } });
 });
 
+async function unconfirmedInvite(profile?: { placeholder: true }) {
+  const request = vi.fn().mockRejectedValueOnce(new Error("gateway closed before its response"));
+  const link = linked().link;
+  const prepared = await createInvite(
+    request,
+    link,
+    "friend@example.test",
+    "viewer",
+    false,
+    profile,
+    gatewayUrl,
+  );
+  return { request, link, prepared };
+}
+
 it.each([true, false])(
   "reconciles a lost registration response without a new invite (saved=%s)",
   async (saved) => {
-    const request = vi.fn().mockRejectedValueOnce(new Error("gateway closed before its response"));
-    const link = linked().link;
-    const prepared = await createInvite(
-      request,
-      link,
-      "friend@example.test",
-      "viewer",
-      false,
-      { placeholder: true },
-      gatewayUrl,
-    );
+    const { request, link, prepared } = await unconfirmedInvite({ placeholder: true });
     expect(prepared.publication).toBe("unconfirmed");
     const original = request.mock.calls[0];
     request.mockResolvedValueOnce({
@@ -159,17 +160,7 @@ it.each([true, false])(
 );
 
 it("does not resend a missing invitation after its role gains administrator access", async () => {
-  const request = vi.fn().mockRejectedValueOnce(new Error("gateway closed"));
-  const link = linked().link;
-  const prepared = await createInvite(
-    request,
-    link,
-    "friend@example.test",
-    "viewer",
-    false,
-    undefined,
-    gatewayUrl,
-  );
+  const { request, prepared } = await unconfirmedInvite();
   request.mockResolvedValueOnce({ status: "missing" });
   const changed = linked({
     roles: [
@@ -258,6 +249,17 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
   expect(authority).toHaveLength(4);
   expect(authority.filter((call) => call.action === "register_invite")).toHaveLength(1);
+  failRefresh = true;
+  connect(false);
+  connect(true);
+  flush();
+  expect(button(container, "Copy link")).toBeUndefined();
+  await vi.waitFor(() => expect(button(container, "Update list")).toBeDefined());
+  expect(container.querySelectorAll(".ocid-access__url").length).toBe(0);
+  expect(button(container, "Retry")).toBeUndefined();
+  button(container, "Update list")!.click();
+  await vi.waitFor(() => expect(button(container, "Copy link")).toBeDefined());
+  expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
   Object.assign(host.connection, { gatewayUrl: "wss://other.example.test" });
   connect(false);
   connect(true);

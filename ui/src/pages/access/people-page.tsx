@@ -69,7 +69,9 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const host = props.host;
   const [connection, setConnection] = createSignal({ ...host.connection });
   const motion = createPeopleMotion();
-  const [state, setState] = createSignal<StatusResult | null>(null);
+  const [state, setState] = createSignal<(StatusResult & { isCurrent: () => boolean }) | null>(
+    null,
+  );
   const [ownDevicePub, setOwnDevicePub] = createSignal<string | null>(null);
   const [fingerprints, setFingerprints] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [nowMs, setNowMs] = createSignal(Date.now());
@@ -117,7 +119,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
         setOwnDevicePub(own?.devicePub ?? null);
         setFingerprints(nextFingerprints);
         setNowMs(Date.now());
-        setState(next);
+        setState({ ...next, isCurrent });
         setReadError(null);
         if (refreshedError) {
           const previousError = refreshedError;
@@ -288,7 +290,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           Gateway are in Settings → Devices.
         </p>
       </header>
-      <OperationError error={latest(readError)}>
+      <OperationError error={latest(readError)} page>
         <Show when={latest(state)}>
           <button
             type="button"
@@ -365,10 +367,13 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       onReset={() =>
                         setError((failure) => (failure?.target === "invite" ? null : failure))
                       }
-                      isCurrent={(invite) =>
-                        latest(connection).connected &&
-                        matchesInviteTarget(invite, current().link, latest(connection).gatewayUrl)
-                      }
+                      isCurrent={(invite) => {
+                        const { connected, canAdmin, gatewayUrl } = latest(connection);
+                        if (!matchesInviteTarget(invite, current().link, gatewayUrl)) {
+                          return false;
+                        }
+                        return connected && canAdmin && current().isCurrent() ? true : undefined;
+                      }}
                       onCreate={(email, role: MemberRole, confirmedAdmin, existingProfileId) =>
                         run("invite", async (link, gateway, gatewayUrl) =>
                           retainInvite(

@@ -1,4 +1,3 @@
-import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   bytesToBase64url,
@@ -6,15 +5,11 @@ import {
   sha256,
   verifyDiscoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import {
-  closeHttpServer,
-  listenLoopback,
-  readRequestText,
-} from "../../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { loadGatewaySigner } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
 import {
+  inviteIssuer,
   linkedClaw,
   ownerInvite,
   redemptionMail,
@@ -49,32 +44,6 @@ async function invitedClaw() {
   return { claw, service, invite, log };
 }
 
-async function inviteIssuer(claw: LinkedClaw, status: () => number) {
-  const first = createDeferredCore<{ body: string; signature: string | null; path: string }>();
-  const requests: string[] = [];
-  const issuer = createServer((request, response) => {
-    void readRequestText(request)
-      .then((body) => {
-        requests.push(body);
-        first.resolve({
-          body,
-          signature: request.headers["openclaw-signature"]?.toString() ?? null,
-          path: request.url ?? "",
-        });
-        response.writeHead(status()).end();
-      })
-      .catch((error: unknown) => {
-        first.reject(error);
-        response.destroy();
-      });
-  });
-  const { service, log } = serviceFor(claw.authority, {
-    enabled: true,
-    issuerUrl: (await listenLoopback(issuer)) + "/api/auth",
-  });
-  return { service, log, issuer, requests, first };
-}
-
 describe("Gateway invites (spec section 6.3)", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -90,64 +59,61 @@ describe("Gateway invites (spec section 6.3)", () => {
   });
 
   it("waits for durable issuer acknowledgment of saved and newly committed invitations", async () => {
-    const { claw, invite: saved } = await invitedClaw();
+    const { claw, invite: saved, service: previous } = await invitedClaw();
+    await previous.stop();
     let responseStatus = 202;
-    const { service, issuer, requests, first } = await inviteIssuer(claw, () => responseStatus);
-    try {
-      await service.linkStatus();
-      const backfill = await first.promise;
-      expect(backfill.path).toBe("/invite-recipients/" + claw.clawId);
-      const digest = bytesToHex(await sha256(new TextEncoder().encode(backfill.body)));
-      expect(
-        await verifyDiscoveryRequest(
-          {
-            method: "GET",
-            path: "/v1/claws/" + claw.clawId + "/registration?invite_recipients=" + digest,
-            body: new Uint8Array(),
-          },
-          backfill.signature,
-          Math.floor(Date.now() / 1000),
-        ),
-      ).toEqual({ ok: true, keyid: claw.prep.k_gw });
-      expect(JSON.parse(backfill.body).recipients).toEqual({
-        [saved.inviteId + "." + saved.cap.body.secret_hash]: {
-          audience: { kind: "email", value: "bob@example.com" },
-          expires: saved.cap.body.expires_at,
+    const { config, requests } = await inviteIssuer(() => responseStatus);
+    const { service } = serviceFor(claw.authority, config);
+    await service.linkStatus();
+    const backfill = await vi.waitUntil(() => requests[0]);
+    expect(backfill.path).toBe("/invite-recipients/" + claw.clawId);
+    const digest = bytesToHex(await sha256(new TextEncoder().encode(backfill.body)));
+    expect(
+      await verifyDiscoveryRequest(
+        {
+          method: "GET",
+          path: "/v1/claws/" + claw.clawId + "/registration?invite_recipients=" + digest,
+          body: new Uint8Array(),
         },
-      });
-      const committed = [saved];
-      for (const status of [202, 503, 204]) {
-        responseStatus = status;
-        const invite = await ownerInvite(claw, { email: "person" + status + "@example.com" });
-        committed.push(invite);
-        expect(
-          await service.registerInvite("local_operator", {
-            cap: invite.cap,
-            proofKey: invite.proofKey,
-          }),
-        ).toMatchObject(
-          status === 204 ? { ok: true } : { ok: false, code: "invite_publication_pending" },
-        );
-        expect(claw.authority.current()?.authority?.invites[invite.inviteId]?.status).toBe("open");
-      }
-      expect(Object.keys(JSON.parse(requests.at(-1)!).recipients).toSorted()).toEqual(
-        committed.map((invite) => invite.inviteId + "." + invite.cap.body.secret_hash).toSorted(),
+        backfill.signature,
+        Math.floor(Date.now() / 1000),
+      ),
+    ).toEqual({ ok: true, keyid: claw.prep.k_gw });
+    expect(JSON.parse(backfill.body).recipients).toEqual({
+      [saved.inviteId + "." + saved.cap.body.secret_hash]: {
+        audience: { kind: "email", value: "bob@example.com" },
+        expires: saved.cap.body.expires_at,
+      },
+    });
+    const committed = [saved];
+    for (const status of [202, 503, 204]) {
+      responseStatus = status;
+      const invite = await ownerInvite(claw, { email: "person" + status + "@example.com" });
+      committed.push(invite);
+      expect(
+        await service.registerInvite("local_operator", {
+          cap: invite.cap,
+          proofKey: invite.proofKey,
+        }),
+      ).toMatchObject(
+        status === 204 ? { ok: true } : { ok: false, code: "invite_publication_pending" },
       );
-      expect((await redeem(claw, saved)).result).toMatchObject({ ok: true });
-      const denied = await claw.sign({ op: "deny_invite", invite_id: saved.inviteId });
-      expect(await service.submitStatement("tunnel", denied)).toMatchObject({ ok: true });
-      await vi.waitFor(() => {
-        expect(
-          Object.hasOwn(
-            JSON.parse(requests.at(-1)!).recipients,
-            saved.inviteId + "." + saved.cap.body.secret_hash,
-          ),
-        ).toBe(false);
-      });
-    } finally {
-      await service.stop();
-      await closeHttpServer(issuer);
+      expect(claw.authority.current()?.authority?.invites[invite.inviteId]?.status).toBe("open");
     }
+    expect(Object.keys(JSON.parse(requests.at(-1)!.body).recipients).toSorted()).toEqual(
+      committed.map((invite) => invite.inviteId + "." + invite.cap.body.secret_hash).toSorted(),
+    );
+    expect((await redeem(claw, saved)).result).toMatchObject({ ok: true });
+    const denied = await claw.sign({ op: "deny_invite", invite_id: saved.inviteId });
+    expect(await service.submitStatement("tunnel", denied)).toMatchObject({ ok: true });
+    await vi.waitFor(() => {
+      expect(
+        Object.hasOwn(
+          JSON.parse(requests.at(-1)!.body).recipients,
+          saved.inviteId + "." + saved.cap.body.secret_hash,
+        ),
+      ).toBe(false);
+    });
   });
 
   it.each(["open", "pending"])("withdraws an idle %s invitation at link expiry", async (status) => {
@@ -155,35 +121,31 @@ describe("Gateway invites (spec section 6.3)", () => {
     const claw = await linkedClaw();
     const invite = await ownerInvite(claw, { email: "bob@example.com", expiresIn: 2 });
     let responseStatus = 204;
-    const { service, log, issuer, requests } = await inviteIssuer(claw, () => responseStatus);
-    try {
-      expect(
-        await service.registerInvite("local_operator", {
-          cap: invite.cap,
-          proofKey: invite.proofKey,
-        }),
-      ).toMatchObject({ ok: true });
-      const saved = requests.length;
-      expect(Object.keys(JSON.parse(requests.at(-1)!).recipients)).toEqual([
-        invite.inviteId + "." + invite.cap.body.secret_hash,
-      ]);
-      if (status === "pending") {
-        expect((await redeem(claw, invite)).result).toMatchObject({ ok: true, status });
-        responseStatus = 503;
-      }
-      await vi.advanceTimersByTimeAsync(invite.cap.body.expires_at * 1000 - Date.now());
-      await vi.waitFor(() => expect(JSON.parse(requests.at(-1)!).recipients).toEqual({}));
-      if (status === "pending") {
-        await vi.waitFor(() => expect(log.warn).toHaveBeenCalled());
-        responseStatus = 204;
-        await vi.advanceTimersByTimeAsync(30_000);
-        await vi.waitFor(() => expect(requests).toHaveLength(saved + 2));
-        expect(JSON.parse(requests.at(-1)!).recipients).toEqual({});
-        expect((await service.linkStatus()).invites?.[0]?.status).toBe("pending");
-      }
-    } finally {
-      await service.stop();
-      await closeHttpServer(issuer);
+    const { config, requests } = await inviteIssuer(() => responseStatus);
+    const { service, log } = serviceFor(claw.authority, config);
+    expect(
+      await service.registerInvite("local_operator", {
+        cap: invite.cap,
+        proofKey: invite.proofKey,
+      }),
+    ).toMatchObject({ ok: true });
+    const saved = requests.length;
+    expect(Object.keys(JSON.parse(requests.at(-1)!.body).recipients)).toEqual([
+      invite.inviteId + "." + invite.cap.body.secret_hash,
+    ]);
+    if (status === "pending") {
+      expect((await redeem(claw, invite)).result).toMatchObject({ ok: true, status });
+      responseStatus = 503;
+    }
+    await vi.advanceTimersByTimeAsync(invite.cap.body.expires_at * 1000 - Date.now());
+    await vi.waitFor(() => expect(JSON.parse(requests.at(-1)!.body).recipients).toEqual({}));
+    if (status === "pending") {
+      await vi.waitFor(() => expect(log.warn).toHaveBeenCalled());
+      responseStatus = 204;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(requests).toHaveLength(saved + 2));
+      expect(JSON.parse(requests.at(-1)!.body).recipients).toEqual({});
+      expect((await service.linkStatus()).invites?.[0]?.status).toBe("pending");
     }
   });
 
@@ -191,98 +153,80 @@ describe("Gateway invites (spec section 6.3)", () => {
     const claw = await linkedClaw();
     const invite = await ownerInvite(claw, { email: "bob@example.com" });
     let available = false;
-    const send = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async () => new Response(null, { status: available ? 204 : 503 }));
-    const { service } = serviceFor(claw.authority, {
-      enabled: true,
-      issuerUrl: "https://issuer.example.test/api/auth",
-    });
+    const { config } = await inviteIssuer(() => (available ? 204 : 503));
+    const { service } = serviceFor(claw.authority, config);
     const registration = { cap: invite.cap, proofKey: invite.proofKey };
     const target = {
       clawId: claw.clawId,
       inviteId: invite.inviteId,
       secretHash: invite.cap.body.secret_hash,
     };
-    try {
-      expect(await service.retryInvitePublication(target, () => true)).toEqual({
-        ok: true,
-        status: "missing",
-      });
-      const [saved, retry] = await Promise.all([
-        service.registerInvite("local_operator", registration),
-        service.retryInvitePublication(target, () => true),
-      ]);
-      expect(saved).toMatchObject({ ok: false, code: "invite_publication_pending" });
-      expect(retry).toEqual({ ok: true, status: "pending" });
-      available = true;
-      expect(await service.retryInvitePublication(target, () => false)).toMatchObject({
-        ok: false,
-        code: "not_owner",
-      });
-      expect(
-        await service.retryInvitePublication({ ...target, clawId: "another-claw" }, () => true),
-      ).toMatchObject({ ok: false, code: "wrong_claw" });
-      expect(
-        await service.retryInvitePublication({ ...target, secretHash: "0".repeat(64) }, () => true),
-      ).toMatchObject({ ok: false, code: "invite_unknown" });
-      expect(await service.retryInvitePublication(target, () => true)).toEqual({
-        ok: true,
-        status: "ready",
-      });
-      expect(Object.keys(claw.authority.current()?.authority?.invites ?? {})).toEqual([
-        invite.inviteId,
-      ]);
-      expect(await service.registerInvite("local_operator", registration)).toMatchObject({
-        ok: false,
-        code: "invite_used",
-      });
-      expect((await redeem(claw, invite)).result).toMatchObject({ ok: true });
-      expect(await service.retryInvitePublication(target, () => true)).toMatchObject({
-        ok: false,
-        code: "invite_used",
-      });
-      expect(
-        await service.submitStatement(
-          "tunnel",
-          await claw.sign({ op: "deny_invite", invite_id: invite.inviteId }),
-        ),
-      ).toMatchObject({ ok: true });
-      expect(await service.retryInvitePublication(target, () => true)).toMatchObject({
-        ok: false,
-        code: "invite_used",
-      });
-    } finally {
-      await service.stop();
-      send.mockRestore();
-    }
+    expect(await service.retryInvitePublication(target, () => true)).toEqual({
+      ok: true,
+      status: "missing",
+    });
+    const [saved, retry] = await Promise.all([
+      service.registerInvite("local_operator", registration),
+      service.retryInvitePublication(target, () => true),
+    ]);
+    expect(saved).toMatchObject({ ok: false, code: "invite_publication_pending" });
+    expect(retry).toEqual({ ok: true, status: "pending" });
+    available = true;
+    expect(await service.retryInvitePublication(target, () => false)).toMatchObject({
+      ok: false,
+      code: "not_owner",
+    });
+    expect(
+      await service.retryInvitePublication({ ...target, clawId: "another-claw" }, () => true),
+    ).toMatchObject({ ok: false, code: "wrong_claw" });
+    expect(
+      await service.retryInvitePublication({ ...target, secretHash: "0".repeat(64) }, () => true),
+    ).toMatchObject({ ok: false, code: "invite_unknown" });
+    expect(await service.retryInvitePublication(target, () => true)).toEqual({
+      ok: true,
+      status: "ready",
+    });
+    expect(Object.keys(claw.authority.current()?.authority?.invites ?? {})).toEqual([
+      invite.inviteId,
+    ]);
+    expect(await service.registerInvite("local_operator", registration)).toMatchObject({
+      ok: false,
+      code: "invite_used",
+    });
+    expect((await redeem(claw, invite)).result).toMatchObject({ ok: true });
+    expect(await service.retryInvitePublication(target, () => true)).toMatchObject({
+      ok: false,
+      code: "invite_used",
+    });
+    expect(
+      await service.submitStatement(
+        "tunnel",
+        await claw.sign({ op: "deny_invite", invite_id: invite.inviteId }),
+      ),
+    ).toMatchObject({ ok: true });
+    expect(await service.retryInvitePublication(target, () => true)).toMatchObject({
+      ok: false,
+      code: "invite_used",
+    });
   });
 
   it("does not offer a new link that expired while the issuer accepted it", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const claw = await linkedClaw();
     const invite = await ownerInvite(claw, { email: "bob@example.com", expiresIn: 2 });
-    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
-      if (typeof init?.body === "string" && init.body.includes(invite.inviteId)) {
+    const { config } = await inviteIssuer((body) => {
+      if (body.includes(invite.inviteId)) {
         vi.setSystemTime(invite.cap.body.expires_at * 1000);
       }
-      return new Response(null, { status: 204 });
+      return 204;
     });
-    const { service } = serviceFor(claw.authority, {
-      enabled: true,
-      issuerUrl: "https://issuer.example.test/api/auth",
-    });
-    try {
-      expect(
-        await service.registerInvite("local_operator", {
-          cap: invite.cap,
-          proofKey: invite.proofKey,
-        }),
-      ).toMatchObject({ ok: false, code: "expired" });
-    } finally {
-      await service.stop();
-      send.mockRestore();
-    }
+    const { service } = serviceFor(claw.authority, config);
+    expect(
+      await service.registerInvite("local_operator", {
+        cap: invite.cap,
+        proofKey: invite.proofKey,
+      }),
+    ).toMatchObject({ ok: false, code: "expired" });
   });
 
   it("does not report a saved link ready after its claw is unlinked during publication", async () => {
@@ -291,18 +235,15 @@ describe("Gateway invites (spec section 6.3)", () => {
     const started = createDeferredCore();
     const release = createDeferredCore();
     let hold = false;
-    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    const { config } = await inviteIssuer(async () => {
       if (!hold) {
-        return new Response(null, { status: 503 });
+        return 503;
       }
       started.resolve();
       await release.promise;
-      return new Response(null, { status: 204 });
+      return 204;
     });
-    const { service } = serviceFor(claw.authority, {
-      enabled: true,
-      issuerUrl: "https://issuer.example.test/api/auth",
-    });
+    const { service } = serviceFor(claw.authority, config);
     try {
       await service.registerInvite("local_operator", {
         cap: invite.cap,
@@ -328,24 +269,18 @@ describe("Gateway invites (spec section 6.3)", () => {
       expect(await pending).toMatchObject({ ok: false, code: "wrong_claw" });
     } finally {
       release.resolve();
-      await service.stop();
-      send.mockRestore();
     }
   });
 
   it("automatically republishes a withdrawal after an unacknowledged issuer write", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const claw = await linkedClaw();
-    const requests: Request[] = [];
     let responseStatus = 204;
-    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-      requests.push(new Request(url, init));
-      return new Response(null, { status: responseStatus });
-    });
+    const { config, requests } = await inviteIssuer(() => responseStatus);
     const lifecycle = new AbortController();
     const publisher = createInviteRecipientPublisher({
       current: () => claw.authority.current(),
-      issuer: () => "https://issuer.example.test/api/auth",
+      issuer: () => config.issuerUrl,
       signer: () => loadGatewaySigner(claw.stateDir, claw.prep.k_gw),
       signal: () => lifecycle.signal,
       warn: () => {},
@@ -363,7 +298,7 @@ describe("Gateway invites (spec section 6.3)", () => {
       expect(await publisher.sync()).toBe(false);
       expect(
         Object.hasOwn(
-          (await requests.at(-1)!.clone().json()).recipients,
+          JSON.parse(requests.at(-1)!.body).recipients,
           invite.inviteId + "." + invite.cap.body.secret_hash,
         ),
       ).toBe(true);
@@ -372,13 +307,12 @@ describe("Gateway invites (spec section 6.3)", () => {
       expect(await claw.authority.submit(denied, "local_operator")).toMatchObject({ ok: true });
       responseStatus = 204;
       await vi.advanceTimersByTimeAsync(30_000);
-      await vi.waitFor(async () => {
-        expect((await requests.at(-1)!.clone().json()).recipients).toEqual({});
+      await vi.waitFor(() => {
+        expect(JSON.parse(requests.at(-1)!.body).recipients).toEqual({});
       });
     } finally {
       lifecycle.abort();
       publisher.stop();
-      send.mockRestore();
     }
   });
 

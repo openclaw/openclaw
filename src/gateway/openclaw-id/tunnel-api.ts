@@ -1,11 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
-import type { InvitePublicationResult, InvitePublicationTarget } from "./invite-profile.js";
-import {
-  decodeInviteProfile,
-  decodeInviteProofKey,
-  decodeInvitePublicationTarget,
-} from "./invites-view.js";
+import { decodeInviteProfile, decodeInviteProofKey } from "./invites-view.js";
 
 const TUNNEL_API_PREFIX = "/_openclaw-id/v1/";
 
@@ -21,10 +16,6 @@ export type TunnelApiOwner = {
     proofKey: Uint8Array;
     existingProfileId?: string;
   }) => Promise<AuthorityAccepted | AuthorityRefusal>;
-  retryInvitePublication: (
-    input: InvitePublicationTarget,
-    isOwner: () => boolean,
-  ) => Promise<InvitePublicationResult>;
   registerNodeInvite: (
     input: {
       cap: unknown;
@@ -36,13 +27,7 @@ export type TunnelApiOwner = {
   signOut: (peerKey: string) => Promise<boolean>;
 };
 
-type Route =
-  | "membership"
-  | "statements"
-  | "invites"
-  | "invite-publication"
-  | "node-invites"
-  | "signout";
+type Route = "membership" | "statements" | "invites" | "node-invites" | "signout";
 
 function refusalStatus(code: string): number {
   if (code === "malformed") {
@@ -101,7 +86,6 @@ function routeOf(url: string | undefined): Route | undefined {
   return name === "membership" ||
     name === "statements" ||
     name === "invites" ||
-    name === "invite-publication" ||
     name === "node-invites" ||
     name === "signout"
     ? name
@@ -173,24 +157,6 @@ export async function handleTunnelApiRequest(
       return;
     }
     await answerWrite(res, owner, await owner.submit(body.statement));
-    return;
-  }
-  if (route === "invite-publication") {
-    const input = decodeInvitePublicationTarget(body.claw_id, body.invite_id, body.secret_hash);
-    if ("ok" in input) {
-      sendError(res, refusalStatus(input.code), input.code, input.detail);
-      return;
-    }
-    const isOwner = await owner.prepareOwnerCheck(peerKey);
-    const result = await owner.retryInvitePublication(input, isOwner);
-    if (!result.ok) {
-      sendError(res, refusalStatus(result.code), result.code, result.detail);
-      return;
-    }
-    sendJson(res, 200, {
-      status: result.status,
-      ...(result.profileId ? { profileId: result.profileId } : {}),
-    });
     return;
   }
   const proofKey = decodeInviteProofKey(body.proof_key);
