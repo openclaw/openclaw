@@ -1,8 +1,13 @@
 import type { AccessHost } from "./access-host.ts";
 
-export function observePeople(host: AccessHost, read: (isCurrent: () => boolean) => Promise<void>) {
+export function observePeople(
+  host: AccessHost,
+  read: (isCurrent: () => boolean) => Promise<void>,
+  isConnected = () => host.connection.connected,
+  onInvalidate?: () => void,
+) {
   let disposed = false;
-  let connected = host.connection.connected;
+  let connected = isConnected();
   let generation = 0;
   let inFlight: Promise<void> | undefined;
   let pending = false;
@@ -26,7 +31,7 @@ export function observePeople(host: AccessHost, read: (isCurrent: () => boolean)
     const current = generation;
     const isCurrent = () => !disposed && !host.signal.aborted && current === generation;
     const request = read(isCurrent).finally(() => {
-      if (!isCurrent()) {
+      if (inFlight !== request) {
         return;
       }
       inFlight = undefined;
@@ -42,6 +47,10 @@ export function observePeople(host: AccessHost, read: (isCurrent: () => boolean)
     if (disposed || !connected || host.signal.aborted) {
       return;
     }
+    if (onInvalidate) {
+      generation += 1;
+      onInvalidate();
+    }
     pending = true;
     cancelTimer();
     timer = setTimeout(() => {
@@ -50,10 +59,11 @@ export function observePeople(host: AccessHost, read: (isCurrent: () => boolean)
     }, 250);
   });
   const stopConnection = host.subscribe(() => {
-    if (connected === host.connection.connected) {
+    const next = isConnected();
+    if (connected === next) {
       return;
     }
-    connected = host.connection.connected;
+    connected = next;
     generation += 1;
     inFlight = undefined;
     pending = false;

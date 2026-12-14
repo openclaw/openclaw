@@ -16,13 +16,11 @@ import {
   removeMember,
   retryInvitePublication,
   RoleClassificationChangedError,
-  type CreatedInvite,
 } from "./invites.ts";
 import { NodeSection } from "./node-section.tsx";
 import { createNodeInvite, decideNodeInvite, removeNode } from "./nodes.ts";
 import { signMembershipChange, thisOwnerDevice } from "./owner-signing.ts";
 import {
-  inviteGuidance,
   peopleError,
   type PeopleError,
   type PeopleErrorAction,
@@ -72,7 +70,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const [state, setState] = createSignal<(StatusResult & { isCurrent: () => boolean }) | null>(
     null,
   );
-  const [ownDevicePub, setOwnDevicePub] = createSignal<string | null>(null);
+  const [ownerDevice, setOwnerDevice] = createSignal<{ devicePub: string; verified: boolean }>();
   const [fingerprints, setFingerprints] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [nowMs, setNowMs] = createSignal(Date.now());
   const [busy, setBusy] = createSignal(false);
@@ -98,8 +96,12 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
               link: (await host.request<{ link: Link }>("openclawId.people", {})).link,
             }
           : summary;
+      let ownerError: PeopleError | undefined;
       const [own, nextFingerprints] = await Promise.all([
-        thisOwnerDevice(next.link).catch(() => undefined),
+        thisOwnerDevice(next.link).catch((failure: unknown) => {
+          ownerError = peopleError(failure, "refresh", host.redact);
+          return undefined;
+        }),
         pendingFingerprints(next.link.invites ?? []),
       ]);
       if (!isCurrent()) {
@@ -116,11 +118,16 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
         return;
       }
       motion.update(() => {
-        setOwnDevicePub(own?.devicePub ?? null);
+        const previous = latest(ownerDevice);
+        const device =
+          ownerError && previous && latest(state)?.link.clawId === next.link.clawId
+            ? next.link.ownerDevices?.find((entry) => entry.devicePub === previous.devicePub)
+            : own;
+        setOwnerDevice(device ? { devicePub: device.devicePub, verified: !ownerError } : undefined);
         setFingerprints(nextFingerprints);
         setNowMs(Date.now());
         setState({ ...next, isCurrent });
-        setReadError(null);
+        setReadError(ownerError ?? null);
         if (refreshedError) {
           const previousError = refreshedError;
           refreshedError = null;
@@ -136,7 +143,9 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   };
 
   onSettled(() => {
-    observer = observePeople(host, read);
+    observer = observePeople(host, read, undefined, () =>
+      setState((current) => (current ? { ...current, isCurrent: () => false } : null)),
+    );
     const stopConnection = host.subscribe(() => setConnection({ ...host.connection }));
     return () => {
       disposed = true;
@@ -255,18 +264,10 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   };
 
   const canManage = () =>
-    Boolean(latest(ownDevicePub)) &&
+    Boolean(latest(ownerDevice)?.verified) &&
     latest(connection).connected &&
     latest(connection).canAdmin &&
     !latest(busy);
-
-  const retainInvite = (invite: CreatedInvite) => {
-    if (invite.publication !== "ready") {
-      const guidance = inviteGuidance(invite.publication, host.redact);
-      motion.update(() => setError({ target: "invite", ...guidance }));
-    }
-    return invite;
-  };
 
   const request = () => (props.params?.member ? undefined : props.params?.request);
   const pendingMembers = () =>
@@ -275,7 +276,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
         invite.status === "pending" && (!request() || request() === `member:${invite.inviteId}`),
     );
   const requestedNode = () =>
-    request() && latest(ownDevicePub)
+    request() && latest(ownerDevice)?.verified
       ? latest(state)?.link.nodeInvites?.find(
           (invite) => invite.status === "pending" && request() === `node:${invite.inviteId}`,
         )
@@ -354,9 +355,10 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       </Show>
                     </div>
                   </Show>
-                  <Show when={latest(ownDevicePub) && !props.params?.member && !request()}>
+                  <Show when={latest(ownerDevice) && !props.params?.member && !request()}>
                     <InviteForm
                       sandboxSetup={canManage() ? sandboxSetup : undefined}
+                      redact={host.redact}
                       motion={motion}
                       roles={current().link.roles ?? []}
                       invites={current().link.invites}
@@ -372,30 +374,31 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                         if (!matchesInviteTarget(invite, current().link, gatewayUrl)) {
                           return false;
                         }
-                        return connected && canAdmin && current().isCurrent() ? true : undefined;
+                        return connected &&
+                          canAdmin &&
+                          latest(ownerDevice)?.verified &&
+                          current().isCurrent()
+                          ? true
+                          : undefined;
                       }}
                       onCreate={(email, role: MemberRole, confirmedAdmin, existingProfileId) =>
-                        run("invite", async (link, gateway, gatewayUrl) =>
-                          retainInvite(
-                            await createInvite(
-                              gateway,
-                              link,
-                              email,
-                              role,
-                              confirmedAdmin,
-                              existingProfileId ? { existingProfileId } : undefined,
-                              gatewayUrl,
-                            ),
+                        run("invite", (link, gateway, gatewayUrl) =>
+                          createInvite(
+                            gateway,
+                            link,
+                            email,
+                            role,
+                            confirmedAdmin,
+                            existingProfileId ? { existingProfileId } : undefined,
+                            gatewayUrl,
                           ),
                         )
                       }
                       onRetry={(invite) =>
                         run(
                           "invite",
-                          async (link, gateway, gatewayUrl) =>
-                            retainInvite(
-                              await retryInvitePublication(gateway, link, gatewayUrl, invite),
-                            ),
+                          (link, gateway, gatewayUrl) =>
+                            retryInvitePublication(gateway, link, gatewayUrl, invite),
                           { retryInvite: invite.publication },
                         )
                       }
@@ -408,7 +411,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       reviewing={Boolean(request())}
                       fingerprints={latest(fingerprints)}
                       error={latest(error)}
-                      readOnly={!latest(ownDevicePub)}
+                      readOnly={!latest(ownerDevice)?.verified}
                       disabled={!canManage()}
                       onRefresh={() => {
                         refreshedError = latest(error);
@@ -432,7 +435,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       members={current().link.members ?? []}
                       error={latest(error)}
                       notice={latest(notice)}
-                      readOnly={!latest(ownDevicePub)}
+                      readOnly={!latest(ownerDevice)?.verified}
                       invites={current().link.invites ?? []}
                       ownerDevices={current().link.ownerDevices ?? []}
                       disabled={!canManage()}
@@ -452,7 +455,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                 </section>
                 <Show
                   when={
-                    latest(ownDevicePub) &&
+                    latest(ownerDevice)?.verified &&
                     !props.params?.member &&
                     (!request() || requestedNode()?.inviteId)
                   }

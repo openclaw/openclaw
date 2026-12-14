@@ -8,6 +8,7 @@ import {
   parseInviteFragment,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { createInvite, retryInvitePublication } from "./invites.ts";
+import { thisOwnerDevice } from "./owner-signing.ts";
 import {
   button,
   disposePages,
@@ -184,8 +185,37 @@ async function createPendingInvite(container: HTMLElement) {
   await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
 }
 
-it("keeps the saved Access invitation across pending and reconnect without exposing its link", async () => {
-  const { container, request, connect, host } = await mountPage([linked()]);
+it("keeps invitation guidance through another decision and a failed owner check, not owner loss", async () => {
+  const status = linked();
+  const { container, request, emit } = await mountPage([status]);
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    if (params?.action === "register_invite") {
+      throw pending();
+    }
+    if (params?.action === "submit") {
+      status.link = { ...status.link, invites: [] };
+    }
+    return original(method, params);
+  });
+  await createPendingInvite(container);
+  button(container, "Deny")!.click();
+  await vi.waitFor(() => expect(button(container, "Deny")).toBeUndefined());
+  expect(container.textContent).toContain("same link");
+  vi.mocked(thisOwnerDevice).mockRejectedValueOnce(new Error("Owner key unavailable"));
+  emit();
+  await vi.waitFor(() => expect(button(container, "Update list")).toBeDefined());
+  expect(button(container, "Retry")?.disabled).toBe(true);
+  button(container, "Update list")!.click();
+  await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+  status.link = { ...status.link, ownerDevices: [] };
+  emit();
+  await vi.waitFor(() => expect(button(container, "Retry")).toBeUndefined());
+  expect(container.textContent).not.toContain("same link");
+});
+
+it("keeps the saved Access invitation across live changes and reconnect without exposing its link", async () => {
+  const { container, request, connect, host, emit } = await mountPage([linked()]);
   const original = request.getMockImplementation()!;
   const authority: Record<string, unknown>[] = [];
   let retries = 0;
@@ -249,17 +279,24 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
   expect(authority).toHaveLength(4);
   expect(authority.filter((call) => call.action === "register_invite")).toHaveLength(1);
-  failRefresh = true;
-  connect(false);
-  connect(true);
-  flush();
-  expect(button(container, "Copy link")).toBeUndefined();
-  await vi.waitFor(() => expect(button(container, "Update list")).toBeDefined());
-  expect(container.querySelectorAll(".ocid-access__url").length).toBe(0);
-  expect(button(container, "Retry")).toBeUndefined();
-  button(container, "Update list")!.click();
-  await vi.waitFor(() => expect(button(container, "Copy link")).toBeDefined());
-  expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
+  for (const invalidate of [
+    emit,
+    () => {
+      connect(false);
+      connect(true);
+    },
+  ]) {
+    failRefresh = true;
+    invalidate();
+    flush();
+    expect(button(container, "Copy link")).toBeUndefined();
+    await vi.waitFor(() => expect(button(container, "Update list")).toBeDefined());
+    expect(container.querySelector(".ocid-access__url")).toBeNull();
+    expect(button(container, "Retry")).toBeUndefined();
+    button(container, "Update list")!.click();
+    await vi.waitFor(() => expect(button(container, "Copy link")).toBeDefined());
+    expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
+  }
   Object.assign(host.connection, { gatewayUrl: "wss://other.example.test" });
   connect(false);
   connect(true);

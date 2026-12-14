@@ -61,13 +61,7 @@ confirm that the issuer returns HTTP 204 for a Gateway-signed
 recipient snapshot.
 
 Upgrade the Gateway and verify that it publishes the saved invitations before
-updating the loader. Publishing recipients alone does not report wrong emails.
-The Gateway must also send signed wrong-email results, and the loader must read
-them from Discovery. Send a test redemption to the Gateway with a different
-verified email address. A refusal before sign-in does not test this path.
-Check that the sending browser shows **Incorrect email** instead of waiting for
-approval. Confirm that the invited person can still request access with the
-original link.
+updating the loader.
 
 The snapshot contains the signed invitation audience and expiry, indexed by the
 invite ID and proof-key hash. It does not contain the link secret or redemption
@@ -82,6 +76,15 @@ registration is reconciled before the original signed request is sent again.
 The prepared link stays in that browser’s current page, so keep the page open
 until the link is ready and copied. Changing only `gateway.openclawId.issuerUrl`
 backfills the replacement issuer without restarting the tunnel.
+
+### Verify wrong-email reporting separately
+
+Publishing recipients alone does not report wrong emails. This check requires a
+Gateway that sends signed wrong-email results and a loader that reads them from
+Discovery. Send a test redemption to the Gateway with a different verified email
+address. A refusal before sign-in does not test this path. Check that the sending
+browser shows **Incorrect email** instead of waiting for approval. Confirm that
+the invited person can still request access with the original link.
 
 ## OpenClaw ID nodes (Labs)
 

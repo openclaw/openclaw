@@ -5,7 +5,7 @@ import { roleText } from "./access-text.ts";
 import { createInviteLinkState } from "./invite-link.ts";
 import { RoleClassificationChangedError, type CreatedInvite } from "./invites.ts";
 import { Avatar } from "./people-avatar.tsx";
-import type { PeopleError } from "./people-error.ts";
+import { inviteGuidance, type PeopleError } from "./people-error.ts";
 import { formatDay, roleName } from "./people-format.ts";
 import type { PeopleMotion } from "./people-motion.ts";
 import { OperationError } from "./people-operation-error.tsx";
@@ -24,6 +24,7 @@ export function InviteForm(props: {
   roles: Role[];
   invites?: Invite[];
   error?: PeopleError | null;
+  redact?: (text: string) => string;
   existingProfiles?: ExistingProfile[];
   isCurrent: (invite: CreatedInvite) => boolean | undefined;
   onRetry: (invite: CreatedInvite) => Promise<CreatedInvite | undefined>;
@@ -54,6 +55,12 @@ export function InviteForm(props: {
     () => inviteAgain,
     () => props.invites,
   );
+  const guidance = () => {
+    const publication = created()?.publication;
+    return publication && publication !== "ready"
+      ? inviteGuidance(publication, props.redact ?? ((text) => text))
+      : undefined;
+  };
   const submit = async (confirmedAdmin = false) => {
     const invitedRole = selectedRole()?.name;
     if (!invitedRole || !canInvite() || props.disabled || !EMAIL.test(email().trim())) {
@@ -74,7 +81,7 @@ export function InviteForm(props: {
       setConfirmAdmin(true);
       return;
     }
-    if (made) {
+    if (made && emailInput.isConnected) {
       props.motion.update(() => {
         setCreated({ ...made, role: invitedRole });
         setCopied(false);
@@ -317,7 +324,7 @@ export function InviteForm(props: {
         <Show when={!created()}>
           <SandboxRoleNotice roles={props.roles} setup={props.sandboxSetup} />
         </Show>
-        <OperationError error={link.ended() ?? props.error} page />
+        <OperationError error={link.ended() ?? props.error ?? guidance()} page />
       </div>
       <p class="ocid-access__hint" id="ocid-access-role-hint">
         Invites cannot grant owner access. Connected services keep their own permissions.
