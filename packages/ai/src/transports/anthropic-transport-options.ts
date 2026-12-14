@@ -145,7 +145,6 @@ export function resolveCompletionTokenReservation(
   model: Model,
   maxTokens: number,
   reasoning: SimpleStreamOptions["reasoning"],
-  thinkingBudgets?: SimpleStreamOptions["thinkingBudgets"],
 ): number {
   if (
     !reasoning ||
@@ -153,9 +152,6 @@ export function resolveCompletionTokenReservation(
     (model.api !== "anthropic-messages" && model.api !== "bedrock-converse-stream")
   ) {
     return maxTokens;
-  }
-  if (thinkingBudgets) {
-    return Math.max(maxTokens, model.maxTokens);
   }
   return adjustMaxTokensForThinking(
     maxTokens,

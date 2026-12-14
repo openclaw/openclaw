@@ -1,9 +1,6 @@
 import type { Api, Model, SimpleStreamOptions, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
-import {
-  resolveAnthropicTransportOptions,
-  resolveCompletionTokenReservation,
-} from "./anthropic-transport-options.js";
+import { resolveAnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import { resolveCompletionsMaxTokens } from "./openai-completions-params.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
@@ -134,20 +131,8 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
 export async function resolveRequestOutputTokens(
   model: Model,
   options: OutputOptions,
-  usesApiTransport: boolean,
 ): Promise<number | undefined> {
-  const reserve = usesApiTransport && TRANSPORT_STREAM_FACTORIES.get(model.api)?.reserveOutput;
-  if (reserve) {
-    return reserve(model, options);
-  }
-  const { maxTokens, reasoning, thinkingBudgets } = options;
-  if (!maxTokens) {
-    return undefined;
-  }
-  return Math.max(
-    maxTokens,
-    resolveCompletionTokenReservation(model, maxTokens, reasoning, thinkingBudgets),
-  );
+  return TRANSPORT_STREAM_FACTORIES.get(model.api)?.reserveOutput?.(model, options);
 }
 
 function createSupportedTransportStreamFn(

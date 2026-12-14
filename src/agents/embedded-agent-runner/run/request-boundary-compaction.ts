@@ -1,5 +1,8 @@
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { resolveRequestOutputTokens } from "@openclaw/ai/transports";
+import {
+  resolveCompletionTokenReservation,
+  resolveRequestOutputTokens,
+} from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
@@ -138,7 +141,6 @@ export function createRequestBoundaryCompaction(params: {
   requestAnchor?: MeasuredRequestContext,
   fixedTokenPressure?: FixedRequestTokenPressure,
   assembledView?: ReturnType<typeof captureSessionModelContextView>,
-  historyMessages?: Context["messages"],
 ) => Promise<void> {
   let failed = false;
   const engineBoundary =
@@ -152,7 +154,6 @@ export function createRequestBoundaryCompaction(params: {
     requestAnchor,
     fixedTokenPressure,
     assembledView,
-    historyMessages = context.messages,
   ) => {
     if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
       return engineBoundary(streamFn, model, context, options, requestAnchor, fixedTokenPressure);
@@ -195,8 +196,10 @@ export function createRequestBoundaryCompaction(params: {
               : estimateToolSchemaTokenPressure(context.tools),
           });
     const maintenance = preflight ?? outgoing;
-    const windowTokens = model.contextWindow ?? params.contextTokenBudget;
-    const contextTokens = Math.min(params.contextTokenBudget, windowTokens);
+    const contextTokens = Math.min(
+      params.contextTokenBudget,
+      model.contextWindow ?? params.contextTokenBudget,
+    );
     const softTriggerTokens = Math.min(
       outgoing.promptBudgetBeforeReserve,
       Math.max(
@@ -241,7 +244,7 @@ export function createRequestBoundaryCompaction(params: {
           phase: "after",
           messageCountAfter: params.session.agent.state.messages.length,
           tokensAfter: compacted.tokensAfter,
-          compactedCount: historyMessages.length,
+          compactedCount: context.messages.length,
           tokensBefore: compacted.result.tokensBefore,
           firstKeptEntryId: compacted.result.firstKeptEntryId,
           summaryLength: compacted.result.summary.length,
@@ -249,26 +252,14 @@ export function createRequestBoundaryCompaction(params: {
         });
       }
       if (params.runId && !idle) {
-        getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(historyMessages);
+        getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(
+          context.messages,
+        );
       }
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
     };
-    const summaryAnchor =
-      requestAnchor && requestAnchor.messageCount <= historyMessages.length
-        ? requestAnchor
-        : undefined;
-    const estimateHistoryTokens = () =>
-      historyMessages === context.messages
-        ? outgoing.estimatedPromptTokens
-        : estimateProjectedRequestTokenPressure({
-            model,
-            fixedTokenPressure,
-            context: { ...context, messages: historyMessages },
-            previousRequest: summaryAnchor,
-          }).estimatedPromptTokens;
     const compact = async (
-      historyTokens: number,
       summary: WarmCheckpointSummary | undefined,
       idle?: PromptCacheIdleCompaction,
     ): Promise<void> => {
@@ -279,10 +270,10 @@ export function createRequestBoundaryCompaction(params: {
           assertActive,
           phase: "before",
           metrics: {
-            messageCountOriginal: historyMessages.length,
-            messageCountBefore: historyMessages.length,
-            tokenCountOriginal: historyTokens,
-            tokenCountBefore: historyTokens,
+            messageCountOriginal: context.messages.length,
+            messageCountBefore: context.messages.length,
+            tokenCountOriginal: outgoing.estimatedPromptTokens,
+            tokenCountBefore: outgoing.estimatedPromptTokens,
           },
         });
       }
@@ -399,46 +390,51 @@ export function createRequestBoundaryCompaction(params: {
         }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
         idle.applicationAttempted = true;
-        await compact(estimateHistoryTokens(), undefined, idle);
+        await compact(undefined, idle);
         await reconcile();
       }
     }
     if (conservativeInputTokens < softTriggerTokens) {
       return undefined;
     }
+    const afterToolResult =
+      context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
+      "toolResult";
     const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
-    const usesApiTransport =
-      !params.streamStrategy || params.streamStrategy === `boundary-aware:${model.api}`;
-    const reservation =
-      !requestedMaxTokens && model.compactionOutputTokens !== undefined
-        ? model.compactionOutputTokens
-        : await resolveRequestOutputTokens(
-            model,
-            {
-              maxTokens: requestedMaxTokens,
-              reasoning: options?.reasoning,
-              thinkingBudgets: options?.thinkingBudgets,
-            },
-            usesApiTransport,
-          );
-    const maxOutputTokens = reservation === null ? windowTokens : (reservation ?? model.maxTokens);
     if (
+      !afterToolResult &&
       !requestAnchor &&
-      (params.streamStrategy !== "provider" || model.compactionOutputTokens !== undefined) &&
-      typeof reservation === "number" &&
-      reservation > 0 &&
-      outgoing.estimatedPromptTokens + reservation <= contextTokens &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
         prompt: "",
       }) >= softTriggerTokens
     ) {
-      return undefined;
+      const reservation =
+        model.compactionOutputTokens !== undefined
+          ? requestedMaxTokens || model.compactionOutputTokens
+          : params.streamStrategy === `boundary-aware:${model.api}`
+            ? await resolveRequestOutputTokens(model, {
+                maxTokens: requestedMaxTokens,
+                reasoning: options?.reasoning,
+                thinkingBudgets: options?.thinkingBudgets,
+              })
+            : undefined;
+      if (
+        typeof reservation === "number" &&
+        reservation > 0 &&
+        outgoing.estimatedPromptTokens + reservation <= contextTokens
+      ) {
+        return undefined;
+      }
     }
+    const maxOutputTokens = resolveCompletionTokenReservation(
+      model,
+      options?.thinkingBudgets ? model.maxTokens : (requestedMaxTokens ?? model.maxTokens),
+      options?.reasoning,
+    );
     if (
       !failed &&
-      historyMessages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
-        "toolResult" &&
+      afterToolResult &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
       maxOutputTokens > 0 &&
@@ -447,7 +443,8 @@ export function createRequestBoundaryCompaction(params: {
     ) {
       return undefined;
     }
-    const overWindow = outgoing.estimatedPromptTokens > windowTokens;
+    const overWindow =
+      outgoing.estimatedPromptTokens > (model.contextWindow ?? params.contextTokenBudget);
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
@@ -466,17 +463,15 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    const summaryPrefixTokens = estimateHistoryTokens();
     await compact(
-      summaryPrefixTokens,
-      summaryPrefixTokens > windowTokens || params.projectedHistory
+      overWindow || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
             if (
-              summaryPrefixTokens +
+              outgoing.estimatedPromptTokens +
                 Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
                 maxOutputTokens >
-              windowTokens
+              (model.contextWindow ?? params.contextTokenBudget)
             ) {
               throw new Error("the request, instruction and output exceed the context window");
             }
@@ -486,7 +481,7 @@ export function createRequestBoundaryCompaction(params: {
                 {
                   ...context,
                   messages: [
-                    ...historyMessages,
+                    ...context.messages,
                     {
                       role: "user",
                       content: [{ type: "text", text: instructions }],
@@ -501,7 +496,7 @@ export function createRequestBoundaryCompaction(params: {
                     ? AbortSignal.any([signal, requestOptions.signal])
                     : signal,
                 },
-                summaryAnchor,
+                requestAnchor,
               ),
               undefined,
               onProgress,

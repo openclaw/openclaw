@@ -369,7 +369,7 @@ async function fixture(
           session,
           engineRequest: options.engineRequest,
           maxOutputTokens: options.maxOutputTokens,
-          streamStrategy: options.streamStrategy,
+          streamStrategy: options.streamStrategy ?? `boundary-aware:${activeModel.api}`,
           contextTokenBudget,
           reserveTokens: contextTokenBudget / 4,
           isToolBoundarySafe: () => options.toolSafe ?? true,
@@ -494,7 +494,7 @@ describe("warm text compaction at the request boundary", () => {
       expect(requests.map(isSummaryRequest)).toEqual([compact]);
       expect(requests[0]?.tools).toMatchObject([{ name: "lookup", description }]);
       expect(JSON.stringify(requests[0]?.messages).includes(TOOL_FAILURE_INSTRUCTION)).toBe(
-        recovery && !compact,
+        recovery,
       );
       expect(f.onCompacted).toHaveBeenCalledTimes(compact ? 1 : 0);
       if (retry === "measured") {
@@ -515,6 +515,15 @@ describe("warm text compaction at the request boundary", () => {
       undefined,
       1,
       { window: 110_000, strategy: "anthropic-vertex" },
+    ],
+    [
+      "openai-chatgpt-responses",
+      "gpt-5.4",
+      3_000,
+      256,
+      undefined,
+      1,
+      { strategy: "openclaw-native-codex-responses" },
     ],
     ["openai-completions", "local", 1_200, 3_000, undefined, 0],
     ["openai-completions", "local", 1_200, undefined, undefined, 0],
@@ -649,27 +658,18 @@ describe("warm text compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toHaveLength(0);
   });
 
-  it("keeps the summary warm when only the retry guidance would put it over the window", async () => {
-    const hooks = vi.spyOn(await import("../compaction-hooks.js"), "runCompactionHooks");
-    const retryModel = { ...model, contextWindow: 15_164, maxTokens: 4_000 };
-    const plain = await fixture({ boundary: false, model: retryModel });
+  it("sends the cached prefix unchanged plus one unmarked summarize item", async () => {
+    const plain = await fixture({ boundary: false });
     await plain.submit();
     const [normal] = requests;
     expect(requests).toHaveLength(1);
 
     requests = [];
     replies = ["summary"];
-    const f = await fixture({
-      model: retryModel,
-      replayCurrentTranscript: "with_tool_failure_instruction",
-    });
+    const f = await fixture();
     await f.submit();
     expect(requests).toHaveLength(1);
     const warm = requests[0]!;
-    expect(hooks.mock.calls[0]?.[0]).toMatchObject({
-      phase: "before",
-      metrics: { tokenCountOriginal: 10_614, tokenCountBefore: 10_614 },
-    });
     expect(isSummaryRequest(warm)).toBe(true);
     const { messages: warmMessages, ...warmParams } = warm;
     const { messages: normalMessages, ...normalParams } = normal!;
@@ -791,9 +791,14 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
-  it.each([false, true])(
-    "defers once across rebuilt attempt boundaries (runtime carrier: %s)",
-    async (carrier) => {
+  it.each([
+    { carrier: false, limit: 512, defer: true },
+    { carrier: true, limit: 512, defer: true },
+    { carrier: false, limit: 1_800, defer: true, registered: true },
+    { carrier: false, limit: 3_000, defer: false, registered: true },
+  ])(
+    "defers once across rebuilt attempt boundaries only with room for the reply ($limit, carrier $carrier)",
+    async ({ carrier, limit, defer, registered }) => {
       const f = await fixture({ history: SessionManager.inMemory() });
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
@@ -817,6 +822,7 @@ describe("warm text compaction at the request boundary", () => {
         return createRequestBoundaryCompaction({
           session: f.session,
           runId: "pr205959-check-" + String(carrier),
+          streamStrategy: registered ? "provider" : undefined,
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
           isToolBoundarySafe: () => true,
@@ -826,15 +832,32 @@ describe("warm text compaction at the request boundary", () => {
           onCompacted: () => {},
         })(
           f.session.agent.streamFn,
-          model,
+          registered
+            ? {
+                ...model,
+                api: "google-generative-ai",
+                provider: "google",
+                id: "gemini-2.5-pro",
+                reasoning: true,
+                maxTokens: limit,
+              }
+            : model,
           { messages },
-          { maxTokens: 512 },
-          { requestIndex: 1, messageCount: messages.length, contextTokens: 6_988 },
+          registered
+            ? { maxTokens: 1_200, reasoning: "low", thinkingBudgets: { low: 1_024 } }
+            : { maxTokens: limit },
+          {
+            requestIndex: 1,
+            messageCount: messages.length,
+            contextTokens: registered ? 6_100 : 6_988,
+          },
         );
       };
       await expect(send()).resolves.toBeUndefined();
-      expect(compact).not.toHaveBeenCalled();
-      await expect(send()).resolves.toBeUndefined();
+      if (defer) {
+        expect(compact).not.toHaveBeenCalled();
+        await expect(send()).resolves.toBeUndefined();
+      }
       expect(compact).toHaveBeenCalledOnce();
     },
   );

@@ -619,7 +619,6 @@ else { console.error("Unexpected GitHub request:", endpoint); process.exit(1); }
     ["failure", { status: "completed", conclusion: "failure" }],
     ["pending", { status: "in_progress", conclusion: null }],
   ] as const)("retains a newly discovered %s over older successful proof", (_name, outcome) => {
-    // A skipped list row starts fallback; the direct API supplies its actual attempt.
     expect(() =>
       collectHostedGateEvidence([makeRun("CI", 2, 50, { conclusion: "skipped" })], {
         loadExactHeadEvidence: () => ({

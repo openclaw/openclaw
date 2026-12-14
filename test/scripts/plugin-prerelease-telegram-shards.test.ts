@@ -188,7 +188,6 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
     const suite = workflow.jobs["plugin-prerelease-suite"];
     const matrix = runPluginPrereleaseManifest();
     const genericRows = matrix.include.filter((row) => row.task === "extensions-batch");
-    // Codex alone took 36-60 min as one hosted batch job; it now gets file-bounded jobs.
     const fileRows = (id: string) =>
       matrix.include.filter(
         (row) => row.task === "extension-file-shard" && row.extensions_csv === id,
