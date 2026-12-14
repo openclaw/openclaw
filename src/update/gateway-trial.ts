@@ -133,17 +133,18 @@ export function schedulePluginMaintenance(): void {
       }
       const { lastRun } = await getUpdateRunStatusAsync();
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
-      // A confirmed reload is its own receipt. For a restart, only a load error
-      // on a repaired plugin vetoes activation. Older handoffs may have no IDs.
+      // A reload confirms only its own targets. Check startup for the remaining
+      // repairs, including older pending handoffs without target IDs.
       const repaired = pluginStep?.pluginActivationIds;
       if (
         settlePluginConvergence &&
-        pluginIds.length === 0 &&
+        (pluginIds.length === 0 || pluginStep?.status === "pending" || repaired?.length) &&
         getActivePluginRegistry()?.plugins.some(
           (plugin) =>
             plugin.activated &&
             plugin.status === "error" &&
-            (!repaired?.length || repaired.includes(plugin.id)),
+            (!repaired?.length || repaired.includes(plugin.id)) &&
+            !pluginIds.includes(plugin.id),
         )
       ) {
         settlePluginConvergence = false;

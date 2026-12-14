@@ -368,11 +368,17 @@ it.each(["timestamps", "gitCommit"] as const)(
   },
 );
 
-it.each(["loaded", "changed again", "registration failed", "unrelated failure"] as const)(
-  "settles a pending plugin repair only after a clean restart (%s)",
-  async (outcome) => {
+it.each([
+  { outcome: "loaded", loaded: true },
+  { outcome: "changed again", loaded: false },
+  { outcome: "registration failed", loaded: false },
+  { outcome: "unrelated failure", loaded: true },
+  { outcome: "different reload", reloadId: "other", loaded: false },
+  { outcome: "covered reload", reloadId: "example", loaded: true },
+])(
+  "settles a pending plugin repair only after confirmed activation ($outcome)",
+  async ({ outcome, reloadId, loaded }) => {
     await useState("openclaw-boot-plugin-repair-");
-    const loaded = outcome === "loaded" || outcome === "unrelated failure";
     const registry = createEmptyPluginRegistry();
     if (outcome === "unrelated failure") {
       registry.plugins.push(createPluginRecord({ id: "other", status: "error" }));
@@ -380,7 +386,7 @@ it.each(["loaded", "changed again", "registration failed", "unrelated failure"] 
     registry.plugins.push(
       createPluginRecord({
         id: "example",
-        status: outcome === "registration failed" ? "error" : "loaded",
+        status: reloadId || outcome === "registration failed" ? "error" : "loaded",
       }),
     );
     vi.spyOn(pluginRuntime, "getActivePluginRegistry").mockReturnValue(registry);
@@ -392,7 +398,7 @@ it.each(["loaded", "changed again", "registration failed", "unrelated failure"] 
       step: "plugins",
       status: "pending",
       pluginActivationIds:
-        outcome === "unrelated failure" || outcome === "registration failed"
+        reloadId || outcome === "unrelated failure" || outcome === "registration failed"
           ? ["example"]
           : undefined,
     });
@@ -401,12 +407,19 @@ it.each(["loaded", "changed again", "registration failed", "unrelated failure"] 
       reason: "already-current",
       after: { version: VERSION },
     });
+    if (reloadId) {
+      vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(async () => ({
+        operationId: "reload",
+        generation: 2,
+        pluginIds: [reloadId],
+      }));
+    }
     vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
       stdout: JSON.stringify(
         createPostCorePluginUpdateResult({
           status: "ok",
-          changed: outcome === "changed again",
-          reloadTargets: [],
+          changed: !!reloadId || outcome === "changed again",
+          reloadTargets: reloadId ? [{ pluginId: reloadId, installHash: "1".repeat(64) }] : [],
         }),
       ),
       stderr: "",

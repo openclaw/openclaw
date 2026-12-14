@@ -198,6 +198,7 @@ export function isRequiredUpdateRunStep(step: UpdateRunStepInput): boolean {
   const key = updateRunStepKey(step.step);
   return (
     step.settlePluginConvergence === true ||
+    (key === "plugins" && step.status === "pending") ||
     REQUIRED_UPDATE_RUN_STEPS.has(key) ||
     step.status === "failed" ||
     step.reason !== undefined ||

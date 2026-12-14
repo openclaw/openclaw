@@ -190,7 +190,7 @@ it("warns when the real broker refuses optional progress but preserves required 
         clearTimeout(timer);
         callback(...args);
       });
-      if (expirations.length === 2) {
+      if (expirations.length === 3) {
         waiting.resolve();
       }
     }
@@ -201,13 +201,19 @@ it("warns when the real broker refuses optional progress but preserves required 
     await held.promise;
     const optional = run.step(step);
     const required = run.step({ step: "finalize:checkpoint", status: "completed" });
-    const outcomes = Promise.allSettled([optional, required]);
+    const activation = run.step({
+      step: "plugins",
+      status: "pending",
+      pluginActivationIds: ["example"],
+    });
+    const outcomes = Promise.allSettled([optional, required, activation]);
     await waiting.promise;
     for (const expire of expirations) {
       expire();
     }
     expect(await outcomes).toMatchObject([
       { status: "fulfilled", value: undefined },
+      { status: "rejected", reason: { code: "overloaded" } },
       { status: "rejected", reason: { code: "overloaded" } },
     ]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("The update will continue"));
