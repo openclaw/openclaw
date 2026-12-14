@@ -19,8 +19,8 @@ import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolvePluginMetadataSnapshotAsync } from "../../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
-import { isAcpSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
+import { resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
   prepareSessionRowPublicationScope,
@@ -141,8 +141,7 @@ async function resolveHarnessSourceVisibleRepliesDefault(params: {
 }): Promise<HarnessSourceVisibleRepliesDefault | undefined> {
   if (
     isNativeCommandTurn(resolveCommandTurnContext(params.ctx)) ||
-    isAcpSessionKey(params.sessionKey) ||
-    params.entry?.acp !== undefined
+    resolveSessionDispatchKind(params.sessionKey, params.entry) === "acp"
   ) {
     return undefined;
   }
