@@ -1,11 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   finalizeAgentToolAvailability,
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
 import type { InstalledSkill } from "../installed-skill-catalog.js";
+import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import { consumeMcpCodeModeGuestResult, projectMcpCallToolResult } from "../mcp-content.js";
 import { fakeTool } from "../test-helpers/fake-tool.js";
 import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
@@ -68,6 +70,43 @@ it("shares only resolvable source references with direct and Code Mode readers",
       content: content[index]?.text,
     });
   }
+});
+
+it("hands a scheduled source Scribe the original structured fetch in both tool surfaces", async () => {
+  const bindings = scheduledKnowledgeScribeBindings({
+    declarationKey: "knowledge:scribe:notion",
+    payload: { kind: "agentTurn", message: "Learn from Notion" },
+  });
+  expect(bindings).toEqual({ knowledge_scribe: "source" });
+  const reads = createScribeReads(undefined, bindings);
+  const reader = fakeTool("notes__fetch", "fetch");
+  const mcp = {
+    operation: "tool",
+    toolName: "notion-fetch",
+    serverName: "notes",
+    safeServerName: "notes",
+  } as const;
+  setPluginToolMeta(reader, { pluginId: "mcp", optional: false, mcp });
+  const page = { text: "<page>\nWater 🌱\n</page>", title: "Visit" };
+  reader.execute = async (id) =>
+    projectMcpCallToolResult({ structuredContent: page, content: [], isError: id === "error" });
+  const tool = bindScribeConnectionRead(reader, reads);
+  const result = await tool.execute("ok", {});
+  const ref = result.content[1];
+  expect(ref?.type).toBe("text");
+  const readRef = ref?.type === "text" && JSON.parse(ref.text).readRef;
+  expect(consumeMcpCodeModeGuestResult(result)).toMatchObject({ content: [ref] });
+  expect(reads.resolve(readRef)).toMatchObject({
+    mcpTool: "notion-fetch",
+    content: JSON.stringify(page),
+  });
+  expect((await tool.execute("error", {})).content).toHaveLength(1);
+  setPluginToolMeta(reader, {
+    pluginId: "mcp",
+    optional: false,
+    mcp: { ...mcp, node: { id: "n" } },
+  });
+  expect(bindScribeConnectionRead(reader, reads)).toBe(reader);
 });
 
 it("keeps completed companion reads within the current authorized Scribe run", async () => {

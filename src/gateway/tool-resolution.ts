@@ -327,8 +327,9 @@ export async function resolveGatewayScopedTools(
   };
   const swarmCollectorContext = resolveSwarmCollectorToolContext(swarmCollectorAdmission);
   const scribeReads =
-    params.runId && params.toolBindings?.scribeReaders
-      ? createScribeReads(assertInvocationCurrent)
+    params.runId &&
+    (params.toolBindings?.scribeReaders || params.toolBindings?.knowledge_scribe === "source")
+      ? createScribeReads(assertInvocationCurrent, params.toolBindings)
       : undefined;
   const commonToolOptions = () => ({
     scribeReads,

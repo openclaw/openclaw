@@ -31,6 +31,7 @@ export function setMcpCodeModeGuestResultFromAgentResult(
 export function addMcpReadReferences(
   result: AgentToolResult<unknown>,
   remember: (text: string) => string | undefined,
+  wholeResult = false,
 ) {
   const source = mcpCodeModeGuestResults.get(result);
   if (
@@ -43,7 +44,14 @@ export function addMcpReadReferences(
     return result;
   }
   const refs: McpAgentContentBlock[] = [];
-  for (const [index, block] of source.content.entries()) {
+  const blocks =
+    wholeResult && isRecord(source.structuredContent)
+      ? [{ type: "text", text: JSON.stringify(source.structuredContent) }]
+      : source.content;
+  if (wholeResult && blocks.length !== 1) {
+    return result;
+  }
+  for (const [index, block] of blocks.entries()) {
     if (
       !isRecord(block) ||
       block.type !== "text" ||

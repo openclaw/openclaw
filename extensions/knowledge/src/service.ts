@@ -279,7 +279,7 @@ export function createKnowledgeService(
       chronicle_since: call("chronicleSince", false, chronicleSince),
       chronicle_last_seen: call("chronicleLastSeen", false, chronicleLastSeen),
       recent: call("recent", false, () => ({ items: [], upperSequence: 0, nextBefore: null })),
-      attach: (input, context) => {
+      attach: async (input, context) => {
         if (!("readRef" in input)) {
           if (context.source === "tool" && isScribeAttachment(context.tool.toolBindings)) {
             throw new Error("Use only readRef and attribution from a completed read in this run.");
@@ -301,14 +301,27 @@ export function createKnowledgeService(
         ) {
           throw new Error("This read is unavailable. Read the source again.");
         }
+        let filename = read.filename;
+        let content = read.content;
+        if (read.mcpTool === "notion-fetch") {
+          const { prepareNotionDocument } = await import(
+            "../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs"
+          );
+          const document = prepareNotionDocument(content);
+          if (!document) {
+            throw new Error("This Notion result has no page to save.");
+          }
+          filename = document.filename;
+          content = document.content;
+        }
         const metadata = {
           requestId: publicationRequestId(
             JSON.stringify(["read", input.readRef, input.attribution]),
           ),
-          filename: read.filename,
+          filename,
           attribution: input.attribution,
         };
-        const bytes = Buffer.from(read.content);
+        const bytes = Buffer.from(content);
         return use(context, "write", async (runtime, access) => {
           for (let offset = 0; ; offset += ATTACHMENT_CHUNK_BYTES) {
             access.assertCurrent();

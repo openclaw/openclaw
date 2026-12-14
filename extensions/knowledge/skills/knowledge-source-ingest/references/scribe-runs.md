@@ -332,8 +332,8 @@ documents and the run's manifest go in a second folder made there with
 folder in the workspace that is more than two hours old (left by a run that
 was killed). When the run ends, whether it finished, stopped early or failed,
 remove both folders with `rm -rf`. Call this skill's `scripts/` by their full
-path. In a sandboxed session `knowledge_attach_file` is refused: retain with
-`knowledge_attach` instead ([sources](sources.md)).
+path. In a sandboxed session, keep the `readRef` from the successful
+`notion-fetch` for step 7. A sandbox path cannot be used on the host.
 
 **Saving a result.** Save each `notion-search` and `notion-fetch` result
 exactly as returned, by the first of these that applies:
@@ -599,9 +599,13 @@ that is cut short.
      before writing anything. `missing` does not prove the page was never
      ingested: a source page and records that an interrupted run published
      are verified and built on, never written a second time.
-7. **Ingest.** Retain the document with `knowledge_attach_file`: its
-   `sha256`, a fresh request UUID, and an attribution that names Notion and
-   the page's URL (an attachment without an attribution is rejected). Then
+7. **Ingest.** Attribute the document to Notion and the page's URL.
+   In a sandbox, call `knowledge_attach` with the fetch's `readRef` and
+   `attribution`. Knowledge prepares the same document from that fetch.
+   Check that the receipt's hash matches the document from step 5 before
+   publishing. If the reference is missing or expired, fetch the page again.
+   On the host, use `knowledge_attach_file` with the document's `sha256`,
+   a fresh request UUID and the attribution. Then
    follow the `knowledge-ingest` steps in their order: publish or update the
    page's source page first, with the source key (`notion:<page id>`) and the
    page's `https://app.notion.com/p/…` link in it, so step 6 of a later run

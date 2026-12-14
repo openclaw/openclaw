@@ -481,6 +481,10 @@ Scribes cannot upload bytes through `knowledge_attach`. Extra upload fields
 are ignored when a valid reference is supplied. A Scribe with approved readers
 can cite only attachments from those reads in the current run.
 
+For a sandboxed **Learn from Notion** run, the fetch reference retains the
+sanitized Markdown that the Notion reader prepares. Knowledge uses the
+completed fetch directly. It does not open a file in the sandbox.
+
 Outside Scribes, `knowledge_attach` accepts original source bytes. Send sequential base64 chunks
 of at most 48 KiB decoded, with a stable request UUID, filename, media type,
 attribution, byte offset, and `final` flag. The chunk size bounds each call, not

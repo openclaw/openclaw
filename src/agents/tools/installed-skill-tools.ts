@@ -3,6 +3,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { LruCache } from "../../infra/lru-cache.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import {
   bindAgentToolAvailability,
   getAgentToolAvailabilityBinding,
@@ -75,13 +76,23 @@ export function formatSkillInstructionsForModel(
 
 const MAX_SCRIBE_READS = 16;
 
-export function createScribeReads(assertCurrent?: () => void) {
-  const files = new LruCache<{ filename: string; content: string }>(MAX_SCRIBE_READS);
+export function createScribeReads(
+  assertCurrent?: () => void,
+  bindings?: Readonly<Record<string, unknown>>,
+) {
+  const files = new LruCache<{ filename: string; content: string; mcpTool?: string }>(
+    MAX_SCRIBE_READS,
+    {
+      maxBytes: MAX_SCRIBE_READS * MAX_SKILL_INSTRUCTION_BYTES,
+      sizeOf: (read) => Buffer.byteLength(read.content),
+    },
+  );
   return {
-    remember(relativePath: string, content: string) {
+    source: bindings?.knowledge_scribe === "source" && bindings.scribeReaders === undefined,
+    remember(relativePath: string, content: string, mcpTool?: string) {
       assertCurrent?.();
       const ref = randomBytes(12).toString("hex");
-      files.set(ref, { filename: path.basename(relativePath), content });
+      files.set(ref, { filename: path.basename(relativePath), content, mcpTool });
       return ref;
     },
     resolve(this: void, ref: string) {
@@ -101,19 +112,28 @@ export function bindScribeConnectionRead(
   if (!reads) {
     return tool;
   }
+  const mcp = reads.source ? getPluginToolMeta(tool)?.mcp : undefined;
+  if (reads.source && (mcp?.operation !== "tool" || mcp.node || mcp.toolName !== "notion-fetch")) {
+    return tool;
+  }
   return copyAgentToolMetadata(tool, {
     ...tool,
     execute: async (id, args, signal, update) => {
       const result = await tool.execute(id, args, signal, update);
       signal?.throwIfAborted();
       let remaining = MAX_SCRIBE_READS;
-      return addMcpReadReferences(result, (text) => {
-        if (!remaining || Buffer.byteLength(text) > MAX_SKILL_INSTRUCTION_BYTES) {
-          return undefined;
-        }
-        remaining--;
-        return reads.remember(tool.name + ".txt", text);
-      });
+      const limit = (reads.source ? MAX_SCRIBE_READS : 1) * MAX_SKILL_INSTRUCTION_BYTES;
+      return addMcpReadReferences(
+        result,
+        (text) => {
+          if (!remaining || Buffer.byteLength(text) > limit) {
+            return undefined;
+          }
+          remaining--;
+          return reads.remember(tool.name + ".txt", text, mcp?.toolName);
+        },
+        reads.source,
+      );
     },
   });
 }

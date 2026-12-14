@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { useTestTempDirs } from "./test-support.js";
+import { createToolResultsFixture } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
 const scripts = fileURLToPath(
@@ -745,6 +746,34 @@ it("9: reads the three accepted file shapes alike and refuses any other", async 
   ]);
   expect(mcp.json.sha256).toBe(text.json.sha256);
   expect(bare.json.sha256).toBe(text.json.sha256);
+});
+
+const registered = createToolResultsFixture();
+
+it("retains the normalized Notion document from a sandboxed Scribe fetch", async () => {
+  const { context, f, tool, attach } = await registered();
+  const page = pageResult({
+    text: PAGE_TEXT.replace("Fixture paragraph one.", "Water 🌱 https://example.org/file?sig=private"),
+  });
+  const cliPage = await readPage(tempDirs.make("notion-approved-"), "approved", page);
+  expect(cliPage.code).toBe(0);
+  expect(cliPage.document).toContain("Water 🌱 [signed URL removed]");
+  context.sandboxed = true;
+  context.toolBindings = {
+    knowledge_scribe: "source",
+    knowledge_attach: (ref: string) =>
+      ref === "fetch"
+        ? { mcpTool: "notion-fetch", content: JSON.stringify(page), filename: "fetch.json" }
+        : undefined,
+  };
+  const input = { readRef: "fetch", attribution: page.url };
+  const receipt = await tool("knowledge_attach", { ...input, data: "d3Jvbmc=" });
+  const saved = await readFile(path.join(f.root, "private", receipt.evidence.path));
+  expect(saved.toString("utf8")).toBe(cliPage.document);
+  expect(receipt.evidence.sha256).toBe(cliPage.json.sha256);
+  expect(await tool("knowledge_attach", input)).toEqual(receipt);
+  await expect(attach("wrong", page.url)).rejects.toThrow(/readRef/);
+  await expect(tool("knowledge_attach", { ...input, readRef: "stale" })).rejects.toThrow(/again/);
 });
 
 it("10: removes signed links, the fetch header, ?pvs=, the cover and every trace of the icon", async () => {

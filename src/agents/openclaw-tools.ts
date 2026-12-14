@@ -490,7 +490,7 @@ function* createOpenClawToolsSteps(
     options.scribeReads ??
     (options.runId &&
     (options.toolBindings?.scribeReaders || options.toolBindings?.knowledge_scribe === "source")
-      ? createScribeReads(options.assertInvocationCurrent)
+      ? createScribeReads(options.assertInvocationCurrent, options.toolBindings)
       : undefined);
   const tools: AnyAgentTool[] = [
     ...createInstalledSkillTools(options?.installedSkills ?? [], {

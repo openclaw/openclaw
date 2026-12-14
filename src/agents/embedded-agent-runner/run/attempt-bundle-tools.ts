@@ -252,14 +252,11 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     const applyBundlePolicy = (bundledTools: typeof toolsRaw, listing = false) =>
       applyFinalEffectiveToolPolicy({
         bundledTools:
-          params.attempt.toolBindings?.scribeReaders === undefined
+          !params.preparedToolBase.scribeReads && scribeReaders === undefined
             ? bundledTools
             : bundledTools
                 .filter((tool) =>
-                  scribeMcpToolAllowed(
-                    params.attempt.toolBindings?.scribeReaders,
-                    getPluginToolMeta(tool)?.mcp,
-                  ),
+                  scribeMcpToolAllowed(scribeReaders, getPluginToolMeta(tool)?.mcp),
                 )
                 .map((tool) => bindScribeConnectionRead(tool, params.preparedToolBase.scribeReads)),
         config: params.attempt.config,
