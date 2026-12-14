@@ -132,20 +132,17 @@ export async function prepareUpdate(params: {
   let serving: ServingRelease;
   let undoPinChannel = false;
   let superseded: string | undefined;
+  const interruptSuperseded = async (runId: string) => {
+    if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
+      await finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
+    }
+  };
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
-    if (superseded) {
-      const currentTrial = await readTrial(prefix);
-      if (currentTrial?.phase === "pending" && currentTrial.runId === superseded) {
-        if ((await getUpdateRunAsync(superseded, { env }))?.status === "running") {
-          await finishUpdateRunAsync(
-            superseded,
-            { status: "failed", reason: "interrupted" },
-            { env },
-          );
-        }
-        await removeTrial(prefix);
-      }
+    const pending = superseded ? await readTrial(prefix) : null;
+    if (pending?.phase === "pending" && pending.runId === superseded) {
+      await interruptSuperseded(pending.runId);
+      await removeTrial(prefix);
     }
     const { plugins, step } = await runPluginMaintenance({
       root: serving.root,
@@ -679,12 +676,8 @@ export async function prepareUpdate(params: {
         }
       }
       undoPinChannel = false;
-      if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
-        await finishUpdateRunAsync(
-          superseded,
-          { status: "failed", reason: "interrupted" },
-          { env },
-        );
+      if (superseded) {
+        await interruptSuperseded(superseded);
       }
       return {
         status: "pending",
