@@ -160,7 +160,9 @@ it("follows only the workflow moved to this copy when the original chat is reuse
   const message = { role: "user", content: "Count bolts" };
   const subscribeMessages = vi.fn(async () => ({ key: row.key, agentId: "main" }));
   const history = vi.fn(async () => {
-    await new Promise<void>((resolve) => setTimeout(resolve, 750));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 750);
+    });
     return {
       sessionId: source.sessionId,
       messages: [message],

@@ -88,9 +88,8 @@ export async function readMovedUsage(
     );
     partial ||= incomplete || Boolean(row?.computing) || !row?.usage;
     if (!session.activeRunIds?.includes(throughMovedRunId)) {
-      settling ||= Boolean(
-        row?.computing || (incomplete && response?.partial?.reason !== "aggregate-boundary"),
-      );
+      const transient = incomplete && response?.partial?.reason !== "aggregate-boundary";
+      settling ||= row?.computing || transient;
       if (!row?.computing) {
         earlier.delete(sessionId);
       }
