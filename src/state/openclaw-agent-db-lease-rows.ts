@@ -28,10 +28,6 @@ function agentDatabaseLeasePaths(database: EngineConnection): string[] {
   ).rows.map((row) => row.path);
 }
 
-/**
- * A dead owner's lease keeps the completed whole-file verification: SQLite WAL recovery
- * handles its interrupted writes. Only a live owner's unhealthy close revokes it.
- */
 export function clearAgentDatabaseLeaseVerifications(
   database: EngineConnection,
   pathname: string,

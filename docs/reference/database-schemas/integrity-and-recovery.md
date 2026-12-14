@@ -87,9 +87,11 @@ that the version phase does not run. Historical rebuilds and ordinary additive
 convergence retain their affected-table FULL checks. The Gateway startup owner
 still runs whole-file verification in a background worker after preparation.
 
-A dead owner's lease reclaim keeps the completed full verification. Only a live
-owner's lease release without a confirmed close revokes admission facts, with a
-warning. This relies on SQLite's crash consistency: agent connections use WAL
+Any lease release without a confirmed close revokes the file's admission facts,
+so the next open runs schema admission again. A dead owner's reclaim then
+republishes the completed full-verification timestamp, so no new whole-file
+scan is owed; a live owner's unconfirmed release drops it, with a warning. This
+relies on SQLite's crash consistency: agent connections use WAL
 (rollback journal on network volumes) with `synchronous = NORMAL`, so a killed
 process loses at most uncommitted work and never damages committed pages.
 
