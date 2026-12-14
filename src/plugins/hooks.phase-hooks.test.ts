@@ -623,6 +623,24 @@ describe("before_prompt_build dispatch", () => {
     expect(handler).toHaveBeenCalledOnce();
   });
 
+  it("propagates a failed history read without retrying it for the next handler", async () => {
+    const failure = new Error("history unavailable");
+    const handler = vi.fn();
+    const runner = promptRunner([{ handler }, { handler }]);
+    const read = vi.fn((): unknown[] => {
+      throw failure;
+    });
+    const event = {
+      prompt: "test",
+      get messages() {
+        return read();
+      },
+    };
+    await expect(runner.runBeforePromptBuild(event, {})).rejects.toBe(failure);
+    expect(read).toHaveBeenCalledOnce();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("shares the remaining project recall budget across both Knowledge prompt phases", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const error = vi.fn();

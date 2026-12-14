@@ -498,6 +498,10 @@ export function createHookRunner(
       return undefined;
     }
 
+    const assertActive = () => {
+      policy.assertHandlerBoundaryActive?.();
+      readClaimingHookAdmission(ctx)?.assertCurrent?.();
+    };
     let dispatchEvent: HookEvent<K> | undefined;
 
     logger?.debug?.(`[hooks] running ${hookName} (${selectedHooks.length} handlers, sequential)`);
@@ -513,21 +517,24 @@ export function createHookRunner(
       for (let registration = selection.current(hook); registration;) {
         const current = registration;
         registration = undefined;
-        policy.assertHandlerBoundaryActive?.();
-        readClaimingHookAdmission(ctx)?.assertCurrent?.();
+        assertActive();
+        const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
+        if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
+          handleHookError({
+            hookName,
+            pluginId: current.pluginId,
+            error: `project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms); skipped`,
+          });
+          assertActive();
+          continue;
+        }
+        dispatchEvent ??=
+          (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
+          "messages" in event &&
+          Array.isArray(event.messages)
+            ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
+            : event;
         try {
-          const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
-          if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
-            throw new Error(
-              `project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms); skipped`,
-            );
-          }
-          dispatchEvent ??=
-            (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
-            "messages" in event &&
-            Array.isArray(event.messages)
-              ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
-              : event;
           const handlerEvent = policy.eventForHandler
             ? policy.eventForHandler(dispatchEvent, result)
             : policy.isolateEventPerHandler
@@ -602,8 +609,7 @@ export function createHookRunner(
           }
           handleHookError({ hookName, pluginId: current.pluginId, error: err });
         }
-        policy.assertHandlerBoundaryActive?.();
-        readClaimingHookAdmission(ctx)?.assertCurrent?.();
+        assertActive();
       }
       if (shouldStop) {
         break;

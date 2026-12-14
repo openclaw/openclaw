@@ -324,6 +324,7 @@ try {
       await cell.run(calls);
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
       const sampledBytes = sumSampledHeapBytes(profile.head);
+      assert.ok("samples" in profile && Array.isArray(profile.samples));
       rows.push({
         mode: "allocation",
         sample,
