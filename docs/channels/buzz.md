@@ -363,6 +363,10 @@ messages from the last 24 hours. Recovery never goes back further than the room'
 first activation by this Buzz account. That activation floor survives restarts.
 Sender-supplied timestamps do not advance it.
 Replay deduplication prevents completed messages from running again.
+If archiving interrupts an answer before a tool starts or a reply is delivered,
+OpenClaw can retry the question when you restore the room. Once a tool starts,
+OpenClaw skips that question during recovery even if the bot never sent a reply.
+Check the outcome of the tool before asking again.
 
 A relay rate limit during history recovery pauses only the affected room and
 honors the relay's retry delay. Other rooms and channels continue delivering.

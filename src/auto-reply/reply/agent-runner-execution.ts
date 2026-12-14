@@ -328,6 +328,7 @@ async function executeAgentTurnInternalLoop(
       }
       if (info.phase === "tool_execution_started") {
         toolExecutionStarted = true;
+        params.opts?.onToolExecutionStarted?.();
       }
       if (info.phase === "before_agent_reply") {
         params.followupRun.run.internalEventExecution?.onStarted(runId);

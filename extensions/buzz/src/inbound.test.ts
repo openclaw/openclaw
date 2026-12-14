@@ -254,8 +254,8 @@ it("bounds stored UTF-8 entries and rendered context independently", async () =>
   expect(firstDispatch().ctxPayload.InboundHistory).toBeUndefined();
 });
 
-it.each(["none", "local", "observed"])(
-  "settles a normally returning archived turn according to reply delivery (%s)",
+it.each(["none", "local", "observed", "unsafe"])(
+  "settles a normally returning archived turn according to replay safety (%s)",
   async (delivery) => {
     const room = new AbortController();
     const archived = new Error("archived");
@@ -267,6 +267,8 @@ it.each(["none", "local", "observed"])(
         await plan.delivery.deliver({ text: "answer" }, { kind: "final" });
       } else if (delivery === "observed" && result.dispatched) {
         result.dispatchResult.observedReplyDelivery = true;
+      } else if (delivery === "unsafe" && result.dispatched) {
+        result.dispatchResult.inboundReplayUnsafe = true;
       }
       room.abort(archived);
       return result;

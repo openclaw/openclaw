@@ -55,6 +55,9 @@ export function createAgentRunEventHandler(params: {
   };
 
   return async (evt) => {
+    if (evt.stream === "tool") {
+      params.turn.opts?.onToolExecutionStarted?.();
+    }
     params.turn.replyOperation?.recordActivity();
     params.lifecycleBackstop.note(evt);
     const hasLifecyclePhase = evt.stream === "lifecycle" && typeof evt.data.phase === "string";

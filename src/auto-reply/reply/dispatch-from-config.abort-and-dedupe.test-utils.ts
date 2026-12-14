@@ -1186,8 +1186,8 @@ describe("dispatchReplyFromConfig", () => {
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["none", "observed", "operation"])(
-    "retries a source-canceled request only without prior delivery (%s)",
+  it.each(["none", "observed", "operation", "tool"])(
+    "retries a source-canceled request only before delivery or tool execution (%s)",
     async (delivery) => {
       setNoAbort();
       const ctx = buildTestCtx({
@@ -1197,26 +1197,28 @@ describe("dispatchReplyFromConfig", () => {
         BodyForAgent: "retry me",
       });
       const source = new AbortController();
-      await expect(
-        dispatchReplyFromConfig({
-          ctx,
-          cfg: emptyConfig,
-          dispatcher: createDispatcher(),
-          replyOptions: { abortSignal: source.signal },
-          replyResolver: async (_ctx, options) => {
-            if (delivery === "observed") {
-              await options?.onObservedReplyDelivery?.();
-            } else if (delivery === "operation") {
-              readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
-            }
-            source.abort();
-            return undefined;
-          },
-        }),
-      ).resolves.toMatchObject({
-        queuedFinal: false,
-        ...(delivery === "none" ? {} : { observedReplyDelivery: true }),
+      const result = await dispatchReplyFromConfig({
+        ctx,
+        cfg: emptyConfig,
+        dispatcher: createDispatcher(),
+        replyOptions: { abortSignal: source.signal },
+        replyResolver: async (_ctx, options) => {
+          if (delivery === "observed") {
+            await options?.onObservedReplyDelivery?.();
+          } else if (delivery === "operation") {
+            readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
+          } else if (delivery === "tool") {
+            options?.onToolExecutionStarted?.();
+          }
+          source.abort();
+          return undefined;
+        },
       });
+      expect(result.queuedFinal).toBe(false);
+      expect(result.inboundReplayUnsafe === true).toBe(delivery === "tool");
+      expect(result.observedReplyDelivery === true).toBe(
+        delivery === "observed" || delivery === "operation",
+      );
       const replyResolver = vi.fn(async () => ({ text: "retried" }));
       await dispatchTwiceWithFreshDispatchers({ ctx, cfg: emptyConfig, replyResolver });
       expect(replyResolver).toHaveBeenCalledTimes(delivery === "none" ? 1 : 0);

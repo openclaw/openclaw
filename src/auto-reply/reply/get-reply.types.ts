@@ -97,6 +97,7 @@ type InternalReplySessionOptions = {
   onDatabaseRegistration?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
   onSessionCreated?: (created: SessionEntryCreationCommit) => void;
 
+  onToolExecutionStarted?: () => void;
   onRawLlmResponse?: (response: string) => void;
   onSessionPrepared?: (binding: ReplySessionBinding) => void;
   onTranscriptStartPreparation?: () => (() => void) | undefined;

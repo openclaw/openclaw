@@ -443,7 +443,8 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
         !queuedFinal &&
         !observedReplyDelivery &&
         state.turnLedger.canAttemptFallback();
-    if (canRetry && !state.inboundDedupeReplayUnsafe) {
+    const replayUnsafe = state.inboundDedupeReplayUnsafe;
+    if (canRetry && !replayUnsafe) {
       releaseInboundDedupeIfClaimed();
     } else {
       commitInboundDedupeIfClaimed();
@@ -454,6 +455,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     throwAgentRunRestartAbortReason(operation?.abortSignal.reason);
     const result = attachSourceReplyDeliveryMode({
       ...baseDispatchResult(queuedFinal),
+      ...(replayUnsafe ? { inboundReplayUnsafe: true } : {}),
       ...(observedReplyDelivery ? { observedReplyDelivery: true } : {}),
     });
     const agentRunOutcome = state.getAgentRunTerminalOutcome();

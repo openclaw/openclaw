@@ -305,7 +305,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 params.replyOptions?.onCompactionEnd,
                 toolLifecycleOptions,
               ),
+              onToolExecutionStarted: markInboundDedupeReplayUnsafe,
               onToolResult: (payload) => {
+                markInboundDedupeReplayUnsafe();
                 state.getDispatchReplyOperation()?.recordActivity();
                 markProgress();
                 const run = async () => {
@@ -318,7 +320,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                   if (isDispatchOperationAborted()) {
                     return;
                   }
-                  markInboundDedupeReplayUnsafe();
                   await flushPendingCommentaryProgress();
                   const isFastModeAutoProgress = isFastModeAutoProgressPayload(payload);
                   const isForcedToolProgress =
