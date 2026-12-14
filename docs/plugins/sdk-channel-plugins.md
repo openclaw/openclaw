@@ -1084,6 +1084,12 @@ ID. Include replaced files in `attempted`. Separate caption pages don't
 increase any file count. If only text arrived, report zero accepted files.
 The acknowledged text can settle without blocking a retry of unsent files.
 
+If the provider accepts more caption pages after one gap, set
+`mediaProgress.captionGapStart` to the number of UTF-16 code units before
+the gap in the source caption. Report the accepted pages in order as `content`.
+OpenClaw retries the gap only when the text on both sides matches the source.
+Omit the offset if rendering changed the text or the position is uncertain.
+
 Omit `mediaProgress` if either count is unknown. OpenClaw then makes one retry
 decision for the whole grouped reply. For a retryable failure with recorded
 progress, a matching destination can suppress the entire retry. Conflicting

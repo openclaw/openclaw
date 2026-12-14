@@ -177,6 +177,36 @@ async function routeReplyFromProducer(
   }
 }
 
+function missingCaption(chunks: readonly string[], here: readonly boolean[]) {
+  let missing = "",
+    gap = "";
+  const ranges: [number, number][] = [];
+  let offset = 0;
+  for (const [i, chunk] of chunks.entries()) {
+    const end = offset + (chunk.match(/\S/gu)?.length ?? 0);
+    if (here[i]) {
+      gap ||= chunk.match(/^\s+|\s+$/u)?.[0] ?? "";
+    } else if (chunk) {
+      if (gap && !/\s$/u.test(missing) && !/^\s/u.test(chunk)) {
+        missing += gap;
+      }
+      missing += chunk;
+      gap = "";
+      const previous = ranges.at(-1);
+      if (previous?.[1] === offset) {
+        previous[1] = end;
+      } else if (end > offset) {
+        ranges.push([offset, end]);
+      }
+    }
+    offset = end;
+  }
+  return {
+    captionRemainder: missing.trim(),
+    ...(ranges.length > 1 ? { captionRanges: ranges } : {}),
+  };
+}
+
 async function routeReplyOperation(
   params: Omit<RouteReplyParams, "payload">,
   operation: ReplyDispatchOperation,
@@ -384,6 +414,7 @@ async function routeReplyOperation(
       const embedded = evidence.embeddedCaption;
       const prefixHere = !embedded?.prefix || physical[0] === intended;
       const complete = prefixHere && captionRoute && !evidence.caption;
+      let captionRanges: [number, number][] | undefined;
       let remainder = prefixHere && captionRoute ? evidence.captionRemainder : undefined;
       if (embedded && pageHere && !complete && evidence.caption !== "rejected") {
         const tail = evidence.captionRemainder ?? "";
@@ -392,20 +423,19 @@ async function routeReplyOperation(
           !pages?.includes("unknown") &&
           embedded.pages.join("") === embedded.rest
         ) {
-          let missing = prefixHere ? "" : embedded.prefix;
-          let gap = "";
-          for (const [i, chunk] of [...embedded.pages, tail].entries()) {
-            if (pageHere[i]) {
-              gap ||= chunk.match(/^\s+|\s+$/u)?.[0] ?? "";
-            } else if (chunk) {
-              if (gap && !/\s$/u.test(missing) && !/^\s/u.test(chunk)) {
-                missing += gap;
-              }
-              missing += chunk;
-              gap = "";
-            }
+          const chunks = [embedded.prefix, ...embedded.pages];
+          const here = [prefixHere, ...pageHere];
+          if (tail) {
+            let offset = evidence.captionGapStart ?? embedded.rest.length + embedded.prefix.length;
+            const index = chunks.findIndex((chunk) => {
+              offset -= chunk.length;
+              return offset < 0;
+            });
+            const at = index < 0 ? chunks.length : index;
+            chunks.splice(at, 0, tail);
+            here.splice(at, 0, false);
           }
-          remainder = missing.trim();
+          ({ captionRemainder: remainder, captionRanges } = missingCaption(chunks, here));
         } else if (!prefixHere && captionRoute && !evidence.caption) {
           remainder = embedded.prefix.trimEnd();
         } else if (prefixHere && embedded.prefix && !captionRoute) {
@@ -416,17 +446,34 @@ async function routeReplyOperation(
         status: remainder ? "pending" : status,
         route: evidence.caption === "rejected" ? "rejected" : complete ? captionRoute : undefined,
         mediaRoutes,
-        ...(remainder ? { captionRemainder: remainder } : {}),
+        ...(remainder
+          ? { captionRemainder: remainder, ...(captionRanges ? { captionRanges } : {}) }
+          : {}),
       });
       return;
     }
     const route = evidence ? placed(evidence.placement) : receiptRoute(receipt);
-    if (evidence?.textOnly && evidence.captionRemainder) {
+    if (evidence?.textOnly && (evidence.caption === "missing" || !route)) {
+      const { text: fallbackText, pages } = evidence.textOnly;
+      let rest = fallbackText;
+      const chunks: string[] = [];
+      for (const page of pages) {
+        const source = rest.startsWith(page.text) ? rest : rest.trimStart();
+        if (!source.startsWith(page.text)) {
+          break;
+        }
+        const length = rest.length - source.length + page.text.length;
+        chunks.push(rest.slice(0, length));
+        rest = rest.slice(length);
+      }
+      const here = pages.map((page) => Boolean(page.placement && placed(page.placement)));
       params.onFinalDelivery({
         status: "pending",
         route: intended,
         mediaRoutes: [],
-        captionRemainder: route ? evidence.captionRemainder : evidence.textOnly,
+        ...(chunks.length === pages.length
+          ? missingCaption([...chunks, rest], here)
+          : { captionRemainder: fallbackText }),
       });
     } else if (route) {
       params.onFinalDelivery({ status, route, ...(evidence?.textOnly ? { mediaRoutes: [] } : {}) });

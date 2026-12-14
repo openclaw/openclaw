@@ -49,6 +49,7 @@ import {
 } from "./delivery-media-results.js";
 import {
   createDeliveryPlacementEvidenceRecorder,
+  captureDeliveryPlacementEvidence,
   isConcreteDeliveryMessageId,
 } from "./delivery-placement-evidence.js";
 import {
@@ -369,10 +370,10 @@ export async function deliverOutboundPayloadsCore(
     let payloadSummary = buildPayloadSummary(payload);
     const originalMediaCount = preparedEntry.preparedMediaCount;
     let mediaResults: MediaSendResult[] | undefined;
-    let textOnly: string | undefined;
-    let confirmedFallback: typeof payloadEvidence.placement | undefined;
+    let textOnly: RoutedDeliveryEvidence["textOnly"];
     let caption: "missing" | "rejected" | undefined;
     let captionRemainder: string | undefined;
+    let captionGapStart: number | undefined;
     let embeddedCaption: RoutedDeliveryEvidence["embeddedCaption"];
     let captionPages: RoutedDeliveryEvidence["captionPages"];
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
@@ -388,15 +389,13 @@ export async function deliverOutboundPayloadsCore(
         (outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity")
       ) {
         mediaResultsByOutcome.set(recordedOutcome, {
-          placement:
-            (caption === "missing"
-              ? confirmedFallback?.snapshot(preparedTarget.threadId)
-              : undefined) ?? payloadEvidence.placement.snapshot(preparedTarget.threadId),
+          placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
           media: mediaResults,
           files: payloadSummary.mediaUrls,
           textOnly,
           caption,
-          captionRemainder: textOnly && caption !== "missing" ? undefined : captionRemainder,
+          captionRemainder,
+          captionGapStart,
           captionPages,
           embeddedCaption,
         });
@@ -578,26 +577,13 @@ export async function deliverOutboundPayloadsCore(
             "Plugin outbound adapter does not implement sendMedia or sendFormattedMedia and no text fallback is available for media payload",
           );
         }
-        textOnly = fallbackText;
-        let rest: string | undefined = fallbackText;
-        let missed = "";
+        const pages: NonNullable<RoutedDeliveryEvidence["textOnly"]>["pages"] = [];
+        textOnly = { text: fallbackText, pages };
         await sendTextChunks(deliveryHandler, fallbackText, sendOverrides, (chunk, accepted) => {
-          if (accepted) {
-            confirmedFallback ??= createDeliveryPlacementEvidenceRecorder(channel);
-            confirmedFallback.observe(accepted);
-          }
-          const source: string | undefined = rest?.startsWith(chunk) ? rest : rest?.trimStart();
-          if (rest === undefined || !source?.startsWith(chunk)) {
-            rest = undefined;
-            captionRemainder = fallbackText;
-            return;
-          }
-          const length = rest.length - source.length + chunk.length;
-          if (!accepted) {
-            missed += rest.slice(0, length);
-          }
-          rest = rest.slice(length);
-          captionRemainder = (missed + rest).trim();
+          pages.push({
+            text: chunk,
+            placement: accepted ? captureDeliveryPlacementEvidence(accepted, channel) : undefined,
+          });
         });
         if (payloadEvidence.suppressionReason === "adapter_returned_no_send") {
           caption = "missing";
@@ -739,7 +725,7 @@ export async function deliverOutboundPayloadsCore(
       }
       const stage = err instanceof OutboundDeliveryQueueStartError ? "queue" : "platform_send";
       const failedPayloadResults = results.slice(payloadResultStartIndex);
-      if (textOnly && captionRemainder && isRetryableDeliveryNotSentError(err)) {
+      if (textOnly?.pages.length && isRetryableDeliveryNotSentError(err)) {
         caption = "missing";
       }
       let acceptedByReceipt = false;
@@ -765,7 +751,21 @@ export async function deliverOutboundPayloadsCore(
             content !== payloadSummary.text
           ) {
             caption = "missing";
-            if (content && payloadSummary.text.startsWith(content)) {
+            const gap = mediaProgress.captionGapStart;
+            const source = payloadSummary.text;
+            if (
+              content &&
+              gap !== undefined &&
+              Number.isSafeInteger(gap) &&
+              gap >= 0 &&
+              gap < content.length &&
+              content.length < source.length &&
+              source.startsWith(content.slice(0, gap)) &&
+              source.endsWith(content.slice(gap))
+            ) {
+              captionGapStart = gap;
+              captionRemainder = source.slice(gap, gap + source.length - content.length);
+            } else if (content && source.startsWith(content)) {
               captionRemainder = payloadSummary.text.slice(content.length);
             }
           }

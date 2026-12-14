@@ -24,4 +24,5 @@ export type FinalDelivery =
       route: PartRoute;
       mediaRoutes?: readonly PartRoute[];
       captionRemainder?: string;
+      captionRanges?: readonly (readonly [start: number, end: number])[];
     };

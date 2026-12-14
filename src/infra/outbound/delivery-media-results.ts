@@ -14,10 +14,11 @@ export type RoutedDeliveryEvidence = {
   placement: DeliveryPlacementEvidence;
   media?: readonly MediaSendResult[];
   files?: readonly string[];
-  textOnly?: string;
+  textOnly?: { text: string; pages: { text: string; placement?: DeliveryPlacementEvidence }[] };
   caption?: "missing" | "rejected";
   captionPages?: readonly (DeliveryPlacementEvidence | "unknown")[];
   captionRemainder?: string;
+  captionGapStart?: number;
   embeddedCaption?: { prefix: string; rest: string; pages?: string[] };
 };
 

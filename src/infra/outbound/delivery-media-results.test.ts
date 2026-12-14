@@ -22,7 +22,18 @@ it.each(["group", "singleton", "missing room", "compound progress", "conflict"])
     const plan = resolveMediaReceipt({
       channel: photo.channel,
       receipt,
-      progress: mode === "compound progress" ? [{ ...photo, receipt }] : [photo],
+      progress:
+        mode === "compound progress"
+          ? [
+              {
+                ...photo,
+                receipt: createMessageReceiptFromOutboundResults({
+                  results: [{ messageId: "page2", roomId: "C" }],
+                  kind: "text",
+                }),
+              },
+            ]
+          : [photo],
       placement,
       priorMedia: singleton ? [placement] : undefined,
       mediaProgress: { accepted: 1, attempted: singleton ? 1 : 2 },
@@ -30,7 +41,9 @@ it.each(["group", "singleton", "missing room", "compound progress", "conflict"])
     });
     expect(plan).toMatchObject({
       media: [conflict || mode === "missing room" ? "rejected" : { targets: ["A"] }],
-      captionPages: conflict ? undefined : [{ targets: ["B"] }, "unknown"],
+      captionPages: conflict
+        ? undefined
+        : [{ targets: ["B"] }, mode === "compound progress" ? { targets: ["C"] } : "unknown"],
     });
   },
 );

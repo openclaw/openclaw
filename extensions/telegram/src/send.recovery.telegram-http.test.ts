@@ -811,6 +811,36 @@ describe("Telegram send recovery conformance over HTTP", () => {
     expectMethods("sendVenue");
   });
 
+  it("tracks a declined middle photo caption page", async () => {
+    const pages = ["a".repeat(4000), "b".repeat(4000), "c".repeat(4000)];
+    const text = pages.join("");
+    const original = bot.api.sendMessage.bind(bot.api);
+    const attempts: string[] = [];
+    vi.spyOn(bot.api, "sendMessage").mockImplementation(async (...args) => {
+      attempts.push(args[1]);
+      if (attempts.length === 2) {
+        throw new PlatformMessageNotDispatchedError("middle page refused", { cause: undefined });
+      }
+      return original(...args);
+    });
+    const error = await sendMessageTelegram("123", text, {
+      ...photoOptions(),
+      textLimit: 4000,
+      cfg: configWith({ richMessages: false }),
+      retry: { attempts: 1 },
+    }).catch((e: unknown) => e);
+    expect(attempts).toEqual(pages);
+    expectMethods("sendPhoto", "sendMessage", "sendMessage");
+    expect(fieldValues("text", 1)).toEqual([pages[0], pages[2]]);
+    expect(error).toMatchObject({
+      deliveryResult: {
+        visibleReplySent: true,
+        content: pages[0]! + pages[2]!,
+        mediaProgress: { accepted: 1, attempted: 1, captionGapStart: 4000 },
+      },
+    });
+  });
+
   it("retains the accepted prefix when voice fallback stops between pages", async () => {
     rejections.push("Bad Request: VOICE_MESSAGES_FORBIDDEN", "", {
       error_code: 429,
