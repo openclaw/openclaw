@@ -79,7 +79,7 @@ async function postNextcloudTalkBot(params: {
   const guarded = await fetchWithSsrFGuard({
     url,
     beforeRequest: params.beforeRequest,
-    maxRedirects: params.requireExactTarget ? 0 : undefined,
+    ...(params.requireExactTarget ? { maxRedirects: 0 } : {}),
     init: {
       method: "POST",
       headers: {
@@ -100,6 +100,7 @@ async function postNextcloudTalkBot(params: {
     ...guarded,
     signature,
     confirmedEndpoint:
+      params.requireExactTarget === true &&
       guarded.finalUrl === url &&
       !guarded.response.redirected &&
       (!guarded.response.url || guarded.response.url === new URL(url).href),
@@ -143,13 +144,19 @@ export async function sendMessageNextcloudTalk(
     },
     signedValue: message,
     requireExactTarget: opts.requireExactTarget,
-    beforeRequest: () => {
-      opts.assertDirectAdapterHandoff?.();
-      attempted = true;
-    },
+    beforeRequest: opts.requireExactTarget
+      ? () => {
+          opts.assertDirectAdapterHandoff?.();
+          attempted = true;
+        }
+      : opts.assertDirectAdapterHandoff,
     auditContext: "nextcloud-talk-send",
   }).catch((error: unknown) => {
-    if (attempted || error instanceof PlatformMessageNotDispatchedError) {
+    if (
+      !opts.requireExactTarget ||
+      attempted ||
+      error instanceof PlatformMessageNotDispatchedError
+    ) {
       throw error;
     }
     throw new PlatformMessageNotDispatchedError(
@@ -178,9 +185,11 @@ export async function sendMessageNextcloudTalk(
       }
 
       const failure = new Error(errorMsg);
-      Object.defineProperty(failure, "status", { value: status });
-      if (status === 400 || status === 401 || status === 403 || status === 404) {
-        Object.defineProperty(failure, "deliveryStatus", { value: "rejected" });
+      if (opts.requireExactTarget) {
+        Object.defineProperty(failure, "status", { value: status });
+        if (status === 400 || status === 401 || status === 403 || status === 404) {
+          Object.defineProperty(failure, "deliveryStatus", { value: "rejected" });
+        }
       }
       throw failure;
     }
@@ -205,8 +214,12 @@ export async function sendMessageNextcloudTalk(
       const posted = data.ocs?.data;
       const meta = data.ocs?.meta;
       const directRoom = confirmedEndpoint && /^[a-zA-Z0-9_-]+$/u.test(roomToken);
-      if (
-        opts.requireExactTarget &&
+      if (!opts.requireExactTarget) {
+        if (posted?.id != null) {
+          messageId = String(posted.id);
+          acceptedInRoom = true;
+        }
+      } else if (
         directRoom &&
         response.status === 201 &&
         meta?.status === "ok" &&

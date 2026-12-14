@@ -187,30 +187,40 @@ it.each(["message", "reaction", "preflight"] as const)(
   15_000,
 );
 
-it("keeps a blocked network preflight distinct from a dispatched Talk request", async () => {
-  const received = vi.fn();
-  await withServer(
-    (request, response) => {
-      received();
-      request.resume();
-      response.end();
-    },
-    async (baseUrl) => {
-      const dispatch = vi.fn().mockResolvedValue(undefined);
-      const pending = sendMessageNextcloudTalk("room:abc123", "hello", {
-        cfg: { channels: { "nextcloud-talk": { baseUrl, botSecret: "test-secret" } } },
-        onPlatformSendDispatch: dispatch,
-      });
-      const failure = await observe(pending).result;
-      expect(dispatch).toHaveBeenCalledOnce();
-      expect(received).not.toHaveBeenCalled();
-      expect(failure).toMatchObject({
-        name: "PlatformMessageNotDispatchedError",
-        cause: expect.any(Error),
-      });
-    },
-  );
-});
+it.each([false, true])(
+  "classifies a blocked Talk preflight only for exact posts: %s",
+  async (requireExactTarget) => {
+    const received = vi.fn();
+    await withServer(
+      (request, response) => {
+        received();
+        request.resume();
+        response.end();
+      },
+      async (baseUrl) => {
+        const dispatch = vi.fn().mockResolvedValue(undefined);
+        const pending = sendMessageNextcloudTalk("room:abc123", "hello", {
+          cfg: { channels: { "nextcloud-talk": { baseUrl, botSecret: "test-secret" } } },
+          onPlatformSendDispatch: dispatch,
+          requireExactTarget,
+        });
+        const failure = await observe(pending).result;
+        expect(dispatch).toHaveBeenCalledOnce();
+        expect(received).not.toHaveBeenCalled();
+        expect(failure).toBeInstanceOf(Error);
+        if (requireExactTarget) {
+          expect(failure).toMatchObject({
+            name: "PlatformMessageNotDispatchedError",
+            cause: expect.any(Error),
+          });
+        } else {
+          expect(failure).not.toHaveProperty("name", "PlatformMessageNotDispatchedError");
+          expect(failure).not.toHaveProperty("deliveryStatus");
+        }
+      },
+    );
+  },
+);
 
 it.each([
   { code: 201, status: "ok", statuscode: 201, data: null, exact: true, accepted: true },
@@ -270,17 +280,12 @@ it.each([301, 302, 303, 307, 308])(
   },
 );
 
-it.each(["direct", "redirect", "conflict"] as const)(
-  "reports accepting room evidence for %s delivery",
+it.each(["direct", "conflict"] as const)(
+  "reports accepting room evidence for %s exact delivery",
   async (scenario) => {
     await withServer(
       (request, response) => {
         request.resume();
-        if (scenario === "redirect" && request.url === BOT_PATH + "/message") {
-          response.writeHead(307, { location: BOT_PATH.replace("abc123", "other") + "/message" });
-          response.end();
-          return;
-        }
         response.writeHead(201, { "content-type": "application/json" });
         response.end(
           JSON.stringify({
@@ -293,6 +298,7 @@ it.each(["direct", "redirect", "conflict"] as const)(
       },
       async (baseUrl) => {
         const result = await sendMessageNextcloudTalk("room:abc123", "hello", {
+          requireExactTarget: true,
           cfg: {
             channels: {
               "nextcloud-talk": {
@@ -312,7 +318,30 @@ it.each(["direct", "redirect", "conflict"] as const)(
   },
 );
 
-it.each([403, 502])("distinguishes definitive refusal from unconfirmed HTTP %i", async (status) => {
+it("retains ordinary Talk send redirects without the handoff option", async () => {
+  const paths: string[] = [];
+  await withServer(
+    (request, response) => {
+      request.resume();
+      paths.push(request.url ?? "");
+      if (request.url === BOT_PATH + "/message") {
+        response.writeHead(307, { location: "/canonical" });
+        response.end();
+        return;
+      }
+      response.writeHead(201, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ocs: { meta: { status: "ok" }, data: { id: 42 } } }));
+    },
+    async (baseUrl) => {
+      const result = await send("message", baseUrl);
+      expect(paths).toEqual([BOT_PATH + "/message", "/canonical"]);
+      expect(result).toMatchObject({ messageId: "42" });
+      expect(result).not.toHaveProperty("target");
+    },
+  );
+});
+
+it.each([403, 502])("scopes Talk failure metadata to exact HTTP %i posts", async (status) => {
   await withServer(
     (request, response) => {
       request.resume();
@@ -320,7 +349,11 @@ it.each([403, 502])("distinguishes definitive refusal from unconfirmed HTTP %i",
       response.end("upstream response");
     },
     async (baseUrl) => {
-      const outcome = await observe(send("message", baseUrl)).result;
+      const plain = await observe(send("message", baseUrl)).result;
+      expect(plain).toBeInstanceOf(Error);
+      expect(plain).not.toHaveProperty("status");
+      expect(plain).not.toHaveProperty("deliveryStatus");
+      const outcome = await observe(send("message", baseUrl, true)).result;
       expect(outcome).toMatchObject({ status });
       if (status === 403) {
         expect(outcome).toMatchObject({ deliveryStatus: "rejected" });
