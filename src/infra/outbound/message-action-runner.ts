@@ -553,7 +553,7 @@ export async function runMessageAction(
   }
   if (params.clawhub !== undefined) {
     throw new Error(
-      'ClawHub recommendation cards require action="send" to the current Control UI conversation; omit channel and target.',
+      'ClawHub recommendation cards can only be sent to the current Control UI conversation. For a regular message, remove "clawhub" and keep the intended channel and target. This does not enable sending to another WebChat session.',
     );
   }
 

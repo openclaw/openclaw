@@ -306,6 +306,17 @@ it.each([
   expect(registry.plugins).not.toHaveBeenCalled();
   expect(registry.skills).not.toHaveBeenCalled();
 });
+it("tells ordinary sends to remove clawhub without changing the destination", async () => {
+  await expect(
+    search({ query: "placeholder", kind: "plugin" }, "Hello", undefined, {
+      channel: "webchat",
+      target: "agent:main:dashboard:other",
+    }),
+  ).rejects.toThrow(
+    'For a regular message, remove "clawhub" and keep the intended channel and target.',
+  );
+});
+
 it("rejects an exact plugin name combined with search fields", async () => {
   await expect(search({ plugin: "@openclaw/whatsapp", query: "whatsapp" })).rejects.toThrow(
     "either query",
