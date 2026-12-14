@@ -275,9 +275,11 @@ export async function projectSessionCostSummaries(
   },
 ): Promise<{
   summaries: Array<SessionCostSummary | null>;
+  omittedUntimestampedUsage?: true;
   cacheStatus: UsageCacheStatus;
   staleSessionFiles: string[];
 }> {
+  let omittedUntimestampedUsage = false;
   const summaries = Array<SessionCostSummary | null>(params.sessions.length).fill(null);
   const requestsByPath = new Map<
     string,
@@ -323,6 +325,10 @@ export async function projectSessionCostSummaries(
     if (!entry) {
       continue;
     }
+    if (!includeUntimestamped && usableRequests.length) {
+      const { totalTokens, totalCost, missingCostEntries } = entry.rollup.untimestamped.totals;
+      omittedUntimestampedUsage ||= totalTokens > 0 || totalCost > 0 || missingCostEntries > 0;
+    }
     for (const { index, session, file } of usableRequests) {
       cachedFiles += 1;
       const fresh = isFresh(entry.checkpoint, file);
@@ -358,6 +364,7 @@ export async function projectSessionCostSummaries(
   }
   return {
     summaries,
+    ...(omittedUntimestampedUsage ? { omittedUntimestampedUsage: true } : {}),
     cacheStatus: {
       status:
         staleSessionFiles.size === 0 && deferredIndexes.size === 0

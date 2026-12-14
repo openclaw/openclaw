@@ -390,7 +390,9 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             },
             onSessionSelect: (key) => this.onPaneSessionChange?.(this.paneId, key),
             onOpenSubagent: (key) => {
-              this.showSubagents(key);
+              if (!this.showSubagents(key)) {
+                return;
+              }
               this.navigateMobileHost({
                 area: "panels",
                 slot: "subagents",

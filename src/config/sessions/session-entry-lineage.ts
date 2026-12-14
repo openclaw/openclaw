@@ -147,6 +147,8 @@ export function preserveSessionLineage(
     | "parentSessionId"
     | "parentSessionLifecycleRevision"
     | "forkSource"
+    | "$movedRunId"
+    | "$backgroundTurn"
     | "forkedFromParent"
     | "spawnDepth"
     | "subagentRole"
@@ -164,6 +166,8 @@ export function preserveSessionLineage(
     parentSessionId: entry?.parentSessionId,
     parentSessionLifecycleRevision: entry?.parentSessionLifecycleRevision,
     forkSource: entry?.forkSource,
+    $movedRunId: entry?.$movedRunId,
+    $backgroundTurn: entry?.$backgroundTurn,
     forkedFromParent: sessionEntryForkedFromParent(entry) ? true : undefined,
     spawnDepth: entry?.spawnDepth,
     subagentRole: entry?.subagentRole,

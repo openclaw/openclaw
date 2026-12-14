@@ -87,6 +87,12 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
         "command",
         "output",
       ]);
+      if (isRecord(event.message.openclawDeliveryMirror)) {
+        message.openclawDeliveryMirror = pick(event.message.openclawDeliveryMirror, [
+          "kind",
+          "workflow",
+        ]);
+      }
       if (indexed && event.type === "message" && event.message.role === "assistant") {
         message.content = Array.isArray(event.message.content)
           ? extractToolCallsFromAssistant(event.message).map(({ id, name }) => ({

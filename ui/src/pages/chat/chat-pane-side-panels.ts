@@ -514,8 +514,18 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     this.setSessionObserverVisibility(!closing);
   }
 
-  protected showSubagents(subagentKey: string | null, focus = false): void {
-    const sessionKey = this.state?.sessionKey;
+  protected showSubagents(subagentKey: string | null, focus = false): boolean {
+    const state = this.state;
+    const sessionKey = state?.sessionKey;
+    const selected = state && selectedChatSessionRow(state);
+    if (
+      selected?.movedRunId &&
+      selected.forkSource &&
+      subagentKey === selected.forkSource.sessionKey
+    ) {
+      this.onPaneSessionChange?.(this.paneId, subagentKey);
+      return false;
+    }
     const take = () => {
       if (this.companionIntents.subagentsShowRequest === take) {
         this.companionIntents.subagentsShowRequest = undefined;
@@ -527,6 +537,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (focus) {
       void this.focusSidePanel("subagents");
     }
+    return true;
   }
 
   protected readonly openContextPanel = (): void => {

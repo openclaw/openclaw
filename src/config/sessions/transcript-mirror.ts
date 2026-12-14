@@ -14,6 +14,7 @@ export type SessionTranscriptDeliveryMirror =
 
 export type SubagentCompletionDirectDeliveryMirror = {
   kind: typeof SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND;
+  workflow?: true;
 };
 
 function extractFileNameFromMediaUrl(value: string): string | null {

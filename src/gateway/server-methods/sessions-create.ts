@@ -31,6 +31,12 @@ import {
   resolveRequesterProjectByGitUrl,
 } from "../project-access.js";
 import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
+import {
+  backgroundTurnFailureMessage,
+  findBackgroundableTurn,
+  registerBackgroundTurn,
+  type BackgroundTurn,
+} from "../session-background-turn.js";
 import { startSessionCreateDiagnostics } from "../session-create-diagnostics.js";
 import { buildDashboardSessionKey } from "../session-create-key.js";
 import { resolveSessionCreateCatalogSelectionError } from "../session-create-model-selection.js";
@@ -263,6 +269,30 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
+    let backgroundTurn: BackgroundTurn | undefined;
+    let attachedRunId: string | undefined;
+    if (p.backgroundRunId) {
+      if (
+        !parentSessionKey ||
+        p.fork !== true ||
+        p.forkFrom !== "last-completed" ||
+        hasInitialTurn
+      ) {
+        return respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "backgroundRunId requires parentSessionKey, fork=true, forkFrom=last-completed and no initial turn",
+        );
+      }
+      backgroundTurn = findBackgroundableTurn(cfg, parentSessionKey, p.backgroundRunId);
+      if (!backgroundTurn) {
+        return respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "Only a running step-by-step skill can move to the background.",
+        );
+      }
+    }
     const initialTitleSource = buildDashboardSessionTitleSource({
       message: message ?? "",
       attachments,
@@ -570,6 +600,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       worktree: p.worktree,
       fork: p.fork,
       forkFrom: p.forkFrom,
+      movedRunId: backgroundTurn?.runId,
       ...resolveSessionCreateSpawnContext({
         client,
         creation: sessionCreation,
@@ -656,6 +687,15 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           signal,
         });
         await reportCreatedVisibleSpawn(cfg, sessionCreation, session, publicRead);
+        if (backgroundTurn) {
+          attachedRunId = await registerBackgroundTurn({
+            turn: backgroundTurn,
+            cfg,
+            copy: session,
+            assertCurrent: assertSessionCreateCurrent,
+            resolveGatewayContext: context.resolveGatewayContext,
+          });
+        }
         if (!hasInitialTurn) {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
           return;
@@ -700,7 +740,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, created.error);
     }
     if (created.postCommit.status === "failed") {
-      runError = errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(created.postCommit.error));
+      runError = errorShape(
+        ErrorCodes.UNAVAILABLE,
+        backgroundTurn
+          ? backgroundTurnFailureMessage(backgroundTurn, created.key, created.postCommit.error)
+          : formatErrorMessage(created.postCommit.error),
+      );
     }
     const createdWorktree = preparedWorktree?.worktree
       ? {
@@ -710,7 +755,11 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         }
       : undefined;
     const responseEntry = sessionEntryForkedFromParent(created.entry)
-      ? { ...created.entry, forkedFromParent: true as const }
+      ? {
+          ...created.entry,
+          forkedFromParent: true as const,
+          ...(attachedRunId ? { movedRunId: attachedRunId } : {}),
+        }
       : created.entry;
     const freshSession = !created.resetExisting;
     const runStarted =

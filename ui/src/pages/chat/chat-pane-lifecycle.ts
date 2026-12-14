@@ -23,6 +23,7 @@ import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveSessionKey } from "../../lib/sessions/navigation.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { takeCreatedComposer } from "../new-session/creation-composer-registry.ts";
+import { takeStoppedReplyWarning } from "./chat-abort-request.ts";
 import * as chatAvatars from "./chat-avatar.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
 import { exportCurrentChat } from "./chat-export.ts";
@@ -88,7 +89,11 @@ import { closeSlot } from "./sidebar-layout.ts";
 const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
-  protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
+  protected readonly stoppedSubagents = new Map<string, string>();
+  protected abstract forkConversation(
+    title?: string,
+    backgroundRunId?: string,
+  ): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
 
   protected flushPendingPanelToggles(): void {
@@ -483,6 +488,12 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(
       this.context.gateway.subscribeEvents((event) => {
         const state = this.state;
+        if (state && event.event === "chat" && this.stoppedSubagents.size) {
+          const warning = takeStoppedReplyWarning(this.stoppedSubagents, event.payload);
+          if (warning) {
+            state.setRecoverableChatError(warning);
+          }
+        }
         this.handleCatalogGatewayEvent(event.event);
         if (state && modelAuthEventInvalidates(event)) {
           state.modelAuthStatusResult = null;
@@ -609,6 +620,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         resolveSessionKey(this.state.sessionKey, this.context.gateway.snapshot.hello) !==
           nextSessionKey
       ) {
+        this.stoppedSubagents.clear();
         this.retireTranscriptReads();
       }
       if (nextSessionKey) {
@@ -760,6 +772,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     dismissConfirmedActionPopovers(this.element);
     resetChatComposerState(this.presentationId);
     resetThreadPresentation(this.presentationId);
+    this.stoppedSubagents.clear();
     this.state = undefined;
     this.connectedClient = null;
     disposeQuestionPromptState(this.questionPromptState);

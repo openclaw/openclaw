@@ -39,6 +39,22 @@ export type ChatAbortRequestResult =
   | { ok: true; noActiveRun: boolean }
   | { ok: false; error: unknown; errorKind?: "state_contention" };
 
+export function takeStoppedReplyWarning(stops: Map<string, string>, event: unknown) {
+  const payload = asOptionalRecord(event);
+  if (
+    payload?.state !== "error" ||
+    payload.stopReason !== "aborted-partial-persistence-failed" ||
+    typeof payload.runId !== "string" ||
+    typeof payload.sessionKey !== "string" ||
+    typeof payload.errorMessage !== "string" ||
+    stops.get(payload.runId) !== payload.sessionKey
+  ) {
+    return undefined;
+  }
+  stops.delete(payload.runId);
+  return payload.errorMessage;
+}
+
 export async function requestChatAbort(
   client: GatewayBrowserClient,
   intent: { sessionKey: string; agentId?: string; userInitiated?: true } & (

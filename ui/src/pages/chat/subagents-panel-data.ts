@@ -21,10 +21,10 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import type { SessionConnectionScope } from "../../lib/sessions/session-types.ts";
-import { requestChatAbort } from "./chat-abort-request.ts";
+import { takeStoppedReplyWarning } from "./chat-abort-request.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
 import { historySessionId, isHistoryCursor } from "./chat-history-snapshot.ts";
-import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
+import { readSubagentStop } from "./chat-subagent-stop.ts";
 import { selectActivityHeadline } from "./components/chat-activity-headline-selection.ts";
 import {
   readSubagentActivitySnapshot,
@@ -100,7 +100,7 @@ export class SubagentsPanelData {
   loading = false;
   private failure: { kind: "read" | "stop"; message: string } | null = null;
   private saveFailure: string | null = null;
-  private readonly stoppedRunIds = new Set<string>();
+  private readonly stoppedRuns = new Map<string, string>();
   get error(): string | null {
     return this.failure?.message ?? this.saveFailure;
   }
@@ -606,15 +606,9 @@ export class SubagentsPanelData {
     }
     this.selection.handleEvent(event);
     if (event.event === "chat") {
-      const payload = asOptionalRecord(event.payload);
-      if (
-        payload?.state === "error" &&
-        payload.stopReason === "aborted-partial-persistence-failed" &&
-        typeof payload.runId === "string" &&
-        typeof payload.errorMessage === "string" &&
-        this.stoppedRunIds.delete(payload.runId)
-      ) {
-        this.saveFailure = payload.errorMessage;
+      const warning = takeStoppedReplyWarning(this.stoppedRuns, event.payload);
+      if (warning) {
+        this.saveFailure = warning;
         this.publish();
       }
       return;
@@ -740,10 +734,7 @@ export class SubagentsPanelData {
                 .map(([, item]) => item),
             )
           : undefined;
-      const stopAccess = readChatSessionActionAccess(this.context.gateway.snapshot, true, {
-        session,
-        sessionAbortable: true,
-      }).abort;
+      const { access: stopAccess, stop } = readSubagentStop(this.context.gateway.snapshot, session);
       const activeModel = session.activeModel?.trim();
       const selectedModel = session.model?.trim();
       const fallback =
@@ -775,7 +766,7 @@ export class SubagentsPanelData {
             ? session.observerDigest.headline.trim() || undefined
             : undefined),
         toolDisplayName: tool ? resolveToolDisplayIdentity(tool.name).label : undefined,
-        canStop: active && session.activeRunIds?.length === 1 && stopAccess.allowed,
+        canStop: Boolean(stop),
         stopping: this.stopping.has(session.key),
         stopAccess,
       };
@@ -788,47 +779,36 @@ export class SubagentsPanelData {
       (candidate) =>
         candidate.key === row.session.key && candidate.sessionId === row.session.sessionId,
     );
-    const runId = row.session.activeRunIds?.length === 1 ? row.session.activeRunIds[0] : undefined;
-    const scope = this.scope;
-    if (
-      !session ||
-      !runId ||
-      !session.activeRunIds?.includes(runId) ||
-      !scope ||
-      !this.current(this.generation) ||
-      this.stopping.has(session.key)
-    ) {
+    if (!session || !this.current(this.generation) || this.stopping.has(session.key)) {
       return;
     }
-    const access = readChatSessionActionAccess(this.context.gateway.snapshot, true, {
-      session,
-      sessionAbortable: true,
-    }).abort;
+    const { access, runId, stop } = readSubagentStop(this.context.gateway.snapshot, session);
+    if (!runId || row.session.activeRunIds?.length !== 1 || row.session.activeRunIds[0] !== runId) {
+      return;
+    }
     if (!access.allowed) {
       this.failure = { kind: "stop", message: access.reason };
       this.publish();
       return;
     }
+    if (!stop) {
+      return;
+    }
     const generation = this.generation;
     this.stopping.add(session.key);
     this.saveFailure = null;
-    this.stoppedRunIds.add(runId);
     this.publish();
-    const result = await requestChatAbort(scope.client, {
-      sessionKey: session.key,
-      agentId: session.agentId,
-      runId,
-      sessionAbortable: true,
-    });
+    const result = await stop(() => {
+      if (this.current(generation)) {
+        void this.refresh();
+      }
+    }, this.stoppedRuns);
     if (!this.current(generation)) {
       return;
     }
     this.stopping.delete(session.key);
     this.failure = result.ok ? null : { kind: "stop", message: formatUiError(result.error) };
     this.publish();
-    if (result.ok) {
-      void this.refresh();
-    }
   }
 
   reportStopError(error: unknown): void {
@@ -896,7 +876,7 @@ export class SubagentsPanelData {
     this.sessions = [];
     this.metrics.clear();
     this.stopping.clear();
-    this.stoppedRunIds.clear();
+    this.stoppedRuns.clear();
     this.saveFailure = null;
     this.messageSubscriptions.clear();
     this.loading = false;

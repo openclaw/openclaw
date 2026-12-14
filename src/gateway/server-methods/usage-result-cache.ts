@@ -36,6 +36,7 @@ export type SessionsUsageSnapshot = Pick<
   "updatedAt" | "sessions" | "cacheStatus" | "partial"
 > & {
   sources: UsageSessionSelection[];
+  throughMs?: number;
   overviewUsage?: UsageOverviewUsage;
   summed?: UsageOverviewSqlSummary;
   accessRevision: number;
@@ -68,6 +69,7 @@ type SessionsUsageCacheKeyParams = {
   dayBucket?: UsageDailyBucket;
   groupingMode: UsageGroupingMode;
   specificKey: string | null;
+  throughMovedRunId?: string;
   includeContextWeight: boolean;
   projection: "overview" | "detail";
   includeAllContext: boolean;
@@ -83,6 +85,7 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
     usageDayBucketCacheKey(params.dayBucket),
     params.groupingMode,
     params.specificKey,
+    params.throughMovedRunId,
     params.includeContextWeight,
     params.creatorKey,
     params.projection,

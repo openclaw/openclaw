@@ -112,6 +112,10 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     pullRequestsStatus?: ControlUiSessionPullRequestSnapshot["status"];
     onOpenSessionDiff?: () => void;
     onOpenWorkspace?: () => void;
+    stopForSubagent?: (
+      sessionKey: string,
+      readStop: typeof import("../chat-subagent-stop.ts").readSubagentStop,
+    ) => (() => Promise<void>) | undefined;
     onOpenProcesses?: (instanceId?: string) => void;
     onCompact?: () => void | Promise<unknown>;
     onDismissPullRequest?: ChatPullRequestsProps["onDismiss"];

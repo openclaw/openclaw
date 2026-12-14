@@ -42,7 +42,7 @@ function setup(...reads: Promise<ReturnType<typeof response>>[]) {
   for (const read of reads) {
     request.mockReturnValueOnce(read);
   }
-  const { gateway, publish } = createApplicationGateway();
+  const { gateway, publish, publishEvent } = createApplicationGateway();
   const client = createTestGatewayClient(request);
   publish({
     ...gateway.snapshot,
@@ -50,7 +50,13 @@ function setup(...reads: Promise<ReturnType<typeof response>>[]) {
     client,
     hello: gatewayHelloForMethods([]),
   });
-  return { gateway, publish, request, store: sessionContextReportsForGateway(gateway) };
+  return {
+    gateway,
+    publish,
+    publishEvent,
+    request,
+    store: sessionContextReportsForGateway(gateway),
+  };
 }
 
 it.each([true, false])(
@@ -828,7 +834,7 @@ it("recovers once for two consumers and preserves server backoff while demand is
 });
 
 it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced usage", async () => {
-  const { request, store } = setup();
+  const { request, store, publishEvent } = setup();
   const owner = {};
   onTestFinished(() => store.unwatch(owner));
   const usage = (totalCost: number, missingCostEntries = 0) => ({
@@ -838,6 +844,7 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
     output: 200,
     cacheRead: 3_000,
     cacheWrite: 0,
+    cacheUnmeasuredInput: 0,
   });
   const read = async (row: Record<string, unknown>, partial?: object) => {
     request.mockResolvedValueOnce({
@@ -879,4 +886,168 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   ).toMatchObject({ cacheHitRate: 0.75 });
   expect(await read({ usage: usage(0, 3) })).toMatchObject({ unpriced: true });
   expect(await read({ sessionId: "previous", usage: usage(12) })).toBeNull();
+  const original = { sessionKey: "agent:main:original", sessionId: "original-instance" };
+  const moved = { ...target, movedFrom: { ...original, runId: "inventory" } };
+  store.watch(owner, moved);
+  await store.refresh(moved);
+  const earlier = { sessionKey: "agent:main:earlier", sessionId: "earlier-instance" };
+  const payload = { ...earlier, runId: "stock-check" };
+  let settleDuringRead = false;
+  let sourceReport: Record<string, unknown> = {};
+  let failOnce: string | undefined;
+  const earlierRow = {
+    key: earlier.sessionKey,
+    sessionId: earlier.sessionId,
+    usage: usage(0.5),
+    movedRunId: "shelf-audit",
+    forkSource: original,
+    computing: false,
+  };
+  const readMoved = async (originalRow: Record<string, unknown>, repeated = false) => {
+    const rows = [
+      { key: target.sessionKey, sessionId: target.sessionId, usage: usage(1), contextWeight: null },
+      {
+        key: original.sessionKey,
+        sessionId: original.sessionId,
+        ...originalRow,
+        movedRunId: repeated ? "stock-check" : undefined,
+        forkSource: earlier,
+      },
+      earlierRow,
+    ];
+    request.mockImplementation((method, params) => {
+      const query = asNullableObjectRecord(params);
+      const row = rows.find((item) => item.key === query?.key);
+      if (row?.key === original.sessionKey && method === failOnce) {
+        failOnce = undefined;
+        throw new GatewayProtocolRequestError({
+          code: "UNAVAILABLE",
+          details: { method },
+          retryable: true,
+          retryAfterMs: 45_000,
+        });
+      }
+      if (method === "sessions.describe") {
+        return { session: row };
+      }
+      if (row?.key === original.sessionKey && query?.throughMovedRunId !== "inventory") {
+        return { sessions: [{ ...row, usage: { ...usage(6), input: 9000, cacheRead: 0 } }] };
+      }
+      if (row?.key === earlier.sessionKey && query?.throughMovedRunId !== "stock-check") {
+        return { sessions: [{ ...row, usage: usage(9) }] };
+      }
+      if (row === earlierRow && settleDuringRead) {
+        settleDuringRead = false;
+        publishEvent({
+          type: "event",
+          event: "sessions.changed",
+          payload: { ...payload, phase: "end" },
+        });
+        return { sessions: [{ ...row, computing: true, usage: usage(0.5) }] };
+      }
+      return {
+        sessions: row ? [row] : [],
+        ...(row?.key === original.sessionKey ? sourceReport : {}),
+      };
+    });
+    await store.refresh(moved);
+    return store.get(moved).cost;
+  };
+  expect(await readMoved({ usage: usage(2) })).toMatchObject({ usd: 3, cacheHitRate: 0.75 });
+  expect(await readMoved({ usage: usage(2) }, true)).toMatchObject({
+    usd: 3.5,
+    input: 3000,
+    output: 600,
+    partial: false,
+    cacheHitRate: 0.75,
+  });
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  try {
+    sourceReport = {
+      partial: { reason: "aggregate-boundary" },
+      cacheStatus: { status: "partial" },
+    };
+    expect(await readMoved({ usage: usage(2) })).toMatchObject({
+      usd: 3,
+      partial: true,
+      cacheHitRate: null,
+    });
+    request.mockClear();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(request).not.toHaveBeenCalled();
+    for (const pending of [
+      { partial: { reason: "summarizing" } },
+      { cacheStatus: { status: "stale" } },
+      {
+        partial: { reason: "aggregate-boundary" },
+        cacheStatus: { status: "partial", pendingFiles: 1 },
+      },
+    ]) {
+      sourceReport = pending;
+      expect(await readMoved({ usage: usage(2) })).toMatchObject({ partial: true });
+      sourceReport = {};
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(store.get(moved).cost).toMatchObject({ usd: 3, partial: false });
+    }
+    for (const method of ["sessions.usage", "sessions.describe"]) {
+      failOnce = method;
+      expect(await readMoved({ usage: usage(2) }, true)).toMatchObject({ partial: true });
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(store.get(moved).cost?.partial).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.get(moved).cost).toMatchObject({ usd: 3.5, partial: false });
+    }
+    await readMoved({ usage: usage(0.25), computing: true }, true);
+    request.mockClear();
+    settleDuringRead = true;
+    failOnce = "sessions.usage";
+    await readMoved({ usage: usage(2) }, true);
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(store.get(moved)).toMatchObject({ loading: false, cost: { usd: 1.75, partial: true } });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(10);
+    expect(store.get(moved).cost).toMatchObject({ usd: 3.5, partial: false });
+  } finally {
+    vi.useRealTimers();
+  }
+  earlierRow.computing = true;
+  expect(await readMoved({ usage: usage(2) }, true)).toMatchObject({ usd: 3.5, partial: true });
+  earlierRow.usage = usage(1);
+  publishEvent({
+    type: "event",
+    event: "session.message",
+    payload: { ...payload, runId: "other" },
+  });
+  expect(store.get(moved).loading).toBe(false);
+  publishEvent({ type: "event", event: "session.message", payload });
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 4, partial: true }));
+  earlierRow.computing = false;
+  publishEvent({ type: "event", event: "sessions.changed", payload: { ...payload, phase: "end" } });
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 4, partial: false }));
+  settleDuringRead = true;
+  earlierRow.usage = usage(2);
+  await readMoved({ usage: usage(2) }, true);
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 5, partial: false }));
+  expect(await readMoved({ usage: usage(9), sessionId: "rotated" }, true)).toMatchObject({
+    usd: 1,
+    partial: true,
+    cacheHitRate: null,
+  });
+  expect(await readMoved({ usage: usage(2), computing: true })).toMatchObject({
+    partial: true,
+    cacheHitRate: null,
+  });
+  request.mockImplementation((_method, params) => {
+    if (asNullableObjectRecord(params)?.key === target.sessionKey) {
+      return { sessions: [{ ...response().sessions[0], usage: usage(1) }] };
+    }
+    throw new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message: "Missing source" });
+  });
+  expect(await store.refresh(moved)).toBe("ready");
+  expect(store.get(moved)).toMatchObject({
+    report,
+    failed: false,
+    cost: { usd: 1, partial: true, cacheHitRate: null },
+  });
 });

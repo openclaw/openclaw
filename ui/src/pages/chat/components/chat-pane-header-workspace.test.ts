@@ -11,12 +11,30 @@ import {
   mountChatPaneHeader,
 } from "./chat-pane-header.test-support.ts";
 
-it("omits unresolved and self-referential parents", () => {
+it("omits unresolved, self-referential and mutual parents", () => {
   const child = row({ key: "agent:main:child", parentSessionKey: "agent:main:missing" });
   expect(resolveChatPaneParentSession(child, [child])).toBeNull();
   expect(
     resolveChatPaneParentSession({ ...child, parentSessionKey: child.key }, [child]),
   ).toBeNull();
+  const original = row({ key: "agent:main:original", spawnedBy: child.key });
+  const moved = { ...child, parentSessionKey: original.key };
+  expect(resolveChatPaneParentSession(moved, [moved, original])).toBeNull();
+  expect(resolveChatPaneParentSession(original, [moved, original])).toBeNull();
+
+  const prior = row({ key: "agent:main:prior", displayName: "Notes" });
+  const parent = { ...prior, key: original.key };
+  const fork = { ...moved, displayName: parent.displayName };
+  expect(resolveChatPaneParentSession(fork, [parent])?.key).toBe(parent.key);
+  const continuation = {
+    ...fork,
+    movedRunId: "workflow",
+    forkSource: { sessionKey: parent.key, sessionId: "source" },
+  };
+  expect(resolveChatPaneParentSession(continuation, [parent])).toBeNull();
+  const nested = { ...original, parentSessionKey: prior.key, displayName: prior.displayName };
+  expect(resolveChatPaneParentSession(moved, [nested, prior])).toBeNull();
+  expect(resolveChatPaneParentSession(nested, [moved, prior])?.key).toBe(prior.key);
 });
 
 const repo = "/src/openclaw";

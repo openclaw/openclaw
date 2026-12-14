@@ -92,6 +92,7 @@ export type ChatProps = Omit<
     onFooterElementRef?: (element: HTMLElement) => void | (() => void);
     onCompanionStageAttachment?: (attachment: ChatAttachment, sourceSessionKey: string) => boolean;
     ownsComposer?: boolean;
+    followedRunId?: string;
     transcript: ChatTranscript;
     asyncQuestionStorage?:
       | import("../../lib/chat/composer-draft-store.runtime.ts").DurableComposerDraftScope
@@ -269,8 +270,11 @@ export function createChatViewFrame(
     initialTurnId: props.placementStartup?.initialTurn?.id,
     pendingInputs: displayedPendingInputs,
     canResend: props.canSend && !props.suggestionComposer,
-    runActive: props.runActive === true,
-    runWorking,
+    runActive: props.runActive === true || Boolean(props.followedRunId),
+    get runId() {
+      return props.runActive ? props.runId : (props.followedRunId ?? props.runId);
+    },
+    runWorking: runWorking || Boolean(props.followedRunId),
     runFinalizing: !isSessionRunVisuallyActive(true, props.startupStatus?.phase),
     get startupLabel() {
       return startupLabel();

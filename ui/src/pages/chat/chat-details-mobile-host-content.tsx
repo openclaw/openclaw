@@ -366,6 +366,8 @@ function MobileHostContent(
           }
         },
         onOpenSubagents: () => props.details.onOpenSubagents?.(),
+        stopForSubagent: (key, readStop) =>
+          props.presented ? props.details.stopForSubagent?.(key, readStop) : undefined,
       },
       publicationEntry:
         publicationVisible() &&

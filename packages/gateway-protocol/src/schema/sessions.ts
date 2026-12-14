@@ -531,6 +531,7 @@ export const SessionsBranchesSwitchParamsSchema = closedObject({
 export const SessionsBranchesSwitchResultSchema = closedObject({});
 
 export const SessionsUsageParamsSchema = closedObject({
+  throughMovedRunId: Type.Optional(NonEmptyString),
   key: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
   agentScope: Type.Optional(Type.Literal("all")),

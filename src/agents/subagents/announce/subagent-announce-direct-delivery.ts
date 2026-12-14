@@ -2,6 +2,9 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
+import { isSameSessionOccurrence } from "../../../config/sessions/session-archive-undo.js";
+import { sessionEntryViewPrecondition } from "../../../config/sessions/session-entry-view.js";
+import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import { bindInProcessSessionRun } from "../../../gateway/in-process-session-run.js";
 import { resolveExternalBestEffortDeliveryTarget } from "../../../infra/outbound/best-effort-delivery.js";
 import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
@@ -16,6 +19,7 @@ import {
   type SessionControllerSteerResult,
 } from "../../../sessions/session-controller.steer.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
+import { SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND } from "../../../shared/transcript-only-openclaw-assistant.js";
 import { sessionDeliveryChannel } from "../../../utils/delivery-context.read.js";
 import {
   isGatewayMessageChannel,
@@ -202,6 +206,44 @@ async function sendSubagentAnnounceDirectlyBound(
       isCompletionDeliveryAllowed() && params.isSourceSessionAdmissionAllowed?.() !== false;
     if (!isCompletionAdmissionAllowed()) {
       return completionHandoffPendingResult();
+    }
+    if (
+      params.expectsCompletionMessage &&
+      !parentOnly &&
+      !deliveryTarget.deliver &&
+      params.sourceRunId &&
+      requesterEntry?.$movedRunId &&
+      matchesPersistedClientRunId(requesterEntry.$movedRunId, params.sourceRunId) &&
+      trustedCompletionEvent?.status === "ok" &&
+      !trustedCompletionEvent.noVisibleResult &&
+      requesterEntry.forkSource?.sessionKey === trustedCompletionEvent.childSessionKey &&
+      trustedCompletionEvent.childSessionId &&
+      isSameSessionOccurrence(requesterEntry.forkSource, {
+        sessionId: trustedCompletionEvent.childSessionId,
+      }) &&
+      !trustedCompletionEvent.attachments?.length &&
+      !trustedCompletionEvent.mediaUrls?.length
+    ) {
+      const { appendAssistantMessageToSessionTranscript } =
+        await import("../../../config/sessions/transcript.runtime.js");
+      const saved = await appendAssistantMessageToSessionTranscript({
+        sessionKey: canonicalRequesterSessionKey,
+        agentId: requesterAgentId,
+        storePath: requester.storePath,
+        ...sessionEntryViewPrecondition(requesterEntry),
+        idempotencyKey: params.directIdempotencyKey,
+        text: trustedCompletionEvent.result,
+        deliveryMirror: { kind: SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND, workflow: true },
+        assertCurrent: () => {
+          params.signal?.throwIfAborted();
+          if (!isCompletionAdmissionAllowed()) {
+            throw new SourceOwnerChangedError();
+          }
+        },
+      });
+      return saved.ok
+        ? { delivered: true, path: "direct", requesterVisibleFinalDelivered: true }
+        : { delivered: false, path: "direct", error: saved.reason };
     }
     const tryTextCompletionDirectDelivery = (agentResult?: { payloads?: unknown }) => {
       return deliverCompletionDirect({

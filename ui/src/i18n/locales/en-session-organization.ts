@@ -157,6 +157,9 @@ const enSessionOrganization = {
     renameSessionStale:
       "Connection changed before the rename was confirmed. Review the current name before trying again.",
     sessionNameInUse: "A session already uses this name. Enter a different name.",
+    openCopy: "Open copy",
+    backgroundMoveFailed:
+      "The workflow is attached to the copy, but the sidebar couldn’t be updated.",
     archivedSessionNameInUse: en.sessionsView.archivedSessionNameInUse,
     newGroupMoveSkipped:
       "Group created, but the move was skipped because the list changed. Move from the row menu.",

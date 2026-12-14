@@ -166,6 +166,7 @@ export type CreateGatewaySessionParams = {
   worktree?: boolean;
   fork?: boolean;
   forkFrom?: "last-completed";
+  movedRunId?: string;
   activeParentFork?: { requesterSessionKey: string; assertCurrent?: () => void };
   preparedModelSelection?: { ref: ModelRef; assertCurrent?: () => void };
   preparedPermissionSelection?: {

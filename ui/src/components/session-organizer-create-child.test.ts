@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
+import { showToast } from "../lib/toast.ts";
 import { createHarness, sessionRow } from "./session-organizer-batch-mutations.test-support.ts";
 import { createNestedSession, isCreatingNestedSession } from "./session-organizer-menu.runtime.ts";
 import { createChildSession } from "./session-organizer-operations.runtime.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
+
+vi.mock("../lib/toast.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/toast.ts")>()),
+  showToast: vi.fn(),
+}));
 
 describe("persistent child-session creation", () => {
   it("deduplicates within a Gateway but does not lock the same parent key on another Gateway", async () => {
@@ -74,6 +80,85 @@ describe("persistent child-session creation", () => {
       return "agent:main:nested-child";
     });
     expect(await createChildSession(h.host, sessionRow(1), h.scope, { fork: false })).toBe("stale");
+    expect(h.selectSession).not.toHaveBeenCalled();
+  });
+
+  it("does not navigate when the pane moves on while a background move settles", async () => {
+    const h = createHarness({ methods: ["sessions.create", "sessions.patch"] });
+    Object.assign(h.scope.sessions, {
+      createResult: vi.fn(async () => ({ key: "agent:main:nested-child", entry: {} })),
+    });
+    h.patch.mockImplementationOnce(async (key: string) => {
+      h.retireScope();
+      return { ok: true, key };
+    });
+    expect(
+      await createChildSession(h.host, sessionRow(1), h.scope, {
+        fork: true,
+        backgroundRunId: "stock-run",
+      }),
+    ).toBe("stale");
+    expect(h.scope.sessions.createResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fork: true,
+        forkFrom: "last-completed",
+        backgroundRunId: "stock-run",
+      }),
+      expect.anything(),
+    );
+    expect(h.selectSession).not.toHaveBeenCalled();
+  });
+
+  it.each(["copy", "source"])(
+    "keeps the pin and selection if placing the %s fails",
+    async (step) => {
+      const h = createHarness({ methods: ["sessions.create", "sessions.patch"] });
+      const parent = sessionRow(0);
+      const update = vi.spyOn(h.scope.context.navigation, "update");
+      Object.assign(h.scope.sessions, {
+        createResult: async () => ({ key: "agent:main:copy" }),
+      });
+      if (step === "source") {
+        h.patch.mockResolvedValueOnce({ ok: true, key: "agent:main:copy" });
+      }
+      h.patch.mockRejectedValueOnce(new Error("Placement refused"));
+      expect(
+        await createChildSession(h.host, parent, h.scope, {
+          fork: true,
+          backgroundRunId: "stock-run",
+        }),
+      ).toBe("failed");
+      expect(h.patch).toHaveBeenCalledTimes(step === "source" ? 2 : 1);
+      expect(update).not.toHaveBeenCalled();
+      expect(h.selectSession).not.toHaveBeenCalled();
+      const notice = vi.mocked(showToast).mock.lastCall?.[0];
+      expect(notice?.message).toContain("attached to the copy");
+      expect(notice?.actionLabel).toBe("Open copy");
+      notice?.onAction?.();
+      expect(h.selectSession).toHaveBeenCalledExactlyOnceWith("agent:main:copy");
+    },
+  );
+
+  it("keeps the running chat visible when the copy could not take its workflow", async () => {
+    const h = createHarness({ methods: ["sessions.create", "sessions.patch"] });
+    Object.assign(h.scope.sessions, {
+      createResult: async () => ({
+        key: "agent:main:copy",
+        initialRun: { status: "rejected", error: "Could not move the task" },
+      }),
+    });
+    expect(
+      await createChildSession(h.host, sessionRow(1), h.scope, {
+        fork: true,
+        backgroundRunId: "stock-run",
+      }),
+    ).toBe("failed");
+    expect(h.patch).not.toHaveBeenCalled();
+    expect(h.selectSession).not.toHaveBeenCalled();
+    const notice = vi.mocked(showToast).mock.lastCall?.[0];
+    expect(notice?.message).toBe("Could not move the task");
+    h.retireScope();
+    notice?.onAction?.();
     expect(h.selectSession).not.toHaveBeenCalled();
   });
 

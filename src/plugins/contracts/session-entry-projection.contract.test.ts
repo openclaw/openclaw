@@ -208,6 +208,14 @@ describe("plugin session extension SessionEntry projection", () => {
     });
   });
 
+  it("preserves plugin slots named like workflow fields", () => {
+    const registry = registerProjectionSlots("workflow-plugin", {
+      source: "backgroundTurn",
+      copy: "movedRunId",
+    });
+    expect(registry.sessionExtensions).toHaveLength(2);
+  });
+
   it("rejects sessionEntrySlotKey values that collide with SessionEntry fields", () => {
     const reservedSlots = {
       workflow: "updatedAt",

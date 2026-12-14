@@ -25,6 +25,8 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "archiveReason",
   "pinnedAt",
   "sidebarRoot",
+  "$movedRunId",
+  "$backgroundTurn",
   "snoozedUntil",
   "snoozedAt",
   "lastReadAt",

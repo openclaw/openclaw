@@ -1199,6 +1199,12 @@ describe("initSessionState RawBody", () => {
         parentSessionId: "parent-session",
         parentSessionLifecycleRevision: "parent-generation",
         forkedFromParent: true,
+        ...(testCase.createdVia === "spawn"
+          ? {
+              $movedRunId: "received-workflow",
+              $backgroundTurn: { runId: "completed-workflow", endedAt: staleStartedAt },
+            }
+          : {}),
         forkSource: {
           sessionKey: "agent:main:root",
           sessionId: "root-transcript-generation",

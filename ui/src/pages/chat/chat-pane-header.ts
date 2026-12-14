@@ -641,7 +641,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
               groups: [],
               currentOwner: row.owner?.actor ?? null,
               actionDisabledReasons: {},
-              forkDisabled: this.state.sessionsLoading || row.modelSelectionLocked === true,
+              forkDisabled: !this.canForkHeaderSession(row),
               forkFromLastCompleted: row.hasActiveRun === true,
               archiveAllowed: false,
               archiveShortcut: this.active && this.presented && !this.onboarding,

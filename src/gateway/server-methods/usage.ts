@@ -9,6 +9,8 @@ import {
   ErrorCodes,
   validateSessionsUsageParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { matchesPersistedClientRunId } from "../../config/sessions/terminal-status.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { readUsageOverviewBatch } from "../../infra/session-cost-usage-overview-batch.js";
 import type { UsageOverviewSqlPageOrder } from "../../infra/session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostWorkerDayBucket } from "../../infra/session-cost-usage-worker-runtime.js";
@@ -214,7 +216,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           : { profileId: boundary.profileId, sessionCap };
     const profileId = gatewayClientSessionCreator(client ?? null)?.id;
     const visibilityIdentity = sessionCap && profileId ? `${profileId}:${sessionCap}` : undefined;
-    const { startMs, endMs, includeUntimestamped } = range;
+    const { startMs, includeUntimestamped } = range;
     const dayBucket = resolveDayBucket(dateInterpretation, range.civilDays);
     const limit = activity ? 0 : p.projection === "overview" ? 50 : (p.limit ?? 50);
     const hasOverviewOptions =
@@ -246,6 +248,23 @@ export const usageHandlers: GatewayRequestHandlers = {
     );
     const creatorKey = normalizeOptionalString(p.creatorKey);
     const specificKey = normalizeOptionalString(p.key) ?? null;
+    const throughMovedRunId = p.throughMovedRunId;
+    if (
+      throughMovedRunId &&
+      (!specificKey ||
+        p.range !== "all" ||
+        p.startDate ||
+        p.groupBy !== "instance" ||
+        p.includeHistorical ||
+        hasOverviewOptions)
+    ) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "Workflow usage requires one session instance and its full history.",
+      );
+      return "settled";
+    }
     const requestedAgentId = normalizeOptionalString(p.agentId);
     const requestedAllAgents = p.agentScope === "all";
     if (requestedAllAgents && (requestedAgentId || specificKey)) {
@@ -303,7 +322,8 @@ export const usageHandlers: GatewayRequestHandlers = {
         membershipScoped,
         ...(effectiveAgentId ? { agentId: effectiveAgentId } : { agentScope: "all" }),
         startMs,
-        endMs,
+        endMs: range.endMs,
+        throughMovedRunId,
         includeUntimestamped,
         dayBucket,
         groupingMode,
@@ -316,6 +336,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         ...(visibilityIdentity ? { visibilityIdentity } : {}),
         load: async () => {
           const now = Date.now();
+          let endMs = range.endMs;
           const loadedAccessRevision = readGatewayAccessRevision();
           const loadedSessionRevision = readSessionRowChangeRevision();
           const pickedCreator = creatorKey === undefined ? undefined : safeParseJson(creatorKey);
@@ -376,7 +397,7 @@ export const usageHandlers: GatewayRequestHandlers = {
               loadsRow(agent.agentId, row),
             ),
           }));
-          const visibleEntries = await budget.read(
+          const selectedEntries = await budget.read(
             () =>
               selectUsageSessions({
                 config,
@@ -421,6 +442,23 @@ export const usageHandlers: GatewayRequestHandlers = {
               }),
             () => [],
           );
+          let visibleEntries = selectedEntries;
+          let workflowRunning = false;
+          const source = selectedEntries[0];
+          if (throughMovedRunId && source) {
+            const moved = source.storeEntry?.$backgroundTurn;
+            if (
+              !moved ||
+              !matchesPersistedClientRunId(moved.runId, throughMovedRunId) ||
+              (moved.endedAt === undefined &&
+                getAgentRunContext(moved.runId)?.sessionKey !== source.key)
+            ) {
+              visibleEntries = [];
+            } else {
+              workflowRunning = moved.endedAt === undefined;
+              endMs = Math.min(endMs, moved.endedAt ?? now);
+            }
+          }
           const profiles: Parameters<typeof projectSessionActor>[1] = new Map();
           const matchedEntries = visibleEntries.map((entry) => ({
             entry,
@@ -451,7 +489,7 @@ export const usageHandlers: GatewayRequestHandlers = {
             config,
             startMs,
             endMs,
-            includeUntimestamped,
+            includeUntimestamped: throughMovedRunId ? false : includeUntimestamped,
             dayBucket,
           };
           const overviewSummaries =
@@ -487,17 +525,32 @@ export const usageHandlers: GatewayRequestHandlers = {
             : overviewSummaries?.summarizing
               ? { count: overviewSummaries.summarizing, of: overviewSummaries.instances }
               : undefined;
-          const summarizing: SessionsUsageResult["partial"] = unsummarized?.count
+          const summarizing: SessionsUsageResult["partial"] = workflowRunning
             ? {
                 reason: "summarizing",
-                message: `Usage is still being summarized for ${unsummarized.count} of ${unsummarized.of} sessions; totals are incomplete and update automatically.`,
+                message: "The workflow is still running. Usage shows the cost so far.",
               }
-            : undefined;
+            : unsummarized?.count
+              ? {
+                  reason: "summarizing",
+                  message: `Usage is still being summarized for ${unsummarized.count} of ${unsummarized.of} sessions; totals are incomplete and update automatically.`,
+                }
+              : undefined;
+
+          const partial: SessionsUsageResult["partial"] =
+            throughMovedRunId &&
+            "omittedUntimestampedUsage" in loadedSummaries &&
+            loadedSummaries.omittedUntimestampedUsage
+              ? {
+                  reason: "aggregate-boundary",
+                  message: "This total excludes charges with no recorded time.",
+                }
+              : summarizing;
 
           const usageByEntry = new Map(
             mergedEntries.map((entry, index) => [
               entry,
-              { usage: summaries[index], computing: computing[index] },
+              { usage: summaries[index], computing: workflowRunning || computing[index] },
             ]),
           );
           for (const { entry: merged, creator } of matchedEntries) {
@@ -547,21 +600,23 @@ export const usageHandlers: GatewayRequestHandlers = {
           return {
             updatedAt: now,
             sessions,
-            cacheStatus: budget.exhausted()
-              ? {
-                  cachedFiles: 0,
-                  pendingFiles: 0,
-                  staleFiles: 0,
-                  ...cacheStatus,
-                  status: "partial" as const,
-                }
-              : cacheStatus,
+            cacheStatus:
+              budget.exhausted() || workflowRunning
+                ? {
+                    cachedFiles: 0,
+                    pendingFiles: 0,
+                    staleFiles: 0,
+                    ...cacheStatus,
+                    status: "partial" as const,
+                  }
+                : cacheStatus,
             ...(budget.exhausted()
               ? { partial: { reason: "time-budget" as const, message: budget.hint } }
-              : summarizing
-                ? { partial: summarizing }
+              : partial
+                ? { partial }
                 : {}),
             sources: visibleEntries,
+            throughMs: endMs,
             ...(overviewSummaries && !summed ? { overviewUsage: overviewSummaries.usage } : {}),
             ...(summed ? { summed } : {}),
             accessRevision: loadedAccessRevision,
@@ -577,6 +632,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       }
       throw err;
     }
+    const endMs = result.throughMs ?? range.endMs;
     const snapshotUsesVisibility = result.summed !== undefined || membershipScoped;
     const sourcesByAgent = new Map<string, Map<string, UsageSessionSelection>>();
     for (const source of result.sources) {

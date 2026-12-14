@@ -266,6 +266,36 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         : undefined,
       onOpenSubagent: ownsSubagentsPanel ? (key) => this.showSubagents(key) : undefined,
       onOpenSubagents: ownsSubagentsPanel ? (focus) => this.showSubagents(null, focus) : undefined,
+      stopForSubagent: ownsSubagentsPanel
+        ? (key, readSubagentStop) => {
+            const roster = this.swarm.hydrator;
+            const gateway = this.context.gateway.snapshot;
+            if (
+              !roster ||
+              roster.rows !== chatProps.subagentSessions ||
+              state.client !== gateway.client
+            ) {
+              return undefined;
+            }
+            const row = roster.rows.find((candidate) => candidate.key === key);
+            const stop = row && readSubagentStop(gateway, row).stop;
+            if (!stop) {
+              return undefined;
+            }
+            return async () => {
+              state.chatError = state.lastError = null;
+              const owner = this.headerOutcomeOwner;
+              const result = await stop(() => {
+                if (this.ownsHeaderOutcome(owner) && this.swarm.hydrator === roster) {
+                  roster.refreshChildren();
+                }
+              }, this.stoppedSubagents);
+              if (!result.ok) {
+                this.publishHeaderError(result.error, owner);
+              }
+            };
+          }
+        : undefined,
       onOpenProcesses: ownsSubagentsPanel
         ? this.processesOpener(state, selectedSession)
         : undefined,

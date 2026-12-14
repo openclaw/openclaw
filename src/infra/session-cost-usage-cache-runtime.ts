@@ -383,12 +383,14 @@ type SessionCostReadParams = {
 
 export async function loadSessionCostSummariesFromCache(params: SessionCostReadParams): Promise<{
   summaries: Array<SessionCostSummary | null>;
+  omittedUntimestampedUsage?: true;
   cacheStatus: UsageCacheStatus;
   remainingReportBytes?: number;
 }> {
   const result = await loadSessionCostResultFromCache(params);
   return {
     summaries: result.summaries,
+    omittedUntimestampedUsage: result.omittedUntimestampedUsage,
     cacheStatus: result.cacheStatus,
     remainingReportBytes: result.remainingReportBytes,
   };

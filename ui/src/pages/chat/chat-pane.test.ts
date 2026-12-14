@@ -1,13 +1,18 @@
 /* @vitest-environment jsdom */
 
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createRoot } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createEmptyCostUsageTotals } from "../../../../src/infra/session-cost-usage-totals.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import * as chunkImports from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import * as clipboard from "../../lib/clipboard.ts";
+import { sessionContextReportsForGateway } from "../../lib/session-context-report.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { showToast } from "../../lib/toast.ts";
 import {
@@ -30,6 +35,7 @@ import {
 import { isExpiredIncognitoSession } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock } from "./chat-host.test-support.ts";
+import { observeMovedTurn } from "./chat-moved-turn.runtime.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import { subscribeChatPaneSnapshotInvalidation } from "./chat-pane-startup-subscriptions.ts";
@@ -44,6 +50,8 @@ import {
 } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { countRunningSubagents, listSubagents } from "./chat-subagent-wait.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import { openSessionWorkspacePreview } from "./components/chat-session-workspace-state.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import { cacheChatSessionSnapshot, type ChatMessageCache } from "./session-message-cache.ts";
@@ -80,6 +88,203 @@ function observeErrors(state: ChatPageHost) {
     return createMemo(() => ({ lastError: state.lastError, chatError: state.chatError }));
   });
 }
+
+it.each([true, false])(
+  "restores a read-only moved request past the tail (active=%s)",
+  async (active) => {
+    const source = { sessionKey: "agent:main:dashboard:stock", sessionId: "warehouse" };
+    const message = {
+      role: "user",
+      content: "Count bolts",
+      idempotencyKey: "inventory:user",
+      __openclaw: { id: "source-only" },
+    };
+    const tail = Array.from({ length: 100 }, (_, timestamp) => ({ role: "toolResult", timestamp }));
+    const { pane, state } = createTestChatPane({
+      client: createGatewayBrowserClientFixture({
+        request: (_, params) => ({
+          sessionId: source.sessionId,
+          ...(asNullableRecord(params)?.cursor === "previous"
+            ? { messages: [{ role: "user", content: "Earlier" }, message, { role: "toolResult" }] }
+            : {
+                messages: tail,
+                olderCursor: "previous",
+                inFlightRun: active ? { runId: "inventory" } : undefined,
+              }),
+        }),
+      }),
+      sessions: createSessionCapabilityFixture({
+        subscribeMessages: async () => ({ key: source.sessionKey, agentId: "main" }),
+        unsubscribeMessages: vi.fn(),
+      }),
+    });
+    if (!active) {
+      vi.spyOn(state.client!, "request").mockRejectedValueOnce(
+        new GatewayRequestError({ code: "UNAVAILABLE", message: "Busy", retryable: true }),
+      );
+    }
+    let current = true;
+    const observer = observeMovedTurn(
+      pane.context,
+      state,
+      source,
+      "inventory",
+      "main",
+      () => current,
+      () => ({
+        key: source.sessionKey,
+        sessionId: source.sessionId,
+        kind: "direct",
+        spawnedBy: state.sessionKey,
+        hasActiveRun: active,
+        activeRunIds: active ? ["inventory"] : [],
+        lastRunId: "inventory",
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(state.followedTurn?.merge([])[0]).toMatchObject({
+        role: "user",
+        content: message.content,
+      }),
+    );
+    const projected = state.followedTurn!.merge([]);
+    expect(projected.slice(1)).toEqual(active ? tail : []);
+    expect(persistedMessageEntryId(projected[0])).toBeNull();
+    expect(persistedMessageEntryId(message)).toBe("source-only");
+    current = false;
+    observer.stop();
+    expect(state.followedTurn).toBeNull();
+  },
+);
+
+it("follows only the workflow moved to this copy when the original chat is reused", async () => {
+  const source = { sessionKey: "agent:main:dashboard:stock", sessionId: "warehouse" };
+  const row: GatewaySessionRow = {
+    key: source.sessionKey,
+    sessionId: source.sessionId,
+    kind: "direct",
+    hasActiveRun: true,
+    activeRunIds: ["inventory"],
+    snoozedUntil: Date.now() + 60000,
+  };
+  const message = { role: "user", content: "Count bolts" };
+  const subscribeMessages = vi.fn(async () => ({ key: row.key, agentId: "main" }));
+  const history = vi.fn(async () => {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 750);
+    });
+    return {
+      sessionId: source.sessionId,
+      messages: [message],
+      inFlightRun: { runId: "inventory" },
+    };
+  });
+  let spend = 2;
+  const sourceUsage = vi.fn(() => ({
+    ...row,
+    usage: { ...createEmptyCostUsageTotals(), totalCost: spend },
+    computing: row.hasActiveRun,
+  }));
+  const { pane, state, emitGatewayEvent } = createTestChatPane({
+    client: createGatewayBrowserClientFixture({
+      request: (method, params) => {
+        if (method === "sessions.describe") {
+          return { session: row };
+        }
+        if (method === "sessions.usage") {
+          const key = asNullableRecord(params)?.key;
+          const copy = {
+            key,
+            sessionId: "copy",
+            usage: { ...createEmptyCostUsageTotals(), totalCost: 1 },
+          };
+          return { sessions: [key === row.key ? sourceUsage() : copy] };
+        }
+        return history();
+      },
+    }),
+    sessions: createSessionCapabilityFixture({ subscribeMessages, unsubscribeMessages: vi.fn() }),
+  });
+  row.spawnedBy = state.sessionKey;
+  const roster = {
+    selectedSession: {
+      kind: "direct" as const,
+      key: state.sessionKey,
+      hasActiveSubagentRun: true,
+      forkSource: source,
+      movedRunId: "inventory",
+    },
+    subagentSessions: [row],
+    subagentSessionsHydrated: true,
+  };
+  const children = () => listSubagents(roster);
+  expect(countRunningSubagents(roster)).toBe(1);
+  expect(children()).toMatchObject([{ listed: true, status: "running" }]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const observer = observeMovedTurn(
+    pane.context,
+    state,
+    source,
+    "inventory",
+    "main",
+    () => true,
+    () => row,
+  );
+  onTestFinished(() => observer.stop());
+  try {
+    observer.refresh();
+    await vi.advanceTimersByTimeAsync(500);
+    observer.refresh();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(state.followedTurn?.merge([])).toEqual([message]);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(history).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+  const reports = sessionContextReportsForGateway(pane.context.gateway);
+  const target = {
+    sessionKey: state.sessionKey,
+    sessionId: "copy",
+    agentId: "main",
+    movedFrom: { ...source, runId: "inventory" },
+    used: 100,
+  };
+  reports.watch(pane, target);
+  onTestFinished(() => reports.unwatch(pane));
+  const expectCost = (usd: number, partial: boolean) =>
+    vi.waitFor(() => expect(reports.get(target).cost).toMatchObject({ usd, partial }));
+  await expectCost(3, true);
+  emitGatewayEvent("agent", {
+    sessionKey: row.key,
+    runId: "inventory",
+    seq: 1,
+    stream: "tool",
+    ts: Date.now(),
+    data: { phase: "start", name: "read", toolCallId: "stock", args: { path: "stock.txt" } },
+  });
+  await vi.waitFor(() => expect(state.followedTurn?.toolMessages).toHaveLength(1));
+  spend = 4;
+  const usage = { sessionKey: row.key, seq: 2, stream: "usage", data: { outputTokens: 20 } };
+  emitGatewayEvent("agent", { ...usage, runId: "unrelated" });
+  expect(reports.get(target).loading).toBe(false);
+  emitGatewayEvent("agent", { ...usage, runId: "inventory" });
+  await expectCost(5, true);
+  emitGatewayEvent("agent", { ...usage, runId: "inventory" });
+  expect(reports.get(target).loading).toBe(false);
+  row.hasActiveRun = false;
+  row.activeRunIds = [];
+  observer.refresh();
+  await expectCost(5, false);
+  row.hasActiveRun = true;
+  row.activeRunIds = ["unrelated"];
+  observer.refresh();
+  expect(subscribeMessages).toHaveBeenCalledTimes(1);
+  expect(sourceUsage).toHaveBeenCalledTimes(3);
+  expect(state.followedTurn?.runId).toBeNull();
+  expect(state.followedTurn?.toolMessages).toEqual([]);
+  expect(children()).toEqual([]);
+});
 
 describe("chat pane retained presentation", () => {
   it.each(["hidden", "frame", "no-frame"] as const)(
@@ -157,6 +362,37 @@ describe("chat pane header state", () => {
     extra: Partial<GatewaySessionRow> = {},
   ): GatewaySessionRow => ({ key, kind: "direct", updatedAt: 0, ...extra });
   const workspaceSession = sessionRow();
+
+  it("offers a background move only while the running chat can be forked", () => {
+    const { pane, state } = createTestChatPane();
+    const row = sessionRow(state.sessionKey, { sessionId: "source" });
+    state.currentSessionId = row.sessionId;
+    state.chatRunId = "workflow";
+    state.workflowSkillRun = { sessionKey: row.key, runId: "workflow" };
+    const move = () => getPaneTestRuntime(pane).render().sessionChat!.onMoveToBackground;
+    state.sessionsResult = sessionsResult([row]);
+    expect(move()).toBeTypeOf("function");
+    state.sessionsResult = sessionsResult([{ ...row, modelSelectionLocked: true }]);
+    expect(move()).toBeUndefined();
+    state.sessionsResult = sessionsResult([row]);
+    state.sessionsLoading = true;
+    expect(move()).toBeUndefined();
+  });
+
+  it.each([false, true])("scopes a move error (replaced=%s)", async (replaced) => {
+    const { pane, state } = createTestChatPane({ sessions: createSessionCapabilityFixture() });
+    state.currentSessionId = "source";
+    state.sessionsResult = sessionsResult([sessionRow(state.sessionKey, { sessionId: "source" })]);
+    const load = vi.spyOn(chunkImports, "retryControlUiImport");
+    onTestFinished(() => load.mockRestore());
+    load.mockRejectedValueOnce(new Error("Move unavailable"));
+    const pending = pane.forkConversation(undefined, "workflow");
+    if (replaced) {
+      state.currentSessionId = "replacement";
+    }
+    expect(await pending).toBe("failed");
+    expect(state.chatError).toBe(replaced ? null : "Move unavailable");
+  });
 
   it("aborts a stale header delete confirm and shows a retry notice when the connection is replaced while it is open", async () => {
     const restoreDialogPolyfill = installDialogPolyfill();

@@ -277,6 +277,10 @@ export function updateChatRunProgressSnapshot(
   }
   const isUsage = event.stream === "usage";
   const isNotice = event.stream === "notice" && phase === "warning";
+  const isWorkflowSkill = event.stream === "skill" && data.kind === "workflow";
+  if (isWorkflowSkill && snapshot?.entries.some(({ facts }) => facts.stream === "skill")) {
+    return snapshot;
+  }
   const guardianTargetItemId =
     typeof data.targetItemId === "string" ? data.targetItemId.trim() : "";
   const isGuardian = event.stream === "codex_app_server.guardian";
@@ -307,7 +311,8 @@ export function updateChatRunProgressSnapshot(
     isFinishing ||
     isCompaction ||
     isAssistant ||
-    isNotice;
+    isNotice ||
+    isWorkflowSkill;
   if (
     !isSummaryProgress &&
     (mode === "summary" || (!isStartupStatus && !isStandaloneGuardian && !resolvesStrictReview))
@@ -538,7 +543,9 @@ export function updateChatRunProgressSnapshot(
     next.entries.length > CHAT_RUN_PROGRESS_MAX_EVENTS ||
     next.byteLength > CHAT_RUN_PROGRESS_MAX_BYTES
   ) {
-    const oldest = next.entries.find(({ facts: candidate }) => candidate.stream !== "usage")?.facts;
+    const oldest = next.entries.find(
+      ({ facts: candidate }) => candidate.stream !== "usage" && candidate.stream !== "skill",
+    )?.facts;
     if (!oldest) {
       break;
     }

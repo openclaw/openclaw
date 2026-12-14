@@ -296,6 +296,8 @@ type SessionEntryCore = SessionEntryProvenance &
     participantCount?: number;
     createdAt?: number;
     forkSource?: { sessionKey: string; sessionId: string; entryId?: string };
+    $movedRunId?: string;
+    $backgroundTurn?: { runId: string; endedAt?: number };
     previousSessionId?: string;
     forkedFromParent?: boolean;
     spawnDepth?: number;
@@ -667,6 +669,7 @@ function mergeSessionEntryWithPolicy(
   }
   if (existing.forkSource !== undefined) {
     next.forkSource = existing.forkSource;
+    next.$movedRunId = existing.$movedRunId ?? patch.$movedRunId;
   }
 
   if (Object.hasOwn(patch, "model") && !Object.hasOwn(patch, "modelProvider")) {

@@ -64,6 +64,7 @@ export type SubagentAnnounceDirectParams = {
   directOrigin?: DeliveryContext;
   requesterSessionOrigin?: DeliveryContext;
   sourceSessionKey?: string;
+  sourceRunId?: string;
   sourceAgentId?: string;
   oneShotSourceRevision?: string;
   sourceTool?: string;

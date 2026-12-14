@@ -58,6 +58,10 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     );
   }
 
+  protected canForkHeaderSession(row: GatewaySessionRow): boolean {
+    return this.state !== undefined && !this.state.sessionsLoading && !row.modelSelectionLocked;
+  }
+
   canArchiveHeaderSession(row: GatewaySessionRow): boolean {
     return (
       !row.archived &&
@@ -167,14 +171,17 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     return result.command;
   }
 
-  async forkConversation(title?: string): Promise<ChatCommandDispatchResult> {
+  async forkConversation(
+    title?: string,
+    backgroundRunId?: string,
+  ): Promise<ChatCommandDispatchResult> {
     const state = this.state;
     const row = state && selectedChatSessionRow(state);
-    if (!state || !row || state.sessionsLoading || row.modelSelectionLocked === true) {
+    if (!row || !this.canForkHeaderSession(row)) {
       this.publishHeaderError(t("common.refresh"));
       return "failed";
     }
-    return this.runSessionShortcut(row, { kind: "fork", title });
+    return this.runSessionShortcut(row, { kind: "fork", title, backgroundRunId });
   }
 
   private async runSessionShortcut(
@@ -204,7 +211,19 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       return result === "completed" ? "completed" : result === "stale" ? "cancelled" : "failed";
     } catch (error) {
       if (action.kind === "fork") {
-        throw error;
+        if (!action.backgroundRunId) {
+          throw error;
+        }
+        if (
+          !state ||
+          this.state !== state ||
+          state.currentSessionId !== admission.fork?.sessionId ||
+          resolveChatAgentId(state) !== admission.fork?.agentId ||
+          !areUiSessionKeysEquivalent(state.sessionKey, row.key) ||
+          scope.signal.aborted
+        ) {
+          return "failed";
+        }
       }
       if (this.isHeaderSessionActionCurrent(scope, owner)) {
         this.publishHeaderError(error, owner);
