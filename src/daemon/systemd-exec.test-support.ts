@@ -15,9 +15,22 @@ export function createSystemdExecFixture(
     useLegacyStateResponse?: boolean;
     useManagerEnvironmentResponse?: boolean;
     useLegacyStopScopeResponse?: boolean;
+    useLegacyShutdownResponse?: boolean;
   },
 ): typeof import("./exec-file.js").execFileUtf8 {
   return async (command, args, options) => {
+    if (
+      command === "busctl" &&
+      !version.useLegacyShutdownResponse &&
+      args.includes("org.freedesktop.systemd1.Service") &&
+      args.includes("ExecStopPost")
+    ) {
+      return nativeExit(
+        Array.from({ length: 2 }, () => JSON.stringify({ type: "a(sasbttttuii)", data: [] })).join(
+          "\n",
+        ),
+      );
+    }
     if (
       command === "busctl" &&
       !version.useLegacyStopScopeResponse &&

@@ -615,7 +615,8 @@ export async function uninstallSystemdService({
   stdout,
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
-  if (shouldCleanupLegacySystemdGateway(env)) {
+  const cleanupLegacy = shouldCleanupLegacySystemdGateway(env);
+  if (cleanupLegacy) {
     await uninstallLegacySystemdUnits({ env, stdout });
   }
   const installed = await findSystemdGatewayScope(env, "user");
@@ -640,7 +641,7 @@ export async function uninstallSystemdService({
     path.posix.basename(fragmentPath) === unitName
       ? fragmentPath
       : (installed?.unitPath ?? resolveSystemdUnitPath(env));
-  if (shouldCleanupLegacySystemdGateway(env)) {
+  if (cleanupLegacy && !(await fs.lstat(unitPath).catch(ignoreMissingPath))) {
     await disableAndStopSystemdUserUnitForRemoval(env, unitName);
   } else {
     await disableSystemdUserUnitForRemoval(env, unitName);

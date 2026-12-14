@@ -1,17 +1,20 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { resolveConfigPathCandidate, resolveStateDir } from "../config/paths.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import {
   readGatewayLockProcessCmdline,
   readGatewayLockProcessStartTime,
 } from "../infra/gateway-lock-process.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
 import {
   detectGatewayCommandMarker,
   detectSelectedSystemdGatewayServiceMarker,
   isSelectedLegacyGatewayInstance,
+  resolveLegacyGatewayIdentityEnvironment,
 } from "./inspect-markers.js";
 import { formatLine } from "./output.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
@@ -390,30 +393,83 @@ async function assertLegacySystemdProcessOwnership(
     }
     inspectedArguments = command.programArguments;
   }
-  const relativeIdentity = [
-    environment.OPENCLAW_STATE_DIR,
-    environment.OPENCLAW_CONFIG_PATH,
-    environment.CLAWDBOT_STATE_DIR,
-    environment.CLAWDBOT_CONFIG_PATH,
-  ].some((value) => value?.trim() && !path.isAbsolute(value.trim()));
-  const workingDirectory = relativeIdentity
-    ? await fs.realpath(`/proc/${pid}/cwd`).catch(() => null)
-    : undefined;
+  const workingDirectory = await fs.realpath(`/proc/${pid}/cwd`).catch(() => null);
   if (workingDirectory === null) {
     throw legacySystemdOwnershipError(unitName);
   }
-  const after = await readLegacySystemdUnitState(env, unitName);
   if (
     !(await isSelectedLegacyGatewayInstance(
       { programArguments: inspectedArguments, environment, workingDirectory },
       env,
     )) ||
-    !(await detectGatewayCommandMarker(inspectedArguments, environment)) ||
+    !(await detectGatewayCommandMarker(inspectedArguments, environment))
+  ) {
+    throw legacySystemdOwnershipError(unitName);
+  }
+  const identity = await resolveLegacyGatewayIdentityEnvironment({
+    programArguments: inspectedArguments,
+    environment: { HOME: env.HOME, USERPROFILE: env.USERPROFILE, ...environment },
+  });
+  if (!identity) {
+    throw legacySystemdOwnershipError(unitName);
+  }
+  const identityEnvironment = withUserPathBaseDirectory(workingDirectory, () => ({
+    ...identity,
+    OPENCLAW_STATE_DIR: resolveStateDir(identity),
+    OPENCLAW_CONFIG_PATH: resolveConfigPathCandidate(identity),
+  }));
+  const [{ readGatewayOwnerLeaseAsync }, { hasLinuxGatewayServiceLockIdentity }] =
+    await Promise.all([
+      import("../infra/gateway-owner-lease.js"),
+      import("../infra/gateway-lock-legacy.js"),
+    ]);
+  const owner = await readGatewayOwnerLeaseAsync({ env: identityEnvironment });
+  const ownerPid = owner?.state === "live" ? owner.pid : pid;
+  if (
+    (owner && owner.state !== "live") ||
+    (ownerPid !== pid && !(await isLegacySystemdGatewayChild(env, unitName, pid, ownerPid))) ||
+    !(await hasLinuxGatewayServiceLockIdentity(identityEnvironment, ownerPid))
+  ) {
+    throw legacySystemdOwnershipError(unitName);
+  }
+  const after = await readLegacySystemdUnitState(env, unitName);
+  if (
     after.mainpid !== state.mainpid ||
     after.activestate !== state.activestate ||
     after.job !== state.job
   ) {
     throw legacySystemdOwnershipError(unitName);
+  }
+}
+
+async function isLegacySystemdGatewayChild(
+  env: GatewayServiceEnv,
+  unitName: string,
+  mainPid: number,
+  childPid: number,
+): Promise<boolean> {
+  const unavailable = () => legacySystemdOwnershipError(unitName);
+  const { query, binding, destination, close } = await createSystemdCommandQuery(
+    env,
+    unitName,
+    { timeoutMs: 5000 },
+    unavailable,
+  );
+  try {
+    const [processes] =
+      (await query(systemdUnitCallArgs(destination, unitName, "GetUnitProcesses"), ["a(sus)"])) ??
+      [];
+    const status = await fs.readFile(`/proc/${childPid}/status`, "utf8");
+    await binding?.verify();
+    return (
+      Array.isArray(processes) &&
+      processes.length === 1 &&
+      Array.isArray(processes[0]) &&
+      processes[0].some((entry) => Array.isArray(entry) && entry[1] === childPid) &&
+      Number(/^PPid:\s*(\d+)$/m.exec(status)?.[1]) === mainPid
+    );
+  } finally {
+    await close();
   }
 }
 
@@ -462,10 +518,23 @@ async function assertLegacySystemdMutationScope(
       ],
       ["as", "as", "as", "as", "as"],
     );
+    const shutdown = await query(
+      [
+        "get-property",
+        destination,
+        objectPath,
+        "org.freedesktop.systemd1.Service",
+        "ExecStop",
+        "ExecStopPost",
+      ],
+      ["a(sasbttttuii)", "a(sasbttttuii)"],
+    );
     await binding?.verify();
     if (
       relationships?.length !== 5 ||
-      relationships.some((names) => !isStringArray(names) || names.length !== 0)
+      relationships.some((names) => !isStringArray(names) || names.length !== 0) ||
+      shutdown?.length !== 2 ||
+      shutdown.some((commands) => !Array.isArray(commands) || commands.length !== 0)
     ) {
       throw unavailable();
     }
@@ -565,7 +634,7 @@ export async function uninstallLegacySystemdUnits({
       (await detectSelectedSystemdGatewayServiceMarker(backup, inheritedEnvironment, env));
     await assertLegacySystemdMutationScope(env, unit, command);
     await assertLegacySystemdProcessOwnership(env, unitName, command);
-    await disableAndStopSystemdUserUnitForRemoval(env, unitName);
+    await disableAndStopSystemdUserUnitForRemoval(env, unitName, true);
     await assertLegacySystemdRuntimeQuiescent(env, unitName);
 
     try {

@@ -94,6 +94,7 @@ case "$*" in
 *" GetUnit s clawdbot-gateway.service") printf 'Call failed: Unit clawdbot-gateway.service not loaded.\\n' >&2; exit 1 ;;
 *" LoadUnit s clawdbot-gateway.service") printf '{"type":"o","data":["/org/freedesktop/systemd1/unit/clawdbot_2dgateway_2eservice"]}\\n' ;;
 *" org.freedesktop.systemd1.Unit RequiredBy RequisiteOf BoundBy ConsistsOf PropagatesStopTo") printf '%s\\n' '{"type":"as","data":[]}' '{"type":"as","data":[]}' '{"type":"as","data":[]}' '{"type":"as","data":[]}' '{"type":"as","data":[]}' ;;
+*" org.freedesktop.systemd1.Service ExecStop ExecStopPost") printf '%s\\n' '{"type":"a(sasbttttuii)","data":[]}' '{"type":"a(sasbttttuii)","data":[]}' ;;
 *" org.freedesktop.systemd1.Manager Environment") printf '{"type":"as","data":[]}\\n' ;;
 *) exit 91 ;;
 esac
@@ -295,7 +296,7 @@ esac`,
       } else {
         const recorded = await calls();
         expect(recorded).toContain(
-          `--user disable ${unitName === "clawdbot-gateway.service" ? "" : "--now "}${unitName}`,
+          `--user disable ${unitName === "clawdbot-gateway.service" ? "--no-reload " : "--now "}${unitName}`,
         );
         expect(recorded.includes("--user daemon-reload")).toBe(!disableFails);
         expect(output()).not.toContain("systemctl unavailable");

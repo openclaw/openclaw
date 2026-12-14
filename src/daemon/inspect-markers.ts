@@ -279,13 +279,39 @@ export async function detectSelectedSystemdGatewayServiceMarker(
     : null;
 }
 
-function legacyGatewayIdentityEnvironment(environment: GatewayServiceEnv): GatewayServiceEnv {
+export async function resolveLegacyGatewayIdentityEnvironment(command: {
+  programArguments: string[];
+  environment?: GatewayServiceEnv;
+}): Promise<GatewayServiceEnv | null> {
+  const environment = command.environment ?? {};
+  const marker = await detectGatewayCommandMarker(command.programArguments, environment);
+  if (marker === "openclaw") {
+    return ["CLAWDBOT_PROFILE", "CLAWDBOT_STATE_DIR", "CLAWDBOT_CONFIG_PATH"].some((key) =>
+      environment[key]?.trim(),
+    )
+      ? null
+      : environment;
+  }
+  if (
+    marker !== "clawdbot" ||
+    ["OPENCLAW_PROFILE", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH", "OPENCLAW_HOME"].some(
+      (key) => environment[key]?.trim(),
+    )
+  ) {
+    return null;
+  }
+  const home = resolveRequiredHomeDir({
+    HOME: environment.HOME,
+    USERPROFILE: environment.USERPROFILE,
+  });
+  const stateDir = environment.CLAWDBOT_STATE_DIR?.trim() || path.join(home, ".clawdbot");
   return {
     ...environment,
-    OPENCLAW_PROFILE: environment.OPENCLAW_PROFILE?.trim() || environment.CLAWDBOT_PROFILE,
-    OPENCLAW_STATE_DIR: environment.OPENCLAW_STATE_DIR?.trim() || environment.CLAWDBOT_STATE_DIR,
+    OPENCLAW_HOME: undefined,
+    OPENCLAW_PROFILE: environment.CLAWDBOT_PROFILE,
+    OPENCLAW_STATE_DIR: stateDir,
     OPENCLAW_CONFIG_PATH:
-      environment.OPENCLAW_CONFIG_PATH?.trim() || environment.CLAWDBOT_CONFIG_PATH,
+      environment.CLAWDBOT_CONFIG_PATH?.trim() || path.join(stateDir, "clawdbot.json"),
   };
 }
 
@@ -311,7 +337,17 @@ export async function isSelectedLegacyGatewayInstance(
   if (command.programArguments.some((argument) => argument.includes("$"))) {
     return false;
   }
-  const environment = legacyGatewayIdentityEnvironment(command.environment ?? {});
+  const environment = await resolveLegacyGatewayIdentityEnvironment({
+    ...command,
+    environment: {
+      HOME: selectedEnvironment.HOME,
+      USERPROFILE: selectedEnvironment.USERPROFILE,
+      ...command.environment,
+    },
+  });
+  if (!environment) {
+    return false;
+  }
   const profile = resolveGatewayCommandProfile({ ...command, environment });
   if (profile.kind !== "resolved" || profile.profile !== "default") {
     return false;
@@ -377,7 +413,7 @@ function resolveGatewayCommandProfile(command: {
         {
           ...command,
           programArguments,
-          environment: legacyGatewayIdentityEnvironment(command.environment ?? {}),
+          environment: command.environment,
         },
         "linux",
       )

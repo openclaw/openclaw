@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:net";
 import os from "node:os";
@@ -7,9 +8,14 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as processIdentity from "../shared/pid-alive.js";
 import {
   assertLegacyGatewayStoppedForMaintenance,
+  hasLinuxGatewayServiceLockIdentity,
   readLegacyGatewayLockIdentity,
 } from "./gateway-lock-legacy.js";
-import { GATEWAY_OWNER_HEARTBEAT_STALE_MS } from "./gateway-lock-payload.js";
+import {
+  GATEWAY_OWNER_HEARTBEAT_STALE_MS,
+  readGatewayLockProcessNamespace,
+} from "./gateway-lock-payload.js";
+import * as gatewayLockProcess from "./gateway-lock-process.js";
 import { resolveGatewayLockPaths } from "./gateway-lock.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -46,6 +52,65 @@ it.runIf(process.platform === "win32")(
     });
   },
 );
+
+it
+  .runIf(process.platform === "linux")
+  .each([
+    "state-owner",
+    "historical-clawdbot",
+    "historical-clawdbot-temp",
+    "historical-temp",
+    "reused-pid",
+    "different-config",
+    "absent",
+  ])("corroborates the selected service using its existing %s lock", async (kind) => {
+  const root = tempDirs.make("gateway-service-lock-");
+  vi.spyOn(os, "tmpdir").mockReturnValue(root);
+  vi.spyOn(gatewayLockProcess, "readGatewayLockProcessStartTime").mockReturnValue(123);
+  const env = {
+    HOME: root,
+    OPENCLAW_STATE_DIR: path.join(root, ".clawdbot"),
+    OPENCLAW_CONFIG_PATH: path.join(root, ".clawdbot/clawdbot.json"),
+  };
+  const paths = resolveGatewayLockPaths(env);
+  const name = `gateway.${createHash("sha1").update(paths.configPath).digest("hex").slice(0, 8)}.lock`;
+  const lockPath =
+    kind === "historical-clawdbot"
+      ? path.join(paths.stateDir, name)
+      : kind === "historical-temp" || kind === "historical-clawdbot-temp"
+        ? path.join(
+            root,
+            (kind === "historical-clawdbot-temp" ? "clawdbot" : "openclaw") +
+              (process.getuid?.() === undefined ? "" : `-${process.getuid?.()}`),
+            name,
+          )
+        : paths.ownerLockPath;
+  const record = JSON.stringify({
+    pid: process.pid,
+    startTime: kind === "reused-pid" ? 124 : 123,
+    createdAt: "2026-01-24T00:00:00.000Z",
+    configPath: kind === "different-config" ? path.join(root, "other.json") : paths.configPath,
+    ...(kind === "state-owner"
+      ? {
+          role: "gateway",
+          stateDir: paths.stateDir,
+          processNamespace: readGatewayLockProcessNamespace(),
+        }
+      : {}),
+  });
+  if (kind !== "absent") {
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    fs.writeFileSync(lockPath, record);
+  }
+  await expect(hasLinuxGatewayServiceLockIdentity(env, process.pid)).resolves.toBe(
+    ["state-owner", "historical-clawdbot", "historical-clawdbot-temp", "historical-temp"].includes(
+      kind,
+    ),
+  );
+  if (kind !== "absent") {
+    expect(fs.readFileSync(lockPath, "utf8")).toBe(record);
+  }
+});
 
 const platforms = [
   { platform: "win32", provable: true },

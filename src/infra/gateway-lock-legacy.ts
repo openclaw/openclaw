@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
 import { listProcesses } from "@openclaw/proc-safe/inspect";
+import { readGatewayLockProcessStartTime } from "./gateway-lock-process.js";
 import {
   GatewayLockError,
   readLockPayload,
@@ -9,6 +11,44 @@ import {
   resolveGatewayOwnerStatus,
 } from "./gateway-lock.js";
 import { readWindowsListeningPidsOnPortSync } from "./windows-port-pids.js";
+
+export async function hasLinuxGatewayServiceLockIdentity(
+  env: NodeJS.ProcessEnv,
+  pid: number,
+): Promise<boolean> {
+  const paths = resolveGatewayLockPaths(env);
+  const uid = process.getuid?.();
+  const startTime = readGatewayLockProcessStartTime(pid, "linux", 5000);
+  if (startTime === null) {
+    return false;
+  }
+  const historicalName = `gateway.${createHash("sha1").update(paths.configPath).digest("hex").slice(0, 8)}.lock`;
+  for (const lockPath of [
+    paths.ownerLockPath,
+    paths.configLockPath,
+    paths.stateLockPath,
+    resolveLegacyGatewayLockPath(env),
+    path.join(paths.stateDir, historicalName),
+    path.join(os.tmpdir(), uid === undefined ? "clawdbot" : `clawdbot-${uid}`, historicalName),
+    path.join(path.dirname(resolveLegacyGatewayLockPath(env)), historicalName),
+  ]) {
+    const payload = await readLockPayload(lockPath, true);
+    if (!payload || (payload.role !== undefined && payload.role !== "gateway")) {
+      continue;
+    }
+    if (
+      payload.pid === pid &&
+      payload.configPath === paths.configPath &&
+      (payload.stateDir === undefined || payload.stateDir === paths.stateDir) &&
+      payload.startTime === startTime &&
+      (payload.processNamespace === undefined ||
+        (await resolveGatewayOwnerStatus(pid, payload, "linux", { lockPath })) === "alive")
+    ) {
+      return readGatewayLockProcessStartTime(pid, "linux", 5000) === startTime;
+    }
+  }
+  return false;
+}
 
 export function resolveLegacyGatewayLockPath(env: NodeJS.ProcessEnv): string {
   const uid = process.getuid?.();

@@ -307,10 +307,13 @@ async function disableSystemdUserUnitForRemovalInternal(
   env: GatewayServiceEnv,
   unitName: string,
   confirmStop: boolean,
+  noReload = false,
 ): Promise<void> {
   const result = await execSystemctlUser(
     env,
-    confirmStop ? ["disable", unitName] : ["disable", "--now", unitName],
+    confirmStop
+      ? ["disable", ...(noReload ? ["--no-reload"] : []), unitName]
+      : ["disable", "--now", unitName],
   );
   const detail = readSystemctlDetail(result);
   if (
@@ -337,8 +340,9 @@ export async function disableSystemdUserUnitForRemoval(
 export async function disableAndStopSystemdUserUnitForRemoval(
   env: GatewayServiceEnv,
   unitName: string,
+  noReload = false,
 ): Promise<void> {
-  await disableSystemdUserUnitForRemovalInternal(env, unitName, true);
+  await disableSystemdUserUnitForRemovalInternal(env, unitName, true, noReload);
 }
 
 async function stopSystemdUserUnitForRemoval(
