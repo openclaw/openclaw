@@ -23,7 +23,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { evaluateSkillInstallPolicy } from "../../plugins/install-security-scan.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
 import type { InstallPolicyOrigin, InstallPolicySource } from "../../security/install-policy.js";
-import { loadSingleSkillDirectory } from "../loading/local-loader.js";
+import { hasSkillDescription, loadSingleSkillDirectory } from "../loading/local-loader.js";
 import {
   discoverSkillCandidates,
   resolveSkillDiscoveryLimits,
@@ -83,7 +83,7 @@ async function hasSkillArchiveRoot(
 
 async function normalizeClawHubInstructions(
   stageDir: string,
-  groupName: string,
+  targetDir: string,
   limits?: SkillsConfig["limits"],
 ) {
   const entries = await fs.readdir(stageDir, { withFileTypes: true });
@@ -94,34 +94,51 @@ async function normalizeClawHubInstructions(
   if (entries.some((entry) => entry.isDirectory()) && !(await pathExists(canonical))) {
     const source = "openclaw-workspace";
     const discovery = resolveSkillDiscoveryLimits({ skills: { limits } });
-    const { candidates, stagedGroupExcluded } = discoverSkillCandidates({
-      dir: path.dirname(stageDir),
-      source,
-      stagedGroup: { name: groupName, dir: stageDir },
-      limits: discovery,
-      allowedSymlinkTargetRealPaths: [],
-    });
-    if (stagedGroupExcluded) {
-      return;
-    }
-    for (const { skillDir, skillDirRealPath, skillFileStat } of candidates) {
-      if (!isPathInside(stageDir, skillDir)) {
-        continue;
+    const defaults = resolveSkillDiscoveryLimits();
+    const maxBytes = Math.max(defaults.maxSkillFileBytes, discovery.maxSkillFileBytes);
+    const hadNoParent =
+      (await pathExists(targetDir)) && !(await pathExists(path.join(targetDir, "SKILL.md")));
+    let maxCandidatesPerRoot = discovery.maxCandidatesPerRoot;
+    for (;;) {
+      const { candidates, stagedGroupWidth } = discoverSkillCandidates({
+        dir: path.dirname(stageDir),
+        source,
+        stagedGroup: { name: path.basename(targetDir), dir: stageDir },
+        limits: { ...discovery, maxCandidatesPerRoot },
+        allowedSymlinkTargetRealPaths: [],
+      });
+      for (const { skillDir, skillDirRealPath, skillFileStat } of candidates) {
+        if (!isPathInside(stageDir, skillDir)) {
+          continue;
+        }
+        if (skillFileStat?.isFile() && skillFileStat.size > maxBytes) {
+          const previous = path.join(targetDir, path.relative(stageDir, skillDir), "SKILL.md");
+          if (
+            hadNoParent &&
+            (await pathExists(previous)) &&
+            hasSkillDescription(skillDir, skillDirRealPath, maxBytes)
+          ) {
+            return;
+          }
+          continue;
+        }
+        if (
+          loadSingleSkillDirectory({
+            skillDir,
+            rootRealPath: skillDirRealPath,
+            source,
+            maxBytes,
+            rejectHardlinks: true,
+          })
+        ) {
+          return;
+        }
       }
-      if (skillFileStat?.isFile() && skillFileStat.size > discovery.maxSkillFileBytes) {
-        return;
+      const width = Math.max(stagedGroupWidth ?? 0, defaults.maxCandidatesPerRoot);
+      if ((!stagedGroupWidth && !hadNoParent) || width <= maxCandidatesPerRoot) {
+        break;
       }
-      if (
-        loadSingleSkillDirectory({
-          skillDir,
-          rootRealPath: skillDirRealPath,
-          source,
-          maxBytes: discovery.maxSkillFileBytes,
-          rejectHardlinks: true,
-        })
-      ) {
-        return;
-      }
+      maxCandidatesPerRoot = width;
     }
   }
   const singular = entries.find((entry) => entry.name.toLowerCase() === "skill.md");
@@ -362,7 +379,7 @@ export async function applyExtractedSkillRoot(
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
       afterCopy: isClawHub
-        ? (stageDir) => normalizeClawHubInstructions(stageDir, params.slug, params.discoveryLimits)
+        ? (stageDir) => normalizeClawHubInstructions(stageDir, targetDir, params.discoveryLimits)
         : undefined,
       beforePersistentApply: params.beforePersistentApply,
       authorizeMutation: params.authorizeMutation,

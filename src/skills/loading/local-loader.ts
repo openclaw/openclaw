@@ -87,7 +87,11 @@ type DeferredNameQuery = {
   accept: (name: string) => boolean;
 };
 
-function readDeclaredName(fd: number, size: number): string | undefined {
+function readDeclaredField(
+  fd: number,
+  size: number,
+  field: "name" | "description",
+): string | undefined {
   let bytes = Buffer.allocUnsafe(Math.min(INITIAL_HEADER_BYTES, size));
   let used = 0;
   while (used < size) {
@@ -105,8 +109,7 @@ function readDeclaredName(fd: number, size: number): string | undefined {
     if (end > 0) {
       const parsed = parseFrontmatterBlockResult(text.slice(0, end));
       if (!parsed.issues.length) {
-        const name = parsed.frontmatter.name?.trim() ?? "";
-        return name;
+        return parsed.frontmatter[field]?.trim() ?? "";
       }
       if (!parsed.issues.some((issue) => issue.code === "UNTERMINATED_FRONTMATTER")) {
         return undefined;
@@ -119,6 +122,19 @@ function readDeclaredName(fd: number, size: number): string | undefined {
     }
   }
   return undefined;
+}
+
+export function hasSkillDescription(skillDir: string, rootRealPath: string, maxBytes: number) {
+  const opened = openSkillFile(path.join(skillDir, "SKILL.md"), rootRealPath, true);
+  if (!opened.ok) {
+    return false;
+  }
+  try {
+    const size = Math.min(opened.stat.size, maxBytes);
+    return Boolean(readDeclaredField(opened.fd, size, "description"));
+  } finally {
+    fs.closeSync(opened.fd);
+  }
 }
 
 function readSkillFileSync(params: {
@@ -171,7 +187,7 @@ function readSkillFileSync(params: {
           return { raw: existing.content, stat: opened.stat, path: opened.path };
         }
       } else if (query && opened.stat.size > INITIAL_HEADER_BYTES) {
-        const name = readDeclaredName(opened.fd, opened.stat.size);
+        const name = readDeclaredField(opened.fd, opened.stat.size, "name");
         if (name !== undefined) {
           const declaredName = rememberPluginSkillName(opened.path, opened.stat, name);
           if (!query.accept(declaredName || fallbackName)) {

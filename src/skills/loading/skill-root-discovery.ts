@@ -393,7 +393,7 @@ export function discoverSkillCandidates(params: {
   candidates: CandidateSkillDir[];
   rootIsSkill: boolean;
   configuredRootCandidate?: CandidateSkillDir;
-  stagedGroupExcluded?: boolean;
+  stagedGroupWidth?: number;
 } {
   const { acceptDirectChild } = params;
   const rootDir = path.resolve(params.dir);
@@ -433,6 +433,13 @@ export function discoverSkillCandidates(params: {
       onDiagnostic: params.onDiagnostic,
     });
   };
+  if (params.stagedGroup && baseDir !== rootDir && baseDir !== params.stagedGroup.dir) {
+    return {
+      candidates: [],
+      rootIsSkill: false,
+      stagedGroupWidth: DEFAULT_MAX_CANDIDATES_PER_ROOT,
+    };
+  }
   const baseDirRealPath = resolveCandidateDirectory(baseDir, rootRealPath);
   if (!baseDirRealPath) {
     return { candidates: [], rootIsSkill: false };
@@ -535,8 +542,12 @@ export function discoverSkillCandidates(params: {
   }
 
   reportTruncatedScan(childDirScan);
-  if (stagedGroup && !limitedChildren.includes(stagedGroup.name)) {
-    return { candidates: [], rootIsSkill: false, stagedGroupExcluded: true };
+  let stagedGroupWidth = 0;
+  if (
+    (stagedGroup && !limitedChildren.includes(stagedGroup.name)) ||
+    (baseDir === params.stagedGroup?.dir && limitedChildren.length < childDirs.length)
+  ) {
+    stagedGroupWidth = childDirs.length;
   }
 
   const skillCandidates: CandidateSkillDir[] = [];
@@ -589,6 +600,13 @@ export function discoverSkillCandidates(params: {
     });
     const nestedChildren = nestedChildScan.dirs;
     reportTruncatedScan(nestedChildScan, candidate.skillDir);
+    if (
+      params.stagedGroup &&
+      nestedChildren.length > maxCandidatesPerRoot &&
+      isPathInside(params.stagedGroup.dir, candidate.skillDir)
+    ) {
+      stagedGroupWidth = Math.max(stagedGroupWidth, nestedChildren.length);
+    }
 
     for (const nestedName of nestedChildren.toSorted().slice(0, maxCandidatesPerRoot)) {
       scanQueue.push({
@@ -619,6 +637,7 @@ export function discoverSkillCandidates(params: {
     candidates: skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name)),
     rootIsSkill: false,
     configuredRootCandidate,
+    ...(stagedGroupWidth ? { stagedGroupWidth } : {}),
   };
 }
 

@@ -16,6 +16,7 @@ import {
 import type { PluginHookSkillChangedEvent } from "../../plugins/hook-types.js";
 import { addTestHook, createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
+import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
 import {
   CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS as clawHubMarkers,
   applyExtractedSkillRoot,
@@ -301,14 +302,21 @@ describe("skill archive install", () => {
   });
 
   it.each([
-    { maxCandidatesPerRoot: 1 },
-    { maxSkillsLoadedPerSource: 1 },
-    { maxSkillFileBytes: 1024 },
-  ])("keeps the grouped layout under a temporary limit of %j", async (discoveryLimits) => {
+    ["excluded group", { maxCandidatesPerRoot: 1 }, "aardvark", "child"],
+    ["excluded single skill", { maxCandidatesPerRoot: 1 }, "aardvark", undefined],
+    ["child after assets", { maxCandidatesPerRoot: 1 }, undefined, "child"],
+    ["source limit", { maxSkillsLoadedPerSource: 1 }, "aardvark", "child"],
+    ["size limit", { maxSkillFileBytes: 1024 }, undefined, "child"],
+  ] as const)("preserves the staged layout for %s", async (_, discoveryLimits, sibling, child) => {
     const { workspaceDir, extractedRoot } = await fixture(skillFileContent("Parent"));
     await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
-    await writeSkill(path.join(workspaceDir, "skills/aardvark"), skillFileContent("First"));
-    await writeSkill(path.join(extractedRoot, "child"), skillFileContent("Child").padEnd(2048));
+    await fs.mkdir(path.join(extractedRoot, "assets"));
+    if (sibling) {
+      await writeSkill(path.join(workspaceDir, "skills", sibling), skillFileContent("First"));
+    }
+    if (child) {
+      await writeSkill(path.join(extractedRoot, child), skillFileContent("Child").padEnd(2048));
+    }
     const result = await applyExtractedSkillRoot({
       workspaceDir,
       extractedRoot,
@@ -318,11 +326,17 @@ describe("skill archive install", () => {
       discoveryLimits,
     });
     expect(result.ok).toBe(true);
-    expect(await fs.readdir(path.join(workspaceDir, "skills/alpha"))).not.toContain("SKILL.md");
+    const dir = path.join(workspaceDir, "skills/alpha");
+    if (child) {
+      expect(await fs.readdir(dir)).not.toContain("SKILL.md");
+    } else {
+      await expect(read(dir)).resolves.toBe(skillFileContent("Parent"));
+    }
   });
 
   it.each([
     ["examples/SKILL.md", "# Example without a description"],
+    ["notes/SKILL.md", "# Notes".padEnd(resolveSkillDiscoveryLimits().maxSkillFileBytes + 1)],
     ["a/b/c/d/e/f/SKILL.md", skillFileContent("Too deep")],
   ])("keeps the parent usable when discovery skips %s", async (child, content) => {
     const dir = await installClawHubZip({
