@@ -3090,7 +3090,7 @@ publish_executable_wrapper() {
 }
 
 install_openclaw_from_git() {
-    local repo_dir="$1" wrapper_node="" wrapper_entry="" ref_bin="" service_node="" launcher=""
+    local repo_dir="$1" wrapper_node="" wrapper_entry="" ref_bin="" service_node="" launcher="" binding=""
     local repo_url="https://github.com/openclaw/openclaw.git"
 
     mkdir -p "$(dirname "$repo_dir")"
@@ -3139,7 +3139,7 @@ install_openclaw_from_git() {
             ui_error "This installer cannot safely switch the running Gateway. Run openclaw update from the active installation."
             return 1
         elif [[ "$gateway_before_install" == "running-release "* || "$gateway_before_install" == "verify-release "* ]]; then
-            if ! { IFS= read -r -d '' service_node && IFS= read -r -d '' launcher; } < <(
+            if ! { IFS= read -r -d '' service_node && IFS= read -r -d '' launcher && IFS= read -r -d '' binding; } < <(
                 resolve_running_git_launcher "$wrapper_node" "${gateway_before_install#* }" < "$gateway_status_before"
             ); then
                 ui_error "Could not verify how the running Gateway starts. Check openclaw gateway status --deep."
@@ -3199,7 +3199,7 @@ install_openclaw_from_git() {
         ui_error "Node.js runtime not found after build"
         return 1
     fi
-    activate_git_checkout_cli "$node_bin" "$repo_dir" "$HOME/.local/bin/openclaw" || return 1
+    activate_git_checkout_cli "$node_bin" "$repo_dir" "$HOME/.local/bin/openclaw" "$binding" || return 1
     ui_success "OpenClaw wrapper installed to \$HOME/.local/bin/openclaw"
     ui_info "Manual builds need the checkout-pinned pnpm launcher; installer bootstrap is temporary: https://docs.openclaw.ai/install/installer#source-build-toolchain"
 }
@@ -3210,8 +3210,8 @@ resolve_running_git_launcher() {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveManagedServiceNodeRunner, resolveServiceEntrypoint } from "./src/daemon/service-layout.ts";
-import { resolveGitReleaseLauncherForEntrypoint } from "./src/infra/git-release-paths.ts";
+import { resolveManagedServiceNodeRunner, resolveServiceEntrypoint, resolveServiceEntrypointIndex } from "./src/daemon/service-layout.ts";
+import { resolveGitReleaseEntrypointForLauncher, resolveGitReleaseLauncherForEntrypoint } from "./src/infra/git-release-paths.ts";
 import { resolvePrefix, hasReleaseUpdateOwner } from "./src/update/store.ts";
 import * as launcher from "./src/update/launcher.ts";
 const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -3234,7 +3234,10 @@ if (launcher.isManagedReleaseLauncher) {
     fs.rmSync(dir, {recursive:true, force:true});
   }
 }
-process.stdout.write(runtime + "\0" + entry + "\0");
+const args = service.command.programArguments;
+const saved = args[resolveServiceEntrypointIndex(args)];
+const binding = saved !== resolved && !resolveGitReleaseEntrypointForLauncher(saved) ? "forwarding" : "direct";
+process.stdout.write(runtime + "\0" + entry + "\0" + binding + "\0");
 '
 }
 

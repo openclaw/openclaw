@@ -3400,7 +3400,10 @@ JS
       git -C "$repo" branch release-fix "$OPENCLAW_VERSION"
       export serviceEntry="$repo/dist/index.js"
       mkdir -p "$repo/dist"
-      touch "$serviceEntry" "$release/dist/index.js" "$repo/release-launcher-forward.mjs"
+      touch "$release/dist/index.js"
+      cp release-launcher-forward.mjs "$repo/"
+      echo 'import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
+        if (!await forwardToReleaseLauncher(new URL("../", import.meta.url))) throw Error("Lost service forwarding");' > "$serviceEntry"
       printf '%s\\n' /dist /release-launcher-forward.mjs /openclaw.mjs >> "$repo/.git/info/exclude"
       printf '%s\\n' "$launcher" > "$repo/.git/openclaw-launcher"
       git -C "$repo" worktree add -q --detach "$HOME/sibling"
@@ -3409,9 +3412,10 @@ JS
         install_openclaw_from_git "$HOME/sibling"
       ) && exit 1
       OPENCLAW_VERSION=release-fix install_openclaw_from_git "$repo"
-      unset serviceEntry
       test "$(git -C "$repo" rev-parse HEAD)" = "$OPENCLAW_VERSION"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
+      "$serviceNode" "$serviceEntry" daemon status --no-probe --json | grep -F "$release"
+      unset serviceEntry
       printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ -f "$HOME/loaded" ] && { echo "state = running"; exit 0; }\\necho "No such process" >&2\\nexit 3\\n' "$UID" > "$HOME/.local/bin/launchctl"
       chmod +x "$HOME/.local/bin/launchctl"
       export PATH="$HOME/.local/bin:$PATH"

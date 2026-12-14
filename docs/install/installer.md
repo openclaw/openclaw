@@ -33,8 +33,10 @@ installer metadata, not a local edit. Tracked changes and other non-ignored
 untracked files still prevent installation of an exact commit.
 
 After a successful Git rebuild, the shell installers verify the rebuilt CLI
-and remove that checkout's previous release-forwarding marker. An explicit
-reinstall then runs the selected checkout. Failed builds or CLI verification
+and normally remove the forwarding marker so the command runs the selected
+checkout. If a running macOS Gateway starts through that checkout, the installer
+keeps the marker so the next start still uses the verified release and its
+rollback path. Failed builds or CLI verification
 keep the marker; the resident launcher and retained releases are left intact.
 The next `openclaw update` reattaches the source checkout to that launcher before
 publishing its trial, while preserving the selected release as the rollback target.
