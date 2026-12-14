@@ -141,18 +141,6 @@ describe("session accessor guards", () => {
     );
   });
 
-  it("follows memory-host corpus helper calls when checking legacy access", () => {
-    check(
-      findMemoryHostSessionCorpusBoundaryViolations,
-      `
-        function loadViaHelper() { return readSessionTranscriptClassificationStore("sessions.json"); }
-        function listSessionTranscriptCorpusEntriesForAgentSync(agentId) { return loadViaHelper(agentId); }
-      `,
-      "legacy memory-host session corpus helper",
-      [2, "calls", "readSessionTranscriptClassificationStore"],
-    );
-  });
-
   it("allows only the runtime SDK forwarding import, not legacy calls", () => {
     const source = 'import { updateLastRoute } from "../../plugin-sdk/session-store-runtime.js";';
     const runtimePath = "/repo/src/plugins/runtime/runtime-channel.ts";
@@ -296,7 +284,7 @@ describe("session accessor scan", () => {
       ],
       [
         "packages/memory-host-sdk/src/host/session-files.ts",
-        "function listSessionFilesForAgent() { return readSessionTranscriptClassificationStore(path); }",
+        "function readCorpus() { return readSessionTranscriptClassificationStore(path); } function listSessionFilesForAgent() { return readCorpus(); }",
         'calls legacy memory-host session corpus helper "readSessionTranscriptClassificationStore"',
       ],
       [

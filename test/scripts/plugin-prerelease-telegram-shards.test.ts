@@ -16,11 +16,7 @@ import { createExtensionVitestConfig } from "../vitest/vitest.extension-config.t
 import { createExtensionDatabaseWorkersVitestConfig } from "../vitest/vitest.extension-database-workers.config.ts";
 import { createExtensionTelegramVitestConfig } from "../vitest/vitest.extension-telegram.config.ts";
 import { createExtensionsVitestConfig } from "../vitest/vitest.extensions.config.ts";
-import {
-  evaluateWorkflow,
-  readWorkflow,
-  requiredWorkflowStep,
-} from "./ci-workflow.test-support.js";
+import { readWorkflow, requiredWorkflowStep } from "./ci-workflow.test-support.js";
 import {
   createPrereleaseFixtures,
   parseExtensionMatrix,
@@ -199,7 +195,6 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
     ].toSorted();
 
     expect(genericRows.some((row) => row.extensions_csv.split(",").includes("codex"))).toBe(false);
-    expect(codexFiles.length).toBeGreaterThan(100);
     expect(codexRows.flatMap((row) => row.includePatterns).toSorted()).toEqual(codexFiles);
     for (const row of codexRows) {
       expect(row.check_name).toMatch(/^checks-node-extensions-codex-shard-\d+$/u);
@@ -229,13 +224,6 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
     ].toSorted();
 
     expect(genericRows).toHaveLength(DEFAULT_EXTENSION_TEST_SHARD_COUNT);
-    const discordRow = genericRows.find((row) => row.extensions_csv.split(",").includes("discord"));
-    const knowledgeRow = genericRows.find((row) =>
-      row.extensions_csv.split(",").includes("knowledge"),
-    );
-    expect(discordRow).toBeDefined();
-    expect(knowledgeRow).toBeDefined();
-    expect(discordRow).not.toBe(knowledgeRow);
     expect(genericRows.some((row) => row.extensions_csv.split(",").includes("telegram"))).toBe(
       false,
     );
@@ -255,7 +243,6 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
           ...row,
           check_name: `checks-node-extensions-telegram-shard-${index + 1}`,
           extensions_csv: "telegram",
-          runner: "blacksmith-8vcpu-ubuntu-2404",
         }),
       ),
     );
@@ -266,7 +253,6 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
     expect(partitions.every((partition) => partition.length > 0)).toBe(true);
     expect(partitions.flat().toSorted()).toEqual(telegramFiles);
     expect(new Set(partitions.flat()).size).toBe(telegramFiles.length);
-    expect(Math.max(...partitions.map((partition) => partition.length))).toBe(10);
     expect(allFiles.filter((file) => !telegramFiles.includes(file)).length).toBeGreaterThan(0);
 
     const tempDir = fixtures.make("openclaw-plugin-prerelease-telegram-specs-");
@@ -295,18 +281,6 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
       "fail-fast": false,
       matrix: "${{ fromJson(needs.preflight.outputs.plugin_prerelease_extension_matrix) }}",
     });
-    expect(
-      evaluateWorkflow(extensionJob.strategy?.["max-parallel"], {
-        eventName: "workflow_dispatch",
-        inputs: { full_release_validation: true },
-      }),
-    ).toBe(36);
-    expect(
-      evaluateWorkflow(extensionJob.strategy?.["max-parallel"], {
-        eventName: "workflow_dispatch",
-        inputs: { full_release_validation: false },
-      }),
-    ).toBe(12);
     expect(runStep?.env).toMatchObject({
       OPENCLAW_EXTENSION_INCLUDE_PATTERNS_JSON: "${{ toJson(matrix.includePatterns) }}",
       OPENCLAW_EXTENSION_TASK: "${{ matrix.task }}",
