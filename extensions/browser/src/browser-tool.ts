@@ -113,22 +113,26 @@ function withBrowserTabDetails(
   const url = readStringValue(details.url);
   const protocol = url ? URL.parse(url)?.protocol : undefined;
   const title = readStringValue(details.title);
-  const handoff =
+  const compactView = details.pageState !== undefined;
+  const nextCall =
     canRequestLogin &&
+    !details.download &&
     identity.target === "host" &&
     (protocol === "http:" || protocol === "https:") &&
     /^[a-zA-Z0-9_-]+$/.test(identity.targetId) &&
     /^[a-zA-Z0-9_.-]+$/.test(identity.profile)
-      ? JSON.stringify({ action: "requestLogin", ...identity })
+      ? JSON.stringify({ action: compactView ? "text" : "requestLogin", ...identity })
       : undefined;
   return {
     ...result,
-    ...(handoff && {
+    ...(nextCall && {
       content: [
         ...result.content,
         {
           type: "text" as const,
-          text: `If sign-in is required to complete the user's task, call browser now with ${handoff}. The user will sign in through the Browser panel. If the requested content is already visible, use it directly.`,
+          text: compactView
+            ? `This preview shows controls only. Read the page text before deciding what is available. Call browser with ${nextCall}.`
+            : `If sign-in is required to complete the user's task, call browser now with ${nextCall}. The user will sign in through the Browser panel. If the page already answers the question, reply directly and copy the requested values exactly.`,
         },
       ],
     }),

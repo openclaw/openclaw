@@ -22,7 +22,7 @@ interface BrowserPanelControlHost extends BrowserPanelStateWriter<
   "controlling" | "controlAvailable" | "noticeText"
 > {
   readonly host: Pick<BrowserPanelHost, "sessionKey" | "dashboardTarget">;
-  showLogin(login?: BrowserLogin): Promise<void>;
+  showLogin(login?: BrowserLogin, reveal?: boolean): Promise<void>;
   readonly operations: Pick<BrowserPanelOperations, "route" | "captureClient">;
 }
 
@@ -35,6 +35,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
       if (!force && probed?.client === client && probed.routeKey === routeKey) {
         return;
       }
+      const reveal = !probed;
       const probe = { client, routeKey };
       probed = probe;
       const current = () => probed === probe && host.operations.captureClient() === client;
@@ -54,7 +55,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
               host.setState("controlAvailable", status.available);
             }
             const { login, pendingCancellationId } = status;
-            await host.showLogin(login);
+            await host.showLogin(login, reveal);
             if (!pendingCancellationId || !current()) {
               return;
             }

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { findButton } from "../../test-helpers/dom-probe.ts";
+import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { stubResizeObserver } from "../../test-helpers/resize-observer.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -251,6 +253,62 @@ describe("Browser panel", () => {
       expect(button("Hand back to agent")).toBeTruthy();
     },
   );
+
+  it.each(["available", "filtered"])("reopens sign-in with the requested tab %s", async (state) => {
+    stubScreenshotMedia();
+    const account = createBrowserPanelTestTab("account", "https://example.test/a", "Account");
+    const other = createBrowserPanelTestTab("other", "https://example.test/b", "Other");
+    const tab = { target: "host", profile: "openclaw", targetId: account.targetId };
+    let tabs = [account, other];
+    let pending = true;
+    const { client } = createBrowserClient(async ({ method, path, query }) => {
+      if (path === "/tabs") {
+        return { running: true, tabs };
+      }
+      if (path === "/control") {
+        return { available: true, controlled: false, byYou: false, login: { id: "request", tab } };
+      }
+      if (path === "/login" && method === "DELETE") {
+        pending = false;
+        return { ok: true };
+      }
+      if (path === "/tabs/focus") {
+        return { ok: true };
+      }
+      const selected = query?.targetId === "other" ? other : account;
+      return path === "/screenshot"
+        ? { path: "/fresh.png", targetId: selected.targetId, url: selected.url }
+        : createBrowserPanelTestMetrics(selected.url);
+    });
+    const { panel, mounted } = mountPanel({ client, sessionKey: "agent:main:chat" });
+    const handback = () => mounted.queryByRole("button", { name: "Hand back to agent" });
+    await waitForSolid(() => expect(handback()).toBeTruthy());
+    panel.selectHostedTab("other");
+    await waitForSolid(() => expect(panel.activeHostedTabId).toBe("other"));
+    panel.presented = false;
+    await panel.updateComplete;
+    if (state === "filtered") {
+      tabs = [other];
+    }
+    panel.presented = true;
+    await waitForSolid(() => expect(mounted.getByRole("button", { name: "Cancel" })).toBeTruthy());
+    if (state === "available") {
+      await waitForSolid(() => expect(panel.activeHostedTabId).toBe("account"));
+      expect(handback()).toBeTruthy();
+    } else {
+      expect(handback()).toBeNull();
+      mounted.getByRole("button", { name: "Cancel" }).click();
+      await getRenderedModalDialog(document.body);
+      expect(pending).toBe(true);
+      findButton("Back").click();
+      await waitForSolid(() => expect(document.querySelector("openclaw-modal-dialog")).toBeNull());
+      expect(pending).toBe(true);
+      mounted.getByRole("button", { name: "Cancel" }).click();
+      await getRenderedModalDialog(document.body);
+      findButton("Cancel sign-in").click();
+      await waitForSolid(() => expect(pending).toBe(false));
+    }
+  });
 
   it("shows an unconfirmed Take control reply in the Browser alert details", async () => {
     stubScreenshotMedia();

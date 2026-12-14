@@ -431,16 +431,9 @@ export function BrowserPanelChrome(
       !props.controller.host.fixedTab &&
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
-  const loginHere = () => {
-    const id = props.controller.login?.tab.targetId;
-    return (
-      id &&
-      (props.controller.activeTargetId === id ||
-        props.controller.tabs.some(
-          (tab) => tab.id === props.controller.activeTargetId && tab.targetId === id,
-        ))
-    );
-  };
+  const loginHere = () =>
+    props.controller.activeTargetId === props.controller.loginTab?.id ||
+    props.controller.activeTargetId === props.controller.login?.tab.targetId;
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
@@ -535,10 +528,15 @@ export function BrowserPanelChrome(
           {!props.embedded ? <HeaderActions /> : null}
         </header>
       ) : null}
-      {loginHere() || props.controller.login?.waitingForRelease ? (
+      {props.controller.login &&
+      (loginHere() ||
+        props.controller.loginUnavailable ||
+        props.controller.login.waitingForRelease) ? (
         <div class="bp-sign-in" role="dialog" aria-label={t("browser.signIn")}>
           {props.controller.login?.waitingForRelease ? (
             <div>{t("browser.signInSwitch")}</div>
+          ) : props.controller.loginUnavailable ? (
+            <div>{t("browser.signInUnavailable")}</div>
           ) : (
             <div>
               <strong>
@@ -560,10 +558,13 @@ export function BrowserPanelChrome(
           >
             {t("common.cancel")}
           </button>
-          {props.controller.login?.waitingForRelease ? null : (
+          {props.controller.login?.waitingForRelease || props.controller.loginUnavailable ? null : (
             <button
               class="btn primary"
-              disabled={!props.controller.view || props.controller.login?.sending}
+              disabled={
+                props.controller.view?.targetId !== props.controller.activeTargetId ||
+                props.controller.login?.sending
+              }
               onClick={() => void props.controller.finishLogin(false)}
             >
               {t("browser.handBack")}

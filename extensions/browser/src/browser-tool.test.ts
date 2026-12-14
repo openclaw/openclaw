@@ -2205,10 +2205,16 @@ function registeredTool(context: OpenClawPluginToolContext) {
 it("offers sign-in on the resolved host tab after reading the page", async () => {
   setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
   const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
+  const url = "https://example.test/";
+  actions.browserNavigate.mockResolvedValueOnce({ ok: true, targetId: "canonical", url });
+  const preview = await tool.execute("go", { action: "navigate", target: "host", targetUrl: url });
+  expect(preview.content.at(-1)).toMatchObject({
+    text: expect.stringMatching(/"action":"text".*"targetId":"canonical"/),
+  });
   actions.browserPageText.mockResolvedValueOnce({
     ok: true,
     targetId: "canonical",
-    url: "https://example.test/",
+    url,
     text: "Sign in to continue",
   });
   const read = await tool.execute("read", { action: "text", target: "host", targetId: "t1" });

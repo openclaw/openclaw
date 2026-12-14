@@ -10,6 +10,11 @@ const enBrowser = {
     signIn: "Sign in",
     signInSwitch:
       "The agent needs you to sign in on another browser. Release control to switch to it or cancel the request.",
+    signInUnavailable: "The sign-in tab isn’t available. You can cancel the request.",
+    cancelSignInTitle: "Cancel sign-in?",
+    cancelSignInMessage:
+      "The agent will stop waiting. The tab will stay hidden from its browser tool.",
+    cancelSignIn: "Cancel sign-in",
     signInAccess: "The agent’s browser tool can’t view or use this tab until you hand it back.",
     handBack: "Hand back to agent",
     loginReturned: "Tab handed back. A message is queued for the agent.",

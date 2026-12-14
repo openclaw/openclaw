@@ -5,6 +5,7 @@ import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
+import { showConfirmDialog } from "../confirm-dialog.ts";
 import type { BrowserLogin, BrowserRequestClient } from "./browser-client.ts";
 import {
   closeBrowserTab,
@@ -474,6 +475,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           const selected = panel.tabs.find(
             (tab) => tab.id === targetId || tab.targetId === targetId,
           );
+          if (refreshed === "accepted" && !selected && panel.login?.tab.targetId === targetId) {
+            const previousTab = panel.tabs.find((tab) => tab.id === previous.targetId);
+            panel.setState("activeTargetId", previousTab?.id ?? null);
+            if (previousTab) {
+              await panel.refreshView(previousTab.id, epoch);
+            } else {
+              panel.setState("loading", false);
+            }
+            return;
+          }
           panel.setState(
             "activeTargetId",
             panel.running === false ? null : (selected?.id ?? targetId),
@@ -576,15 +587,19 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       await host.updateComplete;
     },
 
-    checkLogin(): void {
+    checkLogin(reopen = false): void {
       const client = operations.captureClient();
       if (client && host.sessionKey && !host.dashboardTarget) {
+        if (reopen) {
+          control.invalidateProbe();
+        }
         control.probe(client, true);
       }
     },
 
-    async showLogin(login?: BrowserLogin): Promise<void> {
-      const resume = panel.login?.waitingForRelease && !panel.controlling;
+    async showLogin(login?: BrowserLogin, reveal = false): Promise<void> {
+      const resume =
+        !panel.login?.sending && (reveal || (panel.login?.waitingForRelease && !panel.controlling));
       if ((!resume && panel.login?.id === login?.id) || !host.sessionKey || host.dashboardTarget) {
         return;
       }
@@ -628,11 +643,36 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("login", login ?? null);
     },
 
+    get loginTab(): BrowserPanelState["tabs"][number] | undefined {
+      const targetId = panel.login?.tab.targetId;
+      return targetId ? panel.tabs.find((entry) => entry.targetId === targetId) : undefined;
+    },
+
+    get loginUnavailable(): boolean {
+      const tab = panel.loginTab;
+      return Boolean(
+        panel.login && !panel.login.waitingForRelease && (!tab || tab.urlUnavailableReason),
+      );
+    },
+
     async finishLogin(cancel: boolean): Promise<void> {
       const login = panel.login;
       const client = operations.captureClient();
       if (!client || !login || login.sending) {
         return;
+      }
+      if (cancel && panel.loginUnavailable) {
+        const current = () => panel.login === login && operations.captureClient() === client;
+        const confirmed = await showConfirmDialog({
+          title: t("browser.cancelSignInTitle"),
+          message: t("browser.cancelSignInMessage"),
+          cancelLabel: t("common.back"),
+          confirmLabel: t("browser.cancelSignIn"),
+          canConfirm: current,
+        });
+        if (!confirmed || !current()) {
+          return;
+        }
       }
       const sending = { ...login, sending: true };
       panel.setState("login", sending);

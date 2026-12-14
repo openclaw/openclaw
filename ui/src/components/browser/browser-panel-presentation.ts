@@ -297,7 +297,7 @@ export function createBrowserPanelPresentation(
       dockLayout.setOpen(true);
     }
     if (detail?.open && !detail.newTab && !normalizedRequestedUrl) {
-      browser.checkLogin();
+      browser.checkLogin(true);
     }
     if (normalizedRequestedUrl) {
       void browser.openUrl(normalizedRequestedUrl, {
