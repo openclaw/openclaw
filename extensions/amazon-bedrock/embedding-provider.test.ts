@@ -199,28 +199,32 @@ it.each([
   expect(loadCredentialProvider).toHaveBeenCalledTimes(calls);
 });
 
-it("probes ECS credentials once, keeping the eligibility SDK retry budget", async () => {
-  const requests: string[] = [];
-  const server = createServer((req, res) => {
-    requests.push(req.url ?? "");
-    res.writeHead(500, { "content-type": "text/plain" });
-    res.end("metadata unavailable");
-  });
-  const port = await listenOnLoopback(server);
-  for (const name of Object.keys(process.env).filter((key) => key.startsWith("AWS_"))) {
-    vi.stubEnv(name, undefined);
-  }
-  vi.stubEnv("AWS_CONTAINER_CREDENTIALS_FULL_URI", `http://127.0.0.1:${port}/ecs-credentials`);
-  vi.stubEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN", "proof-token");
-  vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
-  try {
-    await expect(hasAwsCredentials({})).resolves.toBe(false);
-    // maxRetries: 0 keeps both eligibility lookups single-shot (fromHttp + container fallback).
-    expect(requests).toHaveLength(2);
-  } finally {
-    server.close();
-  }
-});
+it.each(["/ecs-credentials", "/latest/meta-data/iam/security-credentials/proof"])(
+  "probes ECS credentials once at %s, keeping the eligibility SDK retry budget",
+  async (credentialsPath) => {
+    const requests: string[] = [];
+    const server = createServer((req, res) => {
+      requests.push(req.url ?? "");
+      res.writeHead(500, { "content-type": "text/plain" });
+      res.end("metadata unavailable");
+    });
+    const port = await listenOnLoopback(server);
+    for (const name of Object.keys(process.env).filter((key) => key.startsWith("AWS_"))) {
+      vi.stubEnv(name, undefined);
+    }
+    vi.stubEnv("AWS_CONTAINER_CREDENTIALS_FULL_URI", `http://127.0.0.1:${port}${credentialsPath}`);
+    vi.stubEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN", "proof-token");
+    vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+    try {
+      await expect(hasAwsCredentials({})).resolves.toBe(false);
+      // maxRetries: 0 keeps both eligibility lookups single-shot (fromHttp + container fallback).
+      // A container endpoint that reuses the metadata path must stay on that budget too.
+      expect(requests).toHaveLength(2);
+    } finally {
+      server.close();
+    }
+  },
+);
 
 const titan = "amazon.titan-embed-text-v2:0";
 const cohere = "cohere.embed-english-v3";

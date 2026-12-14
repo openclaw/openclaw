@@ -10,7 +10,10 @@ type AwsCredentials = Awaited<ReturnType<AwsCredentialProvider>>;
 const CREDENTIAL_RETRY_DELAYS_MS = [200, 600] as const;
 
 const IMDS_TOKEN_PATH = "/latest/api/token";
+const IMDS_TOKEN_HEADER = "x-aws-ec2-metadata-token";
 const IMDS_CREDENTIALS_PATH_PREFIX = "/latest/meta-data/iam/security-credentials/";
+const IMDS_ENDPOINT_ENV = "AWS_EC2_METADATA_SERVICE_ENDPOINT";
+const IMDS_DEFAULT_HOSTS = new Set(["169.254.169.254", "[fd00:ec2::254]"]);
 const TRANSIENT_IMDS_ERROR_CODES = new Set([
   "ECONNRESET",
   "ECONNABORTED",
@@ -58,6 +61,7 @@ type ImdsAttemptObservation = {
   inRemoteProvider: boolean;
   earlierProviderFailed: boolean;
   inInstanceMetadata: boolean;
+  metadataTokenRequested: boolean;
   outcomes: ImdsRequestOutcome[];
   signal?: AbortSignal;
 };
@@ -75,12 +79,52 @@ function isClientRequestLike(value: unknown): value is ClientRequest {
     isRecord(value) &&
     typeof value.path === "string" &&
     typeof value.once === "function" &&
-    typeof value.destroy === "function"
+    typeof value.destroy === "function" &&
+    typeof value.getHeader === "function"
   );
 }
 
 function isImdsRequestPath(requestPath: string): boolean {
   return requestPath === IMDS_TOKEN_PATH || requestPath.startsWith(IMDS_CREDENTIALS_PATH_PREFIX);
+}
+
+function imdsHostHeader(request: ClientRequest): string | undefined {
+  const header = request.getHeader("host");
+  return typeof header === "string" && header.length > 0 ? header.trim().toLowerCase() : undefined;
+}
+
+function isMetadataEndpointHost(host: string): boolean {
+  const bare = host.replace(/:80$/, "");
+  if (IMDS_DEFAULT_HOSTS.has(bare)) {
+    return true;
+  }
+  const configured = process.env[IMDS_ENDPOINT_ENV]?.trim();
+  if (!configured) {
+    return false;
+  }
+  try {
+    return host === new URL(configured).host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function isImdsRequest(request: ClientRequest, observation: ImdsAttemptObservation): boolean {
+  if (!isImdsRequestPath(request.path)) {
+    return false;
+  }
+  if (request.path === IMDS_TOKEN_PATH) {
+    return true;
+  }
+  const token = request.getHeader(IMDS_TOKEN_HEADER);
+  if (typeof token === "string" && token.length > 0) {
+    return true;
+  }
+  if (observation.metadataTokenRequested) {
+    return true;
+  }
+  const host = imdsHostHeader(request);
+  return host !== undefined && isMetadataEndpointHost(host);
 }
 
 function isTransientHttpStatus(statusCode: number): boolean {
@@ -157,8 +201,11 @@ function onHttpClientRequestCreated(message: unknown) {
     return;
   }
   const request = message.request;
-  if (!isClientRequestLike(request) || !isImdsRequestPath(request.path)) {
+  if (!isClientRequestLike(request) || !isImdsRequest(request, observation)) {
     return;
+  }
+  if (request.path === IMDS_TOKEN_PATH) {
+    observation.metadataTokenRequested = true;
   }
   const outcome: ImdsRequestOutcome = { path: request.path };
   observation.outcomes.push(outcome);
@@ -245,6 +292,7 @@ function createImdsAttemptObservation(signal?: AbortSignal): ImdsAttemptObservat
     inRemoteProvider: false,
     earlierProviderFailed: false,
     inInstanceMetadata: false,
+    metadataTokenRequested: false,
     outcomes: [],
     signal,
   };

@@ -1328,3 +1328,28 @@ it("does not rerun a successful IMDS chain after a transient AssumeRole failure"
     });
   });
 });
+
+it("keeps a container endpoint that reuses the metadata path on the SDK budget", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-container-alias-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  let containerRequests = 0;
+  const container: RequestListener = (_req, res) => {
+    containerRequests += 1;
+    res.writeHead(500, { "content-type": "text/plain" });
+    res.end("metadata unavailable");
+  };
+  await withServer(container, async (url) => {
+    vi.stubEnv(
+      "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+      `${url}/latest/meta-data/iam/security-credentials/proof`,
+    );
+    vi.stubEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN", "proof-token");
+    vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+    const provider = bedrockCredentialDefaultProvider({ maxRetries: 0 });
+    await expect(provider({})).rejects.toThrow();
+    // The container lookups never read an IMDS token: the wrapper must leave them on
+    // the SDK's own budget instead of rerunning the whole chain as metadata recovery.
+    expect(containerRequests).toBe(2);
+  });
+});
