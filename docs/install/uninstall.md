@@ -119,6 +119,11 @@ do not substitute the shell's path. Literal relative `session.store` paths remai
 relative to the selected state directory, and `{agentId}` templates remain supported.
 Plugin discovery requires literal fully qualified load and workspace paths.
 
+For deployment-managed or read-only configuration, update the authoritative
+configuration source and regenerate or redeploy it with the same existing absolute
+Gateway paths before retrying. Do not change permissions or edit the generated
+configuration directly, and do not add `--state` to bypass this check.
+
 This cleanup check also refuses a home-relative workspace when the current shell
 expands it to the expected directory: that alone does not establish the retained
 Gateway's home. Pin the same workspace path before retrying; ordinary Gateway

@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { discoverConfiguredPluginLoadPaths, discoverOpenClawPlugins } from "./discovery.js";
+import { resolveRetainedPluginResources } from "./manifest-backup-resources.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import {
   resolvePackageRuntimeExtensionSources,
@@ -16,6 +18,106 @@ afterEach(() => {
   vi.restoreAllMocks();
   resetPluginCache();
 });
+
+it.each([
+  "present",
+  "missing",
+  "missing-parent",
+  "directory",
+  "unsupported",
+  "declaration",
+  "test",
+] as const)(
+  "collects resource declarations only from supported configured file parents (%s)",
+  (kind) => {
+    const root = tempDirs.make("openclaw-declaration-parent-");
+    fs.writeFileSync(
+      path.join(root, "openclaw.plugin.json"),
+      JSON.stringify({
+        id: "declaration-owner",
+        configSchema: { type: "object" },
+        backupResources: [{ scope: "state", relativePath: "owner/data", disposition: "include" }],
+      }),
+    );
+    const source = path.join(
+      kind === "missing-parent" ? path.join(root, "absent") : root,
+      kind === "unsupported"
+        ? "entry.json"
+        : kind === "declaration"
+          ? "entry.d.ts"
+          : kind === "test"
+            ? "entry.test.ts"
+            : "entry.ts",
+    );
+    if (kind === "directory") {
+      fs.mkdirSync(source);
+    } else if (kind === "present") {
+      fs.writeFileSync(source, "throw new Error('must not execute')");
+    }
+    const result = discoverConfiguredPluginLoadPaths({ loadPaths: [source] });
+    expect(result.resourceDeclarations ?? []).toHaveLength(
+      kind === "present" || kind === "missing" ? 1 : 0,
+    );
+    expect(result.candidates).toHaveLength(kind === "present" ? 1 : 0);
+    if (kind === "missing") {
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({ code: "configured-plugin-path-unavailable", source }),
+      );
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["root", "manifest"] as const)(
+  "does not repair bundled %s permissions during retained declaration inspection",
+  (kind) => {
+    const root = tempDirs.make("openclaw-declaration-permissions-");
+    const bundle = path.join(root, "bundle");
+    const plugin = path.join(bundle, "declaration-owner");
+    fs.mkdirSync(plugin, { recursive: true });
+    const manifest = path.join(plugin, "openclaw.plugin.json");
+    const bytes = JSON.stringify({
+      id: "declaration-owner",
+      configSchema: { type: "object" },
+      backupResources: [{ scope: "state", relativePath: "owner/data", disposition: "include" }],
+    });
+    fs.writeFileSync(manifest, bytes);
+    fs.writeFileSync(path.join(plugin, "index.js"), "throw new Error('must not execute')");
+    const target = kind === "root" ? plugin : manifest;
+    fs.chmodSync(target, 0o777);
+    const options = { ...discoveryParams(root), bundledRoot: bundle };
+    const result = withArtifactPreservingStateReads(() => discoverOpenClawPlugins(options));
+    expect(result.resourceDeclarations ?? []).toEqual([]);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: "plugin-manifest-inspection-failed",
+        pluginId: "declaration-owner",
+        source: target,
+      }),
+    );
+    expect(fs.statSync(target).mode & 0o777).toBe(0o777);
+    expect(fs.readFileSync(manifest, "utf8")).toBe(bytes);
+    expect(() =>
+      resolveRetainedPluginResources({
+        config: { plugins: { enabled: false, load: { paths: [plugin] } } },
+        env: {
+          ...options.env,
+          OPENCLAW_BUNDLED_PLUGINS_DIR: bundle,
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
+          OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+        },
+        stateDir: options.env.OPENCLAW_STATE_DIR,
+      }),
+    ).toThrow("Cannot verify retained plugin resources");
+    expect(fs.statSync(target).mode & 0o777).toBe(0o777);
+    expect(fs.readFileSync(manifest, "utf8")).toBe(bytes);
+    resetPluginCache();
+    const ordinary = discoverOpenClawPlugins(options);
+    expect(ordinary.candidates).toHaveLength(1);
+    expect(ordinary.diagnostics).toEqual([]);
+    // Ordinary discovery repairs the candidate root; parsing a manifest adds no repair.
+    expect(fs.statSync(target).mode & 0o777).toBe(kind === "root" ? 0o755 : 0o777);
+  },
+);
 
 function discoveryParams(root: string) {
   return {

@@ -3,7 +3,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveActivatedPluginBackupInventory } from "./manifest-backup-resources.js";
+import { discoverOpenClawPlugins } from "./discovery.js";
+import {
+  resolveActivatedPluginBackupInventory,
+  resolveRetainedPluginResources,
+} from "./manifest-backup-resources.js";
 import { loadPluginManifest } from "./manifest.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { writeArtifacts as writeFiles } from "./public-surface.test-support.js";
@@ -56,6 +60,8 @@ function createPluginFixture(
     id,
     pluginRoot,
     workspaceDir,
+    env,
+    stateDir,
     inventory: (plugins: NonNullable<OpenClawConfig["plugins"]>, workspaceDirs?: string[]) =>
       resolveActivatedPluginBackupInventory({
         config: {
@@ -72,6 +78,77 @@ function createPluginFixture(
 }
 
 describe("plugin manifest backup resources", () => {
+  it("retains declarations from every same-id root without creating runtime candidates", () => {
+    const first = createPluginFixture([resource({ relativePath: "first/data" })]);
+    const second = createPluginFixture(
+      [resource({ scope: "agent", relativePath: "second/data" })],
+      { root: roots.make("duplicate-owner-") },
+    );
+    for (const fixture of [first, second]) {
+      fs.unlinkSync(path.join(fixture.pluginRoot, "index.ts"));
+    }
+    const config = {
+      plugins: { enabled: false, load: { paths: [first.pluginRoot, second.pluginRoot] } },
+    };
+    const options = { config, env: first.env, stateDir: first.stateDir };
+    const discovery = discoverOpenClawPlugins({
+      ...options,
+      extraPaths: config.plugins.load.paths,
+      installRecords: {},
+    });
+    expect(discovery.candidates).toEqual([]);
+    expect(discovery.resourceDeclarations).toHaveLength(2);
+    expect(resolveRetainedPluginResources(options).resources).toEqual([
+      { pluginId: first.id, ...resource({ scope: "agent", relativePath: "second/data" }) },
+      { pluginId: first.id, ...resource({ relativePath: "first/data" }) },
+    ]);
+    expect(resolveActivatedPluginBackupInventory(options).resources).toEqual([]);
+  });
+
+  it.each(["missing", "malformed"] as const)(
+    "keeps an optional %s manifest nonblocking when its runtime is absent",
+    (kind) => {
+      const fixture = createPluginFixture([resource()]);
+      fs.unlinkSync(path.join(fixture.pluginRoot, "index.ts"));
+      const manifest = path.join(fixture.pluginRoot, "openclaw.plugin.json");
+      if (kind === "missing") {
+        fs.unlinkSync(manifest);
+      } else {
+        fs.writeFileSync(manifest, "{invalid");
+      }
+      expect(
+        resolveRetainedPluginResources({
+          config: { plugins: { load: { paths: [fixture.pluginRoot] } } },
+          env: fixture.env,
+          stateDir: fixture.stateDir,
+        }).resources,
+      ).toEqual([]);
+    },
+  );
+
+  it("retains declarations before incompatible package API eligibility excludes the runtime", () => {
+    const fixture = createPluginFixture([resource()]);
+    fs.writeFileSync(
+      path.join(fixture.pluginRoot, "package.json"),
+      JSON.stringify({
+        openclaw: { extensions: ["./index.ts"], compat: { pluginApi: ">=2099.1.1" } },
+      }),
+    );
+    const env = { ...fixture.env, OPENCLAW_COMPATIBILITY_HOST_VERSION: "2026.5.27" };
+    const config = { plugins: { load: { paths: [fixture.pluginRoot] } } };
+    const discovery = discoverOpenClawPlugins({ env, extraPaths: config.plugins.load.paths });
+    expect(discovery.candidates).toEqual([]);
+    expect(discovery.diagnostics).toContainEqual(
+      expect.objectContaining({
+        pluginId: fixture.id,
+        message: expect.stringContaining("skipping discovery"),
+      }),
+    );
+    expect(
+      resolveRetainedPluginResources({ config, env, stateDir: fixture.stateDir }).resources,
+    ).toEqual([{ pluginId: fixture.id, ...resource() }]);
+  });
+
   const invalidPaths = (
     [
       ["an absolute POSIX path", "/outside"],

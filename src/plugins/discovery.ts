@@ -11,6 +11,7 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { isRootFileMissingFailure } from "../infra/boundary-file-read.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { INSTALL_TRANSACTION_DIR_PREFIX } from "../infra/install-safe-path.js";
+import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import { detectBundleManifestFormat, loadBundleManifest } from "./bundle-manifest.js";
@@ -149,7 +150,11 @@ function checkPathStatAndPermissions(params: {
       };
     }
     let modeBits = stat.mode & 0o777;
-    if ((modeBits & 0o002) !== 0 && params.origin === "bundled") {
+    if (
+      (modeBits & 0o002) !== 0 &&
+      params.origin === "bundled" &&
+      !isArtifactPreservingStateRead()
+    ) {
       try {
         fs.chmodSync(targetPath, modeBits & ~0o022);
         const repairedStat = refreshPluginCacheStat(targetPath);
@@ -506,6 +511,61 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
   const { candidates, diagnostics } = result;
   const attemptedSources = new Map<string, PluginCandidate | undefined>();
 
+  function collectResourceDeclarations(params: {
+    dir: string;
+    rootRealPath?: string;
+    origin: PluginOrigin;
+    pluginIdHint?: string;
+  }) {
+    const manifest = loadPluginManifest(
+      params.dir,
+      shouldRejectHardlinkedPluginFiles({ origin: params.origin, rootDir: params.dir, env }),
+      params.rootRealPath,
+    );
+    if (!manifest.ok) {
+      if (manifest.diagnosticCode) {
+        diagnostics.push({
+          level: "error",
+          code: manifest.diagnosticCode,
+          pluginId: params.pluginIdHint ?? path.basename(params.dir),
+          message: manifest.error,
+          source: manifest.manifestPath,
+        });
+      }
+      return manifest;
+    }
+    if (manifest.manifest.backupResources?.length) {
+      // Retention cannot depend on whether an executable entry is installed.
+      // Its fresh read-only scan must also preserve unsafe metadata for refusal.
+      const issue = isArtifactPreservingStateRead()
+        ? checkPathStatAndPermissions({
+            source: manifest.manifestPath,
+            rootDir: params.rootRealPath ?? params.dir,
+            origin: params.origin,
+            uid: currentUid(),
+          })
+        : null;
+      if (issue) {
+        diagnostics.push({
+          ...issue,
+          level: "error",
+          code: "plugin-manifest-inspection-failed",
+          pluginId: manifest.manifest.id,
+          message: `Cannot inspect plugin resource declaration: ${issue.message}`,
+        });
+      } else {
+        (result.resourceDeclarations ??= []).push({
+          pluginId: manifest.manifest.id,
+          rootDir: params.dir,
+          manifestPath: manifest.manifestPath,
+          origin: params.origin,
+          resources: manifest.manifest.backupResources,
+        });
+      }
+    }
+    return manifest;
+  }
+
   function addCandidate(params: {
     idHint: string;
     effectivePluginId?: string;
@@ -623,7 +683,15 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       diagnostics,
     });
     const packageMetadata = getPackageManifestMetadata(manifest ?? undefined);
-    const manifestResult = loadPluginManifest(dir, rejectHardlinks, rootRealPath);
+    const manifestResult = collectResourceDeclarations({
+      dir,
+      rootRealPath,
+      origin: params.origin,
+      pluginIdHint:
+        normalizeOptionalString(packageMetadata?.plugin?.id) ??
+        normalizeOptionalString(packageMetadata?.channel?.id) ??
+        derivePackagePluginIdHint(manifest?.name),
+    });
     const candidateManifest = manifestResult.ok ? manifestResult : undefined;
     const manifestId = candidateManifest?.manifest.id;
     const pluginIdHint =
@@ -632,16 +700,6 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       normalizeOptionalString(packageMetadata?.channel?.id) ??
       derivePackagePluginIdHint(manifest?.name) ??
       path.basename(dir);
-    // Preserve failed metadata inspection even when no runtime entry is discoverable.
-    if (!manifestResult.ok && manifestResult.diagnosticCode) {
-      diagnostics.push({
-        level: "error",
-        code: manifestResult.diagnosticCode,
-        pluginId: pluginIdHint,
-        message: manifestResult.error,
-        source: manifestResult.manifestPath,
-      });
-    }
     if (
       shouldSkipIncompatiblePackagePluginApi({
         inspectingPreviousArtifact,
@@ -866,7 +924,24 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     },
   ) {
     const resolved = resolveUserPath(params.rawPath, env);
+    const firstDiagnostic = diagnostics.length;
     const stat = inspectPluginLoadPath(resolved, params.origin, diagnostics);
+    const missing = diagnostics
+      .slice(firstDiagnostic)
+      .some((diagnostic) => diagnostic.code === "configured-plugin-path-unavailable");
+    if ((stat?.isFile() || missing) && isExtensionFile(resolved)) {
+      const dir = path.dirname(resolved);
+      const origin =
+        (params.origin === "config" || params.origin === "global") &&
+        isHostBundledPluginRoot(dir, env)
+          ? "bundled"
+          : params.origin;
+      collectResourceDeclarations({
+        dir,
+        rootRealPath: pluginCacheRealpathSync(dir) ?? undefined,
+        origin,
+      });
+    }
     if (!stat) {
       return;
     }
@@ -1141,6 +1216,7 @@ function discoverSharedPluginRoots(params: {
       usesWorkspace: workspaceCandidates.has(candidate),
     })),
     diagnostics: result.diagnostics,
+    resourceDeclarations: result.resourceDeclarations,
   };
   cache.set(key, shared);
   return shared;
@@ -1206,6 +1282,9 @@ export function discoverOpenClawPlugins(params: {
     result.candidates.push({ ...candidate, ...(usesWorkspace ? { workspaceDir } : {}) });
   }
   result.diagnostics.push(...shared.diagnostics);
+  if (shared.resourceDeclarations?.length) {
+    (result.resourceDeclarations ??= []).push(...shared.resourceDeclarations);
+  }
   scanner.finish();
   addMissingRequiredPluginDiagnostics(result, { env });
   cache.set(key, result);

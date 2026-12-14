@@ -1686,6 +1686,131 @@ async function writeRetainedResourcePlugin(
   return plugin;
 }
 
+it.skipIf(process.platform === "win32").for([
+  { location: "configured", scope: "state" },
+  { location: "file", scope: "agent" },
+  { location: "missing-file", scope: "state" },
+  { location: "workspace", scope: "agent" },
+  { location: "shared", scope: "state" },
+  { location: "tracked", scope: "agent" },
+  { location: "bundled", scope: "state" },
+  { location: "global", scope: "state" },
+] as const)(
+  "retains $scope declarations from a $location plugin without its runtime",
+  async ({ location, scope }) => {
+    const state = await makeState({ OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1" });
+    const workspace = state.path("selected-workspace");
+    const shared = state.path("shared-workspace");
+    await fs.mkdir(workspace);
+    await fs.mkdir(shared);
+    const retained = path.join(workspace, "retained-data");
+    const notes = path.join(workspace, "MEMORY.md");
+    await fs.writeFile(retained, "retained declaration bytes");
+    await fs.writeFile(notes, "selected workspace bytes");
+    const anchor = scope === "state" ? state.stateDir : state.agentDir();
+    const resource = path.join(anchor, "retention-owner", "data");
+    await fs.mkdir(path.dirname(resource), { recursive: true });
+    await fs.symlink(retained, resource);
+    let plugin = await writeRetainedResourcePlugin(state, {
+      scope,
+      relativePath: "retention-owner/data",
+    });
+    const bundle = state.path("bundled-plugins");
+    const destination =
+      location === "workspace" || location === "shared"
+        ? path.join(
+            location === "workspace" ? workspace : shared,
+            ".openclaw",
+            "extensions",
+            "retention-owner",
+          )
+        : location === "bundled"
+          ? path.join(bundle, "retention-owner")
+          : location === "global"
+            ? state.statePath("extensions", "retention-owner")
+            : undefined;
+    if (destination) {
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await fs.rename(plugin, destination);
+      plugin = destination;
+    }
+    const envOverrides =
+      location === "bundled"
+        ? { OPENCLAW_BUNDLED_PLUGINS_DIR: bundle, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0" }
+        : { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" };
+    const loadPath =
+      location === "file" || location === "missing-file"
+        ? path.join(plugin, "entry.ts")
+        : location === "configured"
+          ? plugin
+          : undefined;
+    const config = {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { workspace: shared },
+        entries: { main: { workspace }, support: {} },
+      },
+      plugins: { enabled: false, ...(loadPath ? { load: { paths: [loadPath] } } : {}) },
+    };
+    await state.writeConfig(config);
+    await withEnvAsync(envOverrides, async () => {
+      const env = { ...state.env, ...envOverrides };
+      if (location === "tracked") {
+        const index = withPluginCache(createPluginCache(), () =>
+          loadInstalledPluginIndex({
+            config,
+            env,
+            stateDir: state.stateDir,
+            workspaceDir: workspace,
+            installRecords: { "retention-owner": { source: "archive", installPath: plugin } },
+          }),
+        );
+        await writePersistedInstalledPluginIndex(index, { env, stateDir: state.stateDir });
+      }
+      await fs.unlink(path.join(plugin, "index.ts"));
+      if (location === "file") {
+        await fs.writeFile(loadPath!, "throw new Error('configured entry must not execute')");
+      } else if (location === "configured") {
+        await fs.writeFile(path.join(plugin, "entry.ts"), "throw new Error('must not execute')");
+        await fs.writeFile(
+          path.join(plugin, "package.json"),
+          JSON.stringify({
+            openclaw: { extensions: ["./entry.ts"], runtimeExtensions: ["./missing.js"] },
+          }),
+        );
+      }
+      const options = { config, env, stateDir: state.stateDir, workspaceDir: workspace };
+      const metadata = withPluginCache(createPluginCache(), () =>
+        resolvePluginMetadataSnapshot({ ...options, allowCurrent: false, preferPersisted: false }),
+      );
+      if (location !== "file") {
+        expect(metadata.plugins.some((item) => item.id === "retention-owner")).toBe(false);
+      }
+      expect(
+        resolveRetainedPluginResources({ ...options, workspaceDirs: [workspace, shared] })
+          .resources,
+      ).toContainEqual({
+        pluginId: "retention-owner",
+        scope,
+        relativePath: "retention-owner/data",
+        disposition: "include",
+      });
+      const files = [state.configPath, notes, retained, path.join(plugin, "openclaw.plugin.json")];
+      await expectWorkspaceRefusalPreserves(files);
+      expect(await fs.readlink(resource)).toBe(retained);
+      // A declaration retains only its resource, not every sibling workspace.
+      await fs.unlink(resource);
+      await fs.writeFile(resource, "retained declaration bytes");
+      const before = await readFiles([state.configPath, resource]);
+      await uninstallWorkspaces(true);
+      expect(await fs.readFile(notes, "utf8")).toBe("selected workspace bytes");
+      await uninstallWorkspaces();
+      await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFiles([state.configPath, resource])).toEqual(before);
+    });
+  },
+);
+
 it.skipIf(process.platform === "win32").for(["workspace", "tracked"] as const)(
   "uses fresh retained discovery with a persisted index and %s plugin",
   async (kind) => {
@@ -1848,10 +1973,25 @@ it.skipIf(process.platform === "win32").for(["implicit", "runtime"] as const)(
       } finally {
         await fs.chmod(privateDir, mode);
       }
-      const restored = inspect();
+      let restored = inspect();
+      if (kind === "runtime") {
+        // Restoring access does not admit a selected entry that is still a symlink.
+        expect(restored.candidates).toEqual([]);
+        expect(restored.diagnostics).toContainEqual(
+          expect.objectContaining({
+            code: "plugin-discovery-inspection-failed",
+            errorCode: "symlink",
+            source: installed,
+            message: expect.stringContaining("extension entry escapes package directory"),
+          }),
+        );
+        await fs.unlink(path.join(installed, "index.ts"));
+        await fs.writeFile(path.join(installed, "index.ts"), await fs.readFile(target));
+        restored = inspect();
+      }
       expect(restored.candidates).toContainEqual(
         expect.objectContaining({
-          source: kind === "runtime" ? target : path.join(installed, "index.ts"),
+          source: path.join(installed, "index.ts"),
         }),
       );
       expect(restored.diagnostics).not.toContainEqual(

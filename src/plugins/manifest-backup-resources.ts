@@ -130,6 +130,12 @@ function resolvePluginResourceInventory(
     }
   }
   const resources = new Map<string, ResolvedPluginBackupResource>();
+  const addResource = (pluginId: string, resource: PluginManifestBackupResource): void => {
+    const key = `${pluginId}\0${resource.scope}\0${resource.relativePath}\0${resource.disposition}\0${resource.databaseFamily ?? ""}\0${resource.profile ?? ""}`;
+    if (!resources.has(key)) {
+      resources.set(key, { pluginId, ...resource });
+    }
+  };
   const diagnostics = new Map<string, PluginDiagnostic>();
   for (const workspaceDir of workspaceScopes) {
     const snapshot = resolvePluginMetadataSnapshot({
@@ -195,9 +201,15 @@ function resolvePluginResourceInventory(
         if (!activated && !postgresFamilies.has(resource.databaseFamily ?? plugin.id)) {
           continue;
         }
-        const key = `${plugin.id}\0${resource.scope}\0${resource.relativePath}\0${resource.disposition}\0${resource.databaseFamily ?? ""}\0${resource.profile ?? ""}`;
-        if (!resources.has(key)) {
-          resources.set(key, { pluginId: plugin.id, ...resource });
+        addResource(plugin.id, resource);
+      }
+    }
+    if (retainInactive) {
+      // Runtime/index winners do not own retention: disabled or incomplete
+      // installations and same-id roots can still declare persistent data.
+      for (const declaration of snapshot.discovery?.resourceDeclarations ?? []) {
+        for (const resource of declaration.resources) {
+          addResource(declaration.pluginId, resource);
         }
       }
     }
