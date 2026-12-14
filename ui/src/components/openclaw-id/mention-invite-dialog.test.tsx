@@ -163,7 +163,40 @@ it.each([
       ? undefined
       : current;
   resolvePerson.mockResolvedValue(current);
-  if (state === "expired while idle") {
+  if (state === "approved") {
+    const pending = Promise.withResolvers<typeof dana | undefined>();
+    resolvePerson.mockImplementationOnce(() => pending.promise);
+    peopleListeners.forEach((listener) => listener());
+    await waitForSolid(() =>
+      expect(document.body.textContent).toContain("Their request was approved."),
+    );
+    expect(document.querySelector(".ocid-access__url")).toBeNull();
+    expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("It expires");
+    expect(document.body.textContent).not.toContain(
+      "This person is not available to mention in this conversation.",
+    );
+    pending.resolve(current);
+    await waitForSolid(() => expect(button("Mention them")?.disabled).toBe(false));
+    button("Mention them")!.click();
+  } else if (state === "unavailable") {
+    expect(button("Mention them")?.classList.contains("primary")).toBe(true);
+    const pending = Promise.withResolvers<typeof dana | undefined>();
+    resolvePerson.mockImplementationOnce(() => pending.promise);
+    peopleListeners.forEach((listener) => listener());
+    await waitForSolid(() => expect(button("Close")?.disabled).toBe(false));
+    expect(button("Close")?.getAttribute("aria-busy")).not.toBe("true");
+    expect(button("Close")?.classList.contains("btn")).toBe(true);
+    expect(button("Close")?.classList.contains("primary")).toBe(false);
+    expect(document.querySelector(".ocid-access__url")).toBeNull();
+    expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("It expires");
+    expect(document.body.textContent).toContain("This invitation was denied.");
+    button("Close")!.click();
+    pending.resolve(undefined);
+    await nextTurn();
+    expect(document.querySelector(".chat-mention-invite")).toBeNull();
+  } else if (state === "expired while idle") {
     await vi.advanceTimersByTimeAsync(expiresAt * 1000 - Date.now());
     await waitForSolid(() => expect(button("Close")?.disabled).toBe(false));
     expect(document.querySelector(".ocid-access__url")).toBeNull();
@@ -231,25 +264,13 @@ it.each([
       expect(document.querySelector(".ocid-access__url")).toBeNull();
       expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
       expect(document.body.textContent).not.toContain("It expires");
-      if (state === "expired" || state === "unavailable" || state === "denied but still eligible") {
+      if (state === "expired" || state === "denied but still eligible") {
         expect(document.body.textContent).toContain(
           state === "expired" ? "This invitation has expired." : "This invitation was denied.",
         );
       }
     }
-    if (state === "unavailable") {
-      const pending = Promise.withResolvers<typeof dana | undefined>();
-      resolvePerson.mockImplementationOnce(() => pending.promise);
-      peopleListeners.forEach((listener) => listener());
-      await waitForSolid(() => expect(button("Close")?.disabled).toBe(false));
-      expect(button("Close")?.getAttribute("aria-busy")).not.toBe("true");
-      button("Close")!.click();
-      pending.resolve(undefined);
-      await pending.promise;
-      expect(document.querySelector(".chat-mention-invite")).toBeNull();
-    } else {
-      button(state === "expired" ? "Close" : "Mention them")!.click();
-    }
+    button(state === "expired" ? "Close" : "Mention them")!.click();
     if (state === "missed update") {
       await vi.waitFor(() => expect(button("Close")?.disabled).toBe(false));
       button("Close")!.click();

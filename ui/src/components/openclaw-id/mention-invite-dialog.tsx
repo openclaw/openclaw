@@ -30,6 +30,16 @@ type MentionPerson = UsersMentionableResult["users"][number];
 const sessionRoles = (roles: readonly Role[]) =>
   grantableRoles([...roles]).filter((role) => role.defined && role.sessions !== "none");
 
+const selectablePerson = (person: MentionPerson | undefined, invites: Link["invites"]) =>
+  person?.invitePending &&
+  !invites?.some(
+    (invite) =>
+      invite.existingProfile?.id === person.profileId &&
+      (invite.status === "open" || invite.status === "pending"),
+  )
+    ? undefined
+    : person;
+
 export function showMentionInviteDialog(params: {
   client: GatewayBrowserClient;
   email: string;
@@ -95,20 +105,23 @@ export function showMentionInviteDialog(params: {
         mentionRequested ||= mention;
         setBusy(true);
         try {
-          const [resolved, { link: current }] = await Promise.all([
+          const [resolved, current] = await Promise.all([
             params.resolvePerson(made.email, made.profileId),
-            request<{ link: Link }>("openclawId.people"),
+            request<{ link: Link }>("openclawId.people").then(({ link: people }) => {
+              if (!modal.settled && read === recipientRead) {
+                setCreated({
+                  ...made,
+                  person: selectablePerson(made.person, people.invites),
+                  status:
+                    people.invites?.find((invite) => invite.inviteId === made.inviteId)?.status ??
+                    "unavailable",
+                });
+              }
+              return people;
+            }),
           ]);
           if (!modal.settled && read === recipientRead) {
-            const person =
-              !resolved?.invitePending ||
-              current.invites?.some(
-                (invite) =>
-                  invite.existingProfile?.id === resolved.profileId &&
-                  (invite.status === "open" || invite.status === "pending"),
-              )
-                ? resolved
-                : undefined;
+            const person = selectablePerson(resolved, current.invites);
             const finish = mentionRequested;
             mentionRequested = false;
             setError(null);
@@ -325,6 +338,7 @@ export function showMentionInviteDialog(params: {
                   <Show
                     when={
                       !made().person &&
+                      !busy() &&
                       !error() &&
                       (inviteStatus() === "open" ||
                         inviteStatus() === "pending" ||
@@ -343,7 +357,7 @@ export function showMentionInviteDialog(params: {
                     </Show>
                     <button
                       type="button"
-                      class="btn primary"
+                      class={["btn", { primary: Boolean(error() || made().person) }]}
                       disabled={busy() && Boolean(error() || made().person)}
                       aria-busy={latest(busy) && (error() || made().person) ? "true" : undefined}
                       onClick={() => {
