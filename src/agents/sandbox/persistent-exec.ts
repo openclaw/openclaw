@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { CronSandboxStreamSource } from "../../cron/store/stream-source-admission.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import type { ManagedRun, RunExit } from "../../process/supervisor/types.js";
@@ -150,6 +151,7 @@ export async function hasSandboxPersistentExecCustody(params: {
 export async function waitForSandboxPersistentExecCustody(params: {
   containerName: string;
   containerId: string;
+  signal?: AbortSignal;
 }): Promise<void> {
   const store = createSandboxPersistentExecStore();
   const owners = [...active.values()].filter(
@@ -158,7 +160,10 @@ export async function waitForSandboxPersistentExecCustody(params: {
       owner.containerName === params.containerName &&
       owner.containerId === params.containerId,
   );
-  await Promise.all(owners.map((owner) => owner.completed));
+  await racePromiseWithAbortSignal(
+    Promise.all(owners.map((owner) => owner.completed)),
+    params.signal,
+  );
   if (await hasSandboxPersistentExecCustody(params)) {
     throw new Error("Legacy sandbox persistent execution cleanup is uncertain; recovery retained");
   }

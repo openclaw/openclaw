@@ -5,7 +5,11 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { BROWSER_BRIDGES } from "./browser-bridges.js";
-import type { SandboxContainerEngine, SandboxContainerEngineTarget } from "./container-engine.js";
+import {
+  execContainer,
+  type SandboxContainerEngine,
+  type SandboxContainerEngineTarget,
+} from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
 import { waitForSandboxContainerUsage } from "./container-usage.js";
 import { removeSandboxRuntimeGeneration } from "./manage.js";
@@ -35,6 +39,7 @@ export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
   target: SandboxContainerEngineTarget;
   engineStore?: string;
   assertCurrent: () => void;
+  signal?: AbortSignal;
 }): Promise<void> {
   const context = captureOpenClawStateWorkerContext();
   const { runtime, engine, target } = params;
@@ -46,7 +51,7 @@ export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
         context.admission.assertCurrent();
         assertPruneCurrent();
       };
-      await waitForSandboxContainerUsage(runtime.entry);
+      await waitForSandboxContainerUsage(runtime.entry, params.signal);
       const assertAbsent = async () => {
         assertCurrent();
         await validateSharedWorkspaceEngineTarget(engine, target);
@@ -76,6 +81,7 @@ export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
     },
     context,
     true,
+    params.signal,
   );
 }
 
@@ -195,7 +201,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
           assertPruneCurrent();
         };
         assertCurrent();
-        await waitForSandboxContainerUsage(runtime.entry);
+        await waitForSandboxContainerUsage(runtime.entry, params.signal);
         if (
           runtime.kind === "container" &&
           runtime.entry.runtimeState === "pending" &&
@@ -210,6 +216,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
           await waitForSandboxPersistentExecCustody({
             containerName: runtime.entry.containerName,
             containerId: params.id,
+            signal: params.signal,
           });
         }
         assertCurrent();
@@ -251,6 +258,26 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                 migration,
                 assertCurrent,
                 signal: params.signal,
+                resume: async () => {
+                  const assertCleanupCurrent = () => {
+                    database.assertCurrent();
+                    assertPruneCurrent();
+                  };
+                  await validateSharedWorkspaceEngineTarget(engine, target);
+                  if ((await captureSharedWorkspaceEngineStore(engine)) !== engineStore) {
+                    throw new Error("Original sandbox container store changed; recovery retained");
+                  }
+                  const current = await containerState(engine, params.id, {
+                    strict: true,
+                    includePaused: true,
+                  });
+                  assertCleanupCurrent();
+                  if (current.exists && current.paused) {
+                    await execContainer(engine, ["unpause", params.id], {
+                      assertCurrent: assertCleanupCurrent,
+                    });
+                  }
+                },
                 recovered: record,
                 remove: async () => {
                   await validateSharedWorkspaceEngineTarget(engine, target);
@@ -296,6 +323,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
       },
       context,
       true,
+      params.signal,
     );
   } finally {
     clearTimeout(progressTimer);

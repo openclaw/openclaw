@@ -104,6 +104,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
           target,
           engineStore,
           assertCurrent: params.assertCurrent,
+          signal: params.signal,
         });
       },
     };

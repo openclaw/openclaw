@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { listExecSessionsForCancellation, waitForExecSession } from "../bash-process-registry.js";
@@ -27,7 +28,11 @@ export function retainSandboxContainerUsage(scopeKey: string): () => void {
   };
 }
 
-export async function waitForSandboxContainerUsage(entry: SandboxRegistryEntry): Promise<void> {
+export async function waitForSandboxContainerUsage(
+  entry: SandboxRegistryEntry,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
   const key = usageKey(entry.sessionKey);
   while (uses.has(key)) {
     let pending = idle.get(key);
@@ -35,12 +40,15 @@ export async function waitForSandboxContainerUsage(entry: SandboxRegistryEntry):
       pending = createDeferredCore();
       idle.set(key, pending);
     }
-    await pending.promise;
+    await racePromiseWithAbortSignal(pending.promise, signal);
   }
-  await Promise.all(
-    listExecSessionsForCancellation()
-      .filter((session) => session.sandboxContainerName === entry.containerName)
-      .map(waitForExecSession),
+  await racePromiseWithAbortSignal(
+    Promise.all(
+      listExecSessionsForCancellation()
+        .filter((session) => session.sandboxContainerName === entry.containerName)
+        .map(waitForExecSession),
+    ),
+    signal,
   );
   if (hasActiveContainerUsage(entry)) {
     throw new Error("Legacy sandbox execution cleanup is uncertain; recovery retained");

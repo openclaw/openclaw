@@ -6,11 +6,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
-import { retainSandboxContainerUsage } from "./container-usage.js";
+import { retainSandboxContainerUsage, waitForSandboxContainerUsage } from "./container-usage.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import { bindPodmanSandboxEngine, validateSandboxContainerEngineTarget } from "./podman-runtime.js";
-import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import { acquireSandboxRuntimeUse, withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import {
   readRegistry,
   readSharedWorkspaceMigrations,
@@ -273,6 +273,59 @@ it("does not require Docker bind translation without a legacy Docker runtime", a
   expect(vi.mocked(resolveDockerSourceNamespace)).not.toHaveBeenCalled();
 });
 
+it("cancels a retirement reservation without disturbing the admitted runtime", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const holder = await acquireSandboxRuntimeUse({ scopeKey: "shared" });
+  const controller = new AbortController();
+  const remove = vi.fn(async () => {});
+  const pending = withSandboxRuntimePrune(
+    { sessionKey: "shared" },
+    remove,
+    undefined,
+    true,
+    controller.signal,
+  );
+  controller.abort();
+  await expect(pending).rejects.toThrow("aborted");
+  expect(remove).not.toHaveBeenCalled();
+  holder[Symbol.dispose]();
+  await withSandboxRuntimePrune({ sessionKey: "shared" }, remove, undefined, true);
+  expect(remove).toHaveBeenCalledOnce();
+});
+
+it("cancels execution settlement without releasing another run's custody", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  const entry = (await readRegistry()).entries[0]!;
+  const release = retainSandboxContainerUsage(entry.sessionKey);
+  const controller = new AbortController();
+  const pending = waitForSandboxContainerUsage(entry, controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toThrow("aborted");
+  release();
+  await waitForSandboxContainerUsage(entry);
+});
+
+it("does not confuse a nested Gateway bind with the parent daemon mount", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const gatewayRoot = path.join(state.root, "gateway-root");
+  const nested = path.join(gatewayRoot, "private");
+  await fs.mkdir(nested, { recursive: true });
+  config.agents!.defaults!.sandbox!.workspaceRoot = nested;
+  mounts[0]!.Source = "/srv/sandboxes";
+  await registerLegacy("shared", "docker", false, { workspaceDir: gatewayRoot });
+  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+    { type: "bind", source: "/srv/sandboxes", destination: gatewayRoot, writable: true },
+    { type: "bind", source: "/srv/private", destination: nested, writable: true },
+  ]);
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
 it.each(["docker", "podman"] as const)(
   "retains admission when an older recorded %s engine is unavailable",
   async (backend) => {
@@ -313,6 +366,27 @@ it("preserves the configured read-only agent workspace bind of its own legacy ru
     { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
   ];
   expect((await prepare())?.workspaceDir).toBe(workspace);
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
+it("recognizes configured read-only sharing from another legacy scope", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  config.agents!.defaults!.workspace = agentWorkspace;
+  config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
+  config.agents!.entries = { other: { workspace: agentWorkspace } };
+  const other = path.join(root, "other-scope");
+  await fs.mkdir(other);
+  await registerLegacy("agent:other:main", "docker", false, {
+    workspaceDir: other,
+    pinTarget: false,
+  });
+  mounts = [
+    { Type: "bind", Source: other, Destination: "/workspace", RW: false },
+    { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
+  ];
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(true);
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });

@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -155,7 +156,9 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       target: RuntimeUseTarget,
       run: (assertCurrent: () => void) => Promise<void>,
       waitForIdle = false,
+      signal?: AbortSignal,
     ): Promise<void> {
+      signal?.throwIfAborted();
       const selected = selectSlots(target);
       if (selected.some(({ slot }) => slot.reservations > 0 || slot.pruning !== undefined)) {
         const pending = waitForIdle
@@ -166,7 +169,9 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           : [];
         forgetUnused(selected);
         return pending.length
-          ? Promise.all(pending).then(() => owner.prune(target, run, waitForIdle))
+          ? racePromiseWithAbortSignal(Promise.all(pending), signal).then(() =>
+              owner.prune(target, run, waitForIdle, signal),
+            )
           : Promise.resolve();
       }
       const pending = createDeferredCore();
@@ -296,12 +301,14 @@ export function withSandboxRuntimePrune(
   run: (assertPruneCurrent: () => void) => Promise<void>,
   context = captureOpenClawStateWorkerContext(),
   waitForIdle = false,
+  signal?: AbortSignal,
 ): Promise<void> {
   context.admission.assertCurrent();
   return lifetime(context).prune(
     { scopeKey: entry.sessionKey, workspaceDir: entry.workspaceDir },
     run,
     waitForIdle,
+    signal,
   );
 }
 

@@ -323,7 +323,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           return undefined;
         }
       };
-      return { sources, visibleSource };
+      return { sources, visibleSource, compareVisibleSource: namespace === undefined };
     };
     let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
     const listed = await execContainer(engine, [
@@ -351,7 +351,8 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       if (!state.exists || state.sharedWorkspaceCutover) {
         continue;
       }
-      const { sources, visibleSource } = (comparison ??= await loadComparison());
+      const { sources, visibleSource, compareVisibleSource } = (comparison ??=
+        await loadComparison());
       const runtime = name ? owners.get(name) : undefined;
       const layoutOwner =
         runtime ??
@@ -363,6 +364,11 @@ export async function assertLegacySharedWorkspaceRetired(params: {
             state.sessionKey === candidate.entry.sessionKey &&
             (!candidate.entry.configHash || candidate.entry.configHash === state.configHash) &&
             (intentionalWorkspaceSource(candidate, params.config) ||
+              (params.config &&
+                resolveSandboxConfigForAgent(
+                  params.config,
+                  parseAgentSessionKey(candidate.entry.sessionKey)?.agentId,
+                ).workspaceAccess === "ro") ||
               (candidate.entry.sessionKey === params.scopeKey &&
                 candidate.entry.workspaceDir &&
                 getSandboxHostPathPolicyKey(
@@ -461,7 +467,8 @@ export async function assertLegacySharedWorkspaceRetired(params: {
                   getSandboxHostPathPolicyKey(mount.source),
                 ),
             ) ||
-            (source !== undefined &&
+            (compareVisibleSource &&
+              source !== undefined &&
               (isPathInside(source, getSandboxHostPathPolicyKey(requestedWorkspace)) ||
                 isPathInside(getSandboxHostPathPolicyKey(requestedWorkspace), source)));
           if (!overlaps && source === undefined) {
