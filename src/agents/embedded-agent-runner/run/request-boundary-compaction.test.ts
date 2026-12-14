@@ -503,6 +503,7 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
+  const pluginStream = { strategy: "provider" };
   it.each([
     ["anthropic-messages", model.id, 128_000, undefined, undefined, 0, { window: 110_000 }],
     ["anthropic-messages", model.id, 128_000, 50_000, undefined, 1, { window: 110_000 }],
@@ -523,14 +524,16 @@ describe("warm text compaction at the request boundary", () => {
     ["google-generative-ai", "gemini-2.5-pro", 1_200, undefined, undefined, 1],
     ["google-vertex", "gemini-2.5-pro", 1_200, undefined, undefined, 1],
     ["ollama", "local", 1_200, 3_000, 1_024, 1],
-    ["ollama", "local", 3_000, 1_200, 1_024, 0],
+    ["ollama", "local", 3_000, 1_200, 1_024, 0, { ...pluginStream, nativeLimit: 3_000 }],
     ["anthropic-messages", model.id, 1_200, 3_000, undefined, 1],
     ["bedrock-converse-stream", "us.anthropic.claude-opus-4-8", 1_200, 3_000, undefined, 1],
     ["anthropic-messages", model.id, 3_000, 1_200, 1_024, 0],
+    ["anthropic-messages", model.id, 3_000, 1_200, 1_024, 1, pluginStream],
     ["anthropic-messages", "claude-sonnet-4-5", 3_000, 1_200, 1_024, 1],
     ["anthropic-messages", "claude-sonnet-4-5", 3_000, 1_200, 256, 0],
     ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, undefined, 1],
     ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 0],
+    ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 1, pluginStream],
     ["google-vertex", "gemini-2.5-pro", 3_000, 1_200, 1_024, 1],
   ] as const)(
     "reserves the reply on %s/%s (%i to %s, thinking budget %s) case %#",

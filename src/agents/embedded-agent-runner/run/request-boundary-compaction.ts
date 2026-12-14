@@ -408,9 +408,7 @@ export function createRequestBoundaryCompaction(params: {
     }
     const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
     const usesApiTransport =
-      !params.streamStrategy ||
-      params.streamStrategy === "provider" ||
-      params.streamStrategy === `boundary-aware:${model.api}`;
+      !params.streamStrategy || params.streamStrategy === `boundary-aware:${model.api}`;
     const reservation =
       !requestedMaxTokens && model.compactionOutputTokens !== undefined
         ? model.compactionOutputTokens
@@ -426,6 +424,7 @@ export function createRequestBoundaryCompaction(params: {
     const maxOutputTokens = reservation === null ? windowTokens : (reservation ?? model.maxTokens);
     if (
       !requestAnchor &&
+      (params.streamStrategy !== "provider" || model.compactionOutputTokens !== undefined) &&
       typeof reservation === "number" &&
       reservation > 0 &&
       outgoing.estimatedPromptTokens + reservation <= contextTokens &&
