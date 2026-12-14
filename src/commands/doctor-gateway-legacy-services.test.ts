@@ -448,7 +448,7 @@ it.each(linuxCleanupCases)(
         );
       } else if (kind !== "unsupported") {
         expectNoteContaining(
-          `systemctl --user status -- ${label}`,
+          `left it unchanged. Check the service file listed above. If systemctl is available, run systemctl --user status -- ${label}`,
           "Legacy gateway cleanup skipped",
         );
       } else {

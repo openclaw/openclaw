@@ -139,7 +139,7 @@ async function legacyUnitAction(
 }
 
 function unverifiedUnit(unitName: string) {
-  return `${unitName} may not be an old Gateway. Check it with systemctl --user status -- ${unitName}`;
+  return `Doctor couldn't verify ${unitName} and left it unchanged. Check the service file listed above. If systemctl is available, run systemctl --user status -- ${unitName}`;
 }
 
 export async function classifyLegacyServices(services: ExtraGatewayService[]) {
