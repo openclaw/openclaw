@@ -130,7 +130,13 @@ export async function buildMattermostEventPlan(
   params: MattermostEventRouteParams & { dropLabel: string },
 ) {
   const channelInfo =
-    params.channelInfo ?? (await monitor.resources.resolveChannelInfo(params.channelId));
+    params.channelInfo ??
+    (await monitor.resources.resolveChannelInfo(params.channelId).catch((error: unknown) => {
+      if (!params.channelTypeFallback?.trim()) {
+        throw error;
+      }
+      return null;
+    }));
   const channelType = channelInfo?.type?.trim() || params.channelTypeFallback?.trim();
   if (!channelType) {
     monitor.logVerboseMessage(

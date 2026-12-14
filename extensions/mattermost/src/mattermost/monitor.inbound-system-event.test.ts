@@ -723,6 +723,55 @@ describe("mattermost inbound user posts", () => {
     }
   });
 
+  it("uses a corrected quiet note in the same pending batch", async () => {
+    const config = mattermostConfig({ chatmode: "oncall" });
+    let drain = async () => {};
+    installRuntime(config, undefined, {
+      inboundDebounceMs: 1000,
+      createInboundDebouncer: (params) => {
+        const debouncer = createInboundDebouncer(params);
+        drain = debouncer.drain;
+        return debouncer;
+      },
+    });
+    mockState.dispatchInboundMessage.mockResolvedValue(undefined);
+    const provider = await openMonitor(config);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await emitMattermostChannelPost(provider.socket, { id: "note", message: "Tuesday" });
+      await vi.advanceTimersByTimeAsync(200);
+      const edit = mattermostPostEvent({ id: "note", message: "Thursday" });
+      for (const [message, editAt] of [
+        ["Thursday", 2000],
+        ["Wednesday", 1000],
+      ] as const) {
+        const post = { ...JSON.parse(edit.data.post), message, edit_at: editAt };
+        await provider.socket.emitMessage({
+          ...edit,
+          event: "post_edited",
+          data: { ...edit.data, post: JSON.stringify(post) },
+        });
+        await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
+      }
+      expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
+      await emitMattermostChannelPost(provider.socket, {
+        id: "question",
+        message: "@openclaw When?",
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      await drain();
+      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(1);
+      const ctx = mockState.dispatchInboundMessage.mock.calls[0]?.[0].ctx;
+      expect(ctx.BodyForAgent).toBe("Thursday\nWhen?");
+      expect(ctx.Body).not.toContain("Tuesday");
+      expect(ctx.CommandBody).toBe("Tuesday\nWhen?");
+      expect(ctx.MessageSids).toEqual(["note", "question"]);
+    } finally {
+      await provider.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([true, false])(
     "preserves the pending deadline and ordinary batch through an accepted edit (addressed: %s)",
     async (addressed) => {

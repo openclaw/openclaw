@@ -82,7 +82,7 @@ function inspectMSTeamsIngressActivity(activity: MSTeamsIngressActivity): {
       activity.type === "messageUpdate"
         ? `messageUpdate:${createHash("sha256").update(JSON.stringify(activity)).digest("hex")}`
         : eventId,
-    laneKey: normalizeMSTeamsConversationId(laneKey),
+    laneKey,
   };
 }
 
@@ -184,18 +184,11 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     drain: {
       deriveLaneKey: (record) => {
         try {
-          return inspectMSTeamsIngressActivity(parseClaimedActivity(record.payload, record.id))
-            ?.laneKey;
+          const activity = parseClaimedActivity(record.payload, record.id);
+          return normalizeMSTeamsConversationId(activity.conversation?.id ?? "");
         } catch {
           return record.laneKey;
         }
-      },
-      reconcileStoredLaneKey: (record, storedLaneKey, derivedLaneKey) => {
-        const activity = parseClaimedActivity(record.payload, record.id);
-        return (
-          storedLaneKey === nonEmptyString(activity.conversation?.id) &&
-          derivedLaneKey === inspectMSTeamsIngressActivity(activity)?.laneKey
-        );
       },
       orderBy: "received",
       scanLimit: MSTEAMS_INGRESS_SCAN_LIMIT,

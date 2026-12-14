@@ -304,7 +304,8 @@ export function registerMattermostIngressDebounceTests(harness: {
     );
     expect(f.bodies()).toEqual([]);
     await f.flush("second");
-    expect(f.bodies()).toEqual(["first\nsecond"]);
+    expect(f.bodies()).toEqual(["/reset\nsecond"]);
+    expect(contexts()[0].CommandBody).toBe("first\nsecond");
     await f.expectQueue();
   });
 

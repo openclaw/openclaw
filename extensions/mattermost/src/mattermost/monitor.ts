@@ -23,7 +23,7 @@ import {
 } from "./monitor-ingress.js";
 import { registerMattermostInteractions } from "./monitor-interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
-import { createMattermostPostHandler } from "./monitor-posts.js";
+import { createMattermostPostHandler, type MattermostHistoryEdit } from "./monitor-posts.js";
 import { createMattermostReactionHandler } from "./monitor-reactions.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import { registerMattermostMonitorSlashCommands } from "./monitor-slash.js";
@@ -213,7 +213,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     payload: MattermostEventPayload;
     turnAdoptionLifecycle: MattermostIngressLifecycle;
     sessionKey?: string;
-    historyEdits?: Array<{ apply: () => void; lifecycle?: MattermostIngressLifecycle }>;
+    historyEdits?: Array<{ edit: MattermostHistoryEdit; lifecycle?: MattermostIngressLifecycle }>;
   };
   const pendingPosts = new Set<DebounceEntry>();
   const cancellationSettlements: Promise<void>[] = [];
@@ -239,10 +239,10 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       normalizeOptionalString(pending.post.root_id) === normalizeOptionalString(post.root_id);
     const flushOriginal = debouncer.prepareFlushMatching(key, matches);
     const updatePending = debouncer.updatePendingMatching;
-    return async (apply) => {
+    return async (edit) => {
       if (
         updatePending(key, matches, (pending) => {
-          (pending.historyEdits ??= []).push({ apply, lifecycle });
+          (pending.historyEdits ??= []).push({ edit, lifecycle });
         })
       ) {
         return true;
@@ -296,8 +296,11 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
           if (!last) {
             return;
           }
+          const historyEdits = entries.flatMap(
+            (entry) => entry.historyEdits?.map(({ edit }) => edit) ?? [],
+          );
           if (entries.length === 1) {
-            await handlePost(last.post, last.payload, admissionLifecycle);
+            await handlePost(last.post, last.payload, admissionLifecycle, undefined, historyEdits);
           } else {
             const mergedPost: MattermostIngressPost = {
               ...last.post,
@@ -312,16 +315,12 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
               last.payload,
               admissionLifecycle,
               entries.map((entry) => entry.post),
+              historyEdits,
             );
           }
           if (shutdown.signal.aborted || admissionLifecycle.abortSignal.aborted) {
             await cancel();
           } else {
-            for (const entry of entries) {
-              for (const edit of entry.historyEdits ?? []) {
-                edit.apply();
-              }
-            }
             await settle();
           }
         },

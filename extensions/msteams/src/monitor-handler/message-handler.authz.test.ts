@@ -1081,6 +1081,52 @@ describe("msteams message authorization and supplemental context", () => {
       },
     );
 
+    it.each(["suffix", "reply"])(
+      "uses a corrected quiet note in the same pending batch (%s question)",
+      async (questionForm) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const clock = createDebounceControl();
+        const { handle, enqueueSystemEvent } = setup(
+          { groupAllowFrom: ["alice-aad"] },
+          { createInboundDebouncer: clock.createDebouncer, resolveInboundDebounceMs: () => 1000 },
+        );
+        const conversation = { id: `${channelId};messageid=root`, conversationType: "channel" };
+        await handle({ id: "note", conversation, text: "Tuesday" });
+        await vi.advanceTimersByTimeAsync(200);
+        await handle({
+          id: "note",
+          conversation,
+          type: "messageUpdate",
+          timestamp: "2026-01-01T12:02:00Z",
+          entities: buildChannelActivity().entities,
+          text: "<at>Bot</at> Thursday",
+        });
+        await handle({
+          id: "note",
+          conversation,
+          type: "messageUpdate",
+          timestamp: "2026-01-01T12:01:00Z",
+          text: "Wednesday",
+        });
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(enqueueSystemEvent).not.toHaveBeenCalled();
+        await handle({
+          id: "question",
+          conversation: {
+            ...conversation,
+            id: questionForm === "suffix" ? conversation.id : channelId,
+          },
+          replyToId: "root",
+          entities: buildChannelActivity().entities,
+          text: "When?",
+        });
+        await clock.flush(1000);
+        expect(context().BodyForAgent).toBe("Thursday\nWhen?");
+        expect(context().Body).not.toContain("Tuesday");
+        expect(context().CommandBody).toBe("Tuesday\nWhen?");
+      },
+    );
+
     it("keeps addressed messages in one ordinary batch through an accepted edit", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const clock = createDebounceControl();
@@ -1099,7 +1145,8 @@ describe("msteams message authorization and supplemental context", () => {
       await handle({ id: "second", text: "second", entities });
       await clock.flush(1000);
       expect(dispatch).toHaveBeenCalledTimes(1);
-      expect(context().BodyForAgent).toBe("first\nsecond");
+      expect(context().BodyForAgent).toBe("/reset\nsecond");
+      expect(context().CommandBody).toBe("first\nsecond");
     });
 
     it.each(["missing-text", "personal", "denied", "history-disabled"])(

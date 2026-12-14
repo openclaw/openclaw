@@ -318,6 +318,11 @@ describe("Microsoft Teams durable ingress", () => {
         );
         await ingress.accept(activity({ id: "other", conversationId: "another-room" }));
         await otherLane.promise;
+        const claim = (await queue.listClaims()).find((row) => row.id === correction.id);
+        expect(claim).toMatchObject({
+          laneKey: correction.conversation!.id,
+          payload: { rawActivity: JSON.stringify(correction) },
+        });
         release.resolve();
         await finished.promise;
         await ingress.stop();

@@ -1,11 +1,13 @@
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createMattermostClient } from "./client.js";
+import { buildMattermostEventPlan } from "./monitor-event-plan.js";
 import {
   createMattermostMonitorResources,
   formatMattermostInboundMediaText,
   formatMattermostPendingMediaText,
 } from "./monitor-resources.js";
+import type { MattermostMonitorContext } from "./monitor-types.js";
 
 const fetchMattermostChannel = vi.hoisted(() => vi.fn());
 const fetchMattermostUser = vi.hoisted(() => vi.fn());
@@ -306,6 +308,27 @@ it.each([503, 404])(
         await expect(resources.resolveChannelInfo(channel.id)).resolves.toEqual(channel);
         now.mockReturnValue(310_001);
         responseStatus = status;
+        const monitor = {
+          resources,
+          account: { accountId: "default", config: {} },
+          cfg: {},
+          core: {
+            channel: {
+              routing: { resolveAgentRoute: () => ({ sessionKey: "room", agentId: "main" }) },
+            },
+          },
+          logVerboseMessage: () => {},
+        } as unknown as MattermostMonitorContext;
+        await expect(
+          buildMattermostEventPlan(monitor, {
+            channelId: channel.id,
+            senderId: "alice",
+            channelTypeFallback: "O",
+            teamId: "team",
+            dropLabel: "post",
+          }),
+        ).resolves.toMatchObject({ kind: "channel", teamId: "team" });
+
         if (status === 503) {
           await expect(resources.resolveChannelInfo(channel.id)).rejects.toThrow(
             "Mattermost API 503",

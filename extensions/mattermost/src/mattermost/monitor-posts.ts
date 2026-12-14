@@ -53,13 +53,22 @@ import {
 import { sendMessageMattermost } from "./send.js";
 import { hasMattermostThreadParticipationWithPersistence } from "./thread-participation.js";
 
+export type MattermostHistoryEdit = {
+  historyKey: string;
+  scope: string;
+  senderId: string;
+  messageId: string;
+  body: string;
+  editedAt?: number;
+};
+
 export function createMattermostPostHandler(
   monitor: MattermostMonitorContext,
   prepareHistoryEdit?: (
     post: MattermostIngressPost,
     payload: MattermostEventPayload,
     lifecycle?: MattermostIngressLifecycle,
-  ) => ((apply: () => void) => Promise<boolean>) | undefined,
+  ) => ((edit: MattermostHistoryEdit) => Promise<boolean>) | undefined,
 ) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
@@ -84,6 +93,7 @@ export function createMattermostPostHandler(
     payload: MattermostEventPayload,
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
     batch?: MattermostIngressPost[],
+    historyEdits?: MattermostHistoryEdit[],
   ): Promise<{ kind: "deferred" } | void> => {
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
     if (!channelId) {
@@ -177,19 +187,18 @@ export function createMattermostPostHandler(
       ) {
         return;
       }
-      const apply = () =>
-        history.edit({
-          historyKey: thread.sessionKey,
-          senderId,
-          scope: channelId,
-          messageId: post.id,
-          body: pendingBody,
-          editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
-        });
-      if (await flushOriginal?.(apply)) {
+      const edit = {
+        historyKey: thread.sessionKey,
+        senderId,
+        scope: channelId,
+        messageId: post.id,
+        body: pendingBody,
+        editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
+      };
+      if (await flushOriginal?.(edit)) {
         return { kind: "deferred" } as const;
       }
-      apply();
+      history.edit(edit);
       return;
     }
     const commandBody = normalizeMention(rawText, botUsername).trim();
@@ -200,12 +209,18 @@ export function createMattermostPostHandler(
       sessionKey,
     });
     const historyKey = kind === "direct" && !effectiveReplyToId ? null : sessionKey;
-    const recordPendingHistory = () => {
+    const recordPendingHistory = (target = history) => {
       const trimmed = pendingBody.trim();
       if (!historyKey || !trimmed) {
-        return;
+        return pendingBody;
       }
-      history.recordEditable({
+      const entry = {
+        sender: senderName,
+        body: trimmed,
+        timestamp: post.create_at ?? undefined,
+        messageId: post.id,
+      };
+      target.recordEditable({
         limit: historyLimit,
         historyKey,
         senderId,
@@ -216,13 +231,12 @@ export function createMattermostPostHandler(
           body: item.message?.trim() ?? "",
           editedAt: typeof item.edit_at === "number" ? item.edit_at : undefined,
         })),
-        entry: {
-          sender: senderName,
-          body: trimmed,
-          timestamp: post.create_at ?? undefined,
-          messageId: post.id,
-        },
+        entry,
       });
+      for (const edit of historyEdits ?? []) {
+        target.edit(edit);
+      }
+      return entry.body;
     };
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
       cfg,
@@ -459,7 +473,18 @@ export function createMattermostPostHandler(
     }
 
     const mediaList = await resolveMattermostMedia(fileIds);
-    const bodySource = oncharTriggered ? oncharResult.stripped : rawText;
+    const modelText =
+      batch && historyEdits?.length
+        ? recordPendingHistory(
+            createChannelHistoryWindow({
+              historyMap: new Map<string, HistoryEntry[]>(),
+              editable: true,
+            }),
+          )
+        : rawText;
+    const bodySource = oncharTriggered
+      ? stripOncharPrefix(modelText, oncharPrefixes).stripped
+      : modelText;
     const baseText = formatMattermostInboundMediaText({
       body: bodySource,
       nativeMedia,
