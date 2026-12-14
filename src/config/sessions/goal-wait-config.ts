@@ -2,7 +2,8 @@
 // validation and the budget limits shared by the tool and the continuation gate.
 //
 // The feature is opt-in once: `agents.defaults.experimental.goalWait` arms it
-// fleet-wide. With the switch off the tool is absent from the catalog and a stored
+// fleet-wide. With the switch off the tool is absent from the run's agent-facing
+// surface (the static `tools.catalog` inventory still lists the id) and a stored
 // wait is inert - no suppression, no wake, nothing changes for existing goals.
 import type { OpenClawConfig } from "../types.openclaw.js";
 

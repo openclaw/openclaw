@@ -382,7 +382,9 @@ tool reports the wait it actually stored.
   the wake turn itself do not). `/goal resume` also resets the wait budget.
 - Waits are budgeted: at most 3 waits and 12 hours total per goal and automation
   window, and a wait whose reason repeats the previous one is refused. A refusal
-  fails loudly and marks the goal `wait-budget`; no wait is stored.
+  fails loudly and marks the goal `wait-budget`; no wait is stored, and since a
+  stored wait is what carries the wake the automatic goal turns stop until
+  `/goal resume` (shown as `Needs attention` on `/goal status`).
 - While a wait is pending, `/goal` shows `Waiting until <time> — <reason>` with the
   counts. Setting and clearing the wait each record a `goal_changed` session-state
   event (`goal waiting until <ISO>` / `goal wait cleared`); the objective is never
