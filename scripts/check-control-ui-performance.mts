@@ -47,8 +47,9 @@ const controlUiPerformanceBudgets = {
   newBootJsRequests: 17,
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  // The reloadable-history ceiling includes earlier allowances.
-  chatBootJsGzipBytes: 1_350_000,
+  // Owner-approved pair: 1,347,928 B base -> 1,354,969 B Chat.
+  // Includes earlier allowances and leaves 1,031 B headroom.
+  chatBootJsGzipBytes: 1_356_000,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
