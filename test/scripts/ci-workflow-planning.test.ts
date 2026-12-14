@@ -4461,6 +4461,83 @@ describe("ci workflow guards", () => {
     expect(runStep.run).not.toContain("pnpm test:windows:ci:3");
   });
 
+  it("registers both cleanup owners in the third Mac partition", () => {
+    const scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts;
+    expect(scripts["test:macos:ci:3"].split(" ")).toEqual([
+      "node",
+      "scripts/test-projects.mts",
+      "src/commands/cleanup-path-dependencies.test.ts",
+      "src/commands/cleanup-live-state.test.ts",
+    ]);
+    expect(scripts["test:macos:ci"].split(" && ")).toEqual(
+      [1, 2, 3].map((part) => `pnpm test:macos:ci:${part}`),
+    );
+  });
+
+  it.each([
+    ["src/commands/cleanup-path-dependencies.ts", true],
+    ["src/commands/cleanup-path-dependencies.test.ts", true],
+    ["src/commands/cleanup-live-state.test.ts", true],
+    ["src/commands/cleanup-plan.ts", true],
+    ["src/commands/cleanup-workspace-plan.ts", true],
+    ["src/commands/cleanup-utils.ts", true],
+    ["src/commands/uninstall.ts", true],
+    ["src/commands/reset.ts", true],
+    ["src/config/defaults.ts", false],
+    ["package.json", false],
+  ] as const)("selects only Mac cleanup proof for PR input %s (%s)", (changedPath, selected) => {
+    const manifest = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "pull_request",
+      changedPaths: [changedPath],
+      scopeEnv: { OPENCLAW_CI_RUN_MACOS: "false", OPENCLAW_CI_RUN_MACOS_NODE: "false" },
+    });
+    expect(manifest.status, manifest.output).toBe(0);
+    expect(manifest.outputs.run_macos_node).toBe(String(selected));
+    expect(readJsonOutput(manifest.outputs, "macos_node_matrix").include).toEqual(
+      selected ? [{ check_name: "macos-node-3", runtime: "node", task: "test-3" }] : [],
+    );
+    expect(manifest.outputs.run_macos_swift).toBe("false");
+    expect(manifest.outputs.run_ios_build).toBe("false");
+    expect(
+      evaluateWorkflow(readCiWorkflow().jobs["macos-node"].if, {
+        eventName: "pull_request",
+        preflightOutputs: manifest.outputs,
+      }),
+    ).toBe(selected);
+  });
+
+  it("does not request cleanup proof from a historical two-partition target", () => {
+    const manifest = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "pull_request",
+      macosNodeParts: 2,
+      changedPaths: ["src/commands/cleanup-live-state.test.ts"],
+    });
+    expect(manifest.status, manifest.output).toBe(0);
+    expect(manifest.outputs.run_macos_node).toBe("false");
+    expect(readJsonOutput(manifest.outputs, "macos_node_matrix").include).toEqual([]);
+  });
+
+  it.each(["push", "schedule"] as const)(
+    "keeps every Mac partition for a %s with cleanup changes",
+    (eventName) => {
+      const manifest = runCiManifestFixture({
+        bundledPlanner: true,
+        eventName,
+        changedPaths: ["src/commands/cleanup-live-state.test.ts"],
+      });
+      expect(manifest.status, manifest.output).toBe(0);
+      expect(readJsonOutput(manifest.outputs, "macos_node_matrix").include).toEqual(
+        [1, 2, 3].map((part) => ({
+          check_name: `macos-node-${part}`,
+          runtime: "node",
+          task: `test-${part}`,
+        })),
+      );
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "executes each Mac partition once and keeps historical coverage",
     () => {
@@ -4509,6 +4586,23 @@ describe("ci workflow guards", () => {
       }
       expect(job.strategy["max-parallel"]).toBe(3);
       expect(runStep.env.OPENCLAW_VITEST_MAX_WORKERS).toBe(2);
+      const cleanup = runCiManifestFixture({
+        bundledPlanner: true,
+        eventName: "pull_request",
+        changedPaths: ["src/commands/cleanup-live-state.test.ts"],
+      });
+      expect(cleanup.status, cleanup.output).toBe(0);
+      const [cleanupRow] = readJsonOutput(cleanup.outputs, "macos_node_matrix").include;
+      const cleanupRun = runWorkflowShellScript(runStep.run, {
+        cwd,
+        env: {
+          ...process.env,
+          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+          TASK: cleanupRow.task,
+        },
+      });
+      expect(cleanupRun.status, cleanupRun.stdout + cleanupRun.stderr).toBe(0);
+      expect(cleanupRun.stdout.match(/^selected=(.*)$/m)?.[1]).toBe("test:macos:ci:3");
     },
   );
 
