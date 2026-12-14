@@ -103,7 +103,10 @@ function conversationFor(
 }
 
 function isParkedOverflow(job: CronStoredJob, notice: Notice) {
-  return notice.overflowForJobCreatedAtMs === job.createdAtMs && automationEndsAfterSuccess(job);
+  return (
+    notice.overflowForJobCreatedAtMs === job.createdAtMs &&
+    (!isJobEnabled(job) || automationEndsAfterSuccess(job))
+  );
 }
 
 function interruptedNotice(job: CronStoredJob, notice: Notice) {

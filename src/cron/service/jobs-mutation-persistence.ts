@@ -92,8 +92,14 @@ export async function persistUpdatedJob(params: {
       (!touchesReceiver ||
         !isRecurringTimeSchedule(nextJob.schedule) ||
         nextJob.trigger?.once === true));
+  const noticeContextChanged =
+    scheduleChanged ||
+    previousJob.agentId !== nextJob.agentId ||
+    previousJob.sessionTarget !== nextJob.sessionTarget ||
+    previousJob.state.lastRunAtMs !== nextJob.state.lastRunAtMs ||
+    previousJob.state.lastError !== nextJob.state.lastError;
   const pending =
-    !discardAll && !isJobEnabled(previousJob) && touchesReceiver
+    !discardAll && !isJobEnabled(previousJob) && touchesReceiver && noticeContextChanged
       ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, previousJob)
       : undefined;
   const recover = enabling ? pending?.overflow : undefined;

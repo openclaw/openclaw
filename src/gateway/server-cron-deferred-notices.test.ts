@@ -303,6 +303,7 @@ it.each([
   "recovered one-shot",
   "automatic retry",
   "automatic retry interrupted",
+  "automatic retry interrupted before separate enable",
   "automatic retry after reset",
   "manual retry after reset",
   "queued retry after reset",
@@ -316,6 +317,8 @@ it.each([
   const adapter = gateway();
   const unread = mode.startsWith("unread");
   const automaticRetry = mode.startsWith("automatic retry");
+  const interruptedRetry = mode.startsWith("automatic retry interrupted");
+  const separateEnable = mode === "automatic retry interrupted before separate enable";
   const afterReset = mode.endsWith("after reset");
   const resetConversation = () =>
     replaceSessionEntrySync(
@@ -324,7 +327,7 @@ it.each([
     );
   let failures = mode === "unread repeated retry" ? 2 : unread ? 1 : 0;
   let targetUnavailable = false;
-  let interrupt = mode === "automatic retry interrupted" || mode.startsWith("interrupted");
+  let interrupt = interruptedRetry || mode.startsWith("interrupted");
   const start = Date.parse("2030-01-02T09:00:00Z");
   const day = 86_400_000;
   const schedule = { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 };
@@ -464,9 +467,7 @@ it.each([
       enabled: false,
       state: {
         lastRunStatus:
-          unread || mode === "adopted before error" || mode === "automatic retry interrupted"
-            ? "error"
-            : "ok",
+          unread || mode === "adopted before error" || interruptedRetry ? "error" : "ok",
       },
     });
     if (mode === "adopted before error" || mode === "unread with overflow") {
@@ -489,12 +490,13 @@ it.each([
       );
       expect(await noticeStore(job.id).entries()).toEqual(before);
     } else if (mode === "unread after rename") {
-      const operations = await import("../plugin-state/plugin-state-operation.js");
-      using _ = vi
-        .spyOn(operations, "deletePluginStateKeys")
-        .mockRejectedValueOnce(new Error("busy"));
-      await cron.update(job.id, { name: "Changed reminder" });
-      expect(await noticeStore(job.id).count()).toBe(1);
+      const worker = await import("../plugin-state/plugin-state-worker-client.js");
+      using read = vi
+        .spyOn(worker, "listPluginStateInWorker")
+        .mockRejectedValue(new Error("inbox unavailable"));
+      const renamed = await cron.update(job.id, { name: "Changed reminder" });
+      expect(renamed.name).toBe("Changed reminder");
+      expect(read).not.toHaveBeenCalled();
     }
     if (mode === "disable") {
       const worker = await import("../plugin-state/plugin-state-worker-client.js");
@@ -552,6 +554,10 @@ it.each([
           expect(turns.pop()).toEqual([]);
         }
       }
+    } else if (separateEnable) {
+      const edited = await cron.update(job.id, { schedule });
+      expect(edited.enabled).toBe(false);
+      expect(edited.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
     } else if (mode === "delete") {
       await cron.update(job.id, { name: "Updated reminder" });
       await cron.update(job.id, { schedule });
@@ -576,7 +582,7 @@ it.each([
       }
       now += 60_000;
       await cron.run(job.id, "force");
-      expect(turns.pop()).toEqual(unread && mode !== "unread after rename" ? [a] : []);
+      expect(turns.pop()).toEqual(unread ? [a] : []);
       expect(cron.getJob(job.id)?.enabled).toBe(false);
     }
     if (mode === "failed recovery") {
@@ -595,7 +601,10 @@ it.each([
       expect(cron.getJob(job.id)?.enabled).toBe(false);
       expect(await noticeStore(job.id).entries()).toEqual(before);
     }
-    const corrected = await cron.update(job.id, { schedule, enabled: true });
+    const corrected = await cron.update(
+      job.id,
+      separateEnable ? { enabled: true } : { schedule, enabled: true },
+    );
     if (mode === "recovered one-shot") {
       const next = start + 2 * day;
       expect(corrected.state.nextRunAtMs).toBe(next);
