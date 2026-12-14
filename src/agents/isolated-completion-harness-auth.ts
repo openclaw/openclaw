@@ -23,7 +23,12 @@ export type IsolatedHarnessAuth = {
 export async function prepareIsolatedHarnessAuth(params: {
   harness: Pick<AgentHarness, "id" | "authBootstrap">;
   provider: string;
-  request: { model: string; authProfileId?: string; abortSignal?: AbortSignal };
+  request: {
+    model: string;
+    authProfileId?: string;
+    requiredAuthProfileId?: string;
+    abortSignal?: AbortSignal;
+  };
   context: { config: OpenClawConfig; agentId: string; agentDir: string; workspaceDir: string };
   snapshot: PreparedModelRuntimeSnapshot;
   resolveAuthorizedModel: typeof resolveModelAsync;
@@ -75,6 +80,7 @@ export async function prepareIsolatedHarnessAuth(params: {
     authProfileStore,
     sessionAuthProfileId: request.authProfileId,
     sessionAuthProfileSource: request.authProfileId ? "user" : undefined,
+    requiredAuthProfileId: request.requiredAuthProfileId,
     ...(request.authProfileId ? { allowAuthProfileFallback: false } : {}),
     harnessId: harness.id,
     harnessRuntime: harness.id,

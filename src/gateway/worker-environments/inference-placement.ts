@@ -9,6 +9,7 @@ type WorkerInferenceProfile = {
 
 export function workerInferencePlacement(
   environment: WorkerInferenceProfile,
+  requiredAuthProfileId?: string,
 ): "gateway" | "worker" {
   if (environment.providerId !== DEVICE_WORKER_PROVIDER_ID) {
     return "gateway";
@@ -21,6 +22,11 @@ export function workerInferencePlacement(
   if (placement !== "worker") {
     throw new WorkerProviderError(
       'Invalid device worker profile: cloudWorkers.profiles.<id>.settings.inference must be "gateway" or "worker".',
+    );
+  }
+  if (requiredAuthProfileId) {
+    throw new Error(
+      "Worker-local inference cannot honor a required Gateway auth profile. Use Gateway-owned inference for this session.",
     );
   }
   return "worker";

@@ -15,6 +15,8 @@ export type RuntimeLlmAuthority = {
   sessionKey?: string;
   agentId?: string;
   preferredProfile?: string;
+  defaultModel?: string;
+  requiredAuthProfileId?: string;
   requiresBoundAgent?: boolean;
   allowAgentIdOverride?: boolean;
   allowModelOverride?: boolean;

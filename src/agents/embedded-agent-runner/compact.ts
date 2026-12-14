@@ -154,6 +154,19 @@ export async function compactNativeCliSession(params: {
       forwardedAuthProfileId = params.compactParams.authProfileId;
     }
   }
+  if (
+    params.compactParams.requiredAuthProfileId &&
+    (!cliBackendAcceptsAuthProfileForwarding({
+      provider: runtime,
+      config,
+      agentId: params.compactParams.agentId,
+    }) ||
+      forwardedAuthProfileId !== params.compactParams.requiredAuthProfileId)
+  ) {
+    return buildCompactionFailureResult(
+      "The CLI backend cannot use the selected auth profile for compaction.",
+    );
+  }
   if (claudeBinding && (claudeBinding.forkNextResume || explicitClaudePin)) {
     const authEpoch = await resolveCliAuthEpoch({
       provider: runtime,

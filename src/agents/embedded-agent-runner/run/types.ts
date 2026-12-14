@@ -147,6 +147,7 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   contextWindowInfo?: ContextWindowInfo;
   resolvedApiKey?: string;
   authProfileId?: string;
+  requiredAuthProfileId?: string;
   authProfileIdSource?: "auto" | "user";
   provider: string;
   modelId: string;

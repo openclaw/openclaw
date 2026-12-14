@@ -168,6 +168,16 @@ export function projectSessionCreateSpawnModelSelection(params: {
   createdNewEntry: boolean;
 }): Partial<SessionEntry> {
   const selection = params.creation?.spawnModelAutoSelection;
+  const requestedProfile = splitTrailingAuthProfile(params.requestedModel ?? "").profile;
+  if (
+    params.createdNewEntry &&
+    params.creation?.via === "spawn" &&
+    !selection &&
+    requestedProfile &&
+    requestedProfile === params.entry.authProfileOverride
+  ) {
+    return { authProfileOverrideRequired: true };
+  }
   if (!params.createdNewEntry || !selection || selection.model !== params.requestedModel) {
     return {};
   }

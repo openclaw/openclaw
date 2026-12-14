@@ -27,8 +27,8 @@ import type {
   PreparedAgentRuntimeAuthAttempt,
 } from "../../runtime-plan/types.js";
 import { resolveModelAsync } from "../model.js";
+import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
 import type { PreparedNativeSessionRuntime } from "./model-setup.js";
-import type { RunEmbeddedAgentParams } from "./params.js";
 
 type ModelResolution = Awaited<ReturnType<typeof resolveModelAsync>>;
 type RuntimeModel = NonNullable<ModelResolution["model"]>;
@@ -119,7 +119,7 @@ export function prepareSharedNativeLoginAuth(params: {
   harness: AgentHarnessImplementation;
   provider: string;
   modelId: string;
-  config?: RunEmbeddedAgentParams["config"];
+  config?: RunEmbeddedAgentInternalParams["config"];
   agentId?: string;
   workspaceDir: string;
   metadataSnapshot?: PreparedModelRuntimeSnapshot["metadataSnapshot"];
@@ -148,7 +148,7 @@ export function prepareSharedNativeLoginAuth(params: {
 
 export async function prepareEmbeddedRunAuthPlan(params: {
   assertCurrent: () => void;
-  runParams: RunEmbeddedAgentParams;
+  runParams: RunEmbeddedAgentInternalParams;
   provider: string;
   modelId: string;
   model: RuntimeModel;
@@ -193,7 +193,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
     const shared =
-      params.nativeModelOwned && !lockedProfileId
+      params.nativeModelOwned && !lockedProfileId && !runParams.requiredAuthProfileId
         ? prepareSharedNativeLoginAuth({
             harness,
             provider: params.provider,
@@ -208,6 +208,9 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       return shared;
     }
     if (params.nativeSessionRuntime?.auth === "native") {
+      if (runParams.requiredAuthProfileId) {
+        throw new Error("A native connection cannot replace the selected inference account.");
+      }
       const plan = buildAgentRuntimeAuthPlan({
         provider: params.provider,
         modelId: params.modelId,
@@ -235,7 +238,10 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       authProfileStore: attemptAuthProfileStore,
       sessionAuthProfileId: preferredProfileId,
       sessionAuthProfileSource: runParams.authProfileIdSource,
-      allowAuthProfileFallback: runParams.allowAuthProfileFallback,
+      requiredAuthProfileId: runParams.requiredAuthProfileId,
+      allowAuthProfileFallback: runParams.requiredAuthProfileId
+        ? false
+        : runParams.allowAuthProfileFallback,
       harnessId: harness.id,
       harnessRuntime: harness.id,
       harnessAuthBootstrap: harness.authBootstrap,

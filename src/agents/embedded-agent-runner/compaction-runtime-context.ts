@@ -174,6 +174,18 @@ export function buildEmbeddedCompactionRuntimeContext(
     params.runtimeAuthPlan &&
     resolved.provider &&
     resolved.model &&
+    (!(
+      resolved.authProfileId ||
+      params.authProfileIdSource === "user" ||
+      params.runtimeAuthPlan.forwardedAuthProfileSource === "user"
+    ) ||
+      (resolved.authProfileId === params.runtimeAuthPlan.forwardedAuthProfileId &&
+        params.authProfileIdSource === params.runtimeAuthPlan.forwardedAuthProfileSource)) &&
+    (!params.requiredAuthProfileId ||
+      (params.runtimeAuthPlan.forwardedAuthProfileId === params.requiredAuthProfileId &&
+        !params.runtimeAuthPlan.forwardedAuthProfileCandidateIds?.some(
+          (id) => id !== params.requiredAuthProfileId,
+        ))) &&
     agentRuntimeAuthPlanMatchesTarget(params.runtimeAuthPlan, {
       provider: resolved.provider,
       modelId: resolved.model,
@@ -202,6 +214,7 @@ export function buildEmbeddedCompactionRuntimeContext(
     currentMessageId: params.currentMessageId ?? undefined,
     authProfileId: resolved.authProfileId,
     authProfileIdSource: params.authProfileIdSource,
+    requiredAuthProfileId: params.requiredAuthProfileId,
     runtimeAuthPlan,
     agentHarnessId,
     modelSelectionLocked: params.modelSelectionLocked,

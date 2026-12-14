@@ -208,6 +208,9 @@ export async function runGatewaySessionCompaction(
       contextTokenBudget,
       authProfileId: params.entry.authProfileOverride,
       authProfileIdSource: resolveCollapsedSessionAuthPinSource(params.entry),
+      requiredAuthProfileId: params.entry.authProfileOverrideRequired
+        ? params.entry.authProfileOverride
+        : undefined,
       ...runTarget,
       sessionEntry: params.entry,
       modelSelectionLocked: params.entry.modelSelectionLocked === true,

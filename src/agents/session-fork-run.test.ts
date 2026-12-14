@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import type { SessionEntry } from "../config/sessions.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -160,7 +161,11 @@ it("forks on the caller's current model with the session's selected auth profile
       },
     });
     onTestFinished(() => spy.mockRestore());
-    const fork = (runId: string, auth?: { profileId?: string; source?: "auto" | "user" }) =>
+    const fork = (
+      runId: string,
+      auth?: { profileId?: string; source?: "auto" | "user" },
+      sessionEntry: SessionEntry = entry,
+    ) =>
       forkSessionLatestTurn({
         cfg: {},
         agentId: scope.agentId,
@@ -169,7 +174,7 @@ it("forks on the caller's current model with the session's selected auth profile
           key: scope.sessionKey,
           storePath: scope.storePath,
           sessionId: scope.sessionId,
-          entry,
+          entry: sessionEntry,
         },
         prompt: "what changed?",
         tools: [],
@@ -196,6 +201,19 @@ it("forks on the caller's current model with the session's selected auth profile
     });
     await fork("resolved-no-auth-fork-run", {});
     expect(spy.mock.calls[2]?.[0]?.authProfileId).toBeUndefined();
+
+    await fork(
+      "required-auth-fork-run",
+      { profileId: "openai:work", source: "user" },
+      {
+        ...entry,
+        authProfileOverrideRequired: true,
+      },
+    );
+    expect(spy.mock.calls[3]?.[0]).toMatchObject({
+      authProfileId: "openai:work",
+      requiredAuthProfileId: "openai:work",
+    });
   });
 });
 

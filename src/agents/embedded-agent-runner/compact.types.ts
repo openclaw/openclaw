@@ -80,6 +80,7 @@ export type CompactEmbeddedAgentSessionParams = Pick<
   | "allowGatewaySubagentBinding"
   | "oneShotCliRun"
 > & {
+  requiredAuthProfileId?: string;
   contextEngineAgentId?: string;
   runId?: string;
   memoryAudience?: import("../../plugins/memory-provider-types.js").MemoryAudience;
