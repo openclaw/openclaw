@@ -54,16 +54,16 @@ export function fetchCompleteReleaseRange(
   ) {
     throw new Error("Could not establish a bounded stable release history window.");
   }
-  if (
-    git("rev-parse", "--is-shallow-repository").trim() === "true" ||
-    !git("rev-list", "--no-walk", "--ignore-missing", base).trim()
-  ) {
+  const fetch = [
+    "fetch",
+    "--no-tags",
+    "--no-recurse-submodules",
+    "--no-auto-maintenance",
+    "--refmap=",
+  ];
+  if (git("rev-parse", "--is-shallow-repository").trim() === "true") {
     git(
-      "fetch",
-      "--no-tags",
-      "--no-recurse-submodules",
-      "--no-auto-maintenance",
-      "--refmap=",
+      ...fetch,
       "--filter=blob:none",
       "--depth=" + (Math.max(...distances) + 1),
       "origin",
@@ -71,6 +71,8 @@ export function fetchCompleteReleaseRange(
       head,
     );
     assertCompleteReleaseRange(git, base + "..." + head);
+  } else if (!git("--no-lazy-fetch", "rev-list", "--no-walk", "--ignore-missing", base).trim()) {
+    git(...fetch, "origin", base);
   }
   if (
     git("merge-base", base, head).trim() !== comparison.merge_base_commit?.sha ||

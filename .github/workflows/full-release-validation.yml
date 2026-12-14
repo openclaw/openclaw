@@ -717,9 +717,12 @@ jobs:
           import { readFileSync } from 'node:fs';
           import { execFileSync } from 'node:child_process';
           const paths = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/frozen-admission-selection.json`, 'utf8')).sourcePaths;
-          const version = process.env.RELEASE_TAG?.match(/^v([0-9]{4}\.[1-9][0-9]*\.[1-9][0-9]*)$/u)?.[1];
-          if (version && process.env.PUBLICATION_REQUIRED === 'true') {
-            paths.push('CHANGELOG.md', 'CHANGELOG/' + version + '.md', 'CHANGELOG/records/' + version + '.md');
+          const stable = process.env.RELEASE_TAG?.match(/^v([0-9]{4}\.[1-9][0-9]*\.[1-9][0-9]*)(-[1-9][0-9]*)?$/u);
+          if (stable && process.env.PUBLICATION_REQUIRED === 'true') {
+            paths.push('CHANGELOG.md');
+            for (const version of new Set([stable[1], stable[0].slice(1)])) {
+              paths.push('CHANGELOG/' + version + '.md', 'CHANGELOG/records/' + version + '.md');
+            }
           }
           const git = (...args) => execFileSync('git', ['-C', process.env.ADMISSION_SELECTED_ROOT, ...args], { timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
           if (!paths.length) process.exit(0);

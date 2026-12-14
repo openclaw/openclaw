@@ -234,6 +234,9 @@ it("checks the admitted stable predecessor against the frozen candidate in FRV",
   writeFileSync(join(remote, "package.json"), '{"files":["src/"]}\n');
   git("add", ".");
   git("commit", "-qm", "base");
+  for (let i = 0; i < 4; i++) {
+    git("commit", "--allow-empty", "-qm", "shared history " + i);
+  }
   const base = git("rev-parse", "HEAD").trim();
   git("tag", "v2026.9.7");
   writeFileSync(join(remote, "src/example.ts"), "export const fixed = true;\n");
@@ -263,6 +266,7 @@ ${exception}`;
     `#!/bin/sh
 case "$2" in
   "repos/openclaw/openclaw/commits/refs%2Ftags%2Fv$LATEST") echo "$LATEST_SHA" ;;
+  "repos/openclaw/openclaw/commits/refs%2Ftags%2Fv2026.9.9") echo "$CORRECTION_BASE_SHA" ;;
   "repos/openclaw/openclaw/compare/$LATEST_SHA...$PUBLICATION_TARGET_SHA?per_page=1&page=2") echo "$COMPARISON" ;;
   *) exit 64 ;;
 esac
@@ -285,7 +289,14 @@ esac
   const qualify = (
     candidate: string,
     label: string,
-    { admittedSha = candidate, shallow = true, latest = "2026.9.8", latestSha = previous } = {},
+    {
+      admittedSha = candidate,
+      shallow = true,
+      latest = "2026.9.8",
+      latestSha = previous,
+      releaseTag = "v2026.9.9",
+      correctionBaseSha = candidate,
+    } = {},
   ) => {
     const target = join(root, label);
     git("branch", label, candidate);
@@ -294,8 +305,7 @@ esac
       "-q",
       "--no-tags",
       "--single-branch",
-      ...(shallow ? ["--depth=1"] : []),
-      "--filter=blob:none",
+      ...(shallow ? ["--depth=1", "--filter=blob:none"] : []),
       "--sparse",
       "--branch=" + label,
       pathToFileURL(remote).href,
@@ -324,15 +334,18 @@ esac
     );
     writeFileSync(join(root, "publication-admission.json"), JSON.stringify(record));
     const ahead = Number(git("rev-list", "--count", previous + ".." + candidate));
-    return spawnSync("bash", ["-e", "-c", commands.join("\n")], {
+    const trace = join(root, label + ".trace");
+    const result = spawnSync("bash", ["-e", "-c", commands.join("\n")], {
       encoding: "utf8",
       env: {
         ...process.env,
         PATH: join(root, "bin") + delimiter + process.env.PATH,
         GITHUB_REPOSITORY: "openclaw/openclaw",
         GITHUB_SHA: source.workflow.sha,
+        GIT_TRACE: trace,
         RUNNER_TEMP: root,
-        RELEASE_TAG: "v2026.9.9",
+        RELEASE_TAG: releaseTag,
+        CORRECTION_BASE_SHA: correctionBaseSha,
         PUBLICATION_REQUIRED: "true",
         ADMISSION_SELECTED_ROOT: target,
         ADMISSION_SELECTED_SHA: candidate,
@@ -347,6 +360,16 @@ esac
         }),
       },
     });
+    if (!shallow) {
+      const targetGit = fixtureGit(target, "Release Fixture", "fixture@example.com", true);
+      expect.soft(targetGit("rev-parse", "--is-shallow-repository").trim()).toBe("false");
+      const predecessorFetch = readFileSync(trace, "utf8")
+        .split("\n")
+        .find((line) => line.includes("built-in: git fetch ") && line.includes(previous));
+      expect.soft(predecessorFetch ?? "").toContain(previous);
+      expect.soft(predecessorFetch ?? "").not.toMatch(/--(?:depth|filter)(?:=|\s)/u);
+    }
+    return result;
   };
   expect(qualify(stale, "stale").stderr).toContain("contribution record does not name v2026.9.8");
   const omitted = qualify(missing, "missing");
@@ -364,6 +387,13 @@ esac
   const wrongTagTarget = qualify(excepted, "retagged", { latest: "2026.9.9" });
   expect(wrongTagTarget.status).toBe(1);
   expect(wrongTagTarget.stderr).toContain("does not match the exact candidate");
+  const correction = qualify(excepted, "correction", { releaseTag: "v2026.9.9-2" });
+  expect.soft(correction.status, correction.stderr).toBe(0);
+  const wrongCorrection = qualify(excepted, "wrong-correction", {
+    releaseTag: "v2026.9.9-2",
+    correctionBaseSha: missing,
+  });
+  expect(wrongCorrection.stderr).toContain("Correction source");
 });
 
 it("runs without installed dependencies", () => {

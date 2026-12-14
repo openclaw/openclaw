@@ -6,9 +6,27 @@ import {
 } from "./full-release-publication-contract.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import { frozenStableBaseline, validateStableCarry } from "./lib/release-stable-carry.mts";
-import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
+import {
+  classifyReleaseTrain,
+  parseReleaseVersion,
+  resolveReleaseTagPackageIdentity,
+} from "./lib/release-version.mjs";
 import { runReleaseToolingGh } from "./release-tooling-identity.mjs";
 import { loadPublicationReleaseNotes } from "./render-github-release-notes.mts";
+
+function resolveStableTagSha(tag: string) {
+  const ref = encodeURIComponent("refs/tags/" + tag);
+  const sha = runReleaseToolingGh([
+    "api",
+    "repos/" + process.env.GITHUB_REPOSITORY + "/commits/" + ref,
+    "--jq",
+    ".sha",
+  ]).trim();
+  if (!/^[a-f0-9]{40}$/u.test(sha)) {
+    throw new Error("The stable tag " + tag + " did not resolve to an exact commit.");
+  }
+  return sha;
+}
 
 function checkStableCarry(
   evidence: unknown,
@@ -19,6 +37,7 @@ function checkStableCarry(
   toolingRoot?: string,
   candidateRoot = historyRoot,
   fetchHistory = false,
+  packageVersion = tag.slice(1),
 ) {
   if (currentLatest === tag) {
     return;
@@ -33,7 +52,7 @@ function checkStableCarry(
           (row) =>
             row.name === "openclaw" &&
             row.required === true &&
-            row.version === tag.slice(1) &&
+            row.version === packageVersion &&
             row.outcome === "observed",
         )
     : undefined;
@@ -45,19 +64,8 @@ function checkStableCarry(
   const previous = "v" + parsed.version;
   let previousSha: string | undefined;
   if (currentLatest === null) {
-    const ref = encodeURIComponent("refs/tags/" + previous);
-    previousSha = runReleaseToolingGh([
-      "api",
-      "repos/" + process.env.GITHUB_REPOSITORY + "/commits/" + ref,
-      "--jq",
-      ".sha",
-    ]).trim();
-    if (!/^[a-f0-9]{40}$/u.test(previousSha)) {
-      throw new Error(
-        "The observed stable tag " + previous + " did not resolve to an exact commit.",
-      );
-    }
-    if (previous === tag) {
+    previousSha = resolveStableTagSha(previous);
+    if (previous === "v" + packageVersion) {
       if (previousSha !== targetSha) {
         throw new Error("The already-promoted stable tag does not match the exact candidate.");
       }
@@ -109,14 +117,27 @@ function checkQualificationStableCarry(
     !admission ||
     !projection ||
     repository !== process.env.GITHUB_REPOSITORY ||
-    workflow.sha !== process.env.GITHUB_SHA ||
-    tag !== "v" + projection.version
+    workflow.sha !== process.env.GITHUB_SHA
   ) {
     throw new Error(
-      "Stable carry requires publication admission bound to this repository, workflow and tag.",
+      "Stable carry requires publication admission bound to this repository and workflow.",
     );
   }
-  checkStableCarry(record, tag, targetSha, null, root, process.cwd(), root, true);
+  const { baseTag } = resolveReleaseTagPackageIdentity(tag, projection.version);
+  if (baseTag && resolveStableTagSha(baseTag) !== targetSha) {
+    throw new Error("Correction source " + targetSha + " must match base release tag " + baseTag);
+  }
+  checkStableCarry(
+    record,
+    tag,
+    targetSha,
+    null,
+    root,
+    process.cwd(),
+    root,
+    true,
+    projection.version,
+  );
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
