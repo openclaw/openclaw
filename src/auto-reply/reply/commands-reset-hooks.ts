@@ -33,8 +33,6 @@ export async function readBeforeResetMessages(params: {
   }
   try {
     return parseTranscriptMessages(
-      // before_reset snapshots the canonical pre-reset rows. sessionFile is
-      // hook metadata only and must not be treated as a readable path.
       await withSessionTranscriptHydrationCaller("reset-hook", () =>
         loadTranscriptEvents({
           ...(params.agentId ? { agentId: params.agentId } : {}),

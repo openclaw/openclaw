@@ -26,7 +26,6 @@ function requiresIsolatedRead(filePath: string): boolean {
     return true;
   }
   const realPath = safeRealpathSync(filePath);
-  // Metadata probes never close SQLite descriptors; aliases and hardlinks can hide database names.
   return (
     !realPath ||
     isSqliteFilePath(realPath) ||
@@ -39,7 +38,6 @@ export async function readLocalFile(filePath: string, signal?: AbortSignal): Pro
   if (!requiresIsolatedRead(filePath)) {
     return (await readRegularFile({ filePath })).buffer;
   }
-  // Closing a raw descriptor in any Gateway thread drops SQLite's POSIX locks on that inode.
   const broker = getSpawnBroker();
   if (broker) {
     return broker.readFile(filePath, resolveCommandProcessSignal(signal));
@@ -62,7 +60,6 @@ export async function captureLocalReadFile(
   return readFileInWorker(filePath, signal, params);
 }
 
-// Standalone CLI callers have no Gateway broker to retain a separate-process reader.
 async function readFileInWorker(
   filePath: string,
   signal: AbortSignal | undefined,

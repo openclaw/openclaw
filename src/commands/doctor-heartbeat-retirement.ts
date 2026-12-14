@@ -48,7 +48,6 @@ import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 import { migrateHeartbeatVisibility } from "./doctor/shared/channel-legacy-config-migrate.js";
 
-/** Data commits first. Unsafe input prevents config removal and remains retryable. */
 export async function retireHeartbeatWithDoctor(
   sourceConfig: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -156,8 +155,6 @@ export async function retireHeartbeatWithDoctor(
             scheduleChanged: false,
           });
           if (job.state.runningAtMs !== undefined) {
-            // A resumed cutover can disable an already converted job whose
-            // interrupted run still belongs to Gateway startup recovery.
             Object.assign(nextJob.state, {
               runningAtMs: job.state.runningAtMs,
               runningReceiptId: job.state.runningReceiptId,
@@ -245,7 +242,6 @@ export async function retireHeartbeatWithDoctor(
   return next;
 }
 
-/** Retirement runs exactly when these report a finding. */
 async function collectHeartbeatRetirementFindings(cfg: OpenClawConfig, env?: NodeJS.ProcessEnv) {
   return (
     await Promise.all([
@@ -255,11 +251,6 @@ async function collectHeartbeatRetirementFindings(cfg: OpenClawConfig, env?: Nod
   ).flat();
 }
 
-/**
- * Read-only: whether {@link maybeMigrateHeartbeatCadenceToCron} would retire heartbeats.
- * Its findings read the cron rows in the state database and the workspace HEARTBEAT.md
- * files, so the reads use the live state database (see {@link decideDoctorPendingFromLiveStores}).
- */
 export async function checkHeartbeatRetirementPending(params: {
   cfg: OpenClawConfig;
   shouldRepair: boolean;

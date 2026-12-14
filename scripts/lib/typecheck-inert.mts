@@ -8,18 +8,13 @@ import { walkTypeScriptTokens } from "./ts-guard-utils.mts";
 
 type SourceChange = { path: string; before: string; after: string };
 const TYPESCRIPT_PATH = /\.(?:ts|tsx|mts|cts)$/u;
-// Some coverage directives count physical lines beyond their nearest token.
 const COVERAGE_DIRECTIVE = /\b(?:istanbul|[cv]8|node:coverage)\s+(?:ignore|disable|enable)\b/iu;
 const TOOL_COMMENT =
   /@|#(?!\d)|^\/\*!|(?:^\/[/*]+|\n\s*\*)\s*(?:\w+[-:]|webpack\w*\b|eslint\b|globals?\b|exported\b|jshint\b|jslint\b|noinspection\b|falls?\s*through\b|<)/iu;
 
-/** Returns a syntax signature, or undefined when trivia could carry compiler semantics. */
 function syntaxSignature(sourceFile: ts.SourceFile, commentsOnly: boolean) {
   const source = sourceFile.getFullText();
-  // Each token keeps its preceding gap: "" adjacent, " " same-line trivia, "\n" line terminator.
   const tokens: Array<[string, string]> = [];
-  // Tagged JSDoc can reference symbols (`{@link Foo}`, `@see Foo`), and its surrounding trivia
-  // decides leading/trailing attachment, so that whole trivia run must stay byte-identical.
   const docs: Array<[number, string]> = [];
   let gap = "";
   let trivia = "";
@@ -29,7 +24,6 @@ function syntaxSignature(sourceFile: ts.SourceFile, commentsOnly: boolean) {
   let uncommented = "";
   let copyFrom = 0;
   walkTypeScriptTokens(sourceFile, (kind, pos, tokenEnd) => {
-    // The scanner may skip unsupported trivia (for example a hashbang).
     if (pos !== end || tokenEnd < pos) {
       valid = false;
     }
@@ -39,7 +33,6 @@ function syntaxSignature(sourceFile: ts.SourceFile, commentsOnly: boolean) {
       kind === ts.SyntaxKind.SingleLineCommentTrivia ||
       kind === ts.SyntaxKind.MultiLineCommentTrivia
     ) {
-      // TypeScript matches pragma names case-insensitively.
       if (
         /@ts-|@jsx/iu.test(text) ||
         text.startsWith("///") ||
@@ -49,12 +42,9 @@ function syntaxSignature(sourceFile: ts.SourceFile, commentsOnly: boolean) {
       } else if (text.startsWith("/**") && text.includes("@")) {
         tagged = true;
       } else if (commentsOnly) {
-        // Keep annotations and tool pragmas byte-for-byte, including their attachment.
-        // Numeric issue references are prose. Package mentions are conservatively retained.
         if (TOOL_COMMENT.test(text)) {
           tagged = true;
         } else {
-          // Remove a comment's own line, but preserve all formatting outside it.
           let start = pos;
           while (start > copyFrom && (source[start - 1] === " " || source[start - 1] === "\t")) {
             start--;
@@ -80,7 +70,6 @@ function syntaxSignature(sourceFile: ts.SourceFile, commentsOnly: boolean) {
       return;
     }
     trivia += text;
-    // Adjacency matters too: the parser rescans `>` together with an adjacent `=` or `>`.
     gap = gap === "\n" || /[\r\n\u2028\u2029]/u.test(text) ? "\n" : " ";
   });
   if (tagged) {
@@ -91,7 +80,6 @@ function syntaxSignature(sourceFile: ts.SourceFile, commentsOnly: boolean) {
     : undefined;
 }
 
-/** Compare syntax in one native snapshot, preserving literal bytes, adjacency, and ASI boundaries. */
 export function findTypecheckInertSources(
   changes: readonly SourceChange[],
   commentsOnly = false,
@@ -122,7 +110,6 @@ export function findTypecheckInertSources(
         : [];
     });
   } catch (error) {
-    // Keep validation, but make an unavailable classifier visible (for example under Bun).
     console.error(
       `comment-only classification unavailable; validation retained: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -130,7 +117,6 @@ export function findTypecheckInertSources(
   }
 }
 
-/** Only existing regular files with a regular merge-base blob can be omitted. */
 export function findTypecheckInertPaths({
   paths,
   base,
@@ -153,7 +139,6 @@ export function findTypecheckInertPaths({
   }
 }
 
-/** Compare tracked validation inputs against the caller's exact base, including in shallow CI. */
 export function classifyValidationPaths(
   base: string,
   watched: readonly string[],
@@ -186,7 +171,6 @@ function findInertPathsAtBase(
       stdio: ["ignore", "pipe", "ignore"],
       maxBuffer: 64 * 1024 * 1024,
     });
-  // Lossy decoding would map different invalid bytes to the same replacement text.
   const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   try {
     const changes: SourceChange[] = [];
@@ -208,9 +192,7 @@ function findInertPathsAtBase(
           before: utf8.decode(git(["show", `${base}:${file}`])),
           after: utf8.decode(readFileSync(path.resolve(cwd, file))),
         });
-      } catch {
-        // Missing/deleted paths and unreadable blobs retain their normal lanes.
-      }
+      } catch {}
     }
     return findTypecheckInertSources(changes, commentsOnly);
   } catch {

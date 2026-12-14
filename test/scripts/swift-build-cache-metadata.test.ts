@@ -110,7 +110,6 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
       const file = at(relative);
       const mode = fs.statSync(file).mode & 0o7777;
       fs.writeFileSync(`${file}.replacement`, fs.readFileSync(file), { mode });
-      // File creation applies umask even when mode is explicit.
       fs.chmodSync(`${file}.replacement`, mode);
       fs.renameSync(`${file}.replacement`, file);
     }

@@ -1,5 +1,3 @@
-/* The message column aligns bubbles at the start. Size this bubble from the column,
-   not the intrinsic width of the job name or a newly loaded schedule. */
 .chat-group.assistant .chat-bubble:has(.chat-created-automations) {
   width: min(100%, 384px);
 }
@@ -26,8 +24,6 @@
   list-style: none;
 }
 
-/* The job link's translucent overlay covers its row (or the whole single card): any point
-   opens the job, and its hover tint reads as one surface. */
 .chat-created-automations__row {
   position: relative;
   isolation: isolate;
@@ -92,7 +88,6 @@
   }
 }
 
-/* Above the link overlay, so the menu keeps its own pointer target. */
 .chat-created-automations__action {
   position: relative;
   z-index: 2;

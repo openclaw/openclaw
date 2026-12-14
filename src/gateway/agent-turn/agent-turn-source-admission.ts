@@ -37,7 +37,6 @@ export function captureAgentTurnRequesterAuthority(params: PrepareAgentRunDispat
   return assertCurrent;
 }
 
-/** Authorize a principal to create or mutate the canonical session an agent turn targets. */
 export async function authorizeAgentTurnSession({
   cfg,
   principal,
@@ -79,7 +78,6 @@ export async function authorizeAgentTurnSession({
   );
 }
 
-/** Transfer live session sharing into the retained caller, releasing any failed handoff. */
 export async function retainAgentTurnOperatorRun({
   assertInputCurrent,
   resolvedSessionKey,
@@ -198,7 +196,6 @@ type AgentTurnRunAbortSource = {
   controllerInput?: SessionControllerInput;
 };
 
-/** Register the turn's abortable source on its physical session target and announce its owner. */
 export function registerAgentTurnRunAbort(
   source: AgentTurnRunAbortSource & {
     onRegistered: (registration: ReturnType<typeof registerChatAbortController>) => void;
@@ -253,7 +250,6 @@ export function registerAgentTurnRunAbort(
   }
 }
 
-/** Bind preparation custody to the authorized physical target before attachment work yields. */
 export async function registerAgentTurnSourceAdmission({
   sessionKey,
   agentId: targetAgentId,
@@ -267,7 +263,6 @@ export async function registerAgentTurnSourceAdmission({
   assertRequestCurrent: () => void;
   onRegistered: (registration: ReturnType<typeof registerChatAbortController>) => void;
 }) {
-  // Reset mutation selects the successor incarnation before its turn is reserved.
   if (!sessionKey || AGENT_SESSION_RESET_COMMAND_RE.test(source.preflight.request.message ?? "")) {
     return undefined;
   }

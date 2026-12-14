@@ -43,6 +43,14 @@ private func questionRecord(
 
 @MainActor
 struct ChatQuestionCardTests {
+    @Test func `option accessibility label includes its description`() {
+        #expect(OpenClawQuestionCard.optionAccessibilityLabel(
+            QuestionOption(label: "Pizza", description: "  Fast\n")) == "Pizza, Fast")
+        #expect(OpenClawQuestionCard.optionAccessibilityLabel(QuestionOption(label: "Tacos")) == "Tacos")
+        #expect(OpenClawQuestionCard.optionAccessibilityLabel(
+            QuestionOption(label: "Soup", description: "  ")) == "Soup")
+    }
+
     @Test func `question card single select and other are exclusive`() {
         let model = OpenClawQuestionCardModel(record: questionRecord())
         model.toggleOption(questionID: "meal", value: "Pizza")

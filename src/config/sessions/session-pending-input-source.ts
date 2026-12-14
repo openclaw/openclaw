@@ -120,7 +120,6 @@ export function hasRegisteredRunInput(
   );
 }
 
-/** A successor can claim a yielded session's writer before consuming its own input. */
 export async function readQueuedWriterInputForYieldedSession(
   scope: Omit<PendingInputScope, "sessionId">,
   entry: InternalSessionEntry,
@@ -151,7 +150,6 @@ export async function readQueuedWriterInputForYieldedSession(
   );
 }
 
-/** Read one admitted source for explicit retry comparison; this never authorizes replay. */
 export function readSessionSubmittedInput(
   scope: PendingInputScope,
   idempotencyKey: string,
@@ -194,7 +192,6 @@ export async function readSessionSubmittedInput(
         ? {
             message,
             ...(snapshot.completion ? { completion: snapshot.completion } : {}),
-            // A consumed receipt still supplies the original request, not its aggregate transcript.
             source: pending ? ("pending" as const) : ("transcript" as const),
             ...(pending && pending.consumed_event_id == null
               ? { state: pending.state, endCause: readSessionPendingInputEndCause(pending) }

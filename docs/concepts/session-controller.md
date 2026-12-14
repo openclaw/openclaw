@@ -234,7 +234,7 @@ table:
 
 | Source                                                         | Active run                         | Waiting inputs of the session                                               | Controlled subagents                                        | Abort cutoff                            | `command:stop` hook |
 | -------------------------------------------------------------- | ---------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------- | ------------------- |
-| `channel-user` (fast path, `/stop`, bare stop word)            | Abort                              | Cancel all                                                                  | Stop                                                        | Record when the message has an identity | Fire once           |
+| `channel-user` (fast path, `/stop`)                            | Abort                              | Cancel all                                                                  | Stop                                                        | Record when the message has an identity | Fire once           |
 | `client-session` (`chat.abort`/`sessions.abort`/`/acp cancel`) | Abort                              | Cancel all; key-only `sessions.abort` keeps them unless `clearQueued: true` | Stop the stopped runs' children; `sessions.abort` stops all | Skip                                    | Fire once           |
 | `client-run` (client abort with one run ID)                    | Abort only when that run is active | Cancel only that input if queued                                            | Stop that turn's subagents                                  | Skip                                    | Fire once           |
 | `talk` (key-only Talk voice cancel)                            | Abort                              | Keep                                                                        | Stop that turn's subagents                                  | Skip                                    | Fire once           |
@@ -243,6 +243,9 @@ table:
 | `restart`                                                      | Abort after root marker            | Retain accepted user inputs                                                 | Stop quietly                                                | Skip                                    | No                  |
 | `operator-revocation`                                          | Abort                              | Cancel selected pending inputs                                              | Keep                                                        | Skip                                    | No                  |
 | `watchdog`, `supersede`                                        | Abort                              | Keep                                                                        | Keep                                                        | Skip                                    | No                  |
+
+For user and client Stop requests, the cascade follows hidden subagents only.
+An interactive child chat and its helpers keep running unless targeted directly.
 
 A Stop that targets a subagent session with no running turn, but with a paused
 (`sessions_yield`) or queued registry row, kills that exact row. The kill retires

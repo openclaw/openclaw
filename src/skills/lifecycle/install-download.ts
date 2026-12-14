@@ -16,8 +16,6 @@ import type { SkillInstallSpec } from "../types.js";
 import { formatInstallFailureMessage } from "./install-output.js";
 import type { SkillInstallResult } from "./install-types.js";
 
-// Skill downloads share ClawHub and marketplace's 256 MiB artifact ceiling;
-// changing this limit is a supported-artifact compatibility decision.
 const MAX_SKILL_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 
 function resolveDownloadTargetDir(skillKey: string, spec: SkillInstallSpec): string {
@@ -27,7 +25,6 @@ function resolveDownloadTargetDir(skillKey: string, spec: SkillInstallSpec): str
     return root;
   }
 
-  // Treat non-absolute paths as relative to the per-skill tools root.
   const resolved =
     raw.startsWith("~") || path.isAbsolute(raw) || isWindowsDrivePath(raw)
       ? resolveUserPath(raw)
@@ -82,7 +79,6 @@ function parseSkillInstallFileName(header: string | null): string | undefined {
       }
     }
   }
-  // An empty extended filename still overrides filename; the caller then uses the URL.
   return (extended ?? filename) || undefined;
 }
 
@@ -150,7 +146,6 @@ export async function installDownloadSpec(params: {
       boundaryLabel: "skill tools directory",
     });
     canonicalRoot = await fs.promises.realpath(root);
-    // Bind root identity before fetching so a concurrent replacement cannot redirect publication.
     pinnedRoot = await fsRoot(canonicalRoot);
 
     const requestedTargetDir = resolveDownloadTargetDir(skillKey, spec);
@@ -188,7 +183,6 @@ export async function installDownloadSpec(params: {
           const downloadFileName = parseSkillInstallFileName(
             response.headers.get("content-disposition"),
           );
-          // Encoded Content-Length measures wire bytes, not the decoded stream we cap.
           const contentEncoding = normalizeOptionalLowercaseString(
             response.headers.get("content-encoding"),
           );
@@ -204,7 +198,6 @@ export async function installDownloadSpec(params: {
           const body = response.body;
           let downloadedBytes = 0;
           async function* chunks() {
-            // Delay reader acquisition until path admission; the fetch guard owns cancellation.
             for await (const chunk of body.values({ preventCancel: true })) {
               downloadedBytes += chunk.byteLength;
               yield chunk;
@@ -285,7 +278,6 @@ export async function installDownloadSpec(params: {
         timeoutMs,
       });
       if (extractResult.code === 0) {
-        // Extraction never reopens the published archive or trusts its mutable destination path.
         const targetRelativePath = path.relative(canonicalRoot, targetDir);
         if (targetRelativePath) {
           await pinnedRoot.mkdir(targetRelativePath);

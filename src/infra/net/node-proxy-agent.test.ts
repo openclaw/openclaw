@@ -23,7 +23,6 @@ describe("createNodeProxyAgent", () => {
   let previousEnv: NodeJS.ProcessEnv;
   beforeEach(() => {
     previousEnv = process.env;
-    // Avoid Bun's native fetch proxy cache by replacing, rather than mutating, the real env.
     process.env = { ...previousEnv };
     for (const key of ["http_proxy", "https_proxy", "all_proxy", "no_proxy"]) {
       delete process.env[key];

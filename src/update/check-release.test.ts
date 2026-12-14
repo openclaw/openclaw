@@ -56,7 +56,6 @@ it.each([
     }
     const file = path.join(root, "state", "openclaw.sqlite");
     const db = openNodeSqliteDatabase(file);
-    // An older store need not have any current tables for metadata discovery.
     db.exec(`PRAGMA journal_mode = ${journalMode}`);
     db.exec("PRAGMA user_version=1");
     db.close();
@@ -70,7 +69,6 @@ it.each([
     expect(await fs.readFile(configPath)).toEqual(configBefore);
     const filesAfter = listDirectoryTreeStrictSync(root);
     if (journalMode === "WAL") {
-      // Reading a stopped WAL database initializes SQLite's coordination sidecars.
       expect((await fs.stat(`${file}-wal`)).size).toBe(0);
       expect(
         filesAfter.filter(
@@ -102,7 +100,6 @@ it.runIf(process.platform === "linux")(
 );
 
 it("accepts a config whose agents section has no entries, like every other config reader", async () => {
-  // `openclaw models set` on a fresh profile writes this shape; loading adds the implicit `main`.
   await fs.writeFile(
     configPath,
     JSON.stringify({ agents: { defaults: { model: { primary: "openai/gpt-5.5" } } } }),

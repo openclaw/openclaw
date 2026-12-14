@@ -126,11 +126,6 @@ function preferenceResult(user: WebPushNotificationPreferences) {
   };
 }
 
-/**
- * Settles with the preferences published by the next completed read. The lazy runtime import
- * crosses the Vitest worker's module-fetch boundary, so its latency follows runner load; await
- * the publication instead of polling against a wall-clock budget.
- */
 function nextPreferencesPublication(
   capability: ReturnType<typeof createWebPushCapability>,
   signal: AbortSignal,
@@ -471,21 +466,26 @@ describe("web push Gateway reconciliation", () => {
     capability.dispose();
   });
 
-  it("makes actions unavailable when the lazy runtime fails to load", async () => {
+  it("makes actions unavailable when the lazy runtime fails to load", async ({ signal }) => {
     // mock-isolation: Reject the lazy import before any real Web Push runtime can execute.
     vi.doMock("./web-push.runtime.ts", () => {
       throw new Error("Web Push runtime unavailable");
     });
 
     const capability = createWebPushCapability(gatewayHarness().gateway);
+    const unavailable = createDeferred();
+    const stop = capability.subscribe(() => {
+      if (capability.snapshot.read) {
+        unavailable.resolve();
+      }
+    });
     try {
-      await vi.waitFor(() =>
-        expect(capability.snapshot).toMatchObject({
-          supported: false,
-          permission: "unsupported",
-          subscription: "unknown",
-        }),
-      );
+      await withinTest(unavailable.promise, signal).finally(stop);
+      expect(capability.snapshot).toMatchObject({
+        supported: false,
+        permission: "unsupported",
+        subscription: "unknown",
+      });
       await expect(capability.snapshot.read).rejects.toMatchObject({
         cause: { message: "Web Push runtime unavailable" },
       });
@@ -518,7 +518,6 @@ describe("web push Gateway reconciliation", () => {
       connectionBootstrap: coordinator,
     });
 
-    // The read receipt publishes synchronously before the coordinator admits the task.
     const scheduled = createDeferred();
     capability.subscribe(() => {
       if (capability.snapshot.read) {

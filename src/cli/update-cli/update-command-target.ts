@@ -93,7 +93,6 @@ export async function resolveUpdateCommandTarget(
         controlPlaneUpdateSentinelMeta,
         timeoutMs,
       } = prepared;
-      // Initialization and confirmations can outlive the earlier admission snapshot.
       const pkgOwnership = createSystemPackageOwnershipInspection(updateStepTimeoutMs);
       await pkgOwnership.assertUnowned(discoveredRoot);
       let { devTarget, servicePlan: managedServicePlan } = prepared;
@@ -134,7 +133,6 @@ export async function resolveUpdateCommandTarget(
         if (malformedConfig) {
           return updateInstallKind === "git" ? "git" : "unknown";
         }
-        // Policy/config refusals can precede target preparation. Inspect their owner too.
         return updateInstallKind === "git"
           ? "git"
           : packageManager ||
@@ -152,7 +150,6 @@ export async function resolveUpdateCommandTarget(
           root,
           serviceRoot: managedServiceRoot,
           installKind: updateInstallKind,
-          // Config failures refuse before manager probes; retain the known install kind.
           mode:
             reason === "invalid-config" || reason === "config-read-failed"
               ? packageManager
@@ -261,10 +258,6 @@ export async function resolveUpdateCommandTarget(
         await refuseUpdate("unsupported_git_channel");
         return undefined;
       }
-      // An effective dev channel (stored or explicit) selects the git flow — the
-      // documented dev contract is a git checkout. Exception: --tag is a one-run
-      // package-target override, so it keeps a stored-dev package install on the
-      // package path; only an explicitly requested dev channel outranks it.
       const explicitTag = normalizeTag(opts.tag);
       const switchToGit =
         installKind !== "git" &&
@@ -356,8 +349,6 @@ export async function resolveUpdateCommandTarget(
             : managedServiceNodeRunner;
       }
 
-      // Read-only native/root admission is complete. Own interruption settlement
-      // before metadata can block, but defer mutable housekeeping until target admission.
       if (updateInstallKind === "package" && !switchToPackage && !opts.dryRun) {
         await admitUpdatePackageRoot(executor, root, managedServiceRoot, opts.run);
       }
@@ -431,7 +422,6 @@ export async function resolveUpdateCommandTarget(
             });
             packageInstallEnv = await createGlobalInstallEnv(undefined, packageInstallTarget);
             if (packageUpdateNodeRunner) {
-              // Candidate staging runs npm lifecycle scripts before the runtime preflight rebinds PATH.
               packageInstallEnv = withNodeRuntimePath(packageInstallEnv, packageUpdateNodeRunner);
             }
             if (packageInstallTarget.manager === "npm" && !previewFrontend) {
@@ -549,7 +539,6 @@ export async function resolveUpdateCommandTarget(
               );
               return undefined;
             }
-            // A package-spec override may select a different artifact or a mutable tag.
             if (packageSpec(targetVersion) !== `${DEFAULT_PACKAGE_NAME}@${targetVersion}`) {
               targetMetadata = undefined;
             }
@@ -575,15 +564,10 @@ export async function resolveUpdateCommandTarget(
             }
             packageTargetSchemaVersions = targetMetadata.schemaVersions;
             packageUnpackedSize = targetMetadata.unpackedSize;
-            // Keep the selected version and its metadata together when a dist-tag moves.
             packageRuntimeTarget = {
               version: targetVersion,
               nodeEngine: targetMetadata.nodeEngine,
             };
-            // Always install the exact inspected version: a dist-tag can move between
-            // this lookup and the install, and an uninspected version would bypass
-            // the schema and runtime decisions made here. Missing schema metadata
-            // only means the schema preflight cannot run (legacy target).
             if (canResolveRegistryVersionForPackageTarget(tag)) {
               packageInstallSpec = packageSpec(targetVersion);
             }
@@ -611,7 +595,6 @@ export async function resolveUpdateCommandTarget(
         canResolveRegistryVersionForPackageTarget(packageInstallSpec ?? tag) &&
         packageRuntimeTarget?.nodeEngine
       ) {
-        // Candidate admission can stage before the activation runtime check.
         const runtime = await resolvePackageRuntimePreflight({
           engineOnly: true,
           channel,
@@ -666,7 +649,6 @@ export async function resolveUpdateCommandTarget(
         return undefined;
       }
 
-      // Only package targets read dist.unpackedSize; registries without it skip this check.
       if (!opts.dryRun && !packageAlreadyCurrent && packageUnpackedSize) {
         const diskShortfall = describePackageStagingShortfall(
           packageInstallTarget?.packageRoot ? path.dirname(packageInstallTarget.packageRoot) : root,

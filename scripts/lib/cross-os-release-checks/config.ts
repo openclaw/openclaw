@@ -185,7 +185,6 @@ const RELEASE_SMOKE_PLUGIN_ALLOWLIST_BASE = [
   "talk-voice",
 ];
 
-// Yield between awaited commands so failed setup does not inspect later configuration.
 export function* buildReleaseModelConfigCommands(providerMeta: ProviderConfig) {
   yield ["models", "set", providerMeta.model];
   if (typeof providerMeta.baseUrl === "string" || typeof providerMeta.timeoutSeconds === "number") {
@@ -232,8 +231,6 @@ export const CROSS_OS_GATEWAY_STATUS_COMMAND_TIMEOUT_MS =
 export const CROSS_OS_GATEWAY_READY_TIMEOUT_MS = 3 * 60_000;
 export const CROSS_OS_WINDOWS_GATEWAY_READY_TIMEOUT_MS = 5 * 60_000;
 export function managedGatewayStartupCommandTimeoutMs(platform = process.platform) {
-  // Start and restart both wait for readiness. Share the existing bounded release
-  // startup allowance, including service-manager overhead, across both commands.
   return gatewayReadyDeadlineMs(platform) + 60_000;
 }
 const CROSS_OS_RELEASE_SMOKE_TOOLS_PROFILE = "minimal";
@@ -512,9 +509,6 @@ function buildPackagedUpgradeUpdateEnv(
     updateEnv.OPENCLAW_UPDATE_PACKAGE_SPEC = candidateUrl;
   } else {
     updateEnv.OPENCLAW_UPDATE_PACKAGE_SPEC = "openclaw";
-    // The shipped updater requires the bare package name to admit the loopback
-    // registry. Select its candidate tag only for the update process so a
-    // baseline specified as openclaw@latest still installs the published tag.
     updateEnv.NPM_CONFIG_TAG = "extended-stable";
   }
   return updateEnv;
@@ -591,13 +585,6 @@ export function resolvePackagedUpgradeTimeouts(
   if (platform !== "win32") {
     return { stepTimeoutSeconds: 1200, wrapperTimeoutMs: 20 * 60_000 };
   }
-  // The baseline updater treats --timeout as its whole activation budget, and
-  // hosted Windows candidate updates take ~17–19 minutes even after a fast
-  // baseline install. Floor at the 20-minute non-Windows budget and scale 1.5x
-  // the measured install up to the updater's 30-minute default
-  // (DEFAULT_UPDATE_STEP_TIMEOUT_MS). The updater installs and rehearses; give
-  // both steps their full budget plus two minutes for shutdown/reporting
-  // (wrapper floor 42m, ceiling 62m).
   const measuredSeconds = Number.isFinite(baselineInstallDurationMs)
     ? Math.ceil((baselineInstallDurationMs * 1.5) / 1000)
     : 0;
@@ -671,7 +658,6 @@ export function isRecoverableWindowsPackagedUpgradeTimeoutError(
   if (platform !== "win32") {
     return false;
   }
-  // Child diagnostics can mention another command; only the runner's headline identifies this one.
   const message = (error instanceof Error ? error.message : String(error)).split("\n", 1)[0] ?? "";
   return (
     /\bCommand timed out:/u.test(message) &&
@@ -692,7 +678,6 @@ export function isRecoverableWindowsPackagedUpgradeUnsettledExit(
   return (
     platform === "win32" &&
     result.exitCode === 13 &&
-    // The shipped defect exits before emitting any JSON or switching the install.
     result.stdout.trim() === "" &&
     /\bWarning: Detected unsettled top-level await\b/u.test(result.stderr) &&
     compareReleaseVersions(baselineVersion, "2026.9.7") === -1 &&

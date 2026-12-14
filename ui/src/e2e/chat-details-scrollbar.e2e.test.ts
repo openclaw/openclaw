@@ -9,7 +9,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Details transcript scrollbar",
-  // Chromium headless otherwise hides the scrollbar this scenario exercises.
   browserLaunchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
 });
 const sessionKey = "agent:main:main";
@@ -106,7 +105,6 @@ async function captureDetailsMotion(
     await trigger.click();
   }
   if (input === "reversed") {
-    // Reverse a moving surface, including floating Details without a reserved column.
     await page.evaluate(async () => {
       const frames = window.detailsMotionProbe!.frames;
       for (let attempt = 0; attempt < 120; attempt += 1) {
@@ -152,8 +150,6 @@ function expectSteadyDetailsMotion(frames: DetailsMotionFrame[]) {
   expect(last.detailsDisplay === "none").toBe(!last.open);
   const widths = frames.map((frame) => frame.threadWidth);
   expect(Math.max(...widths) - Math.min(...widths), "threadWidth").toBeLessThan(1);
-  // Offscreen measurements may compensate scrollTop while preserving this visible anchor.
-  // Match the anchor owner's inclusive one-pixel settling tolerance.
   const anchors = frames.map((frame) => frame.anchorTop);
   expect(Math.max(...anchors) - Math.min(...anchors), "anchorTop").toBeLessThanOrEqual(1);
   for (const [left, right] of [
@@ -264,7 +260,6 @@ suite.define(() => {
         const initial = await geometry(page);
         expect(initial.thread.right).toBeCloseTo(initial.frame.right, 0);
         expect(initial.frame.right - initial.details.right).toBe(13);
-        // A wider box alone is insufficient if an ancestor still clips its scrollbar.
         expect(
           await thread.evaluate((element) => {
             const box = element.getBoundingClientRect();

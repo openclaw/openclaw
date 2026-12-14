@@ -154,7 +154,6 @@ it.each(["not-needed", "not-attempted", "succeeded", "failed"] as const)(
       }),
     );
     expect(action).toContain("installed Gateway is healthy");
-    // `gateway stop` refuses a non-interactive shell without --force; repair names the same command.
     expect(action).toContain(
       "stop the Gateway through its service owner first (`openclaw gateway stop --force` for the managed service), then run `openclaw update repair`",
     );
@@ -310,7 +309,6 @@ it.each(["stopped", "unsettled", "starting"])(
   },
 );
 
-// Each outcome renders what was observed when the failure was reported and one command.
 it.each([
   {
     observed: "running candidate",

@@ -217,7 +217,6 @@ it("bounds view and suggest roles by the invitation ceiling only in member sessi
         };
         const uncapped = { sessions: { others }, scopes: [scope] };
         const capped = { sessions: { others, maxInvitedAccess: "send" as const }, scopes: [scope] };
-        // Outside member sessions the role-wide access is unchanged.
         expect(
           resolveSessionMemberAccess({ ...facts, policy: capped, member: { present: false } }),
         ).toEqual(

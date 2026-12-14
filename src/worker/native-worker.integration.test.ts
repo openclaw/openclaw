@@ -32,14 +32,12 @@ import {
   type WorkerProcessTestExit,
 } from "./worker-process.test-support.js";
 
-// External proxy auth is opaque, even when it resembles another process's sentinel.
 const LOCAL_KEY = "oc-sent-v2." + "A".repeat(48) + ".end";
 const MODEL = { provider: "openai", model: "local-worker-model" };
 const servers: Server[] = [];
 let gateway: ComposedGatewayHarness | undefined;
 let activeTestSignal: AbortSignal;
 
-// Join child/transport lifetimes before the shared tracker removes their homes.
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async ({ signal }) => {
     try {
@@ -178,7 +176,6 @@ function addSiblingModel(startup: NativeInferenceStartup) {
   startup.credentials[`${MODEL.provider}/other-worker-model`] = "synthetic-other-worker-key";
 }
 
-// The shared real-service fixture uses Unix-domain admission, not a fake hello/commit ack.
 describe.skipIf(process.platform === "win32")(
   "native inference through an actual worker process",
   () => {
@@ -203,7 +200,6 @@ describe.skipIf(process.platform === "win32")(
           void text(request)
             .then((body) => {
               requests.push(body);
-              // The Responses client retries an item conflict using rebuilt history.
               if (requests.length === 2) {
                 response
                   .writeHead(400, { "content-type": "application/json" })
@@ -429,7 +425,6 @@ describe.skipIf(process.platform === "win32")(
               "synthetic-outage-replacement",
               "replacement-outage-run",
             );
-            // Prove disconnection before reopening admission or stopping the child.
             await withinTest(provider.disconnected, activeTestSignal);
             expect(owner().admissions).toHaveLength(admitted);
             expect(provider.requests).toHaveLength(1);

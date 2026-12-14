@@ -1,9 +1,4 @@
-/* Rosé palette; selected by index.html and app/theme.ts. */
-
 :root[data-theme="rose"] {
-  /*
-   * Accent — dried rose and gold on deep plum-grey.
-   */
   --ring: #ebbcba;
   --accent: #ebbcba;
   --accent-hover: #f2d0ce;
@@ -54,9 +49,6 @@
 }
 
 :root[data-theme="rose-light"] {
-  /*
-   * Accent — deep rose on lightly tinted paper.
-   */
   --ring: #9c4f66;
   --accent: #9c4f66;
   --accent-hover: #864156;

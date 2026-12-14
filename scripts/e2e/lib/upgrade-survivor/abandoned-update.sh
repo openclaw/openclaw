@@ -16,7 +16,7 @@ record_abandoned_update_repair() {
     "$ARTIFACT_ROOT/$prefix-service-after.json"
 }
 
-# Uses the published updater and the survivor's real Gateway/systemd fixture.
+
 run_abandoned_update_survivor() {
   if { [ "$baseline_version" != "2026.9.4" ] && [ "$baseline_version" != "2026.9.3" ]; } || [ "$UPDATE_RESTART_MODE" != "auto-auth" ]; then
     echo "abandoned-update requires baseline openclaw@2026.9.4 or openclaw@2026.9.3 and auto-auth service mode" >&2
@@ -35,7 +35,7 @@ run_abandoned_update_survivor() {
   phase resolve-candidate resolve_candidate_version
   phase package-identities node "$helper" packages "$CANDIDATE_SPEC" "$(package_root)" "$ARTIFACT_ROOT"
   phase prepare-update-restart-probe prepare_update_restart_probe
-  # The shipped ledger table is first-use-only, so let its own CLI create it.
+
   local preview_args=(update --dry-run --yes --no-restart --tag "$(candidate_update_spec)" --json)
   if candidate_requires_stable_channel "$candidate_version"; then
     preview_args+=(--channel stable)
@@ -47,22 +47,22 @@ run_abandoned_update_survivor() {
     echo "ledger-only survivor unexpectedly needs post-core repair" >&2
     return 1
   fi
-  # This setup occurs before the repair boundary. Only the candidate serves its new bytes.
+
   phase start-candidate-service run_update_restart_probe_gateway install 18789 "$COMMAND_TIMEOUT"
   phase gateway-probes check_gateway_probes
   phase gateway-status check_gateway_status
-  # Current published update drivers supersede inactive admissions themselves.
-  # Seed repair's legacy input after that separate shipped-parent upgrade completes.
+
+
   phase seed-abandoned-run node "$helper" seed "$OPENCLAW_STATE_DIR" "$ARTIFACT_ROOT"
   phase assert-no-automatic-recovery node "$helper" preserved "$OPENCLAW_STATE_DIR" "$ARTIFACT_ROOT"
   record_abandoned_update_repair repair "$REPAIR_JSON" "$ARTIFACT_ROOT/repair.err" update-status
-  # Save both outcomes before assertions so the same fixture retains the origin/main refusal.
+
   phase assert-ledger-recovery node "$helper" recovered "$OPENCLAW_STATE_DIR" "$ARTIFACT_ROOT"
   phase repaired-gateway-probes check_gateway_probes
   phase repaired-gateway-status check_gateway_status
 
   phase seed-post-core-run node "$helper" seed-post-core "$OPENCLAW_STATE_DIR" "$ARTIFACT_ROOT"
-  # Keep the full-repair outcome in the diagnostic owner's retained filenames.
+
   record_abandoned_update_repair full-repair "$ARTIFACT_ROOT/recovery-update.json" \
     "$ARTIFACT_ROOT/recovery-update.err" full-repair-status
   phase assert-post-core-recovery node "$helper" recovered-post-core "$OPENCLAW_STATE_DIR" "$ARTIFACT_ROOT"

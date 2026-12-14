@@ -410,7 +410,6 @@ export function resolveSessionMutationAuthorization(
     authorizesAgentRun,
     preparedPolicy,
   });
-  // Reentrant source assertions must consume the committing facts, not an older publication.
   let committingFacts: PreparedSessionSharingTargetFacts | undefined;
   const assertTargetCurrent = (
     targetRef: SessionMutationTarget,
@@ -422,7 +421,6 @@ export function resolveSessionMutationAuthorization(
     bindSessionIdentity = true,
   ): void => {
     const prepared = committingFacts ?? supplied;
-    // A prepared consuming frame already owns the current source facts.
     if (!prepared && !consuming.sharing && params.preparedTargets) {
       const retained = findPreparedSharingTarget(params, targetRef);
       if (!retained) {
@@ -484,7 +482,6 @@ export function resolveSessionMutationAuthorization(
                 throw targetChanged(targetRef.sessionKey);
               })();
     params.assertPrincipalTargetCurrent?.(current);
-    // Ensure may mint an absent row/id, never replace an admitted session.
     const ensuredTarget =
       talkSessionTarget && authorizesAgentRun && expected?.sessionId === null && ensuredSessionId
         ? {
@@ -534,10 +531,8 @@ export function resolveSessionMutationAuthorization(
       throw targetChanged(targetRef.sessionKey);
     }
     if (!bindSessionIdentity) {
-      // Admitted work keeps its permissions; target, store and lifecycle fences above stay live.
       return;
     }
-    // Fresh input revalidates authority; unchanged facts retain the prepared policy.
     const policyConfig = params.context.getCommittedRuntimeConfig?.() ?? currentCfg;
     const policy = preparedPolicy(policyConfig, prepared?.members, prepared?.memberAccess);
     const ownershipError = authorizeOwnSessionMutation({
@@ -781,7 +776,6 @@ export function resolveSessionMutationAuthorization(
   bindSessionMutationSharingReader(authorization, params, authorizedTargets);
   authorization.admittedInputAuthority = createSessionSharingInputAuthority(
     params,
-    // Input custody requires full transaction facts; admission can use committed projections.
     {
       ...authorization,
       withCurrent:

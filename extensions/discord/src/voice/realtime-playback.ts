@@ -32,7 +32,6 @@ const DISCORD_REALTIME_MAX_RETAINED_RESPONSES = 32;
 const DISCORD_REALTIME_MAX_RETAINED_EXACT_SPEECH_BYTES = 32 * 1024;
 const DISCORD_REALTIME_WAKE_ACKS = ["Yeah.", "Mm-hmm.", "Got it.", "One sec."];
 const DISCORD_RAW_PCM_FRAME_BYTES = 3_840;
-// Discord consumes one frame every 20 ms; cap retained-ahead PCM at two minutes.
 const DISCORD_REALTIME_MAX_PENDING_OUTPUT_BYTES = DISCORD_RAW_PCM_FRAME_BYTES * 6_000;
 
 type DiscordRealtimeVoiceConfig = NonNullable<DiscordAccountConfig["voice"]>["realtime"];
@@ -106,7 +105,6 @@ export class DiscordRealtimePlayback<TState> {
     });
   }
 
-  /** Only continuous provider media uses this generation-scoped, PCM24k mono port. */
   createOutputAudioPort(enabled = true): RealtimeVoiceAudioOutputPort {
     this.directOutput?.close();
     const { port1, port2 } = new MessageChannel();
@@ -214,8 +212,6 @@ export class DiscordRealtimePlayback<TState> {
       );
       return false;
     }
-    // A native handler may decline short audio as echo. Providers without one
-    // still need local interruption when another speaker owns the incoming audio.
     const clearGeneration = this.outputClearGeneration;
     const bridge = this.params.bridge();
     const outputs = Array.from(this.outputs);
@@ -249,7 +245,6 @@ export class DiscordRealtimePlayback<TState> {
   }
 
   hasInterruptibleOutputAudio(): boolean {
-    // Installed providers without playback snapshots retain the scalar clock contract.
     this.params.bridge()?.setMediaTimestamp(this.outputAudioMs());
     return this.isOutputAudioActive();
   }
@@ -258,8 +253,6 @@ export class DiscordRealtimePlayback<TState> {
     const items = new Set<RealtimeVoicePlaybackItem>();
     for (const output of this.outputs) {
       const outputItems = output.playbackItems();
-      // A starved item precedes later items in its response, even after its
-      // resource closes. Older completed responses still keep their queue position.
       if (outputItems.some((item) => this.generatingItems.get(item.itemId) === item)) {
         for (const item of this.generatingItems.values()) {
           items.add(item);
@@ -269,8 +262,6 @@ export class DiscordRealtimePlayback<TState> {
         items.add(item);
       }
     }
-    // Starvation can close a resource before its native response finishes. The
-    // response retains consumed offsets until later PCM resumes or generation ends.
     for (const item of this.generatingItems.values()) {
       items.add(item);
     }
@@ -278,7 +269,6 @@ export class DiscordRealtimePlayback<TState> {
   }
 
   beginResponse(): void {
-    // Own a response before PCM arrives without reopening already cancelled output.
     if (this.responseAudio === "completed") {
       this.responseAudio = "accepting";
     }
@@ -300,7 +290,6 @@ export class DiscordRealtimePlayback<TState> {
     const audible =
       !this.isContinuousOutput() ||
       isRealtimeVoiceAudioAudible(realtimePcm24kMono, REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ);
-    // Once speech opens an output, preserve quiet PCM until that output retires.
     if (!audible && !this.generatingOutput) {
       return;
     }
@@ -343,7 +332,6 @@ export class DiscordRealtimePlayback<TState> {
         this.generatingItems.set(metadata.itemId, item);
       }
     }
-    // Observers may interrupt synchronously; publish ownership before notifying them.
     const onAccepted = () => this.params.harness.recordOutputAudio(realtimePcm24kMono, activity);
     if (!output.append(realtimePcm24kMono, audible, item, onAccepted)) {
       this.generatingOutput = undefined;
@@ -363,7 +351,6 @@ export class DiscordRealtimePlayback<TState> {
     this.generatingItems.clear();
     const outputs = Array.from(this.outputs);
     this.outputs.clear();
-    // Retire all source ownership and queued requests before stopping its player.
     for (const output of outputs.toReversed()) {
       output.close(reason);
     }
@@ -381,7 +368,6 @@ export class DiscordRealtimePlayback<TState> {
   handleResponseDone(outcome: {
     status: "completed" | "cancelled" | "failed" | "incomplete";
   }): void {
-    // A port round trip drains preceding PCM and also settles a response with no audio.
     if (this.directOutput && outcome.status === "completed") {
       const marker = this.params.entry.audio.allocateId();
       this.pendingDirectCompletion = marker;
@@ -392,7 +378,6 @@ export class DiscordRealtimePlayback<TState> {
     this.generatingOutput = undefined;
     this.generatingItems.clear();
     this.responseAudio = "completed";
-    // Generation ends before queued playback. Only this response may end its stream.
     output?.finish(outcome.status, outcome.status === "completed");
     this.completeExactSpeechResponse();
   }
@@ -415,7 +400,6 @@ export class DiscordRealtimePlayback<TState> {
     }
   }
 
-  /** Accept completed consult ownership without starting provider work during transport cleanup. */
   private retainExactSpeechMessage(text: string): boolean {
     if (!text.trim()) {
       return false;
@@ -431,8 +415,6 @@ export class DiscordRealtimePlayback<TState> {
       retainedMessages >= DISCORD_REALTIME_MAX_RETAINED_RESPONSES ||
       retainedBytes + incomingBytes > DISCORD_REALTIME_MAX_RETAINED_EXACT_SPEECH_BYTES
     ) {
-      // Completed speech cannot be silently dropped. Overflow terminally retires
-      // this session before late provider or playback events can drain stale work.
       this.stopAfterPlaybackFailure(
         "exact-speech-overflow",
         new Error(
@@ -503,13 +485,10 @@ export class DiscordRealtimePlayback<TState> {
   private cancelForControl(): void {
     this.queuedExactSpeechMessages = [];
     this.retireExactSpeech();
-    // Idle providers may retain their last audio item; forcing interruption can truncate it.
     if (this.responseAudio === "completed" && !this.isOutputAudioActive()) {
       return;
     }
     if (this.isContinuousOutput()) {
-      // Explicit room control clears local speech; it is not a microphone barge-in
-      // or an unsupported provider truncate/cancel request.
       this.params.harness.flushOutput(() => this.clearOutputAudio("active-run-control"));
       return;
     }
@@ -555,7 +534,6 @@ export class DiscordRealtimePlayback<TState> {
     if (speech.status !== "active") {
       return;
     }
-    // Retirement races the worker start atomically, not its queued notification to main.
     const directStarted =
       speech.direct &&
       Atomics.exchange(speech.direct.clock, DISCORD_CONTINUOUS_EXACT_SPEECH, 0n) ===
@@ -613,7 +591,6 @@ export class DiscordRealtimePlayback<TState> {
           }
         }
         if (this.outputs.size === 0) {
-          // A retiring resource may already have handed generation to a successor.
           if (reason === "player-idle" && this.isContinuousOutput()) {
             this.responseAudio = "completed";
             this.generatingItems.clear();

@@ -237,7 +237,6 @@ it("routes a streaming tool call to the Particle endpoint with bearer auth and p
 });
 
 it("lists the account's models, folding Particle-1's listed id onto its catalog row", async () => {
-  // Shape of GET https://api.particle.ai/v1/models (2026-10-30): prefixed ids, each listed twice.
   const listed = [
     "deepseek-ai/deepseek-v41-flash-1017",
     "particle-ai/particle-1",

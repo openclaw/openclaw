@@ -27,6 +27,20 @@ function resolveBilling(overrides: Partial<Parameters<typeof resolveModelRoutes>
 }
 
 describe("OpenAI model route contract", () => {
+  it("routes GPT-6.3 Astra through Codex with ChatGPT or an API key before discovery", () => {
+    const runtimePolicy = { compatibleIds: expect.arrayContaining(["codex"]) };
+    expect(resolveUnconfiguredModel("gpt-6.3-astra")).toMatchObject({
+      kind: "routes",
+      defaultRuntimeId: "codex",
+      preferredAuthRequirement: "subscription",
+      routes: [
+        { api: "openai-responses", authRequirement: "api-key", runtimePolicy },
+        { ...subscriptionRoute, runtimePolicy },
+      ],
+    });
+    expect(resolveUnconfiguredModel("gpt-6.3-astra-test").kind).toBe("indeterminate");
+  });
+
   it("preserves custom model spelling while matching built-in routes case-insensitively", () => {
     expect(normalizeOpenAIModelRouteId("  openai/Future-MODEL  ")).toBe("openai/Future-MODEL");
     expect(normalizeOpenAIModelRouteId("future-model")).toBe("future-model");

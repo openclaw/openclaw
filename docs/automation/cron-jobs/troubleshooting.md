@@ -13,6 +13,14 @@ A command ladder and the common failure shapes for scheduled jobs. Part of the [
 
 ## Troubleshooting
 
+### Creating an automation for another agent
+
+An automation created in chat must use the agent you are talking to, even if you
+are an administrator. To choose another agent, open **Automations**, create a new
+automation, and select that agent. You can also start a chat with that agent and
+ask there. Changing roles or retrying from another administrator’s chat does not
+change this restriction.
+
 ### Editing an automation from chat
 
 With automation access, you can edit any automation you own or created from any chat.

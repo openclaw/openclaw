@@ -70,7 +70,6 @@ export async function waitForQaTransportAccountReady(
               .join(", ")}`
           : `no ${params.channel} accounts reported`;
 
-      // Connected sockets can still be unauthenticated or identity-blocked.
       if (
         account?.running === true &&
         account.connected === true &&
@@ -434,7 +433,6 @@ export async function waitForQaTransportOutboundSequence(params: {
           ({ message }) =>
             message.accountId === params.accountId && message.direction === "outbound",
         );
-      // Failures belong to the account, even when a different conversation has a matching final.
       for (const { kind, message } of ownedEvents) {
         const failureReply =
           kind === "deleted" || message.deleted ? undefined : extractQaFailureReplyText(message);

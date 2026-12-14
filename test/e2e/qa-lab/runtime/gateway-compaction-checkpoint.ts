@@ -33,7 +33,6 @@ const SMALL_MODEL_REF = `mock-openai/${SMALL_MODEL_ID}`;
 const LARGE_MODEL_REF = `anthropic/${LARGE_MODEL_ID}`;
 const SMALL_WINDOW = 200_000;
 const TURN_TIMEOUT_MS = 180_000;
-/** ~25k estimated tokens per reply: a 200k window crosses its threshold every few turns. */
 const GROWTH_FILL_CHARS = 100_000;
 
 async function requireOwnedEnvironment() {
@@ -62,8 +61,6 @@ async function requireOwnedEnvironment() {
   return root;
 }
 
-// Deferred: OpenClaw modules may open state at import, so they load only after the
-// isolated child proves it owns every state path.
 async function loadRuntime() {
   const [qa, sessions, store, transcript, guards, evidence, writer, hostStore] = await Promise.all([
     import("../../../../extensions/qa-lab/api.js"),
@@ -100,7 +97,6 @@ type Turn = SentMessage & {
   requests: ProviderRequest[];
 };
 
-/** One QA Channel direct conversation: its own per-peer session and provider plan. */
 type Conversation = {
   caseId: string;
   sender: string;
@@ -146,7 +142,6 @@ async function resolveSession(harness: Harness, conversation: Conversation) {
 async function sendTurn(harness: Harness, conversation: Conversation, fillChars: number) {
   const n = conversation.sent.length + 1;
   const token = `ckpt-${conversation.caseId}-${n}`;
-  // Short enough that the instruction's 100-character index preview carries the token.
   const text = `${token} remember note ${n} exactly`;
   conversation.plan.currentToken = token;
   conversation.plan.fillChars = fillChars;
@@ -158,7 +153,6 @@ async function sendTurn(harness: Harness, conversation: Conversation, fillChars:
     text,
   });
   conversation.sent.push({ n, token, text });
-  // Rejects a runtime failure reply for this inbound.
   await harness.transport.waitForCompletedReply({
     inbound,
     gateway: harness.gateway,
@@ -233,7 +227,6 @@ function assertSummaryRequest(summary: ProviderRequest) {
   assert.equal(summary.serverCompaction, false, "Summary request carried server compaction");
 }
 
-/** Headings in order, the mock's whole checkpoint, and the exact user texts it indexed. */
 function assertCheckpointEntry(
   entry: string,
   summary: ProviderRequest,
@@ -260,7 +253,6 @@ function assertCheckpointEntry(
   return indexed.map((message) => message.n);
 }
 
-/** Sends growth turns until one makes a summary request; nothing may commit before it. */
 async function growUntilSummary(
   harness: Harness,
   conversation: Conversation,
@@ -341,7 +333,6 @@ async function mixedModels(harness: Harness, evidence: Record<string, unknown>) 
   const first = await sendTurn(harness, conversation, 1_000);
   assert.equal(ofKind(first, "agent")[0]?.model, SMALL_MODEL_ID);
   let onLarge = false;
-  // Alternate models: large-model turns grow history, small-model turns probe its threshold.
   const trigger = await growUntilSummary(harness, conversation, 0, 40, async () => {
     onLarge = !onLarge;
     await harness.gateway.call("sessions.patch", {
@@ -401,7 +392,6 @@ async function mixedModels(harness: Harness, evidence: Record<string, unknown>) 
 
 async function overflowRecovery(harness: Harness, evidence: Record<string, unknown>) {
   const conversation = openConversation(harness, "overflow");
-  // ~75k estimated tokens: compactable history well under the 170k threshold.
   for (let index = 0; index < 5; index += 1) {
     const turn = await sendTurn(harness, conversation, 60_000);
     assert.equal(ofKind(turn, "summary").length, 0, "Setup history crossed the threshold");
@@ -445,7 +435,6 @@ async function failedFirstSummary(
     "Warm failure was not followed by exactly one cold request",
   );
   summaries.forEach(assertSummaryRequest);
-  // A regeneration appends the rejection; the cold variant reuses the instruction unchanged.
   assert.equal(summaries[1]!.instruction, summaries[0]!.instruction);
   assert.ok(!summaries[1]!.instruction!.includes(CHECKPOINT_REGENERATION_MARKER));
   const agent = ofKind(turn, "agent");
@@ -496,7 +485,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
         assert.ok(small, "QA config omitted the mock-openai provider");
         return {
           ...config,
-          // Each QA Channel sender owns one session.
           session: { ...config.session, dmScope: "per-peer" },
           cron: { ...config.cron, enabled: false },
           memory: { ...config.memory, search: { ...config.memory?.search, enabled: false } },
@@ -506,7 +494,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
               ...providers,
               "mock-openai": {
                 ...small,
-                // The config was built for this Gateway alone; adjust its model in place.
                 models: small.models.map((model) =>
                   model.id === SMALL_MODEL_ID
                     ? Object.assign(model, { contextWindow: SMALL_WINDOW })
@@ -519,10 +506,7 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
             ...config.agents,
             defaults: {
               ...config.agents?.defaults,
-              // No fallback: every turn runs on the session's selected model.
               model: { primary: SMALL_MODEL_REF },
-              // Utility completions (an auto-selected Haiku on Anthropic turns) would add
-              // provider traffic outside the turn under test.
               utilityModel: "",
               compaction: { memoryFlush: { enabled: false } },
             },
@@ -587,7 +571,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
     await fs.writeFile(
       path.join(artifactBase, "channel-transcript.json"),
       `${JSON.stringify(
-        // Snapshot messages are clones; trim the large replies in place.
         state
           .getSnapshot()
           .messages.map((message) => Object.assign(message, { text: message.text.slice(0, 200) })),
@@ -718,8 +701,6 @@ async function launch(argv: string[]) {
   if (argv.includes("--isolated-child")) {
     return await runGatewayCompactionCheckpoint(argv);
   }
-  // The outer process imports only process tooling and owns the child's namespace
-  // until verified shutdown, as in gateway-compaction-abort.
   const { runManagedCommand } = await import("../../../../scripts/lib/managed-child-process.mts");
   const root = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-checkpoint-proof-")),

@@ -91,7 +91,6 @@ export async function takeChromeMcpLabeledScreenshot(
           await target.callTool(
             "evaluate_script",
             { pageId: target.pageId, function: fn, args: [documentUid, ...uids] },
-            // Once dispatched, label mutations must settle before their document is cleaned.
             { timeoutMs: params.timeoutMs },
           ),
         );
@@ -174,7 +173,6 @@ export async function takeChromeMcpLabeledScreenshot(
       );
     }
     for (const result of cleanup) {
-      // Navigation or frame removal already discarded that document's overlay.
       if (
         result.status === "rejected" &&
         !(result.reason instanceof ChromeMcpDocumentUnavailableError)

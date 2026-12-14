@@ -91,7 +91,6 @@ module.exports = {
 async function clearRuntimeState() {
   await resetPreparedModelRuntimeSnapshotsForTest();
   clearPluginLoaderCache();
-  // Detached cache retirement must release capture tokens before fixture state is removed.
   const { failures } = await waitForPluginCacheRetirement(true);
   if (failures.length > 0) {
     throw new AggregateError(failures, "Plugin cache retirement failed during test cleanup");
@@ -410,6 +409,83 @@ module.exports = { id: "harness-fixture", register() {} };`,
       expect(result).toEqual({ refsChecked: 1, refsTotal: 1, errors: [] });
     });
   });
+
+  it.each([
+    { modelId: "native-only", runtime: "pin-native", declinesRoute: false, errors: [] },
+    {
+      modelId: "native-only",
+      runtime: "pin-native",
+      declinesRoute: true,
+      errors: ["Unknown model: pin-alpha/native-only"],
+    },
+    {
+      modelId: "native-unlisted",
+      runtime: "pin-native",
+      declinesRoute: false,
+      errors: ["Unknown model: pin-alpha/native-unlisted"],
+    },
+    {
+      modelId: "native-only",
+      runtime: "openclaw",
+      declinesRoute: false,
+      errors: ["Unknown model: pin-alpha/native-only"],
+    },
+  ])(
+    "validates $modelId on $runtime (declines route: $declinesRoute)",
+    async ({ modelId, runtime, declinesRoute, errors }) => {
+      await withProviderFixtures(async ({ config, state }) => {
+        const id = "pin-native";
+        const plugin = writePlugin({
+          id,
+          dir: state.path("plugins", id),
+          body: `module.exports = {
+  id: ${JSON.stringify(id)},
+  register(api) {
+    api.registerAgentHarness({
+      id: ${JSON.stringify(id)},
+      label: ${JSON.stringify(id)},
+      authBootstrap: "harness",
+      supports: () => (${JSON.stringify(
+        declinesRoute
+          ? { supported: false, reason: "fixture route", fallbackRuntime: "openclaw" }
+          : { supported: true },
+      )}),
+      runAttempt: async () => ({ ok: false, error: "unused" }),
+      loadModelCatalog: async () => [
+        { id: "native-only", name: "Native only", provider: "pin-alpha", nativeRuntime: ${JSON.stringify(id)} },
+      ],
+    });
+  },
+};`,
+        });
+        writeFixtureJsonSync(path.join(plugin.dir, "openclaw.plugin.json"), {
+          id,
+          configSchema: { type: "object", additionalProperties: false, properties: {} },
+          activation: { onAgentHarnesses: [id] },
+        });
+        config.plugins!.allow!.push(id);
+        config.plugins!.load!.paths!.push(plugin.file);
+        config.plugins!.entries![id] = { enabled: true };
+        const ref = `pin-alpha/${modelId}`;
+        config.agents!.defaults!.model = { primary: ref };
+        config.agents!.defaults!.models = {
+          "pin-alpha/harness-anchor": { agentRuntime: { id } },
+          [ref]: { agentRuntime: { id: runtime } },
+        };
+
+        const result = await checkTouchedTextModelRefs({
+          config,
+          touchedPaths: [["agents", "defaults", "model", "primary"]],
+        });
+
+        expect(result).toEqual({
+          refsChecked: 1,
+          refsTotal: 1,
+          errors: errors.map((error) => expect.stringContaining(error)),
+        });
+      });
+    },
+  );
 
   it.each(["disabled", "denied", "not allowed"] as const)(
     "rejects a %s provider even when an ambient registry has its hook",

@@ -1,13 +1,3 @@
-/**
- * Measure retained shared-state lease opens against a synthetic large database.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/state-db-cache-admission-measure.ts
- *   --state-dir "$PWD/.local/state-cache-fixture" --payload-kib 832 --iterations 5000
- * Run the same command on base/candidate in alternating order; retain the fixture.
- * --payload-kib applies when creating the fixture; use a new directory to resize it.
- * Timing/CPU and sampled allocation passes are separate. Fixture writes, startup
- * admission, and warmup are outside measurement. This is an owner benchmark,
- * not a reproduction of a production stall or a whole-Gateway throughput test.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, statSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -59,7 +49,6 @@ try {
         insert.run(scope, `session-${index}`, payload, index);
       }
     }, options);
-    // Finish the fixture's large WAL before either arm's measured warm lookups.
     await closeOpenClawStateDatabaseAsync();
     database = openOpenClawStateDatabase(options);
   }

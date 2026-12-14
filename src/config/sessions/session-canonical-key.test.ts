@@ -233,7 +233,6 @@ it("revalidates a changed policy before writing a literal main transcript root",
         ),
       { ...scope, path: scope.storePath },
     );
-  // Config publication invalidates the previously admitted policy before another write.
   using external = new DatabaseSync(scope.storePath);
   setCanonicalSqliteSessionMainKey(database, "custom");
   external.exec("BEGIN IMMEDIATE");

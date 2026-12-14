@@ -57,7 +57,6 @@ function connectTunnel(env = grant.env): Promise<{ status: number; socket?: Sock
       hostname: url.hostname,
       port: url.port,
       method: "CONNECT",
-      // CONNECT targets this test proxy, never Node's environment proxy.
       agent: false,
       path: `localhost:${originPort}`,
       headers: {
@@ -156,7 +155,6 @@ beforeEach(async () => {
     }),
   );
   caDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-egress-lifecycle-"));
-  // Reuse initial material only; request-time issuance and TLS state stay per case.
   for (const file of ["root-ca.pem", "root-ca-key.pem", "leaf-key.pem"]) {
     fs.copyFileSync(path.join(seedDir, file), path.join(caDir, file));
   }
@@ -382,8 +380,6 @@ describe("secret egress registration lifecycle", () => {
       });
       const secondClosed = onClose(second);
       expect(Object.values(agent.requests).flat()).toContain(pending);
-      // Revoke after response guards finish, before Node dispatches the socket queue.
-      // The Worker cleanup message deliberately has not called grant.revoke().
       agent.prependOnceListener("free", () => Atomics.store(authority, 0, 1));
       heldResponse.end("ok");
       await pendingClosed;
@@ -446,8 +442,6 @@ describe("secret egress registration lifecycle", () => {
     await revokedPeerClosed;
     await send(sibling);
     expect(peers[3]).toBe(peers[2]);
-    // Even a peer-requested reconnect must reuse parsed trust, without retaining
-    // request credentials in TLS options or an agent's persistent options.
     const siblingPeerClosed = onClose(peers[2]!);
     await send(sibling, "close");
     await siblingPeerClosed;
@@ -676,7 +670,6 @@ describe("secret egress registration lifecycle", () => {
       contentLength: "104857600",
       encoding: undefined,
     });
-    // Completing send releases the full-size reservation, not just collection slots.
     const next = await openTlsTunnel();
     writeUpload(next, 104857600, { "X-Upload-Proof": "cap-reused" }, "x");
     await vi.waitFor(() => expect(bodyReceived.has("cap-reused")).toBe(true));
@@ -706,8 +699,6 @@ describe("secret egress registration lifecycle", () => {
     const existing = await openTlsTunnel();
     const previous = issued[0]!;
     const trustedCa = fs.readFileSync(proxy.caCertPath);
-    // OpenSSL uses the native clock. Advance the cache's clock into the leaf's
-    // renewal window while real TLS verifies both certificates and the same CA.
     vi.spyOn(Date, "now").mockReturnValue(previous.validToDate.getTime() - 30 * 60_000);
     const renewed = await Promise.all([openTlsTunnel(), openTlsTunnel(register().env)]);
     for (const socket of renewed) {
@@ -795,8 +786,6 @@ describe("secret egress registration lifecycle", () => {
     const prefix = "safe-prefix".repeat(100);
     const split = Math.floor(sentinel.length / 2);
     socket.write(prefix + sentinel.slice(0, split));
-    // Arrival before sending the rest proves that even enormous declared lengths
-    // do not allocate or wait for a complete fixed-length buffer.
     const upstreamRequest = await firstChunk.promise;
     expect(upstreamRequest.headers["content-length"]).toBeUndefined();
     expect(upstreamRequest.headers["transfer-encoding"]).toBe("chunked");
@@ -822,7 +811,6 @@ describe("secret egress registration lifecycle", () => {
       expect(upstream).not.toHaveBeenCalled();
       expect(auditEvents).toEqual([]);
       expect(responses.get("cleanup")?.headersSent).toBe(false);
-      // Client close can precede the proxy response closing and releasing its reservation.
       const serverClosed = onClose(responses.get("cleanup")!);
       let stopped: Promise<void> | undefined;
       if (action === "disconnect") {

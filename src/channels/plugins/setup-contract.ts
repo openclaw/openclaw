@@ -127,13 +127,10 @@ type ChannelSetupExecutionAdapter = Omit<
   "kind" | "metadata" | "parseInput"
 >;
 
-/** Adapts the released shared-bag contract at one explicit compatibility boundary. */
 export function resolveChannelSetupExecutionAdapter(plugin: {
   setupContract?: ChannelOwnedSetupContract;
   setup?: ChannelSetupAdapter;
 }): ChannelSetupExecutionAdapter | undefined {
-  // Legacy callbacks receive the same caller-prepared object as owned contracts;
-  // retain their published shape without allocating a parallel wrapper chain.
   return plugin.setupContract ?? (plugin.setup as ChannelSetupExecutionAdapter | undefined);
 }
 
@@ -206,8 +203,6 @@ function parseSetupInput<Fields extends Record<string, ChannelSetupField>>(
     }
     value[key] = parsed.value;
   }
-  // Every property was checked against the field map above. This assertion is
-  // the single dynamic-object boundary; plugin callbacks remain fully typed.
   return ok(value as ChannelSetupInputForFields<Fields>);
 }
 
@@ -227,8 +222,6 @@ export function defineChannelSetupContract<const Fields extends Record<string, C
 ): ChannelOwnedSetupContract {
   const { fields } = params;
   const fieldEntries = Object.entries(fields);
-  // The field key crosses serialized projections, Commander parsing, and parseInput.
-  // Match Commander's attribute name so all three stay aligned by construction.
   for (const [key, field] of fieldEntries) {
     assertChannelSetupFieldCliAttributeName(key, field.cli.flags);
     if (field.cli.negatedFlags) {

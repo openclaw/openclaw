@@ -16,7 +16,6 @@ import terminalStyles from "./terminal-panel.css?inline";
 
 type Host = SolidBridgeElement<TerminalInputs, TerminalPanelMethods>;
 
-// Native calls can arrive before the bridge's first microtask mount.
 const owners = new WeakMap<HTMLElement, TerminalPanelOwner>();
 const connections = new WeakMap<HTMLElement, () => void>();
 function ownerFor(host: Host) {
@@ -98,7 +97,6 @@ function terminalPanel(owner: TerminalPanelOwner) {
         detach = owner.attach(application);
       }
     };
-    // Lazy portals can insert the host after settlement; native connection owns that edge.
     connections.set(owner.inputs, connect);
     connect();
     return () => {
@@ -106,7 +104,6 @@ function terminalPanel(owner: TerminalPanelOwner) {
       detach?.();
     };
   });
-  // The side-panel header moves this Solid-owned node outside the panel's host.
   <TerminalPanelHostedActions
     view={state.read}
     ref={(element) => {

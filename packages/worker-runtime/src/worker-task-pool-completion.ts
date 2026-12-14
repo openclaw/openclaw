@@ -69,8 +69,6 @@ export function createWorkerTaskCompletion<Input, Output>(
   const slot = task.slot;
   const native = slot?.native;
   const channelFailure = native?.taskChannelFailure;
-  // Task-port and cleanup-receipt loss can precede the supervisor's error/exit.
-  // Retire normally, but choose the caller's failure only after the native join.
   const resolveFailure =
     slot &&
     native &&
@@ -121,14 +119,11 @@ export function createWorkerTaskCompletion<Input, Output>(
   }
   const cleanup = Promise.withResolvers<void>();
   completion.preparationCleanups.set(task, cleanup.promise);
-  // A failed callback stays admission-bounded until close observes its outcome.
   void cleanup.promise.catch(() => undefined);
   return {
     slot,
     resolveFailure,
     complete: () => {
-      // Report retirement and reject independently of the input factory.
-      // Preparation cleanup below still owns input and admission.
       settlementError = task.runInContext(() => notifyExecutionSettled(task));
       if (error) {
         task.reject(resolveFailure?.() ?? error);
@@ -159,7 +154,6 @@ function completeWorkerTask<Input, Output>(
     let completionError = error ?? settlementError;
     const cleanupErrors: Error[] = settlementError ? [settlementError] : [];
     try {
-      // Retiring completion follows native exit. Queued inputs were never delivered.
       if (!task.inputConsumed) {
         task.inputConsumed = true;
         task.options.onInputConsumed?.();
