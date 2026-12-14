@@ -5,6 +5,7 @@ import {
   getActiveAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { escapeApprovalReviewText } from "../../infra/exec-approval-text-sanitize.js";
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
 import {
   SYSTEM_AGENT_APPROVAL_DECISIONS,
@@ -326,9 +327,9 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         return { kind: "completed", reply: { ...reply, text: guidance } };
       }
       const operationDescription =
-        configReview?.description ??
-        proposal.description ??
-        describeSystemAgentPersistentOperation(proposal.operation);
+        configReview === undefined
+          ? (proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation))
+          : escapeApprovalReviewText(configReview.description);
       const description = approvalReason
         ? `${operationDescription}\n\n${approvalReason}`
         : operationDescription;

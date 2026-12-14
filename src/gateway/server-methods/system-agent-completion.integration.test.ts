@@ -23,6 +23,7 @@ import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-regist
 import { prepareExecApprovalPresentation } from "../../infra/approval-presentation.js";
 import { buildPendingApprovalView } from "../../infra/approval-view-model.js";
 import { buildForwardedSystemAgentPendingPayload } from "../../infra/exec-approval-forwarder.messages.js";
+import { escapeApprovalReviewText } from "../../infra/exec-approval-text-sanitize.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { SecretInput, SecretRef } from "../../secrets/ref-contract.js";
@@ -284,6 +285,8 @@ it.for([
   "node-host mixed config",
   "mixed template config",
   "node-host mixed template config",
+  "template flag config",
+  "node-host template flag config",
   "indexed args",
   "node-host indexed args",
   "malformed args",
@@ -318,6 +321,7 @@ it.for([
       OCF_663_SYNTHETIC_ARGV_REF: "synthetic-not-an-array",
       OCF_SYNTHETIC_REVIEW_A: "synthetic-env-value-a",
       OCF_SYNTHETIC_REVIEW_B: "synthetic-env-value-b",
+      OCF_SYNTHETIC_FLAG: "--token",
     },
     () =>
       withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
@@ -768,6 +772,7 @@ it.for([
         }
         const longText = scenario.endsWith("long text");
         const mixedTemplate = scenario.endsWith("mixed template config");
+        const templateFlag = scenario.endsWith("template flag config");
         const denied = scenario === "denied long text";
         if (reference) {
           const command = `${fixture.workspaceDir}/synthetic-secret-provider.sh`;
@@ -984,7 +989,9 @@ it.for([
                                                       args: malformed
                                                         ? ["--token", "synthetic-argv-secret", null]
                                                         : [
-                                                            "--token",
+                                                            templateFlag
+                                                              ? "${OCF_SYNTHETIC_FLAG:---token}"
+                                                              : "--token",
                                                             mixedTemplate
                                                               ? "${OCF_SYNTHETIC_REVIEW_A:-synthetic-fallback}"
                                                               : "synthetic-argv-secret",
@@ -1203,7 +1210,11 @@ it.for([
                     const [record] = await manager.listPendingRecords();
                     assert(record);
                     if (longText) {
-                      expect(record.request.description).toContain(JSON.stringify(value));
+                      expect(record.request.description).toContain(
+                        escapeApprovalReviewText(JSON.stringify(value)),
+                      );
+                      expect(record.request.description).not.toContain("\u202E");
+                      expect(record.request.description).toContain("\\u{202E}");
                     }
                     expect(record.request.description).not.toContain("synthetic-argv-secret");
                     expect(record.request.proposalHash).toBe(proposalHash);
@@ -1257,6 +1268,14 @@ it.for([
                       expect(record.request.description).not.toContain("synthetic-env-value");
                       expect(JSON.stringify(engine.historySince(0))).not.toContain(
                         "OCF_SYNTHETIC_REVIEW",
+                      );
+                    }
+                    if (templateFlag) {
+                      expect(record.request.description).toContain(
+                        "${OCF_SYNTHETIC_FLAG:-<redacted>}",
+                      );
+                      expect(JSON.stringify(engine.historySince(0))).not.toContain(
+                        "synthetic-argv-secret",
                       );
                     }
                     if (pathIdentity) {

@@ -13,7 +13,7 @@ import {
 } from "../config/channel-config-metadata.js";
 import { resolveChannelSchemaSelection } from "../config/channel-schema-selection.js";
 import { renderEnvTemplateToken, scanEnvTemplateTokens } from "../config/env-substitution.js";
-import { redactSensitiveArgv } from "../config/redact-argv.js";
+import { isSensitiveArgvFlag, redactSensitiveArgv } from "../config/redact-argv.js";
 import { REDACTED_SENTINEL, redactConfigObject } from "../config/redact-snapshot.js";
 import {
   getRuntimeConfigSnapshot,
@@ -284,6 +284,34 @@ function contextualArgsConfigPathKind(path: readonly string[]): "array" | "entry
   return path.length === start + 4 ? "array" : "entry";
 }
 
+function redactConfigArgv(argv: readonly string[]): string[] {
+  const redacted = redactSensitiveArgv(argv, "<redacted>");
+  let consumesNext = false;
+  for (const [index, arg] of argv.entries()) {
+    if (consumesNext) {
+      consumesNext = false;
+      continue;
+    }
+    if (isSensitiveArgvFlag(arg)) {
+      consumesNext = !arg.includes("=");
+      continue;
+    }
+    const token = scanEnvTemplateTokens(arg).find((entry) => entry.kind === "substitution");
+    if (!token) {
+      continue;
+    }
+    const prefix = arg.slice(0, arg.indexOf(renderEnvTemplateToken(token)));
+    if (!prefix.includes("=") && (prefix === "" || prefix === "-" || prefix.startsWith("--"))) {
+      redacted[index] = "<redacted>";
+      if (index + 1 < redacted.length) {
+        redacted[index + 1] = "<redacted>";
+        consumesNext = true;
+      }
+    }
+  }
+  return redacted;
+}
+
 function hasSensitiveConfigValue(
   path: string[],
   value: unknown,
@@ -297,7 +325,7 @@ function hasSensitiveConfigValue(
     if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) {
       return true;
     }
-    return redactSensitiveArgv(value).some((entry, index) => entry !== value[index]);
+    return redactConfigArgv(value).some((entry, index) => entry !== value[index]);
   }
   if (
     isUnknownDynamicOwnerPath(path, metadata) ||
@@ -432,7 +460,7 @@ export function describeSystemAgentConfigApproval(
         unavailable = true;
         return "<redacted>";
       }
-      return redactSensitiveArgv(value, "<redacted>").map((entry, index) => {
+      return redactConfigArgv(value).map((entry, index) => {
         const original = value[index];
         const references =
           original !== undefined && original !== entry

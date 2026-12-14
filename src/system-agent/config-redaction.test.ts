@@ -551,6 +551,27 @@ describe("configuration approval evidence", () => {
     });
   });
 
+  it.each([
+    "mcp.servers.docs.args",
+    "nodeHost.mcp.servers.docs.args",
+    "security.installPolicy.exec.args",
+  ])("hides credentials after template-dependent flags at %s", (path) => {
+    for (const flag of ["${FLAG}", "${FLAG:---token}", "--${FLAG}", "-${FLAG}=literal-secret"]) {
+      const args = [flag, "synthetic-argv-secret", "visible-argument"];
+      const review = configSet(path, args);
+      expect(isSystemAgentSensitiveConfigValueImpl(path, args)).toBe(true);
+      expect(review).toHaveProperty("description", expect.stringContaining("FLAG"));
+      expect(review).toHaveProperty("description", expect.stringContaining("visible-argument"));
+      expect(JSON.stringify(review)).not.toContain("synthetic-argv-secret");
+      expect(JSON.stringify(review)).not.toContain("literal-secret");
+    }
+    const ordinary = ["--path=${DIRECTORY}", "visible-argument"];
+    expect(configSet(path, ordinary)).toEqual({
+      description: `set config ${path} to ${JSON.stringify(ordinary)}`,
+    });
+    expect(isSystemAgentSensitiveConfigValueImpl(path, ordinary)).toBe(false);
+  });
+
   it.each(["mcp", "nodeHost.mcp"])(
     "retains environment selectors in redacted %s argv and URLs",
     (root) => {
