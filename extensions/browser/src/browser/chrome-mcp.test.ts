@@ -542,7 +542,16 @@ describe("chrome MCP page parsing", () => {
             { id: "other", role: "StaticText", name: "Copy 987654" },
           ),
         ),
-      evaluate_script: () => textResult("element no longer exists", true),
+      evaluate_script: (call) => {
+        const args = call.arguments?.args;
+        if (Array.isArray(args) && args.length === 2 && args[1] === "option") {
+          return textResult(
+            JSON.stringify([{ tagName: "OPTION", type: null, autocomplete: null }]),
+          );
+        }
+        return textResult("element no longer exists", true);
+      },
+
     });
 
     const root = await takeChromeMcpSnapshot(targets[0]!);

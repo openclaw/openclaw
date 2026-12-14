@@ -86,6 +86,7 @@ describe("redactSensitiveAXNodeValues", () => {
       4: ["autocomplete", "one-time-code"],
       5: ["type", "password"],
       12: [],
+      13: [],
     };
     const send = (async (method: string, params?: { backendNodeId?: number }) => {
       if (method === "DOM.resolveNode") {
@@ -128,12 +129,17 @@ describe("redactSensitiveAXNodeValues", () => {
       axNode("otp", "spinbutton", { name: "Code", value: "123456", backendDOMNodeId: 4 }),
       axNode("notes", "textbox", { name: "Notes", value: "pw", backendDOMNodeId: 5 }),
       axNode("detached", "searchbox", { name: "Search", value: "Email", backendDOMNodeId: 9 }),
-      axNode("unbacked", "combobox", { name: "Pick", value: "orphan", childIds: ["lost"] }),
+      axNode("unbacked", "combobox", {
+        name: "Pick",
+        value: "orphan",
+        childIds: ["lost", "option"],
+      }),
       {
         ...axNode("lost", "textbox", { name: "654321", value: "654321", backendDOMNodeId: 11 }),
         description: { value: "Code 654321" },
       },
-      axNode("sibling", "button", { name: "Copy 654321", backendDOMNodeId: 12 }),
+      axNode("option", "option", { name: "987654", value: "987654", backendDOMNodeId: 13 }),
+      axNode("sibling", "button", { name: "Copy 987654", backendDOMNodeId: 12 }),
       axNode("caption", "button", { name: "SECRET-PIN", backendDOMNodeId: 10 }),
       axNode("copy", "StaticText", { name: "Copy SECRET-PIN" }),
       axNode("slider", "slider", { name: "Volume", value: "7" }),
@@ -154,6 +160,7 @@ describe("redactSensitiveAXNodeValues", () => {
       ["Notes", "pw"],
       ["Search", REDACTED_FIELD_VALUE],
       ["Pick", REDACTED_FIELD_VALUE],
+      [REDACTED_FIELD_VALUE, REDACTED_FIELD_VALUE],
       [REDACTED_FIELD_VALUE, REDACTED_FIELD_VALUE],
       [REDACTED_FIELD_VALUE, undefined],
       [REDACTED_FIELD_VALUE, undefined],

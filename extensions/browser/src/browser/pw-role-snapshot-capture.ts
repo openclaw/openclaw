@@ -121,8 +121,8 @@ export async function snapshotRoleViaPlaywright(
               )
               .evaluateAll(describeSnapshotFields, { ...SNAPSHOT_FIELD_POLICY, visibleOnly: true });
             for (const field of fields) {
-              if (field && isSensitiveFieldDescriptor(field)) {
-                sensitive.addObservedValue(field.value ?? null);
+              if (field === null || (field && isSensitiveFieldDescriptor(field))) {
+                sensitive.addObservedValue(field?.value ?? null);
               }
             }
           }),

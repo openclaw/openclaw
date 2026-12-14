@@ -38,7 +38,7 @@ type SnapshotValueNode = {
 export function describeSnapshotFields(
   input: Element | Element[],
   policy: typeof SNAPSHOT_FIELD_POLICY & { visibleOnly?: boolean; metadataOnly?: boolean },
-): (FieldDescriptor | null)[] {
+): (FieldDescriptor | null | undefined)[] {
   const elements = Array.isArray(input) ? input : [input];
   const autocompletePattern = new RegExp(policy.autocompletePattern, "i");
   return elements.map((element) => {
@@ -51,7 +51,7 @@ export function describeSnapshotFields(
         policy.visibleOnly &&
         !Element.prototype.checkVisibility.call(element, { visibilityProperty: true })
       ) {
-        return null;
+        return undefined;
       }
       const type = Element.prototype.getAttribute.call(element, "type");
       const marked = Element.prototype.hasAttribute.call(element, policy.passwordMarker);
@@ -289,7 +289,10 @@ export function findSnapshotFields<
   return fields;
 }
 
-export function redactSnapshotFieldValue(field: SnapshotValueNode): void {
+export function redactSnapshotFieldValue(
+  field: SnapshotValueNode,
+  sensitive: SensitiveSnapshotValues,
+): void {
   const pending = [field];
   const seen = new Set<SnapshotValueNode>();
   for (let node = pending.pop(); node; node = pending.pop()) {
@@ -298,6 +301,9 @@ export function redactSnapshotFieldValue(field: SnapshotValueNode): void {
     }
     seen.add(node);
     if (node.value !== undefined && String(node.value).trim()) {
+      if (node !== field && node.value !== REDACTED_FIELD_VALUE) {
+        sensitive.add(node.value);
+      }
       node.value = REDACTED_FIELD_VALUE;
     }
     if (node !== field && node.name?.trim()) {
@@ -382,7 +388,11 @@ export async function collectSensitiveAXFields(
         continue;
       }
       seen.add(current);
-      if (axValue(current.value)) {
+      const value = axValue(current.value);
+      if (value) {
+        if (current !== node && value !== REDACTED_FIELD_VALUE) {
+          sensitive.add(value);
+        }
         current.value = { value: REDACTED_FIELD_VALUE };
       }
       if (current !== node && axValue(current.name)) {

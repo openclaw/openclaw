@@ -598,6 +598,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
          <input aria-label="Contact" value="Email" style="pointer-events:none">
          <input autocomplete="one-time-code" aria-label="654321" value="654321" style="pointer-events:none">
          <button>Copy 654321</button>
+         <input autocomplete="one-time-code" value="Email" hidden>
          <input type=password style="width:0;height:0;padding:0;border:0">`,
         async ({ page, target }) => {
           const capture = () =>
@@ -616,6 +617,12 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           const revealed = await capture();
           expect(JSON.stringify(revealed)).not.toContain("SECRET-PIN");
           expect(revealed.snapshot).toContain('button "Email us"');
+          await page.evaluate(() => {
+            Element.prototype.checkVisibility = () => {
+              throw new Error("Visibility unavailable");
+            };
+          });
+          expect(JSON.stringify(await capture())).not.toContain("654321");
         },
       );
     }, 30_000);

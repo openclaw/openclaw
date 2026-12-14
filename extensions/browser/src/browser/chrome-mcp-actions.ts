@@ -125,7 +125,7 @@ async function redactChromeMcpSensitiveFieldValues(
     }
   }
   for (const field of fieldsToMask) {
-    redactSnapshotFieldValue(field);
+    redactSnapshotFieldValue(field, sensitive);
   }
   redactSnapshotLabels(
     [root],
