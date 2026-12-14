@@ -192,8 +192,7 @@ struct ChatMarkdownTableView: View {
 
     @Environment(\.self) private var environment
 
-    /// Width the reply proposes to this card, so 0 until the first layout pass reports it.
-    @State private var cardWidth: CGFloat = 0
+    @State var cardWidth: CGFloat = 0
     /// The enclosing message's file labels; nil where file links are off.
     @Environment(\.openClawChatMarkdownFileLabels) private var fileLabels
 
@@ -212,7 +211,7 @@ struct ChatMarkdownTableView: View {
         .onGeometryChange(for: CGFloat.self) { [alwaysScrolls = self.alwaysScrolls] in
             alwaysScrolls ? 0 : $0.size.width
         } action: {
-            guard !self.alwaysScrolls else { return }
+            guard !self.alwaysScrolls, self.cardWidth != $0 else { return }
             self.cardWidth = $0
         }
     }

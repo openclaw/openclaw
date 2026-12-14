@@ -709,9 +709,10 @@ function generateAgentPortMetadata(root: string, data: Catalog, postgres: string
     db.exec(sqlite);
     const tables = portTables(data).map(({ name, identities }) => ({ name, identities }));
     const sqliteTables = db
-      .prepare("PRAGMA table_list")
+      .prepare(
+        "SELECT name FROM pragma_table_list WHERE type IN ('virtual', 'shadow') ORDER BY name",
+      )
       .all()
-      .filter((row) => row.type === "virtual" || row.type === "shadow")
       .map((row) => ({
         name: String(row.name),
         columns: db

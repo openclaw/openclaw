@@ -11,6 +11,7 @@ import {
   requireAllocationSpace,
   retryWorktreeCapacityReleases,
 } from "./capacity.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { ensureEmptyWorktreeSource, removeUnusedEmptyWorktreeSource } from "./empty-source.js";
 import { hasWorktreeUnknownOutcome, WorktreePendingContentionError } from "./errors.js";
 import type { WorktreeOrphanFailures } from "./gc-artifacts.js";
@@ -139,7 +140,9 @@ export class ManagedWorktreeService {
   constructor(options: ServiceOptions = {}) {
     this.envOverride = options.env;
     this.getConfig = options.getConfig;
-    this.maintainGit = createWorktreeGitMaintenance(this.envOverride);
+    this.maintainGit = createWorktreeGitMaintenance(this.envOverride, () =>
+      (this.getConfig ?? getRuntimeConfig)(),
+    );
     this.capacity = createWorktreeCapacityOwner({
       env: this.envOverride,
       getConfig: this.getConfig,
@@ -154,18 +157,26 @@ export class ManagedWorktreeService {
     return onWorktreeWarmPoolNeeded(this.env, listener);
   }
 
-  async prewarm(request: WorktreeWarmPoolRequest, params: WorktreeMutationGuard): Promise<void> {
-    if (this.getConfig?.().worktreeAcceleration === false) {
-      return;
+  async prewarm(request: WorktreeWarmPoolRequest, params: WorktreeMutationGuard): Promise<boolean> {
+    const config = this.getConfig?.();
+    if (
+      config?.worktreeAcceleration === false ||
+      (await isSandboxWritableWorktreeSource(
+        request.template,
+        config ?? getRuntimeConfig(),
+        this.env,
+      ))
+    ) {
+      return false;
     }
-    await withWorktreeRunEnd(this.env, () =>
+    return await withWorktreeRunEnd(this.env, () =>
       withWorktreeMutationLease(
         { ...params, env: this.env, id: `prewarm:${request.template.cacheKey}` },
         (guard) =>
           withWorktreeSources(this.env, async (retainRepository) => {
             const repository = await resolveRegisteredRepository(request.template.repoRoot);
             if (repository.commonDir !== request.template.commonDir) {
-              return;
+              return false;
             }
             await retainRepository({ ...guard, repository });
             const commit = request.targetCommit ?? request.template.sourceCommit;
@@ -184,6 +195,7 @@ export class ManagedWorktreeService {
                 cloneBytes ?? 2 * bytes,
               ),
             );
+            return true;
           }),
       ),
     );
@@ -899,6 +911,7 @@ export class ManagedWorktreeService {
         orphanFailures: this.orphanCleanupFailures,
         guard: params,
         beforeRemoval: params.beforeArtifactRemoval,
+        automatic: params.automatic,
       });
       try {
         await reapWorktreeRunLeases(this.env, leases.staleScopes, assertCurrent);

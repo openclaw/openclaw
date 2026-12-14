@@ -81,6 +81,7 @@ export type ResolvedAgentConfig = {
   workspaceFileMode?: AgentEntry["workspaceFileMode"];
   agentDir?: string;
   model?: AgentEntry["model"];
+  modelProfile?: AgentEntry["modelProfile"];
   models?: AgentEntry["models"];
   params?: AgentEntry["params"];
   runtime?: AgentEntry["runtime"];
@@ -440,6 +441,7 @@ export function resolveAgentConfig(
     workspaceFileMode: entry.workspaceFileMode ?? agentDefaults?.workspaceFileMode,
     agentDir: entry.agentDir,
     model: entry.model,
+    modelProfile: entry.modelProfile,
     ...(entry.models ? { models: entry.models } : {}),
     ...(entry.params ? { params: entry.params } : {}),
     ...(entry.runtime ? { runtime: entry.runtime } : {}),
