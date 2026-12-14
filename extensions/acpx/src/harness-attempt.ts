@@ -646,7 +646,15 @@ export async function runAcpHarnessAttempt(params: {
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
       replaySafe = false;
-      if (openclawToolTitles.has(request.raw.toolCall.title ?? "")) {
+      // Prefer the exact tool name when the agent sends one: Antigravity titles
+      // OpenClaw calls "Run mcp_openclaw_<tool>", and a native command's title
+      // is its command line, so neither title may pass as an OpenClaw tool.
+      const toolName = asOptionalRecord(request.raw.toolCall)?.name;
+      if (
+        openclawToolTitles.has(
+          typeof toolName === "string" ? toolName : (request.raw.toolCall.title ?? ""),
+        )
+      ) {
         return { outcome: "allow_once" };
       }
       if (contained) {
