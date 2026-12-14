@@ -977,6 +977,122 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     expect(await loadSessionEntryByKey("global", "main")).toBeUndefined();
   });
 
+  it("folds child chain-cost accounting and resolves bracket election against the intended unprefixed requester store, not main", async () => {
+    const opsRequester: Requester = {
+      sessionKey: "global",
+      agentId: "ops",
+      queueKey: "agent:ops:global",
+    };
+    const mainDecoy: Requester = {
+      sessionKey: "global",
+      agentId: "main",
+      queueKey: "agent:main:global",
+    };
+    const opsStorePath = resolveSessionStorePathCore(undefined, { agentId: "ops" });
+    const mainStorePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    await upsertSessionEntryCore(
+      { sessionKey: "global", agentId: "ops", storePath: opsStorePath },
+      {
+        sessionId: "sess-ops-global",
+        updatedAt: Date.now(),
+        continuationChainId: "qr",
+        continuationChainCount: 1,
+        continuationChainTokens: 100,
+      },
+    );
+    await upsertSessionEntryCore(
+      { sessionKey: "global", agentId: "main", storePath: mainStorePath },
+      {
+        sessionId: "sess-main-global",
+        updatedAt: Date.now(),
+        continuationChainId: "qr",
+        continuationChainCount: 1,
+        continuationChainTokens: 50,
+      },
+    );
+
+    const run = await spawnRun({ requester: opsRequester, childAgentId: "research" });
+    expect(run.childSessionKey.startsWith("agent:research:")).toBe(true);
+    const childStorePath = resolveSessionStorePathCore(undefined, { agentId: "research" });
+    await upsertSessionEntryCore(
+      { sessionKey: run.childSessionKey, agentId: "research", storePath: childStorePath },
+      {
+        inputTokens: 400,
+        outputTokens: 100,
+        totalTokens: 500,
+        updatedAt: Date.now(),
+      },
+    );
+
+    const runEndedAt = await markRunEnd();
+    const task = "QR-OPS-GLOBAL-ELECT";
+    await endRun(run, runEndedAt, `R done [[CONTINUE_DELEGATE: ${task}]]`);
+    await waitQuietly(() => dispatchesOf(task) > 0);
+    await settle(200);
+
+    const bracketRecord = await readCustodyRecordForTest(run.bracketRecordId);
+    expect(bracketRecord).toMatchObject({
+      recordId: run.bracketRecordId,
+      ownerSessionKey: run.childSessionKey,
+    });
+    expect(bracketRecord?.status).not.toBe("failed");
+    expect(JSON.parse(bracketRecord!.stateJson)).toMatchObject({
+      kind: "continuation_delegate",
+      originRunId: run.runId,
+      task,
+    });
+    expect(dispatchesOf(task)).toBe(1);
+
+    const opsEntry = await loadSessionEntryByKey("global", "ops");
+    expect(opsEntry?.sessionId).toBe("sess-ops-global");
+    expect(opsEntry?.continuationChainTokens).toBe(600);
+
+    const stateDb = new DatabaseSync(join(stateDir, "state", "openclaw.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const cohortRows = stateDb
+        .prepare(
+          `SELECT cohort_id, state, amount, owner_session_key, target_session_id, target_chain_id
+             FROM continuation_fold_cohorts
+            WHERE owner_session_key = ? AND target_session_id = ?`,
+        )
+        .all("global", "sess-ops-global") as Array<{
+        cohort_id: string;
+        state: string;
+        amount: number;
+        owner_session_key: string;
+        target_session_id: string | null;
+        target_chain_id: string | null;
+      }>;
+      expect(cohortRows).toHaveLength(1);
+      expect(cohortRows[0]).toMatchObject({
+        state: "paid",
+        amount: 500,
+        owner_session_key: "global",
+        target_session_id: "sess-ops-global",
+        target_chain_id: "qr",
+      });
+      expect(
+        opsEntry?.continuationChainFoldReceipts?.some((receipt) =>
+          receipt.startsWith(cohortRows[0]!.cohort_id),
+        ),
+      ).toBe(true);
+      const wrongTargetRows = stateDb
+        .prepare(`SELECT cohort_id FROM continuation_fold_cohorts WHERE target_session_id = ?`)
+        .all("sess-main-global");
+      expect(wrongTargetRows).toEqual([]);
+    } finally {
+      stateDb.close();
+    }
+
+    const mainEntry = await loadSessionEntryByKey("global", "main");
+    expect(mainEntry?.sessionId).toBe("sess-main-global");
+    expect(mainEntry?.continuationChainTokens).toBe(50);
+    expect(mainEntry?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(liveReceipts(mainDecoy.queueKey, run)).toEqual([]);
+  });
+
   it.for<{ fault: string; arm: (run: Run) => void }>([
     {
       fault: "its receipt cannot be armed for delivery",
