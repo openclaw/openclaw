@@ -226,67 +226,66 @@ it("keeps the date on the exact gallery entry only", async () => {
   expect(saved.unresolvedDate).toBeUndefined();
 });
 
+const opening = "The gallery opened.";
+const april = "The gallery opened on 2025-04-01.";
+const may = "The gallery opened again in May; the permit was filed on 2025-04-01.";
+const originalApril = "In April, the gallery opened.";
+const amendedApril = "# April\r\n" + april + "\r\nNotes: B.";
+
 it.each([
-  "same",
-  "edited",
-  "different",
-  "clipped",
-  "undated",
-  "second opening",
-  "shared heading",
-  "ambiguous",
-])("compares the retained Memory passage on re-import (%s)", async (scenario) => {
-  const text = "The gallery opened.";
-  const line = "The gallery opened on 2025-04-01.";
-  const second = "The gallery opened again in May; its first opening was 2025-04-01.";
-  const shared = "The gallery opened again in May; the permit was filed on 2025-04-01.";
-  const entry = scenario === "undated" ? text : line;
-  const source =
-    scenario === "shared heading"
-      ? shared + "\nIn April, the gallery opened."
-      : scenario === "second opening"
-        ? "In April, the gallery opened.\n" + second
-        : entry + "\r\nNotes: A.";
-  const { f, file, workspace } = await openImport(source);
-  const item = { kind: "event", text, occurred_at: "2025-04-01" };
-  const bindings = f.context.toolBindings;
-  f.context.toolBindings = undefined;
-  f.context.resolveUserMessageExcerpt = (quote: string) =>
-    source.includes(quote) ? quote : undefined;
-  const shortQuote = scenario === "same" || scenario === "clipped";
-  const original = await f.write("knowledge_remember", {
-    excerpt: shortQuote ? line : source,
-    items: [item],
-    attribution: file.path,
-  });
-  f.context.toolBindings = bindings;
-  const changes: Record<string, string> = {
-    "shared heading": shared,
-    clipped: "Correction: " + line,
-    ambiguous: line + "\nA second entry\n" + line,
-    different: text + "\nThe gallery opened on 2025-05-01.",
-    "second opening": second + "\nNotes: B.",
-  };
-  const different = Object.hasOwn(changes, scenario);
-  const changed = changes[scenario] ?? "# April\r\n" + entry + "\r\nNotes: B.";
-  await writeFile(path.join(workspace, file.path), changed);
-  const save = await f.tool(progress, {
-    operation: "save",
-    file: { path: file.path, sha256: createHash("sha256").update(changed).digest("hex") },
-    result:
-      scenario === "same"
-        ? { excerpt: line, items: [item] }
-        : { excerpt: shortQuote ? line : changed, items: [{ kind: "event", text }] },
-  });
-  expect(save).toMatchObject(
-    different ? { saved: 1, alreadyKnown: 0 } : { saved: 0, alreadyKnown: 1 },
-  );
-  expect(save.unresolvedDate).toBeUndefined();
-  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(
-    different ? 2 : 1,
-  );
-  expect((await f.detail(original.items[0].id)).occurredAt).toBe("2025-04-01");
-});
+  ["identical quote", april, april, false],
+  ["unchanged entry", opening + "\r\nNotes: A.", "# April\r\n" + opening + "\r\nNotes: B.", false],
+  ["explicit date", "- 2025-04-01 — " + opening + "\nOld", "New\n- 2025-04-01 — " + opening, false],
+  ["shortened claim", april + "\r\nNotes: A.", amendedApril, true],
+  ["another opening", april + "\nNotes: A.", opening + "\nThe gallery opened on 2025-05-01.", true],
+  ["ambiguous", opening + "\nNotes: A.", opening + "\nAnother entry\n" + opening, true],
+  ["shared heading", may + "\n" + originalApril, may, true],
+  ["second opening", originalApril + "\n" + may, may + "\nNotes: B.", true],
+  [
+    "unrelated permit date",
+    "April 1: We welcomed our first visitors at the gallery.\n" + may,
+    may,
+    true,
+  ],
+  ["clipped", april, april, true],
+] as const)(
+  "compares the retained Memory passage on re-import (%s)",
+  async (scenario, source, excerpt, different) => {
+    const { f, file, workspace } = await openImport(source);
+    const item = { kind: "event", text: opening, occurred_at: "2025-04-01" };
+    const bindings = f.context.toolBindings;
+    f.context.toolBindings = undefined;
+    f.context.resolveUserMessageExcerpt = (quote: string) => (quote === source ? quote : undefined);
+    const original = await f.write("knowledge_remember", {
+      excerpt: source,
+      items: [item],
+      attribution: file.path,
+    });
+    f.context.toolBindings = bindings;
+    const changed = scenario === "clipped" ? "Correction: " + excerpt : excerpt + "\nAnother note.";
+    await writeFile(path.join(workspace, file.path), changed);
+    const save = await f.tool(progress, {
+      operation: "save",
+      file: { path: file.path, sha256: createHash("sha256").update(changed).digest("hex") },
+      result: {
+        excerpt,
+        items: [scenario === "identical quote" ? item : { kind: "event", text: opening }],
+      },
+    });
+    expect(save).toMatchObject(
+      different ? { saved: 1, alreadyKnown: 0 } : { saved: 0, alreadyKnown: 1 },
+    );
+    expect(save.unresolvedDate).toBeUndefined();
+    const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
+    expect(hits).toHaveLength(different ? 2 : 1);
+    const id = original.items[0].id;
+    expect((await f.detail(id)).occurredAt).toBe("2025-04-01");
+    if (different) {
+      const added = hits.find((hit: { id: string }) => hit.id !== id);
+      expect((await f.detail(added.id)).occurredAt).toBeUndefined();
+    }
+  },
+);
 
 it("keeps identical undated events from separate daily notes", async () => {
   const text = "The water meter was inspected.";

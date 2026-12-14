@@ -285,24 +285,13 @@ function sameImportPassage(
   if (passage.excerptTruncated) {
     return false;
   }
-  const claim = text.trim();
-  const anchor = normalize(claim.replace(/[.!?]$/u, ""));
-  if (!anchor) {
-    return false;
-  }
-  const candidates = (lines: readonly string[]) =>
-    lines.filter((line) => normalize(line).includes(anchor));
-  const previous = candidates(passage.excerpt.split(/\r?\n/u));
-  const current = candidates(source.lines);
-  if (previous.length !== 1 || current.length !== 1 || previous[0] !== current[0]) {
-    return false;
-  }
-  const entry = previous[0]!.replace(/^- /u, "");
-  return (
-    entry === claim ||
-    (date !== undefined &&
-      (entry === date + " — " + claim || entry.replace(/[.!?]$/u, "").endsWith(" " + date)))
-  );
+  const matches = (line: string) => {
+    const entry = line.replace(/^- /u, "");
+    return entry === text || (date !== undefined && entry === date + " — " + text);
+  };
+  const previous = passage.excerpt.split(/\r?\n/u).filter(matches);
+  const current = source.lines.filter(matches);
+  return previous.length === 1 && current.length === 1 && previous[0] === current[0];
 }
 
 export function planRemember(
