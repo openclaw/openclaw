@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
 
 /// Each activity pill opens its own sheet.
 enum ChatActivitySheet: Identifiable, Hashable {
@@ -43,13 +44,22 @@ struct ChatActivityPillRow: View {
                            let pr = self.pullRequests.first(where: { $0.id == id })
                         {
                             button.contextMenu {
-                                ChatPRHideActions(id: id, linked: self.pullRequests, scope: self.visibilityScope)
+                                Section {
+                                    ChatPRHideActions(id: id, linked: self.pullRequests, scope: self.visibilityScope)
+                                }
                                 if let url = URL(string: pr.url) {
-                                    Button { self.openURL(url) } label: {
-                                        Label("Open on GitHub", systemImage: "arrow.up.right.square")
+                                    Section {
+                                        Button { UIPasteboard.general.url = url } label: {
+                                            Label("Copy link", systemImage: "link")
+                                        }
+                                        Button { self.openURL(url) } label: {
+                                            Label("Open on GitHub", systemImage: "arrow.up.right.square")
+                                        }
                                     }
                                 }
-                            }.tint(.primary)
+                            }
+                            .menuOrder(.fixed)
+                            .tint(.primary)
                         } else { button }
                     }
                 }
