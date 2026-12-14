@@ -14,9 +14,8 @@ import {
 } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { registerChatProviderReviewEnglish } from "../../i18n/locales/en-chat-provider-review.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionRefreshOutcome } from "../../lib/sessions/session-capability.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -28,8 +27,6 @@ import {
 } from "./chat-provider-review.ts";
 import { isTerminalFailureChatSendAck, normalizeChatSendAck } from "./chat-send-ack.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-
-registerEnglishCatalog(registerChatProviderReviewEnglish);
 
 const ProviderReviewModal = lazy(() => import("../../components/modal-dialog.tsx"), {
   export: "ModalDialog",

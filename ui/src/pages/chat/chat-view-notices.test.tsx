@@ -83,11 +83,13 @@ it.each([false, true])(
     });
   },
 );
-it("preserves caller-owned recovery instructions in request notices", () => {
+it("preserves caller-owned recovery instructions in request notices", async () => {
   const error = "Session is busy; wait for the current run to finish.";
   const { container } = publishedNotices<TopbarProps>(renderChatTopbarNotices, { error });
-  expect(container.querySelector(".chat-error .callout__title")?.textContent).toBe(error);
-  expect(container.querySelector("details")).toBeNull();
+  await waitForSolid(() => {
+    expect(container.querySelector(".chat-error .app-toast__message")?.textContent).toBe(error);
+    expect(container.querySelector("details")).toBeNull();
+  });
 });
 it("keeps multiline request diagnostics behind a first-line summary", async () => {
   const message = "Worker enrollment failed\n  at enroll (worker.ts:42:1)";
@@ -98,7 +100,9 @@ it("keeps multiline request diagnostics behind a first-line summary", async () =
     errorDetail: state.lastErrorDetail,
   });
   await waitForSolid(() => expect(container.querySelector(".chat-error")).not.toBeNull());
-  expect(container.querySelector(".callout__title")?.textContent).toBe("Worker enrollment failed");
+  expect(container.querySelector(".app-toast__message")?.textContent).toBe(
+    "Worker enrollment failed",
+  );
   expect(container.querySelector("details")?.open).toBe(false);
   expect(container.querySelector(".lazy-view-error__detail")?.textContent).toBe(message);
 });
@@ -423,8 +427,9 @@ describe("chat view notice integration", () => {
         onDismissError,
         onRetrySessionPlacementStartup,
       });
-      const alert = await waitForElement(container, ".chat-error.callout");
+      const alert = await waitForElement(container, ".chat-error.app-toast");
       expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.classList.contains("app-toast--single-row")).toBe(false);
       const details = requireElement(alert, "details", "request disclosure");
       expect(details.hasAttribute("open")).toBe(false);
       const fullDiagnostic = requireElement(
@@ -598,22 +603,10 @@ describe("chat view notice integration", () => {
   describe("cloud worker disk-space notice", () => {
     it("updates persistent disk guidance and clears it after recovery", async () => {
       const container = createComposerContainer();
-      const diskSpace = {
-        status: "warning" as const,
-        availableBytes: 400,
-        totalBytes: 1_000,
-        observedAtMs: 1,
-      };
       renderChatInto(container, {
-        diskSpace,
-        error: "Request failed",
-        onDismissError: () => renderChatInto(container, { diskSpace }),
+        diskSpace: { status: "warning", availableBytes: 400, totalBytes: 1_000, observedAtMs: 1 },
       });
-      const alert = requireElement(container, ".chat-error", "request alert");
-      expect(alert.textContent).toBe("Request failed");
-      alert.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')!.click();
       await waitForElement(container, ".chat-cloud-disk-space-notice", "disk-space notice");
-      expect(container.querySelector(".chat-error")).toBeNull();
       renderChatInto(container, {
         diskSpace: {
           status: "critical",

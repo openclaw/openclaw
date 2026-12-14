@@ -202,12 +202,7 @@ suite.define(() => {
         const alert = notice.getByRole("alert");
         await alert.waitFor();
         expect(await alert.textContent()).toContain("Couldn’t access your saved messages.");
-        const saveWarning = page
-          .getByRole("alert")
-          .getByText(
-            "Couldn’t save the previous draft. Keep this tab open or copy it before reloading.",
-            { exact: true },
-          );
+        const saveWarning = page.getByText("Couldn’t save the previous draft.", { exact: true });
         expect(await composer.inputValue()).toBe("");
         expect(await saveWarning.count()).toBe(0);
         expect(await notice.textContent()).not.toContain("Free browser storage");

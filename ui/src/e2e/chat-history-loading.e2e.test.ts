@@ -139,6 +139,37 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.history")).toEqual([]);
   });
 
+  it("keeps a failed message lookup readable when the notice cannot download", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: "agent:main:main",
+        methodResponses: { "chat.message.get": { ok: false, unavailableReason: "missing" } },
+        historyMessages: [
+          {
+            role: "user",
+            content: "Field notes",
+            __openclaw: { id: "notes", seq: 1, truncated: true },
+          },
+        ],
+      });
+      await page.route("**/chat-notices-runtime-*.js*", (route) =>
+        route.abort("internetdisconnected"),
+      );
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const bubble = page.locator(".chat-group.user .chat-bubble").first();
+      await bubble.waitFor();
+      const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
+      await input.press("ArrowUp");
+      await gateway.waitForRequest("chat.message.get");
+      const notice = page.locator(".chat-topbar-notices").getByRole("alert");
+      expect(await notice.innerText()).toBe("Couldn’t load your previous message.");
+      const box = await notice.boundingBox();
+      expect(box!.y + box!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
+      await notice.getByRole("button", { name: "Dismiss error" }).click();
+      await notice.waitFor({ state: "detached" });
+    });
+  });
+
   it.each([false, true])(
     "keeps keyboard focus in chat after a cold history retry (empty: %s)",
     (empty) =>

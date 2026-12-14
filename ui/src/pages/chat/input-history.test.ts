@@ -2,7 +2,6 @@
 
 import { expect, it, vi } from "vitest";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import { keyboardHints } from "../../lib/keyboard-hints.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   createNativeShowEarlierPane,
@@ -19,7 +18,7 @@ function keyInput(key: ChatInputHistoryKeyInput["key"], caret = 0): ChatInputHis
   };
 }
 
-it.each(["recall", "edit", "cancel", "unavailable", "touch"])(
+it.each(["recall", "edit", "cancel", "unavailable"])(
   "recovers capped prompts without replacing a newer draft: %s",
   async (action) => {
     const full = "Field notes.".repeat(1_000) + " Keep the final instruction.";
@@ -35,7 +34,6 @@ it.each(["recall", "edit", "cancel", "unavailable", "touch"])(
         __openclaw: { id: "long-prompt", truncated: true },
       },
     ];
-    using _ = vi.spyOn(keyboardHints, "touchOnly").mockReturnValue(action === "touch");
     const pending = state.handleChatInputHistoryKey(keyInput("ArrowUp"));
     expect(state.chatMessage).toBe("Unsent draft");
     if (action === "edit") {
@@ -44,7 +42,7 @@ it.each(["recall", "edit", "cancel", "unavailable", "touch"])(
       await state.handleChatInputHistoryKey(keyInput("ArrowDown", state.chatMessage.length));
     }
     response.resolve({
-      ok: action !== "unavailable" && action !== "touch",
+      ok: action !== "unavailable",
       message: { role: "user", content: [{ type: "text", text: full }] },
     });
     expect(await pending).toBe(action === "recall");
@@ -56,10 +54,7 @@ it.each(["recall", "edit", "cancel", "unavailable", "touch"])(
       expect(state.chatMessage).toBe("Unsent draft");
     }
     if (action === "unavailable") {
-      expect(state.chatError).toMatch(/full message.*draft.*ArrowUp/u);
-    } else if (action === "touch") {
-      expect(state.chatError).toMatch(/full message.*draft.*sidebar and tap Search/u);
-      expect(state.chatError).not.toContain("ArrowUp");
+      expect(state.chatError).toBe("Couldn’t load your previous message.");
     }
   },
 );

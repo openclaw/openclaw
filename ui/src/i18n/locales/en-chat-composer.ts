@@ -40,12 +40,7 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      recallUnavailable:
-        "Couldn’t load the full message. Your draft is unchanged. Press ArrowUp to try again.",
-      recallUnavailableTouch:
-        "Couldn’t load the full message. Your draft is unchanged. Open the sidebar and tap Search.",
-      recallOffline:
-        "Couldn’t load the full message. Your draft is unchanged. Try Search when you’re back online.",
+      recallUnavailable: "Couldn’t load your previous message.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",

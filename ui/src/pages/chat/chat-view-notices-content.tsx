@@ -308,29 +308,34 @@ const COMPOSER_ERROR_CARD = "chat-composer-neighbor-card chat-composer-neighbor-
 function ChatErrorNotice(props: {
   class?: string;
   error: string;
+  detail?: unknown;
   action?: JSX.Element;
   displayError?: string;
   summary?: string;
   onDismiss?: () => void;
 }) {
-  const displayError = createMemo(
-    () => props.displayError ?? formatWebUiIconErrorText(props.error),
+  const displayError = createMemo(() =>
+    props.detail === undefined
+      ? (props.displayError ?? formatWebUiIconErrorText(props.error))
+      : formatUiErrorDetails(props.detail),
   );
   const toast = createMemo(() => {
-    const message =
-      props.summary ?? (displayError().trim().split(/\r?\n/u)[0]?.trim() || props.error);
+    const summary = props.detail === undefined ? displayError() : props.error;
+    const message = props.summary ?? (summary.trim().split(/\r?\n/u)[0]?.trim() || props.error);
     return { message, severity: "error" as const };
   });
   const detail = createMemo(() => {
     const diagnostic = displayError().trim();
-    return diagnostic && diagnostic !== toast().message.trim() ? displayError() : undefined;
+    return diagnostic && diagnostic !== toast().message.trim()
+      ? (props.detail ?? displayError())
+      : undefined;
   });
   const details = (
     <ErrorDetails
       error={detail()}
       action={
         <CopyButton
-          text={formatUiErrorDetails(props.error)}
+          text={formatUiErrorDetails(props.detail ?? props.error)}
           idleLabel={t("chat.copyError")}
           bare
           iconFeedback
@@ -428,6 +433,15 @@ export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
     <>
       {renderDiskSpaceNotice(props.diskSpace)}
       {renderWorkerRuntimeInstallNotice(props.workerRuntimeInstall)}
+      <Show when={props.error}>
+        {(error) => (
+          <ChatErrorNotice
+            error={error()}
+            detail={props.errorDetail}
+            onDismiss={props.onDismissError}
+          />
+        )}
+      </Show>
     </>
   );
 }

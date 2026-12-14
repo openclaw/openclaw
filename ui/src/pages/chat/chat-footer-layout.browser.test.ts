@@ -409,10 +409,10 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         );
         const chat = nest(
           "chat-main > chat-main__conversation-column",
-          conversation(`
-            <div class="chat-topbar-notices${withPullRequest ? " chat-gutter-stack" : ""}"></div>
+          `<div class="chat-topbar-notices"></div>${conversation(`
             <div class="chat-thread" role="log">${nest("chat-thread-inner", "Transcript")}</div>
-            ${composerFooter("Composer", footerContext)}`),
+            ${nest("chat-gutter-stack > chat-gutter-header", "Details")}
+            ${composerFooter("Composer", footerContext)}`)}`,
         );
         await page.setContent(`<!doctype html><html><head><style>${readUiCss()}</style></head>
           <body style="margin:0;height:100vh;overflow:hidden">
@@ -447,13 +447,16 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         expect(await page.locator(".chat-topbar-notices").isVisible()).toBe(false);
         expect(await page.locator(".agent-chat__composer-notices").isVisible()).toBe(false);
         expect(await page.locator(".chat-footer__context").isVisible()).toBe(withPullRequest);
+        const restingGutterPadding = await style(page, ".chat-gutter-stack", "padding-top");
         await page.locator(".sidebar-region__header").evaluate((header) => {
           const indicator = document.createElement("span");
           indicator.className = "chat-pane__connection";
           header.append(indicator);
         });
+        expect(await style(page, ".chat-gutter-stack", "padding-top")).toBe("38px");
         expect(await style(page, ".chat-topbar-notices", "padding-top")).toBe("38px");
         await page.locator(".chat-pane__connection").evaluate((indicator) => indicator.remove());
+        expect(await style(page, ".chat-gutter-stack", "padding-top")).toBe(restingGutterPadding);
         expect(await style(page, ".chat-topbar-notices", "padding-top")).toBe("0px");
         const before = await geometry();
         await page.locator(".chat-footer__context").evaluate((node) => {
@@ -475,27 +478,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         expect(await page.locator(".chat-footer__context").isVisible()).toBe(withPullRequest);
         expect(await geometry()).toEqual(before);
         expect(before.fadeContent).toBe("none");
-        if (width === 320) {
-          const title = nest("callout__title", "Failed: " + "word ".repeat(500));
-          const details = `<details open class="lazy-view-error__details">
-            <summary class="lazy-view-error__summary">Show details</summary>
-            ${nest("lazy-view-error__well > lazy-view-error__detail", "Diagnostic line<br>".repeat(80))}
-          </details>`;
-          const content =
-            "chat-error callout callout--dismissible > callout__body > callout__content";
-          await setHtml(page, ".chat-topbar-notices", nest(content, title));
-          expect((await geometry()).input).toEqual(before.input);
-          await page.setViewportSize({ width: height, height: width });
-          const landscape = await geometry();
-          await setHtml(page, ".chat-topbar-notices", nest(content, title + details));
-          expect((await geometry()).input).toEqual(landscape.input);
-          expect(
-            await page
-              .locator(".callout__content")
-              .evaluate((node) => node.scrollHeight > node.clientHeight),
-          ).toBe(true);
-          await page.setViewportSize({ width, height });
-        }
         expect(before.content.bottom).toBeLessThanOrEqual(before.footer.top);
         await setHtml(
           page,
@@ -539,12 +521,16 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         const position = (selector: string) => style(page, selector, "position");
         expect(await position(".chat-topbar-notices")).toBe("absolute");
         const header = await getBoundingBox(page, ".chat-pane__header");
-        for (const selector of [".chat-topbar-notices", ".app-toast-lane .app-toast"]) {
+        for (const selector of [
+          ".chat-topbar-notices",
+          ".chat-gutter-stack",
+          ".app-toast-lane .app-toast",
+        ]) {
           const top = (await getBoundingBox(page, selector)).y;
           if (label.startsWith("mobile") || selector === ".app-toast-lane .app-toast") {
             expect(top, selector).toBeGreaterThanOrEqual(header.y + header.height);
           } else if (selector === ".chat-topbar-notices") {
-            expect(top).toBeCloseTo(header.y + header.height + (withPullRequest ? 10 : 8), 0);
+            expect(top).toBeCloseTo(header.y + header.height + 8, 0);
           }
         }
 

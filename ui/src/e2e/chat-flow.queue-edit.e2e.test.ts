@@ -214,10 +214,8 @@ suite.define(() => {
 
       await page
         .getByRole("alert")
-        .getByText(
-          "Couldn’t confirm that your browser removed this message. If Remove is still available, try it again.",
-          { exact: true },
-        )
+        .filter({ hasText: "Couldn’t confirm that your browser removed this message." })
+        .getByText("If Remove is still available, try it again.", { exact: true })
         .waitFor({ timeout: 10_000 });
       await row.waitFor();
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);

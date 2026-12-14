@@ -10,6 +10,7 @@ export function ChatLazyBoundary(props: {
   children: Element;
   fallback?: Element;
   errorContent?: Element;
+  importFallback?: Element;
   onClose?: () => void;
 }) {
   return (
@@ -28,14 +29,18 @@ export function ChatLazyBoundary(props: {
         });
         return (
           <>
-            {props.errorContent}
-            <LazyViewError
-              error={error()}
-              stale={stale()}
-              onRetry={() => (stale() ? void retryStaleChunkReloadWhenReachable() : reset())}
-              onClose={props.onClose}
-              inline
-            />
+            {(stale() ? props.importFallback : undefined) ?? (
+              <>
+                {props.errorContent}
+                <LazyViewError
+                  error={error()}
+                  stale={stale()}
+                  onRetry={() => (stale() ? void retryStaleChunkReloadWhenReachable() : reset())}
+                  onClose={props.onClose}
+                  inline
+                />
+              </>
+            )}
           </>
         );
       }}

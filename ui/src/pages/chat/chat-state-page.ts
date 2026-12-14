@@ -16,7 +16,6 @@ import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { currentDisplaySpeechConfig } from "../../lib/config/config-state-model.ts";
-import { keyboardHints } from "../../lib/keyboard-hints.ts";
 import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
@@ -313,15 +312,7 @@ export function createPageState(
           ? extractText(message)
           : null;
       },
-      onError: () =>
-        setChatError(
-          state,
-          t(
-            keyboardHints.touchOnly()
-              ? "chat.composer.recallUnavailableTouch"
-              : "chat.composer.recallUnavailable",
-          ),
-        ),
+      onError: () => setChatError(state, t("chat.composer.recallUnavailable")),
     });
   initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(

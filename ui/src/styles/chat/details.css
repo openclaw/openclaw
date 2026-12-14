@@ -11,6 +11,7 @@ openclaw-chat-details[mobile] {
 
 openclaw-chat-details[hidden],
 .chat-details-toggle[hidden],
+.chat-gutter-header[hidden],
 .chat-details[hidden] {
   display: none;
 }

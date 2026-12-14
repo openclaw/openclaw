@@ -440,44 +440,46 @@ openclaw-pending-session-create {
   position: absolute;
   z-index: 24;
   top: calc(var(--chat-mobile-pane-header-height, 0px) + 8px);
-  inset-inline: 0;
-  margin-inline: auto;
+  left: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   width: max-content;
   max-width: min(34rem, calc(100% - 104px));
+  transform: translateX(-50%);
   pointer-events: none;
-}
-
-.chat-gutter-stack {
-  top: calc(var(--chat-mobile-pane-header-height, 0px) + 10px);
-  max-width: min(34rem, calc(100% - 28px));
-  max-height: calc(100cqh - var(--chat-mobile-pane-header-height, 0px) - 20px);
-}
-
-.chat-topbar-notices:has(> .chat-error) {
-  position: static;
-  flex: none;
-  flex-direction: column;
-  margin-block: 8px;
-  overflow-wrap: anywhere;
-}
-
-.chat-topbar-notices .callout__content {
-  max-height: min(16rem, 32cqh);
-  overflow: auto;
 }
 
 .sidebar-region
   > .sidebar-region__header:has(.chat-pane__connection)
   ~ :where(.sidebar-region__primary)
-  .chat-topbar-notices {
+  :is(.chat-gutter-stack, .chat-main__conversation-column > .chat-topbar-notices) {
   padding-top: 38px;
 }
 
-.chat-topbar-notices:empty:not(.chat-gutter-stack) {
+@scope (.chat-main__conversation-column) {
+  .chat-topbar-notices:has(> .callout),
+  .chat-gutter-stack:has(.chat-topbar-notices > .callout) {
+    position: static;
+    order: -1;
+    align-self: center;
+    flex: none;
+    transform: none;
+  }
+
+  .chat-topbar-notices > .callout {
+    margin-block: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .chat-topbar-notices .callout__content {
+    max-height: min(16rem, 32cqh);
+    overflow: auto;
+  }
+}
+
+.chat-topbar-notices:empty {
   display: none;
 }
 
@@ -1600,6 +1602,34 @@ openclaw-chat-video-player {
   white-space: nowrap;
 }
 
+.chat-gutter-stack {
+  position: absolute;
+  z-index: 24;
+  top: calc(var(--chat-mobile-pane-header-height, 0px) + 10px);
+  right: 14px;
+  display: grid;
+  width: calc(100% - 28px);
+  min-height: 0;
+  max-height: calc(100cqh - var(--chat-mobile-pane-header-height, 0px) - 20px);
+  justify-items: end;
+  pointer-events: none;
+}
+
+.chat-gutter-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  width: 100%;
+  pointer-events: none;
+}
+
+.chat-gutter-header .chat-topbar-notices {
+  position: static;
+  justify-self: center;
+  max-width: min(34rem, 100%);
+  transform: none;
+}
+
 .session-suggestions {
   font-size: 13px;
   line-height: 20px;
@@ -2412,7 +2442,7 @@ openclaw-chat-ci-details {
 }
 
 @media (max-width: 640px) {
-  .chat-topbar-notices:not(.chat-gutter-stack) {
+  .chat-topbar-notices {
     max-width: calc(100% - 84px);
   }
 }

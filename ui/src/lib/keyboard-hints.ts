@@ -19,7 +19,6 @@ const touchOnly = globalThis.matchMedia?.(TOUCH_ONLY_QUERY);
 let hardwareKeyboard = false;
 
 export const keyboardHints = {
-  touchOnly: () => touchOnly?.matches ?? false,
   visible: () => hardwareKeyboard || !touchOnly?.matches,
   subscribe: changes.subscribe,
 };

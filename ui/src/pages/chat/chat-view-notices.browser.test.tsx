@@ -7,26 +7,30 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   ChatComposerNoticesContent,
   ChatPlacementStartupNotice,
+  ChatTopbarNoticesContent,
 } from "./chat-view-notices-content.tsx";
-import { renderChatTopbarNotices as ChatTopbarNotices } from "./chat-view-notices.tsx";
 import "../../styles.css";
 import "../../styles/chat/layout.css";
 
 const box = (root: Element, selector: string) =>
   root.querySelector(selector)!.getBoundingClientRect();
 
-it("renders a self-contained worktree warning as a dismissible inline alert", async () => {
-  const message =
-    "Session worktree could not be restored. Free disk space if needed, check the source repository, then retry.";
-  const [error, setError] = createSignal<string | null>(message);
-  const dismiss = vi.fn(() => setError(null));
-  const view = mountSolid(() => <ChatTopbarNotices error={error()} onDismissError={dismiss} />);
-  await waitForSolid(() =>
-    expect(view.container.querySelector(".chat-error.callout")).not.toBeNull(),
+it("renders a self-contained worktree warning as a dismissible shared toast", async () => {
+  const [error, setError] = createSignal<string | null>(
+    "Session worktree could not be restored. Free disk space if needed, check the source repository, then retry.",
   );
-  expect(view.container.querySelector(".callout__title")?.textContent).toBe(message);
+  const dismiss = vi.fn(() => setError(null));
+  const view = mountSolid(() => (
+    <ChatTopbarNoticesContent error={error()} onDismissError={dismiss} />
+  ));
+  await waitForSolid(() =>
+    expect(view.container.querySelector(".chat-error.app-toast")).not.toBeNull(),
+  );
+  expect(view.container.querySelector(".app-toast__message")?.textContent).toBe(
+    "Session worktree could not be restored.",
+  );
   expect(view.container.querySelector("details")).toBeNull();
-  view.container.querySelector<HTMLButtonElement>(".callout__dismiss")!.click();
+  view.container.querySelector<HTMLButtonElement>(".app-toast__dismiss")!.click();
   await waitForSolid(() => expect(view.container.querySelector(".chat-error")).toBeNull());
   expect(dismiss).toHaveBeenCalledOnce();
 });
@@ -37,7 +41,7 @@ it("keeps redacted diagnostics readable, stable across refreshes, and reset for 
   );
   const [onDismiss, setOnDismiss] = createSignal<(() => void) | undefined>();
   const view = mountSolid(() => (
-    <ChatTopbarNotices
+    <ChatTopbarNoticesContent
       error="Could not restore."
       errorDetail={detail()}
       onDismissError={onDismiss()}
@@ -55,7 +59,7 @@ it("keeps redacted diagnostics readable, stable across refreshes, and reset for 
   const dismiss = vi.fn();
   setOnDismiss(() => dismiss);
   await waitForSolid(() =>
-    expect(view.container.querySelector(".callout__dismiss")).not.toBeNull(),
+    expect(view.container.querySelector(".app-toast__dismiss")).not.toBeNull(),
   );
   expect(view.container.querySelector("details")).toBe(details);
   expect(details.open).toBe(true);
