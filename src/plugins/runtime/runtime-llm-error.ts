@@ -24,6 +24,14 @@ export function createLlmOperatorAuthorizationError(cause: unknown): Error {
   );
 }
 
+export function createLlmCompletionAbortedError(cause?: unknown): Error {
+  return createLlmCompleteError(
+    "LLM_COMPLETION_ABORTED",
+    "Plugin LLM completion was aborted.",
+    cause,
+  );
+}
+
 export function isLlmOperatorAuthorizationError(error: unknown): error is Error {
   return (
     error instanceof Error && "code" in error && error.code === "LLM_COMPLETION_NOT_AUTHORIZED"

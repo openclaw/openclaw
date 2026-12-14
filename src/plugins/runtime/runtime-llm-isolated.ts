@@ -14,6 +14,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { boundedJsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import {
   createLlmCompleteError as completionError,
+  createLlmCompletionAbortedError,
   createLlmOperatorAuthorizationError,
   isLlmOperatorAuthorizationError,
 } from "./runtime-llm-error.js";
@@ -171,7 +172,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
     }
   };
   if (signal?.aborted) {
-    throw completionError("LLM_COMPLETION_ABORTED", "Plugin LLM completion was aborted.");
+    throw createLlmCompletionAbortedError();
   }
   const timeoutError = new Error(`Isolated completion timed out after ${timeoutMs}ms.`);
   try {
@@ -275,7 +276,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
       );
     }
     if (params.request.signal?.aborted) {
-      throw completionError("LLM_COMPLETION_ABORTED", "Plugin LLM completion was aborted.", error);
+      throw createLlmCompletionAbortedError(error);
     }
     const isolatedError = asOptionalObjectRecord(error);
     const mappedError = ISOLATED_COMPLETION_ERRORS.get(isolatedError?.code);

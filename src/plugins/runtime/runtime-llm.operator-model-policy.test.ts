@@ -845,9 +845,14 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   expect(mocks.complete).toHaveBeenCalledTimes(5);
 });
 
-it.each(["loading", "provider"] as const)(
-  "stops selected-session model work during %s by its admitted requester and physical session",
-  async (phase) => {
+it.each([
+  ["loading", "direct"],
+  ["provider", "direct"],
+  ["loading", "isolated"],
+  ["provider", "isolated"],
+] as const)(
+  "stops selected-session model work during %s in %s mode by its admitted requester and physical session",
+  async (phase, mode) => {
     const target = {
       agentId: "work",
       sessionKey: "agent:work:main",
@@ -871,7 +876,7 @@ it.each(["loading", "provider"] as const)(
         }, select),
       );
     const entered = Promise.withResolvers<AbortSignal>();
-    mocks.acquire.mockImplementation(async ({ signal }) => {
+    pauseExecution(mode, async (signal) => {
       if (!signal) {
         throw new Error("selected-session Stop signal missing");
       }
@@ -887,7 +892,6 @@ it.each(["loading", "provider"] as const)(
           { once: true },
         );
       });
-      return preparedModel();
     });
     const pending = withPluginRuntimeGatewayRequestScope(
       { pluginId: "knowledge", isWebchatConnect: () => false },
@@ -896,8 +900,9 @@ it.each(["loading", "provider"] as const)(
           { pluginId: "knowledge", target, captureOperator: async () => ({ authority }) },
           () =>
             createRuntimeLlmFacade(() => cfg).complete({
+              ...request(mode),
+              model: undefined,
               agentId: "work",
-              messages: [],
               signal: teardown.signal,
             }),
         ),
@@ -919,11 +924,16 @@ it.each(["loading", "provider"] as const)(
       expect(stop.cancel()).toBe(true);
       resume.resolve();
       await stop.settle();
-      await expect(pending).rejects.toThrow();
+      if (mode === "isolated") {
+        await expect(pending).rejects.toMatchObject({ code: "LLM_COMPLETION_ABORTED" });
+      } else {
+        await expect(pending).rejects.toThrow();
+      }
       if (signal) {
         expect(signal.aborted).toBe(true);
       } else {
         expect(mocks.acquire).not.toHaveBeenCalled();
+        expect(mocks.isolated).not.toHaveBeenCalled();
       }
       expect(mocks.complete).not.toHaveBeenCalled();
     } finally {
@@ -934,6 +944,25 @@ it.each(["loading", "provider"] as const)(
     }
   },
 );
+
+it("preserves the isolated abort code for an already-aborted default-agent action", async () => {
+  const authority = operator();
+  const pending = withPluginRuntimeGatewayRequestScope(
+    { pluginId: "knowledge", isWebchatConnect: () => false },
+    () =>
+      withSessionActionModelScope(
+        { pluginId: "knowledge", captureOperator: async () => ({ authority }) },
+        () =>
+          createRuntimeLlmFacade(() => cfg).complete({
+            ...request("isolated"),
+            model: undefined,
+            signal: AbortSignal.abort(new Error("Stopped before completion")),
+          }),
+      ),
+  );
+  await expect(pending).rejects.toMatchObject({ code: "LLM_COMPLETION_ABORTED" });
+  expect(mocks.isolated).not.toHaveBeenCalled();
+});
 
 it.each(["tool", "recovery"] as const)(
   "keeps an independent %s source ahead of a pending action's invalid request",

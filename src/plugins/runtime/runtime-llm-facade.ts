@@ -10,6 +10,7 @@ import { AsyncWorkScopeClosedError } from "../../shared/async-work-scope.js";
 import { createLazyRuntimeMethod, createLazyRuntimeSurface } from "../../shared/lazy-runtime.js";
 import {
   createLlmCompleteError,
+  createLlmCompletionAbortedError,
   createLlmOperatorAuthorizationError,
 } from "./runtime-llm-error.js";
 import {
@@ -49,6 +50,9 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
         onAcquired({ release: () => release?.() });
         const complete = async (signal: AbortSignal | undefined) => {
           const llm = await loadLlm();
+          if (signal?.aborted && params.execution?.mode === "isolated-agent-runtime") {
+            throw createLlmCompletionAbortedError(signal.reason);
+          }
           signal?.throwIfAborted();
           return llm.complete(
             { ...params, signal },
