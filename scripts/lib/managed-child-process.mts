@@ -69,6 +69,7 @@ type TaskkillRunner = (
 type ManagedChildTerminationOptions = {
   deadlineAt?: number;
   onChildSignalError?: (error: unknown) => void;
+  onProcessGroupSignal?: (signal: NodeJS.Signals) => void;
   onProcessGroupSignalError?: (error: unknown) => void;
   platform?: NodeJS.Platform;
   processGroupFallback?: "always" | "never" | "nonmissing";
@@ -225,6 +226,7 @@ export function terminateManagedChild(
   {
     deadlineAt,
     onChildSignalError,
+    onProcessGroupSignal,
     onProcessGroupSignalError,
     platform = process.platform,
     processGroupFallback = "always",
@@ -253,6 +255,7 @@ export function terminateManagedChild(
   try {
     if (platform !== "win32" && useProcessGroup) {
       process.kill(-child.pid, signal);
+      onProcessGroupSignal?.(signal);
       return { processTreeState: "signaled" };
     }
   } catch (error) {
@@ -992,6 +995,7 @@ export async function finalizeManagedChild(
     areOutputPipesClosed,
     isChildClosed = () => true,
     onTerminated = () => {},
+    onProcessGroupSignal,
     stopControl,
   }: {
     platform: NodeJS.Platform;
@@ -1003,6 +1007,7 @@ export async function finalizeManagedChild(
     areOutputPipesClosed?: () => boolean;
     isChildClosed?: () => boolean;
     onTerminated?: () => void;
+    onProcessGroupSignal?: (signal: NodeJS.Signals) => void;
     stopControl?: ManagedChildStopControl;
   },
 ) {
@@ -1025,6 +1030,7 @@ export async function finalizeManagedChild(
     platform,
     runTaskkill,
     onChildSignalError: recordSignalError,
+    onProcessGroupSignal,
     onProcessGroupSignalError: recordSignalError,
   };
   const job = windowsJobs.get(child);

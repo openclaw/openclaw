@@ -1,6 +1,7 @@
 import type { MessagePort } from "node:worker_threads";
 import type { VaultAccess } from "./access.js";
 import { catalogFacts } from "./catalog.js";
+import { SqliteIdentityStore } from "./identity-store.js";
 import { inspectRecord, inspectOntology } from "./inspection.js";
 import { LiveState } from "./live-state.js";
 import { mergeCandidates as findMergeCandidates } from "./merge.js";
@@ -238,11 +239,13 @@ export function serve(
   port: MessagePort,
   init: { config: StoreConfig; signal: SharedArrayBuffer; watch?: boolean },
 ) {
-  const storage = new KnowledgeStorage(init.config),
+  const store = new SqliteIdentityStore(init.config.statePath, { keepOpenMs: 60_000 }),
+    storage = new KnowledgeStorage(init.config, store),
     live = new LiveState(init.config.root, () =>
       port.postMessage({ type: "changed" } satisfies WorkerMessage),
     ),
     signal = new Int32Array(init.signal);
+  port.on("close", () => store.close());
   if (init.watch) {
     live.start();
   }

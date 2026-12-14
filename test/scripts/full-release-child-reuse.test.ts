@@ -18,7 +18,6 @@ import { createReleaseEvidenceReplay } from "../../scripts/lib/release-evidence-
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-// Keep promise-based retry sleeps on the same clock as the deadline assertions.
 vi.mock("node:timers/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:timers/promises")>()),
   setTimeout: (delay: number) =>
@@ -421,7 +420,6 @@ describe("independent release child reuse", () => {
       expect(reused.run.conclusion).toBe(conclusion);
       expect(JSON.stringify(reused.receipt)).toBe(originalBytes);
       if (conclusion === "failure") {
-        // Exercise the workflow entrypoint and its real gh/ZIP transport, not only helpers.
         const directory = tempDirs.make("q-waiver-rerun-");
         writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "commonjs" }));
         const archive = await data.deps.downloadArchive();
@@ -645,7 +643,6 @@ else {
       }
       return Response.json(data.artifact);
     });
-    // The source parent retried after dispatch; its original attempt is still exact.
     const currentParent = { ...data.parent, run_attempt: 2 };
     let jobReads = 0;
     const github = async (endpoint: string) => {
@@ -978,7 +975,6 @@ else {
     const data = await fixture();
     const selection = await discoverReusableReleaseChild(data.request, data.deps);
     const root = tempDirs.make("frv-child-gh-failure-");
-    // The fixture is a Node CommonJS executable, regardless of the test runner.
     writeFileSync(join(root, "package.json"), '{"type":"commonjs"}\n');
     const calls = join(root, "calls.txt");
     const gh = join(root, "gh");

@@ -16,7 +16,6 @@ import type { ReasoningLevel, ThinkLevel, VerboseLevel } from "../../../auto-rep
 import { applyAssistantDeliveryDirectives } from "../../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { readAgentAssistantSource } from "../../../infra/agent-events.js";
-import { hasMeaningfulAutomationResult } from "../../../infra/agent-run-registry.automation.js";
 import { hasReplyPayloadContent } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
@@ -60,7 +59,7 @@ import {
   hasVisibleCommittedMessagingToolDeliveryEvidence,
 } from "../delivery-evidence.js";
 import { buildSourceReplyPayloadState } from "./source-reply-payloads.js";
-import { buildFailureWarning } from "./tool-error-warning.js";
+import { createToolFailureWarningPayload } from "./tool-error-warning.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 function renderNativeAssistantReply(
@@ -473,33 +472,22 @@ export function buildEmbeddedRunPayloads(params: {
         hasCompletedMessagingToolDeliveryEvidence(params))) &&
     !params.runAborted;
   if (params.lastToolError && !respectIntentionalSilence && !sourceReplyPending) {
-    const isRestartStatus = params.runStopReason === "restart";
-    const warningText = isRestartStatus
-      ? "Gateway restarting…"
-      : buildFailureWarning({
-          lastToolError: params.lastToolError,
-          hasUserFacingReply: hasUserFacingReply || hasMeaningfulAutomationResult(params.runId),
-          verboseLevel: params.verboseLevel,
-          useMarkdown,
-        });
-    if (warningText) {
-      const normalizedWarning = normalizeTextForComparison(warningText);
+    const warning = createToolFailureWarningPayload({
+      lastToolError: params.lastToolError,
+      hasUserFacingReply,
+      runId: params.runId,
+      runStopReason: params.runStopReason,
+      verboseLevel: params.verboseLevel,
+      useMarkdown,
+    });
+    if (warning?.text) {
+      const normalizedWarning = normalizeTextForComparison(warning.text);
       const duplicateWarning = normalizedWarning
         ? replyItems.some(
             (item) => item.text && normalizeTextForComparison(item.text) === normalizedWarning,
           )
         : false;
       if (!duplicateWarning) {
-        const warning = {
-          text: warningText,
-          ...(!isRestartStatus ? { isError: true } : {}),
-        };
-        setReplyPayloadMetadata(
-          warning,
-          isRestartStatus
-            ? { hostNotice: true }
-            : { toolErrorWarning: { toolName: params.lastToolError.toolName } },
-        );
         replyItems.push(warning);
       }
     }
