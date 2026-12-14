@@ -55,6 +55,7 @@ describe("Telegram request contracts through real clients", () => {
       };
       stream.update("seed preview", { assertPlatformSendAuthorized: authority });
       await stream.flush();
+      await vi.advanceTimersByTimeAsync(4_000);
       const hold = { arrived: createDeferred<void>(), release: createDeferred<void>() };
       fixture.requestHold = hold;
       const blocker = runReplaceableTelegramRequest(() =>
@@ -66,6 +67,7 @@ describe("Telegram request contracts through real clients", () => {
         const flushed = stream.flush();
         await entered.promise;
         current = writer === "current";
+        await vi.advanceTimersByTimeAsync(4_000);
         hold.release.resolve();
         await blocker;
         await flushed;
