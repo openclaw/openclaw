@@ -60,6 +60,7 @@
     "inject:helper:terminal": "bash scripts/inject-helper-terminal.sh"
   },
   "dependencies": {
+    "obs-websocket-js": "5.0.8",
     "typebox": "1.4.5"
   },
   "devDependencies": {

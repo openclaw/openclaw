@@ -313,6 +313,7 @@ export function createFaceTimeCallControl(params: {
           logger: params.logger,
           callUUID,
           senderId: call.senderId,
+          audioOnly: call.conversationVideoEnabled === false,
           captureBinary: params.captureBinary,
           signal: call.lifecycleAbort.signal,
           async onHangupRequested() {

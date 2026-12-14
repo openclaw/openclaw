@@ -284,6 +284,7 @@ export type FaceTimeRuntimeStatus = {
     maxLocalMeterLevel?: number;
     maxRemoteMeterLevel?: number;
     realtimeActive: boolean;
+    video?: ReturnType<NonNullable<ActiveFaceTimeCall["talk"]>["videoStatus"]>;
     audioReady: boolean;
     audioTransport?: ActiveFaceTimeCall["audioTransport"] & {
       processOutputSuppressed: boolean;

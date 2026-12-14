@@ -61,6 +61,8 @@ it("declares an installed-native Apple Silicon plugin at the current host contra
     [props.helperPort, undefined],
     [props.helperHost, undefined],
     [props.realtime.properties.toolPolicy.enum, ["safe-read-only", "owner", "none"]],
+    [props.video.properties.enabled.default, false],
+    [pkg.dependencies["obs-websocket-js"], "5.0.8"],
   ]) {
     expect(actual).toEqual(expected);
   }
@@ -79,4 +81,8 @@ it("declares an installed-native Apple Silicon plugin at the current host contra
     "LICENSE THIRD_PARTY_NOTICES.md skills/facetime/SKILL.md",
   ].flatMap((group) => group.split(" "));
   expect(pkg.files).toEqual(expect.arrayContaining(required));
+  expect(plugin.configContracts.secretInputs.paths).toContainEqual({
+    path: "video.obs.password",
+    expected: "string",
+  });
 });
