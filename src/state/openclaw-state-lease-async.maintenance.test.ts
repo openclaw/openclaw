@@ -1,4 +1,5 @@
 import { assert, describe, expect, it, vi } from "vitest";
+import { SqliteWorkerAdmissionTimeoutError } from "../infra/sqlite-worker-contract.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
@@ -47,7 +48,7 @@ function fixture(
   options: {
     pauseAcquisition?: boolean;
     failure?: { phase: "heartbeat" | "release"; error: Error };
-    startupContention?: boolean;
+    startup?: { renewal: "success" | "busy" | "timeout"; readyMs: number };
   } = {},
 ) {
   const f = {
@@ -56,6 +57,7 @@ function fixture(
     acquiring: createDeferredCore(),
     allowAcquire: createDeferredCore(),
     started: createDeferredCore(),
+    verified: vi.fn<(expiresAt: number) => void>(),
     ready: createDeferredCore(),
     cleanupStarted: createDeferredCore(),
     allowCleanup: createDeferredCore(),
@@ -90,7 +92,7 @@ function fixture(
   let cleanupAttempts = 0;
   let cleanupAttempt: Promise<void> | undefined;
   let expiresAt = 0;
-  const startup = options.startupContention !== undefined;
+  const { startup } = options;
   const busy = Object.assign(new Error("Synthetic startup write contention"), {
     code: "ERR_SQLITE_ERROR",
     errcode: 5,
@@ -113,6 +115,7 @@ function fixture(
         ? (owner) =>
             owner.runLifecycle("verify", async (scope) => {
               scope.assertCurrent();
+              f.verified(expiresAt);
               return publishExpiry(scope, expiresAt);
             })
         : leaseMocks.forbidden,
@@ -120,9 +123,15 @@ function fixture(
         ? (owner, leaseMs) =>
             owner.runLifecycle("renew", async (scope) => {
               scope.assertCurrent();
+              if (startup.renewal === "timeout") {
+                await new Promise<void>((resolve) => {
+                  setTimeout(resolve, 1_001);
+                });
+                throw new SqliteWorkerAdmissionTimeoutError();
+              }
               expiresAt = Date.now() + leaseMs;
               // The independent child can renew while the actor is denied its writer turn.
-              if (options.startupContention) {
+              if (startup.renewal === "busy") {
                 throw busy;
               }
               return publishExpiry(scope, expiresAt);
@@ -202,7 +211,7 @@ function fixture(
         } else {
           f.ready.resolve();
         }
-      }, 1_100);
+      }, startup.readyMs);
     }
     return {
       ready: f.ready.promise,
@@ -224,20 +233,28 @@ function fixture(
 }
 
 describe("async lease maintenance ownership", () => {
-  it.each([false, true])(
-    "bridges a short lease across delayed independent-heartbeat startup (contention: %s)",
-    async (contention) => {
+  it.each([
+    { renewal: "success", leaseMs: 1_000, readyMs: 1_100 },
+    { renewal: "busy", leaseMs: 1_000, readyMs: 1_100 },
+    { renewal: "timeout", leaseMs: 3_000, readyMs: 2_100 },
+  ] as const)(
+    "bridges delayed independent-heartbeat startup after $renewal",
+    async ({ leaseMs, ...startup }) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      const f = fixture({ startupContention: contention });
+      const originalExpiry = Date.now() + leaseMs;
+      const f = fixture({ startup });
       f.allowCleanup.resolve();
       const callback = vi.fn(async () => "completed");
       const observed = observe(
-        withOpenClawStateLeaseAsync({ ...f.options, leaseMs: 1_000 }, f.context, callback),
+        withOpenClawStateLeaseAsync({ ...f.options, leaseMs }, f.context, callback),
       );
       try {
         await waitUntil(f.started.promise, observed);
-        await f.maintenance.run(() => vi.advanceTimersByTimeAsync(1_100));
+        await f.maintenance.run(() => vi.advanceTimersByTimeAsync(startup.readyMs));
         expect(await observed.outcome).toEqual({ ok: true, value: "completed" });
+        if (startup.renewal === "timeout") {
+          expect(f.verified).toHaveBeenCalledExactlyOnceWith(originalExpiry);
+        }
         expect(callback).toHaveBeenCalledOnce();
         expect(f.released).toEqual(f.acquired);
       } finally {
