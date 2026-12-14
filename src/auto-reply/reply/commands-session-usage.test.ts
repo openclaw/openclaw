@@ -38,7 +38,7 @@ vi.mock("../../agents/agent-scope.js", async () => {
 vi.mock("../../infra/session-cost-usage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/session-cost-usage.js")>()),
   loadSessionCostSummary: loadSessionCostSummaryMock,
-  loadCostUsageSummaryFromCache: loadCostUsageSummaryMock,
+  loadCostUsageSummary: loadCostUsageSummaryMock,
 }));
 
 vi.mock("../../agents/fast-mode.js", async () => {

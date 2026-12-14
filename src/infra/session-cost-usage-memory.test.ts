@@ -18,7 +18,7 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import {
   createUsageCostPublicationDeadline,
-  loadCostUsageSummaryFromCache,
+  loadCostUsageSummary,
 } from "./session-cost-usage-cache-runtime.js";
 import { runSessionActorUsage } from "./session-cost-usage-memory.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
@@ -209,7 +209,7 @@ describe("actor memory usage", () => {
       await runUsageCostWorker(prepareUsageCostWorker({ agentId }), { kind: "refresh" });
       await append(7);
       const report = () =>
-        loadCostUsageSummaryFromCache({
+        loadCostUsageSummary({
           agentId,
           startMs: Date.UTC(2026, 9, 1),
           endMs: Date.UTC(2026, 9, 2),

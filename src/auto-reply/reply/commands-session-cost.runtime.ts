@@ -7,10 +7,7 @@ import {
   createUsageCostPublicationDeadline,
   defaultCostUsageWindow,
 } from "../../infra/session-cost-usage-cache-runtime.js";
-import {
-  loadCostUsageSummaryFromCache,
-  loadSessionCostSummary,
-} from "../../infra/session-cost-usage.js";
+import { loadCostUsageSummary, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import { DEFAULT_AGENT_ID, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import { formatTokenCount } from "../../utils/token-format.js";
 import { formatCostUsageCachePrefix, formatUsd } from "../../utils/usage-format.js";
@@ -94,7 +91,7 @@ export async function formatSessionUsageCostSummary(
         releaseReplyInputLane(options);
       },
     }),
-    loadCostUsageSummaryFromCache({ config: params.cfg, agentId, ...window, ...report }),
+    loadCostUsageSummary({ config: params.cfg, agentId, ...window, ...report }),
   ] as const;
   const [sessionSummary, summary] = await Promise.all(reads).catch(async (error: unknown) => {
     controller.abort(error);

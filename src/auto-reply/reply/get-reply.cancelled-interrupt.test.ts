@@ -88,7 +88,7 @@ it("settles the session read without releasing input after the aggregate fails",
   const events: string[] = [];
   const read = session.loadSessionCostSummary;
   using sessionRead = vi.spyOn(session, "loadSessionCostSummary");
-  using aggregateRead = vi.spyOn(cache, "loadCostUsageSummaryFromCache");
+  using aggregateRead = vi.spyOn(cache, "loadCostUsageSummary");
   sessionRead.mockImplementationOnce((params) =>
     read(params).finally(() => events.push("settled")),
   );

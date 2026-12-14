@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -1642,9 +1643,27 @@ describe("createTelegramBot", () => {
       }),
     ).toEqual({ ok: true });
     await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
-    await getCallbackHandler()(
-      makeCallbackRetryContext({ id: "cbq-command-1", data: "tgcmd:/fast status", messageId: 10 }),
+    const events: string[] = [];
+    replySpy.mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      const turn = opts?.turnAdoptionLifecycle;
+      turn?.onDeferred?.();
+      await setImmediate();
+      events.push("adopt");
+      await turn?.onAdopted();
+      return undefined;
+    });
+    const ctx = makeCallbackRetryContext({
+      id: "cbq-command-1",
+      data: "tgcmd:/fast status",
+      messageId: 10,
+    });
+    const update = { update_id: 7824, callback_query: ctx.callbackQuery };
+    const replay = await runWithTelegramSpooledReplayUpdate(update, () =>
+      getCallbackHandler()({ ...ctx, update, me: telegramBotInfoForTest }),
     );
+    events.push("return");
+    await replay.deferredWork?.task;
+    expect(events).toEqual(["adopt", "return"]);
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-command-1");
     expect(replySpy).toHaveBeenCalledTimes(1);
     const payload = requireValue(replySpy.mock.calls.at(0), "replySpy call")[0];

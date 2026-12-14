@@ -232,6 +232,8 @@ export function defaultCostUsageWindow(endMs: number) {
 }
 
 export async function loadCostUsageSummary(params: {
+  publicationDeadline?: number;
+  reportSignal?: AbortSignal;
   startMs?: number;
   endMs?: number;
   dayBucket?: UsageDailyBucket;
@@ -241,7 +243,7 @@ export async function loadCostUsageSummary(params: {
   const window = defaultCostUsageWindow(Date.now());
   return loadAggregateCostUsageSummary(
     { ...params, startMs: params.startMs ?? window.startMs, endMs: params.endMs ?? window.endMs },
-    true,
+    params.publicationDeadline === undefined,
   );
 }
 

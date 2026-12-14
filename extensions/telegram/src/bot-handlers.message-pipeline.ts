@@ -1,6 +1,5 @@
 import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
-import { isUsageCostCommand } from "openclaw/plugin-sdk/command-surface";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
@@ -338,12 +337,7 @@ export function createTelegramMessagePipeline({
     };
     try {
       const callback = params.ctx.update?.callback_query;
-      if (
-        spooledReplay &&
-        callback &&
-        params.onTurnDeferred &&
-        isUsageCostCommand(params.msg.text ?? "", params.ctx.me?.username)
-      ) {
+      if (spooledReplay && callback && params.onTurnDeferred) {
         const botUserId = params.ctx.me?.id ?? opts.botInfo?.id;
         if (botUserId == null || !callback.id) {
           throw new Error("Telegram callback identity is unavailable");
