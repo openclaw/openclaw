@@ -20,8 +20,10 @@ preparation—not just a passing product decision.
 stable version observed on `openclaw@latest` in publication admission. A stale
 contribution record or a missing shipped patch blocks validation; carry the fix
 or record an explicit `Not carried from …` decision for that predecessor. This is
-separate from release-note coverage. The publisher still rechecks carry against
-the live npm selector before promotion.
+separate from release-note coverage. The check uses the verified release tag for
+notes and the admitted package version for npm evidence, including same-source
+corrections. The publisher still rechecks carry against the live npm selector
+before promotion.
 
 **Whole-parent reuse.** For `rerun_group=all`, `Check for reusable validation evidence`
 selects the newest green full validation matching profile, coverage policy, effective

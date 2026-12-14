@@ -6,11 +6,7 @@ import {
 } from "./full-release-publication-contract.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import { frozenStableBaseline, validateStableCarry } from "./lib/release-stable-carry.mts";
-import {
-  classifyReleaseTrain,
-  parseReleaseVersion,
-  resolveReleaseTagPackageIdentity,
-} from "./lib/release-version.mjs";
+import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
 import { runReleaseToolingGh } from "./release-tooling-identity.mjs";
 import { loadPublicationReleaseNotes } from "./render-github-release-notes.mts";
 
@@ -116,16 +112,13 @@ function checkQualificationStableCarry(
   if (
     !admission ||
     !projection ||
+    projection.version !== process.env.PUBLICATION_TARGET_VERSION ||
     repository !== process.env.GITHUB_REPOSITORY ||
     workflow.sha !== process.env.GITHUB_SHA
   ) {
     throw new Error(
-      "Stable carry requires publication admission bound to this repository and workflow.",
+      "Stable carry requires publication admission bound to this repository, workflow and package version.",
     );
-  }
-  const { baseTag } = resolveReleaseTagPackageIdentity(tag, projection.version);
-  if (baseTag && resolveStableTagSha(baseTag) !== targetSha) {
-    throw new Error("Correction source " + targetSha + " must match base release tag " + baseTag);
   }
   checkStableCarry(
     record,

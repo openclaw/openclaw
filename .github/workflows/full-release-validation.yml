@@ -1001,6 +1001,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUBLICATION_TARGET_ROOT: ${{ github.workspace }}/target
           PUBLICATION_TARGET_SHA: ${{ steps.resolve.outputs.sha }}
+          PUBLICATION_TARGET_VERSION: ${{ steps.release_inputs.outputs.target_version }}
           RELEASE_TAG: ${{ steps.release_inputs.outputs.release_tag }}
         run: |
           node scripts/check-release-stable-carry.mts --qualify \

@@ -266,7 +266,6 @@ ${exception}`;
     `#!/bin/sh
 case "$2" in
   "repos/openclaw/openclaw/commits/refs%2Ftags%2Fv$LATEST") echo "$LATEST_SHA" ;;
-  "repos/openclaw/openclaw/commits/refs%2Ftags%2Fv2026.9.9") echo "$CORRECTION_BASE_SHA" ;;
   "repos/openclaw/openclaw/compare/$LATEST_SHA...$PUBLICATION_TARGET_SHA?per_page=1&page=2") echo "$COMPARISON" ;;
   *) exit 64 ;;
 esac
@@ -295,7 +294,7 @@ esac
       latest = "2026.9.8",
       latestSha = previous,
       releaseTag = "v2026.9.9",
-      correctionBaseSha = candidate,
+      packageVersion = "2026.9.9",
     } = {},
   ) => {
     const target = join(root, label);
@@ -345,7 +344,7 @@ esac
         GIT_TRACE: trace,
         RUNNER_TEMP: root,
         RELEASE_TAG: releaseTag,
-        CORRECTION_BASE_SHA: correctionBaseSha,
+        PUBLICATION_TARGET_VERSION: packageVersion,
         PUBLICATION_REQUIRED: "true",
         ADMISSION_SELECTED_ROOT: target,
         ADMISSION_SELECTED_SHA: candidate,
@@ -389,11 +388,11 @@ esac
   expect(wrongTagTarget.stderr).toContain("does not match the exact candidate");
   const correction = qualify(excepted, "correction", { releaseTag: "v2026.9.9-2" });
   expect.soft(correction.status, correction.stderr).toBe(0);
-  const wrongCorrection = qualify(excepted, "wrong-correction", {
+  const wrongVersion = qualify(excepted, "wrong-version", {
     releaseTag: "v2026.9.9-2",
-    correctionBaseSha: missing,
+    packageVersion: "2026.9.9-2",
   });
-  expect(wrongCorrection.stderr).toContain("Correction source");
+  expect(wrongVersion.stderr).toContain("package version");
 });
 
 it("runs without installed dependencies", () => {
