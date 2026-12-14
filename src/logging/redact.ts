@@ -510,7 +510,10 @@ function prepareRedactionCapture(
     value,
     redact: (target) => {
       const token = target.value;
-      if (splitSecretValueForMask(token).maskable === "***") {
+      const nextPair = builtInResolvedPatterns.has(pattern) ? token.search(NEXT_FORM_PAIR_RE) : -1;
+      const leadingValue = nextPair < 0 ? token : token.slice(0, nextPair);
+      // Built-in family matchers can capture the placeholder and following readable form pairs.
+      if (splitSecretValueForMask(leadingValue).maskable === "***") {
         return undefined;
       }
       const isShellReferencePattern = shellReferencePreservingPatterns.has(pattern);

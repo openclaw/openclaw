@@ -600,6 +600,15 @@ describe("redactSensitiveText", () => {
     expect(output).toBe("project_value=abc123…2345&confirm=abc123456789012345");
   });
 
+  it("applies custom captures that contain a placeholder before a form pair", () => {
+    expect(
+      redactSensitiveText("capture ***&nextkey=synthetic-review-sentinel", {
+        mode: "tools",
+        patterns: [String.raw`capture ([^ ]+)`],
+      }),
+    ).toBe("capture ***&ne…inel");
+  });
+
   it("masks Telegram bot tokens placed across former chunk boundaries", () => {
     const chunkSize = 16_384;
     const credential = `123456:${"A".repeat(28)}WXYZ`;
