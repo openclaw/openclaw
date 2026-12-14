@@ -591,6 +591,22 @@ else { console.error("Unexpected GitHub request:", endpoint); process.exit(1); }
     );
   });
 
+  it("accepts exact-head CI when fallback discovery is unavailable", () => {
+    const unavailable = () => {
+      throw new Error("fallback discovery is unavailable");
+    };
+    const evidence = collectHostedGateEvidence([makeRun("CI", 1, 47)], {
+      loadExactHeadEvidence: unavailable,
+      loadCiReuseCandidates: unavailable,
+      execGit: unavailable,
+    });
+
+    expect(evidence).toEqual({
+      headSha: sha,
+      workflows: [expect.objectContaining({ id: 1, headSha: sha })],
+    });
+  });
+
   it.each([
     ["failure", { status: "completed", conclusion: "failure" }],
     ["pending", { status: "in_progress", conclusion: null }],
