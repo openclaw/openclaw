@@ -155,7 +155,6 @@ async function runTurn(runtime: CompleteAcpRuntime) {
       hasPersisted: () => true,
       isBlocked: () => false,
       getAdmissionReceipt: () => ({ entryId: "user-entry-2" }),
-      message: undefined,
       resolveMessage: async () => undefined,
       persistApproved: async () => {},
     },

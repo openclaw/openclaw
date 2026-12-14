@@ -146,7 +146,6 @@ function makeRecorder() {
     hasPersisted: () => persisted,
     isBlocked: () => false,
     getAdmissionReceipt: () => ({ entryId: "user-entry-1" }),
-    message: undefined,
     resolveMessage: async () => undefined,
     persistApproved: vi.fn(async () => {
       persisted = true;
@@ -506,13 +505,10 @@ it("gives prompt hooks the admitted current message, not the previous turn", asy
   initializeGlobalHookRunner(
     createMockPluginRegistry([{ hookName: "before_prompt_build", handler: promptBuild }]),
   );
+  const admitted = { role: "user", content: "what changed today?", timestamp: 2 } as const;
   const recorder = Object.assign(makeRecorder(), {
-    message: {
-      role: "user",
-      content: "what changed today?",
-      timestamp: 2,
-      idempotencyKey: "turn-2",
-    },
+    message: admitted,
+    resolveMessage: async () => ({ ...admitted, idempotencyKey: "turn-2" }),
   });
   await runAttempt(
     makeInput({ prompt: "what changed today?", userTurnTranscriptRecorder: recorder }),
