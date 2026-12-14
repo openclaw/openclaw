@@ -15,6 +15,7 @@ import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-list
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { resetPluginLoaderTestStateForTest } from "../plugins/loader.test-fixtures.js";
+import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import {
   createColdPluginFixture,
@@ -102,6 +103,18 @@ export async function activateDecisionRegistry(
   });
   expect(registry.diagnostics.filter((item) => item.level === "error")).toEqual([]);
   return registry;
+}
+
+export async function warmRegisteredDecisionProvider(
+  registry: Awaited<ReturnType<typeof activateDecisionRegistry>>,
+  provider: string,
+) {
+  const record = registry.plugins.find((plugin) => plugin.id === provider);
+  const instance = record && getPluginInstance(record);
+  if (!instance || !record?.rootDir) {
+    throw new Error(`Decision fixture did not activate ${provider}`);
+  }
+  await instance.loadModule(path.join(record.rootDir, "decision-provider.runtime.ts"));
 }
 
 export function prepareDecisionRuntime(
