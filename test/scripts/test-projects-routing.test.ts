@@ -177,11 +177,12 @@ describe("test-projects args", () => {
   it.each([
     ["src/gateway/setup-inference.first-signin.integration.test.ts", "runtime"],
     ["test/plugins/deep-research-recovery.gateway.test.ts", undefined],
+    ["src/gateway/control-ui-session-pr-prepared-read.retention.test.ts", undefined],
   ] as const)(
-    "keeps %s native provider graph isolated with its runtime prerequisite",
+    "runs %s in an isolated Gateway fork and preserves its runtime prerequisite",
     (file, mode) => {
       const config = "test/vitest/vitest.gateway-server-isolated.config.ts";
-      const plan = expectDefined(planRuns([file])[0], "native provider plan");
+      const plan = expectDefined(planRuns([file])[0], "isolated Gateway plan");
       expect(resolveCanonicalNodeTestConfig(file, plan.config)).toBe(config);
       const project = createGatewayServerIsolatedVitestConfig(
         {},
