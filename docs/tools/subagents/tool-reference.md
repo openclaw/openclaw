@@ -392,14 +392,26 @@ appears in the transcript.
 
 Use the optional `message` field for private context that the resumed turn
 should receive. This does not send a message to another session; use
-`sessions_send` when available for inter-session communication. OpenClaw sends
-a waiting reply when an interactive turn would otherwise end silently;
-`acknowledgment` supplies its text.
-This waiting reply is not sent to the user from sub-agent, heartbeat, or silent
-turns, and it does not replace a reply or
-message already delivered during the turn. This host-owned waiting status
-bypasses message-tool-only source suppression; ordinary model replies remain
-private unless the model sends them through the message tool.
+`sessions_send` when available for inter-session communication. When an
+interactive turn yields with an `acknowledgment`, OpenClaw sends that text as a
+waiting reply. A yield without one stays quiet, unless a user message was
+steered into the running turn and has no visible reply yet:
+
+- The first `sessions_yield` call without `acknowledgment` returns
+  `acknowledgment_required`. This is guidance, not an error, and the turn stays
+  active. Reply with the message tool, or call `sessions_yield` again with a
+  short `acknowledgment`. Finished command results and no-wait outcomes are
+  returned normally, without this extra step.
+- If the turn still ends waiting with no reply to that message, OpenClaw sends
+  one generic waiting status so the user knows the work continues.
+
+Sub-agent and cron turns never get this check. Waiting replies are not sent from
+silent turns, or from heartbeat turns that no user message was steered into,
+and they do not replace a reply or message already delivered during the turn
+(for a steered message, delivered after it arrived). Progress-card edits and
+progress-only (`final: false`) sends do not count as a reply. This host-owned waiting status bypasses
+message-tool-only source suppression; ordinary model replies remain private
+unless the model sends them through the message tool.
 
 On native Codex harness turns, `wait_agent` keeps the current turn active and
 is reserved for an intentional same-turn wait when the immediate next step is

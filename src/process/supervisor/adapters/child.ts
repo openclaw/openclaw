@@ -209,8 +209,21 @@ export async function createChildAdapter(
     "pipe",
     "pipe",
   ];
-  using secretOwner = new DisposableStack();
-  const secretDelivery = secretOwner.use(prepareSecretInputStdio(stdio, params.secretInput));
+  using constructionOwner = new DisposableStack();
+  const secretDelivery = constructionOwner.use(prepareSecretInputStdio(stdio, params.secretInput));
+  const parentSignal = params.abortSignal;
+  const startupAbort =
+    process.platform === "win32" && parentSignal ? new AbortController() : undefined;
+  if (parentSignal && startupAbort) {
+    // Node retains its spawn signal until exit. Stop forwarding at readiness so
+    // completing the constructing turn does not kill a retained process.
+    const abort = () => startupAbort.abort(parentSignal.reason);
+    parentSignal.addEventListener("abort", abort, { once: true });
+    constructionOwner.defer(() => parentSignal.removeEventListener("abort", abort));
+    if (parentSignal.aborted) {
+      abort();
+    }
+  }
   if (params.ownedWorker !== undefined) {
     stdio.push("ipc");
   }
@@ -253,7 +266,7 @@ export async function createChildAdapter(
               const owned = launchJob(
                 command,
                 args,
-                { ...spawnOptions, signal: params.abortSignal },
+                { ...spawnOptions, signal: startupAbort?.signal },
                 async (launch) => {
                   await launchGate.promise;
                   if (params.prepareTargetSpawn) {
@@ -672,7 +685,7 @@ export async function createChildAdapter(
     params.onSpawnCleanup?.(adapter.waitForExtinction?.() ?? cleanup.promise);
   }
   launchGate.resolve();
-  const readyOwner = secretOwner.move();
+  const readyOwner = constructionOwner.move();
   const ready = (async () => {
     try {
       if (windowsJob) {
