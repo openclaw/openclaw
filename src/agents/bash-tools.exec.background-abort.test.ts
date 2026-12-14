@@ -216,7 +216,7 @@ test.each([
     "registered handoff",
     createToolTurnHandoff(undefined, { status: "started", async: true, message: "handoff" }),
   ],
-  ["call stop", createAgentRunDirectAbortError("rpc")],
+  ["call stop", createAgentRunDirectAbortError(true)],
   ["handoff without process", SESSIONS_YIELD_ABORT_REASON],
   ["caller copy of handoff", { ...SESSIONS_YIELD_ABORT_REASON }],
 ] as const)("a parked pending exec handles %s", async (outcome, reason) => {
@@ -262,7 +262,7 @@ test.each([
       expect(supervisorMockState.cancelled).toEqual([]);
       expect(getSession(sessionId)?.backgrounded).toBe(true);
       if (outcome === "request stop") {
-        request.abort(createAgentRunDirectAbortError("rpc"));
+        request.abort(createAgentRunDirectAbortError(true));
       } else {
         supervisorMockState.finish.get(sessionId)?.();
       }

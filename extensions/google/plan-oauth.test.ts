@@ -267,7 +267,7 @@ describe("Sign in with Google (AI Ultra)", () => {
     },
   );
 
-  function remoteSignIn(onPrompt: (authorizeUrl: URL) => Promise<string>) {
+  function remoteSignIn(onPrompt: (authorizeUrl: URL, signal?: AbortSignal) => Promise<string>) {
     let authorizeUrl: URL | undefined;
     return {
       config: {},
