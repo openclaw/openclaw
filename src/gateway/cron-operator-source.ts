@@ -12,6 +12,7 @@ import {
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
+import { extractErrorCode } from "../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -35,6 +36,7 @@ import {
   type RestoredGatewayOperatorAuthority,
 } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { SessionParticipationUnavailableError } from "./session-mutation-authorization-error.js";
 
 type CronOperatorSourceRestoreParams = {
   job: CronStoredJob;
@@ -63,6 +65,7 @@ export async function restoreCronOperatorSource(params: CronOperatorSourceRestor
 export async function assertCronOperatorSourceCanResume(
   params: Pick<CronOperatorSourceRestoreParams, "job" | "context" | "signal" | "sourceGuard"> & {
     renewedSource?: RestartRecoveryOperatorSource;
+    editorProfileId?: string;
   },
 ) {
   try {
@@ -115,12 +118,23 @@ export async function assertCronOperatorSourceCanResume(
         !isAbortError(error))
     ) {
       const cause = error instanceof CronOperatorSourceError ? error.cause : error;
+      if (cause instanceof TypeError && extractErrorCode(cause) === "automation-agent-mismatch") {
+        throw cause;
+      }
       if (
         cause instanceof OperatorRefusalError &&
-        (cause.refusal === "automation-host-sandbox-required" ||
-          cause.refusal === "automation-agent-mismatch")
+        cause.refusal === "automation-host-sandbox-required"
       ) {
         throw operatorRefusalTypeError(cause.refusal, "change this automation");
+      }
+      const source = params.renewedSource ?? params.job.operatorSource?.source;
+      if (
+        params.editorProfileId &&
+        source?.snapshot.participationCeiling?.profileId === params.editorProfileId &&
+        (cause instanceof SessionParticipationUnavailableError ||
+          (cause instanceof OperatorRefusalError && cause.refusal === "invitation-ended"))
+      ) {
+        throw operatorRefusalTypeError("invitation-ended", "change this automation");
       }
       throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }
@@ -181,7 +195,7 @@ async function restoreCronOperatorSourceForOperation(
         ? undefined
         : tryResolveCronJobEffectiveAgentId(current, context.cron.getDefaultAgentId());
       if (operation === "resume" && agentId && agentId !== source.agentId) {
-        throw new OperatorRefusalError("automation-agent-mismatch");
+        throw operatorRefusalTypeError("automation-agent-mismatch", "change this automation");
       }
       if (
         definitionChanged ||

@@ -21,8 +21,10 @@ const enCron = {
     agentMismatch:
       "This automation was set up for another agent. Choose the original agent in Edit, or ask an administrator for help.",
     ownerEnableRequired: "Ask the automation’s owner to enable it.",
+    invitationEnded:
+      "You no longer have access to the session this automation uses. Ask the session owner to invite you again.",
     hostSandboxRequired:
-      "This command runs on the computer running OpenClaw, but your role requires a sandbox. Create an automation that asks an agent to work in a sandboxed session instead.",
+      "This command runs on the computer running OpenClaw, but this automation’s saved permissions require a sandbox. Create an automation that asks an agent to work in a sandboxed session instead.",
     changedOnGateway:
       "This automation changed before you could pause or resume it. Review the latest settings before trying again.",
     changedOnGatewayLoadFailed:

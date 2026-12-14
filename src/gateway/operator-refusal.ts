@@ -49,7 +49,7 @@ const refusalCauses = {
     nextStep: "Create a new sandboxed session, then start the task there.",
   },
   "automation-host-sandbox-required": {
-    why: "This automation runs on the computer running OpenClaw, but your role requires a sandbox.",
+    why: "This automation runs on the computer running OpenClaw, but its saved permissions require a sandbox.",
     nextStep: "Create an agent-turn automation in a sandboxed session.",
   },
   "tool-policy-denies": {

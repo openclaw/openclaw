@@ -20,6 +20,7 @@ import { requiresSessionParticipation } from "./method-scopes.js";
 import { readGatewayRequestAdmission } from "./operator-admission.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
 import { isParticipantPublicationMethod } from "./session-method-policy.js";
+import { SessionParticipationUnavailableError } from "./session-mutation-authorization-error.js";
 import type { SessionMutationAuthorizationParams } from "./session-sharing-authorization.js";
 import { hiddenSessionNotFound, type SessionSharingTarget } from "./session-sharing-policy.js";
 import type { createSessionSharingConsumption } from "./session-sharing-read.js";
@@ -99,7 +100,14 @@ export function createSessionParticipationAuthorization(
             "github_publish",
           ))
       ) {
-        return { error: hiddenSessionNotFound(targetRef.sessionKey) };
+        const denied = hiddenSessionNotFound(targetRef.sessionKey);
+        if (
+          params.assertPrincipalTargetCurrent &&
+          (!target || (access?.invitedAccessCeiling && access.access === "none"))
+        ) {
+          throw new SessionParticipationUnavailableError(denied.message);
+        }
+        return { error: denied };
       }
       if (!boundedMethod) {
         return {

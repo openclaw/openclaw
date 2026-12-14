@@ -673,6 +673,7 @@ it.each([false, true])(
   async (save) => {
     await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const profile = await ensureCanonicalUserProfileForEmail("host-resume@example.test");
+      const admin = await ensureCanonicalGatewayOwnerProfile("Synthetic administrator");
       await setCanonicalUserProfileRole(profile.id, "writer");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const writer = MEMBER_ROLE_PRESETS.operator;
@@ -725,11 +726,11 @@ it.each([false, true])(
           },
         );
         const before = await loadCronStore(storePath);
-        const resume = (patch: CronJobPatch) =>
+        const resume = (patch: CronJobPatch, editor = client) =>
           dispatchGatewayRequestInProcess(
             "cron.update",
             { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(job), patch },
-            { client, context, hasCurrentClientAuthority: capture.isCurrent },
+            { client: editor, context, hasCurrentClientAuthority: capture.isCurrent },
           );
         await setCanonicalUserProfileRole(profile.id, "isolated");
         const run = vi.fn(async () => {});
@@ -749,10 +750,19 @@ it.each([false, true])(
               wakeMode: job.wakeMode,
             }
           : { enabled: true };
-        await expect(resume(patch)).rejects.toMatchObject({
-          message: expect.stringMatching(/requires a sandbox.*sandboxed session/i),
+        const sandboxRequired = {
+          message: expect.stringMatching(
+            /saved permissions.*require a sandbox.*sandboxed session/i,
+          ),
           details: { code: "automation-host-sandbox-required" },
-        });
+        };
+        if (!save) {
+          const editor = createOperatorClient({ profileId: admin.id, scopes: ["operator.admin"] });
+          editor.internal = { ...client.internal, controlUiAdmin: true };
+          editor.authPolicy = client.authPolicy;
+          await expect(resume(patch, editor)).rejects.toMatchObject(sandboxRequired);
+        }
+        await expect(resume(patch)).rejects.toMatchObject(sandboxRequired);
         expect(await loadCronStore(storePath)).toEqual(before);
         await setCanonicalUserProfileRole(profile.id, "writer");
         await expect(resume(patch)).resolves.toMatchObject({ enabled: true });

@@ -297,15 +297,21 @@ const verifyParticipantAutomationRenewal = (enabled: boolean) =>
         expect(participationAllowsTool(retained, "exec")).toBe(false);
         await removeSessionMember(target, profile.id);
         await expect(restore()).rejects.toThrow(/was not found/i);
-        await expect(edit(fresh.client)).rejects.toMatchObject({
-          details: { code: "automation-edit-sign-in" },
-        });
+        const invitationEnded = {
+          details: { code: "invitation-ended" },
+          message: expect.stringContaining("Ask the session owner to invite you again."),
+        };
+        await expect(edit(fresh.client)).rejects.toMatchObject(invitationEnded);
         expect(await cron.readJob(job.id)).toEqual(saved);
         await expect(update(other.client, { enabled: false })).resolves.toMatchObject({
           enabled: false,
         });
         const paused = await cron.readJob(job.id);
-        await expect(edit(fresh.client)).rejects.toMatchObject({
+        await expect(edit(fresh.client)).rejects.toMatchObject(invitationEnded);
+        await expect(update(fresh.client, { enabled: true })).rejects.toMatchObject(
+          invitationEnded,
+        );
+        await expect(update(other.client, { enabled: true })).rejects.toMatchObject({
           details: { code: "automation-edit-sign-in" },
         });
         expect(await cron.readJob(job.id)).toEqual(paused);

@@ -762,6 +762,7 @@ export const cronHandlers: GatewayRequestHandlers = {
                 await assertCronOperatorSourceCanResume({
                   job: operatorSourceCaptured ? nextJob : lockedJob,
                   renewedSource: operatorSourceCaptured ? operatorSource : undefined,
+                  editorProfileId: client?.authenticatedUserProfile?.profileId,
                   context,
                   signal,
                   sourceGuard: updateOptions.commitGuard,

@@ -39,7 +39,7 @@ it("keeps each concurrent Resume refusal with its own recovery link", async () =
     expect(alerts[0]?.querySelector("a")?.href).toBe(
       "https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat",
     );
-    expect(alerts[1]?.textContent).toMatch(/^This command .*requires a sandbox/);
+    expect(alerts[1]?.textContent).toMatch(/^This command .*saved permissions require a sandbox/);
     expect(alerts[1]?.querySelector("a")?.href).toBe(
       "https://docs.openclaw.ai/automation/cron-jobs/payloads#command-payloads",
     );
@@ -78,7 +78,7 @@ it("explains refused Resume and Save actions without exposing request syntax or 
   dom.click(page, dom.testId("cron-submit"));
   await harness.waitForCronPage(() =>
     expect(dom.text(page, ".callout.danger")).toMatch(
-      /requires a sandbox.*agent.*sandboxed session/i,
+      /saved permissions require a sandbox.*agent.*sandboxed session/i,
     ),
   );
   expect(dom.attribute(page, ".callout.danger a", "href")).toBe(
@@ -87,6 +87,7 @@ it("explains refused Resume and Save actions without exposing request syntax or 
   for (const [code, remedy] of [
     ["automation-agent-mismatch", /another agent.*original agent/i],
     ["automation-owner-enable-required", /ask the automation.s owner to enable it/i],
+    ["invitation-ended", /access.*session.*session owner to invite you again/i],
   ] as const) {
     details = { code };
     dom.click(page, toggle);

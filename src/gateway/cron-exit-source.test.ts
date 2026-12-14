@@ -117,7 +117,9 @@ it("restores an exit watch's requester at each start and retains its Stop custod
         await vi.waitFor(() =>
           expect(refusal).toHaveBeenCalledWith(
             expect.anything(),
-            expect.objectContaining({ lastError: expect.stringContaining("requires a sandbox") }),
+            expect.objectContaining({
+              lastError: expect.stringContaining("saved permissions require a sandbox"),
+            }),
           ),
         );
         expect(fake.runs).toHaveLength(1);
