@@ -40,7 +40,10 @@ vi.mock("node:dns/promises", async (importOriginal) => {
 });
 let stateDir: string;
 let refuseSettlement = false;
-let current = { plugins: { entries: { "google-meet": { config: { oauth: initial } } } } };
+// Cached fields stay optional: refresh-token-only grants legitimately omit them.
+let current: {
+  plugins: { entries: { "google-meet": { config: { oauth: Partial<typeof initial> } } } };
+} = { plugins: { entries: { "google-meet": { config: { oauth: { ...initial } } } } } };
 const runtime = {
   state: {
     openKeyedStoreV2: <T>(
