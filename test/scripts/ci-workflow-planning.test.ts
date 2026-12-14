@@ -3948,7 +3948,7 @@ describe("ci workflow guards", () => {
       eventName: "push" as const,
       changedPaths: ["extensions/telegram/src/monitor.polling-stop.test.ts"],
       qa: true,
-      performance: true,
+      performance: false,
     },
     {
       eventName: "workflow_dispatch" as const,

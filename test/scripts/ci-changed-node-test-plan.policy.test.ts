@@ -70,7 +70,7 @@ it("skips only extension test files for ordinary PR smoke selection", () => {
   const extensionTests = [
     "extensions/telegram/src/monitor.polling-stop.test.ts",
     "extensions/matrix/src/matrix/monitor/auto-join.test.ts",
-    "extensions/qa-lab/src/ci-smoke-plan.test.ts",
+    "extensions/qa-lab/src/codex-native-hook-pressure.e2e.test.ts",
   ];
   const select = (paths: string[]) => affectsQa(paths, { skipExtensionTests: true });
   expectImpact(affectsQa, true, extensionTests);
