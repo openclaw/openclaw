@@ -677,7 +677,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
         cachePreference:
           attempt.runtimePlan?.resolvedRef?.provider === attempt.provider &&
           attempt.runtimePlan.resolvedRef.modelId === attempt.modelId &&
-          attempt.runtimePlan.resolvedRef.modelId === policyModel.id &&
+          attempt.model.id === policyModel.id &&
+          attempt.model.baseUrl === policyModel.baseUrl &&
           attempt.runtimePlan.resolvedRef.provider === policyModel.provider &&
           attempt.runtimePlan.resolvedRef.modelApi === policyModel.api
             ? attempt.runtimePlan.transport.cachePreference

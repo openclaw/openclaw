@@ -25,7 +25,7 @@ const { createFixture } = await vi.hoisted(
 afterEach(() => vi.unstubAllEnvs());
 
 describe("attempt prepared cache preference", () => {
-  it.each(["matched", "retargeted", "absent"] as const)(
+  it.each(["matched", "aliased", "retargeted", "absent"] as const)(
     "composes %s preference without replacing the provider stream",
     async (route) => {
       vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
@@ -56,6 +56,7 @@ describe("attempt prepared cache preference", () => {
           },
           handle,
         );
+        const canonicalModelId = route === "aliased" ? "gpt-6.1-canonical" : selected.id;
         const modelProfile = prepareOpenClawModelProfiles(
           {
             schemaVersion: 2,
@@ -80,20 +81,20 @@ describe("attempt prepared cache preference", () => {
           { fallbackProfileId: "fixture/cache" },
         )({
           providerId: selected.provider,
-          canonicalModelId: selected.id,
+          canonicalModelId,
           wireModelId: selected.id,
           runtime: "embedded",
           task: "chat",
         });
         const plan = buildAgentRuntimePlan({
           provider: selected.provider,
-          modelId: selected.id,
+          modelId: canonicalModelId,
           model: selected,
           config: {},
           workspaceDir: testState.workspaceDir,
           providerRuntimeHandle: {
             ...handle,
-            modelId: selected.id,
+            modelId: canonicalModelId,
             workspaceDir: testState.workspaceDir,
             prepared: true,
           },
@@ -107,7 +108,7 @@ describe("attempt prepared cache preference", () => {
         Object.assign(fixture.input.attempt, {
           config: {},
           model,
-          modelId: model.id,
+          modelId: route === "retargeted" ? model.id : canonicalModelId,
           provider: model.provider,
           resolvedApiKey: "fixture-key",
           workspaceDir: testState.workspaceDir,
@@ -136,9 +137,11 @@ describe("attempt prepared cache preference", () => {
         ).result();
         expect(providerStream).toHaveBeenCalledOnce();
         expect(observed?.cacheRetention).toBeUndefined();
-        expect(observed?.cacheRetentionDefault).toBe(route === "matched" ? "long" : undefined);
+        expect(observed?.cacheRetentionDefault).toBe(
+          route === "matched" || route === "aliased" ? "long" : undefined,
+        );
         expect(request?.prompt_cache_options).toEqual(
-          route === "matched" ? { ttl: "30m" } : undefined,
+          route === "matched" || route === "aliased" ? { ttl: "30m" } : undefined,
         );
       });
     },
