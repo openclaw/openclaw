@@ -7,7 +7,7 @@ import { resolveSettledToolTerminalContinuation } from "./incomplete-turn-recove
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 function recover(
-  stopReason: "stop" | "length" = "stop",
+  stopReason: "stop" | "length",
   text?: string,
   overrides: Partial<EmbeddedRunAttemptResult> = {},
 ) {
@@ -26,7 +26,6 @@ function recover(
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
     currentAttemptCompletedAssistant: assistant,
-    // Projection can omit the call batch; only this attempt's settlement counts.
     messagesSnapshot: [assistant],
     toolMetas: [{ toolName: "exec", toolCallId: "settled-exec", replaySafe: false }],
     itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },

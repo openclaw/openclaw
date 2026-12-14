@@ -1,4 +1,3 @@
-// Keep config validation and REST routing on the same closed set of supported Regions.
 export const TWILIO_REGIONS = ["us1", "ie1", "au1"] as const;
 export type TwilioRegion = (typeof TWILIO_REGIONS)[number];
 

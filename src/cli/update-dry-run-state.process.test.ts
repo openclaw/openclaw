@@ -82,7 +82,6 @@ async function snapshotTree(root: string, includeLogs = false): Promise<string[]
   const snapshot: string[] = [];
   const logDirectory = path.join("state", "logs");
   for (const { relativePath, dirent } of await listDirectoryTreeStrict(root)) {
-    // Startup refusals can write daily diagnostics without mutating update state.
     if (
       !includeLogs &&
       ((relativePath === logDirectory && dirent.isDirectory()) ||
@@ -137,13 +136,13 @@ function runUpdateProcess(
 }
 
 async function expectUnrecordedPreview(root: string, before: string[]): Promise<void> {
-  expect(await snapshotTree(root)).toEqual(before);
+  expect(await snapshotTree(root, true)).toEqual(before);
 
   const status = await runUpdateProcess(root, ["update", "status", "--timeout", "1", "--json"]);
   expect(status.code, status.stderr).toBe(0);
   const { activeRun, lastRun } = JSON.parse(status.stdout);
   expect([activeRun, lastRun]).toEqual([undefined, undefined]);
-  expect(await snapshotTree(root)).toEqual(before);
+  expect(await snapshotTree(root, true)).toEqual(before);
 }
 
 async function expectImmutableRefusal(
@@ -246,7 +245,6 @@ process.stdin.resume();
       const temporary = path.join(root, "tmp");
       const logs = tempDirs.make("openclaw-cleanup-logs-");
       const loggingPreload = path.join(logs, "logging.mjs");
-      // Diagnostics normally live outside the config/state/cache/scratch snapshot.
       await fs.writeFile(
         loggingPreload,
         `if (!process.versions.bun) await import(${JSON.stringify(pathToFileURL(path.resolve("scripts/tsx.mjs")).href)});
@@ -302,7 +300,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
 });
 `,
       );
-      const before = await snapshotTree(root);
+      const before = await snapshotTree(root, true);
       const result = await runUpdateProcess(
         root,
         [
@@ -338,7 +336,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       if (initialized) {
         await expectUnrecordedPreview(root, before);
       } else {
-        expect(await snapshotTree(root)).toEqual(before);
+        expect(await snapshotTree(root, true)).toEqual(before);
       }
     },
   );
@@ -353,7 +351,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     const legacyStore = path.join(stateDir, "tasks", "runs.sqlite");
     await writeFixture(`${legacyStore}.migrated`, "legacy migration marker\n");
     await writeFixture(`${legacyStore}-wal`, "legacy WAL marker\n");
-    const treeBefore = await snapshotTree(root);
+    const treeBefore = await snapshotTree(root, true);
     const result = await runPreview(root, "--update");
     expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
@@ -451,7 +449,6 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       "{}\n",
       " copied state ",
     );
-    // Runtime diagnostics use a separate state root from the copied snapshot path.
     await fs.mkdir(path.join(root, "state"));
     const before = await snapshotTree(root);
 
@@ -571,7 +568,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         type: "session",
         id: sessionId,
       });
-      const before = await snapshotTree(root);
+      const before = await snapshotTree(root, true);
 
       const result = await runUpdateProcess(root, [
         "update",
@@ -582,7 +579,9 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         "--json",
       ]);
 
-      await expectImmutableRefusal(root, before, result, /--timeout must be a positive integer/iu);
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("--timeout must be a positive integer");
+      expect(await snapshotTree(root, true)).toEqual(before);
     },
   );
 

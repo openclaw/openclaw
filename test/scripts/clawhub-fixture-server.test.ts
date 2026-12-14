@@ -14,7 +14,6 @@ const servers: ChildProcess[] = [];
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     vi.unstubAllEnvs();
-    // Keep startup records and artifacts alive until every fixture process has exited.
     await Promise.all(servers.splice(0).map(stopServer));
     cleanup();
   }),
@@ -94,7 +93,6 @@ async function startFixtureServer(
   const readStderr = collectStream(expectDefined(child.stderr, "fixture stderr pipe"));
   servers.push(child);
 
-  // The fixture publishes its port only after listen and the synchronous port-file write.
   let onMessage: (message: unknown) => void = () => {};
   let onClose = () => {};
   let onError: (error: Error) => void = () => {};
@@ -147,7 +145,6 @@ function runFixtureAssertion(cwd: string, ...args: string[]) {
 
 describe("ClawHub fixture server", () => {
   beforeEach(() => {
-    // Fixture traffic stays on loopback even when the host has an outbound proxy.
     vi.stubEnv("no_proxy", "127.0.0.1");
   });
 
@@ -281,8 +278,6 @@ describe("ClawHub fixture server", () => {
         },
       );
     };
-    // Artifact binding is covered by upgrade-survivor-registry-identity.test.ts;
-    // record/consent checks by upgrade-survivor-assertions.test.ts.
     const pending = assertPending("whatsapp");
     expect(pending.status, pending.stderr).toBe(0);
     expect(pending.stdout).toContain('Plugin "whatsapp" is awaiting fixture capability consent.');

@@ -29,7 +29,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Overlap ordering is owned by json-output-mode.test.ts ("retains overlapping stderr scopes").
 it.each([
   [false, true, false],
   [false, true, true],

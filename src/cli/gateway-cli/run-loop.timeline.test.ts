@@ -4,10 +4,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { flushDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
-import * as cleanupOwner from "./run-loop-cleanup.js";
 import { runLoopFixture as fixture } from "./run-loop-mocks.test-support.js";
 import { createLifecycleGate } from "./run-loop.test-support.js";
 
+const cleanupOwner = await import("./run-loop-cleanup.js");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -31,7 +31,6 @@ it.each(["drained", "retained", "failed"])(
       const create = cleanupOwner.createGatewayRunCleanup;
       vi.spyOn(cleanupOwner, "createGatewayRunCleanup").mockImplementation((...args) => {
         const owner = create(...args);
-        // Retained custody without a rejection must not become a complete accounting receipt.
         vi.spyOn(owner, "drained", "get").mockReturnValue(false);
         return owner;
       });

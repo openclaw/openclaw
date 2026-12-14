@@ -1,7 +1,14 @@
 import { request, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect, type Socket } from "node:net";
 import { text } from "node:stream/consumers";
-import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  consumeChannelAdmissionEvidence,
+  createChannelAdmissionAudit,
+  createHostChannelInboundEventContextBuilder,
+  createHostChannelIngressRuntime,
+  readChannelContextAdmissionEvidence,
+} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,11 +34,31 @@ type RequestTarget = { port: number; localAddress: string; authorization?: strin
 const CALLBACK_PATH = "/mattermost/slash";
 const TOKEN = "boundary-token";
 
+type HostOwner = Parameters<typeof createHostChannelIngressRuntime>[0];
+type GatewayContext = NonNullable<ReturnType<NonNullable<HostOwner["resolveGatewayContext"]>>>;
+
 function createRuntime(dispatch: ReturnType<typeof vi.fn>) {
+  // SAFETY: host ingress reads only config and the admission audit from this Gateway.
+  const gateway = {
+    getRuntimeConfig: () => ({}),
+    channelAdmissionAudit: createChannelAdmissionAudit({ enabled: true }),
+  } as GatewayContext;
+  const owner = {
+    channelId: "mattermost",
+    isLive: () => true,
+    resolveGatewayContext: () => gateway,
+  };
   return {
     channel: {
       commands: { shouldHandleTextCommands: () => true },
-      inbound: { dispatch, ingress: createPluginRuntimeMock().channel.inbound.ingress },
+      inbound: {
+        dispatch,
+        ingress: createHostChannelIngressRuntime(owner),
+        buildContext: createHostChannelInboundEventContextBuilder(
+          buildChannelInboundEventContext,
+          owner,
+        ),
+      },
       pairing: {
         readAllowFromStore: async () => [],
         upsertPairingRequest: async () => ({ code: "unused" }),
@@ -121,7 +148,7 @@ function until<T>(actual: () => T, expected: T, timeout = 1_000) {
 }
 
 class Boundary {
-  readonly dispatch = vi.fn(async (_params: unknown) => undefined);
+  readonly dispatch = vi.fn(async (_params: { ctxPayload: Record<string, unknown> }) => undefined);
   readonly runtime = createRuntime(this.dispatch);
   readonly currentCommands = new Map<string, MattermostRegisteredCommand>();
   readonly routeRuns = new Set<Promise<void>>();
@@ -374,11 +401,22 @@ describe("Mattermost slash HTTP boundary", () => {
       });
     });
   }, 20_000);
+
+  it("builds the slash turn from the sender's access decision bound to that turn", async () => {
+    await withBoundary(async (boundary) => {
+      expectProcessing(await boundary.post());
+      await until(() => boundary.dispatch.mock.calls.length, 1);
+      const ctxPayload = boundary.dispatch.mock.calls[0]?.[0].ctxPayload ?? {};
+      expect(ctxPayload).toMatchObject({ SenderId: "user-1", CommandSource: "native" });
+      expect(
+        consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(ctxPayload)),
+      ).toMatchObject({ ingressState: "present", invoker: { state: "present", kind: "person" } });
+    });
+  });
   it("keeps B admitted when eight stalled revoked A credentials fill A capacity in one account", async () => {
     await withBoundary(async (boundary) => {
       const { command, commandB, currentCommands, dispatch } = boundary;
       currentCommands.delete(command.id);
-      // Upstream changes leave the activation token snapshot intact until restart.
       expect((await boundary.post()).statusCode).toBe(401);
       const held = await fillCredentialPool(boundary);
       expectProcessing(await boundary.post(commandB));
@@ -399,14 +437,12 @@ describe("Mattermost slash HTTP boundary", () => {
         await until(() => boundary.channelRequests.mock.calls.length, 2);
         const oldRuns = [...boundary.routeRuns];
         expect(oldRuns).toHaveLength(2);
-        // Both old handlers have authenticated but are still awaiting channel work.
         const held = await fillCredentialPool(boundary);
         gate.resolve();
         const completed = await Promise.all(pending);
         expect(completed.map((response) => response.statusCode)).toEqual([500, 500]);
         await Promise.all(oldRuns);
         expect(boundary.errors).toHaveLength(2);
-        // Old finally blocks must not release any of the eight newer admissions.
         expect((await boundary.post()).statusCode).toBe(429);
         await drainCredentialPool(held);
         await drainCredentialPool(await fillCredentialPool(boundary));

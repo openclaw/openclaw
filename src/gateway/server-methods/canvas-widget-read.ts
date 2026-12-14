@@ -21,7 +21,6 @@ async function hasArchivedWidgetReceipt(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const options = { offset: 0, maxMessages: 0, allowResetArchiveFallback: true, readOnly: true };
-  // The history owner selects legacy archives only when native displayed history is empty.
   const archive = await readSessionMessagesPageWithStatsAsync(scope, options, signal);
   assertCurrent();
   if (archive.transcriptSource !== "reset-archive") {
@@ -76,7 +75,6 @@ export async function retainCanvasWidgetRead(
     throw denied();
   }
   try {
-    // Pruned widgets must not occupy history readers to authorize bytes that no longer exist.
     const document = await readCanvasDocumentHtmlSource(docId);
     const source = read.prepared;
     const scope: SessionTranscriptReadScope = {
@@ -99,8 +97,6 @@ export async function retainCanvasWidgetRead(
     ) {
       return { read, document, pending: false };
     }
-    // Tool output can precede its ordered transcript commit while parallel peers run.
-    // Live presentation only permits waiting; the saved receipt alone grants the read.
     const pending = listAgentRunsForSession({
       sessionKey: source.canonicalKey,
       sessionId: source.entry!.sessionId,

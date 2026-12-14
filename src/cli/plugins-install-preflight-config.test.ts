@@ -41,30 +41,22 @@ vi.mock("../config/config.js", () => ({
 describe("selected bundled install config recovery", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-  it.each(
-    ["fixture-recovery", "@fixture/recovery", "@fixture/recovery@1.2.3"].flatMap((raw) =>
-      [true, false].flatMap((allowInvalidConfigRecovery) =>
-        [false, true].map((sourceCheckout) => ({
-          raw,
-          allowInvalidConfigRecovery,
-          sourceCheckout,
-        })),
-      ),
+  it.each([
+    ...["fixture-recovery", "@fixture/recovery", "@fixture/recovery@1.2.3"].flatMap((raw) =>
+      [true, false].map((allowInvalidConfigRecovery) => ({
+        raw,
+        allowInvalidConfigRecovery,
+        bundled: false,
+      })),
     ),
-  )(
-    "uses selected metadata for $raw (recovery=$allowInvalidConfigRecovery, checkout=$sourceCheckout)",
-    async ({ raw, allowInvalidConfigRecovery, sourceCheckout }) => {
+    { raw: "fixture-recovery", allowInvalidConfigRecovery: true, bundled: true },
+  ])(
+    "uses selected metadata for $raw (recovery=$allowInvalidConfigRecovery, bundled=$bundled)",
+    async ({ raw, allowInvalidConfigRecovery, bundled }) => {
       const root = tempDirs.make("plugin-preflight-config-");
       const pluginId = "fixture-recovery";
-      const localPath = path.join(root, sourceCheckout ? "dist/extensions" : "bundled", pluginId);
+      const localPath = path.join(root, "bundled", pluginId);
       fs.mkdirSync(localPath, { recursive: true });
-      if (sourceCheckout) {
-        for (const name of [".git", "src", "extensions"]) {
-          fs.mkdirSync(path.join(root, name));
-        }
-        writeFixtureJsonSync(path.join(root, "package.json"), { name: "openclaw" });
-        fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
-      }
       writeFixtureJsonSync(path.join(localPath, "package.json"), {
         name: "@fixture/recovery",
         openclaw: { install: { allowInvalidConfigRecovery } },
@@ -101,19 +93,34 @@ describe("selected bundled install config recovery", () => {
           await expect(loadConfigForInstall(request)).rejects.toThrow("Config invalid");
         }
       };
-      const argv = ["node", "openclaw", "plugins", "install", raw];
+      using cwd = bundled ? vi.spyOn(process, "cwd").mockReturnValue(root) : null;
+      if (cwd) {
+        fs.mkdirSync(path.join(root, pluginId));
+        await expect(
+          resolvePluginInstallPreflight({ raw, opts: {}, allowInstallPolicyWarningPrompt: false }),
+        ).resolves.toMatchObject({ sourcePlan: { request: { source: "local" } } });
+      }
+      const argv = [
+        "node",
+        "openclaw",
+        "plugins",
+        "install",
+        ...(bundled ? ["--bundled"] : []),
+        raw,
+      ];
       const program = new Command();
       program
         .command("plugins")
         .command("install")
         .argument("<spec>")
+        .option("--bundled")
         .hook("preAction", (_command, actionCommand) => {
           expect(allowsPluginInstallConfigRecovery(actionCommand)).toBe(allowsRecovery);
         })
         .action(async () => {
           const preflight = await resolvePluginInstallPreflight({
             raw,
-            opts: {},
+            opts: { bundled },
             allowInstallPolicyWarningPrompt: false,
           });
           expect(preflight.ok).toBe(true);

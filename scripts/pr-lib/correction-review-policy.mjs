@@ -100,10 +100,14 @@ export function validateCorrectionReview({
   workflowBinding,
   reviewOid,
   pendingProofAcceptance,
+  requireSimplification = forProof ||
+    pendingProofAcceptance !== undefined ||
+    review?.recommendation === "READY FOR /prepare-pr",
 }) {
   const violations = validateReviewArtifacts({
     review,
     prMeta,
+    requireSimplification,
   });
   if (violations.length) {
     throw new Error(violations.join("\n"));
@@ -180,6 +184,7 @@ export function validateCorrectionReview({
         findings: review.findings.filter(({ severity }) => severity === "NIT"),
       },
       prMeta,
+      requireSimplification,
     });
     if (remainingViolations.length) {
       throw new Error(remainingViolations.join("\n"));

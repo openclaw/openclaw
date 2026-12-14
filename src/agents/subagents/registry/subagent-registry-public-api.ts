@@ -49,7 +49,6 @@ export function createSubagentRegistryPublicApi(config: {
   async function prepareSubagentRunsByRunIds(
     runIds: readonly string[],
   ): Promise<PreparedSubagentRunsRead> {
-    // Waiters need only their targets; retained results must not expand every wake's maps.
     const prepared = await prepareSubagentRunsSnapshotForRunIds(runs, runIds);
     return {
       consume(consume) {
@@ -174,7 +173,6 @@ export function createSubagentRegistryPublicApi(config: {
     );
   }
 
-  /** Read current direct-child collectors of a requester chat. */
   async function listCollectorRunsForRequester(params: {
     sessionKey: string;
     agentId: string;
@@ -203,7 +201,6 @@ export function createSubagentRegistryPublicApi(config: {
     );
   }
 
-  /** Resolve replay eligibility without exposing the collector's retained state. */
   async function resolveSwarmLaunchReplay(
     replayKey: string,
     requestFingerprint: string,
@@ -253,7 +250,6 @@ export function createSubagentRegistryPublicApi(config: {
     );
   }
 
-  /** Records sessions_yield before the active requester run is aborted. */
   async function markRequesterTurnYielded(
     params: Parameters<SubagentLifecycleController["markRequesterTurnYielded"]>[0],
   ): Promise<number> {
@@ -298,15 +294,12 @@ export function createSubagentRegistryPublicApi(config: {
     return result;
   }
 
-  /** Lists announcing children whose completion this requester session still awaits. */
   async function listUnsettledRequesterChildren(params: {
     requesterSessionKey: string;
     requesterAgentId?: string;
     excludeRequesterTurnRunId?: string;
   }) {
     await restoreOnce();
-    // Same live-map view as the yield claim: rows this turn just registered
-    // count, and rows the registry already retired do not.
     return listUnsettledRequesterChildrenInRuns({ ...params, runs });
   }
 
@@ -325,6 +318,13 @@ export function createSubagentRegistryPublicApi(config: {
       await restoreOnce(stateContext);
       return await claimSubagentYieldInRuns({
         ...params,
+        hasArmedEarlierChildren: () =>
+          listUnsettledRequesterChildrenInRuns({
+            requesterSessionKey: params.sessionKey,
+            requesterAgentId: params.agentId,
+            excludeRequesterTurnRunId: params.runId,
+            runs,
+          }).some((child) => child.wakeArmed && child.state !== "paused"),
         runs,
         context: stateContext,
         assertCurrent,

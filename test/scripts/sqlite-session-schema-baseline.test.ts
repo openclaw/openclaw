@@ -25,13 +25,16 @@ describe("SQLite sessions/transcripts schema baseline", () => {
     }
   });
 
-  it("automatically includes new indexes declared on target tables", () => {
+  it("includes target tables and indexes preceded by SQL line comments", () => {
     const rendered = renderSqliteSessionSchemaBaseline(`
+      -- Session table
       CREATE TABLE IF NOT EXISTS session_nodes (session_key TEXT NOT NULL PRIMARY KEY);
+      -- Session index
       CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_custom ON session_nodes(session_key);
       CREATE INDEX IF NOT EXISTS idx_agent_cache_custom ON cache_entries(scope);
     `);
 
+    expect(rendered.sql).toContain("CREATE TABLE IF NOT EXISTS session_nodes");
     expect(rendered.sql).toContain("CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_custom");
     expect(rendered.sql).not.toContain("idx_agent_cache_custom");
   });

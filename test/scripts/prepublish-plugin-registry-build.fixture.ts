@@ -35,10 +35,7 @@ export function writeCombinedBuildFixture(
   for (const entry of entries) {
     writeFileSync(
       path.join(repoRoot, "scripts", entry),
-      `import ${JSON.stringify(pathToFileURL(path.resolve("scripts", entry)).href)};\n` +
-        (batch && entry === "tsx.mjs"
-          ? 'import { appendFileSync } from "node:fs"; appendFileSync(".build-processes", `${process.pid}\\n`);\n'
-          : ""),
+      `import ${JSON.stringify(pathToFileURL(path.resolve("scripts", entry)).href)};\n`,
     );
   }
 }

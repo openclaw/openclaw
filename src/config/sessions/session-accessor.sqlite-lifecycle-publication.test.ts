@@ -108,7 +108,6 @@ it("publishes history changes only after deletion while fresh reads observe sibl
     modelContextPageWriteScope(successor.sessionId, 0),
   ];
   admission.readSqliteDatabaseScopedWriteToken(database.db, pageScopes);
-  // Deletion must also retire pages retained before the transcript became shorter.
   await replaceTranscriptEvents(scope, transcript);
   replaceSessionEntrySync(scope, successor);
   await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
@@ -123,7 +122,6 @@ it("publishes history changes only after deletion while fresh reads observe sibl
     );
   };
   expect(retainedPageScopes()).toEqual([true, true, true]);
-  // Warm the unpinned native reader before a separate connection changes protection.
   expect(readOnly(scope)).toMatchObject(successor);
   const prepared = planSessionStateDeleteIfUnreferenced({
     archiveDirectory: stateDir,
@@ -224,7 +222,6 @@ it.each(["publication", "writer return", "rollback"] as const)(
         withCommit:
           outcome === "writer return"
             ? async (run) => {
-                // Fail after the real commit, publication, and writer release have settled.
                 await run(() => {});
                 throw failure;
               }

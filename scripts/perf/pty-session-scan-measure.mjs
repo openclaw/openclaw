@@ -1,4 +1,3 @@
-// Linux owner-boundary probe; all process fixtures belong to this invocation.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
@@ -73,7 +72,6 @@ const gc = [];
 const observer = new PerformanceObserver((list) => gc.push(...list.getEntries()));
 const loop = monitorEventLoopDelay({ resolution: 10 });
 try {
-  // Wait until the child owns its distinct job-control group before measuring.
   while (
     Number(readFileSync(`/proc/${childPid}/stat`, "utf8").split(") ")[1].split(" ")[2]) !== childPid
   ) {
@@ -82,8 +80,6 @@ try {
   if (shape === "exited") {
     await stop();
   }
-  // Reuse the prepared session without terminating it on each measured iteration.
-  // Signals are checked, then the final uninstrumented call proves real teardown.
   process.kill = (pid) => {
     if (!allowed.has(pid)) {
       unexpectedTargets.add(pid);
@@ -157,9 +153,7 @@ try {
       for (const pid of [childPid, root.pid]) {
         try {
           originalKill(pid, "SIGKILL");
-        } catch {
-          /* Already reaped. */
-        }
+        } catch {}
       }
     }
   }

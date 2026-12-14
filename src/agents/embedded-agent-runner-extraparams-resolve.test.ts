@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 
-const gpt5Defaults = { parallel_tool_calls: true, text_verbosity: "low" };
-
 describe("resolveExtraParams", () => {
   it("does not apply OpenAI GPT-5 defaults to OpenRouter models", () => {
     expect(
@@ -23,8 +21,6 @@ describe("resolveExtraParams", () => {
   });
 
   it("merges per-agent params over global model defaults", () => {
-    // Agent-specific params are narrower than model defaults and must win on
-    // overlapping keys.
     const result = resolveExtraParams({
       cfg: {
         agents: {
@@ -73,7 +69,7 @@ describe("resolveExtraParams", () => {
           modelId,
           agentId: "main",
         }),
-      ).toEqual({ ...(modelId === "gpt-5.4" ? gpt5Defaults : {}), [canonical]: agentValue });
+      ).toEqual({ [canonical]: agentValue });
     },
   );
 

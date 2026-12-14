@@ -25,7 +25,6 @@ export function isSlackDirectRoutedThreadTurn(
   );
 }
 
-/** Prefers current inbound thread ids, falling back to persisted session thread metadata. */
 export function resolveRoutedDeliveryThreadId(params: {
   ctx: MsgContext;
   sessionKey?: string;

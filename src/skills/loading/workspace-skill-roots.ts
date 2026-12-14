@@ -3,13 +3,11 @@ import { isWorkspaceProjectId } from "../../projects/workspace-project-id.js";
 
 export type ExecutionSkillWorkspace = {
   executionWorkspaceDir?: string;
-  /** Managed canonical sources belong to Gateway, not the agent workspace host. */
   executionWorkspaceFileHost?: "gateway";
 };
 
 type WorkspaceSkillRoots = ExecutionSkillWorkspace & { agentWorkspaceDir: string };
 
-/** Session facts that record who admitted the session's execution root. */
 export type SessionSkillRootFacts = {
   worktree?: { canonicalWorkspaceDir?: string };
   spawnedCwd?: string;
@@ -24,9 +22,6 @@ export function resolveSessionSkillExecutionWorkspace(
   if (canonicalWorkspaceDir) {
     return { executionWorkspaceDir: canonicalWorkspaceDir, executionWorkspaceFileHost: "gateway" };
   }
-  // A registered project's checkout was resolved and admitted on the Gateway at
-  // creation, so its spawned cwd stays Gateway-owned even when a paired node serves
-  // the agent workspace. Agent-workspace projects and node cwds keep their own host.
   const gatewayProjectRoot =
     session?.projectId &&
     !isWorkspaceProjectId(session.projectId) &&
@@ -54,8 +49,6 @@ export function normalizeWorkspaceSkillRoots(roots: WorkspaceSkillRoots): Worksp
     : { agentWorkspaceDir };
 }
 
-// Discovery and watching share the same low-to-high local precedence. Callers
-// supply the admitted workspace: never walk ancestors into another repository.
 export function resolveWorkspaceSkillDirectories(workspaceDir: string, workspaceOnly = false) {
   const workspace = {
     dir: path.resolve(workspaceDir, "skills"),

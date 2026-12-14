@@ -3,8 +3,6 @@ import type {
   ChannelDoctorLegacyConfigRule,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-// The narrow activation subpath avoids realtime-voice's agent-consult/session
-// graph, which doctor enumeration must not cold-load.
 import {
   isSupportedRealtimeVoiceActivationName,
   normalizeRealtimeVoiceActivationNamePrefix,
@@ -28,14 +26,9 @@ const RETIRED_TUNING_KEYS = new Set([
 const streamingAliasMigration = defineChannelAliasMigration({
   channelId: "discord",
   streaming: {
-    // Runtime mode resolution dropped legacy streamMode reads; the doctor
-    // resolver keeps them so migration preserves configured intent.
     defaultMode: "progress",
     includePreviewChunk: true,
   },
-  // Discord's account merge replaces the root streaming object wholesale
-  // (`streaming` not in mergeDiscordAccountConfig nestedObjectKeys), so doctor
-  // must seed materialized account objects with the inherited root settings.
   accountStreamingReplacesRoot: true,
   dm: { root: true, accounts: true },
 });

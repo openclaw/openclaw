@@ -208,7 +208,6 @@ describe("local claim recovery before backend registration", () => {
             return { meta: { durationMs: 1 } };
           }),
         );
-        // Observe rejection immediately so a failing assertion still cleans up the old turn.
         let oldSettled = false;
         const oldOutcome = oldRun.then(
           () => {
@@ -222,8 +221,6 @@ describe("local claim recovery before backend registration", () => {
         await started.promise;
         expect(currentClaim()).not.toBeNull();
         clock.mockReturnValue(Date.now() + 6 * 60_000);
-        // Placement cleanup awaits real database workers before the drain timer starts.
-        // Keep the short drain timer real so it cannot miss a fake-clock advance.
         const recovery = abortAndDrainEmbeddedAgentRun({
           sessionId: SESSION_ID,
           sessionKey: SESSION_KEY,
@@ -345,8 +342,6 @@ describe("worker pre-launch claim recovery", () => {
       let queuedBlocker: Promise<void> | undefined;
       const launch = vi.fn<WorkerTurnTunnelHandle["launchTurn"]>(async (request) => {
         if (blockSecond && stage === "dispatch boundary") {
-          // The transport accepted dispatch before its synchronous handoff callback.
-          // Cancellation here makes beginExecution refuse, but cannot undo dispatch custody.
           entered.resolve();
           await resume.promise;
         }
@@ -460,7 +455,6 @@ describe("worker pre-launch claim recovery", () => {
               async () => {
                 if (blockSecond && stage === "workspace mutation") {
                   await pauseAt("workspace mutation");
-                  // The entered writer still owns the exact claim after cancellation.
                   expect(currentClaim()?.runId).toBe("blocked-second");
                 }
                 return await task();
@@ -563,7 +557,6 @@ describe("worker pre-launch claim recovery", () => {
         void operation.ownerSettlement.then(() => {
           ownerSettled = true;
         });
-        // Exercise stalled recovery on the exact operation while retaining raw producer custody.
         const deadlineAtMs = operation.watchdog.snapshot().semanticDeadlineAtMs;
         const cancelled = createDeferred();
         operation.abortSignal.addEventListener("abort", () => cancelled.resolve(), { once: true });

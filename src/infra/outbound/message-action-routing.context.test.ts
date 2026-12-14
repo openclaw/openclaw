@@ -111,6 +111,57 @@ describe("runMessageAction context isolation", () => {
     await expect(failure).rejects.toThrow('Channel id "U12345678" resolved to a user target.');
   });
 
+  it.each(["send", "poll", "thread-reply"] as const)(
+    "confines %s to the conversation selected by an attached thread",
+    async (action) => {
+      const run = (actionParams: Record<string, unknown>, allowWithinProvider = false) =>
+        runDryAction({
+          cfg: {
+            channels: { threadchat: {} },
+            tools: { message: { crossContext: { allowWithinProvider } } },
+          } as OpenClawConfig,
+          action,
+          actionParams: {
+            channel: "threadchat",
+            message: "hello",
+            ...(action === "poll" ? { pollQuestion: "Choose one", pollOption: ["yes", "no"] } : {}),
+            ...actionParams,
+          },
+          toolContext: { currentChannelId: "T1", currentChannelProvider: "threadchat" },
+        });
+
+      for (const args of [
+        { threadId: "T2" },
+        { target: "T1", threadId: "T2" },
+        { thread_id: "T2" },
+        { channelId: "", threadId: "T2" },
+      ]) {
+        await expect(run(args)).rejects.toThrow(/Cross-context messaging denied/);
+      }
+      await expect(run({ threadId: "T1" })).resolves.toMatchObject({ channel: "threadchat" });
+      await expect(run({ target: "T1", threadId: "T2" }, true)).resolves.toMatchObject({
+        channel: "threadchat",
+      });
+    },
+  );
+
+  it("normalizes a thread-create parent before applying cross-context policy", async () => {
+    const run = (actionParams: Record<string, unknown>) =>
+      runDryAction({
+        cfg: {
+          channels: { threadchat: {} },
+          tools: { message: { crossContext: { allowWithinProvider: false } } },
+        } as OpenClawConfig,
+        action: "thread-create",
+        actionParams: { channel: "threadchat", threadName: "topic", ...actionParams },
+        toolContext: { currentChannelId: "T1", currentChannelProvider: "threadchat" },
+      });
+    await expect(run({ channel_id: "T2" })).rejects.toThrow(/Cross-context messaging denied/);
+    await expect(run({ target: "T1", channel_id: "T2" })).resolves.toMatchObject({
+      channel: "threadchat",
+    });
+  });
+
   it("retains direct-operator cross-provider reads", async () => {
     await expect(
       runWorkspaceAction({

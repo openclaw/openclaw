@@ -37,7 +37,6 @@ function captureGraphRequestCurrentness(assertReadAuthority: (() => void) | unde
   if (!assertCurrent) {
     return assertReadAuthority;
   }
-  // Carry the caller through Graph preparation without fencing accepted mutation results.
   return () => {
     assertReadAuthority?.();
     assertCurrent();
@@ -141,7 +140,6 @@ export async function fetchGraphJson<T>(params: {
   token: string;
   path: string;
   headers?: Record<string, string>;
-  /** Optional shared operation deadline; actively aborts the guarded fetch when spent. */
   deadline?: MSTeamsRequestDeadline;
 }): Promise<T> {
   const assertReadAuthority = captureChannelReadAuthority();
@@ -158,10 +156,6 @@ export async function fetchGraphJson<T>(params: {
   }
 }
 
-/**
- * Fetch JSON from an absolute Graph API URL (for example @odata.nextLink
- * pagination URLs) without prepending GRAPH_ROOT.
- */
 export async function fetchGraphAbsoluteUrl<T>(params: { token: string; url: string }): Promise<T> {
   const assertReadAuthority = captureChannelReadAuthority();
   try {
@@ -186,13 +180,9 @@ export async function fetchAllGraphPages<T>(params: {
   token: string;
   path: string;
   headers?: Record<string, string>;
-  /** Optional shared operation deadline; actively aborts each guarded fetch when spent. */
   deadline?: MSTeamsRequestDeadline;
-  /** Max pages to fetch before stopping. Default: 50. */
   maxPages?: number;
-  /** Stop pagination early when this predicate returns true. */
   findOne?: (item: T) => boolean;
-  /** Find-only callers can skip retaining every traversed page. */
   collectItems?: boolean;
 }): Promise<PaginatedResult<T>> {
   const maxPages = params.maxPages ?? 50;
@@ -217,7 +207,6 @@ export async function fetchAllGraphPages<T>(params: {
       return { items, truncated: false, found: match };
     }
 
-    // @odata.nextLink is an absolute URL; strip the Graph root to get a relative path
     const rawNext: string | undefined = res["@odata.nextLink"];
     if (rawNext) {
       nextPath = rawNext

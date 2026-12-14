@@ -54,11 +54,13 @@ it("inherits current host identity on cold compilation and real cache restoratio
       version: "2026.11.1",
       commit: "a".repeat(40),
       builtAt: "2026-11-01T00:00:00.000Z",
+      modelCatalogUpdatedAt: "2026-10-30T00:00:00.000Z",
       buildId: "host-first",
     };
     const secondHost = {
       ...firstHost,
       builtAt: "2026-11-02T00:00:00.000Z",
+      modelCatalogUpdatedAt: "2026-10-31T00:00:00.000Z",
       buildId: "host-second",
     };
     const run = async (mode: "cold" | "restore") => {
@@ -118,8 +120,6 @@ it("inherits current host identity on cold compilation and real cache restoratio
       type: "module",
     });
     expect(await retainVitestWorkerArtifacts(root, directory, cold)).toBe(true);
-    // Retention transfers outputs, leaving this exclusive slot ready for a new
-    // invocation. Its unchanged path remains part of the real cache signature.
     fs.writeFileSync(metadata, JSON.stringify(secondHost));
     const restored = await run("restore");
     expect(readIdentity()).toEqual(secondHost);

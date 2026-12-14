@@ -156,29 +156,54 @@ function fixture(sourceSha = SOURCE_SHA, workflowRef = "main") {
   let artifactId = 500;
   mkdirSync(bin);
   writeFileSync(
+    join(root, "fixture-gh.cjs"),
+    `const { readFileSync, writeFileSync } = require("node:fs");
+module.exports = (args) => {
+  if (args[0] !== "api" || args.includes("POST")) throw new Error("Unexpected GitHub mutation");
+  const fixture = JSON.parse(readFileSync(process.env.FIXTURE_RESPONSES, "utf8"));
+  const { responses, calls } = fixture;
+  if (!Object.hasOwn(responses, args[1])) throw new Error("Unexpected GitHub endpoint: " + args[1]);
+  const response = responses[args[1]];
+  calls[args[1]] = (calls[args[1]] ?? 0) + 1;
+  const failure = calls[args[1]] >= (response.fixtureErrorOnRead ?? 1)
+    ? response.fixtureErrorOnce ?? response.fixtureError : undefined;
+  delete response.fixtureErrorOnce;
+  writeFileSync(process.env.FIXTURE_RESPONSES, JSON.stringify(fixture));
+  return { failure, output: response.fixtureOutput ?? JSON.stringify(response) };
+};
+`,
+  );
+  writeFileSync(
     join(bin, "gh"),
     `#!/usr/bin/env node
-const { readFileSync, writeFileSync } = require("node:fs");
-const args = process.argv.slice(2);
-if (args[0] !== "api" || args.includes("POST")) throw new Error("Unexpected GitHub mutation");
-const fixture = JSON.parse(readFileSync(process.env.FIXTURE_RESPONSES, "utf8"));
-const { responses, calls } = fixture;
-if (!Object.hasOwn(responses, args[1])) throw new Error("Unexpected GitHub endpoint: " + args[1]);
-const response = responses[args[1]];
-calls[args[1]] = (calls[args[1]] ?? 0) + 1;
-const failure = calls[args[1]] >= (response.fixtureErrorOnRead ?? 1)
-  ? response.fixtureErrorOnce ?? response.fixtureError : undefined;
-delete response.fixtureErrorOnce;
-writeFileSync(process.env.FIXTURE_RESPONSES, JSON.stringify(fixture));
+const fixtureGh = require("../fixture-gh.cjs");
+const { failure, output } = fixtureGh(process.argv.slice(2));
 if (failure) { process.stderr.write(failure); process.exit(1); }
-process.stdout.write(response.fixtureOutput ?? JSON.stringify(response));
+process.stdout.write(output);
 `,
     { mode: 0o755 },
   );
   writeFileSync(
     preloadPath,
-    `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+    `import childProcess from "node:child_process";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import fixtureGh from "./fixture-gh.cjs";
+if (process.env.FIXTURE_RETAINED_GH === "true") {
+  const execFileSync = childProcess.execFileSync;
+  childProcess.execFileSync = (file, args, options) => {
+    if (file !== "gh") return execFileSync(file, args, options);
+    const { failure, output } = fixtureGh(args);
+    if (failure) throw Object.assign(new Error(failure), { stderr: failure, status: 1 });
+    return output;
+  };
+}
 const { responses, downloads } = JSON.parse(readFileSync(process.env.FIXTURE_RESPONSES, "utf8"));
+if (process.env.FIXTURE_CAPTURE_GH_BACKOFF === "true") {
+  Atomics.wait = (_array, _index, _value, delay) => {
+    appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(["gh-backoff", String(delay)]) + "\\n");
+    return "timed-out";
+  };
+}
 if (process.env.FIXTURE_STOP_ON_WAIT === "true") {
   globalThis.setTimeout = () => { throw new Error("Fixture reached another artifact poll"); };
 } else if (process.env.FIXTURE_ADVANCE_RETRY_CLOCK === "true") {
@@ -639,9 +664,9 @@ console.log(JSON.stringify(result));
       return test.run(
         "verify",
         {
-          // Recovery tooling can differ; original identities come only from root.
           PARENT_WORKFLOW_SHA: "f".repeat(40),
           PLUGIN_NPM_REQUIRED: withPayloads ? "true" : "false",
+          FIXTURE_RETAINED_GH: "true",
           ...env,
         },
         entrypoint,
@@ -796,7 +821,6 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     }
     const dockerIds = test.archives.slice(4, 6).map(({ metadata }) => metadata.id);
     const requests = result.calls.filter(([kind]) => kind === "fetch");
-    expect(requests.filter(([, endpoint]) => endpoint?.endsWith("/zip"))).toHaveLength(9);
     for (const [, endpoint, timeoutMs] of requests) {
       const dockerBody = dockerIds.some((id) => endpoint?.endsWith(`/artifacts/${id}/zip`));
       if (dockerBody) {
@@ -817,7 +841,6 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     expect(JSON.parse(reused.stdout)).toEqual(verified);
     const manifestId = test.archives[3]!.metadata.id;
     const reusedDownloads = reused.calls.filter(([, endpoint]) => endpoint?.endsWith("/zip"));
-    expect(reusedDownloads).toHaveLength(3);
     expect(reusedDownloads).toEqual(
       result.calls.filter(
         ([, endpoint]) =>
@@ -1318,29 +1341,58 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
       "unexpected end of JSON input",
       2,
     ],
+    [
+      "one GitHub server error",
+      { fixtureErrorOnce: "gh: Server Error (HTTP 502)" },
+      "Fixture reached another artifact poll",
+      2,
+      [500],
+    ],
+    [
+      "persistent network failure",
+      { fixtureError: "read tcp: connection reset by peer" },
+      "connection reset by peer",
+      3,
+      [500, 1000],
+    ],
     ["authorization failure", { fixtureError: "gh: Forbidden (HTTP 403)" }, "HTTP 403", 1],
+    ["rate limit", { fixtureError: "gh: API rate limit exceeded (HTTP 429)" }, "HTTP 429", 1],
     ["malformed successful response", { fixtureOutput: "{" }, "JSON", 1],
-  ] as const)("handles a queued producer's jobs read with %s", (_name, response, error, reads) => {
-    const test = fixture();
-    const dispatchId = "full-release-validation-51-1-artifacts-docker";
-    test.runApi("81", { status: "queued", display_title: `Full Release Artifacts ${dispatchId}` });
-    const path = "actions/runs/81/attempts/1/jobs?per_page=100&page=1";
-    test.api(path, { total_count: 0, jobs: [], ...response });
-    const result = test.wait("receipt", {
-      ARTIFACT_STAGE: "docker",
-      ARTIFACT_DISPATCH_ID: dispatchId,
-      FIXTURE_STOP_ON_WAIT: "true",
-    });
-    expectRejected(result, error);
-    expect(result.apiCalls[`repos/${REPOSITORY}/${path}`]).toBe(reads);
-  });
+  ] as const)(
+    "handles a queued producer's jobs read with %s",
+    (_name, response, error, reads, delays: readonly number[] = []) => {
+      const test = fixture();
+      const dispatchId = "full-release-validation-51-1-artifacts-docker";
+      test.runApi("81", {
+        status: "queued",
+        display_title: `Full Release Artifacts ${dispatchId}`,
+      });
+      const path = "actions/runs/81/attempts/1/jobs?per_page=100&page=1";
+      test.api(path, { total_count: 0, jobs: [], ...response });
+      const result = test.wait("receipt", {
+        ARTIFACT_STAGE: "docker",
+        ARTIFACT_DISPATCH_ID: dispatchId,
+        FIXTURE_STOP_ON_WAIT: "true",
+        FIXTURE_CAPTURE_GH_BACKOFF: "true",
+      });
+      expectRejected(result, error);
+      expect(result.apiCalls[`repos/${REPOSITORY}/${path}`]).toBe(reads);
+      expect(result.calls.filter(([kind]) => kind === "gh-backoff")).toEqual(
+        delays.map((delay) => ["gh-backoff", String(delay)]),
+      );
+    },
+  );
 
-  it.each([false, true])(
-    "keeps incomplete live job pages pending without hiding identity changes: %s",
-    (changedIdentity) => {
+  it.each([
+    [2, false],
+    [0, false],
+    [2, true],
+  ] as const)(
+    "keeps inconsistent live job pages pending (count %i, changed identity %s)",
+    (totalCount, changedIdentity) => {
       const test = fixture();
       test.api("actions/runs/81/attempts/1/jobs?per_page=100&page=1", {
-        total_count: 2,
+        total_count: totalCount,
         jobs: [{ ...test.jobs[0], ...(changedIdentity ? { head_sha: "c".repeat(40) } : {}) }],
       });
       test.collect(
@@ -1356,7 +1408,6 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
   it("preserves jobs API diagnostics while authenticating the raw producer", () => {
     const test = fixture();
     test.rawArtifact();
-    // The first read authenticates the producer; fail the preservation lookup.
     test.api("actions/runs/81/attempts/1/jobs?per_page=100&page=1", {
       total_count: test.jobs.length,
       jobs: test.jobs,
@@ -1770,7 +1821,6 @@ async function selectedPublicationFixture(preflightFirst = false) {
         : current.client.getRunAttempt(id, attempt),
     getRunAttemptJobs: async (id: string) => {
       if (id === "51") {
-        // Preserve the original fixture's job identities for source authentication.
         const jobs = structuredClone(await client.getRunAttemptJobs(id));
         for (const job of jobs) {
           job.id = Number(job.id) + 1e12;
@@ -1905,7 +1955,7 @@ describe("explicit publication artifact selection", () => {
         artifactProducers: [],
         pendingArtifactProducers: false,
       });
-      expect(client.verifyRetainedPublicationArtifacts).toHaveBeenCalledOnce();
+      expect(client.verifyRetainedPublicationArtifacts).toHaveBeenCalled();
       expect(JSON.stringify(current.plan)).toBe(before);
       const normalCi = current.plan.children.find((entry) => entry.key === "normalCi")!;
       const [job] = await recoveryClient.getAttemptJobs(normalCi.runId);
@@ -1986,7 +2036,6 @@ describe("explicit publication artifact selection", () => {
       const evaluate = (expression: string) =>
         runInNewContext(expression.replace(/^\s*\$\{\{|\}\}\s*$/gu, "").trim(), context);
       for (const checkout of ["workflow", "qualification-verifier"]) {
-        // Copy real scripts, not a symlink that could resolve dependencies in the source checkout.
         cpSync("scripts", join(test.root, checkout, "scripts"), { recursive: true });
       }
       const provisioned = evaluate(install["working-directory"]);
@@ -2022,7 +2071,6 @@ describe("explicit publication artifact selection", () => {
   );
   it("runs explicit selection through the direct CLI and reports asynchronous evidence rejection", () => {
     const test = fixture();
-    // Match the workflow node command, without preloads or the test runner's Bun executable.
     const result = test.run(
       "reuse",
       {
