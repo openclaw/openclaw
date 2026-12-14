@@ -11,6 +11,7 @@ export type PreparedProviderFailoverOwner = Pick<
   | "matchesContextOverflowError"
   | "matchesPrimaryResponseContextOverflow"
   | "classifyFailoverReason"
+  | "formatUserFacingError"
 >;
 
 export function classifyProviderPluginError(

@@ -372,6 +372,12 @@ export function buildExternalRunFailureReply(
   if (cliBackendTimeoutFailure) {
     return { text: cliBackendTimeoutFailure, isGenericRunnerFailure: false };
   }
+  if (isFailoverError(error) && error.userMessage && (error.attempts?.length ?? 0) < 2) {
+    return {
+      text: sanitizeUserFacingText(error.userMessage, { errorContext: true }),
+      isGenericRunnerFailure: false,
+    };
+  }
   if (
     isFailoverError(error) &&
     error.provider === "google" &&

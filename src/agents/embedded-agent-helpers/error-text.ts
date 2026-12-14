@@ -1,9 +1,12 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
 import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { REPETITIVE_OUTPUT_ERROR_CODE, type AssistantMessage } from "../../llm/types.js";
+import { isTerminalAssistantError } from "../../llm/utils/retry.js";
+import { redactSensitiveText } from "../../logging/redact.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
@@ -108,6 +111,7 @@ function classifyAssistantErrorFacts(msg: AssistantMessage, opts?: AssistantErro
   const providerPlugin = opts?.providerOwner ?? null;
   const classification = classifyFailoverSignal(signal, { providerPlugin });
   return {
+    signal,
     provider: opts?.provider ?? msg.provider ?? opts?.providerOwner?.id,
     model: opts?.model ?? msg.model,
     reason: failoverReasonFromClassification(classification),
@@ -322,6 +326,7 @@ function isRawAssistantErrorPassthrough(params: {
 export function formatUserFacingAssistantErrorText(
   msg: AssistantMessage,
   opts?: AssistantErrorTextOptions,
+  collectProviderCopy?: (copy: string) => void,
 ): string {
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return REPETITIVE_OUTPUT_ERROR_MESSAGE;
@@ -347,6 +352,37 @@ export function formatUserFacingAssistantErrorText(
   const facts = classifyAssistantErrorFacts(msg, opts);
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return MODEL_REQUEST_POLICY_DENIED_TEXT;
+  }
+  const owner = opts?.providerOwner;
+  if (
+    !facts.storageFailure &&
+    msg.stopReason === "error" &&
+    !isTerminalAssistantError(msg) &&
+    facts.signal.message &&
+    owner?.formatUserFacingError
+  ) {
+    let copy: string | undefined;
+    try {
+      copy = normalizeOptionalString(
+        owner.formatUserFacingError({
+          provider: owner.id,
+          modelId: facts.model,
+          errorMessage: facts.signal.message,
+          status: facts.status,
+          code: facts.signal.code,
+          errorType: facts.signal.errorType,
+        }),
+      );
+    } catch {
+      // Failure rendering is optional and must not replace the original error.
+    }
+    if (copy) {
+      const text = redactSensitiveText(copy, { mode: "tools" });
+      if (!collectProviderCopy) {
+        return text;
+      }
+      collectProviderCopy(text);
+    }
   }
   const friendlyError = formatAssistantErrorText(msg, opts, facts);
   const rawPassthrough = isRawAssistantErrorPassthrough({ friendlyError, rawError });

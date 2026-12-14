@@ -501,18 +501,25 @@ export async function handleEmbeddedAssistantFailure(input: {
       !timedOut &&
       (failoverFailure || listedModelRejection))
   ) {
+    let userMessage: string | undefined;
     const message =
       (listedModelRejection ? MODEL_CHAT_REJECTED_TEXT : undefined) ||
       (failedAssistant
-        ? formatUserFacingAssistantErrorText(failedAssistant, {
-            cfg: runInput.runParams.config,
-            sessionKey: runInput.runParams.sessionKey ?? runInput.runParams.sessionId,
-            agentId: runInput.runParams.agentId,
-            provider: activeErrorContext.provider,
-            providerOwner: input.providerOwner,
-            model: activeErrorContext.model,
-            authMode,
-          })
+        ? formatUserFacingAssistantErrorText(
+            failedAssistant,
+            {
+              cfg: runInput.runParams.config,
+              sessionKey: runInput.runParams.sessionKey ?? runInput.runParams.sessionId,
+              agentId: runInput.runParams.agentId,
+              provider: activeErrorContext.provider,
+              providerOwner: input.providerOwner,
+              model: activeErrorContext.model,
+              authMode,
+            },
+            (copy) => {
+              userMessage = copy;
+            },
+          )
         : undefined) ||
       failedAssistant?.errorMessage?.trim() ||
       (timedOut
@@ -561,6 +568,7 @@ export async function handleEmbeddedAssistantFailure(input: {
           status,
           code: listedModelRejection ? MODEL_CHAT_REJECTED_CODE : failedAssistant?.errorCode,
           rawError: failedAssistant?.errorMessage?.trim(),
+          userMessage,
           // Retry reason "timeout" also includes 5xx; only the terminal owner records a deadline.
           timeout:
             terminalOutcome.status === "timeout"

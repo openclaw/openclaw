@@ -5,7 +5,7 @@ import { classifyFailoverSignal } from "../failover/classify.js";
 import { isContextOverflowError } from "../failover/context-overflow.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { classifyAssistantFailoverReason } from "./assistant-message-failures.js";
-import { formatAssistantErrorText } from "./error-text.js";
+import { formatAssistantErrorText, formatUserFacingAssistantErrorText } from "./error-text.js";
 import { classifyProviderRuntimeFailureKind } from "./provider-runtime-failure.js";
 
 vi.mock("../../plugins/provider-failover.js", () => ({
@@ -28,6 +28,24 @@ describe("assistant diagnostic provider ownership", () => {
       expect(classifyProviderFailoverSignalWithPlugin).not.toHaveBeenCalled();
     },
   );
+
+  it("invokes the prepared formatter only for presentation", () => {
+    const formatUserFacingError = vi.fn(() => "Synthetic provider guidance.");
+    const providerOwner = { id: "synthetic-owner", formatUserFacingError };
+    const message = makeAssistantMessageFixture({
+      errorMessage: "provider rejected this payload",
+      errorCode: "synthetic_failure",
+    });
+    const options = { providerOwner };
+    expect(formatAssistantErrorText(message, options)).not.toContain("Synthetic provider guidance");
+    expect(formatUserFacingError).not.toHaveBeenCalled();
+    expect(formatUserFacingAssistantErrorText(message, options)).toBe(
+      "Synthetic provider guidance.",
+    );
+    expect(formatUserFacingError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ provider: "synthetic-owner", code: "synthetic_failure" }),
+    );
+  });
 
   it("keeps the prepared owner through schema diagnostics", () => {
     const classifyFailoverReason = vi.fn(() => "format" as const);
