@@ -606,6 +606,13 @@ describe("Browser panel streaming", () => {
         closing.reject(new Error("Unconfirmed"));
         await pending;
         expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+        if (change === "popup") {
+          const refresh = controller.retryEmptyError();
+          bridge.publish([nativeTab("mac-one")]);
+          await refresh;
+          expect(controller.activeTargetId).toBe("mac-one");
+          expect(controller.closeRecovery?.offerStart).toBe(false);
+        }
       } finally {
         detach?.();
       }

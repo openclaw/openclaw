@@ -217,8 +217,14 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         await retry();
         return;
       }
+      const epoch = operations.epoch;
       await panel.refreshAll();
-      if (recovery && panel.closeRecovery === recovery && !recovery.offerStart) {
+      if (
+        recovery &&
+        panel.closeRecovery === recovery &&
+        !recovery.offerStart &&
+        operations.isLive(epoch)
+      ) {
         recovery.offerStart = true;
         notify();
       }
