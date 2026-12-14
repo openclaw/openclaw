@@ -21,6 +21,8 @@ const { values } = parseArgs({
 });
 const pinnedMain = "5d68548adff082d1c1a8833293754bdfa3bc9b7f";
 const pinnedCandidate = "0cc35b0ab85ba9cb2bf97f544a4579b4088c202c";
+const mainTree = "0153c66b8076b002806ead4b035d86c95ddf52b3";
+const candidateTree = "305f8a167e38dcdde94a6e3f6803fe45e7415c86";
 const script = fileURLToPath(import.meta.url);
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const git = (root, ref) =>
@@ -47,8 +49,8 @@ if (values.base || values.candidate) {
     candidate = path.resolve(values.candidate);
   const samples = Number(values.samples);
   assert(Number.isSafeInteger(samples) && samples >= 5);
-  assert.equal(git(base, "HEAD^{tree}"), git(base, `${pinnedMain}^{tree}`));
-  assert.equal(git(candidate, "HEAD^{tree}"), git(candidate, `${pinnedCandidate}^{tree}`));
+  assert.equal(git(base, "HEAD^{tree}"), mainTree);
+  assert.equal(git(candidate, "HEAD^{tree}"), candidateTree);
   const { summarizeNumbers } = await load(candidate, "scripts/lib/gateway-bench-runtime.ts");
   const reports = [];
   for (let sample = 0; sample < samples; sample++) {
@@ -116,6 +118,7 @@ if (values.base || values.candidate) {
 }
 
 async function run(source) {
+  assert.equal(git(source, "HEAD^{tree}"), values.expect === "fails" ? mainTree : candidateTree);
   const setupStarted = performance.now(),
     setupCpu = process.cpuUsage();
   const { getFreePort } = await load(source, "scripts/lib/gateway-bench-probes.ts");
@@ -208,7 +211,9 @@ async function run(source) {
     "src/config/sessions/session-store-path.ts",
   );
   const report = {
-    revision: git(source, "HEAD"),
+    revision: values.expect === "fails" ? pinnedMain : pinnedCandidate,
+    transportHead: git(source, "HEAD"),
+    tree: git(source, "HEAD^{tree}"),
     workloadSha256: hash(readFileSync(script)),
     bytes: bytes.length,
     sha256,
