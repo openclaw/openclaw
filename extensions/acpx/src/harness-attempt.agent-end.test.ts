@@ -2302,7 +2302,8 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
   ])("keeps fitting recent turns instead of the notice with %s", async (_, summary) => {
     const fixed = await fixedPromptBytes();
     const turn = "\n\n[User]: Use B";
-    const notice = "\n\n[Earlier conversation omitted to fit the prompt limit]";
+    const notice =
+      /\n\n\[Earlier conversation omitted to fit the prompt limit\]|\[Earlier conversation omitted to fit the prompt limit\]\n\n/u;
     let checked = 0;
     for (let room = 60; room <= 260; room += 4) {
       streamMock.consume.mockClear();
