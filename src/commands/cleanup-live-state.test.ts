@@ -26,6 +26,7 @@ import { createNonExitingRuntime, defaultRuntime } from "../runtime.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -156,10 +157,10 @@ function quietRuntime(runtime = createNonExitingRuntime()) {
   return runtime;
 }
 
-async function uninstallWorkspaces() {
+async function uninstallWorkspaces(dryRun = false) {
   const runtime = quietRuntime();
   try {
-    await uninstallCommand(runtime, { workspace: true, yes: true, nonInteractive: true });
+    await uninstallCommand(runtime, { workspace: true, yes: true, nonInteractive: true, dryRun });
   } catch (cause) {
     throw new Error(vi.mocked(runtime.error).mock.calls.flat().join("\n"), { cause });
   }
@@ -556,6 +557,135 @@ it.runIf(process.platform !== "win32").each(["directory", "link"] as const)(
     expect(
       (await readWorkspaceStateSnapshot(target, { readOnly: true })).setup.setupCompletedAt,
     ).toBe("2026-01-01T00:00:00.000Z");
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "refuses a configured home reached through a parent alias before any workspace removal",
+  async () => {
+    const state = await makeState();
+    const parent = state.path("actual-parent");
+    const home = path.join(parent, "home");
+    const alias = state.path("parent-link");
+    const requested = path.join(alias, "home");
+    const other = state.path("other-workspace");
+    await fs.mkdir(home, { recursive: true });
+    await fs.mkdir(other);
+    await fs.symlink(parent, alias, "dir");
+    await fs.writeFile(path.join(home, "MEMORY.md"), "keep home");
+    await fs.writeFile(path.join(other, "MEMORY.md"), "keep batch");
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: { main: { workspace: other }, other: { workspace: requested } },
+      },
+    });
+    const config = await fs.readFile(state.configPath);
+
+    await withEnvAsync({ OPENCLAW_HOME: requested }, async () => {
+      for (const dryRun of [true, false]) {
+        await expect(uninstallWorkspaces(dryRun)).rejects.toThrow("unsafe workspace path");
+        expect(await fs.readFile(path.join(home, "MEMORY.md"), "utf8")).toBe("keep home");
+        expect(await fs.readFile(path.join(other, "MEMORY.md"), "utf8")).toBe("keep batch");
+        expect(await fs.readFile(state.configPath)).toEqual(config);
+      }
+    });
+  },
+);
+
+it.runIf(process.platform === "win32")(
+  "removes case-equivalent Windows workspace selections once and retires both spellings",
+  async (context) => {
+    const state = await makeState();
+    const workspace = state.path("MixedCaseWorkspace");
+    const equivalent = state.path("mixedcaseworkspace");
+    await fs.mkdir(workspace);
+    const [actual, alternate] = await Promise.all([
+      fs.stat(workspace),
+      fs.stat(equivalent).catch(() => undefined),
+    ]);
+    if (!alternate || actual.dev !== alternate.dev || actual.ino !== alternate.ino) {
+      context.skip();
+      return;
+    }
+    await mergeWorkspaceSetupState(workspace, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    const markers = [
+      ...(await writeAliasLegacyMarkers(state, workspace)),
+      ...(await writeAliasLegacyMarkers(state, equivalent)),
+    ];
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: { main: { workspace }, other: { workspace: equivalent } },
+      },
+    });
+    const removals = vi.spyOn(fs, "rm");
+
+    await uninstallWorkspaces();
+
+    expect(
+      removals.mock.calls.filter(
+        ([target]) => String(target).toLowerCase() === workspace.toLowerCase(),
+      ),
+    ).toHaveLength(1);
+    await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const marker of markers) {
+      await expect(fs.lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect((await readWorkspaceStateSnapshot(workspace, { readOnly: true })).setupExists).toBe(
+      false,
+    );
+  },
+);
+
+it.runIf(process.platform !== "win32").each([false, true])(
+  "retires a removed alias when its selected target cannot be removed (link first: %s)",
+  async (linkFirst) => {
+    const state = await makeState();
+    const target = state.path("target-workspace");
+    const alias = state.path("workspace-link");
+    await fs.mkdir(target);
+    await fs.symlink(target, alias, "dir");
+    await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    const before = await readWorkspaceStateSnapshot(target, { readOnly: true });
+    const markers = await writeAliasLegacyMarkers(state, alias);
+    const targetMarker = `${target}.attested`;
+    await fs.writeFile(targetMarker, "openclaw-workspace-attestation:v1\n");
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: { workspace: linkFirst ? alias : target },
+          other: { workspace: linkFirst ? target : alias },
+        },
+      },
+    });
+    const rm = fs.rm;
+    const removal = vi.spyOn(fs, "rm").mockImplementation(async (entry, options) => {
+      if (entry === target) {
+        throw Object.assign(new Error("target removal denied"), { code: "EACCES" });
+      }
+      return rm(entry, options);
+    });
+    try {
+      await expect(uninstallWorkspaces()).rejects.toThrow("target removal denied");
+    } finally {
+      removal.mockRestore();
+    }
+
+    await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const marker of markers) {
+      await expect(fs.lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await fs.readFile(targetMarker, "utf8")).toBe("openclaw-workspace-attestation:v1\n");
+    expect(await readWorkspaceStateSnapshot(target, { readOnly: true })).toEqual(before);
+    await fs.mkdir(alias);
+    await expect(
+      readWorkspaceStateSnapshot(alias, { checkLegacySources: true }),
+    ).resolves.toMatchObject({ setupExists: false });
+    await expect(
+      mergeWorkspaceSetupState(alias, { bootstrapSeededAt: "2026-01-02T00:00:00.000Z" }),
+    ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-02T00:00:00.000Z" });
   },
 );
 

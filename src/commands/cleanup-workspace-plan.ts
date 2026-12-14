@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { listAgentIds, resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
@@ -6,13 +5,18 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { listSqliteTargetCandidatePathsForSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isMissingPathError } from "../infra/errors.js";
 import { resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { realpathViaExistingPrefix } from "../infra/path-containment.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
+import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomeInString } from "../utils.js";
+import {
+  captureCleanupPath,
+  collectCleanupPathDependencies,
+  type CleanupPathEntry,
+} from "./cleanup-path-dependencies.js";
 
 export type RetainedWorkspaceState = {
   stateDir: string;
@@ -32,29 +36,17 @@ async function resolvePath(target: string): Promise<string> {
   return resolved;
 }
 
-async function capturePath(target: string) {
-  // Raw link targets can require a directory before traversing "..". Keep that
-  // spelling until the dependency walk has protected each traversed entry.
-  const requested = path.isAbsolute(target) ? target : path.resolve(target);
-  const parent = await resolvePath(path.dirname(requested));
-  const entry = path.join(parent, path.basename(requested));
-  const stat = await fs.lstat(entry, { bigint: true }).catch((error: unknown) => {
-    if (isMissingPathError(error)) {
-      return undefined;
-    }
-    throw error;
-  });
-  return { requested, parent, entry, stat };
-}
-
-type WorkspacePath = Awaited<ReturnType<typeof capturePath>>;
-type WorkspaceMetadata = WorkspacePath & { removalEntry: string } & (
+type WorkspaceMetadata = CleanupPathEntry & { removalEntry: string } & (
     | { scope: "workspace"; target: string }
     | { scope: "alias" }
   );
 
-async function assertPathCurrent(previous: WorkspacePath, retained = false): Promise<void> {
-  const current = await capturePath(retained ? previous.requested : previous.entry);
+function sameEntry(left: string, right: string): boolean {
+  return isPathInside(left, right) && isPathInside(right, left);
+}
+
+async function assertPathCurrent(previous: CleanupPathEntry, retained = false): Promise<void> {
+  const current = await captureCleanupPath(retained ? previous.requested : previous.entry);
   // Approved metadata writes may create or checkpoint ordinary SQLite sidecars.
   // Directory and link identities still bind the protected path's resolution.
   const bindIdentity =
@@ -128,45 +120,33 @@ export async function prepareWorkspaceRemoval(
 ) {
   const protectedEntries = new Set<string>();
   const protectedSubtrees = new Set<string>();
-  const retainedIdentities = new Map<string, WorkspacePath>();
-  const pending = await retainedPaths(retainedState, activeLockPaths);
-  const visited = new Set<string>();
-  for (const { target, subtree } of pending) {
-    const key = `${subtree}:${target}`;
-    if (visited.has(key)) {
-      continue;
+  const retainedIdentities = new Map<string, CleanupPathEntry>();
+  const retained = dedupeByKey(
+    await retainedPaths(retainedState, activeLockPaths),
+    ({ target, subtree }) => `${subtree}:${target}`,
+  );
+  const dependencies = await collectCleanupPathDependencies(retained.map(({ target }) => target));
+  for (const [index, input] of dependencies.inputs.entries()) {
+    if (input.unresolved.length || input.resolution.kind !== "resolved") {
+      throw new Error(
+        `Cannot verify ${shortenHomeInString(input.requested)} before workspace removal. Restore access or repair its links, then retry.`,
+      );
     }
-    visited.add(key);
-    const identity = await capturePath(target);
-    const resolved = await resolvePath(target);
+    const identity = input.entries.find((entry) => entry.requested === input.requested)!;
+    const resolved = input.resolution.path;
     protectedEntries.add(resolved);
-    if (subtree) {
+    if (retained[index]!.subtree) {
       protectedSubtrees.add(identity.entry);
       protectedSubtrees.add(resolved);
     }
-    // A retained path can depend on intermediate aliases even when its final
-    // referent is elsewhere. Deleting one of those entries breaks the path.
-    for (let current = identity.requested; ; current = path.dirname(current)) {
-      const dependency = await capturePath(current);
+    for (const dependency of input.entries) {
       protectedEntries.add(dependency.entry);
       retainedIdentities.set(dependency.requested, dependency);
-      if (dependency.stat?.isSymbolicLink()) {
-        const linkTarget = await fs.readlink(dependency.entry);
-        pending.push({
-          target: path.isAbsolute(linkTarget)
-            ? linkTarget
-            : `${path.dirname(dependency.entry)}${path.sep}${linkTarget}`,
-          subtree: false,
-        });
-      }
-      if (current === path.dirname(current)) {
-        break;
-      }
     }
   }
   const workspaces = await Promise.all(
     workspaceDirs.map(async (dir) => {
-      const workspace = await capturePath(dir);
+      const workspace = await captureCleanupPath(dir);
       // Final links can be unlinked even when their target loops or is unreadable.
       // Only a resolved target can authorize metadata cleanup elsewhere.
       const target = workspace.stat?.isSymbolicLink()
@@ -198,14 +178,14 @@ export async function prepareWorkspaceRemoval(
       !workspaces.some(
         (other, otherIndex) =>
           otherIndex !== index &&
-          ((other.entry === workspace.entry && otherIndex < index) ||
-            (other.entry !== workspace.entry &&
+          ((sameEntry(other.entry, workspace.entry) && otherIndex < index) ||
+            (!sameEntry(other.entry, workspace.entry) &&
               other.stat?.isDirectory() &&
               isPathInside(other.entry, workspace.entry))),
       ),
   );
-  // A selected link keeps target metadata only when the complete batch keeps
-  // that target. Preserve every configured spelling for legacy marker hashes.
+  // Alias retirement follows its unlink independently of target removal, which
+  // can fail separately. Keep every spelling for lexical legacy marker hashes.
   const metadata = selected.flatMap<WorkspaceMetadata>((workspace) => {
     const target = workspace.target;
     const removal =
@@ -216,21 +196,22 @@ export async function prepareWorkspaceRemoval(
           (candidate.entry === target ||
             (candidate.stat?.isDirectory() && isPathInside(candidate.entry, target))),
       );
+    const owners: WorkspaceMetadata[] = [];
+    if (workspace.stat?.isSymbolicLink()) {
+      const aliasRemoval = removals.find(
+        (candidate) =>
+          sameEntry(candidate.entry, workspace.entry) ||
+          (candidate.stat?.isDirectory() && isPathInside(candidate.entry, workspace.entry)),
+      );
+      if (!aliasRemoval) {
+        throw new Error("Selected workspace alias has no filesystem removal owner.");
+      }
+      owners.push({ ...workspace, scope: "alias", removalEntry: aliasRemoval.entry });
+    }
     if (removal && target) {
-      return [{ ...workspace, target, scope: "workspace", removalEntry: removal.entry }];
+      owners.push({ ...workspace, target, scope: "workspace", removalEntry: removal.entry });
     }
-    if (!workspace.stat?.isSymbolicLink()) {
-      return [];
-    }
-    const aliasRemoval = removals.find(
-      (candidate) =>
-        candidate.entry === workspace.entry ||
-        (candidate.stat?.isDirectory() && isPathInside(candidate.entry, workspace.entry)),
-    );
-    if (!aliasRemoval) {
-      throw new Error("Selected workspace alias has no filesystem removal owner.");
-    }
-    return [{ ...workspace, scope: "alias", removalEntry: aliasRemoval.entry }];
+    return owners;
   });
   return {
     workspaces: removals,
@@ -248,7 +229,7 @@ export async function prepareWorkspaceRemoval(
         }
       }
     },
-    async assertCurrent(workspace?: WorkspacePath) {
+    async assertCurrent(workspace?: CleanupPathEntry) {
       const affected = workspace
         ? workspaces.filter(
             (candidate) =>

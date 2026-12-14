@@ -46,11 +46,11 @@ async function createFixture() {
     XDG_RUNTIME_DIR: state.path("xdg-runtime"),
   };
   await fs.mkdir(env.XDG_RUNTIME_DIR!, { mode: 0o700 });
-  const run = (dryRun = false) => {
+  const run = (dryRun = false, overrides: NodeJS.ProcessEnv = {}) => {
     const result = runBuiltCli(
       state.home,
       ["uninstall", "--workspace", "--yes", "--non-interactive", ...(dryRun ? ["--dry-run"] : [])],
-      env,
+      { ...env, ...overrides },
       { inheritEnvironment: false },
     );
     expect(result.error, result.stderr).toBeUndefined();
@@ -58,6 +58,64 @@ async function createFixture() {
   };
   return { state, run };
 }
+
+it.skipIf(process.platform === "win32")(
+  "built workspace uninstall refuses a configured home reached through a parent alias",
+  async () => {
+    const { state, run } = await createFixture();
+    const parent = state.path("home-parent");
+    const home = path.join(parent, "home");
+    const alias = state.path("home-parent-link");
+    const requested = path.join(alias, "home");
+    await fs.mkdir(home, { recursive: true });
+    await fs.symlink(parent, alias, "dir");
+    const marker = path.join(home, "MEMORY.md");
+    await fs.writeFile(marker, "retained home data");
+    await state.writeConfig({ agents: { entries: { main: { workspace: requested } } } });
+
+    for (const dryRun of [true, false]) {
+      const result = run(dryRun, { OPENCLAW_HOME: requested });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain("unsafe workspace path");
+      expect(await fs.readFile(marker, "utf8")).toBe("retained home data");
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "built workspace uninstall retires an unlinked alias when its target removal fails",
+  async () => {
+    const { state, run } = await createFixture();
+    const parent = state.path("read-only-parent");
+    const target = path.join(parent, "workspace");
+    const alias = state.path("workspace-link");
+    await fs.mkdir(target, { recursive: true });
+    await fs.symlink(target, alias, "dir");
+    await fs.writeFile(path.join(target, "MEMORY.md"), "selected target");
+    await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: { main: { workspace: alias }, other: { workspace: target } },
+      },
+    });
+    await fs.chmod(target, 0o555);
+    await fs.chmod(parent, 0o555);
+    try {
+      const result = run();
+      expect(result.status, result.stderr).toBe(1);
+      await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await readWorkspaceStateSnapshot(target, { readOnly: true })).setupExists).toBe(true);
+      await fs.mkdir(alias);
+      await expect(
+        readWorkspaceStateSnapshot(alias, { checkLegacySources: true }),
+      ).resolves.toMatchObject({ setupExists: false });
+    } finally {
+      await fs.chmod(parent, 0o755);
+      await fs.chmod(target, 0o755);
+    }
+  },
+);
 
 it.for(["nested-state", "state-lock", "include", "traversal-link"] as const)(
   "built workspace uninstall preserves retained configuration and sessions (%s)",

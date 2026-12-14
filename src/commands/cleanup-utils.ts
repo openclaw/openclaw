@@ -623,7 +623,11 @@ async function removeWorkspaceEntries(
           lock ? await resolveStateCleanupLockPaths(lock) : [],
         )
       : undefined;
-  if (plan?.workspaces.some(({ entry }) => isUnsafeRemovalTarget(entry))) {
+  if (
+    plan &&
+    (workspaceDirs.some(isUnsafeRemovalTarget) ||
+      plan.workspaces.some(({ entry }) => isUnsafeRemovalTarget(entry)))
+  ) {
     throw new Error(
       "Cannot remove an unsafe workspace path. Choose a dedicated workspace directory.",
     );
@@ -677,7 +681,9 @@ async function removeWorkspaceEntries(
     const metadata = plannedMetadata?.filter((candidate) => candidate.removalEntry === entry) ?? [
       await prepareMetadata(workspace, entry),
     ];
-    await plan?.assertCurrent(prepared);
+    if (index > 0) {
+      await plan?.assertCurrent(prepared);
+    }
     const result = opts?.preserveWorkspace
       ? { ok: true }
       : opts?.removeWorkspace
