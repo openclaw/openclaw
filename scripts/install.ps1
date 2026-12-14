@@ -2440,6 +2440,11 @@ function Find-IncompleteNpmPrefix {
 
 function Resolve-PreviousNpmShim {
     param([string]$NpmCommand, [string]$PackageRoot)
+    $separator = [IO.Path]::DirectorySeparatorChar
+    $checkout = Resolve-PhysicalDirectoryPath -Path $GitDir
+    if ("$checkout$separator".StartsWith("$PackageRoot$separator", [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Choose a Git directory outside the npm package at $PackageRoot and retry."
+    }
     $packageJson = Join-Path $packageRoot "package.json"
     $package = Get-Content -LiteralPath $packageJson -Raw | ConvertFrom-Json
     if ($package.name -ne "openclaw") { throw "Refusing to retire a package whose identity is not openclaw." }
@@ -2454,15 +2459,38 @@ function Remove-PreviousNpmOwner {
     param([string]$GitWrapper, [string]$PackageRoot)
     $npmCommand = Get-NpmCommandPath
     $npmShim = Resolve-PreviousNpmShim -NpmCommand $npmCommand -PackageRoot $PackageRoot
+    $prefix = Split-Path -Parent $npmShim
     $gitShimBackup = $null
-    if ((Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $npmShim)) -ieq (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $GitWrapper))) {
+    $companions = @()
+    if ((Resolve-PhysicalDirectoryPath -Path $prefix) -ieq (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $GitWrapper))) {
         $gitShimBackup = Start-NpmShimBackup -Path $GitWrapper -ExpectedLauncher (Join-Path $PackageRoot "openclaw.mjs")
     }
     try {
+        $npmBase = Join-Path $prefix "openclaw"
+        foreach ($file in @($npmBase, "$npmBase.ps1")) {
+            if (-not (Test-Path -LiteralPath $file)) { continue }
+            if (-not (Test-NpmOpenClawCompanion -Path $file -NpmBase $npmBase)) {
+                throw "Move the unrecognized command file $file aside before retrying."
+            }
+            $companions += Start-NpmShimBackup -Path $file
+        }
         Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("uninstall", "-g", "openclaw") | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "npm could not retire the previous OpenClaw package." }
+        if (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/package.json")) {
+            throw "npm left OpenClaw installed in $prefix. Check npm settings and retry."
+        }
+    } catch {
+        if (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/openclaw.mjs") -PathType Leaf) {
+            foreach ($backup in $companions) { Restore-NpmShimBackup -Backup $backup }
+        }
+        throw
     } finally {
         Restore-NpmShimBackup -Backup $gitShimBackup
+        foreach ($backup in $companions) {
+            if (Test-Path -LiteralPath $backup.BackupPath) {
+                Write-Host "[i] Saved $($backup.Path) at $($backup.BackupPath)" -ForegroundColor Cyan
+            }
+        }
     }
     Write-Host "[OK] Previous npm install retired" -ForegroundColor Green
 }
@@ -2512,11 +2540,11 @@ function Test-NpmOpenClawCompanion {
 }
 
 function Test-GitCommandAfterNpmRemoval {
-    param([string]$GitWrapper, [string]$NpmShim, [object]$SharedBackup)
+    param([string]$GitWrapper, [string]$NpmShim, [bool]$Shared)
     $npmBase = Join-Path (Split-Path -Parent $NpmShim) "openclaw"
     foreach ($command in (Get-Command openclaw -All -ErrorAction SilentlyContinue)) {
         $path = $command.Source
-        if ($path -ieq $GitWrapper -or ($SharedBackup -and $path -ieq $SharedBackup.Path)) { return $true }
+        if ($path -ieq $GitWrapper -or ($Shared -and $path -ieq $NpmShim)) { return $true }
         if ($path -ieq $NpmShim) { continue }
         if (-not (Test-NpmOpenClawCompanion -Path $path -NpmBase $npmBase)) { return $false }
     }
@@ -2544,6 +2572,7 @@ function Complete-NpmShimBackup {
 
 function Switch-OpenClawToGit {
     $npmShimBackup = $null
+    $shared = $false
     $previousNpmRoot = $null
     $installedVersion = $null
     $restoreNpm = $true
@@ -2598,7 +2627,7 @@ function Switch-OpenClawToGit {
             $processPath = $env:Path
             try {
                 $env:Path = Get-SavedWindowsPath
-                if ($previousNpmRoot -and -not (Test-GitCommandAfterNpmRemoval -GitWrapper $gitWrapper -NpmShim $previousCommand -SharedBackup $npmShimBackup)) {
+                if ($previousNpmRoot -and -not (Test-GitCommandAfterNpmRemoval -GitWrapper $gitWrapper -NpmShim $previousCommand -Shared $shared)) {
                     throw "New terminals would not use the Git command. Check PATH before retrying."
                 }
                 if (-not (Invoke-OpenClawCommand -CommandPath $gitWrapper --version).Trim()) {
@@ -2692,7 +2721,7 @@ function Switch-OpenClawToGit {
     } finally {
         $env:Path = $processPath
     }
-    $sharedWrapper = $npmShimBackup -and $savedCommand -ieq $npmShimBackup.Path
+    $sharedWrapper = $shared -and $savedCommand -ieq $previousCommand
     if ($savedCommand -ine $gitWrapper -and -not $sharedWrapper) {
         Write-Host "[!] Git switch incomplete. Check PATH so new terminals use the Git command below." -ForegroundColor Red
         if ($savedCommand) { Write-Host "New terminals use: $savedCommand" -ForegroundColor Cyan }
