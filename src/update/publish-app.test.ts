@@ -119,7 +119,7 @@ async function seedPublication(converted = false) {
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
   const env = process.env;
   const prefix = resolvePrefix(env);
-  mocks.root = path.join(state, "seed/openclaw");
+  mocks.root = path.join(state, "runtime", mocks.buildId, "lib/node_modules/openclaw");
   const serving = converted
     ? path.join(prefix, "releases/old-build/openclaw")
     : path.join(state, "old/openclaw");
@@ -385,9 +385,13 @@ it.runIf(process.platform === "darwin").each(["missing", "empty"])(
   },
 );
 
-it.runIf(process.platform === "darwin").each(["pending", "committed"] as const)(
-  "restores the stable Bun and launcher without replacing the %s trial",
-  async (phase) => {
+it.runIf(process.platform === "darwin").each([
+  ["pending", "direct"],
+  ["committed", "launcher"],
+  ["committed", "direct"],
+] as const)(
+  "restores the stable Bun without replacing the %s trial for a %s service",
+  async (phase, entry) => {
     const { env, prefix, trial, launcher, direct, plistPath, stateDir, savedScope, writeCommand } =
       await seedDirectAppGateway();
     const receipt = { ...trial, phase };
@@ -410,7 +414,12 @@ it.runIf(process.platform === "darwin").each(["pending", "committed"] as const)(
       await fs.mkdir(path.dirname(executable), { recursive: true });
       await fs.writeFile(executable, "", { mode: 0o755 });
     }
-    const programArguments = [previous, "--no-install", committed ? launcher : direct, "gateway"];
+    const programArguments = [
+      previous,
+      "--no-install",
+      entry === "launcher" ? launcher : direct,
+      "gateway",
+    ];
     await writeCommand(programArguments);
     await withDaemonRuntimePinMigration(savedScope.env, () => {
       commitDaemonRuntimePin(

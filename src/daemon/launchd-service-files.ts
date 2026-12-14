@@ -703,15 +703,17 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
     OPENCLAW_LAUNCHD_LABEL: agent.label,
   };
   const serviceStateDir = resolveStateDir(serviceEnv);
-  const packageRoot =
-    agent.packagedRoot ?? path.join(path.dirname(agent.runtime), "../lib/node_modules/openclaw");
+  if (agent.packagedRoot && (await readInstallOwner(agent.packagedRoot))?.owner !== "macos-app") {
+    return undefined;
+  }
+  const runtimePackage = path.join(path.dirname(agent.runtime), "../lib/node_modules/openclaw");
   const appBun =
     serviceRuntime &&
-    (await resolveAppServiceBun(serviceRuntime, agent.runtime, packageRoot, serviceStateDir));
+    (await resolveAppServiceBun(serviceRuntime, agent.runtime, runtimePackage, serviceStateDir));
   if (agent.resident && !appBun) {
     return undefined;
   }
-  if ((await readInstallOwner(packageRoot))?.owner !== "macos-app") {
+  if (appBun && (await readInstallOwner(runtimePackage))?.owner !== "macos-app") {
     return undefined;
   }
   const state = await fs.realpath(resolveStateDir(env));
