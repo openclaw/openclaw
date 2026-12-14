@@ -64,7 +64,7 @@ async function mockRelease(
     }),
   );
   const trust = clawHubSecurityResponse("demo", version, {
-    blockedFromDownload: !!options.blocked,
+    blockedFromDownload: options.blocked ?? false,
   });
   const security = vi.spyOn(packages, "fetchClawHubPackageSecurity").mockResolvedValue({
     ...trust,
