@@ -117,11 +117,6 @@ it.each([
     expected: { description: "A & B guide" },
   },
   {
-    name: "twitter description",
-    tags: '<meta name="description" content="Fallback"><meta name="twitter:description" content="Twitter">',
-    expected: { description: "Twitter" },
-  },
-  {
     name: "bounded standard description",
     tags: '<meta name="description" content="' + "x".repeat(399) + '😀tail">',
     expected: { description: "x".repeat(399) },

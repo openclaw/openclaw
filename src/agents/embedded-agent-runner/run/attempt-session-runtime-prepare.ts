@@ -40,6 +40,7 @@ import {
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
   readSessionPinnedToolNames,
+  resolveSessionSystemPromptSeries,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
@@ -313,6 +314,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   let projectedSystemPrompt: string | undefined;
   const sessionTools: { refresh?: () => void } = {};
   const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
+  const isPromptUpdate = (message: unknown) =>
+    getOpenClawSystemUpdateKind(message) === "prompt-update";
+  const promptSeriesInput = () => ({
+    state: sessionPromptState,
+    routeKey: promptRouteKey,
+    entries: sessionManager[sessionManagerReadTranscriptBranch](),
+    historyBoundaryCount: sessionManager.getBoundaryCount(),
+    requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
+  });
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
       ? async (nextPrompt: string, freshlyRendered = false) => {
@@ -342,14 +352,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           if (wasFreshlyRendered || preparedPrompt !== projectedSystemPrompt) {
             freshSystemPrompt = preparedPrompt;
           }
-          const entries = sessionManager[sessionManagerReadTranscriptBranch]();
+          const series = promptSeriesInput();
           const prepared = prepareSessionSystemPrompt({
-            state: sessionPromptState,
-            routeKey: promptRouteKey,
+            ...series,
             systemPrompt: freshSystemPrompt,
-            entries,
-            historyBoundaryCount: sessionManager.getBoundaryCount(),
-            requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           });
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;
@@ -361,20 +367,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           if (prepared.restart && resources.session) {
             await retireSystemPromptUpdates();
             restartRecorded = true;
-            const messages = resources.session.messages;
-            const retired = (message: (typeof messages)[number]) =>
-              getOpenClawSystemUpdateKind(message) === "prompt-update";
-            state.prePromptMessageCount -= messages
+            state.prePromptMessageCount -= resources.session.messages
               .slice(0, state.prePromptMessageCount)
-              .filter(retired).length;
-            resources.session.agent.state.messages = messages.filter(
-              (message) => !retired(message),
-            );
+              .filter(isPromptUpdate).length;
           }
           if (resources.session) {
             resources.session.agent.state.messages = retireUserRowPromptUpdates(
               resources.session.agent.state.messages,
-              entries,
+              series.entries,
               prepared.restart,
             );
           }
@@ -488,6 +488,18 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       ),
     { config: attempt.config },
   );
+  if (
+    usesSystemPromptSeries &&
+    !forkPin &&
+    (!input.activeContextEngine || input.activeContextEngine.info.id === "legacy") &&
+    activeSession.messages.some(isPromptUpdate) &&
+    resolveSessionSystemPromptSeries({ ...promptSeriesInput(), state: { ...sessionPromptState } })
+      .restart
+  ) {
+    activeSession.agent.state.messages = activeSession.messages.filter(
+      (message) => !isPromptUpdate(message),
+    );
+  }
   state.prePromptMessageCount = activeSession.messages.length;
 
   const toolResultPromptProjectionState = sessionPromptState.toolResults;

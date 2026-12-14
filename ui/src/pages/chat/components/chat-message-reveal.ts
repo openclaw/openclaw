@@ -90,7 +90,21 @@ export class ChatMessageReveal {
       element.getBoundingClientRect().top -
       element.clientTop +
       (rect.height - element.clientHeight) / 2;
-    state.scrollCommand = { behavior, target: "message-offset" };
+    const messageKey = bubble.dataset.messageId;
+    const rowKey = messageKey ? this.committed.byKey.get(messageKey) : undefined;
+    state.scrollCommand = {
+      behavior,
+      target: "message-offset",
+      anchor:
+        messageKey && rowKey
+          ? {
+              messageKey,
+              rowKey,
+              top:
+                element.clientTop + (element.clientHeight - rect.height) / 2 + Math.min(0, offset),
+            }
+          : undefined,
+    };
     virtualizer.scrollToOffset(offset, { behavior });
     const duration = behavior === "auto" ? 1_000 : 1_200;
     const elements = [bubble];

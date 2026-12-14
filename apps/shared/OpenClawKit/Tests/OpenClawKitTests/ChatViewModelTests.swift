@@ -15966,6 +15966,36 @@ struct ChatHistoryCoalescingTests {
         #expect(model.historyDeltaCursor == nil)
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `chat opening retries a retryable access facts refusal`(retryable: Bool) async {
+        let calls = AsyncCounter()
+        let reply = chatTextMessage(role: "assistant", text: "Resumed reply", timestamp: 1)
+        let transport = TestChatTransport(
+            historyResponses: [historyPayload(messages: [reply])],
+            requestHistoryHook: { _ in
+                if await calls.increment() == 1 {
+                    throw GatewayResponseError(
+                        method: "chat.history", code: "UNAVAILABLE",
+                        message: "Session access facts are unavailable; retry after session storage is ready.",
+                        details: ["retryable": AnyCodable(retryable), "retryAfterMs": AnyCodable(250)])
+                }
+            })
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+
+        model.load()
+        await model.bootstrapTask?.value
+        #expect(!model.isLoading)
+        #expect(await calls.current() == (retryable ? 2 : 1))
+        if retryable {
+            #expect(model.messages.contains { $0.content.contains { $0.text == "Resumed reply" } })
+            #expect(model.errorText == nil)
+        } else {
+            #expect(model.messages.isEmpty)
+            #expect(model.errorText == "Couldn’t load this chat.")
+        }
+    }
+
     @Test @MainActor func `bootstrap shares the history owner and reports read failures`() async {
         let gate = SessionSubscribeGate()
         let calls = AsyncCounter()
