@@ -417,6 +417,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         };
       }
       const nextJob = await validateUpdate(currentJob);
+      const agentTurnRenamed =
+        nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name;
       const scriptExecutionChanged = () =>
         resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
         resolveCronOperatorExecutionRevision(currentJob);
@@ -424,7 +426,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         const changesExecution =
           accountOnly ||
           (currentJob.ownerTransferPending === true && patch.enabled === true) ||
-          (nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name) ||
+          agentTurnRenamed ||
           scriptExecutionChanged();
         const savesPendingTransfer =
           !transferredCreator &&
@@ -443,7 +445,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       const sealed = currentJob.operatorSource;
       const ownerDevice = !changingOwner && cronOwnerDeviceSource(currentJob);
-      if (ownerDevice && !scriptExecutionChanged()) {
+      if (ownerDevice && !agentTurnRenamed && !scriptExecutionChanged()) {
         ownerDeviceAction = "control";
         if (ownerDevice.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
           if (!singleField || patch.enabled !== false) {

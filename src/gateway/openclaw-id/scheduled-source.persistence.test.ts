@@ -96,7 +96,7 @@ async function ownerDevices(stateDir: string) {
   return { original, editor, peers, context, a, b, scheduler, cron };
 }
 
-it.each(["resume", "reschedule"])("narrows %s before owner recovery", async (action) => {
+it.each(["resume", "reschedule", "rename"])("narrows %s to the editor's access", async (action) => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async ({ stateDir }) => {
@@ -116,14 +116,18 @@ it.each(["resume", "reschedule"])("narrows %s before owner recovery", async (act
           "cron.add",
           {
             name: "Garden",
-            enabled: action === "reschedule",
+            enabled: action !== "resume",
             schedule: { kind: "every", everyMs: 3_600_000 },
             sessionTarget: "isolated",
             wakeMode: "now",
             payload,
             delivery: { mode: "none" },
           },
-          { client: a.client, context, hasCurrentClientAuthority: capture.isCurrent },
+          {
+            client: action === "rename" ? b.client : a.client,
+            context,
+            hasCurrentClientAuthority: capture.isCurrent,
+          },
         );
         const read = async () => expectDefined(await cron.readJob(id), "saved job");
         const update = (patch: unknown, expectedConfigRevision?: string, client = b.client) =>
@@ -137,7 +141,9 @@ it.each(["resume", "reschedule"])("narrows %s before owner recovery", async (act
         const control =
           action === "resume"
             ? { enabled: true }
-            : { schedule: { kind: "every", everyMs: 7_200_000 } };
+            : action === "rename"
+              ? { name: "Herbs" }
+              : { schedule: { kind: "every", everyMs: 7_200_000 } };
         await update(control, resolveCronJobConfigRevision(initial), {
           ...a.client,
           connect: { ...a.client.connect, scopes: ["operator.write"] },
@@ -146,11 +152,16 @@ it.each(["resume", "reschedule"])("narrows %s before owner recovery", async (act
         const active = await read();
         expect(active.enabled).toBe(true);
         expect(active.schedule).toMatchObject(control.schedule ?? initial.schedule);
+        expect(active.name).toBe(control.name ?? initial.name);
         expect(active.operatorSource?.source.snapshot).toMatchObject({
+          openclawIdPrincipal: original,
           scopes: ["operator.write"],
           controlUiAdmin: false,
           automationAdmin: false,
         });
+        if (action === "rename") {
+          return;
+        }
         peers.delete(original.peerKey);
         await update(
           { enabled: true, payload, description: "Notes" },
