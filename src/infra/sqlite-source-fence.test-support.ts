@@ -61,7 +61,6 @@ type FixtureBackend = SqliteWorkerPreparedBackend<FenceFixtureOperations> & {
 
 export const openExistingSqliteWorkerBackend = createSqliteWorkerBackend;
 
-/** Worker-only fault injection keeps barriers at the real native transaction boundary. */
 export function createSqliteWorkerBackend(input: FenceFixtureInput): FixtureBackend {
   const words: unknown = getEnvironmentData(FENCE_FIXTURE_ENV);
   assert(words instanceof SharedArrayBuffer);

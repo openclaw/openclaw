@@ -112,7 +112,6 @@ async function expectSinglePersistedInput() {
 
 function refreshPlacementBundle(bundleHash: string) {
   const placement = activePlacement();
-  // The mock refresh owns this write, including the postimage published by a real refresh.
   runOpenClawStateWriteTransaction(
     ({ db }) => {
       db.prepare(
@@ -140,7 +139,6 @@ async function createBuildRecoveryHarness(options: {
   replyOperation?: ReplyOperation;
   duringRetryPreparation?: () => void;
 }) {
-  // Recovery reads durable Git refs; this fixture must own its repository root.
   await gitInit(worker.root);
   await worker.seedActivePlacement();
   const rejection = options.rejection ?? "admission";
@@ -186,6 +184,7 @@ async function createBuildRecoveryHarness(options: {
     ...worker.unusedEnvironments(),
     prepareProjectIntent: unexpected("prepared intent"),
     ensureRetainedRunning: unexpected("retained wake"),
+    recoverDisconnectedNode: unexpected("disconnected node recovery"),
     assertPreparedIntentCurrent: vi.fn(),
     getPreparedCandidates: () => [],
     refreshPreparedEnvironment: unexpected("prepared refresh"),
@@ -379,7 +378,6 @@ it("waits for reconnect and settles the exact interrupted claim before the next 
     await Promise.race([waiting.promise, execution]);
     expect(worker.placements.get(worker.SESSION_ID)?.turnClaim?.claimId).toBe("interrupted-claim");
     expect(harness.launchTurn).not.toHaveBeenCalled();
-    // File custody settles independently of the next turn's admission on reconnect.
     await harness.reconnect();
     expect(harness.reportFailure).toHaveBeenCalledTimes(1);
     await expect(execution).resolves.toMatchObject({
@@ -416,7 +414,6 @@ async function createRefreshWaitHarness(fence = false) {
     return completeTurn(request, "Ran on the refreshed worker", 51);
   });
   const acquireTurnCredential = vi.fn(async () => {
-    // This boundary also wakes the negative control on the original launcher.
     reachedAdmission.resolve();
     return { ...worker.credential(), bundleHash: environment.bootstrapReceipt!.bundleHash };
   });
@@ -546,8 +543,6 @@ it.each(["before claim", "at claim fence", "Stop", "Gateway restart"] as const)(
   },
 );
 
-// A runtime refresh holds the environment lock that credential acquisition queues on.
-// Stuck-session recovery then cancels the admitted turn before that lock is released.
 async function cancelTurnWhileCredentialQueued() {
   await worker.seedActivePlacement();
   const queued = createDeferred();

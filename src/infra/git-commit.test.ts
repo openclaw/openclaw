@@ -62,7 +62,6 @@ describe("git commit resolution", () => {
   const loaded = (root: string, entry = "dist/version-chunk.js", env: NodeJS.ProcessEnv = {}) =>
     resolveLoadedCommitHash({ env, moduleUrl: pathToFileURL(path.join(root, entry)).href });
 
-  // Unique fixture paths isolate cache entries without reloading the owner for each case.
   beforeAll(async () => {
     vi.restoreAllMocks();
     vi.doUnmock("node:fs");

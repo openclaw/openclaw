@@ -20,19 +20,11 @@ const MAX_VERIFICATIONS = 4;
 const MAX_VERIFICATION_TEXT = 300;
 const MAX_VERIFICATION_URL = 500;
 
-/**
- * Splits a card's stored verifications from the rest of its metadata, so nothing
- * before withStoredVerifications counts them. Cards written on main between #197471
- * and this cutover keep checker verdicts beside worker claims and lifecycle
- * observations under automation.evidence: the verdicts carry over and the rest is
- * dropped here, before any trimming sees them.
- */
 function splitVerifications(card: WorkboardCard): {
   metadata: WorkboardMetadata | undefined;
   verifications: WorkboardVerification[];
 } {
   const automation = card.metadata?.automation;
-  // automation.evidence is no longer part of the contract type.
   const evidence: unknown = automation ? Reflect.get(automation, "evidence") : undefined;
   if (!automation || (!automation.verifications && evidence === undefined)) {
     return { metadata: card.metadata, verifications: [] };
@@ -55,7 +47,6 @@ function verdictsFromEvidence(evidence: unknown): WorkboardVerification[] {
       if (!isRecord(entry) || entry.kind !== "verification") {
         return [];
       }
-      // Main's buildVerification wrote today's fields plus kind and claimId; keep today's.
       const { id, recordedAt, checkerId, checkedOwnWork, scope } = entry;
       const outcome = WORKBOARD_VERIFICATION_OUTCOMES.find((value) => value === entry.outcome);
       if (
@@ -102,11 +93,6 @@ function attachVerifications(metadata: WorkboardMetadata, verifications: Workboa
   return { ...metadata, automation: { ...metadata.automation, verifications } };
 }
 
-/**
- * Normalizes a metadata patch against the card's metadata without its stored
- * verifications (or main's evidence list), so ordinary normalization, settlement, and
- * trimming never count them or evict card records to keep them.
- */
 export function normalizeWithoutVerifications(
   patch: unknown,
   existing: WorkboardCard,
@@ -120,15 +106,6 @@ export function normalizeWithoutVerifications(
   });
 }
 
-/**
- * Verifications are store-owned. Normalizing a metadata patch never carries them, so
- * every card write restores the stored list, or the one workboard_verify built, here.
- * Raw metadata therefore cannot add, edit, or drop them.
- *
- * Runs on the finished card metadata: it trims the card's own records to budget first,
- * then fits verifications into the room left, dropping the oldest. They never make the
- * trimmer evict attempts, proof, or anything else.
- */
 export function withStoredVerifications(
   metadata: WorkboardMetadata,
   existing: WorkboardCard,
@@ -147,7 +124,6 @@ export function withStoredVerifications(
   return trimmed;
 }
 
-/** Whether one more verification fits beside the card's other records. */
 export function verificationFits(card: WorkboardCard, record: WorkboardVerification): boolean {
   return fitsCardBudget(attachVerifications(splitVerifications(card).metadata ?? {}, [record]));
 }
@@ -156,7 +132,6 @@ function cardHasId(entries: readonly { id: string }[] | undefined, id: string | 
   return !id || Boolean(entries?.some((entry) => entry.id === id));
 }
 
-/** A checker's verdict. The checker identity comes from the caller, never the request. */
 export function buildVerification(
   card: WorkboardCard,
   input: Record<string, unknown>,

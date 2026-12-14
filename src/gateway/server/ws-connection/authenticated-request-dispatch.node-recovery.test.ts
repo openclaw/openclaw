@@ -44,7 +44,6 @@ it.each([
       );
       expect(harness.send).toHaveBeenCalledBefore(harness.close);
     } else {
-      // Unavailable pairing storage or a promoted lease does not revoke this socket.
       expect(harness.close).not.toHaveBeenCalled();
     }
   },

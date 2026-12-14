@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createServer } from "node:net";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNpmTarget, writePackageRoot } from "../infra/package-update-steps.test-support.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { swapStagedPackageInstall } from "../infra/package-update-swap.js";
+import { listenServer } from "../infra/ports.test-support.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { installDurableServiceCli } from "./durable-service-entrypoint.js";
 import { installScheduledTask, stageScheduledTask } from "./schtasks-install.js";
@@ -15,6 +17,8 @@ import {
   readScheduledTaskCommand,
   resolveTaskScriptPath,
 } from "./schtasks-layout.js";
+import * as snapshot from "./schtasks-process-snapshot.js";
+import * as processes from "./schtasks-process.js";
 import type { GatewayServiceDefinitionTransactionHooks } from "./service-stage.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -149,7 +153,6 @@ it.each([false, true])(
       await rename(from, to);
       if (to === f.scriptPath || to === f.launcherPath) {
         const stat = await fs.stat(to);
-        // Windows can settle the writer's mtime after the staged snapshot.
         await fs.utimes(to, stat.atime, new Date(stat.mtimeMs + 10));
       }
     });
@@ -172,6 +175,46 @@ it.each([false, true])(
   },
 );
 
+it("restores the task when the failed replacement launcher survives between children", async () => {
+  const f = await fixture();
+  const runtime =
+    await vi.importActual<typeof import("./schtasks-runtime.js")>("./schtasks-runtime.js");
+  const launcher = path.join(f.args.env.USERPROFILE, "git-install", "openclaw-launcher.mjs");
+  const programArguments = ["node", launcher, "gateway", "--port", "18789"];
+  const live = [{ ProcessId: 42, CommandLine: programArguments.join(" ") }];
+  native.run.mockImplementationOnce(async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.spyOn(snapshot, "readWindowsProcessSnapshot").mockReturnValue(live);
+    native.runtime.mockImplementationOnce(runtime.resolveFallbackRuntime);
+    throw new Error("Replacement failed");
+  });
+  vi.spyOn(processes, "terminateScheduledTaskGatewayListeners").mockImplementation(async () =>
+    live.splice(0).map((entry) => entry.ProcessId),
+  );
+  const env = { ...f.args.env, OPENCLAW_GATEWAY_PORT: "18789" };
+  await expect(installScheduledTask({ ...f.args, env, programArguments })).rejects.toThrow(
+    "Replacement failed",
+  );
+  expect(live).toHaveLength(0);
+  await f.assertRestored();
+});
+
+it("leaves a running task untouched when its new port is occupied", async ({ skip }) => {
+  const f = await fixture(true);
+  native.probe.mockReturnValue({ status: "found", state: 4, enabled: true });
+  await using listener = createServer();
+  const { port } = await listenServer(skip, listener, 0, "127.0.0.1");
+  await expect(
+    installScheduledTask({
+      ...f.args,
+      env: { ...f.args.env, OPENCLAW_GATEWAY_PORT: "18789" },
+      programArguments: [...f.args.programArguments, "--port", String(port)],
+    }),
+  ).rejects.toThrow(String(port));
+  expect(native.stop).not.toHaveBeenCalled();
+  await f.assertRestored();
+});
+
 it.each(
   ["runtime", "arguments", "environment"].flatMap((change) => [
     { change, unattended: false },
@@ -190,7 +233,6 @@ it.each(
       return false;
     });
     native.run.mockImplementation(async () => {
-      // Task Scheduler's IgnoreNew keeps the old process until it has exited.
       if (running.length === 0) {
         running = await fs.readFile(scriptPath);
       }
@@ -442,32 +484,26 @@ it("leaves both original launchers intact when staging cannot capture the hidden
   expect((await fs.stat(launcherPath)).isDirectory()).toBe(true);
 });
 
-it.each(["registration", "xml-upgrade"])("preserves recovery when %s fails", async (failure) => {
-  const { args, scriptPath, assertRestored, assertBackups } = await fixture();
+it("keeps the registration and recovery when the XML upgrade is rejected", async () => {
+  const { args, scriptPath, registration, assertBackups } = await fixture();
   const execute = native.exec.getMockImplementation()!;
   native.exec.mockImplementation(async (command) =>
-    command[0] === "/Create" || (failure === "registration" && command[0] === "/Change")
+    command[0] === "/Create"
       ? { code: 2, stdout: "", stderr: "registration rejected" }
       : execute(command),
   );
-  const installation = installScheduledTask(args);
-  if (failure === "xml-upgrade") {
-    await expect(installation).resolves.toEqual({ scriptPath });
-    expect(args.warn).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /launch command.*refreshed.*XML settings.*battery settings.*not.*registration rejected.*Inspect Task Scheduler.*retry the service installation/u,
-      ),
-    );
-    expect(native.run).toHaveBeenCalledOnce();
-    expect((await readScheduledTaskCommand(args.env))?.programArguments).toEqual(
-      args.programArguments,
-    );
-  } else {
-    await expect(installation).rejects.toThrow("registration rejected");
-    await assertRestored();
-    expect(native.run).not.toHaveBeenCalled();
-    expect(args.warn).not.toHaveBeenCalled();
-  }
+  await expect(installScheduledTask(args)).resolves.toEqual({ scriptPath });
+  expect(args.warn).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /left unchanged.*battery settings.*registration rejected.*Inspect Task Scheduler.*retry the service installation/u,
+    ),
+  );
+  expect(registration.xml).toBe(originalXml);
+  expect(native.exec.mock.calls.some(([command]) => command[0] === "/Change")).toBe(false);
+  expect(native.run).toHaveBeenCalledOnce();
+  expect((await readScheduledTaskCommand(args.env))?.programArguments).toEqual(
+    args.programArguments,
+  );
   await assertBackups();
 });
 
@@ -545,13 +581,12 @@ it.each([
     .filter((command) => command[0] !== "/Query");
   if (phase === "during-activation" || phase === "after-registration") {
     expect(mutations.map((command) => command[0])).toEqual([
-      "/Change",
       "/Create",
       "/Change",
       "/End",
       "/Create",
     ]);
-    expect(mutations[2]).toContain("/DISABLE");
+    expect(mutations[1]).toContain("/DISABLE");
   } else {
     expect(mutations).toEqual([]);
     expect(native.run).not.toHaveBeenCalled();
@@ -565,7 +600,6 @@ it.each(["before-rename", "after-rename", "foreign-after-rename"])(
     const { args, scriptPath, launcherPath, original, assertRestored, assertBackups } =
       await fixture();
     await fs.chmod(scriptPath, 0o640);
-    // Windows chmod exposes writability, not distinct owner/group permission bits.
     const originalMode = (await fs.stat(scriptPath)).mode & 0o7777;
     let revoked = false;
     let renamed = false;
@@ -779,7 +813,6 @@ it.each([
   const execute = native.exec.getMockImplementation()!;
   native.exec.mockImplementation(async (command) => {
     if (command[0] === "/Run") {
-      // Revival must launch the verified old files and XML under recovery custody.
       assertGatewayServiceUpdateCurrent();
       expect(await fs.readFile(scriptPath)).toEqual(original);
       expect(registration.xml).toBe(originalXml.replace("<Enabled>false", "<Enabled>true"));
@@ -902,7 +935,6 @@ it("keeps the durable copy and its backup when task recovery cannot settle the r
       return { failedStep: result.status === "committed" ? null : result.step };
     },
   );
-  // Activation fails with the replacement task still queued, so task recovery refuses.
   native.run.mockImplementation(async () => {
     native.probe.mockReturnValue({ status: "found", state: 2, enabled: false });
     throw new Error("Synthetic activation failure");
@@ -918,7 +950,6 @@ it("keeps the durable copy and its backup when task recovery cannot settle the r
         packageRoot,
         entrypoint: path.join(packageRoot, "dist", "index.js"),
       },
-      // The service guard runs beforeMutation and then the native install.
       install: async (beforeMutation, beforeRecovery) => {
         await beforeMutation?.();
         await installScheduledTask({ ...args, beforeRecovery });
@@ -929,7 +960,6 @@ it("keeps the durable copy and its backup when task recovery cannot settle the r
   ).rejects.toThrow("previous service definition could not be restored");
   expect(await liveVersion()).toBe("2.0.0");
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("without a settled service recovery"));
-  // The package transaction keeps the previous copy's backup rather than retiring it.
   expect(warn).toHaveBeenCalledWith(
     expect.stringContaining("inspect the installation and backups"),
   );
@@ -937,7 +967,6 @@ it("keeps the durable copy and its backup when task recovery cannot settle the r
 
 it("restores an enabled task whose export places the update's disable in schema order", async () => {
   const f = await fixture(true);
-  // Task Scheduler exports omit Enabled=true and serialize false after earlier settings.
   const exported =
     "<Task><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><Hidden>false</Hidden></Settings><Actions><Exec><Command>original</Command></Exec></Actions></Task>";
   let enabled = true;

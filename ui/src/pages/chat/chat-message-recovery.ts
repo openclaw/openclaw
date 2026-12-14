@@ -65,8 +65,6 @@ export function resolveCappedMessageId(message: unknown, role: string): string |
   const record = asNullableRecord(message);
   const metadata = asNullableRecord(record?.["__openclaw"]);
   const messageId = resolveSourceMessageId(message);
-  // Only the Gateway marker proves a display cap; sentinel text can be literal.
-  // Pending user inputs share read-only recovery with assistant messages.
   return (normalizeRoleForGrouping(role) === "assistant" ||
     messageId?.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) &&
     !record?.openclawMessageToolMirror &&

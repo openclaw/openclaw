@@ -8,6 +8,7 @@ import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { validatePluginStateComparison } from "./plugin-state-observation.js";
 import { createPluginStateOperation, deletePluginStateKeys } from "./plugin-state-operation.js";
 import {
@@ -80,6 +81,7 @@ import {
   replacePluginStateInWorker,
   replacePluginStateEntryInWorker,
 } from "./plugin-state-worker-client.js";
+import type { PluginStateWorkerRequests } from "./plugin-state-worker-contract.js";
 import { serializePluginStoreJson } from "./plugin-store-validation.js";
 
 export type {
@@ -123,7 +125,6 @@ function createReadAvailabilityAssertion(
     (context.assertPublicationCurrent ?? context.admission.assertCurrent)();
     const identity = context.admission.identity.key;
     if (isPluginStatePublicationUnavailable(identity)) {
-      // This check still fails closed; a later check observes the re-validated committed state.
       const captured = context;
       void reconcilePluginStatePublication(identity, () =>
         confirmPluginStateCommittedInWorker(captured, options),
@@ -422,7 +423,6 @@ function createAsyncKeyedStore<T>(
   );
 }
 
-/** Opens an async plugin-state namespace for a non-core plugin id. */
 export function createPluginStateKeyedStore<T>(
   pluginId: string,
   options: OpenAsyncKeyedStoreOptions,
@@ -435,7 +435,6 @@ export function createPluginStateKeyedStore<T>(
   return createKeyedStoreForPluginId<T>(pluginId, options, assertActive, moduleSource, pluginId);
 }
 
-/** Opens a data-only worker store bound to the retained caller's lifetime and authority. */
 export function createPluginStateKeyedStoreV2<T>(
   pluginId: string,
   options: OpenAsyncKeyedStoreOptions,
@@ -458,7 +457,6 @@ export function createPluginStateKeyedStoreV2<T>(
   );
 }
 
-/** Registry-owned stores retain diagnostic identity after the opening invocation ends. */
 export function createPluginStateRuntimeStores(
   pluginId: string,
   assertRuntimeCurrent: () => void,
@@ -529,13 +527,11 @@ export function createPluginStateSyncKeyedStore<T>(
   return createSyncKeyedStoreForPluginId<T>(pluginId, options);
 }
 
-/** Atomically allocates a workspace sequence and appends one journal entry. */
 export async function registerPluginStateSequencedJournalEntry(params: {
   pluginId: string;
   cursorOptions: OpenKeyedStoreOptions;
   cursorKey: string;
   journalOptions: OpenKeyedStoreOptions;
-  /** This owner adds a fixed-width sequence suffix so key order matches append order. */
   journalKeyPrefix: string;
   journalKeyRange: PluginStateSequencedJournalParams["journalKeyRange"];
   journalValue: Record<string, unknown>;
@@ -604,7 +600,6 @@ export async function registerPluginStateSequencedJournalEntry(params: {
   });
 }
 
-/** Internal bounded read after preceding journal writes have settled. */
 export async function pluginStateEntriesInKeyRange(
   params: PluginStateKeyRangeParams & { env?: NodeJS.ProcessEnv },
 ): Promise<PluginStateEntry<unknown>[]> {
@@ -612,14 +607,12 @@ export async function pluginStateEntriesInKeyRange(
   return listPluginStateInKeyRangeInWorker(params);
 }
 
-/** Opens an async plugin-state namespace for a trusted core owner id. */
 export function createCorePluginStateKeyedStore<T>(
   options: OpenAsyncKeyedStoreOptions & { ownerId: `core:${string}` },
 ): Required<PluginStateKeyedStore<T>> {
   return createKeyedStoreForPluginId<T>(options.ownerId, options);
 }
 
-/** Opens a data-only worker store for a trusted core owner. */
 export function createCorePluginStateKeyedStoreV2<T>(
   options: OpenAsyncKeyedStoreOptions & { ownerId: `core:${string}` },
   authority: PluginStateActionAuthority,
@@ -636,28 +629,41 @@ export function createCorePluginStateKeyedStoreV2<T>(
   );
 }
 
-/** Bind a core catalog read and its later replacement to the same physical store. */
+export type PreparedCorePluginStateReplacement = {
+  context: OpenClawStateWorkerContext;
+  input: PluginStateWorkerRequests["pluginState.replace"]["input"];
+};
+
 export function prepareCorePluginStateReplacement<T>(
   options: OpenAsyncKeyedStoreOptions & { ownerId: `core:${string}` },
 ) {
   const prepared = prepareKeyedStoreOptions(options.ownerId, options);
   const context = captureOpenClawStateWorkerContext({ env: prepared.env });
   const scope = { ...prepared, context };
+  const prepare = (entries: ReadonlyMap<string, T>): PreparedCorePluginStateReplacement => ({
+    context,
+    input: {
+      pluginId: prepared.pluginId,
+      namespace: prepared.namespace,
+      maxEntries: prepared.maxEntries,
+      overflowPolicy: prepared.overflowPolicy,
+      entries: Array.from(entries, ([key, value]) =>
+        prepareRegisterParams(key, value, prepared.defaultTtlMs, undefined, prepared.namespace),
+      ),
+    },
+  });
   return {
+    prepare,
     async entries(): Promise<PluginStateEntry<T>[]> {
       // SAFETY: This namespace stores the core caller's serialized JSON value type.
       return (await listPluginStateInWorker(scope)) as PluginStateEntry<T>[];
     },
     async replace(entries: ReadonlyMap<string, T>, assertCurrent?: () => void): Promise<void> {
-      const values = Array.from(entries, ([key, value]) =>
-        prepareRegisterParams(key, value, prepared.defaultTtlMs, undefined, prepared.namespace),
-      );
-      await replacePluginStateInWorker({ ...scope, entries: values, assertCurrent });
+      await replacePluginStateInWorker({ ...prepare(entries).input, context, assertCurrent });
     },
   };
 }
 
-/** Revoke the prior entry before installing its replacement, including failed preparation. */
 export async function replaceCorePluginStateEntry(
   options: OpenKeyedStoreOptions & { ownerId: `core:${string}` },
   key: string,
@@ -684,14 +690,12 @@ export async function replaceCorePluginStateEntry(
   await replacePluginStateEntryInWorker({ ...scope, ...entry });
 }
 
-/** Opens a sync plugin-state namespace for a trusted core owner id. */
 export function createCorePluginStateSyncKeyedStore<T>(
   options: OpenKeyedStoreOptions & { ownerId: `core:${string}` },
 ): Required<PluginStateSyncKeyedStore<T>> {
   return createSyncKeyedStoreForPluginId<T>(options.ownerId, options, false);
 }
 
-/** Resets plugin-state module/database state for isolated tests. */
 export function resetPluginStateStoreForTests(options: { closeDatabase?: boolean } = {}): void {
   if (options.closeDatabase !== false) {
     closePluginStateDatabase();

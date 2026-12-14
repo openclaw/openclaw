@@ -26,14 +26,11 @@ export type TeamShapeSessionsOptions = {
   retainedRuns: number;
   seed: number | string;
   now: number;
-  /** Total message text bytes before transcript compression and envelope overhead. */
   transcriptBytes?: number;
   longTranscriptEntries?: number;
   longTranscriptSessions?: number;
   chatStartupSessions?: number;
-  /** Exact route targets for the first fixture sessions, before related state is generated. */
   sessionKeys?: readonly string[];
-  /** Stable category mix for the reusable dev-Gateway load harness. */
   teamStress?: boolean;
 };
 
@@ -47,7 +44,6 @@ export function teamShapeRootSessionCount(sessions: number): number {
   return Math.max(1, Math.ceil(sessions / 5));
 }
 
-/** Sequential fixture writes share a filesystem with production on the benchmark host. */
 export async function waitForTeamShapeWriteBudget() {
   if (process.platform !== "linux") {
     return;
@@ -64,7 +60,6 @@ export async function waitForTeamShapeWriteBudget() {
   }
 }
 
-/** Offline fixture writer: the caller owns an empty, isolated state directory and closes it. */
 export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
   const started = performance.now();
   const transcriptBytes = options.transcriptBytes ?? 64 * 1024 * 1024;
@@ -96,7 +91,6 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
   ensureUserProfilesSchema({ env });
   runOpenClawStateWriteTransaction(
     ({ db }) => {
-      // Fixed fixture identities keep owner/participant lookups populated and reproducible.
       executeSqliteQuerySync(
         db,
         userProfilesDb(db)
@@ -112,7 +106,8 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
               created_at: options.now,
               updated_at: options.now,
             })),
-          ),
+          )
+          .onConflict((conflict) => conflict.column("id").doNothing()),
       );
     },
     { env },
@@ -123,7 +118,6 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
     randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0;
     return randomState / 0x1_0000_0000;
   };
-  // Repeated padding compresses to almost nothing. A deterministic stream keeps large fixtures real.
   const content = createCipheriv("aes-256-ctr", digest, Buffer.alloc(16));
   const zeros = Buffer.alloc(Math.ceil((MESSAGE_BYTES * 3) / 4));
   const sessions: TeamShapeSession[] = [];
@@ -158,7 +152,6 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
         const startupUuid = `${(index + 1).toString(16).padStart(8, "0")}-1659-4000-8000-000000000001`;
         const startupTarget = index < chatStartupSessions;
         const isChild = index >= rootCount && index < rootCount + options.retainedRuns;
-        // Keep child ordering aligned with seedTeamShapeExtras' retained-run owner.
         const rootIndex = index < rootCount ? index : index - options.retainedRuns;
         const stressCategory = !stressCounts
           ? undefined
@@ -189,7 +182,6 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
                   : startupTarget
                     ? `agent:${agentId}:dashboard:${startupUuid}`
                     : `agent:${agentId}:${sessionId}`);
-        // Keep the live stress cohort inside normal maintenance age limits for the campaign.
         const ageDays = stressCategory === "dashboard" ? 6 : stressCategory ? 29 : 30;
         const updatedAt = options.now - Math.floor(random() ** 2 * ageDays * DAY_MS);
         const createdAt = Math.min(updatedAt - Math.floor(random() * 7 * DAY_MS), latestCreation);
@@ -251,7 +243,6 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
         timestamps.push(updatedAt);
         visibilityCounts[visibility]++;
         archivedCount += Number(archived);
-        // Most sessions are short; a small retained tail owns most transcript bytes.
         const bucket = random();
         const weight = bucket < 0.8 ? 1 : bucket < 0.97 ? 16 : 128;
         weights.push(weight);
@@ -260,8 +251,6 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
     }, databaseOptions);
     await yieldTurn();
   }
-  // Offline native fixture writes model durable inputs left after an interrupted request.
-  // No delivery/replay metadata is present, so Gateway recovery keeps them for display.
   for (const [index, session] of sessions.slice(0, chatStartupSessions).entries()) {
     for (let input = 0; input < 2; input++) {
       const id = `startup-pending-${index}-${input}`;

@@ -1,22 +1,3 @@
-/**
- * Append-turn CPU/allocation and write-lock hold versus interleaved transcript history.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-append-turn-measure.ts
- *   --iterations 1000 --sessions 100 --lengths 100,1000,10000 [--allocations]
- *   [--owner /absolute/base-directory]
- * The optional directory contains original transcript-append-parent.ts and
- * session-accessor.sqlite-transcript-parent.ts; both load at their original URLs.
- * Alternate base/candidate processes; collect allocation in separate sampled passes.
- * Each measured applySessionTurn executes its real write transaction, then rolls
- * back to preserve the same leaf/parent input for every iteration. A separate final
- * commit verifies exact transcript bytes. Thus these are rollback hold measurements,
- * not durable commit latency or whole-Gateway throughput. Synthetic host grants only.
- * Linear implicit-tail turns are the control; explicit-parent turns after a dangling
- * leaf exercise the redundant navigation scan. Fixture setup, SQL tracing and digests
- * are outside timing. Accept matching stored bytes with lower CPU/allocation and no
- * material adverse control result. Per-kind GC/maxima and host load are context.
- * Fixtures are interleaved in 100-event chunks with unrelated session writes, under
- * this checkout's .local, and removed on completion. No production state is read.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";

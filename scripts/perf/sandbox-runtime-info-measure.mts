@@ -1,17 +1,3 @@
-/**
- * Native Podman runtime-discovery/start proof. Run only against a private store.
- * Prepare ROOT/hooks with a poststop hook which touches ROOT/proof/hook-start,
- * sleeps for the seconds in ROOT/proof/delay, then touches ROOT/proof/hook-end.
- * Put a podman wrapper first in PATH which pins that private store, logs one argv
- * per line to ROOT/commands.jsonl, and records '%U %S' with /usr/bin/time in
- * ROOT/engine-cpu.txt. Use the rootless systemd setup documented in
- * sandbox-cgroup-retirement-measure.mts; mount a synthetic workspace on btrfs.
- * Bundle with esbuild --bundle --splitting --platform=node --format=esm
- * --packages=external, using the checkout's exact external package versions.
- * Run: node <bundle>/sandbox-runtime-info-measure.js ROOT WORKSPACE
- * Repeat with --allocation for sampled JS allocation, separate from timing.
- * Remove task containers/images and unmount the private filesystem afterward.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";

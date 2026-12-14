@@ -1,9 +1,3 @@
-/**
- * OpenAI-completions compatibility defaults.
- *
- * Provider transports use these helpers to derive OpenAI-compatible request
- * behavior from endpoint attribution without scattering provider-specific flags.
- */
 import type { Model, OpenAICompletionsCompat } from "@openclaw/llm-core";
 import { normalizeOpenRouterModelFamilyId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
 import type { AiProviderRequestCapabilities, AiProviderRequestPolicyInput } from "../host.js";
@@ -11,7 +5,7 @@ import {
   resolveOpenAIReasoningEffortMapping,
   supportsOpenAIReasoningEffort,
 } from "../providers/openai-reasoning-effort.js";
-import { isKnownOpenAIJsonSchemaModelId } from "../providers/openai-response-format.js";
+import { lacksOpenAIJsonSchemaSupport } from "../providers/openai-response-format.js";
 import {
   resolveProviderEndpoint,
   resolveProviderRequestCapabilities as resolveModelProviderRequestCapabilities,
@@ -20,7 +14,6 @@ import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 
 type OpenAICompletionsSessionAffinity = "none" | "openai" | "openrouter";
 
-/** Mistral's Chat Completions API names the sampling seed `random_seed`. */
 type OpenAICompletionsSeedField = "seed" | "random_seed";
 
 type OpenAICompletionsCompatDefaults = {
@@ -61,7 +54,6 @@ export type ResolvedOpenAICompletionsCompat = Omit<
     visibleReasoningDetailTypes: string[];
     configuredSupportsLongCacheRetention?: boolean;
     thinkingOffControlUndeclared: boolean;
-    /** Absent means `seed`. */
     seedField?: OpenAICompletionsSeedField;
   };
 
@@ -69,7 +61,6 @@ function isDefaultRouteProvider(provider: string | undefined, ...ids: string[]) 
   return provider !== undefined && ids.includes(provider);
 }
 
-/** Native OpenAI defaults never apply to a configured proxy endpoint. */
 export function isNativeOpenAIEndpoint(model: { provider?: string; baseUrl?: string }): boolean {
   const baseUrl = model.baseUrl?.trim();
   if (!baseUrl) {
@@ -82,7 +73,6 @@ export function isNativeOpenAIEndpoint(model: { provider?: string; baseUrl?: str
   );
 }
 
-/** Model-name defaults apply only on a known OpenAI endpoint. */
 export function isKnownOpenAIEndpoint(model: { provider?: string; baseUrl?: string }): boolean {
   if (!model.baseUrl?.trim() || isNativeOpenAIEndpoint(model)) {
     return true;
@@ -149,7 +139,6 @@ export function resolveOpenAIPromptCacheKeySupport(model: {
   );
 }
 
-/** Detects endpoint capabilities and defaults for an OpenAI-completions model. */
 export function detectOpenAICompletionsCompat(
   model: Pick<Model<"openai-completions">, "provider" | "baseUrl" | "id" | "reasoning"> & {
     compat?: { supportsStore?: boolean } | null;
@@ -273,8 +262,6 @@ export function detectOpenAICompletionsCompat(
               ? "openrouter"
               : "openai",
     visibleReasoningDetailTypes: isOpenRouterLike ? ["response.output_text", "response.text"] : [],
-    // Declared strict support: the OpenAI and Azure OpenAI endpoints, OpenRouter, and the
-    // default route of the openai provider; any other route declares it in catalog or config.
     supportsStrictMode:
       endpointClass === "openai-public" ||
       endpointClass === "azure-openai" ||
@@ -284,7 +271,7 @@ export function detectOpenAICompletionsCompat(
     supportsJsonSchemaResponseFormat:
       (endpointClass === "openai-public" ||
         (isDefaultRoute && isDefaultRouteProvider(provider, "openai"))) &&
-      isKnownOpenAIJsonSchemaModelId(modelId),
+      !lacksOpenAIJsonSchemaSupport(modelId),
     requiresReasoningContentOnAssistantMessages: isDeepSeek || isXiaomi,
     requiresNonEmptyUserOrAssistantMessage: isModelStudioLike,
     cacheControlFormat:
@@ -328,7 +315,6 @@ function resolveSessionAffinity(
   return "openai";
 }
 
-/** Applies explicit model overrides once on top of the canonical transport defaults. */
 export function resolveOpenAICompletionsCompat(
   model: Pick<
     Model<"openai-completions">,
@@ -366,7 +352,6 @@ export function resolveOpenAICompletionsCompat(
       configured?.requiresReasoningContentOnAssistantMessages ??
       defaults.requiresReasoningContentOnAssistantMessages,
     thinkingFormat,
-    // Explicit DeepSeek-format aliases retain their existing response contract.
     emitsDsmlToolCalls:
       configured?.emitsDsmlToolCalls ??
       (configured?.thinkingFormat === "deepseek" || defaults.emitsDsmlToolCalls),

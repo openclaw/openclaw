@@ -68,7 +68,7 @@ describe("buildSubagentPromptGuidance", () => {
       );
       const section = guidance.delegationSection.join("\n");
       expect(section).toContain(guidance.inTurnCollectionGuidance);
-      expect(section).not.toContain("Need announced results before reply");
+      expect(section).not.toContain("When you need announced results before replying");
       expect(section).not.toContain("Announcing spawns notify when the run ends");
     },
   );

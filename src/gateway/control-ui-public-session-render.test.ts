@@ -217,7 +217,7 @@ describe("public session document", () => {
       title: "Conversation unavailable",
       unavailable: true,
     });
-    expect(unavailable).toContain("not publicly available");
+    expect(unavailable).toContain("This conversation isn’t public.");
     const unavailableMain = JSDOM.fragment(unavailable).querySelector("main")!;
     expect(unavailableMain.textContent).not.toContain("Public · Read-only");
     expect(unavailableMain.querySelector(".colophon")).toBeNull();
@@ -257,7 +257,7 @@ describe("public session document", () => {
       fragment([], { title: "Conversation unavailable", unavailable: true }).querySelector(
         ".app-frame",
       ),
-    ).toBeNull();
+    ).not.toBeNull();
   });
   it("publishes only user and assistant conversation text without internal input or metadata", () => {
     const token = `sk-${"a".repeat(48)}`;
@@ -463,7 +463,6 @@ describe("public session document", () => {
     expect(transcript).not.toMatch(/<(script|iframe|img)\b/);
     expect(transcript).not.toMatch(/href="(?:javascript:|\/api\/private)/);
     expect(transcript).toContain('<div class="code"><pre><code class="language-html">');
-    // The page's only script is the fixed entry script, whose hash the shared policy carries.
     expect(html.match(/<script\b/g)).toHaveLength(1);
     for (const hash of computeInlineScriptHashes(html)) {
       expect(PUBLIC_SESSION_CONTENT_SECURITY_POLICY).toContain(hash);

@@ -9,8 +9,6 @@ import {
   type PluginDoctorStateMigrationContext,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-// Import from defining modules, not the protocol barrel: index.js re-exports
-// guard-adapters, whose provider-http graph doctor enumeration must not cold-load.
 import { verifyChain, type AuditEntry } from "../protocol/audit.js";
 import { parseVerdict } from "../protocol/guard.js";
 import type { ReviewRequest } from "../protocol/pipeline.js";
@@ -224,7 +222,6 @@ async function readLegacyReefReplay(filePath: string): Promise<ReefReplayRecord[
     try {
       log = parseLegacyReefReplayLine(JSON.parse(line) as unknown);
     } catch (error) {
-      // The old append-only store tolerated only a torn final write.
       if (index === lines.length - 1 && !raw.endsWith("\n")) {
         break;
       }
@@ -474,8 +471,6 @@ export const reefAuditStateMigration: PluginDoctorStateMigration = {
     changes.push(
       `Migrated ${legacy.length} Reef audit ${legacy.length === 1 ? "entry" : "entries"} -> plugin state`,
     );
-    // Persist the verified cardinality before archiving. A rerun can then
-    // distinguish an interrupted empty import from a missing legacy source.
     await migrationStore.register(REEF_AUDIT_MIGRATION_KEY, {
       pending: true,
       expectedEntries: retained.length,
@@ -636,7 +631,6 @@ export const reefRuntimeStateMigration: PluginDoctorStateMigration = {
         changes.push("Verified all Reef durable state; cleared migration barrier");
       }
     } else if (await durableMigrationStore.lookup(REEF_DURABLE_MIGRATION_KEY)) {
-      // Each source owner reports its failure; this summary must not override its disposition.
       notices.push(
         `Reef durable state migration is incomplete; left migration blocker in place${remainingSources.length > 0 ? ` (${remainingSources.join(", ")})` : ""}`,
       );

@@ -1,4 +1,3 @@
-// Npm Onboard Channel Agent Assertions tests cover npm onboard channel agent assertions script behavior.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -420,7 +419,6 @@ describe("npm onboard channel agent assertions", () => {
       expect(runAssert(tempDir, "discord", "wrong-discord-token").stderr).toContain(
         `discord token SecretRef ${storeRef("A").id} did not store the expected token`,
       );
-      // Swapped Slack credentials must not pass.
       expect(runAssert(tempDir, "slack", "xapp-token", "xoxb-token").stderr).toContain(
         "did not store the expected token",
       );

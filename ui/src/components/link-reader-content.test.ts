@@ -161,7 +161,6 @@ describe("link reader document content", () => {
     const toggle = checks.querySelector<HTMLButtonElement>(".lr-checks-summary")!;
     expect(toggle.querySelector("strong")?.textContent).toBe("Checks passed");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    // Counted states come from the passive items; the source's own summary stays reachable.
     const legend = checks.querySelector<HTMLElement>(".lr-checks-legend")!;
     expect(legend.textContent).toBe("1 in progress");
     expect(legend.title).toBe("Provider-owned result");
@@ -191,7 +190,6 @@ describe("link reader document content", () => {
         url: "https://user:password@github.com/private",
       },
     });
-    // One known run of four: the ring leaves the rest open, and the legend counts it.
     const segments = [...container.querySelectorAll(".lr-checks-meter .lr-check-segment")];
     expect(segments).toHaveLength(1);
     expect(Number.parseFloat(segments[0]!.getAttribute("stroke-dasharray")!)).toBeLessThan(30);
@@ -199,7 +197,6 @@ describe("link reader document content", () => {
       "Checks incomplete",
     );
     expect(container.querySelector(".lr-checks-legend")?.textContent).toBe("1 failed3 not shown");
-    // A failed run is named while the full list is collapsed.
     expect(container.querySelector(".lr-checks-summary")?.getAttribute("aria-expanded")).toBe(
       "false",
     );
@@ -224,7 +221,6 @@ describe("link reader document content", () => {
         url: url + "/checks",
       },
     });
-    // Without items there is nothing to count: the source's summary speaks, and no ring is drawn.
     expect(container.querySelector(".lr-checks-legend")?.textContent).toBe("Partial checks");
     expect(container.querySelector(".lr-checks-meter")).toBeNull();
     const source = container.querySelector<HTMLAnchorElement>(".lr-checks .lr-note a")!;
@@ -253,7 +249,6 @@ describe("link reader document content", () => {
       filesExpanded: true,
     });
     const [file, root] = [...container.querySelectorAll(".lr-file")];
-    // Numbers render from the attribute, so selecting the diff copies the patch itself.
     expect(
       [...file!.querySelectorAll(".lr-diff-line")].map((row) => [
         row.className.replace("lr-diff-line lr-diff-line--", ""),
@@ -271,7 +266,6 @@ describe("link reader document content", () => {
     expect(file!.querySelector(".lr-file-name")?.textContent).toBe("run.ts");
     expect(file!.querySelector(".lr-file-directory")?.textContent).toBe("src/reader");
     expect(file!.querySelector(".lr-file-status")?.textContent).toBe("added");
-    // A root file has no directory, an ordinary change no status, a bare patch no numbers.
     expect(root!.querySelector(".lr-file-directory, .lr-file-status")).toBeNull();
     expect(root!.querySelector(".lr-diff-line")?.hasAttribute("data-line")).toBe(false);
   });
@@ -300,7 +294,6 @@ describe("link reader document content", () => {
       "Agent review details",
     );
     expect(container.querySelector(".lr-markdown br")).not.toBeNull();
-    // A tag with attributes, or any other element, is authored text and nothing more.
     expect(container.querySelector(".lr-markdown span[onclick], .lr-markdown b")).toBeNull();
     const text = container.querySelector(".lr-markdown")?.textContent;
     expect(text).toContain('<b class="x">attributed');
@@ -377,7 +370,7 @@ describe("link reader document content", () => {
     expect(image.closest("a")?.href).toBe("https://example.com/build");
     image.dispatchEvent(new Event("error"));
     expect(image.hidden).toBe(true);
-    expect(container.textContent).toContain("Image unavailable: Build status");
+    expect(container.textContent).toContain("Couldn’t show this image here: Build status");
     const original = container.querySelector<HTMLAnchorElement>(
       ".lr-description a[data-link-reader-external]",
     );
@@ -385,7 +378,7 @@ describe("link reader document content", () => {
     expect(container.querySelector("a a")).toBeNull();
     update(container, { ...value, title: "Updated title" });
     expect(container.querySelector("img")).toBe(image);
-    expect(container.textContent).toContain("Image unavailable: Build status");
+    expect(container.textContent).toContain("Couldn’t show this image here: Build status");
   });
 
   it("keeps image requests with their Markdown view and ignores results after replacement or unmount", async () => {
@@ -469,7 +462,7 @@ describe("link reader document content", () => {
     expect(container.querySelector("code")?.textContent).toContain(
       '<img src="https://images.example/code.png">',
     );
-    expect(container.textContent).toContain("Image unavailable");
+    expect(container.textContent).toContain("Couldn’t show this image here");
   });
 
   it("renders plugin-projected comment anchors and context without deriving service semantics", () => {
@@ -599,7 +592,7 @@ describe("link reader document content", () => {
     expect(container.textContent).not.toContain("This view is incomplete");
     expect(container.textContent).toContain("Couldn’t show all comments.");
     expect(container.textContent).toContain("Couldn’t show all files.");
-    expect(container.textContent).toContain("No text diff available");
+    expect(container.textContent).toContain("This view doesn’t show a line-by-line comparison");
   });
 });
 
@@ -608,7 +601,6 @@ it("renders document dates in the UI locale and leaves invalid external dates ve
   const createdAt = "2026-01-02T12:34:56Z";
   const container = mount({ ...detail("Example"), createdAt });
   try {
-    // Older dates stay absolute, without seconds; the full timestamp remains in the title.
     const time = container.querySelector("time")!;
     expect(time.textContent).toBe(
       new Date(createdAt).toLocaleString("de", { dateStyle: "medium" }),

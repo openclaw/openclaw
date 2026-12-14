@@ -115,8 +115,6 @@ export async function scryUrbitPath(
         status: response.status,
       });
     }
-    // Successful scry bodies come from a remote Urbit and have no protocol size bound.
-    // Keep the shared JSON ceiling while retaining the path needed to identify the endpoint.
     return await readProviderJsonResponse(response, `Tlon scry response for path ${params.path}`);
   } finally {
     await release();

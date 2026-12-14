@@ -7,7 +7,7 @@ import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth
 import type { AgentRuntimeAuthPlan } from "./runtime-plan/types.js";
 
 export function prepareBtwIsolatedAuthorization(params: {
-  harness: AgentHarness;
+  harness: Pick<AgentHarness, "id">;
   model: Model;
   resolvedAttempt:
     | Awaited<ReturnType<typeof resolveBtwPreparedRuntimeAuth>>

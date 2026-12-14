@@ -16,7 +16,6 @@ it.skipIf(process.platform !== "freebsd")(
     const root = tempDirs.make("freebsd-identity-proof-");
     const source = path.join(root, "identity.c");
     const executable = path.join(root, "identity");
-    // Independent kernel observation of the released ki_start - kern.boottime format.
     fs.writeFileSync(
       source,
       `

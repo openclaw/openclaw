@@ -1,13 +1,3 @@
-/**
- * Valid-config guard CPU and allocation, with a prepared synthetic snapshot (40 plugins,
- * eight agents). Only the guard's config I/O dependency is replaced; the guard is real.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/config-guard-startup-measure.ts
- *   --iterations 5000 --mode timing --output .local/config-guard-timing.json
- * Add --owner /absolute/base-config-guard.ts to run saved source in the same import graph.
- * Alternate base/candidate order; run --mode allocation separately (4 KiB sampling,
- * including collected objects). This measures warm owner work, not Gateway startup time.
- * Acceptance: identical read/publication counts and identities, lower CPU/allocation.
- */
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -126,7 +116,6 @@ try {
       ["incremental", constants.NODE_PERFORMANCE_GC_INCREMENTAL],
       ["weakCallbacks", constants.NODE_PERFORMANCE_GC_WEAKCB],
     ].map(([name, kind]) => {
-      // The observer only subscribes to Node's GC entries, whose detail contains kind.
       const events = gc.filter((entry) => (entry as PerformanceNodeEntry).detail.kind === kind);
       return [
         name,

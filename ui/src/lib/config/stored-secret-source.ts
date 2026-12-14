@@ -6,11 +6,6 @@ import { resolveEditableSnapshotConfig } from "./config-state-model.ts";
 
 type ConfigPath = ReadonlyArray<string | number>;
 
-/**
- * Where a stored secret comes from, as far as the form can prove it. Only a plain value written in
- * the config file itself can be typed over; every other source, and anything unproven, stays
- * read-only, since a typed value would replace the reference with plaintext in the file.
- */
 export type StoredSecretSource =
   | { kind: "literal" }
   | { kind: "environment"; name: string }
@@ -35,7 +30,6 @@ function containsInclude(value: unknown): boolean {
   return false;
 }
 
-/** The value at a path, unless a SecretRef or $include stands somewhere on the way to it. */
 function valueAt(root: unknown, path: ConfigPath): { value: unknown } | null {
   let node = root;
   for (const segment of path) {
@@ -57,7 +51,6 @@ function valueAt(root: unknown, path: ConfigPath): { value: unknown } | null {
   return { value: node };
 }
 
-/** The Gateway's own path spelling, as in its warnings: a.b, list[0], map["dotted.key"]. */
 function gatewayPath(path: ConfigPath): string {
   return path.reduce<string>((joined, segment) => {
     if (typeof segment === "number") {
@@ -82,16 +75,6 @@ function warnedAt(snapshot: ConfigSnapshot, path: ConfigPath): boolean {
   });
 }
 
-/**
- * Classifies a stored secret, which reaches the form only as the redaction sentinel.
- *
- * The authored file (`parsed`) keeps a whole `${VAR}` as written, which names the variable. A
- * template such as `Bearer ${TOKEN}` is redacted there just like plaintext, so a plain value is
- * proven only when the Gateway also sent the file's text: it withholds `raw` whenever a redacted
- * value isn't written out verbatim, which a template with a set variable never is. A template whose
- * variable is unset keeps its text, and the Gateway warns at that path. Included files are never
- * visible to the form, so a config with any `$include` proves nothing.
- */
 export function storedSecretSource(
   snapshot: ConfigSnapshot | null | undefined,
   path: ConfigPath,

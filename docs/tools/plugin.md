@@ -236,14 +236,18 @@ Key policy rules:
 When `plugins.allow` is unset and non-bundled plugins are auto-discovered from
 the workspace or global plugin roots, startup logs
 `plugins.allow is empty; discovered non-bundled plugins may auto-load: ...`
-with the discovered plugin ids and, for short lists, a minimal `plugins.allow`
-snippet. Run [`openclaw plugins list --enabled --verbose`](/cli/plugins#list)
+with the discovered plugin ids. For short lists, it includes an example setting
+`plugins.entries.<id>.enabled` to `true` without restricting bundled plugins.
+Truncated lists omit the example. The warning also explains that a non-empty
+`plugins.allow` restricts bundled plugins, so include the bundled ids you want to
+keep enabled when using an allowlist.
+
+Run [`openclaw plugins list --enabled --verbose`](/cli/plugins#list)
 or [`openclaw plugins inspect <id>`](/cli/plugins#inspect) on the listed
-plugin id before copying trusted plugins into `openclaw.json`. The same
-trust-pinning applies when diagnostics say a plugin loaded
-`without install/load-path provenance`: inspect that plugin id, then pin it in
-`plugins.allow` or reinstall from a trusted source so OpenClaw records install
-provenance.
+plugin id before explicitly enabling trusted plugins in `openclaw.json`.
+When diagnostics say a plugin loaded `without install/load-path provenance`,
+inspect that plugin id, then pin it in `plugins.allow` or reinstall from a trusted
+source so OpenClaw records install provenance.
 
 Run `openclaw doctor` or `openclaw doctor --fix` when config validation
 reports stale plugin ids, allowlist/tool mismatches, or legacy bundled plugin

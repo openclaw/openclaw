@@ -45,7 +45,6 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   renameValue: string;
   workspaceRoot: string | null;
   workspaceLabel: string | null;
-  /** Gateway-resolved project icon for the chip; absent keeps the folder glyph. */
   workspaceIcon: WorkspaceIconSource | null;
   parentSession: {
     key: string;
@@ -62,7 +61,6 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   dashboardWidgetMenu?: Parameters<typeof ChatDashboardMenu>[0]["widgetMenu"];
   setDashboardControls?: (action: Element | undefined) => void;
   panelActionDestinations?: { main: boolean; side: boolean };
-  /** The surrounding desktop frame supplies the Panels toggle. */
   externalPanelsToggle?: boolean;
   detailsControl?: ChatDetailsViewProps;
   onOpenDetails?: (source: HTMLElement) => void;

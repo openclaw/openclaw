@@ -38,8 +38,8 @@ const validateDelivery = vi.hoisted(() => vi.fn());
 const reloadPlugin = vi.hoisted(() => vi.fn());
 const deleteAgent = vi.hoisted(() => vi.fn());
 const captureCreator = vi.hoisted(() => vi.fn());
-// mock-isolation: Account persistence and revocation use the native inference-binding
-// suite; this adapter suite supplies capture facts while testing its other fences.
+const listPlugins = vi.hoisted(() => vi.fn(async () => ({ plugins: [] })));
+// mock-isolation: This adapter suite supplies creator facts while testing its other fences.
 vi.mock("./cron-input-validation.js", async (original) => ({
   ...(await original<typeof import("./cron-input-validation.js")>()),
   captureCronCreatorSession: captureCreator,
@@ -72,6 +72,10 @@ vi.mock("../../plugins/management-mutations.js", async (importOriginal) => ({
 vi.mock("./agents-config-mutations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agents-config-mutations.js")>()),
   deleteAgentConfigEntry: deleteAgent,
+}));
+vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/management-service.js")>()),
+  listManagedPlugins: listPlugins,
 }));
 
 const agentId = "workflow-operator";
@@ -247,7 +251,6 @@ it("routes to chat-based creation only on its explicit mode", async () => {
   const chat = { mode: "chat", source, agentId };
   await callAdd("apply");
   await callAdd("apply", () => enabled, { applyParams: chat });
-  // The reviewed request keeps its installer hand-off: opening at agent-ready, install events.
   const [reviewed, created] = applyAdd.mock.calls.map(([input]) => input);
   expect(reviewed).toMatchObject({
     planIntegrity: params.planIntegrity,
@@ -257,7 +260,6 @@ it("routes to chat-based creation only on its explicit mode", async () => {
   });
   expect(Object.keys(reviewed)).not.toContain("mode");
   expect(Object.keys(reviewed)).not.toContain("onAgentCreated");
-  // Chat-based creation opens once, after creation, and publishes no installer events.
   expect(created).toMatchObject({ ...chat, onAgentCreated: expect.any(Function) });
   for (const reviewedOnly of ["planIntegrity", "onAgentReady", "onSetupEvent"]) {
     expect(Object.keys(created)).not.toContain(reviewedOnly);

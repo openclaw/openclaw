@@ -1,7 +1,3 @@
-/**
- * Parser for OpenAI-style apply_patch envelopes: add, delete, and update hunks
- * with optional moves and context-anchored update chunks.
- */
 import type { UpdateFileChunk } from "./apply-patch-update.js";
 import { ToolInputError } from "./tool-input-error.js";
 
