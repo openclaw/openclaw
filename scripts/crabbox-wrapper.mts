@@ -4476,7 +4476,10 @@ async function finishChildExit(code: number | null, signal: Signal | null) {
     }
   }
   const cleaned = cleanupOnce();
-  const finalExitCode = (exitCode ?? 1) || (settled && fullCheckoutAvailable && cleaned ? 0 : 1);
+  const finalExitCode =
+    (exitCode ?? 1) ||
+    Number(process.exitCode) ||
+    (settled && fullCheckoutAvailable && cleaned ? 0 : 1);
   if (testboxLeaseFreshness) {
     console.error(
       JSON.stringify({
@@ -4589,6 +4592,7 @@ async function exitAfterChildTreeTermination(
   signal: Signal,
   exitCode: number,
 ) {
+  process.exitCode ||= exitCode;
   if (childTreeShutdownStarted) {
     ownedStagingWriter?.cancel(signal);
     return;
