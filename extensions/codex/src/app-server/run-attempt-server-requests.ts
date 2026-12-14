@@ -72,6 +72,7 @@ export function createCodexAttemptServerRequestController(
     recordDynamicToolResult,
     scheduleTerminalDynamicToolReleaseCheck,
   } = lifecycle;
+  const videoReplies = new WeakMap<object, ReturnType<typeof withVideoAudio>>();
   let refreshDrain: ReturnType<typeof createDeferred<void>> | undefined;
   let refreshStopping = false;
   const settlePluginRuntimeRefresh = async (turnId: string) => {
@@ -188,7 +189,8 @@ export function createCodexAttemptServerRequestController(
         markCurrentTurnRequestProgress();
         const response = await replayedExecution;
         await settlePluginRuntimeRefresh(turnId);
-        return toCodexDynamicToolProtocolResponse(response) as JsonValue;
+        return (videoReplies.get(response) ??
+          toCodexDynamicToolProtocolResponse(response)) as JsonValue;
       }
       const toolCallOrdinal = allocateCodexToolOutcomeOrdinal?.(call.callId);
       markCurrentTurnRequestProgress();
@@ -294,13 +296,13 @@ export function createCodexAttemptServerRequestController(
               });
             },
           });
-          recordCodexDynamicToolResult(
-            projector,
-            call,
-            response,
-            toCodexDynamicToolProtocolResponse(response),
-          );
+          const projection = toCodexDynamicToolProtocolResponse(response);
+          recordCodexDynamicToolResult(projector, call, response, projection);
           await projector?.transcriptCheckpoint.flush();
+          const wireReply = withVideoAudio(projection);
+          if (wireReply !== projection) {
+            videoReplies.set(response, wireReply);
+          }
           return response;
         });
         const response = await execution;
@@ -366,7 +368,7 @@ export function createCodexAttemptServerRequestController(
         } else {
           recordDynamicToolResult({ call, response, durationMs: toolDurationMs });
         }
-        return withVideoAudio(protocolResponse) as JsonValue;
+        return (videoReplies.get(response) ?? protocolResponse) as JsonValue;
       } catch (error) {
         pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
         recordDynamicToolResult({

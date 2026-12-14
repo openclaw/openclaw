@@ -15,6 +15,8 @@ import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createVideoInspectTool } from "../video-inspect.js";
+import * as decoder from "../video-sample.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { createDynamicToolCall, textToolResult } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
@@ -118,6 +120,40 @@ function observeDiagnostics() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
+  it("replays the final video reply with audio without decoding twice", async () => {
+    const tool = createVideoInspectTool({
+      agentHarnessId: "codex",
+      senderIsOwner: true,
+      workspaceDir: "/workspace",
+      activeModel: { provider: "openai", modelId: "gpt-6.3-astra" },
+      assertInvocationCurrent: () => {},
+    });
+    if (!tool) {
+      throw new Error("Missing video tool");
+    }
+    const audio = Buffer.from("synthetic replay");
+    const sample = vi
+      .spyOn(decoder, "sampleVideo")
+      .mockResolvedValue({ audio, audioSeconds: 1, frames: [] });
+    onTestFinished(() => {
+      sample.mockRestore();
+    });
+    const { harness, run } = await startTool(tool);
+    await run.waitForTurnAccepted();
+    const args = { path: "clip.mp4", start: 0, duration: 1, fps: 1 };
+    const first = await callTool(harness, tool.name, "clip", args);
+    const replay = await callTool(harness, tool.name, "clip", args, "retry");
+    await completeRun(harness, run);
+    expect(first).toMatchObject({
+      success: true,
+      contentItems: expect.arrayContaining([
+        { type: "inputAudio", audioUrl: "data:audio/wav;base64," + audio.toString("base64") },
+      ]),
+    });
+    expect(replay).toEqual(first);
+    expect(sample).toHaveBeenCalledTimes(1);
+  });
+
   it("enforces Gateway policy on an owner turn's tool declarations and callbacks", async () => {
     const task = createRuntimeDynamicTool("managed_task");
     task.parameters = {
