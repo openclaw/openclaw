@@ -307,6 +307,7 @@ export async function readSessionForkPin(
     prefix: data.prefix,
     tools: data.tools,
     unresolvedToolNames: data.unresolvedToolNames,
+    reservedNodeNames: data.reservedNodeNames,
     ...(typeof route.personalProfile === "string"
       ? { personalProfile: route.personalProfile }
       : {}),

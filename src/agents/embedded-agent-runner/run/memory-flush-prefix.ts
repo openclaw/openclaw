@@ -63,6 +63,7 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
       prefix: pin.prefix,
       tools: pin.tools,
       unresolvedToolNames: pin.unresolvedToolNames,
+      reservedNodeNames: pin.reservedNodeNames,
       dispatcher,
     },
     prompt:

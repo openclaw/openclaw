@@ -20,7 +20,6 @@ import {
   getAgentToolNodeInvocation,
 } from "../agent-tool-metadata.js";
 import type { ClientToolDefinition } from "../command/shared-types.js";
-import { isKnownCoreToolId } from "../core-tool-facts.js";
 import { getOpenClawSystemUpdateKind } from "../internal-runtime-context.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { shareSystemPromptPrefix } from "../sessions/system-prompt-pool.js";
@@ -272,6 +271,7 @@ function resolveSessionToolSurface(params: SavedToolScope) {
           toolPolicy: params.toolPolicy,
           tools: pin.tools,
           unresolvedToolNames: pin.unresolvedToolNames,
+          reservedNodeNames: pin.reservedNodeNames,
           publicationListing: pin.publicationListing,
           requesterMcpListingKey: pin.requesterMcpListingKey,
         }
@@ -324,13 +324,15 @@ export function readSessionToolSnapshot(params: ToolScope) {
 }
 
 function savedToolBindings(
-  pin: Pick<ToolSurface, "tools" | "unresolvedToolNames">,
+  pin: Pick<ToolSurface, "tools" | "unresolvedToolNames" | "reservedNodeNames">,
   sameRoute: boolean,
 ) {
   let bindings: Map<string, string | undefined> | undefined;
   for (const name of pin.unresolvedToolNames ?? []) {
-    const external = !isKnownCoreToolId(name) && !isUnverifiedMcpName(name);
-    (bindings ??= new Map()).set(name, external ? reservedMcpIdentity : undefined);
+    (bindings ??= new Map()).set(name, undefined);
+  }
+  for (const name of pin.reservedNodeNames ?? []) {
+    (bindings ??= new Map()).set(name, reservedMcpIdentity);
   }
   for (const definition of pin.tools ?? []) {
     const { name, mcpIdentity } = definition;
@@ -349,7 +351,7 @@ function savedToolBindings(
 }
 
 export function readSessionToolReservations(
-  params: SavedToolScope | Pick<ToolSurface, "tools" | "unresolvedToolNames">,
+  params: SavedToolScope | Pick<ToolSurface, "tools" | "unresolvedToolNames" | "reservedNodeNames">,
   tools: readonly AnyAgentTool[],
 ): Set<string> | undefined {
   const bindings =
@@ -523,7 +525,8 @@ export function prepareSessionToolSurface(
             const suffix = /-(\d+)$/.exec(name);
             return candidate(1) === name || (suffix && candidate(Number(suffix[1])) === name);
           })
-        : pending?.has(tool.name) && !isUnverifiedMcpName(tool.name);
+        : params.legacyRefusalAliases?.has(tool.name) ||
+          (pending?.has(tool.name) && !isUnverifiedMcpName(tool.name));
       if (returning) {
         (additions ??= []).push(tool);
       }
@@ -631,6 +634,10 @@ export function prepareSessionToolSurface(
     if (fresh) {
       pinned.sort((a, b) => a.name.localeCompare(b.name));
     }
+    const unresolvedToolNames = unresolved.size ? [...unresolved] : undefined;
+    const reservedNodeNames = unresolvedToolNames?.filter(
+      (name) => bindings?.get(name) !== undefined && !isUnverifiedMcpName(name),
+    );
     params.state.pendingToolSurface = {
       routeKey: params.routeKey,
       historyId,
@@ -638,7 +645,8 @@ export function prepareSessionToolSurface(
       publicationListing: known?.publicationListing,
       requesterMcpListingKey,
       tools: pinned,
-      unresolvedToolNames: unresolved.size ? [...unresolved] : undefined,
+      unresolvedToolNames,
+      reservedNodeNames: reservedNodeNames?.length ? reservedNodeNames : undefined,
     };
   }
   return pinned.map((pin) => {
@@ -857,6 +865,7 @@ export async function persistSessionSystemPrompt(
               toolPolicy: toolSurface.toolPolicy,
               tools: toolSurface.tools,
               unresolvedToolNames: toolSurface.unresolvedToolNames,
+              reservedNodeNames: toolSurface.reservedNodeNames,
               publicationListing: toolSurface.publicationListing,
               requesterMcpListingKey: toolSurface.requesterMcpListingKey,
             }

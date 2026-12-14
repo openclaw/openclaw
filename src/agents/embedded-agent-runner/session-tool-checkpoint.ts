@@ -22,6 +22,7 @@ export type ToolSurface = {
   toolPolicy: string;
   tools?: ToolDefinition[];
   unresolvedToolNames?: string[];
+  reservedNodeNames?: string[];
   publicationListing?: PublicationListing;
   requesterMcpListingKey?: string;
 };
@@ -32,6 +33,12 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
     (candidate) => candidate.type === "custom" && candidate.customType === "openclaw.system-prompt",
   );
   return parseToolSurfaceCheckpoint(entry?.type === "custom" ? entry.data : undefined);
+}
+
+function checkpointNames(value: unknown) {
+  return Array.isArray(value)
+    ? value.filter((name): name is string => typeof name === "string")
+    : undefined;
 }
 
 export function parseToolSurfaceCheckpoint(data: unknown) {
@@ -45,9 +52,8 @@ export function parseToolSurfaceCheckpoint(data: unknown) {
           typeof data.requesterMcpListingKey === "string" ? data.requesterMcpListingKey : undefined,
         // SAFETY: the session prompt owner alone writes the tool definitions and publication listing checkpoint.
         tools: data.tools as ToolDefinition[],
-        unresolvedToolNames: Array.isArray(data.unresolvedToolNames)
-          ? data.unresolvedToolNames.filter((name): name is string => typeof name === "string")
-          : undefined,
+        unresolvedToolNames: checkpointNames(data.unresolvedToolNames),
+        reservedNodeNames: checkpointNames(data.reservedNodeNames),
         // SAFETY: the session prompt owner alone checkpoints PublicationListing values; older pins omit the field.
         publicationListing: data.publicationListing as PublicationListing | undefined,
       }
