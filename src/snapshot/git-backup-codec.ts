@@ -27,12 +27,14 @@ import {
   getOpenClawAgentMigrationSchema,
 } from "../state/openclaw-agent-db-schema-helpers.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
-import { openClawStateMigrationAssertions } from "../state/openclaw-state-db-maintenance.js";
+import {
+  getOpenClawStateReplaySchema,
+  openClawStateMigrationAssertions,
+} from "../state/openclaw-state-db-maintenance.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
 } from "../state/openclaw-state-db-schema-version.js";
-import { getOpenClawStateRuntimeSchema } from "../state/openclaw-state-schema-compatibility.js";
 import { gitBackupRedaction, redactGitBackupRow } from "./git-backup-sanitizer.js";
 import { hashSnapshotArtifact } from "./manifest.js";
 import { buildSnapshotValidator } from "./openclaw-snapshot-copy.js";
@@ -649,7 +651,7 @@ export async function restoreGitBackupDirectory(params: {
     database.exec(`PRAGMA user_version = ${manifest.userVersion};`);
     const ownerSchema =
       restoreIdentity.role === "global"
-        ? getOpenClawStateRuntimeSchema({ includeVersionLazyAdditiveTables: false })
+        ? getOpenClawStateReplaySchema(database, { includeVersionLazyAdditiveTables: false })
         : getOpenClawAgentMigrationSchema(manifest.userVersion);
     if (
       restoreIdentity.role === "global" &&

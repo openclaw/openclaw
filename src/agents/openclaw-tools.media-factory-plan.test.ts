@@ -4,12 +4,14 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
+import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { finalizePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { createEmptyPreparedModelRuntimeFixture } from "./embedded-agent-runner/model.fixture.test-support.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import {
@@ -117,6 +119,40 @@ function installSnapshot(
 }
 
 describe("optional media tool factory planning", () => {
+  it("registers view_image when the run's catalog lists a usable vision default", () => {
+    const config: OpenClawConfig = {
+      agents: { defaults: { model: { primary: "deepseek/deepseek-vl" } } },
+    };
+    installSnapshot(config, []);
+    const catalogWith = (input: Array<"text" | "image">) => ({
+      entries: [{ provider: "deepseek", id: "deepseek-vl", name: "deepseek-vl", input }],
+      routeVariants: [],
+    });
+    const available = (admitted: Array<"text" | "image">, authStore: AuthProfileStore) =>
+      resolveImageToolFactoryAvailable({
+        config,
+        agentDir: "/agent",
+        authStore,
+        preparedModelRuntime: {
+          ...createEmptyPreparedModelRuntimeFixture({
+            agentDir: "/agent",
+            config,
+            metadataSnapshot: createEmptyPluginMetadataSnapshot(),
+            createStores: () => expect.fail("Registration must not acquire stores"),
+          }),
+          modelCatalog: catalogWith(["text", "image"]),
+          capturedModelCatalog: {
+            admitted: catalogWith(admitted),
+            published: catalogWith(["text", "image"]),
+          },
+        },
+      });
+
+    expect(available(["text", "image"], createAuthStore(["deepseek"]))).toBe(true);
+    expect(available(["text", "image"], createAuthStore())).toBe(false);
+    expect(available(["text"], createAuthStore(["deepseek"]))).toBe(false);
+  });
+
   it("requires a filesystem bridge for sandboxed media tools", () => {
     const config = createExplicitMediaModelConfig();
     installSnapshot(config, createStandardMediaPlugins());
@@ -215,6 +251,7 @@ describe("optional media tool factory planning", () => {
     const snapshot = installSnapshot(config, []);
     const preparedModelRuntime = {
       metadataSnapshot: snapshot,
+      modelCatalog: { entries: [], routeVariants: [] },
       mediaCapabilityProviders: { mediaUnderstandingProviders: [] },
     } as never;
     const oauthStore = createAuthStore();
@@ -244,6 +281,7 @@ describe("optional media tool factory planning", () => {
       expect(
         available(oauthStore, {
           metadataSnapshot: snapshot,
+          modelCatalog: { entries: [], routeVariants: [] },
           mediaCapabilityProviders: { mediaUnderstandingProviders },
         }),
       ).toBe(expected);
