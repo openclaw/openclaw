@@ -876,6 +876,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         const forkSpy = vi
           .spyOn(sessionForkRun, "runSessionFork")
@@ -967,6 +968,7 @@ describe("keep-warm eligibility", () => {
           );
           vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
             workspaceDir: fixtureState.workspaceDir,
+            tools: [],
           });
           const forkSpy = vi
             .spyOn(sessionForkRun, "runSessionFork")
@@ -1060,6 +1062,7 @@ describe("keep-warm eligibility", () => {
           });
           vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
             workspaceDir: fixtureState.workspaceDir,
+            tools: [],
           });
           const forkSpy = vi
             .spyOn(sessionForkRun, "runSessionFork")
@@ -1151,6 +1154,7 @@ describe("keep-warm eligibility", () => {
         });
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         const forkSpy = vi
           .spyOn(sessionForkRun, "runSessionFork")
@@ -1220,6 +1224,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(200_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         const forkSpy = vi.spyOn(sessionForkRun, "runSessionFork");
 
@@ -1264,6 +1269,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
           prefix: "stable system",
@@ -1353,6 +1359,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
           prefix: "stable system",
@@ -1436,6 +1443,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
           prefix: "stable system",
@@ -1978,6 +1986,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
           prefix: "stable system",

@@ -153,8 +153,9 @@ vi.mock("../sessions/session-controller.state.js", async (importOriginal) => ({
   getSessionControllerOperation: (...args: unknown[]) => getSessionControllerOperationMock(...args),
 }));
 
-vi.mock("../agents/session-side-fork.js", async (importOriginal) => ({
-  ...(await importOriginal()),
+// mock-isolation: the side fork runs a model turn; the TUI test asserts only its request.
+vi.mock("../agents/session-side-fork.js", () => ({
+  buildSideQuestionForkPrompt: (question: string) => `side question: ${question}`,
   runSessionSideFork: (...args: unknown[]) => runSessionSideForkMock(...args),
 }));
 
