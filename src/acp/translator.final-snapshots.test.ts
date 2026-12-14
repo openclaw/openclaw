@@ -157,6 +157,45 @@ describe("acp final chat snapshots", () => {
     },
   );
 
+  it("waits briefly for an ended consuming run to publish its reply", async () => {
+    const messages: Record<string, unknown>[] = [];
+    let waits = 0;
+    const { chat, active, sessionUpdate } = createPromptScenario({
+      request: (method, params) => {
+        if (method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY) {
+          return { sessionId: "session-id", messages };
+        }
+        if (method !== "agent.wait" || params?.runId !== "run-a") {
+          return {};
+        }
+        if (++waits < 3) {
+          return { status: "timeout", endedAt: 1 };
+        }
+        messages.push({
+          role: "assistant",
+          content: [{ type: "text", text: "Steered answer" }],
+          __openclaw: { runId: "run-a" },
+        });
+        return { status: "timeout", endedAt: 1, terminalReply: { disposition: "visible" } };
+      },
+    });
+    const { result, runId } = await active();
+    messages.push({
+      role: "user",
+      content: "hello",
+      __openclaw: { idempotencyKey: `${runId}:user`, steerTargetRunId: "run-a" },
+    });
+    await chat(runId);
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(
+      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+          ? [update.content.text]
+          : [],
+      ),
+    ).toEqual(["Steered answer"]);
+  });
+
   it("settles a steered follow-up from another ACP session on the consuming run's final", async () => {
     const messages: Record<string, unknown>[] = [];
     const { chat, active, sessionUpdate } = createPromptScenario({

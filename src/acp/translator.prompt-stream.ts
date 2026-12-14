@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   AgentContext,
   CancelNotification,
@@ -38,6 +39,8 @@ import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
+const ACP_STEER_REPLY_POLL_MS = 250;
+const ACP_STEER_REPLY_POLLS = 10;
 
 type ChatSendAck = {
   runId?: unknown;
@@ -984,23 +987,35 @@ export class AcpTranslatorPromptStream {
     pending.replyRunId = runId;
     const followers = this.steerFollowers.get(runId) ?? new Set<AcpPendingPrompt>();
     this.steerFollowers.set(runId, followers.add(pending));
+    const signal = this.sessionStore.getSession(pending.sessionId)?.abortController?.signal;
     let result: AcpAgentWaitResult | undefined;
-    try {
-      result = await this.gateway.request<AcpAgentWaitResult>(
-        "agent.wait",
-        { runId, timeoutMs: 0 },
-        { timeoutMs: null },
-      );
-    } catch (err) {
-      this.log(`agent.wait failed for steered run ${runId}: ${String(err)}`);
-      return;
+    for (let poll = 0; ; poll += 1) {
+      try {
+        result = await this.gateway.request<AcpAgentWaitResult>(
+          "agent.wait",
+          { runId, timeoutMs: 0 },
+          { timeoutMs: null },
+        );
+      } catch (err) {
+        this.log(`agent.wait failed for steered run ${runId}: ${String(err)}`);
+        return;
+      }
+      if (
+        !isTerminalAgentWaitResult(result, true) ||
+        this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending
+      ) {
+        return;
+      }
+      if (isTerminalAgentWaitResult(result, false) || poll >= ACP_STEER_REPLY_POLLS) {
+        break;
+      }
+      try {
+        await delay(ACP_STEER_REPLY_POLL_MS, undefined, { signal });
+      } catch {
+        return;
+      }
     }
-    if (
-      isTerminalAgentWaitResult(result, true) &&
-      this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending
-    ) {
-      await this.settleRecoveredPrompt(pending, result);
-    }
+    await this.settleRecoveredPrompt(pending, result);
   }
 
   private async finishChatTerminal(
