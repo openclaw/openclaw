@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import path from "node:path";
+import { join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
@@ -113,8 +113,9 @@ suite.define(() => {
             [chip],
             { scrollTo: chip, animations: "disabled" },
           );
-          await writeFile(path.join(suite.artifactDir, "approval-value-phone.png"), frame.png);
+          await writeFile(join(suite.artifactDir, "approval-value-phone.png"), frame.png);
         }
+        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Rendered text exposes collapsed whitespace in the approval value.
         expect(await text.innerText()).toBe(question);
         expect(
           await text.evaluate((element) => {
