@@ -335,7 +335,7 @@ describe("late command completion", () => {
                   return command.input.values.some(
                     (row) =>
                       row.run_id === f.run.runId &&
-                      rowToSubagentRunRecord(row).lateExecCompletion?.settled === true,
+                      rowToSubagentRunRecord(row)?.lateExecCompletion?.settled === true,
                   );
                 },
                 () => {
