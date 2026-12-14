@@ -85,15 +85,11 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
 
 function detectGatewayEntrypointMarker(script: string, environment?: unknown): Marker | null {
   const entry = path.isAbsolute(script) ? (safeRealpathSync(script) ?? script) : script;
-  const normalized = normalizeLowercaseStringOrEmpty(entry.replaceAll("\\", "/"));
-  const launcher = path.posix.basename(normalized).replace(/\.(?:mjs|cmd|exe)$/u, "");
-  if (launcher === "openclaw" || launcher === "clawdbot") {
-    return launcher;
-  }
   const packageEntry =
-    /\/(?:dist\/(?:entry|index)\.m?js|src\/(?:entry|index)\.ts|scripts\/run-node\.mjs)$/u;
+    /\/(?:dist\/(?:entry|index)\.m?js|src\/(?:entry|index)\.ts|scripts\/run-node\.mjs)$/iu;
   const paths = path.isAbsolute(entry) ? path : path.win32;
-  if (packageEntry.test(normalized) && paths.isAbsolute(entry)) {
+  let legacyHint = false;
+  if (paths.isAbsolute(entry) && packageEntry.test(entry.replaceAll("\\", "/"))) {
     const root = paths.dirname(paths.dirname(entry));
     const pkg = path.isAbsolute(entry) ? readProcessPackageIdentity(root) : undefined;
     const packageName =
@@ -106,15 +102,21 @@ function detectGatewayEntrypointMarker(script: string, environment?: unknown): M
       return packageName;
     }
     const env = asOptionalRecord(environment);
-    if (
+    legacyHint =
       !packageName &&
       env?.CLAWDBOT_SERVICE_MARKER === "clawdbot" &&
-      env.CLAWDBOT_SERVICE_KIND === GATEWAY_SERVICE_KIND
-    ) {
-      return "clawdbot";
+      env.CLAWDBOT_SERVICE_KIND === GATEWAY_SERVICE_KIND;
+  }
+  for (const candidate of [entry, script]) {
+    const launcher = path.win32
+      .basename(candidate)
+      .toLowerCase()
+      .replace(/\.(?:mjs|cmd|exe)$/u, "");
+    if (launcher === "openclaw" || launcher === "clawdbot") {
+      return launcher;
     }
   }
-  return null;
+  return legacyHint ? "clawdbot" : null;
 }
 
 function detectGatewayCommandMarker(
