@@ -21,6 +21,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { appendTranscriptMessage } from "./session-accessor.sqlite-transcript-write.js";
 import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
@@ -280,20 +281,31 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       admission,
     }));
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
-      JSON.stringify(
-        runWithSessionTranscriptReadFence(request.admission, () =>
-          readSessionTranscriptModelContext(scope, request.through, request.limits),
-        ),
+      runWithSessionTranscriptReadFence(request.admission, () =>
+        readSessionTranscriptModelContext(scope, request.through, request.limits),
       );
     const expected = requests.map(read);
+    if (kind === "anchor") {
+      const request = requests[0]!;
+      requests.push(request, { ...request, through: undefined });
+    }
     const actual = await readWorker({ scope, requests }, async (index) => {
       if (kind === "prefix-rewrite" && index === 0) {
         rewritePrefix = true;
         await seed();
         expected[1] = read(requests[1]!);
       }
+      if (kind === "anchor" && index === 1) {
+        await appendTranscriptMessage(scope, {
+          eventId: "after-anchor",
+          message: { role: "user", content: "Next turn", timestamp: 101 },
+        });
+        expected.push(...requests.slice(index + 1).map(read));
+      }
     });
-    expect(actual.map((result) => result.json)).toEqual(expected);
+    expect(actual.map((result) => result.json)).toEqual(
+      expected.map((context) => JSON.stringify(context)),
+    );
     if (kind === "compaction" || kind === "prefix-rewrite") {
       expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
     }
@@ -304,6 +316,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (
       [
         "compaction",
+        "anchor",
         "branch",
         "prior-reset",
         "pending",
@@ -316,6 +329,12 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
+    }
+    if (kind === "anchor") {
+      const appended = expect.objectContaining({ id: "after-anchor" });
+      expect(expected[2]!.events).not.toContainEqual(appended);
+      expect(expected[3]!.events).toContainEqual(appended);
+      expect(actual[3]!.navigationRows).toBeLessThan(20);
     }
   }),
 );
