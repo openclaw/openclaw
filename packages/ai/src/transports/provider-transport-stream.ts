@@ -98,6 +98,7 @@ export function resolvePromptCachePrewarmRefusal(
   // Only Chat Completions caps a prewarm at one token; a route that fails a cut-short reply cannot.
   if (
     form === "one output token" &&
+    // SAFETY: only openai-completions maps to the one-token form.
     !resolveOpenAICompletionsCompat(model as Model<"openai-completions">).returnsTruncatedOutput
   ) {
     return "prewarm unsupported on this route";
