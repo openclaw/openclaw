@@ -204,7 +204,7 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
   }
 });
 
-it("only reads the inbox for paused manual runs that can receive notices", async () => {
+it("only reads the inbox for paused edits and manual runs that can receive notices", async () => {
   const deps = cronTestDeps({ storePath: resolveDefaultCronStorePath(process.env), ...gateway() });
   const cron = new CronService(deps);
   try {
@@ -219,6 +219,10 @@ it("only reads the inbox for paused manual runs that can receive notices", async
     using read = vi
       .spyOn(worker, "listPluginStateInWorker")
       .mockRejectedValue(new Error("inbox unavailable"));
+    await expect(cron.update(isolated.id, { name: "Renamed" })).resolves.toMatchObject({
+      name: "Renamed",
+      enabled: false,
+    });
     await expect(cron.run(isolated.id, "force")).resolves.toMatchObject({ ran: true });
     expect(deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
     expect(read).not.toHaveBeenCalled();
@@ -268,6 +272,7 @@ it.each([
   "failed restore",
   "unread after rejected correction",
   "unread after rename",
+  "recovered one-shot",
   "force delete",
   "empty scratch",
   "continuation",
@@ -486,6 +491,28 @@ it.each([
       expect(await noticeStore(job.id).entries()).toEqual(before);
     }
     const corrected = await cron.update(job.id, { schedule, enabled: true });
+    if (mode === "recovered one-shot") {
+      const next = start + 2 * day;
+      expect(corrected.state.nextRunAtMs).toBe(next);
+      await cron.update(job.id, {
+        schedule: { kind: "at", at: new Date(next).toISOString() },
+        deleteAfterRun: false,
+      });
+      now = next;
+      failures = 1;
+      await cron.run(job.id, "due");
+      expect(turns.pop()).toEqual([b]);
+      expect(cron.getJob(job.id)).toMatchObject({
+        enabled: false,
+        state: { lastRunStatus: "error" },
+      });
+      resetSystemEventsForTest();
+      now += 60_000;
+      await cron.run(job.id, "force");
+      expect(turns).toEqual([[a], [b]]);
+      expect(await noticeStore(job.id).count()).toBe(0);
+      return;
+    }
     if (mode === "failed recovery" || mode === "unread after rejected correction") {
       expect(await noticeStore(job.id).entries()).toMatchObject([
         { value: { text: b, notBeforeRunAtMs: corrected.state.nextRunAtMs } },

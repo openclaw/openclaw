@@ -84,7 +84,8 @@ function applyDeferredNoticeMutation(
     if (!isRecord(notice) || notice.overflowForJobCreatedAtMs !== job.createdAtMs) {
       continue;
     }
-    const entry = prepareRegisterParams(key, { ...notice, notBeforeRunAtMs });
+    const { overflowForJobCreatedAtMs: _previous, ...scheduled } = notice;
+    const entry = prepareRegisterParams(key, { ...scheduled, notBeforeRunAtMs });
     updatePluginStateEntry(database, { ...scope, ...entry }, now, true);
   }
 }

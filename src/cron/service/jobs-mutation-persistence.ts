@@ -33,6 +33,7 @@ import {
   type CronAddOptions,
 } from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
+import { preparesCronSessionEvents } from "./timer-session-route.js";
 import { resolveDeferredReceiverRunAt } from "./wake.js";
 
 export async function persistUpdatedJob(params: {
@@ -82,12 +83,17 @@ export async function persistUpdatedJob(params: {
     (params.jobMutation.kind === "update" && params.jobMutation.patch.enabled === false) ||
     (isJobEnabled(previousJob) && !isJobEnabled(nextJob));
   const enabling = !isJobEnabled(previousJob) && isJobEnabled(nextJob);
+  const touchesReceiver =
+    preparesCronSessionEvents(previousJob) || preparesCronSessionEvents(nextJob);
   const discardAll =
     disabling ||
     ownerChanged ||
-    (enabling && (!isRecurringTimeSchedule(nextJob.schedule) || nextJob.trigger?.once === true));
+    (enabling &&
+      (!touchesReceiver ||
+        !isRecurringTimeSchedule(nextJob.schedule) ||
+        nextJob.trigger?.once === true));
   const pending =
-    !discardAll && !isJobEnabled(previousJob)
+    !discardAll && !isJobEnabled(previousJob) && touchesReceiver
       ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, previousJob)
       : undefined;
   const recover = enabling ? pending?.overflow : undefined;
@@ -186,6 +192,7 @@ export async function persistUpdatedJob(params: {
   if (discardAll) {
     await discardCommittedJobNotices(state, committedJob.id, "already-cleared");
   } else if (
+    touchesReceiver &&
     isJobEnabled(previousJob) &&
     isTimeScheduledJob(previousJob) &&
     isTimeScheduledJob(committedJob) &&
