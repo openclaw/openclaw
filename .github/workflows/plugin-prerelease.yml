@@ -291,7 +291,7 @@ jobs:
           } catch {
             console.warn("::warning::Boat limits unavailable; using GitHub-hosted runners for hourly tests.");
           }
-          console.log(`Boat admission: up to ${budget} hourly jobs; remaining jobs use GitHub-hosted runners.`);
+          console.log(`Boat wallet allows up to ${budget} jobs before the hourly planner cap.`);
           appendFileSync(process.env.GITHUB_OUTPUT, `job_limit=${budget}\n`);
           EOF
 
@@ -318,7 +318,7 @@ jobs:
             process.env.OPENCLAW_CI_RUNNER_BACKEND === "boat";
           const allowance = Number(process.env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT);
           let boatJobsRemaining = hourlyBoat && Number.isSafeInteger(allowance) && allowance > 0
-            ? Math.min(20, allowance) : 0;
+            ? Math.min(2, allowance) : 0;
           const boatRunners = {
             "blacksmith-2vcpu-ubuntu-2404": "boat",
             "blacksmith-4vcpu-ubuntu-2404": "boat-large",
