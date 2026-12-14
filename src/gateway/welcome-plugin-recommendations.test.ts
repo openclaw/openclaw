@@ -134,13 +134,13 @@ it.each([
   { installed: workApps, names: ["Notion", "Linear", "Granola"] },
 ])(
   "sends the same anonymous feed request for $names and stores no app inventory or artwork",
-  async ({ installed, names }) => {
+  async ({ installed, names: shown }) => {
     const requests = catalog(feed);
     apps(...installed);
     const cards = await build();
     expect(requests).toEqual([["GET", feedUrl, [], ""]]);
     expect(cards).toEqual(
-      names.map((name) => ({
+      shown.map((name) => ({
         type: "clawhub",
         kind: "plugin",
         name,
@@ -166,7 +166,7 @@ it("matches app names to plugin titles by whole leading words", async () => {
     [["Notional", "Line", "Granola Bar Finder"], ["Granola"]],
   ] as const) {
     apps(...installed);
-    expect(await names(), installed.join()).toEqual(expected);
+    expect(await names(), installed.join(", ")).toEqual(expected);
   }
 });
 it("shows the three most downloaded matches, with ties in title order", async () => {

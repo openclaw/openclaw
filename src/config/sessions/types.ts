@@ -469,7 +469,6 @@ export type SessionScheduledMemoryParent = {
 
 export type InternalSessionEntryCore = SessionEntryCore & {
   pendingFirstRunWelcome?: {
-    sessionId: string;
     locale: import("../../shared/control-ui-locale.js").Locale;
     agentName: string;
     cards: import("../../shared/clawhub-recommendations.js").ClawHubRecommendation[];

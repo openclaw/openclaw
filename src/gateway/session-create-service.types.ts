@@ -127,7 +127,7 @@ export type CreateGatewaySessionParams = {
   agentId?: string;
   label?: string;
   displayName?: string;
-  firstRunWelcome?: Omit<NonNullable<InternalSessionEntry["pendingFirstRunWelcome"]>, "sessionId">;
+  firstRunWelcome?: NonNullable<InternalSessionEntry["pendingFirstRunWelcome"]>;
   category?: string;
   model?: string;
   agentRuntime?: string;

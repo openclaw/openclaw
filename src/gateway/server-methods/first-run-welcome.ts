@@ -129,6 +129,7 @@ export const startFirstRunWelcome = defineValidatedGatewayHandler(
     }
     const authority = readGatewayRequestMutationAuthority(options);
     let welcome: InternalSessionEntry["pendingFirstRunWelcome"];
+    let sessionId: string | undefined;
     const claimed = await patchSessionEntryCore(
       {
         agentId,
@@ -136,20 +137,20 @@ export const startFirstRunWelcome = defineValidatedGatewayHandler(
         storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
       },
       (current) => {
-        welcome = current.pendingFirstRunWelcome;
-        if (!welcome || welcome.sessionId !== current.sessionId || current.archivedAt) {
-          welcome = undefined;
+        welcome = current.archivedAt ? undefined : current.pendingFirstRunWelcome;
+        if (!welcome) {
           return null;
         }
+        sessionId = current.sessionId;
         return { pendingFirstRunWelcome: undefined };
       },
       { preserveActivity: true, ...sessionEntryCommitGuardOptions(authority.assertCurrent) },
     );
-    if (!welcome || !claimed) {
+    if (!welcome || !claimed || !sessionId) {
       respond(true, { started: false });
       return;
     }
-    const { locale, agentName, cards, sessionId } = welcome;
+    const { locale, agentName, cards } = welcome;
     const copy = firstRunWelcomeCopy(locale, agentName);
     const runId = `welcome:${sessionId}`;
     const release = options.sessionMutationAuthorization?.retain?.();
@@ -162,7 +163,6 @@ export const startFirstRunWelcome = defineValidatedGatewayHandler(
         params: {
           sessionKey,
           agentId,
-          expectedSessionId: sessionId,
           expectedLeafEntryId: null,
           message: firstRunWelcomePrompt(copy, cards.length > 0),
           idempotencyKey: runId,

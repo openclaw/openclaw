@@ -8,7 +8,6 @@ const maxPluginCards = 32;
 
 export function createTranscriptPluginCards(gateway: ApplicationGateway) {
   const entries = new Map<string, { status?: CardStatus }>();
-  const selections = new Set<string>();
   let stop: (() => void) | undefined;
   onSettled(() => () => stop?.());
   return {
@@ -25,12 +24,6 @@ export function createTranscriptPluginCards(gateway: ApplicationGateway) {
           stopInstallations();
         };
       }
-    },
-    select(id: string, sessionKey: string, agentId: string) {
-      selections.add(JSON.stringify([sessionKey, agentId, id]));
-    },
-    isSelected(id: string, sessionKey: string, agentId: string) {
-      return selections.has(JSON.stringify([sessionKey, agentId, id]));
     },
     admit(id: string, sessionKey: string, agentId: string, force: boolean) {
       const key = JSON.stringify([sessionKey, agentId, id]);

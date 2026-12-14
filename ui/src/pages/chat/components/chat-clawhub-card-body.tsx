@@ -38,6 +38,8 @@ import type { ChatClawHubCardProps } from "./chat-clawhub-card.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
+const selectedCards = new WeakMap<object, Set<string>>();
+
 type StatusRead =
   | { status: "empty" }
   | { status: "ready"; result: CardStatus }
@@ -177,9 +179,8 @@ export function ChatClawHubCardBody(
     if (
       lazy &&
       !selection &&
-      sessionKey &&
-      agentId &&
-      cards?.isSelected(card.id, sessionKey, agentId)
+      cards &&
+      selectedCards.get(cards)?.has(JSON.stringify([sessionKey, agentId, card.id]))
     ) {
       selection = { id: card.id, sessionKey, agentId };
     }
@@ -583,8 +584,10 @@ export function ChatClawHubCardBody(
           agentId: props.agentId,
           intent: result.installed ? "manage" : "install",
         };
-        if (props.sessionKey && props.agentId) {
-          cards?.select(result.id, props.sessionKey, props.agentId);
+        if (cards) {
+          const selected = selectedCards.get(cards) ?? new Set();
+          selectedCards.set(cards, selected);
+          selected.add(JSON.stringify([props.sessionKey, props.agentId, result.id]));
         }
         load(true);
       }
