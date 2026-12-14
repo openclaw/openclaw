@@ -172,6 +172,128 @@ suite.define(() => {
     },
   );
 
+  it.each([1280, 320])(
+    "keeps retired text-only failures while the card loads at %i px",
+    async (width) => {
+      await suite.withPage(
+        { viewport: { width, height: 850 }, locale: "en-US" },
+        async ({ page }) => {
+          const now = Date.now();
+          const inlineTitle = "This reply ended without an available recovery action.";
+          const richTitle = "The model provider could not finish this reply.";
+          const savedFailure = (runId: string, seq: number, presentation: Payload) =>
+            message(
+              "custom",
+              "Private synthetic provider diagnostic",
+              now + seq,
+              [runId, seq, runId],
+              {
+                customType: "run-failed-before-reply",
+                openclawRunError: {
+                  runId,
+                  summary: "Private synthetic provider diagnostic",
+                  presentation,
+                },
+              },
+            );
+          const gateway = await installMockGateway(page, {
+            sessionKey,
+            sessions: [
+              {
+                key: sessionKey,
+                status: "failed",
+                lastRunId: "deferred-rich",
+                lastRunError: richTitle,
+              },
+            ],
+            historyMessages: [
+              message("user", prompt, now, ["input", 1, "deferred-rich"]),
+              message("assistant", partial, now + 1, ["partial", 2, "deferred-rich"]),
+              savedFailure("deferred-inline", 3, { title: inlineTitle }),
+              savedFailure("deferred-rich", 4, {
+                title: richTitle,
+                description: "Wait a moment, then try again.",
+                recoveries: ["retry"],
+              }),
+            ],
+          });
+          const chunk = ({ pathname }: URL) =>
+            pathname.startsWith("/assets/chat-failed-reply-") && pathname.endsWith(".js");
+          const held = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          let requests = 0;
+          const recovered = page.waitForResponse(
+            (response) => chunk(new URL(response.url())) && response.ok(),
+          );
+          await page.route(chunk, async (route) => {
+            if (++requests === 1) {
+              await route.abort("connectionreset");
+              return;
+            }
+            held.resolve();
+            await release.promise;
+            await route.continue();
+          });
+          const thread = page.locator(".chat-thread");
+          const row = (title: string) => thread.getByRole("status").filter({ hasText: title });
+          const capture = async (stage: string) => {
+            if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+              await page.screenshot({
+                path: suite.artifactDir + "/deferred-text-only-" + width + "-" + stage + ".png",
+                animations: "disabled",
+              });
+            }
+          };
+          try {
+            await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey), {
+              waitUntil: "domcontentloaded",
+            });
+            await held.promise;
+            await row(inlineTitle).waitFor();
+            await row(richTitle).waitFor();
+            expect(await thread.locator(".chat-run-failure--card").count()).toBe(0);
+            await gateway.deferNext("chat.send");
+            await page
+              .locator(".agent-chat__input textarea")
+              .fill("Summarize the saved partial reply.");
+            expect(await row(inlineTitle).count()).toBe(1);
+            expect(await row(richTitle).count()).toBe(1);
+            await page.getByRole("button", { name: "Send message" }).click();
+            await gateway.waitForRequest("chat.send");
+            await row(richTitle).waitFor({ state: "detached" });
+            expect(await thread.getByText(richTitle, { exact: true }).count()).toBe(0);
+            await paragraph(page, partial).waitFor();
+            await capture("pending-asset-held");
+            expect.soft(await row(inlineTitle).count()).toBe(1);
+            await gateway.resolveDeferred("chat.send", {
+              __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" },
+            });
+            await page.locator('.chat-send-status[data-send-state="failed"]').waitFor();
+            await capture("rejected-asset-held");
+            expect.soft(await row(inlineTitle).count()).toBe(1);
+            expect(await row(richTitle).count()).toBe(0);
+          } finally {
+            release.resolve();
+          }
+          await recovered;
+          const mounted = page.locator('[data-run-failure="deferred-inline"]');
+          await mounted.getByRole("status").filter({ hasText: inlineTitle }).waitFor();
+          expect(await mounted.getByRole("button").count()).toBe(0);
+          expect(await row(richTitle).count()).toBe(0);
+          await page.getByRole("button", { name: "Discard", exact: true }).click();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          await page.reload();
+          await mounted.getByRole("status").filter({ hasText: inlineTitle }).waitFor();
+          expect(await thread.getByText(richTitle, { exact: true }).count()).toBe(0);
+          expect(await thread.getByText("Private synthetic provider diagnostic").count()).toBe(0);
+          await paragraph(page, partial).waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await capture("mounted-after-reload");
+        },
+      );
+    },
+  );
+
   it("keeps recovery after a projected plugin event until a real same-chat send", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       const now = Date.now();

@@ -1,13 +1,10 @@
 import { For, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
-import { Icon } from "../../../components/solid/icon.tsx";
-import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { ChatRetryStatus } from "./chat-retry-status.tsx";
-
-registerEnglishCatalog(registerChatSystemNoticeEnglish);
+import { ChatRunFailureHeading } from "./chat-run-failure-heading.tsx";
 
 const RECOVERY_LABELS = {
   retry: "chat.recovery.tryAgain",
@@ -43,9 +40,10 @@ export function ChatRunFailureNotice(props: {
         role="status"
       >
         <div class="chat-run-failure__body">
-          <div class="chat-run-failure__heading">
-            <Icon name={waiting() ? "clock" : "circleX"} class="chat-run-failure__icon" />
-            <bdi class="chat-run-failure__title">
+          <ChatRunFailureHeading
+            repeatCount={props.repeatCount}
+            waiting={Boolean(waiting())}
+            title={
               <Show when={waiting()} fallback={props.title}>
                 {(wait) => (
                   <Show
@@ -56,13 +54,8 @@ export function ChatRunFailureNotice(props: {
                   </Show>
                 )}
               </Show>
-            </bdi>
-            <Show when={(props.repeatCount ?? 1) > 1}>
-              <span class="chat-run-failure__repeat">
-                · {t("chat.recovery.failedRepeatCount", { count: String(props.repeatCount) })}
-              </span>
-            </Show>
-          </div>
+            }
+          />
           <Show when={props.description}>
             <p class="chat-run-failure__description" dir="auto">
               {props.description}
