@@ -8,6 +8,7 @@ import {
 } from "../../llm/model-transport-context.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { readResponseWithLimit } from "../http-body.js";
 import { fetchWithSsrFGuard, type GuardedFetchOptions } from "./fetch-guard.js";
 import { PinnedDispatcherPool } from "./pinned-dispatcher-pool.js";
 
@@ -50,7 +51,8 @@ it("sends real requests through the reused DNS pin with per-request correlation"
           );
           try {
             expect(result.dispatcherReused).toBe(reused);
-            expect(await result.response.text()).toBe(url.host);
+            const body = await readResponseWithLimit(result.response, Buffer.byteLength(url.host));
+            expect(body.toString("utf8")).toBe(url.host);
             expect(identities.at(-1)).toEqual(identity);
           } finally {
             await result.release();
