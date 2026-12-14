@@ -31,22 +31,26 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
   let probed: Probe | undefined;
   let watch = 0;
   return {
-    probe(client: BrowserRequestClient, force = false): void {
+    probe(client: BrowserRequestClient, mode: "refresh" | "login" | "cached" = "cached"): void {
       const routeKey = browserRouteKey(host.operations.route);
-      if (!force && probed?.client === client && probed.routeKey === routeKey) {
+      if (mode === "cached" && probed?.client === client && probed.routeKey === routeKey) {
         return;
       }
       const reveal = !probed;
       const probe: Probe = { client, routeKey, ended: new Set() };
       probed = probe;
       const current = () => probed === probe && host.operations.captureClient() === client;
-      void requestBrowserOperatorControl(client, "read")
-        .catch(async (error: unknown) => {
-          if (!current() || !host.host.sessionKey || host.host.dashboardTarget) {
-            throw error;
-          }
-          return { ...(await readBrowserLogin(client)), available: undefined };
-        })
+      const readLogin = async () => ({ ...(await readBrowserLogin(client)), available: undefined });
+      const statusRead =
+        mode === "login"
+          ? readLogin()
+          : requestBrowserOperatorControl(client, "read").catch((error: unknown) => {
+              if (!current() || !host.host.sessionKey || host.host.dashboardTarget) {
+                throw error;
+              }
+              return readLogin();
+            });
+      void statusRead
         .then(
           async (status) => {
             if (!current()) {
@@ -57,9 +61,8 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
             }
             const { login, pendingCancellationId } = status;
             const ended = login && probe.ended?.has(login.id);
-            probe.ended = undefined;
             await host.showLogin(ended ? undefined : login, reveal);
-            if (!pendingCancellationId || !current()) {
+            if (!pendingCancellationId || !current() || probe.ended?.has(pendingCancellationId)) {
               return;
             }
             try {
@@ -68,7 +71,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
                 host.setState("noticeText", null);
               }
             } catch {
-              if (current()) {
+              if (current() && !probe.ended?.has(pendingCancellationId)) {
                 probed = undefined;
                 host.setState("noticeText", t("browser.loginNotifyFailed"));
               }
@@ -79,12 +82,15 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
               probed = undefined;
             }
           },
-        );
+        )
+        .finally(() => {
+          probe.ended = undefined;
+        });
     },
 
     loginEnded(id: string): void {
       probed?.ended?.add(id);
-      if (host.login?.id === id && !host.login.sending) {
+      if (host.login?.id === id) {
         host.setState("login", null);
       }
     },
@@ -114,8 +120,13 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
             if (live() && !control.byYou) {
               host.setState("controlling", false);
               host.setState("noticeText", t("browser.controlReleased"));
-              if (host.operations.captureClient() === client) {
-                await host.showLogin(control.login);
+              if (
+                host.operations.captureClient() === client &&
+                host.host.sessionKey &&
+                !host.host.dashboardTarget &&
+                (control.login || host.login || control.pendingCancellationId)
+              ) {
+                this.probe(client, "login");
               }
             }
           } catch {}

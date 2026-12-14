@@ -242,10 +242,12 @@ export async function handleBrowserGatewayRequest({
         }),
       );
       assertRequesterCurrent();
-      const login =
-        panelSessionKey && !nodeRoute ? browserLoginForSession(panelSessionKey) : undefined;
+      const login = panelSessionKey ? browserLoginForSession(panelSessionKey) : undefined;
       const reservedTargetId =
-        login && !login.closed && normalizeOptionalLowercaseString(login.tab.profile) === profile
+        !nodeRoute &&
+        login &&
+        !login.closed &&
+        normalizeOptionalLowercaseString(login.tab.profile) === profile
           ? login.tab.targetId
           : undefined;
       const referenced = new Set(
@@ -272,6 +274,7 @@ export async function handleBrowserGatewayRequest({
       );
       return {
         ...responseRecord,
+        ...(responseRecord.running === false && login && { loginPending: true }),
         tabs: tabs
           .filter(
             (tab) =>

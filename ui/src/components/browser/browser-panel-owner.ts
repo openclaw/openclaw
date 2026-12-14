@@ -224,7 +224,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
         if (active || host.sessionKey) {
-          control.probe(client, Boolean(host.sessionKey && !host.dashboardTarget));
+          control.probe(client, host.sessionKey && !host.dashboardTarget ? "refresh" : "cached");
         }
         panel.setState(
           "tabs",
@@ -599,7 +599,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (reopen) {
           control.invalidateProbe();
         }
-        control.probe(client, true);
+        control.probe(client, panel.running === false ? "login" : "refresh");
       }
     },
 
@@ -684,12 +684,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           return;
         }
       }
+      const epoch = operations.epoch;
       const sending = { ...login, sending: true };
       panel.setState("login", sending);
       panel.setState("errorText", null);
       try {
         await finishBrowserLogin(client, login.id, cancel);
-        if (panel.login === sending) {
+        if (panel.login === sending || (!panel.login && operations.isLive(epoch, client))) {
           panel.setState("login", null);
           panel.setState(
             "noticeText",

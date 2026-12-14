@@ -239,6 +239,7 @@ export async function listBrowserTabs(client: BrowserRequestClient, prepared?: P
     : [];
   return {
     running: result?.running === true,
+    loginPending: result?.loginPending === true,
     tabs,
     canAutoResizeViewport: result?.canAutoResizeViewport === true,
   };

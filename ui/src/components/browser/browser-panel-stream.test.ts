@@ -497,34 +497,48 @@ describe("Browser panel streaming", () => {
     },
   );
 
-  it("shows the login request on the working tab and sends one handback without taking control", async () => {
-    const handback = createDeferred<{ ok: true }>();
-    const login = {
-      id: "request",
-      tab: { target: "host", profile: "openclaw", targetId: "raw-tab-a" },
-    };
-    const { controller, host, calls } = setup(async (request) => {
-      if (request.path === "/control") {
-        return { available: true, controlled: false, byYou: false, login };
+  it.each(["accepted", "lost reply"])(
+    "sends one handback without taking control (%s)",
+    async (outcome) => {
+      const handback = createDeferred<{ ok: true }>();
+      const login = {
+        id: "request",
+        tab: { target: "host", profile: "openclaw", targetId: "raw-tab-a" },
+      };
+      const { controller, host, calls } = setup(async (request) => {
+        if (request.path === "/control") {
+          return { available: true, controlled: false, byYou: false, login };
+        }
+        return request.path === "/login" ? handback.promise : undefined;
+      });
+      host.sessionKey = "agent:main:chat";
+      controller.checkLogin();
+      await vi.advanceTimersByTimeAsync(0);
+      await receive(sockets.at(-1)!, screencastFrame());
+      expect(controller.login).toMatchObject(login);
+      expect(controller.controlling).toBe(false);
+      const sending = controller.finishLogin(false);
+      await controller.finishLogin(false);
+      expect(calls("/login").map(([, request]) => request)).toMatchObject([
+        { method: "POST", body: { id: login.id } },
+      ]);
+      controller.handleGatewayEvent({
+        type: "event",
+        event: "plugin.browser.login_ended",
+        payload: login.id,
+      });
+      expect(controller.login).toBeNull();
+      if (outcome === "lost reply") {
+        handback.reject(new Error("reply lost"));
+      } else {
+        handback.resolve({ ok: true });
       }
-      return request.path === "/login" ? handback.promise : undefined;
-    });
-    host.sessionKey = "agent:main:chat";
-    controller.checkLogin();
-    await vi.advanceTimersByTimeAsync(0);
-    await receive(sockets.at(-1)!, screencastFrame());
-    expect(controller.login).toMatchObject(login);
-    expect(controller.controlling).toBe(false);
-    const sending = controller.finishLogin(false);
-    await controller.finishLogin(false);
-    expect(calls("/login").map(([, request]) => request)).toMatchObject([
-      { method: "POST", body: { id: login.id } },
-    ]);
-    handback.resolve({ ok: true });
-    await sending;
-    expect(controller.login).toBeNull();
-    expect(controller.view?.targetId).toBe("tab-a");
-  });
+      await sending;
+      expect(controller.errorText).toBeNull();
+      expect(controller.login).toBeNull();
+      expect(controller.view?.targetId).toBe("tab-a");
+    },
+  );
 
   it("discovers host sign-in while the selected browser node is offline", async () => {
     const { controller, host } = setup(async (request) => {
@@ -617,6 +631,83 @@ describe("Browser panel streaming", () => {
     await flush();
     expect(controller.login).toBeNull();
     expect(controller.activeTargetId).toBe("tab-a");
+  });
+
+  it("ignores a sign-in ended during a delayed control release check", async () => {
+    const status = createDeferred<unknown>();
+    const { controller, host } = setup(async ({ path, method }) => {
+      if (path === "/control") {
+        return method === "POST"
+          ? { available: true, controlled: true, byYou: true }
+          : status.promise;
+      }
+      if (path === "/login") {
+        return { login: null };
+      }
+      return undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    controller.toggleControl();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.controlling).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    controller.handleGatewayEvent({
+      type: "event",
+      event: "plugin.browser.login_ended",
+      payload: "done",
+    });
+    status.resolve({
+      available: true,
+      controlled: false,
+      byYou: false,
+      login: { id: "done", tab: otherRoute },
+    });
+    await flush();
+    expect(controller.controlling).toBe(false);
+    expect(controller.login).toBeNull();
+  });
+
+  it("ignores a pending cancellation completed before its reply", async () => {
+    const status = createDeferred<unknown>();
+    const { controller, host, calls } = setup(async ({ path }) =>
+      path === "/control" ? status.promise : undefined,
+    );
+    host.sessionKey = "agent:main:chat";
+    controller.checkLogin();
+    controller.handleGatewayEvent({
+      type: "event",
+      event: "plugin.browser.login_ended",
+      payload: "closed",
+    });
+    status.resolve({
+      available: true,
+      controlled: false,
+      byYou: false,
+      pendingCancellationId: "closed",
+    });
+    await flush();
+    expect(calls("/login")).toHaveLength(0);
+  });
+
+  it("retries pending cancellation when a preferred browser is stopped", async () => {
+    const { controller, host, calls } = setup(async ({ path, method }) => {
+      if (path === "/tabs") {
+        return { running: false, tabs: [], loginPending: true };
+      }
+      if (path === "/login" && method === "GET") {
+        return { pendingCancellationId: "closed" };
+      }
+      return undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    await controller.selectTab(otherRoute.targetId, otherRoute, { focusBrowserTab: false });
+    await flush();
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([
+      { method: "GET" },
+      { method: "DELETE", body: { id: "closed" } },
+    ]);
+    expect(calls("/start")).toHaveLength(0);
+    expect(calls("/control")).toHaveLength(0);
   });
 
   it("retries a closed sign-in cancellation without starting Chrome", async () => {
