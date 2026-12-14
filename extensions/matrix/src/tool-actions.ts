@@ -262,6 +262,12 @@ export async function handleMatrixAction(
     const roomId = readRoomId(params);
     const before = readStringParam(params, "before");
     const after = readStringParam(params, "after");
+    const pageToken = readStringParam(params, "pageToken");
+    if (pageToken) {
+      throw new Error(
+        "Matrix read does not support pageToken. Pass nextBatch back to the same before or after parameter you used, or prevBatch to page the other way.",
+      );
+    }
     const threadId = readStringParam(params, "threadId");
     const messageId = readStringParam(params, "messageId");
     const { withReadTarget } = prepareAction("messages");

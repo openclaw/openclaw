@@ -243,6 +243,18 @@ describe("Matrix public message actions", () => {
     },
   );
 
+  it.each([
+    ["pageToken", { pageToken: "next-batch" }],
+    ["page_token alias", { page_token: "next-batch" }],
+  ])("rejects %s instead of silently rereading the first Matrix page", async (_label, params) => {
+    await expectError(
+      runScoped("read", { roomId, ...params }),
+      "Matrix read does not support pageToken.",
+    );
+    expect(mocks.withAuthorizedMatrixReadTarget).not.toHaveBeenCalled();
+    expect(mocks.readMatrixMessages).not.toHaveBeenCalled();
+  });
+
   it("does not fall back to history when the exact event cannot be summarized", async () => {
     mocks.readMatrixMessage.mockRejectedValueOnce(
       new Error("Matrix message $missing was not found in room !room:example."),
