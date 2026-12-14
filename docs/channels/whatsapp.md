@@ -439,7 +439,7 @@ A liveness check sent to your own number can therefore become agent input with `
 <AccordionGroup>
   <Accordion title="Text chunking">
     - default chunk limit: `channels.whatsapp.textChunkLimit = 4000`
-    - Markdown is converted before chunks are sent, preserving styles across message boundaries and counting WhatsApp formatting markers toward the limit
+    - OpenClaw converts Markdown before sending, preserves styles and code whitespace across message boundaries, and counts WhatsApp formatting markers toward the limit.
     - Markdown table rendering mode: `channels.whatsapp.markdown.tables = "off" | "bullets" | "code"` (default `bullets`); `"block"` falls back to `"code"` because WhatsApp has no native block tables. Per-account override: `channels.whatsapp.accounts.<id>.markdown.tables`
     - `channels.whatsapp.streaming.chunkMode = "length" | "newline"`; `newline` prefers paragraph boundaries (blank lines), then falls back to length-safe chunking
 

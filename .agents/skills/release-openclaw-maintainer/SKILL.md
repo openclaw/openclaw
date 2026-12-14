@@ -85,8 +85,10 @@ main intake window before freeze.
 
 Once publication is authorized, approve every pending release environment gate
 as soon as it appears (`pnpm release:approve` or the `pending_deployments` API).
-The only exception is a fast-track publish run's initial `npm-release` gate:
-a human release manager approves it.
+Only the initial `npm-release` gate on the core publisher authorizing fast-track
+publication requires a human release manager. An eligible release-manager bot
+such as `tideclaw-bot` can approve other eligible gates, including the detached ClawHub
+publisher's own gate, even when it carries the same fast-track request.
 
 ## Release-agent decisions
 

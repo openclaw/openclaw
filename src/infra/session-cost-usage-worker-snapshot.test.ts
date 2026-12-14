@@ -56,6 +56,7 @@ vi.mock("./session-cost-usage-refresh-inputs.worker.js", () => ({
         mtimeMs: file.mtimeMs,
         generation: file.generation ?? null,
       })),
+    readLiveForks: async (markers: readonly unknown[]) => markers.map(() => false),
   }),
   usageRefreshInputs: vi.fn(),
 }));
@@ -217,13 +218,40 @@ function execute(
   );
 }
 
+it("identifies a transcript deleted after full refresh selection", async () => {
+  const file = path.join(tempDirs.make("usage-disappeared-"), "gone.jsonl");
+  fs.writeFileSync(file, "{}\n");
+  const corrupt = path.join(path.dirname(file), "bad.jsonl.zst");
+  fs.writeFileSync(corrupt, "invalid");
+  const bad = { ...reportFile(corrupt, 2), stats: fs.statSync(corrupt) };
+  fixture.inventory.mockResolvedValue([bad, reportFile(file, 1)]);
+  const db = cacheDatabase();
+  borrowDatabase(db);
+  try {
+    const result = await execute({ kind: "refresh", pricingFingerprint }, async (request) => {
+      if (isRecord(request) && request.kind === "refresh-session" && fs.existsSync(file)) {
+        fs.unlinkSync(file);
+      }
+      return { input: undefined, consumed() {} };
+    });
+    expect(result).toMatchObject({
+      unreadableFiles: [{ sessionFile: corrupt }],
+      disappearedDuringScan: [file],
+    });
+  } finally {
+    db.close();
+  }
+});
+
 it.for([
-  { selected: false, scanMs: 11_000 },
-  { selected: true, scanMs: 11_000 },
-  { selected: true, scanMs: 0 },
+  { selected: false, scanMs: 11_000, loss: "none" },
+  { selected: false, scanMs: 11_000, loss: "scan" },
+  { selected: false, scanMs: 0, loss: "checkpoint" },
+  { selected: true, scanMs: 11_000, loss: "none" },
+  { selected: true, scanMs: 0, loss: "none" },
 ])(
-  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms)",
-  async ({ selected, scanMs }) => {
+  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms, loss: $loss)",
+  async ({ selected, scanMs, loss }) => {
     const root = tempDirs.make("usage-batch-quantum-");
     const entry = createUsageTranscriptEntry(7, { cost: 1 });
     Object.assign(entry.message.usage, { output: 3, totalTokens: 10 });
@@ -242,6 +270,16 @@ it.for([
         inode: stats.ino,
       };
     });
+    const open = fs.promises.open;
+    using _ =
+      loss === "checkpoint"
+        ? vi.spyOn(fs.promises, "open").mockImplementation((file, ...args) => {
+            if (file === files[0]!.filePath) {
+              fs.unlinkSync(file);
+            }
+            return open(file, ...args);
+          })
+        : undefined;
     fixture.inventory.mockResolvedValue(files);
     const requested = [
       files[0]!,
@@ -274,6 +312,9 @@ it.for([
             }
             output = true;
           } else if (isRecord(value) && value.kind === "refresh-session") {
+            if (loss === "scan" && now === 0) {
+              fs.unlinkSync(files[0]!.filePath);
+            }
             now += scanMs;
           } else if (isRecord(value) && value.kind === "pricing" && Array.isArray(value.input)) {
             output = value.input.map(() => undefined);
@@ -281,11 +322,14 @@ it.for([
           return { input: output, consumed() {} };
         },
       );
-      expect(batches).toEqual(scanMs ? [1] : [2]);
-      expect(written).toEqual((scanMs ? files.slice(0, 1) : files).map((file) => file.filePath));
+      expect(now).toBe(scanMs);
+      const committed = files.slice(loss === "none" ? 0 : 1, scanMs ? 1 : 2);
+      expect(batches).toEqual(committed.length ? [committed.length] : []);
+      expect(written).toEqual(committed.map((file) => file.filePath));
       expect(result).toEqual({
         kind: "refresh",
-        changed: true,
+        changed: committed.length > 0,
+        ...(loss !== "none" ? { disappearedDuringScan: [files[0]!.sourcePath] } : {}),
         ...(scanMs
           ? {
               remainingFiles: (selected ? requested.slice(1) : files.slice(1)).map((file) => ({

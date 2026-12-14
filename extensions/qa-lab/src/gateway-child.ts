@@ -248,10 +248,9 @@ async function startOwnedGatewayChild(
       ? (options?: { deadlineMs?: number }) =>
           requireRpcClient().request("qa-lab.update.trial", {}, options)
       : undefined,
-    cliCommand:
-      params.command && !params.command.processBoundary
-        ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
-        : undefined,
+    cliCommand: params.command
+      ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
+      : undefined,
     logs,
     ...createQaGatewayChildLogAccess(output),
     runCli(args: readonly string[]) {

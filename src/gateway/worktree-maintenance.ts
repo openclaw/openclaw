@@ -43,7 +43,7 @@ import { sweepLocalWorkspaceManifests } from "./worker-environments/local-worksp
 
 type MaintenanceRequest = { jobId?: string; retryDeferred?: boolean };
 type MaintenanceOwner = {
-  request: (options?: MaintenanceRequest) => ManagedWorktreeGcReceipt;
+  request: (options?: MaintenanceRequest & { automatic?: boolean }) => ManagedWorktreeGcReceipt;
   notifyArchive: () => boolean;
   stop: () => Promise<void>;
 };
@@ -203,7 +203,7 @@ export function startWorktreeMaintenance(params: {
   });
   const owner: MaintenanceOwner = {
     request: (options = {}) => {
-      const { jobId, retryDeferred } = options;
+      const { jobId, retryDeferred, automatic } = options;
       assertActive();
       if (jobId) {
         if (!receipt || receipt.jobId !== jobId) {
@@ -329,6 +329,7 @@ export function startWorktreeMaintenance(params: {
                 const result = await managedWorktrees.gc({
                   ...createManagedWorktreeOwnerPolicy(config),
                   retryDeferred,
+                  automatic,
                   signal: scheduler.signal,
                   commitGuard: assertCurrent,
                   beforeRemoval: async (record) => {
@@ -389,7 +390,7 @@ export function startWorktreeMaintenance(params: {
                 current.completedAt = scheduler.now();
                 if (sweepPending && !suspension.signal.aborted && isActive()) {
                   sweepPending = false;
-                  owner.request();
+                  owner.request({ automatic: true });
                 }
               });
           },
@@ -404,7 +405,7 @@ export function startWorktreeMaintenance(params: {
       if (receipt?.state === "running") {
         sweepPending = true;
       } else {
-        owner.request();
+        owner.request({ automatic: true });
       }
       return true;
     },
@@ -461,6 +462,7 @@ export function startWorktreeMaintenance(params: {
             signal: scheduler.signal,
             commitGuard: assertActive,
             checkBacklog: true,
+            automatic: true,
           });
         },
         "runtime:worktree-git-maintenance",
@@ -477,7 +479,7 @@ export function startWorktreeMaintenance(params: {
     run: () => {
       if (!isGatewayWorkAdmissionClosed()) {
         manifestSweepPending = true;
-        owner.request();
+        owner.request({ automatic: true });
       }
     },
   });
@@ -492,7 +494,7 @@ export function requestGatewayWorktreeMaintenance(
   if (!owner) {
     throw new Error("Worktree maintenance is not running; wait for Gateway startup to finish");
   }
-  return owner.request(options);
+  return owner.request({ jobId: options.jobId, retryDeferred: options.retryDeferred });
 }
 
 export function notifyGatewayWorktreeArchive(getRuntimeConfig: () => OpenClawConfig): void {

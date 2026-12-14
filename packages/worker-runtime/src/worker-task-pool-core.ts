@@ -430,7 +430,11 @@ export class WorkerTaskPoolCore<Input, Output> {
         prepareWorkerTaskInput(
           task,
           (input) => {
-            task.diagnosticLabel = this.host.describeTask?.(this.options.workerUrl, input);
+            task.diagnosticLabel = this.host.describeTask?.(
+              this.options.workerUrl,
+              input,
+              task.options.diagnosticOperation,
+            );
             sendWorkerTaskInput({
               slot,
               task,

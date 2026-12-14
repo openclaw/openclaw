@@ -96,6 +96,8 @@ export async function irohRepository(
   }
   await fs.writeFile(path.join(source, "next-release.txt"), "target\n");
   const sha = await publish("prepare a successor release");
+  // Target resolution fetches the selected commit before preparation runs.
+  await git(checkout, "fetch", "origin");
   if (opts.checkoutDrift === "pulled") {
     await git(checkout, "pull", "--ff-only");
   } else if (opts.checkoutDrift === "dirty") {

@@ -2,7 +2,15 @@
 // implements only the CLI/service boundary; no host service is installed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -48,7 +56,8 @@ if (args[0] === "setup" && args[1] === "--terminal-path") {
     "gateway", "install", "--force", "--json", "--runtime", "bun", "--runtime-path",
     process.execPath, "--expected-runtime-pin", JSON.stringify(expectedPin), "--port", String(port),
   ]);
-  assert.ok(process.execPath.startsWith(path.join(prefix, "tools/desktop-runtime/")));
+  // Admitted runtime paths are canonical, e.g. /var/home/<user> when /home is a link.
+  assert.ok(process.execPath.startsWith(path.join(realpathSync(prefix), "tools/desktop-runtime/")));
   const manifest = JSON.parse(readFileSync(path.join(path.dirname(process.execPath), "../manifest.json")));
   assert.equal(spawnSync(process.execPath, ["--revision"], { encoding: "utf8" }).stdout.trim(), manifest.revision);
   appendFileSync("fixture-runtime-install-attempts", "install\n");
