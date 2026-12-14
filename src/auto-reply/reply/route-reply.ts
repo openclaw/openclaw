@@ -390,17 +390,26 @@ async function routeReplyOperation(
         if (
           embedded.pages &&
           !pages?.includes("unknown") &&
-          embedded.pages.join("") + tail.trimStart() === embedded.rest
+          embedded.pages.join("") === embedded.rest
         ) {
-          remainder = (
-            (prefixHere ? "" : embedded.prefix) +
-            embedded.pages.filter((_, i) => !pageHere[i]).join("") +
-            (pageHere.at(-1) ? tail : tail.trimStart())
-          ).trim();
+          let missing = prefixHere ? "" : embedded.prefix;
+          let gap = "";
+          for (const [i, chunk] of [...embedded.pages, tail].entries()) {
+            if (pageHere[i]) {
+              gap ||= chunk.match(/^\s+|\s+$/u)?.[0] ?? "";
+            } else if (chunk) {
+              if (gap && !/\s$/u.test(missing) && !/^\s/u.test(chunk)) {
+                missing += gap;
+              }
+              missing += chunk;
+              gap = "";
+            }
+          }
+          remainder = missing.trim();
         } else if (!prefixHere && captionRoute && !evidence.caption) {
           remainder = embedded.prefix.trimEnd();
         } else if (prefixHere && embedded.prefix && !captionRoute) {
-          remainder = embedded.rest;
+          remainder = embedded.rest + tail;
         }
       }
       params.onFinalDelivery({
@@ -412,7 +421,14 @@ async function routeReplyOperation(
       return;
     }
     const route = evidence ? placed(evidence.placement) : receiptRoute(receipt);
-    if (route) {
+    if (evidence?.textOnly && evidence.captionRemainder) {
+      params.onFinalDelivery({
+        status: "pending",
+        route: intended,
+        mediaRoutes: [],
+        captionRemainder: route ? evidence.captionRemainder : evidence.textOnly,
+      });
+    } else if (route) {
       params.onFinalDelivery({ status, route, ...(evidence?.textOnly ? { mediaRoutes: [] } : {}) });
     }
   };

@@ -14,7 +14,7 @@ export type RoutedDeliveryEvidence = {
   placement: DeliveryPlacementEvidence;
   media?: readonly MediaSendResult[];
   files?: readonly string[];
-  textOnly?: boolean;
+  textOnly?: string;
   caption?: "missing" | "rejected";
   captionPages?: readonly (DeliveryPlacementEvidence | "unknown")[];
   captionRemainder?: string;

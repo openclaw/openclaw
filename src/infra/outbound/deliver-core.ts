@@ -297,6 +297,7 @@ export async function deliverOutboundPayloadsCore(
     sendHandler: ChannelHandler,
     text: string,
     overrides: OutboundMessageSendOverrides,
+    onChunk?: (chunk: string) => void,
   ) => {
     const units = planOutboundTextMessageUnits({
       text,
@@ -312,9 +313,12 @@ export async function deliverOutboundPayloadsCore(
     for (const unit of units) {
       throwIfAborted(abortSignal);
       const resultIndex = results.length;
-      await recordIdentifiedDeliveryResult(
+      const accepted = await recordIdentifiedDeliveryResult(
         await sendHandler.sendText(unit.text, withPreparedTarget(unit.overrides)),
       );
+      if (accepted) {
+        onChunk?.(unit.text);
+      }
       adoptSuccessfulResultsSince(resultIndex);
     }
   };
@@ -366,7 +370,8 @@ export async function deliverOutboundPayloadsCore(
     let payloadSummary = buildPayloadSummary(payload);
     const originalMediaCount = preparedEntry.preparedMediaCount;
     let mediaResults: MediaSendResult[] | undefined;
-    let textOnly = false;
+    let textOnly: string | undefined;
+    let confirmedFallback: RoutedDeliveryEvidence["placement"] | undefined;
     let caption: "missing" | "rejected" | undefined;
     let captionRemainder: string | undefined;
     let embeddedCaption: RoutedDeliveryEvidence["embeddedCaption"];
@@ -384,12 +389,14 @@ export async function deliverOutboundPayloadsCore(
         (outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity")
       ) {
         mediaResultsByOutcome.set(recordedOutcome, {
-          placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
+          placement:
+            (caption === "missing" ? confirmedFallback : undefined) ??
+            payloadEvidence.placement.snapshot(preparedTarget.threadId),
           media: mediaResults,
           files: payloadSummary.mediaUrls,
           textOnly,
           caption,
-          captionRemainder,
+          captionRemainder: textOnly && caption !== "missing" ? undefined : captionRemainder,
           captionPages,
           embeddedCaption,
         });
@@ -571,8 +578,17 @@ export async function deliverOutboundPayloadsCore(
             "Plugin outbound adapter does not implement sendMedia or sendFormattedMedia and no text fallback is available for media payload",
           );
         }
-        textOnly = true;
-        await sendTextChunks(deliveryHandler, fallbackText, sendOverrides);
+        textOnly = fallbackText;
+        let rest: string | undefined = fallbackText;
+        await sendTextChunks(deliveryHandler, fallbackText, sendOverrides, (chunk) => {
+          const source: string | undefined = rest?.startsWith(chunk) ? rest : rest?.trimStart();
+          rest = source?.startsWith(chunk) ? source.slice(chunk.length) : undefined;
+          captionRemainder = rest?.trimStart() ?? fallbackText;
+          confirmedFallback = payloadEvidence.placement.snapshot(preparedTarget.threadId);
+        });
+        if (payloadEvidence.suppressionReason === "adapter_returned_no_send") {
+          caption = "missing";
+        }
         deliveredPayload = { text: fallbackText };
         deliveredSummary = { ...payloadSummary, text: fallbackText, mediaUrls: [] };
       } else {
@@ -710,6 +726,9 @@ export async function deliverOutboundPayloadsCore(
       }
       const stage = err instanceof OutboundDeliveryQueueStartError ? "queue" : "platform_send";
       const failedPayloadResults = results.slice(payloadResultStartIndex);
+      if (textOnly && captionRemainder && isRetryableDeliveryNotSentError(err)) {
+        caption = "missing";
+      }
       let acceptedByReceipt = false;
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (isChannelPartialDeliveryError(err) && payloadSummary.mediaUrls.length) {
@@ -748,7 +767,7 @@ export async function deliverOutboundPayloadsCore(
               mediaProgress,
               fileCount: payloadSummary.mediaUrls.length,
               priorMedia: mediaResults,
-              caption: payloadSummary.text,
+              caption: captionRemainder ? content : payloadSummary.text,
             });
             if (resolved) {
               if (permanent && accepted + replaced === attempted) {
