@@ -346,6 +346,10 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
       legacyMetadata,
   );
   await write(path.join(home, "clawdbot/package.json"), '{"name":"clawdbot"}');
+  await writeCommand(
+    "shell-cd",
+    "/bin/sh -c 'cd %h/current/openclaw && exec node dist/entry.js gateway'\nWorkingDirectory=%h/clawdbot",
+  );
   await fs.mkdir(path.join(home, "apps"));
   await fs.symlink(path.join(home, "clawdbot"), path.join(home, "apps/openclaw"), "junction");
   await writeCommand(

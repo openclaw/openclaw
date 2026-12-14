@@ -58,6 +58,7 @@ export function classifyGatewayCommand(
   const compound = hasTopLevelShellControlOperator(command);
   const stages = compound ? splitTopLevelStages(command) : [command];
   let result: GatewayCommand = "unknown";
+  let cwd = workingDirectory;
   for (const [index, stage] of stages.entries()) {
     const inner = splitShellArgs(stage);
     if (!inner) {
@@ -66,11 +67,12 @@ export function classifyGatewayCommand(
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
     }
-    const job = classifyGatewayArgv(
-      resolveCarrierCommandArgv(inner) ?? inner,
-      workingDirectory,
-      environment,
-    );
+    const argv = resolveCarrierCommandArgv(inner) ?? inner;
+    if (argv[0] === "cd" || argv[0] === "pushd" || argv[0] === "popd" || argv[0] === "chdir") {
+      cwd = undefined;
+      continue;
+    }
+    const job = classifyGatewayArgv(argv, cwd, environment);
     if (!compound || (typeof job === "object" && job.marker === "openclaw")) {
       return job;
     }
