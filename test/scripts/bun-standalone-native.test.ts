@@ -1230,7 +1230,6 @@ console.log("full-ws loaded without node_modules");
       require: createRequire(filename),
       exports: {},
     });
-    // Adapter discovery can cache resolutions; a fresh process proves the pruned image has no fallback.
     const untransformed = spawnSync(
       process.execPath,
       [

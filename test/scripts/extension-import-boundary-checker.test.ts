@@ -59,7 +59,6 @@ describe("extension import boundary checker", () => {
       "utf8",
     );
 
-    // Match CI ordering: the build materializes its declared bundle before source guards run.
     writeFileSync(generatedPath, "/".repeat(oversizedBytes), "utf8");
     const generatedSources = new Set(
       listGeneratedExtensionAssetSources({ rootDir: root }).map((source) =>

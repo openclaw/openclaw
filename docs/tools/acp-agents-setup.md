@@ -224,6 +224,18 @@ image prompts over ACP; otherwise OpenClaw saves the image and sends its path.
 OpenClaw uses the context window the agent reports during a turn for that chat's
 usage and compaction; a configured model context limit still takes precedence.
 
+When a native agent starts fresh or missed turns that ran elsewhere, OpenClaw
+sends that earlier conversation as readable text ahead of the new message. It
+leaves out thinking and signatures and shortens long tool output. The history
+fits in what the model's context window leaves after the instructions and the
+new message. A compaction summary comes first, followed by the newest turns.
+When there is room, a short note marks anything left out. Google Antigravity
+also caps prompt text near 192 KB, so OpenClaw shortens history to keep
+Antigravity prompt text within 160 KiB. The instructions and the new message are
+always sent whole, even when they alone exceed that limit or the context window;
+the history is then left out. Internal continuations, plugin refreshes and
+retries of the current turn keep their existing delivery.
+
 Installed native agents keep their own sign-in. During discovery, `/models` can
 report **Checking native agent** without requiring an OpenClaw API key. If
 availability is unconfirmed, check the native app on the Gateway host and run
@@ -261,7 +273,9 @@ Enabling a native app does not sign you in to that app.
 
 In a **Full access** chat, including a chat that runs with Full access through
 remembered consent, OpenClaw approves the agent's ACP tool permission requests
-without an approval prompt. Remembered consent also covers the owner's
+without an approval prompt. When the agent's tool restrictions keep it in a contained workspace,
+OpenClaw still approves calls to its own `openclaw` MCP tools, matched by
+exact tool name, and denies the agent's native tools. Remembered consent also covers the owner's
 scheduled automations on that agent, unless the automation limits its tools.
 A request still becomes an OpenClaw approval when
 the chat runs without Full access, or when the turn tightens exec with
@@ -525,13 +539,24 @@ openclaw config set plugins.entries.acpx.config.pluginToolsMcpBridge true
 
 What this does:
 
-- Injects a built-in MCP server named `openclaw-plugin-tools` into ACPX session
-  bootstrap.
+- Gives each ACPX turn an MCP server named `openclaw-plugin-tools`.
 - Exposes plugin tools already registered by installed and enabled OpenClaw
-  plugins.
-- Passes the active ACP session identity to plugin tool factories, so
-  agent-scoped tools stay in that agent's namespace.
+  plugins, limited to the tools that agent's tool policy allows (profile,
+  `alsoAllow`, and denies all apply).
+- Runs each call inside the Gateway under that turn's authority, the same way
+  the agent's own turns run tools. Knowledge reads work for an agent that
+  belongs to the store; the server stops working when the turn ends.
 - Keeps the feature explicit and default-off.
+
+How the agent reaches the server:
+
+- Agents that support HTTP MCP connect to the Gateway directly.
+- Other agents get a small stdio process that forwards to the same per-turn
+  server. It has no access of its own.
+- At the start of each turn the agent process restarts and reloads its
+  conversation (`session/load` or `session/resume`) so it receives that turn's
+  server. Agents that cannot reload a conversation get no OpenClaw tools.
+- A turn sent with `/acp steer` gets the tools but no memory access.
 
 Security and trust notes:
 
@@ -556,10 +581,25 @@ openclaw config set plugins.entries.acpx.config.openClawToolsMcpBridge true
 
 What this does:
 
-- Injects a built-in MCP server named `openclaw-tools` into ACPX session
-  bootstrap.
-- Exposes selected built-in OpenClaw tools. The initial server exposes `cron`.
+- Gives each ACPX turn an MCP server named `openclaw-tools`, reached the same
+  way as the plugin-tools server above.
+- Exposes selected built-in OpenClaw tools when the agent's tool policy allows
+  them. The server exposes the scheduler tool as `automations`; `cron` stays an
+  accepted alias in tool allow and deny lists and in calls.
+- Applies the session agent's tool profile and `tools.allow`/`tools.deny`
+  (global and per-agent). A denial added while the session runs blocks the
+  next call.
 - Keeps core-tool exposure explicit and default-off.
+
+With both settings on, the agent gets both servers, each with its own
+selection. With neither, ACPX starts no OpenClaw tool server.
+
+Owner-only tools such as `automations` run only for an owner. A message from a
+chat bound to the ACP session, or a plain `/acp steer` from that chat that lands
+on its bound session, counts as the owner when the chat's verified owner
+authority is the turn's own operator authority. `/acp steer --session`, and a
+plain `/acp steer` from a chat with no binding to the target session, never carry
+chat owner status, so owner-only calls there are refused.
 
 ### Runtime operation timeout configuration
 
@@ -693,9 +733,10 @@ for a non-read action shows an approval prompt with up to three choices:
 - **Always allow** runs it and skips the prompt for the same kind of action
   (for example any later shell command, not only this one) in this ACP chat
   only. The prompt states which kind it covers. Requests that carry an agent
-  security warning always prompt and do not offer this choice, and neither
-  does `/acp steer --session <target>`, because the target is another chat.
-  OpenClaw keeps
+  security warning always prompt and do not offer this choice. Neither does
+  `/acp steer --session <target>`, nor a plain `/acp steer` from a chat that is
+  not bound to the session it reaches, because the target is another chat;
+  those requests also ignore grants the bound chat already made. OpenClaw keeps
   that grant in Gateway memory for up to 30 minutes. It ends when the Gateway
   restarts or the ACP chat is reset, and the agent itself is only ever told
   "allow once".
