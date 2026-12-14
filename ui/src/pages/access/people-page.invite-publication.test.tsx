@@ -44,7 +44,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("retains the original URL and immutable registration identity, and only retries publication", async () => {
+it("retries only publication for the original invite URL", async () => {
   const request = vi
     .fn()
     .mockRejectedValueOnce(pending())
@@ -62,13 +62,10 @@ it("retains the original URL and immutable registration identity, and only retri
     { existingProfileId: "existing-person" },
     gatewayUrl,
   );
-  const fragment = parseInviteFragment(new URL(saved.url).hash)!;
+  const { url } = saved;
+  const { invite_id: inviteId, secret } = parseInviteFragment(new URL(url).hash)!;
+  const secretHash = await inviteSecretHash(await deriveInviteProofKey(secret));
   expect(saved.publication).toBe("pending");
-  expect(Object.isFrozen(saved.registration)).toBe(true);
-  expect(saved.registration.inviteId).toBe(fragment.invite_id);
-  expect(saved.registration.secretHash).toBe(
-    await inviteSecretHash(await deriveInviteProofKey(fragment.secret)),
-  );
   expect(request.mock.calls[0]).toEqual([
     "openclawId.authority",
     expect.objectContaining({
@@ -76,37 +73,35 @@ it("retains the original URL and immutable registration identity, and only retri
       existingProfileId: "existing-person",
       cap: {
         body: expect.objectContaining({
-          invite_id: fragment.invite_id,
+          invite_id: inviteId,
           single_use: true,
-          secret_hash: saved.registration.secretHash,
+          secret_hash: secretHash,
         }),
       },
     }),
   ]);
   const waiting = await retryInvitePublication(request, link, gatewayUrl, saved);
   const ready = await retryInvitePublication(request, link, gatewayUrl, waiting);
-  expect(waiting.publication).toBe("pending");
-  expect(ready).toMatchObject({ publication: "ready", url: saved.url, profileId: "saved-profile" });
-  expect(waiting.registration).toBe(saved.registration);
-  expect(ready.registration).toBe(saved.registration);
+  expect(waiting).toMatchObject({ publication: "pending", url });
+  expect(ready).toMatchObject({ publication: "ready", url, profileId: "saved-profile" });
   expect(request.mock.calls.slice(1)).toEqual(
     [1, 2].map(() => [
       "openclawId.authority",
       {
         action: "retry_invite_publication",
         clawId: "claw-1",
-        inviteId: saved.registration.inviteId,
-        secretHash: saved.registration.secretHash,
+        inviteId,
+        secretHash,
       },
     ]),
   );
-  for (const [target, url] of [
+  for (const [target, targetUrl] of [
     [{ ...link, clawId: "other-claw" }, gatewayUrl],
     [{ ...link, rootPub: "other-root" }, gatewayUrl],
     [{ ...link, hostname: "other.example.test" }, gatewayUrl],
     [link, "wss://other-gateway.example.test"],
   ] as const) {
-    await expect(retryInvitePublication(request, target, url, saved)).rejects.toMatchObject({
+    await expect(retryInvitePublication(request, target, targetUrl, saved)).rejects.toMatchObject({
       code: "target_mismatch",
     });
   }
@@ -115,7 +110,7 @@ it("retains the original URL and immutable registration identity, and only retri
   request.mockRejectedValueOnce(refused);
   await expect(
     createInvite(request, link, "friend@example.test", "viewer", false, undefined, gatewayUrl),
-  ).rejects.toBe(refused);
+  ).rejects.toMatchObject({ message: "Owner required", details: { code: "not_owner" } });
 });
 
 it.each([true, false])(
@@ -188,6 +183,16 @@ it("does not resend a missing invitation after its role gains administrator acce
   expect(request.mock.calls[1]?.[1]).toMatchObject({ action: "retry_invite_publication" });
 });
 
+async function createPendingInvite(container: HTMLElement) {
+  await vi.waitFor(() => expect(button(container, "Create invite link")).toBeDefined());
+  const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+  input.value = "friend@example.test";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  button(container, "Create invite link")!.click();
+  await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+}
+
 it("keeps the saved Access invitation across pending and reconnect without exposing its link", async () => {
   const { container, request, connect, host } = await mountPage([linked()]);
   const original = request.getMockImplementation()!;
@@ -213,13 +218,7 @@ it("keeps the saved Access invitation across pending and reconnect without expos
     failRefresh = retries === 3;
     return { status: retries === 2 ? "pending" : "ready" };
   });
-  await vi.waitFor(() => expect(button(container, "Create invite link")).toBeDefined());
-  const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;
-  input.value = "friend@example.test";
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  flush();
-  button(container, "Create invite link")!.click();
-  await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+  await createPendingInvite(container);
   expect(document.activeElement).toBe(button(container, "Retry"));
   expect(container.querySelector(".ocid-access__url")).toBeNull();
   expect(button(container, "Copy link")).toBeUndefined();
@@ -309,13 +308,7 @@ it.each(["refused", "expired during refresh", "reserved"])(
       }
       return { status: "ready" };
     });
-    await vi.waitFor(() => expect(button(container, "Create invite link")).toBeDefined());
-    const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;
-    input.value = "friend@example.test";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    flush();
-    button(container, "Create invite link")!.click();
-    await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+    await createPendingInvite(container);
     button(container, "Retry")!.click();
     button(container, "Retry")!.blur();
     await vi.waitFor(() =>

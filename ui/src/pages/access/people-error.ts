@@ -117,6 +117,15 @@ function diagnosticText(
   return safe.length > 1200 ? `${safe.slice(0, 1199)}…` : safe;
 }
 
+export function inviteGuidance(
+  publication: Exclude<InvitePublication, "ready">,
+  redact: (text: string) => string,
+): PeopleError {
+  const code =
+    publication === "pending" ? "invite_publication_pending" : "invite_registration_unconfirmed";
+  return { message: MESSAGES[code]!, diagnostic: diagnosticText(undefined, code, redact) };
+}
+
 export function peopleError(
   error: unknown,
   action: PeopleErrorAction,

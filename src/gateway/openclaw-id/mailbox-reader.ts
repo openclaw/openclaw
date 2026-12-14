@@ -167,7 +167,7 @@ export function startMailboxReader(params: {
     let needsSave = false;
     let retry = false;
     let complete = false;
-    nextBatch: while (!controller.signal.aborted) {
+    while (!controller.signal.aborted) {
       try {
         if (pendingAck) {
           const now = Date.now() / 1000;
@@ -239,6 +239,7 @@ export function startMailboxReader(params: {
         const after = pendingAck?.cursor ?? null;
         const prior = pendingAck?.incorrectEmail;
         const incorrectEmail = after !== null && prior ? [...prior] : [];
+        let deferred = false;
         for (const message of batch.messages) {
           if (controller.signal.aborted) {
             return;
@@ -249,12 +250,14 @@ export function startMailboxReader(params: {
             }
             continue;
           }
-          let deferred = false;
+          if (deferred && message.payload.kind !== "invite_redemption") {
+            break;
+          }
           await applyMailboxMessage(
             message,
             params.sink,
             async (result) => {
-              if (!result.ok) {
+              if (!result.ok && !deferred) {
                 if (
                   message.payload.kind === "invite_redemption" &&
                   result.code === "incorrect_email"
@@ -288,15 +291,15 @@ export function startMailboxReader(params: {
                     ),
                   );
               }
-              if (result.ok) {
+              if (result.ok && (!deferred || result.events.length > 0)) {
                 await params.onEffects(result.events);
               }
             },
             controller.signal,
           );
-          if (deferred) {
-            continue nextBatch;
-          }
+        }
+        if (deferred) {
+          continue;
         }
         if (batch.messages.length > 0) {
           complete = true;

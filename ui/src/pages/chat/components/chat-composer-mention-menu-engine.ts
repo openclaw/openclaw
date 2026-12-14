@@ -268,7 +268,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
   function inviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
     const target = draft.target;
     const source = owner.directory;
-    if (!target || !source?.inviteNew) {
+    if (!target || !source?.inviteContext) {
       return;
     }
     owner.close(draft);
@@ -277,7 +277,12 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
       const result = await requestPeople(email, source);
       return result.users.find((user) => user.profileId === profileId);
     };
-    void openMentionInviteDialog({ client: source.client, email: target.query, resolvePerson })
+    void openMentionInviteDialog({
+      context: source.inviteContext,
+      client: source.client,
+      email: target.query,
+      resolvePerson,
+    })
       .then((person) => {
         const textarea = host.getTextarea();
         if (!person || owner.directory !== source || !textarea) {

@@ -3,11 +3,14 @@ import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { createSignal, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { registerChatMentionInviteEnglish } from "../../i18n/locales/en-chat-mention-invite.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
+import { createAccessHost } from "../../pages/access/access-host.ts";
+import { roleText } from "../../pages/access/access-text.ts";
 import { createInviteLinkState } from "../../pages/access/invite-link.ts";
 import {
   createInvite,
@@ -16,9 +19,10 @@ import {
   type CreatedInvite,
 } from "../../pages/access/invites.ts";
 import { thisOwnerDevice } from "../../pages/access/owner-signing.ts";
-import { peopleError, type PeopleError } from "../../pages/access/people-error.ts";
+import { inviteGuidance, peopleError, type PeopleError } from "../../pages/access/people-error.ts";
 import { formatDay } from "../../pages/access/people-format.ts";
 import { OperationError } from "../../pages/access/people-operation-error.tsx";
+import { observePeople } from "../../pages/access/people-refresh.ts";
 import { administratorWarning, grantableRoles } from "../../pages/access/people-roles.ts";
 import { RolePicker } from "../../pages/access/role-picker.tsx";
 import type { Link, Role } from "../../pages/access/types.ts";
@@ -35,6 +39,7 @@ const sessionRoles = (roles: readonly Role[]) =>
   grantableRoles([...roles]).filter((role) => role.defined && role.sessions !== "none");
 
 export function showMentionInviteDialog(params: {
+  context: ApplicationContext;
   client: GatewayBrowserClient;
   email: string;
   resolvePerson: (email: string, profileId: string) => Promise<MentionPerson | undefined>;
@@ -80,38 +85,49 @@ export function showMentionInviteDialog(params: {
         roles()[0];
       const request = <T,>(method: string, body: Record<string, unknown> = {}) =>
         params.client.request<T>(method, body);
+      const host = createAccessHost(params.context, lifetime.signal);
+      const [readError, setReadError] = createSignal<PeopleError | null>(null);
+      let observer: ReturnType<typeof observePeople>;
       onSettled(() => {
-        void request<{ link: Link }>("openclawId.people").then(
-          async ({ link: next }) => {
+        observer = observePeople(host, async (isCurrent) => {
+          if (params.context.gateway.snapshot.client !== params.client) {
+            modal.finish(undefined);
+            return;
+          }
+          try {
+            const { link: next } = await request<{ link: Link }>("openclawId.people");
+            if (!isCurrent()) {
+              return;
+            }
+            if (latest(ownerBrowser) === null) {
+              const own = await thisOwnerDevice(next).catch(() => undefined);
+              if (!isCurrent()) {
+                return;
+              }
+              setOwnerBrowser(Boolean(own));
+              emailInput?.focus();
+            }
             setLink(next);
-            setOwnerBrowser(Boolean(await thisOwnerDevice(next).catch(() => undefined)));
-            emailInput?.focus();
-          },
-          (failure: unknown) => setError(peopleError(failure, "load", (text) => text)),
-        );
+            setReadError(null);
+          } catch (failure) {
+            if (isCurrent()) {
+              setReadError(peopleError(failure, latest(link) ? "refresh" : "load", host.redact));
+            }
+          }
+        });
+        return () => observer.dispose();
       });
       const existingMember = () => {
         const address = email().trim().toLowerCase();
         return link()?.members?.find((member) => member.email?.trim().toLowerCase() === address);
       };
-      const retainInvite = async (invite: CreatedInvite, current: Link) => {
+      const retainInvite = async (invite: CreatedInvite) => {
         if (modal.settled) {
           return;
         }
         let person: MentionPerson | undefined;
         if (invite.publication !== "ready") {
-          setError(
-            peopleError(
-              {
-                code:
-                  invite.publication === "pending"
-                    ? "invite_publication_pending"
-                    : "invite_registration_unconfirmed",
-              },
-              "update",
-              (text) => text,
-            ),
-          );
+          setError(inviteGuidance(invite.publication, (text) => text));
         } else {
           if (!invite.profileId) {
             throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
@@ -121,7 +137,6 @@ export function showMentionInviteDialog(params: {
             .catch(() => undefined);
         }
         if (!modal.settled) {
-          setLink(current);
           setCreated({ invite, person });
         }
       };
@@ -144,9 +159,9 @@ export function showMentionInviteDialog(params: {
         setError(null);
         try {
           const { link: current } = await request<{ link: Link }>("openclawId.people");
+          setLink(current);
           await retainInvite(
             await retryInvitePublication(request, current, params.client.gatewayUrl, invite),
-            current,
           );
         } catch (failure) {
           if (!modal.settled) {
@@ -174,6 +189,7 @@ export function showMentionInviteDialog(params: {
         setError(null);
         try {
           const { link: current } = await request<{ link: Link }>("openclawId.people");
+          setLink(current);
           await retainInvite(
             await createInvite(
               request,
@@ -184,7 +200,6 @@ export function showMentionInviteDialog(params: {
               { placeholder: true },
               params.client.gatewayUrl,
             ),
-            current,
           );
         } catch (failure) {
           if (failure instanceof RoleClassificationChangedError) {
@@ -206,6 +221,13 @@ export function showMentionInviteDialog(params: {
         >
           <div class="exec-approval-card chat-mention-invite__card">
             <h2 class="exec-approval-title">{t("chat.mentions.inviteTitle")}</h2>
+            <OperationError error={readError()}>
+              <Show when={link()}>
+                <button type="button" class="btn btn--sm" onClick={() => void observer.refresh()}>
+                  {roleText("updateList")}
+                </button>
+              </Show>
+            </OperationError>
             <Show
               when={created()}
               fallback={

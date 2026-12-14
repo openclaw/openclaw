@@ -6,6 +6,11 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { ensureOwnerDeviceSigner } from "../../lib/openclaw-id/device-key.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { renderedPickers } from "../../pages/access/role-picker.test-support.tsx";
+import { createContext, createSessions } from "../../test-helpers/app-sidebar.ts";
+import {
+  createApplicationGateway,
+  createApplicationGatewaySnapshot,
+} from "../../test-helpers/application-context-fixtures.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { showMentionInviteDialog } from "./mention-invite-dialog.tsx";
 
@@ -18,6 +23,21 @@ vi.mock("../../pages/access/invites.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../pages/access/invites.ts")>()),
   createInvite,
 }));
+
+const button = (label: string) =>
+  Array.from(document.querySelectorAll("button")).find(
+    (candidate) => candidate.textContent?.trim() === label,
+  );
+
+function invitation(client: GatewayBrowserClient) {
+  const source = createApplicationGateway(
+    createApplicationGatewaySnapshot({ client, phase: "connected" }),
+  );
+  return {
+    context: createContext(source.gateway, createSessions("main", [])),
+    publishEvent: source.publishEvent,
+  };
+}
 
 let endFeature = () => {};
 beforeEach(() => {
@@ -53,11 +73,12 @@ it("creates an administrator invite after confirmation and resolves the invitee"
   });
   const dana = { profileId: "placeholder-dana", displayName: "dana@example.test", online: false };
   const resolvePerson = vi.fn(async () => dana);
-  const done = showMentionInviteDialog({ client, email: "dana@example.test", resolvePerson });
-  const button = (label: string) =>
-    Array.from(document.querySelectorAll("button")).find(
-      (candidate) => candidate.textContent?.trim() === label,
-    );
+  const done = showMentionInviteDialog({
+    context: invitation(client).context,
+    client,
+    email: "dana@example.test",
+    resolvePerson,
+  });
   await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Invite as administrator")).toBeDefined());
@@ -94,16 +115,13 @@ it("defaults to a role that sees only the sessions it is invited into", async ()
   const client = { request: vi.fn(async () => ({ link })) } as unknown as GatewayBrowserClient;
   createInvite.mockResolvedValue({ email: "e@example.test", url: "u", expiresAt: 1 });
   void showMentionInviteDialog({
+    context: invitation(client).context,
     client,
     email: "e@example.test",
     resolvePerson: vi.fn(async () => undefined),
   });
-  const create = () =>
-    Array.from(document.querySelectorAll("button")).find(
-      (candidate) => candidate.textContent?.trim() === "Create invite link",
-    );
-  await vi.waitFor(() => expect(create()?.disabled).toBe(false));
-  create()!.click();
+  await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
+  button("Create invite link")!.click();
   await vi.waitFor(() => expect(createInvite).toHaveBeenCalled());
   expect(createInvite.mock.calls.at(-1)?.[3]).toBe("guest");
 });
@@ -131,14 +149,11 @@ it("asks before inviting an email that already belongs to a member", async () =>
   createInvite.mockReset();
   createInvite.mockResolvedValue({ email: "dana@example.test", url: "u", expiresAt: 1 });
   void showMentionInviteDialog({
+    context: invitation(client).context,
     client,
     email: "dana@example.test",
     resolvePerson: vi.fn(async () => undefined),
   });
-  const button = (label: string) =>
-    Array.from(document.querySelectorAll("button")).find(
-      (candidate) => candidate.textContent?.trim() === label,
-    );
   await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(document.body.textContent).toContain("Dana is already a member"));
@@ -160,6 +175,7 @@ it("offers only roles that can reach the mentioned session", async () => {
   };
   const client = { request: vi.fn(async () => ({ link })) } as unknown as GatewayBrowserClient;
   void showMentionInviteDialog({
+    context: invitation(client).context,
     client,
     email: "e@example.test",
     resolvePerson: vi.fn(async () => undefined),
@@ -169,7 +185,7 @@ it("offers only roles that can reach the mentioned session", async () => {
   );
 });
 
-it.each(["Mention them", "Close"])("recovers the same pending invite: %s", async (action) => {
+it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action) => {
   const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
   const link = {
     linked: true,
@@ -193,7 +209,7 @@ it.each(["Mention them", "Close"])("recovers the same pending invite: %s", async
         details: { code: "invite_publication_pending" },
       });
     }
-    return ++retries === 1
+    return action !== "Close" && ++retries === 1
       ? { status: "pending" }
       : { status: "ready", profileId: "placeholder-dana" };
   });
@@ -214,14 +230,39 @@ it.each(["Mention them", "Close"])("recovers the same pending invite: %s", async
   });
   const dana = { profileId: "placeholder-dana", displayName: "dana@example.test", online: false };
   const resolvePerson = vi.fn(async () => dana);
-  const done = showMentionInviteDialog({ client, email: "dana@example.test", resolvePerson });
-  const button = (label: string) =>
-    [...document.querySelectorAll("button")].find(
-      (candidate) => candidate.textContent?.trim() === label,
-    );
+  const { context, publishEvent } = invitation(client);
+  const done = showMentionInviteDialog({
+    context,
+    client,
+    email: "dana@example.test",
+    resolvePerson,
+  });
   await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
+  if (action === "Close") {
+    button("Retry")!.click();
+    const close = button("Close")!;
+    close.focus();
+    await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
+    expect(document.activeElement).toBe(close);
+    const copy = () => document.querySelector('button[aria-label="Copy link"]');
+    expect(copy()).not.toBeNull();
+    const reserved = {
+      ...link,
+      invites: [{ inviteId: authority[1]!.inviteId, status: "pending" }],
+    };
+    request.mockResolvedValueOnce({ link: reserved });
+    publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
+    await vi.waitFor(() => expect(copy()).toBeNull());
+    expect(document.querySelector(".ocid-access__url")).toBeNull();
+    expect(document.body.textContent).toContain("already in use");
+    expect(button("Mention them")).toBeDefined();
+    expect(document.activeElement).toBe(close);
+    close.click();
+    await expect(done).resolves.toBeUndefined();
+    return;
+  }
   expect(document.activeElement).toBe(button("Retry"));
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
   expect(button("Copy link")).toBeUndefined();
@@ -241,11 +282,8 @@ it.each(["Mention them", "Close"])("recovers the same pending invite: %s", async
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
   clock.mockReturnValue(new Date(2026, 11, 7, 12).getTime());
   button("Retry")!.click();
-  if (action === "Close") {
-    button("Close")!.focus();
-  }
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
-  expect(document.activeElement).toBe(button(action));
+  expect(document.activeElement).toBe(button("Mention them"));
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")?.textContent).toBe(
     savedUrl,
   );
@@ -271,6 +309,6 @@ it.each(["Mention them", "Close"])("recovers the same pending invite: %s", async
   expect(button("Close")).toBeDefined();
   expect(button("Mention them")).toBeDefined();
   expect(document.querySelector(".ocid-access__url")).toBeNull();
-  button(action)!.click();
-  await expect(done).resolves.toEqual(action === "Close" ? undefined : dana);
+  button("Mention them")!.click();
+  await expect(done).resolves.toEqual(dana);
 });

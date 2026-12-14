@@ -176,7 +176,15 @@ describe("mailbox reader callbacks", () => {
     expect(restored.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
   });
 
-  it.each(["wrong email", "missing email", "restart near capacity", "last receipt", "unknown"])(
+  const deliveries = [
+    "wrong email",
+    "missing email",
+    "restart near capacity",
+    "last receipt",
+    "overflow",
+    "unknown",
+  ];
+  it.each(deliveries)(
     "delivers the intended redemption while the preceding ACK fails: %s",
     async (scenario) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -193,6 +201,7 @@ describe("mailbox reader callbacks", () => {
         return { ...message, message_id: crypto.randomUUID().replaceAll("-", "") };
       };
       const unknown = scenario === "unknown";
+      const overflow = scenario === "overflow";
       const other: MailboxMessage = await mail(
         "other",
         unknown ? await ownerInvite(claw, { email: "other@example.test" }) : invite,
@@ -203,7 +212,8 @@ describe("mailbox reader callbacks", () => {
       }
       const intended = await mail("invited");
       const sink = createMailboxSink(claw.authority, claw.clawId);
-      const ids = other.from.email && !unknown ? [other.message_id] : [];
+      const full = unknown || overflow;
+      const ids = other.from.email && !full ? [other.message_id] : [];
       const later: MailboxMessage[] = [intended];
       if (restart) {
         const second = await ownerInvite(claw, { email: "second@example.test", expiresIn: 10 });
@@ -213,9 +223,9 @@ describe("mailbox reader callbacks", () => {
         );
         later.push(await mail("second", second));
       }
-      if (restart || scenario === "last receipt" || unknown) {
+      if (restart || scenario === "last receipt" || full) {
         later.unshift(other);
-        const count = unknown ? 100 : 99;
+        const count = full ? 100 : 99;
         ids.unshift(
           ...Array.from({ length: restart ? 98 : count }, (_, i) =>
             i.toString(16).padStart(32, "0"),
@@ -270,11 +280,12 @@ describe("mailbox reader callbacks", () => {
       failed = Promise.withResolvers<void>();
       await vi.advanceTimersByTimeAsync(5_000);
       await failed.promise;
-      expect(
-        claw.authority.current()?.authority?.invites[invite.inviteId]?.pending?.account_id,
-      ).toBe("invited");
+      const reservation = structuredClone(
+        claw.authority.current()?.authority?.invites[invite.inviteId],
+      );
+      expect(reservation?.pending?.account_id).toBe("invited");
       expect(claw.authority.current()?.discovery.mailbox_cursor).toBeNull();
-      expect(ackMail).toHaveBeenLastCalledWith(claw.clawId, "2", ids);
+      expect(ackMail).toHaveBeenLastCalledWith(claw.clawId, overflow ? "1" : "2", ids);
       if (!ids.length) {
         expect(sink.pendingAck).toBeUndefined();
       }
@@ -282,14 +293,22 @@ describe("mailbox reader callbacks", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       await saved.promise;
       expect(claw.authority.current()?.discovery.mailbox_cursor).toBe("2");
-      expect(onRefused).toHaveBeenCalledTimes(restart ? 0 : 1);
-      if (unknown) {
-        expect(onRefused).toHaveBeenCalledWith(
+      expect(ackMail).toHaveBeenLastCalledWith(claw.clawId, "2", ids);
+      expect(sink.pendingAck).toBeUndefined();
+      expect(claw.authority.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
+      if (restart) {
+        expect(onRefused).not.toHaveBeenCalled();
+      } else if (!overflow) {
+        const code = other.from.email ? "incorrect_email" : "audience_mismatch";
+        expect(onRefused).toHaveBeenCalledExactlyOnceWith(
           other,
-          expect.objectContaining({ code: "invite_unknown" }),
+          expect.objectContaining({ code: unknown ? "invite_unknown" : code }),
         );
       }
       expect(onEffects).toHaveBeenCalledTimes(restart ? 2 : 1);
+      expect(onEffects).toHaveBeenCalledWith([
+        { type: "notify_owners", event: "redemption_pending", ref: invite.inviteId },
+      ]);
     },
   );
 

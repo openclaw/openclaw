@@ -34,7 +34,7 @@ export function resolveNewSessionMentionDirectory(options: {
     client,
     inviteAccessAvailable:
       isGatewayMethodAdvertised(gateway.snapshot, "session.members.setAccess") === true,
-    inviteNew: canInviteNewFromMentions(options.context!),
+    inviteContext: canInviteNewFromMentions(options.context!) ? options.context : undefined,
     ownerKey: JSON.stringify([
       gateway.connectionRevision,
       client.recoveryScope,

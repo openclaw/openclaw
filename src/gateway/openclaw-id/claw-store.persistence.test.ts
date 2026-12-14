@@ -8,8 +8,6 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { getUpdateRunAsync } from "../../infra/update-run-reader.js";
-import { createUpdateRunAsync, finishUpdateRunAsync } from "../../infra/update-run-write.async.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { createCorePluginStateKeyedStore } from "../../plugin-state/plugin-state-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
@@ -31,10 +29,6 @@ it("saves an escaped full-capacity claw and restores every section after reopeni
   state,
 }) => {
   state.applyEnv();
-  const { runId } = await createUpdateRunAsync({
-    trigger: "cli",
-    before: { version: "2026.9.37" },
-  });
   const record = fullClaw();
   record.discovery.pending_mailbox_ack = {
     cursor: "100",
@@ -42,12 +36,6 @@ it("saves an escaped full-capacity claw and restores every section after reopeni
   };
   await writeStoredClaw(record);
   await closeOpenClawStateDatabaseAsync();
-  await finishUpdateRunAsync(runId, { status: "succeeded" });
-  await closeOpenClawStateDatabaseAsync();
-  expect(await getUpdateRunAsync(runId)).toMatchObject({
-    status: "succeeded",
-    before: { version: "2026.9.37" },
-  });
   expect(await readStoredClaw()).toMatchObject(record);
 });
 

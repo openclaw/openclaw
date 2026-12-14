@@ -22,6 +22,7 @@ import { NodeSection } from "./node-section.tsx";
 import { createNodeInvite, decideNodeInvite, removeNode } from "./nodes.ts";
 import { signMembershipChange, thisOwnerDevice } from "./owner-signing.ts";
 import {
+  inviteGuidance,
   peopleError,
   type PeopleError,
   type PeopleErrorAction,
@@ -259,21 +260,8 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
 
   const retainInvite = (invite: CreatedInvite) => {
     if (invite.publication !== "ready") {
-      motion.update(() =>
-        setError({
-          target: "invite",
-          ...peopleError(
-            {
-              code:
-                invite.publication === "pending"
-                  ? "invite_publication_pending"
-                  : "invite_registration_unconfirmed",
-            },
-            "update",
-            host.redact,
-          ),
-        }),
-      );
+      const guidance = inviteGuidance(invite.publication, host.redact);
+      motion.update(() => setError({ target: "invite", ...guidance }));
     }
     return invite;
   };
