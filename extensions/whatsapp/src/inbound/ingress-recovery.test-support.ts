@@ -30,10 +30,11 @@ export async function requeueWhatsAppQuestion(
     onlyBob: boolean;
     mapping?: "unchanged" | "removed" | "changed";
   },
+  remapForEdit = false,
 ) {
   const queue = createQueue(stateDir);
   const group = "123@g.us";
-  const authDir = policy?.mapping ? path.join(stateDir, "auth") : undefined;
+  const authDir = policy?.mapping || remapForEdit ? path.join(stateDir, "auth") : undefined;
   const mappingPath = authDir && path.join(authDir, "lid-mapping-999_reverse.json");
   if (mappingPath) {
     await fs.mkdir(authDir!, { recursive: true });
@@ -59,7 +60,7 @@ export async function requeueWhatsAppQuestion(
     if (restart && mappingPath) {
       if (policy?.mapping === "removed") {
         await fs.rm(mappingPath);
-      } else if (policy?.mapping === "changed") {
+      } else if (policy?.mapping === "changed" || remapForEdit) {
         await fs.writeFile(mappingPath, JSON.stringify("+222"));
       }
     }
@@ -71,10 +72,12 @@ export async function requeueWhatsAppQuestion(
         channels: {
           whatsapp: {
             accounts: authDir ? { default: { authDir } } : undefined,
-            ...(restart && (policy?.onlyBob || policy?.mapping)
+            ...(restart && (policy?.onlyBob || policy?.mapping || remapForEdit)
               ? {
                   groupPolicy: "allowlist",
-                  groupAllowFrom: [policy?.mapping ? "+111" : "+222"],
+                  groupAllowFrom: remapForEdit
+                    ? ["+111", "+222"]
+                    : [policy?.mapping ? "+111" : "+222"],
                   contextVisibility: "allowlist",
                 }
               : { groupPolicy: "open" }),
@@ -157,8 +160,12 @@ export async function requeueWhatsAppQuestion(
         await handler(inbound("dock", "Dock 7", "111", true));
         await handler(inbound("manifest", "Manifest updated.", "111", true));
         await handler(inbound("gate", "Use gate B.", "111", true));
-        await handler(inbound("note", "The delivery is Friday.", "111", true));
-        await handler(inbound("note", "The delivery is Saturday.", "222", true));
+        await handler(
+          inbound("note", "The delivery is Friday.", remapForEdit ? "222" : "111", true),
+        );
+        await handler(
+          inbound("note", "The delivery is Saturday.", remapForEdit ? "111" : "222", true),
+        );
       }
     } finally {
       await Promise.allSettled(context.backgroundTasks);

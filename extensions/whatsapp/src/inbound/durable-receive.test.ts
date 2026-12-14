@@ -142,6 +142,85 @@ describe("WhatsApp durable receive", () => {
     await deferred.onAdopted();
     await completed(["ask"]);
   });
+  it("retries a failed deferred checkpoint without bypassing FIFO or claim ownership", async () => {
+    const failed = new Error("checkpoint write failed");
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const refresh = queue.refreshClaim!.bind(queue);
+    const writes: string[] = [];
+    const persisted: string[] = [];
+    vi.spyOn(queue, "refreshClaim").mockImplementation(async (claim, options) => {
+      if (options?.metadata) {
+        writes.push(options.metadata.groupHistory!.group!.entries[0]!.parts[0]!.body);
+        if (writes.length === 1) {
+          throw failed;
+        }
+        if (writes.length === 2) {
+          entered.resolve();
+          await release.promise;
+        }
+      }
+      const refreshed = await refresh(claim, options);
+      if (options?.metadata && refreshed) {
+        persisted.push(
+          (await queue.listClaims())[0]!.metadata!.groupHistory!.group!.entries[0]!.parts[0]!.body,
+        );
+      }
+      return refreshed;
+    });
+    let deferred!: WhatsAppIngressLifecycle;
+    await enqueue("ask");
+    const active = monitor((_, lifecycle) => {
+      deferred = lifecycle;
+      return { kind: "deferred" };
+    });
+    await active.waitForIdle();
+    const capture = (body: string) =>
+      deferred.groupHistory!.capture("group", {
+        entries: [{ senderIds: ["alice"], sender: "Alice", parts: [{ id: "note", body }] }],
+      });
+    await expect(capture("Thursday")).rejects.toBe(failed);
+    await expect(deferred.groupHistory!.settled()).rejects.toBe(failed);
+    await expect(deferred.onAdopted()).rejects.toBe(failed);
+    expect(await queue.listClaims()).toHaveLength(1);
+    expect((await queue.listClaims())[0]!.metadata).toBeUndefined();
+    const captures = Promise.all([capture("Friday"), capture("Saturday")]);
+    void captures.catch(() => {});
+    let adopted = false;
+    const adoption = Promise.resolve(deferred.onAdopted()).then(() => {
+      adopted = true;
+    });
+    void adoption.catch(() => {});
+    try {
+      await Promise.race([entered.promise, captures]);
+      expect(writes).toEqual(["Thursday", "Friday"]);
+      expect((await queue.listClaims())[0]!.metadata).toBeUndefined();
+      expect(adopted).toBe(false);
+      release.resolve();
+      await captures;
+      await adoption;
+      expect(writes).toEqual(["Thursday", "Friday", "Saturday"]);
+      expect(adopted).toBe(true);
+      expect(persisted).toEqual(["Friday", "Saturday"]);
+      await completed(["ask"]);
+    } finally {
+      release.resolve();
+    }
+    await active.admit({ message: message("revoked"), receivedAt: 2 });
+    await active.waitForIdle();
+    await capture("latest durable context");
+    const [saved] = await queue.listClaims();
+    expect(saved!.metadata!.groupHistory!.group!.entries[0]!.parts[0]!.body).toBe(
+      "latest durable context",
+    );
+    await active.pause();
+    await expect(queue.release(saved!)).resolves.toBe(true);
+    const newOwner = await queue.claim(eventId("revoked"), { ownerId: "replacement" });
+    expect(newOwner).not.toBeNull();
+    await expect(capture("stale context")).rejects.toThrow("lost its ingress claim");
+    await expect(deferred.onAdopted()).rejects.toThrow("lost its ingress claim");
+    expect(await queue.listClaims()).toEqual([newOwner]);
+  });
   it("retains individual same-lane claims until idempotent adoption", async () => {
     const ids = ["msg-4a", "msg-4b"] as const;
     await enqueue(ids[0], 1);

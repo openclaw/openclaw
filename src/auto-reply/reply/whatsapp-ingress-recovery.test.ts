@@ -27,6 +27,7 @@ const { loadWhatsAppIngressRecoveryFixture } = await loadBundledPluginFacade<{
         onlyBob: boolean;
         mapping?: "unchanged" | "removed" | "changed";
       },
+      remapForEdit?: boolean,
     ) => Promise<void>;
   }>;
 }>({ pluginId: "whatsapp", artifactBasename: "test-api.js" });
@@ -65,48 +66,56 @@ function promptFor(run: FollowupRun) {
 }
 
 describe("WhatsApp ingress recovery into model input", () => {
-  it("uses only the original sender's correction while a recovered question is queued again", async () => {
-    let queued: FollowupRun | undefined;
-    let key = "";
-    try {
-      await requeueWhatsAppQuestion(stateDir, async (ctx, opts, restart) => {
-        const run = await prepareRun(ctx, opts);
-        expect(run.currentInboundContext?.text).toContain("The delivery is Thursday.");
-        key = ctx.SessionKey!;
-        if (!restart) {
-          capturePendingGroupHistory(run);
-          return;
-        }
-        expect(
-          enqueueFollowupRun(
-            key,
-            run,
-            { mode: "followup", cap: 2, debounceMs: 0 },
-            "none",
-            undefined,
-            false,
-          ),
-        ).toBe(true);
-        queued = run;
-      });
-      const prompts: string[] = [];
-      scheduleFollowupDrain(key, async (run) => {
-        consumePendingGroupHistory(run);
-        prompts.push(promptFor(run));
-      });
-      await queued!.controllerInput!.settlement.promise;
-      expect(prompts).toEqual([expect.stringContaining("The delivery is Friday.")]);
-      expect(prompts[0]).toContain("Which day @123?");
-      expect(prompts[0]).toContain("Dock 7");
-      expect(prompts[0]).toContain("Manifest updated.");
-      expect(prompts[0]).toContain("…[omitted]…");
-      expect(prompts[0]).toContain("Use gate B.");
-      expect(prompts[0]).toContain("Bring the receipt.");
-      expect(prompts[0]).not.toMatch(/Thursday|Saturday|Dock 6|omitted-middle|omitted-route/);
-    } finally {
-      clearFollowupQueue(key, "reset");
-    }
-  });
+  it.each([false, true])(
+    "uses the current original sender's correction after recovery (remapped: %s)",
+    async (remapForEdit) => {
+      let queued: FollowupRun | undefined;
+      let key = "";
+      try {
+        await requeueWhatsAppQuestion(
+          stateDir,
+          async (ctx, opts, restart) => {
+            const run = await prepareRun(ctx, opts);
+            expect(run.currentInboundContext?.text).toContain("The delivery is Thursday.");
+            key = ctx.SessionKey!;
+            if (!restart) {
+              capturePendingGroupHistory(run);
+              return;
+            }
+            expect(
+              enqueueFollowupRun(
+                key,
+                run,
+                { mode: "followup", cap: 2, debounceMs: 0 },
+                "none",
+                undefined,
+                false,
+              ),
+            ).toBe(true);
+            queued = run;
+          },
+          undefined,
+          remapForEdit,
+        );
+        const prompts: string[] = [];
+        scheduleFollowupDrain(key, async (run) => {
+          consumePendingGroupHistory(run);
+          prompts.push(promptFor(run));
+        });
+        await queued!.controllerInput!.settlement.promise;
+        expect(prompts).toEqual([expect.stringContaining("The delivery is Friday.")]);
+        expect(prompts[0]).toContain("Which day @123?");
+        expect(prompts[0]).toContain("Dock 7");
+        expect(prompts[0]).toContain("Manifest updated.");
+        expect(prompts[0]).toContain("…[omitted]…");
+        expect(prompts[0]).toContain("Use gate B.");
+        expect(prompts[0]).toContain("Bring the receipt.");
+        expect(prompts[0]).not.toMatch(/Thursday|Saturday|Dock 6|omitted-middle|omitted-route/);
+      } finally {
+        clearFollowupQueue(key, "reset");
+      }
+    },
+  );
 
   it.each([
     ["tightened sender policy", 20, 20, true, undefined],

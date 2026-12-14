@@ -72,7 +72,6 @@ export function groupHistoryScope(
         ...joinGroupText(parts),
         batchedMessages: parts.map((part) => ({ ...part })),
         senderJid: senderIds.find((value) => value.includes("@")),
-        senderE164: senderIds.find((value) => value.startsWith("+")),
       })),
     }).map(({ entry, senderIds }) => bind(entry, entry, senderIds));
   return {

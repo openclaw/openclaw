@@ -214,11 +214,13 @@ export function createWhatsAppIngressMonitor(params: {
                   }
                 : { ...metadata, groupHistoryIngressIds: [ownerId] };
             metadata = next;
-            pending = pending.then(async () => {
-              if (!(await refreshClaim(claim, { metadata: next }))) {
-                throw new Error("WhatsApp group history lost its ingress claim");
-              }
-            });
+            pending = pending
+              .catch(() => {})
+              .then(async () => {
+                if (!(await refreshClaim(claim, { metadata: next }))) {
+                  throw new Error("WhatsApp group history lost its ingress claim");
+                }
+              });
             return pending;
           },
           settled: () => pending,
