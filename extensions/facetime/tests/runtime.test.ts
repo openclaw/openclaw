@@ -210,7 +210,7 @@ describe("FaceTime runtime call sequencing", () => {
         try {
           const provider = Promise.withResolvers<void>();
           const talk = createTalkDriver({
-            nativeRouteDeadline: performance.now() + remaining,
+            nativeRouteRemainingMs: remaining,
             providerConnected: async () => {
               vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
               await provider.promise;
@@ -245,7 +245,7 @@ describe("FaceTime runtime call sequencing", () => {
         const provider = Promise.withResolvers<void>();
         const readiness = Promise.withResolvers<void>();
         const talk = createTalkDriver({
-          nativeRouteDeadline: performance.now() + remaining,
+          nativeRouteRemainingMs: remaining,
           providerConnected: async () => {
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
             await provider.promise;
@@ -257,10 +257,10 @@ describe("FaceTime runtime call sequencing", () => {
 
         void mocks.helperParams?.onMessage(incomingCall());
         await yieldUntil(() => talk.providerConnected.mock.calls.length > 0);
-        await vi.advanceTimersByTimeAsync(grace - 100);
+        await vi.advanceTimersByTimeAsync(grace - 10);
         expect(mocks.helper.answerCall).not.toHaveBeenCalled();
 
-        await vi.advanceTimersByTimeAsync(100);
+        await vi.advanceTimersByTimeAsync(10);
         expect(mocks.helper.answerCall).toHaveBeenCalledOnce();
         expect(mocks.helper.setMuted).not.toHaveBeenCalled();
         expect(talk.activate).not.toHaveBeenCalled();
@@ -289,7 +289,7 @@ describe("FaceTime runtime call sequencing", () => {
           const failProvider = Promise.withResolvers<void>();
           let reportFailure: ((error: Error) => Promise<boolean>) | undefined;
           const talk = createTalkDriver({
-            nativeRouteDeadline: performance.now() + remaining,
+            nativeRouteRemainingMs: remaining,
             providerConnected: async () => {
               vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
               await failProvider.promise;
@@ -332,7 +332,7 @@ describe("FaceTime runtime call sequencing", () => {
       ["less than the route reserve", 5_000],
       ["already past the deadline", -1_000],
     ])("%s: answers muted at once when the provider is ready", async (_label, remaining) => {
-      const talk = createTalkDriver({ nativeRouteDeadline: performance.now() + remaining });
+      const talk = createTalkDriver({ nativeRouteRemainingMs: remaining });
       mocks.startTalk.mockResolvedValueOnce(talk);
       const runtime = await createRuntime();
 
@@ -353,7 +353,7 @@ describe("FaceTime runtime call sequencing", () => {
       async (_label, remaining) => {
         const readiness = Promise.withResolvers<void>();
         const talk = createTalkDriver({
-          nativeRouteDeadline: performance.now() + remaining,
+          nativeRouteRemainingMs: remaining,
           providerConnected: async () => await new Promise<void>(() => {}),
           readyForAudio: async () => await readiness.promise,
         });
@@ -388,7 +388,7 @@ describe("FaceTime runtime call sequencing", () => {
           const providerError = new Error("provider connect failed");
           let reportFailure: ((error: Error) => Promise<boolean>) | undefined;
           const talk = createTalkDriver({
-            nativeRouteDeadline: performance.now() + remaining,
+            nativeRouteRemainingMs: remaining,
             readyForAudio: async () => {
               void talk.suspendMedia();
               await reportFailure?.(providerError);
