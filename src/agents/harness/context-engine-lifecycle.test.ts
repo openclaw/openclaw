@@ -262,50 +262,47 @@ describe("harness context engine lifecycle", () => {
     ["prompt", "repair"],
     ["prompt", "bounding"],
     ["assemble", "bounding"],
-  ] as const)(
-    "falls back when plugin output fails during %s %s",
-    async (operation, phase) => {
-      const messages = [textMessage("user", "Valid pipeline history", 1)];
-      const original = JSON.stringify(messages);
-      const malformed = textMessage("assistant", "Malformed plugin output", 2);
-      if (phase === "repair") {
-        Object.defineProperty(malformed, "content", {
-          get: () => {
-            throw new Error("synthetic repair failure");
-          },
-        });
-      } else {
-        const argumentsWithCycle: Record<string, unknown> = {};
-        argumentsWithCycle.self = argumentsWithCycle;
-        assert(malformed.role === "assistant");
-        malformed.content = [
-          { type: "toolCall", id: "cyclic_fixture", name: "exec", arguments: argumentsWithCycle },
-        ];
-      }
-      const lease = await configuredEngineLease(async () => ({
-        messages: [malformed],
-        estimatedTokens: 0,
-        systemPromptAddition: "Invalid plugin instructions",
-      }));
-      const warn = vi.fn();
-      const params = { ...promptDefaults, contextEngine: lease.engine, messages, warn };
-      if (operation === "assemble") {
-        expect(
-          await assembleHarnessContextEngine({ ...params, onAssemblyError: warn }),
-        ).toBeUndefined();
-        expect(warn).toHaveBeenCalledExactlyOnceWith(expect.any(TypeError));
-      } else {
-        const result = await prepareHarnessContextEnginePrompt(params);
-        expect(result.messages).toEqual(messages);
-        expect(Buffer.byteLength(JSON.stringify(result.messages))).toBeLessThanOrEqual(1024);
-        expect(result.systemPrompt).toBe("Required instructions");
-        expect(warn).toHaveBeenCalledExactlyOnceWith(
-          expect.stringContaining("context engine assemble failed, using pipeline messages:"),
-        );
-      }
-      expect(JSON.stringify(messages)).toBe(original);
-    },
-  );
+  ] as const)("falls back when plugin output fails during %s %s", async (operation, phase) => {
+    const messages = [textMessage("user", "Valid pipeline history", 1)];
+    const original = JSON.stringify(messages);
+    const malformed = textMessage("assistant", "Malformed plugin output", 2);
+    if (phase === "repair") {
+      Object.defineProperty(malformed, "content", {
+        get: () => {
+          throw new Error("synthetic repair failure");
+        },
+      });
+    } else {
+      const argumentsWithCycle: Record<string, unknown> = {};
+      argumentsWithCycle.self = argumentsWithCycle;
+      assert(malformed.role === "assistant");
+      malformed.content = [
+        { type: "toolCall", id: "cyclic_fixture", name: "exec", arguments: argumentsWithCycle },
+      ];
+    }
+    const lease = await configuredEngineLease(async () => ({
+      messages: [malformed],
+      estimatedTokens: 0,
+      systemPromptAddition: "Invalid plugin instructions",
+    }));
+    const warn = vi.fn();
+    const params = { ...promptDefaults, contextEngine: lease.engine, messages, warn };
+    if (operation === "assemble") {
+      expect(
+        await assembleHarnessContextEngine({ ...params, onAssemblyError: warn }),
+      ).toBeUndefined();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.any(TypeError));
+    } else {
+      const result = await prepareHarnessContextEnginePrompt(params);
+      expect(result.messages).toEqual(messages);
+      expect(Buffer.byteLength(JSON.stringify(result.messages))).toBeLessThanOrEqual(1024);
+      expect(result.systemPrompt).toBe("Required instructions");
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("context engine assemble failed, using pipeline messages:"),
+      );
+    }
+    expect(JSON.stringify(messages)).toBe(original);
+  });
 
   it.each([false, true])(
     "counts synthetic tool results in the byte cap (engine throws=%s)",

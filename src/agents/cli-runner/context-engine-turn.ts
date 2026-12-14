@@ -120,6 +120,11 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
     onAssemblyError: (error) =>
       log.warn(`context engine assemble failed: ${formatErrorMessage(error)}`),
   });
-  context.contextEngineSystemPromptAddition = assembled?.systemPromptAddition?.trim() || undefined;
+  try {
+    context.contextEngineSystemPromptAddition =
+      assembled?.systemPromptAddition?.trim() || undefined;
+  } catch (error) {
+    log.warn(`context engine assemble failed: ${formatErrorMessage(error)}`);
+  }
   return historyMessages;
 }

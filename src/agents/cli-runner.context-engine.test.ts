@@ -342,6 +342,22 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     });
   });
 
+  it("keeps malformed engine additions best-effort after notice handoff", async () => {
+    const assemble = vi.fn<ContextEngine["assemble"]>(async ({ messages }) => ({
+      messages,
+      estimatedTokens: 0,
+      ...JSON.parse('{"systemPromptAddition":42}'),
+    }));
+    const context = buildPreparedContext(createContextEngine({ assemble }));
+    context.params.beforePrompt = vi.fn(async () => {});
+
+    await runPreparedCliAgent(context);
+
+    expect(context.params.beforePrompt).toHaveBeenCalled();
+    expect(executeMock).toHaveBeenCalled();
+    expect(context.contextEngineSystemPromptAddition).toBeUndefined();
+  });
+
   it("keeps the admitted source in its exact transcript fence until bootstrap settles", async () => {
     const { admission, recorder } = createAdmittedCliRecorder("cli-scoped-user");
     const enteredBootstrap = createDeferred();

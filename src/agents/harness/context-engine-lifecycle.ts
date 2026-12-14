@@ -322,16 +322,19 @@ async function assembleHarnessContextEngineWithinSourceScope(
     tokenBudget,
   };
   const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext, params);
-  const memoryParams = {
-    availableTools: new Set(params.availableTools),
-    citationsMode: params.citationsMode,
-    agentId: params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey),
-    agentSessionKey: params.sessionKey,
-    sandboxed: params.sandboxed,
-    projectKey: params.memoryProjectKey,
-  };
+  const memoryParams =
+    contextEngine.info.id === "legacy"
+      ? undefined
+      : {
+          availableTools: new Set(params.availableTools),
+          citationsMode: params.citationsMode,
+          agentId: params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey),
+          agentSessionKey: params.sessionKey,
+          sandboxed: params.sandboxed,
+          projectKey: params.memoryProjectKey,
+        };
   let section: PreparedMemoryPromptSection | undefined;
-  if (contextEngine.info.id !== "legacy") {
+  if (memoryParams) {
     try {
       section = await prepareMemoryPromptSection(memoryParams);
     } catch (error) {
@@ -358,10 +361,9 @@ async function assembleHarnessContextEngineWithinSourceScope(
       ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
     });
   try {
-    const result =
-      contextEngine.info.id === "legacy"
-        ? await assemble()
-        : await runWithPreparedMemoryPromptSection(memoryParams, assemble, { section });
+    const result = memoryParams
+      ? await runWithPreparedMemoryPromptSection(memoryParams, assemble, { section })
+      : await assemble();
     return { result: ensureAssembleResultShape(result, contextEngine.info.id), snapshot };
   } catch (error) {
     return handleContextEngineAssemblyError(params, error);
