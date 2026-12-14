@@ -6,6 +6,8 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import {
   createProviderRateLimitRequest,
   getProviderRateLimitState,
+  waitForOrdinaryProviderSend,
+  withTargetedRateLimitProbe,
 } from "./provider-rate-limit.js";
 
 const snapshot = createPluginMetadataSnapshotFixture({
@@ -228,6 +230,139 @@ it.each(["TPM", "RPM"])(
     });
   },
 );
+
+const sibling = (provider: string, id: string) => ({ ...model(provider), id });
+const keyRefusal = (scope: string) =>
+  `429 Rate limit exceeded for ${scope}: test-owner. Limit type: requests.`;
+
+it.each([
+  keyRefusal("api_key"),
+  keyRefusal("user"),
+  keyRefusal("team"),
+  keyRefusal("team_member"),
+  keyRefusal("organization"),
+  "429 LiteLLM Rate Limit Handler for rate limit type = key. Crossed TPM / RPM / Max Parallel Request Limit. current rpm: 1, rpm limit: 1",
+  "429 Max parallel request limit reached Crossed TPM / RPM / Max Parallel Request Limit. Hit limit for team. Current limits: max_parallel_requests: 0",
+])("holds a key-wide LiteLLM quota across models: %s", async (errorMessage) => {
+  vi.useFakeTimers();
+  try {
+    await withSnapshot(async () => {
+      const options = { apiKey: `sk-wide-${errorMessage}`, maxRetryDelayMs: 100 };
+      const resetAt = Date.now() + 120_000;
+      createProviderRateLimitRequest(sibling("litellm", "first"), options).observe?.(
+        rateLimited(errorMessage, 120_000),
+      );
+
+      for (const id of ["second", "third"]) {
+        await expect(
+          createProviderRateLimitRequest(sibling("litellm", id), options).wait(),
+        ).rejects.toMatchObject({ reason: "rate_limit", rateLimitResetAt: resetAt });
+      }
+      expect(getProviderRateLimitState(sibling("litellm", "second"), options)?.retryAt).toBe(
+        resetAt,
+      );
+      await createProviderRateLimitRequest(sibling("litellm", "second"), {
+        apiKey: "sk-other",
+        maxRetryDelayMs: 100,
+      }).wait();
+      await createProviderRateLimitRequest(
+        { ...sibling("litellm", "second"), baseUrl: "https://other.invalid/v1" },
+        options,
+      ).wait();
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      const admitted = createProviderRateLimitRequest(sibling("litellm", "second"), options).wait();
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(admitted).resolves.toBeUndefined();
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["litellm", keyRefusal("model_per_key")],
+  ["litellm", keyRefusal("model_per_team")],
+  ["litellm", keyRefusal("end_user")],
+  ["litellm", capacityRefusals[0]],
+  ["litellm", capacityRefusals[1]],
+  ["litellm", accountLimit],
+  ["litellm", `429 litellm.RateLimitError: ${keyRefusal("api_key").slice(4)}`],
+  ["direct", keyRefusal("api_key")],
+])("keeps a %s refusal on the refused model: %s", async (provider, errorMessage) => {
+  await withSnapshot(async () => {
+    const options = { apiKey: `sk-narrow-${provider}-${errorMessage}`, maxRetryDelayMs: 100 };
+    createProviderRateLimitRequest(sibling(provider, "first"), options).observe?.(
+      rateLimited(errorMessage, 120_000),
+    );
+
+    expect(getProviderRateLimitState(sibling(provider, "second"), options)).toBeUndefined();
+    await createProviderRateLimitRequest(sibling(provider, "second"), options).wait();
+  });
+});
+
+it("keeps a queued send held when a sibling model reports a key-wide quota", async () => {
+  vi.useFakeTimers();
+  try {
+    await withSnapshot(async () => {
+      const options = { apiKey: "sk-queued", maxRetryDelayMs: 0 };
+      const queuedModel = sibling("litellm", "queued");
+      createProviderRateLimitRequest(queuedModel, options).observe?.(
+        rateLimited(capacityRefusals[0], 30_000),
+      );
+      let admitted = false;
+      const queued = createProviderRateLimitRequest(queuedModel, options)
+        .wait()
+        .then(() => (admitted = true));
+      createProviderRateLimitRequest(sibling("litellm", "first"), options).observe?.(
+        rateLimited(keyRefusal("api_key"), 120_000),
+      );
+
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(admitted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await queued;
+      expect(admitted).toBe(true);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("holds a physical resend and a targeted check on a sibling model", async () => {
+  vi.useFakeTimers();
+  try {
+    await withSnapshot(async () => {
+      const options = { apiKey: "sk-physical", maxRetryDelayMs: 100 };
+      const checked = sibling("litellm", "checked");
+      createProviderRateLimitRequest(checked, options).observe?.(rateLimited());
+      await vi.advanceTimersByTimeAsync(1_000);
+      createProviderRateLimitRequest(sibling("litellm", "first"), options).observe?.(
+        rateLimited(keyRefusal("api_key"), 50_000),
+      );
+
+      await expect(
+        withTargetedRateLimitProbe({ matchesBearer: () => true }, () =>
+          createProviderRateLimitRequest(checked, options).wait(),
+        ),
+      ).rejects.toMatchObject({ reason: "rate_limit" });
+
+      let sent = false;
+      const resend = waitForOrdinaryProviderSend(
+        sibling("litellm", "resend"),
+        { authorization: "Bearer sk-physical" },
+        undefined,
+        undefined,
+      );
+      expect(resend).toBeDefined();
+      void resend?.then(() => (sent = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toBe(false);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("keeps the shared gate for providers without an availability declaration", async () => {
   await withSnapshot(async () => {

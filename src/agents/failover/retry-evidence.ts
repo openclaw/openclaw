@@ -214,6 +214,13 @@ export function hasOrganizationTpmRateLimitEvidence(message: string | undefined)
   return message?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens";
 }
 
+const KEY_WIDE_PROXY_RATE_LIMIT =
+  /(?:^(?:429:? +)?|"message"\s*:\s*")(?:rate limit exceeded for (?:api_key|user|team|team_member|organization): |litellm rate limit handler for rate limit type = (?:key|user|team)\.|max parallel request limit reached\b[^\r\n]*?\bhit limit for (?:key|user|team)\.)/i;
+
+export function hasKeyWideRateLimitEvidence(message: string | undefined): boolean {
+  return KEY_WIDE_PROXY_RATE_LIMIT.test(message ?? "");
+}
+
 export function hasSharedRateLimitEvidence(message: string | undefined): boolean {
   return Boolean(
     message &&
