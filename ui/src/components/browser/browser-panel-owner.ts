@@ -231,7 +231,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const isCurrentSnapshot = () =>
         invocation.isCurrent() && !operations.isSupersededSnapshot(invocation);
       const offerStart = () => {
-        if (retry && panel.closeRecovery === retry && !retry.offerStart && isCurrentSnapshot()) {
+        if (
+          retry &&
+          panel.closeRecovery === retry &&
+          !retry.offerStart &&
+          isCurrentSnapshot() &&
+          !operations.hasNewerSnapshotRequest(invocation)
+        ) {
           retry.offerStart = true;
           notify();
         }

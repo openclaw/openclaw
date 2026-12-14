@@ -381,6 +381,9 @@ describe("Browser panel streaming", () => {
         );
       }
       await (reverse ? second : first);
+      if (order === "error" || order === "offline first") {
+        expect(controller.closeRecovery?.offerStart).toBe(false);
+      }
       healthy.resolve(remaining);
       if (order === "empty first") {
         await flush();
