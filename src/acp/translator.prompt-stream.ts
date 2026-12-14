@@ -340,7 +340,9 @@ export class AcpTranslatorPromptStream {
 
       const atTokenLimit = isTokenLimit(payload.stopReason);
       if (state === "final") {
+        const stopReason: StopReason = atTokenLimit ? "max_tokens" : "end_turn";
         if (payload.message === undefined) {
+          const disconnectContext = pending.disconnectContext;
           const { steerTargetRunId, unavailable } = await this.emitCommittedReplyRemainder(pending);
           if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
             return;
@@ -350,13 +352,15 @@ export class AcpTranslatorPromptStream {
             return;
           }
           if (unavailable) {
-            await this.finishPrompt(pending.sessionId, pending, "end_turn", {
+            if (pending.disconnectContext && pending.disconnectContext !== disconnectContext) {
+              return;
+            }
+            await this.finishPrompt(pending.sessionId, pending, stopReason, {
               interruption: `Full reply recovery unavailable (${unavailable}). Check the session history.`,
             });
             return;
           }
         }
-        const stopReason: StopReason = atTokenLimit ? "max_tokens" : "end_turn";
         await this.finishPrompt(pending.sessionId, pending, stopReason);
         return;
       }

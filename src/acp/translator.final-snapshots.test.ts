@@ -258,16 +258,17 @@ describe("acp final chat snapshots", () => {
     });
 
   it.each([
-    [1, ["session-1:Steered answer"]],
+    [1, "end_turn", ["session-1:Steered answer"]],
     [
       2,
+      "max_tokens",
       [
         "session-1:[OpenClaw interruption] Full reply recovery unavailable (history-request-failed). Check the session history.",
       ],
     ],
   ])(
     "honors the Gateway's retryable history refusal once (%i refusals)",
-    async (refusals, chunks) => {
+    async (refusals, stopReason, chunks) => {
       const messages: Record<string, unknown>[] = [];
       let refused = 0;
       const { chat, active, sessionUpdate } = createPromptScenario({
@@ -284,11 +285,37 @@ describe("acp final chat snapshots", () => {
       });
       const { result, runId } = await active();
       messages.push(steeredUserRow(runId), consumingAnswer("Steered answer"));
-      await chat(runId);
-      await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+      await chat(runId, { stopReason: stopReason === "max_tokens" ? "length" : undefined });
+      await expect(result).resolves.toEqual({ stopReason });
       expect(textChunks(sessionUpdate)).toEqual(chunks);
     },
   );
+
+  it("leaves a steer lookup interrupted by a disconnect to reconnect recovery", async () => {
+    const messages: Record<string, unknown>[] = [];
+    let interrupted = false;
+    const h = createPromptScenario({
+      request: (method, params) => {
+        if (method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY) {
+          if (!interrupted) {
+            interrupted = true;
+            h.agent.handleGatewayDisconnect("closed");
+            throw new Error("gateway closed (1006): closed");
+          }
+          return { sessionId: "session-id", messages };
+        }
+        return method === "agent.wait" ? { status: "ok" } : {};
+      },
+    });
+    const { result, runId, settlement } = await h.active();
+    messages.push(steeredUserRow(runId), consumingAnswer("Steered answer"));
+    await h.chat(runId);
+    await nextEventLoopTurn();
+    expect(settlement).not.toHaveBeenCalled();
+    h.agent.handleGatewayReconnect();
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(h.sessionUpdate)).toEqual(["session-1:Steered answer"]);
+  });
 
   it("ends visibly when a follow started by reconnect recovery fails its wait", async () => {
     const messages: Record<string, unknown>[] = [];
