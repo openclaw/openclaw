@@ -60,25 +60,28 @@ struct ChatInfoMachine: Equatable {
 
     @MainActor static func reclaim(
         _ machine: ChatInfoMachine,
-        route: GatewayNodeSessionRoute?,
-        gatewayID: String?,
+        route: GatewayNodeSessionRoute,
+        target: ChatInfoMachineTarget,
         in app: NodeAppModel) async
     {
-        var target = route
-        if target == nil { target = await app.operatorSession.currentRoute(ifGatewayID: gatewayID) }
         do {
-            guard let route = target else { throw CancellationError() }
             try await machine.stop(in: app, route: route)
             app.toasts.post(OpenClawToast(String(localized: "Session stopped on device"), systemImage: "stop.circle"))
         } catch {
             let failure = Self.failure(error)
-            if failure.retries {
-                app.toasts.post(.failure(failure.message, retry: {
-                    Task { await Self.reclaim(machine, route: nil, gatewayID: gatewayID, in: app) }
-                }))
-            } else {
+            guard failure.retries, await app.operatorSession.currentRoute() == route else {
                 app.toasts.post(.failure(failure.message))
+                return
             }
+            app.toasts.post(.failure(failure.message, retry: {
+                if let now = target.current(),
+                   now.deviceID != machine.deviceID || now.generation != machine.generation || now.running
+                {
+                    app.toasts.post(.failure(String(localized: "This session changed. Try again.")))
+                    return
+                }
+                Task { await Self.reclaim(machine, route: route, target: target, in: app) }
+            }))
         }
     }
 
@@ -87,6 +90,15 @@ struct ChatInfoMachine: Equatable {
             return (String(localized: "This account can’t stop sessions on this device"), false)
         }
         return (String(localized: "Couldn’t stop this session. Try again."), true)
+    }
+}
+
+@MainActor
+final class ChatInfoMachineTarget {
+    let current: () -> ChatInfoMachine?
+
+    init(_ current: @escaping () -> ChatInfoMachine?) {
+        self.current = current
     }
 }
 
@@ -114,6 +126,7 @@ struct ChatInfoMachineRow: View {
     private struct Selection {
         let machine: ChatInfoMachine
         let route: GatewayNodeSessionRoute
+        let name: String?
     }
 
     let machine: ChatInfoMachine
@@ -191,13 +204,18 @@ struct ChatInfoMachineRow: View {
         }
     }
 
+    private var confirmedName: String? {
+        if let selection { return selection.name }
+        return self.shownName
+    }
+
     private var title: Text {
-        guard let name = self.shownName else { return Text("Stop this session on the device?") }
+        guard let name = self.confirmedName else { return Text("Stop this session on the device?") }
         return Text(verbatim: String(format: String(localized: "Stop this session on %@?"), name))
     }
 
     private var message: String {
-        guard let name = self.shownName else {
+        guard let name = self.confirmedName else {
             return String(localized: "Workspace changes are saved first. Other sessions on the device keep running.")
         }
         return String(
@@ -211,7 +229,7 @@ struct ChatInfoMachineRow: View {
                 self.app.toasts.post(.failure(String(localized: "Couldn’t stop this session. Try again.")))
                 return
             }
-            self.selection = Selection(machine: machine, route: route)
+            self.selection = Selection(machine: machine, route: route, name: self.shownName)
             self.confirms = true
         }
     }
@@ -236,7 +254,7 @@ struct ChatInfoMachineRow: View {
             await ChatInfoMachine.reclaim(
                 selection.machine,
                 route: selection.route,
-                gatewayID: self.gatewayID,
+                target: ChatInfoMachineTarget(self.current),
                 in: self.app)
             self.stopping = false
         }
