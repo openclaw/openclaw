@@ -45,17 +45,10 @@ let newestQueuingRequest = 0;
 const hiddenNewChatPages = new WeakSet<GatewayClient>();
 
 async function preloadShownChats(
-  {
-    client,
-    context,
-    hasCurrentClientAuthority,
-    signal,
-  }: Pick<
-    GatewayRequestHandlerOptions,
-    "client" | "context" | "hasCurrentClientAuthority" | "signal"
-  >,
+  options: GatewayRequestHandlerOptions,
   chats: readonly ShownChatTarget[],
 ): Promise<void> {
+  const { client, context, hasCurrentClientAuthority, signal } = options;
   const providers = Object.values(context.getRuntimeConfig().models?.providers ?? {});
   if (chats.length === 0 || !providers.some((provider) => provider?.localService)) {
     return;
@@ -82,10 +75,14 @@ async function preloadShownChats(
         ? () => !hiddenNewChatPages.has(client) && context.isConnectionActive?.(connId) !== false
         : undefined;
     for (const { shownKey, ...chat } of chats) {
+      const read = chat.sessionKey
+        ? await retainSessionScopedRead(options, chat.sessionKey, chat.agentId).catch(() => null)
+        : undefined;
+      read?.release();
       const isShown = shownKey
         ? () => Boolean(connId && context.sessionViewerPresence?.isViewedBy(connId, shownKey))
         : isNewChatShown;
-      if (isShown && !isShown()) {
+      if (read === null || request < newestQueuingRequest || (isShown && !isShown())) {
         continue;
       }
       newestQueuingRequest = request;

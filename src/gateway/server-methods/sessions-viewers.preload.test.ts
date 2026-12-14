@@ -2,6 +2,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { ProviderLocalServiceLease } from "../../agents/provider-local-service-target.js";
+import type { SessionEntry } from "../../config/sessions.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as profileReader from "../../state/user-profile-list.js";
@@ -172,3 +174,58 @@ describe("a New chat page queued behind another preload", () => {
       expect(acquire.mock.calls.map(([target]) => target.providerId)).toEqual(["local", "spare"]);
     }));
 });
+
+describe.each(["sessions.viewers.set", "sessions.viewers.focused"] as const)(
+  "%s from a caller whose role cannot read another person's chat",
+  (method) => {
+    it("preloads the caller's own chat and not the other person's", () =>
+      withState(async () => {
+        const chat = (key: string, owner: string, entry: Partial<SessionEntry> = {}) =>
+          upsertSessionEntryCore(
+            { agentId: "main", sessionKey: key },
+            {
+              sessionId: key,
+              updatedAt: 1,
+              createdActor: { type: "human", id: owner, source: "profile" },
+              ...entry,
+            },
+          );
+        const [hidden, own] = ["agent:main:dm:other-person", "agent:main:dm:own"];
+        // The other person's chat picked another local model, so its preload would show.
+        await chat(hidden, "other-person", {
+          providerOverride: "spare",
+          modelOverride: "small",
+          modelOverrideSource: "user",
+        });
+        await chat(own, profileId);
+        const writer = { agents: "*", scopes: ["operator.write"], sessions: { others: "none" } };
+        const cfg = { ...CONFIG, gateway: { roles: { default: "w", definitions: { w: writer } } } };
+        const show = (_connId: string, keys: string[], onShown: (keys: string[]) => void) => {
+          onShown(keys);
+          return keys;
+        };
+        const context = {
+          getRuntimeConfig: () => cfg,
+          isConnectionActive: () => true,
+          requestEntryLifetime: { signal: new AbortController().signal },
+          sessionViewerPresence: { replace: show, isViewedBy: () => true },
+        } as unknown as GatewayRequestContext;
+        const client: GatewayClient = {
+          connId: "conn-viewer",
+          connect: gatewayConnect(["operator.write"]),
+          authenticatedUserProfile: gatewayProfile(profileId, "Preload Page Person"),
+        };
+        const handler = expectDefined(sessionSubscriptionHandlers[method], method);
+
+        await callAgentHandler(
+          handler,
+          method,
+          { sessionKeys: [hidden, own] },
+          { context, client },
+        );
+
+        await preloadLine("finished: local/big");
+        expect(acquire.mock.calls.map(([target]) => target.providerId)).toEqual(["local"]);
+      }));
+  },
+);
