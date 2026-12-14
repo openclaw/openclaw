@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as gatewayLock from "../infra/gateway-lock.js";
+import * as sqlite from "../infra/sqlite-worker-identity.js";
 import {
   ServiceOwnershipRefusalError,
   SystemdServiceAccountRefusalError,
@@ -8,6 +10,7 @@ import {
 } from "./service-inspection-error.js";
 import * as systemdExec from "./systemd-exec.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
+import * as loadedRuntime from "./systemd-loaded-runtime.js";
 import { assertNoSystemGatewayOwnership, findSystemdGatewayInstallation } from "./systemd-scope.js";
 import * as serviceFiles from "./systemd-service-files.js";
 import * as systemdSystem from "./systemd-system.js";
@@ -177,9 +180,30 @@ it("keeps the selected user unit but checks its current system name before write
     environment: { ...env, OPENCLAW_STATE_DIR: "/var/lib/separate" },
     sourcePath: systemPath(current),
   };
-  check.mockResolvedValueOnce();
-  read.mockResolvedValueOnce(separate);
-  await expect(assertNoSystemGatewayOwnership(env)).resolves.toBeUndefined();
+  const database = vi
+    .spyOn(sqlite, "readDatabasePathIdentity")
+    .mockImplementation(async (canonicalPath) => ({
+      canonicalPath,
+      key: canonicalPath.includes("separate") ? "file:1:2" : "file:1:1",
+    }));
+  vi.spyOn(loadedRuntime, "readLoadedSystemdServiceRuntime").mockResolvedValue({
+    status: "running",
+    pid: 42,
+  });
+  const owner = { pid: 42, port: 19003, createdAt: "2026-01-01", stateDir: "/var/lib/separate" };
+  const lock = vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue(owner);
+  const checkWrapper = () => {
+    check.mockResolvedValueOnce();
+    read.mockResolvedValueOnce(separate);
+    return assertNoSystemGatewayOwnership(env);
+  };
+  await expect(checkWrapper()).resolves.toBeUndefined();
+  database.mockRejectedValueOnce(Object.assign(new Error("permission denied"), { code: "EACCES" }));
+  await expect(checkWrapper()).rejects.toThrow("separate data folders");
+  lock.mockResolvedValueOnce({ ...owner, stateDir: HOME });
+  await expect(checkWrapper()).rejects.toThrow("startup script");
+  lock.mockResolvedValueOnce({ ...owner, pid: 43 });
+  await expect(checkWrapper()).rejects.toMatchObject({ reason: "systemd-competing-managers" });
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
     ownership: { unitName: `${legacy}.service` },
   });

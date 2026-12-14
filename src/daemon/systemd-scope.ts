@@ -17,8 +17,9 @@ import {
   resolveStateDir,
 } from "../config/paths.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
-import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
+import { readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -44,6 +45,7 @@ import {
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
 import { resolveServiceEntrypointIndex, summarizeGatewayServiceLayout } from "./service-layout.js";
+import { inspectSystemdProcessMembershipSync } from "./service-process-membership.js";
 import type {
   GatewayServiceCommandConfig,
   GatewayServiceEnv,
@@ -52,6 +54,7 @@ import type {
   SystemdServiceReadTarget,
 } from "./service-types.js";
 import { execSystemctl, isSystemdUnitActive } from "./systemd-exec.js";
+import { readLoadedSystemdServiceRuntime } from "./systemd-loaded-runtime.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -333,7 +336,7 @@ export async function assertNoSystemGatewayOwnershipForActivation(
 function unverifiedGatewayState(): ServiceOwnershipRefusalError {
   return new ServiceOwnershipRefusalError(
     "systemd-competing-managers",
-    "OpenClaw couldn’t verify whether the Gateway services share state. Check both service definitions before trying again.",
+    "OpenClaw couldn’t verify that the Gateways use separate data folders. Check that both folders are readable and that each startup script uses the folder listed in its service. Then try again.",
   );
 }
 
@@ -542,6 +545,58 @@ function systemdGatewayCommandPort(command: GatewayServiceCommandConfig): number
   return port ?? parseGatewayPortEnvValue(envPort);
 }
 
+async function gatewaysShareDatabase(
+  env: GatewayServiceEnv,
+  system: SystemdServiceReadTarget,
+  systemEnv: GatewayServiceEnv,
+  userEnv: GatewayServiceEnv,
+  remaining: () => number | undefined,
+): Promise<boolean> {
+  const database = (serviceEnv: GatewayServiceEnv) =>
+    readDatabasePathIdentity(resolveOpenClawStateSqlitePath(serviceEnv)).catch(() => {
+      throw unverifiedGatewayState();
+    });
+  const [peer, user] = await Promise.all([database(systemEnv), database(userEnv)]);
+  if (peer.key === user.key) {
+    return true;
+  }
+  if (!peer.key.startsWith("file:") || !user.key.startsWith("file:")) {
+    throw unverifiedGatewayState();
+  }
+  const runtime = await readLoadedSystemdServiceRuntime(
+    env,
+    remaining(),
+    undefined,
+    undefined,
+    system,
+  );
+  if (runtime.status !== "running") {
+    throw unverifiedGatewayState();
+  }
+  const timeoutMs = remaining();
+  const owner = await readActiveGatewayLockIdentity({
+    env: systemEnv,
+    requireInspection: true,
+    timeoutMs,
+    signal: timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs),
+  }).catch((error: unknown) => {
+    if (hasCommandProcessCleanupError(error)) {
+      throw error;
+    }
+    throw unverifiedGatewayState();
+  });
+  const group = runtime.systemd?.controlGroup;
+  if (
+    !owner?.stateDir ||
+    (owner.pid !== runtime.pid &&
+      (!group || inspectSystemdProcessMembershipSync(owner.pid, group) !== "inside")) ||
+    (await database({ OPENCLAW_STATE_DIR: owner.stateDir })).key !== peer.key
+  ) {
+    throw unverifiedGatewayState();
+  }
+  return false;
+}
+
 async function systemdUnitsShareInstallation(
   env: GatewayServiceEnv,
   user: SystemdServiceReadTarget,
@@ -552,54 +607,62 @@ async function systemdUnitsShareInstallation(
   const now = getServiceInspectionClock();
   const inspection = options?.loadForInspection;
   const assertInspectionCurrent = inspection?.assertReadCurrent ?? inspection?.assertCurrent;
-  const assertCurrent = () => {
+  const remaining = () => {
     runServiceInspectionGuard(assertInspectionCurrent);
-    if (deadline !== undefined && now() >= deadline) {
+    if (deadline === undefined) {
+      return undefined;
+    }
+    const ms = Math.ceil(deadline - now());
+    if (ms <= 0) {
       throw new SystemdInspectionTimeout("user/system installation comparison");
     }
+    return ms;
   };
-  assertCurrent();
-  let selected = options?.requireExclusiveState
-    ? undefined
-    : await systemdInstallationIdentity(env);
-  assertCurrent();
-  let port: number | null | undefined;
-  for (const target of [system, user]) {
-    assertCurrent();
-    const remaining = deadline === undefined ? undefined : deadline - now();
-    if (remaining !== undefined && remaining <= 0) {
-      throw new SystemdInspectionTimeout(
-        `installation comparison for ${target.scope} ${target.unitName}`,
-      );
-    }
+  const read = async (target: SystemdServiceReadTarget) => {
     const command = await readSystemdGatewayCommand(env, target, {
       requireExclusiveState: options?.requireExclusiveState,
       requireLoaded: true,
-      timeoutMs: remaining,
+      timeoutMs: remaining(),
     });
-    assertCurrent();
+    remaining();
+    return command;
+  };
+  if (options?.requireExclusiveState) {
+    const peer = await read(system);
+    const selected = peer && (await read(user));
+    if (!peer || !selected) {
+      return false;
+    }
+    const shared = await gatewaysShareDatabase(
+      env,
+      system,
+      peer.environment,
+      selected.environment,
+      remaining,
+    );
+    remaining();
+    return shared;
+  }
+  remaining();
+  const selected = await systemdInstallationIdentity(env);
+  let port: number | null | undefined;
+  for (const target of [system, user]) {
+    const command = await read(target);
     if (!command) {
       return false;
     }
-    const identity = options?.requireExclusiveState
-      ? await resolveIdentityPathViaExistingAncestor(
-          resolveOpenClawStateSqlitePath(command.environment),
-        )
-      : await systemdInstallationIdentity(command.environment);
-    assertCurrent();
-    selected ??= identity;
+    const identity = await systemdInstallationIdentity(command.environment);
+    remaining();
     if (identity !== selected) {
       return false;
     }
-    if (!options?.requireExclusiveState) {
-      await inspectSystemdGatewayCommandLayout(command);
-      assertCurrent();
-      const commandPort = systemdGatewayCommandPort(command);
-      if (port !== undefined && port !== commandPort) {
-        return false;
-      }
-      port = commandPort;
+    await inspectSystemdGatewayCommandLayout(command);
+    remaining();
+    const commandPort = systemdGatewayCommandPort(command);
+    if (port !== undefined && port !== commandPort) {
+      return false;
     }
+    port = commandPort;
   }
   return true;
 }

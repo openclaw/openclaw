@@ -366,7 +366,9 @@ export function readGatewayServiceStateForUpdate(
             error.reason === "systemd-competing-managers")
         ) {
           throw new GatewayServiceUpdateOwnershipError(
-            error.message,
+            error instanceof ServiceOwnershipRefusalError
+              ? `Update stopped. ${error.message}`
+              : error.message,
             error,
             undefined,
             "service-mutation-refused",
