@@ -1,5 +1,3 @@
-// Image tool tests cover model routing, provider auth, path safety, inbound
-// media refs, data URLs, and compression policy.
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -92,8 +90,6 @@ const publicSurfaceLoaderMocks = vi.hoisted(() => ({
 
 vi.mock("../../plugins/public-surface-loader.js", () => publicSurfaceLoaderMocks);
 
-// Keep image-tool tests focused on root propagation; media-tool-shared
-// and channel-inbound tests cover the real bundled contract loader.
 vi.mock("../../media/channel-inbound-roots.js", () => ({
   resolveChannelInboundAttachmentRootsForChannel: (params: {
     cfg?: OpenClawConfig;
@@ -562,7 +558,6 @@ describe("image tool implicit imageModel config", () => {
     "ZAI_API_KEY",
     "Z_AI_API_KEY",
     "OPENCLAW_TEST_CODEX_CLI_OAUTH",
-    // Avoid implicit Copilot provider discovery hitting the network in tests.
     "COPILOT_GITHUB_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -816,6 +811,19 @@ describe("image tool implicit imageModel config", () => {
       baseUrl: "https://vision.example",
     },
     {
+      name: "model bearer at the inherited image URL",
+      models: [
+        {
+          ...modelEntry,
+          request: { auth: { mode: "authorization-bearer" as const, token: "vision-token" } },
+        },
+      ],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://vision.example",
+      headers: { Authorization: "Bearer vision-token" },
+    },
+    {
       name: "model URL after a provider URL",
       models: [providerEntry, { ...modelEntry, baseUrl: "https://model.example" }],
       imageUrl: "https://vision.example",
@@ -836,7 +844,7 @@ describe("image tool implicit imageModel config", () => {
       timeoutMs: 300_000,
       baseUrl: "https://vision.example",
     },
-  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl }) => {
+  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl, headers }) => {
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
         const describeImage = vi.fn(replyImageOk);
@@ -858,7 +866,7 @@ describe("image tool implicit imageModel config", () => {
         await expectImageToolExecOk(tool, imagePath);
         expect(firstImageRequest(describeImage)).toMatchObject({
           timeoutMs,
-          requestEndpoint: { baseUrl },
+          requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
         });
       });
     });
@@ -900,7 +908,6 @@ describe("image tool implicit imageModel config", () => {
         });
         expect(requests).toEqual([`${provider}/${prefixed ? `${provider}/${model}` : model}`]);
         if (checkTool) {
-          // Direct image factories retain their shipped directory-backed auth contract.
           expect(typeof createImageTool({ config: cfg, agentDir })?.execute).toBe("function");
           expect(typeof createPdfTool({ config: cfg, agentDir })?.execute).toBe("function");
         }
@@ -1496,7 +1503,6 @@ describe("image tool MiniMax VLM routing", () => {
       "MiniMax provider registration",
     ).provider.classifyFailoverReason = classifyFailoverReason;
 
-    // Embedded tools inherit this registry scope before provider error classification.
     await expect(
       withPluginRuntimeGenerationScope(generation.preparedModelRuntime, () =>
         tool.execute("t1", {
@@ -1628,8 +1634,6 @@ describe("image compression policy", () => {
         });
         publishCurrentModelGeneration(generationB);
 
-        // Compression deliberately omits agentDir: real resolution uses the default
-        // agent, not the distinct "prepared" agent stored in the snapshot.
         await expect(
           testing.resolveImageCompressionPolicy({
             cfg,

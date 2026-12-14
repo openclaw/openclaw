@@ -19,7 +19,6 @@ export function resolveAuthProfileMetadata(params: {
 }): { displayName?: string; email?: string } {
   const configured = params.cfg?.auth?.profiles?.[params.profileId];
   const stored = params.store?.profiles[params.profileId];
-  // Display labels can be configured without mutating stored credentials.
   return {
     displayName:
       normalizeOptionalString(configured?.displayName) ??

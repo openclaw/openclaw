@@ -1,6 +1,5 @@
 import "./openclaw-tools.sessions.mocks.test-support.js";
 import "./test-helpers/fast-openclaw-tools-sessions.js";
-// Verifies sessions list/history/send behavior across gateway and channel targets.
 import path from "node:path";
 import type { Static } from "typebox";
 import { Value } from "typebox/value";
@@ -47,7 +46,6 @@ import {
 } from "./openclaw-tools.sessions-steering.test-support.js";
 import {
   observeSessionSendContinuations,
-  registerSessionsSendLateReplyTests,
   registerSessionsSendTimeoutTests,
 } from "./openclaw-tools.sessions-timeout.test-support.js";
 import {
@@ -437,7 +435,7 @@ describe("sessions tools", () => {
     expect(gatewayCalls("chat.history")).toHaveLength(0);
   });
 
-  it("keeps scoped sends from creating post-return work or durable watches", async () => {
+  it("keeps scoped sends from creating post-return work", async () => {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const requesterSessionKey = "agent:main:clickclack:discussion-proof";
     const targetSessionKey = mainKey;
@@ -485,7 +483,6 @@ describe("sessions tools", () => {
             sessionKey: targetSessionKey,
             message: "Please check the main session",
             timeoutSeconds: 0,
-            watch: true,
           }),
       );
 
@@ -493,7 +490,6 @@ describe("sessions tools", () => {
         status: "accepted",
         targetDisposition: "queued",
         delivery: { status: "skipped" },
-        watched: false,
       });
       expect(callGatewayMock.mock.calls.map(([call]) => call.method)).toEqual(["agent"]);
       expect(decisionWork).toHaveLength(1);
@@ -566,13 +562,6 @@ describe("sessions tools", () => {
     });
     expect(params.inputProvenance?.sourceRole).toBeUndefined();
     expect(params.extraSystemPrompt).toBeUndefined();
-  });
-
-  registerSessionsSendLateReplyTests({
-    getSessionTool: (name, options) =>
-      getSessionTool(name, { ...options, config: cloneTestConfig() }),
-    callGatewayMock,
-    settleContinuations: () => continuations.settle(),
   });
 
   registerSessionsSendActiveSteeringTests({

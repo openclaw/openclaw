@@ -7,6 +7,10 @@ import {
   projectLiveSessionMessage,
 } from "../../packages/gateway-client/src/session-projection.js";
 import { getMediaDir } from "../media/store.js";
+import {
+  sanitizeSessionRunError,
+  truncateSessionRunError,
+} from "../sessions/session-run-error-format.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { extractTextFromMessage } from "../tui/tui-formatters.js";
 import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
@@ -71,7 +75,6 @@ it("keeps size recovery in text fallback without adding prose to the rich card",
     expect(message.text).toBe(
       "⚠️ file attachment: Too large to attach. Look for this file in Files.\nSaved the import pack.",
     );
-    // This reader still recognizes only the shipped four attachment-error codes.
     expect(extractTextFromMessage(message)).toBe(message.text);
     expect(message.text).not.toContain("private-filename");
     expect(message.text).not.toContain("Original model text");
@@ -476,20 +479,17 @@ it("restores widgets from Claude CLI results coalesced into the tool-call messag
   expect(augmentChatHistoryWithCanvasBlocks(messages)[2]).toMatchObject({
     content: [text("Done."), { type: "canvas", preview: { viewId: "cv_cli", url: "/cv_cli" } }],
   });
-  // Parallel tool results stay separate user rows in Claude history; they are not a new prompt.
   const parallelResult = { type: "tool_result", tool_use_id: "toolu_2", content: [text("ok")] };
   const parallel = [...messages.slice(0, 2), { role: "user", content: [parallelResult] }];
   expect(augmentChatHistoryWithCanvasBlocks([...parallel, messages[2]])[3]).toMatchObject({
     content: [text("Done."), { type: "canvas", preview: { viewId: "cv_cli" } }],
   });
-  // A turn that ends before its visible reply keeps the widget off the previous answer.
   const earlier = assistant([text("Earlier answer.")], {});
   const unanswered = augmentChatHistoryWithCanvasBlocks([earlier, ...messages.slice(0, 2)]);
   expect(unanswered[0]).toBe(earlier);
   expect(unanswered[2]).toMatchObject({
     content: [{ type: "thinking" }, { type: "canvas", preview: { viewId: "cv_cli" } }],
   });
-  // An interrupted turn keeps its widget instead of handing it to the next prompt's answer.
   const nextAnswer = assistant([text("Next answer.")], {});
   const interrupted = augmentChatHistoryWithCanvasBlocks([
     ...messages.slice(0, 2),
@@ -656,6 +656,30 @@ const terminal = (runId = "run-a") => ({
   details: { runId },
   __openclaw: { id: "terminal-" + runId, seq: 10, runId },
 });
+it("separates background deliveries from the yielded reply that actually stopped", () => {
+  const report = (runId: string, backgroundDelivery?: true) => ({
+    ...terminal(runId),
+    details: { runId, childRunId: "child-review", backgroundDelivery, error: "PRIVATE_DIAGNOSTIC" },
+  });
+  const rows = projectStable([
+    report("subagent-delivery-failure:child-review:1"),
+    report("batched-wake", true),
+    report("yielded-request"),
+    terminal("subagent-delivery-failure:user-supplied:1"),
+  ]);
+  expect(rows.map((row) => row.customType)).toEqual([
+    "subagent-delivery-failed",
+    "subagent-delivery-failed",
+    "run-failed-before-reply",
+    "run-failed-before-reply",
+  ]);
+  expect(rows.flatMap((row) => readRunFailureNotice(row)?.runId ?? [])).toEqual([
+    "yielded-request",
+    "subagent-delivery-failure:user-supplied:1",
+  ]);
+  expect(JSON.stringify(rows)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
+
 it.each([undefined, "", "   ", "Desktop-specific failure details"])(
   "preserves shared failure text while projecting desktop notice %j",
   (desktopNotice) => {
@@ -681,6 +705,72 @@ it.each([undefined, "", "   ", "Desktop-specific failure details"])(
     }
   },
 );
+
+describe("recoverable oversized workspace receipts", () => {
+  const fallback = "Your request couldn't be completed.";
+  const archivePath = `private-fixture/${"archive-".repeat(40)}.tgz`;
+  const prefix = "Cloud workspace result is too large: ";
+  const suffix =
+    "The selected file is preserved outside workspace synchronization. Repeat for another selected file if the remaining payload is still too large.";
+  const full = [
+    prefix + archivePath,
+    "The file limit is 64 MiB. Move this file outside the workspace or reduce its size, then retry.",
+    "Pending workspace changes were preserved. Ask a Gateway administrator to run:",
+    `openclaw sandbox recover --session fixture-session --path '${archivePath}'`,
+    "Run this command in Bash or zsh on the Gateway host, then retry the session.",
+    suffix,
+  ].join(" ");
+  const clipped = truncateSessionRunError(full, 512);
+  const serialized = sanitizeSessionRunError(String(new Error(full)));
+  const project = (error: string, content = fallback, details: Record<string, unknown> = {}) =>
+    projectStable([{ ...terminal(), content, details: { runId: "run-a", error, ...details } }])[0];
+
+  it.each([
+    ["unclipped", full],
+    ["clipped", clipped],
+    ["serialized", serialized],
+    ["clipped serialized", truncateSessionRunError(serialized, 512)],
+  ])("shows only the safe size and recovery steps for the %s receipt", (_label, error) => {
+    const row = project(error);
+    const notice = readRunFailureNotice(row, { audience: "desktop" });
+    expect(notice).toEqual({
+      runId: "run-a",
+      summary:
+        "A workspace file exceeds the 64 MiB limit.\n" +
+        "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
+      summaryAsTitle: true,
+    });
+    expect(JSON.stringify(row)).not.toMatch(/private-fixture|openclaw sandbox|fixture-session/);
+  });
+
+  it("keeps the existing notice when recovery was not offered or another summary was selected", () => {
+    expect(clipped).toContain(" ... ");
+    expect(clipped).not.toContain("openclaw sandbox recover");
+    const read = (row: unknown) => readRunFailureNotice(row, { audience: "desktop" })?.summary;
+    expect(read(project(prefix + archivePath))).toBe(fallback);
+    expect(read(project(`Other: ${full}`))).toBe(fallback);
+    expect(read(project("Cloud workspace staged result exceeds its byte limit: " + suffix))).toBe(
+      fallback,
+    );
+    expect(read(project(clipped, "Operator notice."))).toBe("Operator notice.");
+    expect(read(project(clipped, fallback, { summaryAsTitle: true }))).toBe(fallback);
+    const [existing] = projectStable([
+      {
+        ...terminal(),
+        content: fallback,
+        details: { runId: "run-a", error: clipped },
+        openclawRunError: { runId: "run-a", summary: fallback },
+      },
+    ]);
+    expect(read(existing)).toBe(fallback);
+    expect(
+      read(project(clipped, fallback, { cause: { provider: "fixture", failoverReason: "auth" } })),
+    ).toBe(fallback);
+    expect(read(project(clipped, fallback, { desktopNotice: "Desktop notice." }))).toBe(
+      "Desktop notice.",
+    );
+  });
+});
 
 const projectedIds = (messages: unknown[]) =>
   projectChatDisplayMessages(messages).map((message) => message["__openclaw"]);

@@ -7,7 +7,6 @@ import type { SessionMemoryTranscript } from "./capture.types.js";
 
 export type { SessionMemoryTranscript } from "./capture.types.js";
 
-/** Capture while the caller still owns the departing session's active window. */
 export async function captureSessionMemoryTranscript(
   scope: { agentId: string; sessionId: string; sessionKey: string; storePath: string },
   cfg: OpenClawConfig | undefined,

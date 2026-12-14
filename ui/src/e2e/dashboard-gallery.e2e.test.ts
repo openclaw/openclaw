@@ -254,7 +254,6 @@ suite.define(() => {
           '[data-dashboard-session="agent:main:dashboard:volume-1"] button[aria-label="Dashboard actions"]',
         );
         await second.focus();
-        // Each entry's actions menu follows its link in the tab order.
         for (const [key, target] of [
           ["Tab", secondActions],
           ["Tab", third],
@@ -404,7 +403,6 @@ suite.define(() => {
         await page.waitForURL(
           /\/dashboard\/main\/release-health-1234567890abcdef1234567890abcdef(?:\?.*)?$/u,
         );
-        // The pages menu closed on the choice; its Dashboards item no longer reads as current.
         await page
           .locator('a.nav-item[href="/dashboards"]:not([aria-current])')
           .waitFor({ state: "attached" });
@@ -412,7 +410,6 @@ suite.define(() => {
         expect(await noteInput.inputValue()).toBe(notes);
         expect(await widgetRows.allTextContents()).toEqual(["🦞", "雪", "café"]);
         expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStartedAt);
-        // A cold route must resolve without the gallery's navigation handoff.
         await page.reload();
         await page.locator(".board-session-surface").waitFor();
         await expect.poll(() => page.locator(".sidebar-region--expanded").count()).toBe(1);
@@ -466,7 +463,6 @@ suite.define(() => {
         await expect.poll(() => gallery.locator(".dashboard-row").count()).toBe(12);
         await expect.poll(() => gallery.locator(".dashboards-group__heading").count()).toBe(2);
         await page.keyboard.press("Escape");
-        // Closing the menu returns the phone keyboard outline to the trailing action.
         expect(
           await display.evaluate((button) => {
             const header = button.closest<HTMLElement>(".dashboards-header")!;
@@ -494,7 +490,6 @@ suite.define(() => {
         await displayMenu.getByLabel("Ordering").selectOption("updated");
         await page.keyboard.press("Escape");
 
-        // Native checkboxes remain reachable and toggle author selection with Space.
         await filter.click();
         await riley.focus();
         await page.keyboard.press("Space");
@@ -503,7 +498,6 @@ suite.define(() => {
         await page.keyboard.press("Space");
         await expect.poll(() => cards.count()).toBe(12);
 
-        // An outside tap only closes the popover; the next one opens the card.
         const galleryUrl = page.url();
         const card = cards.nth(1);
         await card.locator("a").tap();

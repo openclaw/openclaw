@@ -183,8 +183,7 @@ export async function handleChatAbortRequestWithLifecycle(
         assertCurrent,
         preserveSideRuns,
         cascadeDescendants: lifecycle.cascadeDescendants,
-        // Plain chat.abort is the user-facing Stop. Queued-input discard and maintenance
-        // aborts stay unmarked; the exact-run branch bridges its accepted Stop separately.
+        keepQueued: lifecycle.keepQueued,
         announceRunStopped: true,
         yieldedRequesterRunId: lifecycle.yieldedRequesterRunId,
       },
@@ -209,7 +208,6 @@ export async function handleChatAbortRequestWithLifecycle(
     });
     return;
   }
-  // Hold the exact request-time source across fallible metadata preparation.
   const resolveGatewayContext = context.resolveGatewayContext;
   const matchesGateway = captureGatewayScopeMatcher(resolveGatewayContext);
   const capturedSources = listRpcSourceEntries().filter(
@@ -238,8 +236,6 @@ export async function handleChatAbortRequestWithLifecycle(
       respondError(respond, ErrorCodes.INVALID_REQUEST, rejection);
       return;
     }
-    // Routing has no physical session yet. Cancel only this captured source, never
-    // descendants, workers, or command hooks selected by the caller's placeholder key.
     const stopped = cancelCapturedSessionControllerSource(
       captureSessionControllerStop({ inputs: [reservedCandidate] }),
       {
@@ -279,13 +275,11 @@ export async function handleChatAbortRequestWithLifecycle(
       input?.target ? [input.target.storeScope] : [],
     ),
   );
-  // Fallible transcript metadata cannot discard one exact captured physical owner.
   const storePath = abortSession.ok
     ? abortSession.value.storePath
     : capturedStores.size === 1
       ? capturedStores.values().next().value
       : undefined;
-  // The chat this request was admitted for selects its work; a run in another chat is not this Stop's.
   const chatOwners = new Set(
     storePath
       ? findSessionControllerEntries(
@@ -299,7 +293,6 @@ export async function handleChatAbortRequestWithLifecycle(
         )
       : [],
   );
-  // Runs the command Stop sequence when no exact run source was captured.
   const stopWithoutCapturedRun = (reason?: string, afterParent?: () => void) =>
     stopSession({
       source: "client-run",
@@ -317,12 +310,9 @@ export async function handleChatAbortRequestWithLifecycle(
     return false;
   };
 
-  // Capture the exact input once; an await must never select a successor by run ID.
   const targetMatches = capturedSources.flatMap(([, entry]) =>
     chatOwners.has(entry.input.mailbox.owner) ? [entry] : [],
   );
-  // A run outside the requested chat is still its owner's (or an administrator's) to stop by
-  // exact runId, e.g. a client holding a stale key; nobody else selects it from this chat.
   const ownsElsewhere = (authority: ChatRunAbortAuthority) =>
     !narrow &&
     !discardPendingInput &&
@@ -356,8 +346,6 @@ export async function handleChatAbortRequestWithLifecycle(
     context.workerEnvironmentService,
   )?.resolveSessionTargetForRunId(runId);
   const embeddedRun = resolveActiveEmbeddedRunOwnerByRunId(runId);
-  // The caller's physical-session fence (explicit protocol `sessionId`, or the incarnation a
-  // session-scoped caller was admitted for) covers the selected run.
   if (
     requiredSessionId !== undefined &&
     [activeIdentity?.sessionId, workerTarget?.sessionId, embeddedRun?.sessionId].some(
@@ -405,7 +393,6 @@ export async function handleChatAbortRequestWithLifecycle(
         runId,
         () => {
           assertCurrent();
-          // The write retains this source and physical owner across each awaited phase.
           if (
             !isRpcSourceRegistered(active) ||
             !isRpcSourceQueued(active) ||
@@ -451,7 +438,6 @@ export async function handleChatAbortRequestWithLifecycle(
     workerSettlement = settlement;
     void settlement.catch(() => undefined);
   };
-  // Stop reports what it stopped: never aborted:true with an empty run list.
   const respondWithWorkerRuns = async (localRunIds: string[]): Promise<void> => {
     await workerSettlement;
     const runIds = new Set([...localRunIds, ...workerRunIds]);
@@ -469,7 +455,6 @@ export async function handleChatAbortRequestWithLifecycle(
       ? respond(false, undefined, error)
       : await respondWithWorkerRuns(stopped ? [runId] : []);
   };
-  // A run owned elsewhere fences its descendants with its own chat's lifecycle revision.
   const runSessionEntry = async (input: SessionControllerInput) => {
     if (chatOwners.has(input.mailbox.owner)) {
       return abortSessionEntry;
@@ -511,8 +496,6 @@ export async function handleChatAbortRequestWithLifecycle(
           }
         },
         stopChildren: async (applyParentStop) => {
-          // The settle producer can still own the registry operation needed for
-          // descendant cleanup. Cancel its captured source before entering that owner.
           await applyParentStop();
           descendants = await abortControlledSubagents({
             cfg: abortCfg,
@@ -537,8 +520,6 @@ export async function handleChatAbortRequestWithLifecycle(
       await respondRunStop(descendants, aborted);
       return;
     }
-    // This agent's run without an RPC chat source (restart resume, cron, goal, HTTP) stops through
-    // its session-controller owner, authorized like a session Stop (creator, admin, session authority).
     const embeddedAgentId =
       embeddedRun?.agentId ?? resolveSessionKeyAgentId(embeddedRun?.sessionKey, abortCfg);
     if (
@@ -616,7 +597,6 @@ export async function handleChatAbortRequestWithLifecycle(
         },
         stopSource: "client-run",
       });
-      // Only this run's background commands were left; name the run they belonged to.
       await respondRunStop(descendants, descendants?.execAborted);
       return;
     }
@@ -654,16 +634,12 @@ export async function handleChatAbortRequestWithLifecycle(
     assertCurrent,
     hookContext: stopHookContext,
     afterParent: cancelWorker,
-    // Control UI and native chat clients Stop ordinary local runs with an exact runId; that
-    // accepted Stop is announced exactly like a session Stop.
     stoppedSession: { agentId: agentId ?? abortAgentId, sessionKey },
     notifyStoppedSubagents: true,
     onAborted: () => lifecycle.onExactRunAborted?.(runId),
   });
   const descendantError = descendantAbortError(descendants, "Parent run");
   const errors: unknown[] = failure ? [failure.error] : [];
-  // A later child fence can reject after the parent committed its cancellation. Its
-  // terminal write still settles; the producer saves the partial itself.
   if (aborted) {
     try {
       await waitForChatAbortAcknowledgment(
@@ -677,7 +653,6 @@ export async function handleChatAbortRequestWithLifecycle(
   }
   if (errors.length) {
     if (descendantError) {
-      // A pending producer retains custody, but must not hide an already-known child failure.
       respond(false, undefined, {
         ...descendantError,
         message: [descendantError.message, ...errors.map(formatErrorMessage)].join(" "),
@@ -711,8 +686,6 @@ export async function handleChatAbortRequest(options: GatewayRequestHandlerOptio
     if (!contention) {
       throw error;
     }
-    // A session read can fail even though cancellation takes effect. Do not
-    // replay Stop or claim it had no effect; preserve uncertainty at the RPC boundary.
     options.respond(
       false,
       undefined,

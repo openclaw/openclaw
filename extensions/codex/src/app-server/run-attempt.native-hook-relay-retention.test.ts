@@ -1,4 +1,3 @@
-// Codex composed native hook relay retention regression.
 import path from "node:path";
 import { setImmediate as nextTask } from "node:timers/promises";
 import {
@@ -66,8 +65,6 @@ function childTool(agentId: string, command?: string): JsonObject {
 }
 
 const relaySuccess = { stdout: "", stderr: "", exitCode: 0 };
-// Delivery removes the stable credential name before it writes, so only removals
-// after the last write clear a delivered credential.
 function credentialRemovalsAfterDelivery(requests: ReadonlyArray<{ method: string }>) {
   const methods = requests.map(({ method }) => method);
   return methods.slice(methods.lastIndexOf("fs/writeFile") + 1).filter((m) => m === "fs/remove")
@@ -173,7 +170,6 @@ function childStarted(id: string): CodexServerNotification {
 
 describe("runCodexAppServerAttempt native hook relay retention", () => {
   beforeEach(() => {
-    // Retention owns this clock; cold preparation must not consume the execution budget.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   });
 
@@ -364,8 +360,6 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
         submissionId: "initial-opaque-steer",
       });
 
-      // The accepted opaque receipt plus unresolved writes share the capacity
-      // reserved before native input. Failed calls release their reservations.
       for (let index = 0; index < 31; index++) {
         await invoke("parent-a", `pending-${index}`);
       }
@@ -383,8 +377,6 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
       });
       expect(() => capture.assertCurrent()).not.toThrow();
 
-      // A stock V1 successful steer reports an opaque submission ID while the
-      // receiver keeps its old native turn and lineage, including after a hook race.
       await client.item(
         collabItem("sendInput", ["child-thread"], { id: "accepted-steer" }),
         "parent-b",
@@ -525,7 +517,6 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
       for (let i = 1; i < 32; i++) {
         void invoke(`pending-${i}`);
       }
-      // The rejected 33rd distinct child proves all earlier waits reached admission.
       await expect(invoke("over-capacity")).rejects.toThrow("capacity reached");
       expect(admissionWaits.get("pending-0")).toHaveLength(2);
       firstAbort.abort("callback cancelled");
@@ -671,8 +662,6 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
         expect(firstPendingSettled).toBe(false);
         expect(beforeToolCall).not.toHaveBeenCalled();
         await harness.notify(itemNotification("item/completed", childClaim));
-        // Cover both exact-turn admission paths: an already-bound owner and
-        // evidence buffered before turn/start responds.
         if (!bindBeforeClaim) {
           deferredTurnStart.resolve(undefined);
         }
@@ -682,6 +671,22 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
         ]);
         expect(beforeToolCall).toHaveBeenCalledTimes(2);
 
+        await harness.notify({
+          method: "rawResponse/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            responseId: "response-before-yield",
+            usage: {
+              inputTokens: 150,
+              cachedInputTokens: 100,
+              cacheWriteInputTokens: 0,
+              outputTokens: 7,
+              reasoningOutputTokens: 0,
+              totalTokens: 157,
+            },
+          },
+        });
         const yieldResponse = await yieldRequest(harness, `yield-${childThreadId}`);
         expect(yieldResponse).toMatchObject({ success: true, contentItems: expect.any(Array) });
         if (terminal === "failed") {
@@ -703,14 +708,28 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
           return;
         }
 
-        // The app-server response intentionally exposes only protocol content; the internal
-        // terminate marker schedules the turn release on the next macrotask.
         await nextTask();
         await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
         const result = await run;
         expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, promptError: null });
         expect(result.runtimeContinuationStarted).toBe(hasDeliveryScope ? true : undefined);
         const continuationHistory = await readCodexMirroredSessionHistoryMessages(params);
+        expect(
+          continuationHistory?.filter(
+            (message) => message.role === "assistant" && message.usage.totalTokens > 0,
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            usage: expect.objectContaining({
+              input: 50,
+              output: 7,
+              cacheRead: 100,
+              totalTokens: 157,
+            }),
+            __openclaw: expect.objectContaining({ mirrorIdentity: "turn-1:assistant" }),
+          }),
+        ]);
+        expect(result.assistantTexts).toEqual([]);
         expect(continuationHistory?.filter((message) => message.role === "custom")).toEqual([
           expect.objectContaining({
             customType: "openclaw.sessions_yield",

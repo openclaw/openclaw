@@ -27,7 +27,6 @@ import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-err
 export type PostCorePluginUpdateResult = NonNullable<
   NonNullable<UpdateRunResult["postUpdate"]>["plugins"]
 > & {
-  /** Internal updater receipt, captured before the plugin lifecycle lease is released. */
   reloadTargets?: PluginInstallBatchTarget[];
 };
 
@@ -51,7 +50,6 @@ export function createPostCorePluginUpdateResult(
   };
 }
 
-/** Producer-classified notices shared by current and published updater handoffs. */
 export function collectPostCorePluginAdvisories(
   result: PostCorePluginUpdateResult | undefined,
   doctorWarnings: readonly string[] = [],
@@ -247,7 +245,6 @@ export function createPluginUpdateWarning(params: {
   };
 }
 
-/** The plugin steps an update may owe. Each travels as a warning whose reason is its step id. */
 const OWED_PLUGIN_STEP_IDS = [
   "plugin-convergence",
   "post-plugin-doctor",
@@ -265,7 +262,6 @@ export function createOwedPluginStepWarning(
   };
 }
 
-/** The steps a plugin phase left owed. A failed phase did not keep its result and owes nothing. */
 export function listOwedPluginSteps(
   plugins: PostCorePluginUpdateResult | undefined,
 ): OwedPluginStep[] {
@@ -278,10 +274,6 @@ export function listOwedPluginSteps(
   });
 }
 
-/**
- * Whether a kept plugin phase finished convergence. One deferred by a config conflict rolled its
- * plugin work back, so it proves nothing about what an earlier run owes.
- */
 export function pluginPhaseConverged(plugins: PostCorePluginUpdateResult | undefined): boolean {
   return (
     (plugins?.status === "ok" || plugins?.status === "warning") &&
@@ -289,10 +281,6 @@ export function pluginPhaseConverged(plugins: PostCorePluginUpdateResult | undef
   );
 }
 
-/**
- * A cohort rollback restores the previous plugin set after most failures. These are different:
- * config, Doctor, child processes or update authority are unsettled, so the update still fails.
- */
 export function pluginConvergenceFailureBlocksUpdate(error: unknown): boolean {
   return (
     hasCommandProcessCleanupError(error) ||
@@ -340,7 +328,6 @@ export function appendPluginUpdateWarnings(
   };
 }
 
-/** Invalid config cannot establish the plugin set required for restart. */
 export function buildInvalidConfigPostCoreUpdateResult(snapshot: ConfigFileSnapshot): {
   message: string;
   guidance: string[];

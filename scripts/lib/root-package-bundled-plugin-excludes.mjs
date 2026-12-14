@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** Collect bundled plugin directories excluded from the root package artifact. */
 export function collectRootPackageExcludedExtensionDirs(params = {}) {
   const excluded = new Set();
   let files = params.files;
@@ -17,7 +16,6 @@ export function collectRootPackageExcludedExtensionDirs(params = {}) {
       continue;
     }
     const match = /^!dist\/extensions\/([^/]+)\/\*\*$/u.exec(entry);
-    // The package excludes dependency aliases from npm, not a runtime plugin.
     if (match?.[1] && match[1] !== "node_modules") {
       excluded.add(match[1]);
     }

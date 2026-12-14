@@ -1,8 +1,4 @@
 import path from "node:path";
-// A scheduled script's tools take the sender bit its occurrence decides. A member's script must not
-// reach owner-only tools that member's own turns cannot; owner scripts and scripts with no creator
-// identity keep the owner surface. Jobs are created through the agent automations tool and run
-// through the real cron service, script runtime, code-mode engine, tools and Gateway handlers.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createEmbeddedAgentRunnerOpenAiConfig } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -43,7 +39,6 @@ import { saveCronStore } from "./store.js";
 import { createCronScriptRuntime } from "./trigger-script.js";
 import type { CronStoredJob } from "./types.js";
 
-// The minted execution context per occurrence, recorded and passed through unchanged.
 const minted = vi.hoisted((): ScheduledExecutionContextResult[] => []);
 vi.mock("./execution-context.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./execution-context.js")>();
@@ -59,7 +54,6 @@ vi.mock("./execution-context.js", async (importOriginal) => {
   };
 });
 
-// Every in-process Gateway method the script's tools dispatched.
 const dispatched = vi.hoisted((): string[] => []);
 vi.mock("../gateway/server-plugin-in-process-dispatch.js", async (importOriginal) => {
   const actual =
@@ -89,7 +83,6 @@ const SESSIONS_SCRIPT = [
   `await sessions({ action: "delete", sessionKey: "${OTHER_KEY}", expectedSessionId: "${OTHER_ID}" });`,
   "return {};",
 ].join("\n");
-// The tool's result becomes the run's error text, so a refused call is recorded either way.
 const GATEWAY_SCRIPT = `throw new Error(JSON.stringify(await gateway({ action: "config.get" })));`;
 const ACCEPTED = expect.arrayContaining(["sessions.patch", "sessions.delete"]);
 
@@ -100,7 +93,6 @@ afterEach(() => {
   dispatched.length = 0;
 });
 
-// Named roles: the member may only view other people's sessions and has no admin.
 async function prepareConfig(namedRoles: boolean) {
   const config: OpenClawConfig = {
     models: createEmbeddedAgentRunnerOpenAiConfig(["gpt-4.1"]).models,
@@ -154,14 +146,11 @@ type Creator = "member" | "owner";
 type Case = {
   creator: Creator;
   sessionTarget: "main" | "isolated";
-  /** "no-row": the creating turn's session has no row, so the job is not parent-linked. */
   session: "row" | "no-row";
   script: string;
   tool: "sessions" | "gateway";
 };
 
-// Creates the job as the creator's agent turn would, through the embedded automations tool.
-// Control: a member's own sessions.patch on another person's session, under the member's client.
 async function createJob(
   testCase: Case,
   config: OpenClawConfig,
@@ -274,7 +263,6 @@ async function createJob(
   return { jobId: expectDefined((await fixture.read()).at(0), "created job").id, direct };
 }
 
-// One forced occurrence through the real script runtime and code-mode engine.
 async function runJob(
   jobId: string,
   config: OpenClawConfig,
@@ -378,9 +366,8 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       direct: expect.stringContaining(DIRECT_REFUSED),
     },
   },
-  // Remaining edge: the member's own main-session script still resolves the legacy owner grant.
   {
-    name: "member script main (legacy owner grant): accepted",
+    name: "member script main: patching another person's session is refused",
     testCase: {
       creator: "member",
       sessionTarget: "main",
@@ -389,11 +376,32 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       tool: "sessions",
     },
     expected: {
-      authority: "true/legacy",
-      status: "ok",
-      lastError: undefined,
-      dispatched: ACCEPTED,
-      otherSession: "deleted",
+      authority: "false/none",
+      status: "error",
+      lastError: expect.stringContaining(SESSIONS_REFUSED),
+      dispatched: [],
+      otherSession: "kept",
+      direct: expect.stringContaining(DIRECT_REFUSED),
+    },
+  },
+  {
+    name: "member script main: patching the member's own session needs owner authority",
+    testCase: {
+      creator: "member",
+      sessionTarget: "main",
+      session: "row",
+      script: [
+        `await sessions({ action: "patch", sessionKey: "${SESSION}", model: "openai/gpt-4.1" });`,
+        "return {};",
+      ].join("\n"),
+      tool: "sessions",
+    },
+    expected: {
+      authority: "false/none",
+      status: "error",
+      lastError: expect.stringContaining(SESSIONS_REFUSED),
+      dispatched: [],
+      otherSession: "kept",
       direct: expect.stringContaining(DIRECT_REFUSED),
     },
   },
@@ -424,7 +432,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       tool: "sessions",
     },
     expected: {
-      authority: "true/legacy",
+      authority: "true/profile-role",
       status: "ok",
       lastError: undefined,
       dispatched: ACCEPTED,
@@ -444,8 +452,6 @@ it.each(ROWS)("$name", async ({ testCase, expected }) => {
   expect(row).toEqual(expected);
 });
 
-// A job written without creator identity (CLI or Gateway API before profiles) on a Gateway with no
-// named roles keeps the owner surface: no lockout.
 it("script with no creator identity, no named roles: accepted", async () => {
   const config = await prepareConfig(false);
   const fixture = createCronFixture(undefined, config);

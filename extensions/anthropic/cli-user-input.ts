@@ -102,7 +102,6 @@ function readClaudeUserInputQuestions(input: Record<string, unknown>): ParsedQue
       if (!label.ok) {
         return { ok: false, failure: `${optionPath}.label ${label.failure}` };
       }
-      // Display-only, so shorten it; labels and questions come back as answers and stay exact.
       const description = readBoundedText(rawOption.description, 1_024, { shorten: true });
       if (!description.ok) {
         return { ok: false, failure: `${optionPath}.description ${description.failure}` };

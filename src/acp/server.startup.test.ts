@@ -32,6 +32,7 @@ const state = vi.hoisted(() => ({
   gateway: undefined as GatewayOptions | undefined,
   sinkError: undefined as Error | undefined,
   events: vi.fn(async (_event: unknown) => {}),
+  releaseSessionMessages: vi.fn(async (_sessionId: string) => {}),
   shutdown: vi.fn(),
   stop: vi.fn<() => Promise<void>>(),
   logs: vi.fn(),
@@ -112,6 +113,7 @@ vi.mock("./translator.js", () => ({
     }
     handleGatewayReconnect() {}
     handleGatewayDisconnect() {}
+    releaseSessionMessages = state.releaseSessionMessages;
     async handleGatewayEvent(event: unknown) {
       await state.events(event);
     }
@@ -234,6 +236,7 @@ beforeEach(() => {
   signals.clear();
   for (const mock of [
     state.events,
+    state.releaseSessionMessages,
     state.shutdown,
     state.stop,
     state.logs,
@@ -245,7 +248,6 @@ beforeEach(() => {
   state.stop.mockResolvedValue(undefined);
   state.closeDb.mockResolvedValue(undefined);
   state.bootstrap.mockResolvedValue(bootstrap());
-  // Keep stdin open until server cancellation; feed real SDK NDJSON bytes.
   vi.spyOn(Readable, "toWeb").mockImplementation(
     () =>
       new NodeReadableStream<Uint8Array>({
@@ -349,7 +351,6 @@ it("closes the real SQLite handle only after SDK and Gateway transport teardown"
         await ready();
         expect(handle.db.isOpen).toBe(true);
         signals.get("SIGTERM")?.();
-        // Gateway stop starts only after the SDK connection has closed.
         await vi.waitFor(() => expect(state.stop).toHaveBeenCalledOnce());
         expect(state.shutdown).toHaveBeenCalledOnce();
         expect(state.closeDb).not.toHaveBeenCalled();
@@ -439,9 +440,7 @@ function expectUpdateBefore(sessionId: string, id: JsonRpcId) {
 async function withWire(body: () => Promise<void>) {
   await run(async () => {
     await ready();
-    // SDK 2.1 requires initialization before session requests reach the translator.
     await exchange(initialize(-1));
-    // Keep ordering assertions scoped to the session traffic under test.
     state.output.length = 0;
     await body();
   });
@@ -508,6 +507,7 @@ it("forgets recognition when the actual session store evicts an idle session", a
     await exchange(create(1, "evicted"));
     await beginSlow(2);
     expect(state.store?.hasSession("evicted")).toBe(false);
+    expect(state.releaseSessionMessages).toHaveBeenCalledWith("evicted");
     const before = state.output.length;
     await expectDefined(state.connection, "SDK connection").notify(
       "session/update",
@@ -524,7 +524,6 @@ it("preserves the stable SDK's rejection of NDJSON batch frames", async () => {
   await run(async (closed) => {
     await ready();
     post([create(1, "batched")]);
-    // The SDK closes on the batch frame, and that closure drives server shutdown.
     await closed;
     expect(state.entered).toEqual([]);
     expect(state.output).toEqual([]);

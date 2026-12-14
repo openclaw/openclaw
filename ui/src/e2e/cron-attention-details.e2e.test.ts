@@ -84,9 +84,7 @@ suite.define(() => {
               ),
             },
           });
-          // Same job-only deep link used by the session Details attention row.
           await page.goto(suite.server.baseUrl + "cron?job=" + job.id);
-          // A failed automation opens on its prompt; the notice sits under it, above the history.
           const attention = page.locator(".cron-failure-details");
           await attention.waitFor();
           expect(await page.locator("[data-test-id=cron-edit]").count()).toBe(1);
@@ -95,7 +93,6 @@ suite.define(() => {
           const cause = attention.locator(".cron-error-details__text");
           const fitsViewport = () =>
             page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
-          // The raw cause stays collapsed until the reader asks for it.
           expect(await toggle.getAttribute("aria-expanded")).toBe("false");
           expect(await cause.count()).toBe(0);
           expect((await attention.boundingBox())?.height).toBeLessThan(maxHeight);
@@ -110,7 +107,6 @@ suite.define(() => {
           expect(await page.locator(".cron-detail-header").textContent()).not.toContain("Paused");
           await review.click();
           if (name === "phone") {
-            // The run is no longer retained; the notice still carries the saved cause.
             expect(await page.locator(".cron-run-entry").count()).toBe(0);
           } else {
             expect(await page.locator(".cron-run-entry").first().textContent()).toContain(failure);

@@ -10,6 +10,7 @@ import OpenClawProtocol
 @MainActor
 final class LiveActivityCoordinator {
     private weak var appModel: NodeAppModel?
+    private var observationGeneration = 0
 
     func start(appModel: NodeAppModel) {
         guard self.appModel == nil else { return }
@@ -18,16 +19,26 @@ final class LiveActivityCoordinator {
             guard let appModel else { return }
             await Self.perform(command, appModel: appModel)
         }
-        self.observeContext()
-        self.observeVoice()
-        self.observeAudioLevel()
-        self.observeProducerAvailability()
+        LiveActivityManager.shared.onPreferenceChange = { [weak self] in
+            self?.preferenceChanged()
+        }
+        self.preferenceChanged()
+    }
+
+    private func preferenceChanged() {
+        self.observationGeneration &+= 1
+        guard LiveActivityPreference.isEnabled else { return }
+        let generation = self.observationGeneration
+        self.observeContext(generation: generation)
+        self.observeVoice(generation: generation)
+        self.observeAudioLevel(generation: generation)
+        self.observeProducerAvailability(generation: generation)
     }
 
     // MARK: - Turn
 
-    private func observeContext() {
-        guard let appModel else { return }
+    private func observeContext(generation: Int) {
+        guard self.observationGeneration == generation, let appModel else { return }
         let input = withObservationTracking {
             let owner = appModel.chatPresentation
             return (
@@ -37,7 +48,7 @@ final class LiveActivityCoordinator {
                 owner.presentationAgentAvatar,
                 owner.presentationAgentID)
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observeContext() }
+            Task { @MainActor in self?.observeContext(generation: generation) }
         }
         LiveActivityManager.shared.updateContext(
             input.0,
@@ -73,12 +84,12 @@ final class LiveActivityCoordinator {
 
     // MARK: - Voice
 
-    private func observeVoice() {
-        guard let appModel else { return }
+    private func observeVoice(generation: Int) {
+        guard self.observationGeneration == generation, let appModel else { return }
         let input = withObservationTracking {
             Self.voiceInput(appModel: appModel)
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observeVoice() }
+            Task { @MainActor in self?.observeVoice(generation: generation) }
         }
         LiveActivityManager.shared.updateVoice(input)
     }
@@ -93,25 +104,25 @@ final class LiveActivityCoordinator {
             samples: nil)
     }
 
-    private func observeAudioLevel() {
-        guard let appModel else { return }
+    private func observeAudioLevel(generation: Int) {
+        guard self.observationGeneration == generation, let appModel else { return }
         let level = withObservationTracking {
             appModel.talkMode.isSpeaking ? appModel.talkMode.playbackLevel :
                 appModel.talkMode.isListening ? appModel.talkMode.micLevel : nil
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observeAudioLevel() }
+            Task { @MainActor in self?.observeAudioLevel(generation: generation) }
         }
         LiveActivityManager.shared.updateVoiceLevel(level)
     }
 
     // MARK: - Producer availability
 
-    private func observeProducerAvailability() {
-        guard let appModel else { return }
+    private func observeProducerAvailability(generation: Int) {
+        guard self.observationGeneration == generation, let appModel else { return }
         let available = withObservationTracking {
             !appModel.isBackgrounded && appModel.isOperatorGatewayConnected
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observeProducerAvailability() }
+            Task { @MainActor in self?.observeProducerAvailability(generation: generation) }
         }
         LiveActivityManager.shared.setProducerCanRenew(available)
     }

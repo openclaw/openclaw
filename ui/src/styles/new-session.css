@@ -1,5 +1,3 @@
-/* Full-page new-session draft: the welcome and draft form one top-anchored
-   composition, with the target row and composer between hero and recents. */
 openclaw-new-session-page,
 .new-session-page {
   display: flex;
@@ -15,8 +13,6 @@ openclaw-new-session-page,
   width: 100%;
 }
 
-/* Opposite end of the fixed shell-control rail: new-thread privacy (Draft and
-   Incognito) belongs to the page, not to the message being composed. */
 .new-session-page__incognito-rail {
   --shell-chrome-control-size: var(--rail-header-action-size);
   --shell-chrome-control-border: 1px solid transparent;
@@ -35,22 +31,18 @@ openclaw-new-session-page,
 
 :where(html:not(.openclaw-native-macos, .openclaw-native-desktop)) .shell:not(.shell--mobile-nav) {
   .new-session-page__incognito-rail {
-    /* Centers on the session header row (.chat-pane__header's desktop min-height). */
     top: calc((var(--rail-header-height) - var(--space-1) - var(--rail-header-action-size)) / 2);
   }
 }
 
-/* A new draft has no session title; keep its header's accessible group name. */
 .new-session-page .mobile-header__title-row {
   display: none;
 }
 
-/* Chat's phone header holds these controls, so the page has nothing to clear. */
 .new-session-page--chat-header .new-session-page__scroll {
   padding-top: 0;
 }
 
-/* The capsule's on state is the icon alone. */
 .shell
   .new-session-page
   .mobile-header__capsule
@@ -66,7 +58,6 @@ openclaw-new-session-page,
   cursor: not-allowed;
 }
 
-/* Ghost actions matching the session header's top-right controls (.chat-details-toggle). */
 .new-session-page__incognito-rail .shell-chrome-controls__button {
   border-radius: calc(8px * var(--openclaw-corner-radius-scale));
   corner-shape: superellipse(1.5);
@@ -109,8 +100,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   top: var(--openclaw-native-titlebar-height, 52px);
 }
 
-/* Mirrors .chat-thread: the top inset doubles as the native macOS titlebar
-   drag band (see the scroll container's mousedown handler). */
 .new-session-page__scroll {
   display: flex;
   flex-direction: column;
@@ -121,8 +110,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   padding: clamp(44px, 5vh, 52px) clamp(6px, 1vw, 12px) 6px;
 }
 
-/* Fit the draft's commands inside the scroll pane, below the native titlebar.
-   Short landscape retains the shared composer's in-flow sticky list. */
 @media not ((max-width: 932px) and (max-height: 500px) and (orientation: landscape)) {
   .new-session-page__scroll {
     contain: layout;
@@ -150,7 +137,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   }
 }
 
-/* Top-anchor the welcome so the identity stays still as the draft grows. */
 .agent-chat__welcome {
   display: flex;
   flex-direction: column;
@@ -308,8 +294,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 }
 
 .agent-chat__recent-time {
-  /* The timestamp never yields width: the name and subtitle truncate first, so
-     every row keeps a one-line timestamp flush with the right edge. */
   flex: none;
   margin-left: auto;
   font-variant-numeric: tabular-nums;
@@ -340,8 +324,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   border: 1px solid var(--border);
   background: var(--panel);
   color: var(--text);
-  /* Localized labels wrap to multiple lines; balance keeps the split even and
-     break-word stops long words from pushing past the chip border. */
   text-wrap: balance;
   overflow-wrap: break-word;
   transition:
@@ -355,13 +337,11 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 }
 
 .new-session-page .agent-chat__welcome-identity-copy > h2:not(.sr-only) {
-  /* Match the interactive name slot before the agent roster arrives. */
   display: grid;
   align-items: center;
   min-height: 44px;
 }
 
-/* Reuse the existing agent menu at the identity, without a second small avatar. */
 .new-session-page .agent-chat__welcome-name {
   max-width: 100%;
   min-width: 0;
@@ -372,7 +352,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 }
 
 .new-session-page .agent-chat__welcome-name .agent-select--compact .agent-select__trigger {
-  /* Equal side tracks keep the name centered independently of the chevron. */
   display: grid;
   grid-template-columns: var(--chrome-icon-size) minmax(0, 1fr) var(--chrome-icon-size);
   max-width: 100%;
@@ -392,11 +371,151 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   display: none;
 }
 
-/* Draft block inside the centered welcome column; the welcome centers text,
-   so reset alignment for the controls and composer.
-   The top margin is a paragraph break, not a nudge: the tagline is the last line
-   of the hero and the scope chips are the first line of the form, so they must
-   not read as one stack. */
+.agent-arc {
+  position: relative;
+  flex: none;
+  container-type: inline-size;
+}
+
+.agent-arc__face {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: inherit;
+  -webkit-tap-highlight-color: transparent;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.agent-arc__face:only-child {
+  pointer-events: auto;
+}
+
+.agent-arc__face > * {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.new-session-page .agent-arc__face .identity-avatar--agent.is-fallback:has(.identity-avatar__text) {
+  background: var(--secondary);
+}
+
+.new-session-page .agent-arc .agent-arc__face .identity-avatar__text {
+  font-size: 54cqw;
+}
+
+.agent-arc__face:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.agent-arc__zone {
+  position: absolute;
+  inset: -22.92% -214.58% -18.75%;
+  pointer-events: none;
+}
+
+.agent-arc[data-open="true"] .agent-arc__zone {
+  pointer-events: auto;
+}
+
+.agent-arc__hit {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  border-radius: 50%;
+}
+
+.agent-arc__tip {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 6;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-tooltip);
+  corner-shape: superellipse(1.5);
+  background: var(--menu-surface);
+  color: var(--text);
+  box-shadow: var(--menu-shadow);
+  backdrop-filter: var(--menu-backdrop);
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(
+    calc(-50% + var(--agent-arc-tip-x, 0px)),
+    calc(var(--agent-arc-tip-y, 0px) - 100% - 9px)
+  );
+  transition: opacity 0.12s ease;
+}
+
+.agent-arc__tip.is-on {
+  opacity: 1;
+}
+
+.agent-chat__welcome-identity .agent-arc + .agent-chat__welcome-identity-copy {
+  position: relative;
+  z-index: 4;
+}
+
+.agent-arc[data-touch] .agent-arc__zone {
+  display: none;
+}
+
+.agent-arc[data-touch] .agent-arc__hit {
+  display: none;
+}
+
+.agent-arc[data-touch] .agent-arc__tip {
+  display: none;
+}
+
+.agent-arc[data-touch] .agent-arc__face:is([data-off="0"], [data-off="1"], [data-off="-1"]) {
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+.agent-arc[data-touch] .agent-arc__face:is([data-off="1"], [data-off="-1"])::after {
+  content: "";
+  position: absolute;
+  inset: -16.07%;
+  border-radius: 50%;
+}
+
+.agent-chat__welcome-name[data-agent-arc-turn] .agent-select__label {
+  animation: agent-arc-name-in 0.14s ease 0.15s both;
+}
+
+@keyframes agent-arc-name-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-arc__tip {
+    transition: none;
+  }
+
+  .agent-chat__welcome-name[data-agent-arc-turn] .agent-select__label {
+    animation: none;
+  }
+}
+
 .new-session-page__draft {
   display: flex;
   flex-direction: column;
@@ -470,8 +589,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   }
 }
 
-/* Placement stays separate from the welcome identity. Shared pickers retain
-   their own popup, selection, and disabled-state behavior. */
 .new-session-page__triggers {
   display: flex;
   flex-wrap: wrap;
@@ -479,7 +596,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   justify-content: flex-start;
   gap: 4px 2px;
   width: calc(100% - 36px);
-  /* Share the composer's left edge at any saved or dragged width. */
   max-width: var(--chat-thread-max-width);
   margin: 0 auto;
   padding: 0;
@@ -489,8 +605,6 @@ span.new-session-page__select {
   position: relative;
 }
 
-/* One visual unit, two independent pickers. Never wrap the checkout away from
-   its repository; long labels shrink inside the pair instead. */
 .new-session-page__workspace {
   display: flex;
   align-items: center;
@@ -629,8 +743,6 @@ span.new-session-page__select {
   justify-content: center;
 }
 
-/* The wide AWS wordmark has generous vertical whitespace in its source art.
-   Scale its paint, not the shared leading column or the compact menu icons. */
 .new-session-page__trigger .cloud-provider-icon[data-provider-icon="aws"] {
   width: 18px;
   height: 18px;
@@ -777,8 +889,6 @@ span.new-session-page__select {
   padding: 3px 0;
 }
 
-/* Menu panel anchored under its trigger; item rows reuse the shared
-   .session-menu__* geometry so its panel and hover pills stay concentric. */
 .oc-popover.new-session-page__select,
 .oc-popover.new-session-page__branch-popup {
   padding: var(--menu-padding);
@@ -788,8 +898,6 @@ span.new-session-page__select {
   --oc-overlay-max-width: min(320px, calc(100vw - 24px));
 
   min-width: min(220px, var(--oc-overlay-available-width, 100%));
-  /* Like the composer pickers, refuse a cramped side so a trigger near the
-     bottom of a phone flips the list above instead of hiding its choices. */
   max-height: min(
     var(--oc-overlay-max-height, 420px),
     max(200px, calc(100% - 16px)),
@@ -797,8 +905,6 @@ span.new-session-page__select {
   );
 }
 
-/* Branch names run long; give them more room than the field and fade what
-   still overflows instead of scrolling the whole list sideways. */
 .oc-popover.new-session-page__branch-popup {
   --oc-overlay-max-width: min(380px, calc(100dvw - 24px));
   --oc-overlay-max-height: 320px;
@@ -876,14 +982,12 @@ span.new-session-page__select {
   width: 100%;
 }
 
-/* The list scrolls inside the panel so its edges can fade without fading the surface. */
 .new-session-page__branch-suggestions {
   display: grid;
   gap: 2px;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  /* Keyboard-highlighted rows stop clear of the edge fades. */
   scroll-padding-block: 28px;
 }
 
@@ -907,9 +1011,6 @@ span.new-session-page__select {
   }
 }
 
-/* A dense list of one-line names: compact rows with the menu's pill gap. The
-   popup renders inside the checkout picker, so it opts out of that picker's
-   44px touch rows; a phone still shows a useful run of branches. */
 .oc-popover.new-session-page__branch-popup .session-menu__item {
   min-width: 0;
   min-height: 30px;
@@ -927,7 +1028,6 @@ span.new-session-page__select {
   color: var(--text-strong);
 }
 
-/* Context line inside a picker menu, e.g. which repo syncs to a cloud worker. */
 .new-session-page__menu-note {
   padding: 4px 8px 6px;
   font-size: 11px;
@@ -935,15 +1035,10 @@ span.new-session-page__select {
   color: var(--muted);
 }
 
-/* Compact menus share the native anchor, viewport budget, and surface. */
 .oc-popover.new-session-page__picker-popover {
-  /* Pills sit one inset from the panel edge, which keeps their corners
-     concentric with it; row content sits one more inset inside its pill. The
-     field, headings, rows, empty states and footer all share those two edges. */
   --picker-inset: 8px;
   --picker-row-inset: 8px;
   --picker-row-height: 30px;
-  /* Icon column plus its gap: where row labels start inside a pill. */
   --picker-label-inset: calc(var(--picker-row-inset) + 22px);
   --oc-overlay-distance: 6px;
   --oc-overlay-max-width: min(300px, calc(100dvw - 24px));
@@ -966,15 +1061,12 @@ span.new-session-page__select {
   flex-shrink: 0;
 }
 
-/* Popovers need their own scroll region because project and destination
-   catalogs can grow beyond the available viewport. */
 .new-session-page__picker-root {
   max-height: min(420px, 60vh);
   padding: var(--menu-padding);
   overflow-y: auto;
 }
 
-/* Project names and paths keep a little extra width. */
 .oc-popover.new-session-page__project-popover {
   --oc-overlay-max-width: min(320px, calc(100dvw - 24px));
 }
@@ -1027,7 +1119,6 @@ span.new-session-page__select {
   user-select: all;
 }
 
-/* The chip row already spaces itself; keep the composer snug beneath it. */
 .new-session-page__composer.agent-chat__composer-shell {
   margin-top: 0;
   border-radius: var(--radius-md);
@@ -1044,10 +1135,6 @@ span.new-session-page__select {
   animation: btn-spinner-spin 2.25s linear infinite;
 }
 
-/* Share the desktop line cap while retaining New Session's ten-line floor. */
-/* No inset of its own: the editor's breathing room is the composer surface's
-   decision, and a left-only override here put the draft further from one edge
-   than the other while the chat composer stayed symmetric. */
 .new-session-page__composer .new-session-page__message {
   max-height: clamp(
     10lh + 2 * var(--chat-box-inset),
@@ -1056,7 +1143,6 @@ span.new-session-page__select {
   );
 }
 
-/* Tint the message surface without taking dictation’s ::after border. */
 .new-session-page__composer > .agent-chat__input::before {
   content: "";
   position: absolute;
@@ -1097,7 +1183,6 @@ span.new-session-page__select {
   cursor: default;
 }
 
-/* The menu panel already draws the border/background chrome. */
 .new-session-page__browser {
   overflow: hidden;
 }
@@ -1110,7 +1195,6 @@ span.new-session-page__select {
   border-bottom: 1px solid var(--border);
 }
 
-/* Editable path (input) or the pick-a-root hint (span). */
 .new-session-page__browser-path {
   flex: 1 1 auto;
   min-width: 0;
@@ -1226,11 +1310,8 @@ span.new-session-page__select {
   color: var(--text);
 }
 
-/* Phones (and short landscape) keep the whole draft together, using the
-   shared chat insets and giving short viewports their space back. */
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   .new-session-page__scroll {
-    /* The shared composer owns the chat edge and bottom insets. */
     padding: 52px 0 0;
   }
 
@@ -1249,11 +1330,7 @@ span.new-session-page__select {
     height: 77px;
   }
 
-  /* Dock the draft at the bottom like the chat composer: the welcome fills the
-     page and the identity centers in the space above the draft. Auto margins
-     yield to content when a short viewport or a long draft needs the space. */
   .new-session-page .agent-chat__welcome {
-    /* The member step replaces the composer and needs the same space below it. */
     --member-welcome-gap: 10px;
 
     flex: 1 0 auto;
@@ -1299,10 +1376,8 @@ span.new-session-page__select {
   }
 
   .new-session-page__composer {
-    /* Matches .agent-chat__composer-shell[data-mobile-composer="true"]. */
     --chat-composer-bottom-gap: 10px;
 
-    /* Keep privacy context above the writing surface, never below it. */
     order: 1;
   }
 
@@ -1310,8 +1385,6 @@ span.new-session-page__select {
     order: 2;
   }
 
-  /* No taller floor here: the surface rests at its own one-line minimum, where
-     the touch row's clearance already reads as one empty line under the prompt. */
   .new-session-page__composer .new-session-page__message {
     max-height: min(10lh, var(--new-session-draft-height-limit, 34svh));
   }
@@ -1320,16 +1393,11 @@ span.new-session-page__select {
     display: none;
   }
 
-  /* A full-width picker cannot fit on either side of a middle chip. Keep its
-     inline area viewport-wide while the trigger still owns vertical placement. */
   .oc-popover.new-session-page__picker-popover {
     position-area: bottom span-all;
     justify-self: center;
   }
 
-  /* The wider branch list cannot hang off a mid-row field either. Center it
-     across the screen on whichever side of the field has more visible room,
-     and shrink it to that room so it never covers the field or the keyboard. */
   .oc-popover.new-session-page__branch-popup {
     position-area: top span-all;
     position-try-fallbacks: --new-session-branch-below;
@@ -1342,14 +1410,11 @@ span.new-session-page__select {
 
 @position-try --new-session-branch-below {
   position-area: bottom span-all;
-  /* The layout viewport keeps its height under an iOS keyboard; stop at the visible edge. */
   inset-block-end: calc(100dvh - var(--shell-visible-height, 100dvh));
   margin: var(--oc-overlay-distance, 4px) 0 0;
 }
 
-/* Keep the keyboard's visible canvas separate from its panned layout extent. */
 :root[data-shell-keyboard] .new-session-page__scroll {
-  /* Even a roomy keyboard canvas needs space for the identity, tray, and Send. */
   --new-session-draft-height-limit: 25cqh;
 
   container: new-session / size;
@@ -1357,8 +1422,6 @@ span.new-session-page__select {
   margin-top: auto;
 }
 
-/* Safari keeps height media queries on the full layout viewport while the
-   keyboard shrinks the shell. Use the page's actual available canvas instead. */
 @container new-session (max-width: 932px) and (max-height: 500px) {
   .new-session-page .agent-chat__welcome {
     flex-shrink: 1;
@@ -1371,7 +1434,6 @@ span.new-session-page__select {
     margin-top: 8px;
   }
 
-  /* A long draft yields to the tray and Send inside the available canvas. */
   .new-session-page__composer {
     display: flex;
     flex-direction: column;
@@ -1413,8 +1475,6 @@ span.new-session-page__select {
     display: none;
   }
 
-  /* No room for a hint here, so the status line floats under the name instead
-     of adding a row to the identity. */
   .new-session-page--incognito .agent-chat__hint {
     position: absolute;
     top: 100%;
@@ -1427,11 +1487,15 @@ span.new-session-page__select {
 }
 
 @media (max-width: 560px) {
-  :root:not([data-shell-keyboard])
+  :root:not([data-shell-keyboard]):not([data-ipad-browser])
     .new-session-page__composer
     > .agent-chat__input--dictating
+    .agent-chat__composer-footer,
+  :root:not([data-shell-keyboard])[data-ipad-browser]
+    .new-session-page__composer
+    > .agent-chat__input--dictating:not(:has(.new-session-page__message:focus))
     .agent-chat__composer-footer {
-    padding-block-end: 8px;
+    padding: 4px 8px 8px;
   }
 
   .new-session-page .agent-chat__welcome-clawd {
@@ -1439,8 +1503,6 @@ span.new-session-page__select {
   }
 
   .new-session-page__triggers {
-    /* Content-sized controls keep labels beside their chevrons. Cap each
-       picker at half a row so long names truncate before dense setups wrap. */
     gap: 0 4px;
     width: calc(100% - 2 * var(--chat-mobile-edge-inset));
     padding: 0 calc(var(--chat-composer-editor-inset-inline, 12px) - 6px);
@@ -1647,7 +1709,6 @@ span.new-session-page__select {
   align-items: center;
 }
 
-/* Tooltips add no box, so a row's gap lands on the box inside them. */
 .new-session-page__environment-details + .session-menu__item,
 :is(.session-menu__item, .new-session-page__environment-details)
   + .new-session-page__environment-details
@@ -1706,15 +1767,12 @@ span.new-session-page__select {
   color: var(--muted);
 }
 
-/* Descriptions have no text-hint slot; floating the status cannot recenter the identity. */
 .new-session-page .agent-chat__hint:has(> .new-session-page__welcome-hint--floating) {
   position: absolute;
   inset-block-start: calc(100% + 6px);
   inset-inline: 0;
 }
 
-/* Docked layout only: the hint's slot says Incognito is on and keeps the note a
-   tap away, so turning Incognito on or off moves nothing on the page. */
 .new-session-page__incognito-status {
   display: none;
 }
@@ -1749,7 +1807,6 @@ span.new-session-page__select {
     display: none;
   }
 
-  /* Still announced as a status; the note itself lives in the popover. */
   .new-session-page__incognito-notice--visible {
     position: absolute;
     width: 1px;
@@ -1795,19 +1852,16 @@ span.new-session-page__select {
   }
 }
 
-/* The identity sits in a row here, off-center, so the note keeps its distance from the edge. */
 @container new-session (max-width: 932px) and (max-height: 500px) {
   .oc-popover.new-session-page__incognito-note {
     width: min(280px, calc(100vw - 48px));
   }
 }
 
-/* Bound long names without adding empty space before a short name’s chevron. */
 .new-session-page .chat-controls__model-trigger .chat-controls__inline-select-label {
   max-width: 8.5em;
 }
 
-/* Keep catalog arrival inside the space between the fixed footer controls. */
 @container chat-composer (max-width: 560px) {
   .new-session-page .chat-controls__effort-picker--reserved {
     display: block;
@@ -1820,8 +1874,6 @@ span.new-session-page__select {
     flex: 1;
   }
 
-  /* The picker holds the track while its chip hugs the label. Anchor the
-     chevron beside the actions so background catalog names do not move it. */
   .new-session-page .chat-controls__model-picker > .chat-controls__model-trigger,
   .new-session-page [data-chat-model-setup] {
     display: flex;
@@ -1837,7 +1889,6 @@ span.new-session-page__select {
   }
 }
 
-/* Keep the model and effort slots in place while their labels are unknown. */
 [data-model-pending] .chat-controls__inline-select-chevron,
 [data-model-pending] .chat-controls__effort-picker--reserved > summary {
   visibility: hidden;
@@ -1868,7 +1919,6 @@ span.new-session-page__select {
   width: 6ch;
 }
 
-/* The context tray tucks behind the composer; each picker anchors its own menu. */
 .new-session-page__context-tray {
   --new-session-tray-radius: var(--composer-radius);
   --new-session-tray-edge: 18px;
@@ -1884,7 +1934,6 @@ span.new-session-page__select {
   corner-shape: superellipse(1.5);
 }
 
-/* The tray is secondary: dark themes' small shadow is strong enough to outline it. */
 :root[data-theme-mode="dark"] .new-session-page__context-tray {
   box-shadow: none;
 }
@@ -1894,8 +1943,6 @@ span.new-session-page__select {
   z-index: 2;
 }
 
-/* Keep the light outline inside the measured composer box, like the dark
-   border. An outside spread made the equal-width tray look inset by 1px. */
 :root[data-theme-mode="light"]
   .new-session-page__composer
   > .agent-chat__input:not([data-incognito="true"]) {
@@ -1959,7 +2006,6 @@ span.new-session-page__select {
   min-inline-size: 8ch;
   max-width: 300px;
 
-  /* Checkout has no desktop loading placeholder to reserve label space for. */
   &:where(#new-session-checkout-trigger > *) {
     min-inline-size: 0;
   }
@@ -1995,7 +2041,6 @@ span.new-session-page__select {
   font-size: calc(13px * var(--control-ui-text-scale, 1));
 }
 
-/* The folder view keeps the root list's edges, so opening it moves nothing sideways. */
 .new-session-page__picker-popover .new-session-page__browser-list {
   gap: var(--menu-item-gap);
   min-height: 0;
@@ -2003,14 +2048,11 @@ span.new-session-page__select {
 }
 
 .new-session-page__picker-popover .new-session-page__browser-entry {
-  /* Scroll the list instead of shrinking rows below their wrapped labels. */
   flex-shrink: 0;
   min-height: var(--picker-row-height);
   padding: 4px var(--picker-row-inset);
 }
 
-/* The field is a filled row: it shares the option pills' edges and its text
-   starts on the icon column, under which headings and rows line up. */
 .new-session-page__picker-popover .header-search {
   position: relative;
   gap: 8px;
@@ -2028,17 +2070,14 @@ span.new-session-page__select {
   display: none;
 }
 
-/* Centers the clear glyph on the rows' check column. */
 .new-session-page__picker-popover .header-search__clear {
   margin-inline-end: calc(var(--picker-row-inset) - 5px);
 }
 
-/* The picker panel owns field geometry in every input state, including touch focus. */
 .new-session-page__context-tray
   .new-session-page__picker-popover
   .new-session-page__picker-panel
   input {
-  /* A field stands a touch taller than the rows it sits with. */
   height: calc(var(--picker-row-height) + 2px);
   padding-inline: var(--picker-row-inset);
   border: 0;
@@ -2061,7 +2100,6 @@ span.new-session-page__select {
 .new-session-page__picker-popover .new-session-page__environment-list {
   flex: 0 1 auto;
   min-height: 0;
-  /* A heading and seven and a half rows: the cut row shows there is more. */
   max-height: 268px;
   padding: 0 var(--picker-inset) var(--picker-inset);
   overflow-y: auto;
@@ -2072,7 +2110,6 @@ span.new-session-page__select {
 }
 
 .new-session-page__project-popover .new-session-page__picker-root {
-  /* Eight option rows plus the section heading. */
   max-height: calc(8 * 32px + 28px);
   padding-bottom: 0;
 }
@@ -2097,7 +2134,6 @@ span.new-session-page__select {
   place-items: center;
   width: 24px;
   height: 24px;
-  /* Centers the glyph on the rows' check column. */
   margin-inline-end: -5px;
   padding: 0;
 }
@@ -2112,7 +2148,6 @@ span.new-session-page__select {
   margin-top: 8px;
 }
 
-/* Every picker shares one row height and the menu's row gap, so pills never touch. */
 .new-session-page__picker-popover .session-menu__item {
   min-height: var(--picker-row-height);
   padding: 4px var(--picker-row-inset);
@@ -2139,23 +2174,18 @@ span.new-session-page__select {
   white-space: nowrap;
 }
 
-/* The label keeps its width first; secondary text takes the room it leaves,
-   down to a floor that still shows a short hint beside a long label. */
 .new-session-page__picker-popover .session-menu__sub {
   position: relative;
-  /* Smaller type centers above the label's baseline; settle it back down. */
   top: 1px;
   flex: 1 1 0;
   min-width: 30%;
   margin-inline-start: 0;
 }
 
-/* Hardware capacity is a value to compare, not a secondary hint to truncate. */
 .new-session-page__cloud-choice-list .session-menu__sub {
   min-width: max-content;
 }
 
-/* Keep project identities to a title and a hint, not a paragraph. */
 .new-session-page__project-popover
   .new-session-page__picker-root
   .session-menu__item:has(> .session-menu__sub):not(:has(> .new-session-page__submenu-chevron)) {
@@ -2213,7 +2243,6 @@ span.new-session-page__select {
   font-size: calc(13px * var(--control-ui-text-scale, 1));
 }
 
-/* One label column sized by the longest label keeps both fields aligned. */
 .new-session-page__checkout-fields {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -2221,7 +2250,6 @@ span.new-session-page__select {
   padding: 8px var(--picker-row-inset) 6px;
 }
 
-/* Worktree details belong to the choice above: they start on its label column. */
 .session-menu__item + .new-session-page__checkout-fields {
   padding-inline-start: var(--picker-label-inset);
 }
@@ -2240,7 +2268,6 @@ span.new-session-page__select {
   .new-session-page__menu-field
   input {
   width: 100%;
-  /* Unfocused fields need their own fill; the search tint only reads while focused. */
   background: var(--surface-hover);
   font: inherit;
   font-size: calc(13px * var(--control-ui-text-scale, 1));
@@ -2303,7 +2330,6 @@ span.new-session-page__select {
   padding: 0 calc(var(--new-session-tray-edge) - 8px) 8px;
 }
 
-/* Pending rows hold the loaded rows' pitch and columns, so results land in place. */
 .new-session-page__picker-scroll .new-session-page__skeleton-row {
   height: calc(var(--picker-row-height) + var(--menu-item-gap));
   padding-inline: var(--picker-row-inset);
@@ -2318,7 +2344,6 @@ span.new-session-page__select {
 .new-session-page__picker-popover .new-session-page__empty,
 .new-session-page__picker-popover .new-session-page__environment-empty {
   height: var(--picker-row-height);
-  /* Starts on the rows' label column. */
   padding: 0 var(--picker-row-inset) 0 var(--picker-label-inset);
   font-size: 13px;
   line-height: var(--picker-row-height);
@@ -2484,7 +2509,6 @@ span.new-session-page__select {
   padding-block-end: 6px;
 }
 
-/* Pointer and keyboard navigation share one highlighted row. */
 .new-session-page__picker-navigation
   .session-menu__item:not([data-highlighted]):hover:not(:disabled):not([aria-disabled="true"]) {
   background: transparent;

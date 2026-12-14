@@ -35,8 +35,6 @@ export function getEmbeddingProvider(
   if (configuredProviderId) {
     lookupIds.push(configuredProviderId);
   }
-  // Resolve each exact id before trying the next configured alias. Otherwise a
-  // registered alias can shadow a plugin-owned adapter for the requested id.
   for (const providerId of lookupIds) {
     const registered = getRegisteredEmbeddingProvider(providerId);
     if (registered) {

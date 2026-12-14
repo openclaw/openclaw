@@ -211,6 +211,10 @@ describe("prepare entrypoint", () => {
       'import { appendFileSync } from "node:fs"; appendFileSync(new URL("../generated.txt", import.meta.url), "kysely\\n");',
     );
     writeFileSync(
+      join(scripts, "prepare-protocol-validators.mjs"),
+      'import { appendFileSync } from "node:fs"; export function prepareProtocolValidators() { appendFileSync(new URL("../generated.txt", import.meta.url), "validators\\n"); }',
+    );
+    writeFileSync(
       join(scripts, "prepare-native-protocol.mjs"),
       'import { appendFileSync } from "node:fs"; export async function prepareNativeProtocol() { appendFileSync(new URL("../generated.txt", import.meta.url), "native\\n"); }',
     );
@@ -234,7 +238,7 @@ describe("prepare entrypoint", () => {
       encoding: "utf8",
     });
     expect(result.status, result.stderr).toBe(0);
-    expect(readFileSync(join(root, "generated.txt"), "utf8")).toBe("kysely\nnative\n");
+    expect(readFileSync(join(root, "generated.txt"), "utf8")).toBe("kysely\nvalidators\nnative\n");
     const hooks = spawnGit("git", ["-C", root, "config", "--local", "--get", "core.hooksPath"], {
       env,
       encoding: "utf8",

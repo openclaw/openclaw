@@ -15,13 +15,13 @@ The card is durable session state. A reconnect or page reload reads the latest c
 
 ## Adoption
 
-Create a card only for substantial work with at least two meaningful sequential steps. Skip greetings, quick questions, and single-step requests; do not invent steps to justify a card. The checklist remains optional: eligible work can use Markdown, a plan, or both. Existing cards can still be updated when progress meaningfully changes or cleared when requested.
+Create a card only for substantial work with at least two meaningful sequential steps. Skip greetings, quick questions, and single-step requests; do not invent steps to justify a card. For sequential work, keep the remaining actionable steps in `plan` on every replacement. A progress bar measures work; it does not replace the checklist. Existing cards can still be updated when progress meaningfully changes or cleared when requested.
 
 OpenClaw adds a short progress-card reminder only for non-main, non-sub-agent sessions when a web, iOS, Android, or macOS card renderer is paired with the Gateway and the run is not using the agent's utility model. Channel-only deployments such as a WhatsApp-only Gateway do not receive the reminder.
 
 The reminder says:
 
-> Create a card with progress_card only for substantial work with at least two meaningful sequential steps, never for greetings, quick questions, or single-step requests. For measurable work with a known total, prefer a leading progress bar labeled with what is measured and observed completed/total counts; never invent percentages. Update or clear existing cards as needed.
+> Create a card with progress_card only for substantial work with at least two meaningful sequential steps, never for greetings, quick questions, or single-step requests. For measurable work with a known total, prefer a leading progress bar labeled with what is measured and observed completed/total counts; never invent percentages. Include remaining actionable steps in plan on every update, even with a bar. If nothing can proceed, record the blocker and resume condition in markdown without a plan.
 
 The reminder does not override tool policy. `tools.updatePlan: false` or a matching `tools.deny` entry still removes `progress_card` from the run entirely.
 
@@ -36,7 +36,11 @@ For batch work with a known total, prefer a leading progress bar:
 
 ```json
 {
-  "markdown": "<progress aria-label=\"PRs reviewed · 12/30\" value=\"12\" max=\"30\"></progress>\n\nTwo obsolete PRs closed. Verifying the next fix."
+  "markdown": "<progress aria-label=\"PRs reviewed · 12/30\" value=\"12\" max=\"30\"></progress>\n\nTwo obsolete PRs closed.",
+  "plan": [
+    { "step": "Review the remaining PRs", "status": "in_progress" },
+    { "step": "Verify the fixes", "status": "pending" }
+  ]
 }
 ```
 
@@ -55,7 +59,7 @@ For genuinely sequential work, a checklist can show the current phase:
 
 Every call is a replacement, not a patch. Omitting `markdown` removes the previous note; omitting `plan` removes the previous checklist.
 
-The tool returns a short receipt such as `Progress card updated (rev 4, 1/3 done)` or `Progress card updated (rev 4)` when there is no plan. Its structured result contains the revision and completed/total step counts, or `null` without a plan. Successful writes also update channel previews from the complete plan state. Failed or blocked writes leave the previous plan in place. Active channel previews retain a safe failure notice.
+The tool returns a short receipt such as `Progress card updated (rev 4, 1/3 done)` or, for a note without a plan, a reminder to include any actionable steps and continue. Its structured result contains the revision and completed/total step counts, or `null` without a plan. Successful writes also update channel previews from the complete plan state. Failed or blocked writes leave the previous plan in place. Active channel previews retain a safe failure notice.
 
 ## After an answer with unfinished steps
 
@@ -77,9 +81,11 @@ authority again when it starts. A follow-up turn never queues another one.
 The follow-up is skipped when the person sends a new message first, stops the
 session, or resets it, and when the session has an active Goal (the Goal's own
 continuation takes the next turn). Scheduled and cron turns, `openclaw agent`,
-session forks, Talk, and subagent runs do not queue a follow-up. Old cards do not
-restart idle work. Completed, cleared, and note-only replacements do not request a
-follow-up. Other agent harnesses retain their own finalization policies.
+session forks, Talk, and subagent runs do not queue a follow-up. A pending child
+result or an explicit yield to wait for a command takes precedence. A running
+service alone does not block a check: verification may need that service alive.
+Old cards do not restart idle work. Completed, cleared, and note-only replacements
+do not request a follow-up. Other agent harnesses retain their own finalization policies.
 
 ## Pause without marking work complete
 
@@ -104,7 +110,7 @@ proceed; keep any other unresolved dependencies in the note.
 
 For eligible multi-step work with a known total, prefer a leading progress bar using observed completed/total counts: PRs reviewed, tests finished, files processed, or other meaningful work units. Prefer those counts over coarse phase counts such as "1 of 3 steps." Label exactly what the count measures: reviewed PRs are not merged PRs, and finished tests are not necessarily passing tests. Never invent percentages or infer completion from elapsed time. When the total is unknown, use a compact status note instead.
 
-Follow the bar with a short result, blocker, or next action. Use a checklist only when the work is genuinely sequential. Omit the checklist when a bar or sentence says it better, and do not repeat the same facts across the plan and Markdown. Update after meaningful batches or state changes, keeping the bar and its label current in every replacement. Markdown accepts ordinary formatting, links, and progress bars:
+Follow the bar with a short result, blocker, or next action. Keep actionable steps in the checklist alongside the bar. Use Markdown for context rather than repeating those steps. Update after meaningful batches or state changes, keeping the bar and its label current in every replacement. Markdown accepts ordinary formatting, links, and progress bars:
 
 ```md
 <progress aria-label="Checks finished · 3/7" value="3" max="7"></progress>
@@ -152,7 +158,7 @@ In ordinary Control UI conversations, open **Details** from the desktop header, 
 
 The progress card retains its disclosure choice for the same Gateway, session, and card lifetime. A newly created card uses the existing collapse-by-default preference; an update to its note or checklist is not a new card. The Details placement uses explicit disclosure controls rather than the composer’s drag-to-resize and transcript-scroll collapse gestures.
 
-**Settings → Appearance → Chat → Show task progress cards** hides or shows the chat card. It is enabled by default and stored in this browser only. On desktop, the card’s **Task progress options** menu also provides **Don’t show task progress again**, which turns that same preference off and offers **Undo**. This does not stop agent work or clear saved progress. The saved card remains available in Details even when the chat card is hidden. The separate **Collapse task progress by default on desktop** preference is preserved while cards are hidden. The desktop menu also links to progress settings and keeps shared saved-card clearing separate from local hiding.
+**Settings → Appearance → Chat → Show task progress cards** hides or shows the chat card. It is enabled by default and stored in this browser only. On desktop, the card’s **Task progress options** menu also provides **Don’t show task progress again**, which turns that same preference off and offers **Undo**. This does not stop agent work or clear saved progress. The saved card remains available in Details even when the chat card is hidden. The separate **Collapse task progress by default on desktop** preference is preserved while cards are hidden. On desktop, **Task progress settings** opens Appearance with **Show task progress cards** focused and the collapse preference beside it. Clearing a shared saved card remains separate from hiding it locally.
 
 On mobile, open **Details → Task progress** and use **Show in chat** in the bottom-right **⋯** menu beside Refresh. It hides or restores progress in chat using the same preference as Settings, while keeping the saved card available in Details. New activity, refreshing, and navigation do not turn the preference back on.
 

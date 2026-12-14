@@ -3,12 +3,19 @@ import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/strin
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { rememberBoundedKey } from "../../infra/dedupe.js";
 import { logWarn } from "../../logger.js";
-import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import type { PluginHookToolRoute } from "../../plugins/hook-agent-context.types.js";
+import { buildPluginToolMetadataKey, getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import {
   finalizeAgentToolAvailability,
   isAgentToolExecutionAvailable,
 } from "../agent-tool-availability.js";
-import { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from "../code-mode-control-tools.js";
+import { isGatewayToolPolicyControl } from "../agent-tool-metadata.js";
+import {
+  CODE_MODE_EXEC_TOOL_NAME,
+  CODE_MODE_WAIT_TOOL_NAME,
+  isCodeModeControlTool,
+} from "../code-mode-control-tools.js";
+import { getPreparedCodeModeCatalogBindings } from "../code-mode-prepared-catalog.js";
 import { buildCodeModeCatalogPrompt } from "../code-mode.js";
 import {
   applyEmbeddedAttemptToolsAllow,
@@ -16,7 +23,11 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
-import { TOOL_SEARCH_CONTROL_TOOL_NAMES, type ToolSearchConfig } from "../tool-search-protocol.js";
+import {
+  TOOL_CALL_RAW_TOOL_NAME,
+  TOOL_SEARCH_CONTROL_TOOL_NAMES,
+  type ToolSearchConfig,
+} from "../tool-search-protocol.js";
 import {
   buildToolSchemaDirectoryPrompt,
   restrictToolSearchCatalog,
@@ -28,8 +39,6 @@ import type { AnyAgentTool } from "../tools/common.js";
 
 type NamedTool = { name: string };
 type CatalogDiagnosticIdentity = { agentId?: string; sessionKey?: string; sessionId?: string };
-// Prompt policy is turn-owned. Keep bounded fingerprints, never executable objects;
-// FIFO eviction or process restart may repeat a previously seen warning.
 const largeCatalogWarnings = new Set<string>();
 
 function warnLargeCatalog(
@@ -69,6 +78,73 @@ function warnLargeCatalog(
 
 function isAgentTool<T extends NamedTool>(tool: T): tool is T & AnyAgentTool {
   return "execute" in tool && typeof tool.execute === "function";
+}
+
+function uniqueToolsByName<T extends NamedTool>(tools: readonly T[]): Map<string, T | undefined> {
+  const unique = new Map<string, T | undefined>();
+  for (const tool of tools) {
+    const name = normalizeToolPolicyName(tool.name);
+    unique.set(name, unique.has(name) ? undefined : tool);
+  }
+  return unique;
+}
+
+export function collectPluginToolRoutes(
+  directTools: readonly NamedTool[],
+  entries: readonly ToolSearchCatalogEntry[] = [],
+): ReadonlyMap<string, PluginHookToolRoute> {
+  const routes = new Map<string, PluginHookToolRoute>();
+  const direct = uniqueToolsByName(directTools);
+  const dispatcher = direct.get(TOOL_CALL_RAW_TOOL_NAME);
+  const executor = direct.get(CODE_MODE_EXEC_TOOL_NAME);
+  const dispatch =
+    dispatcher &&
+    isGatewayToolPolicyControl(dispatcher) &&
+    isAgentToolExecutionAvailable(dispatcher);
+  const code =
+    executor && isCodeModeControlTool(executor) && isAgentToolExecutionAvailable(executor);
+  const codeBindings =
+    code && !dispatch
+      ? new Map(
+          getPreparedCodeModeCatalogBindings(entries).map(({ id, callableName }) => [
+            id,
+            callableName,
+          ]),
+        )
+      : undefined;
+
+  const add = (tool: NamedTool, route: PluginHookToolRoute, catalogId?: string) => {
+    const meta = getPluginToolMeta(tool);
+    if (!meta || meta.mcp || meta.ownerUnverified || !isAgentToolExecutionAvailable(tool)) {
+      return;
+    }
+    if (catalogId !== undefined && catalogId !== `openclaw:${meta.pluginId}:${tool.name}`) {
+      return;
+    }
+    routes.set(
+      buildPluginToolMetadataKey(meta.pluginId, normalizeToolPolicyName(tool.name)),
+      route,
+    );
+  };
+  for (const entry of entries) {
+    if (entry.source !== "openclaw" || entry.onDemand) {
+      continue;
+    }
+    if (dispatch) {
+      add(entry.tool, "dispatch", entry.id);
+    } else {
+      const callableName = codeBindings?.get(entry.id);
+      if (callableName) {
+        add(entry.tool, { callableName }, entry.id);
+      }
+    }
+  }
+  for (const tool of direct.values()) {
+    if (tool) {
+      add(tool, "direct");
+    }
+  }
+  return routes;
 }
 
 function filterTools<T extends NamedTool>(
@@ -157,7 +233,6 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
       const catalogReachable =
         catalogCount > 0 &&
         tools.some((tool) => catalog.controlNames.has(normalizeToolPolicyName(tool.name)));
-      // Offered controls preserve the prompt prefix even when this turn cannot execute them.
       const diagnosticCatalogReachable =
         catalogReachable &&
         tools.some(

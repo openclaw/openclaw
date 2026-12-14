@@ -1,4 +1,3 @@
-/** Private official-plugin playback helpers without session or agent runtimes. */
 export {
   calculateMulawRms,
   isRealtimeVoiceAudioAudible,

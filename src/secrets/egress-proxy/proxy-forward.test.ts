@@ -53,15 +53,23 @@ function forwarding(
   };
 }
 
-it("forwards stream headers before the upstream sends its first body byte", async () => {
+it("forwards headers early and completes writes without a response drain event", async () => {
   const ports = await acquireTestPortBlock({ offsets: [0, 1] });
   let sendBody!: () => void;
   const origin = http.createServer((_request, response) => {
-    sendBody = () => response.end("keepalive\n");
+    sendBody = () => {
+      response.write("keep");
+      void setImmediate().then(() => response.end("alive\n"));
+    };
     response.writeHead(200, { "content-type": "application/x-ndjson" });
     response.flushHeaders();
   });
   const proxy = http.createServer((request, response) => {
+    const write = response.write.bind(response);
+    vi.spyOn(response, "write").mockImplementation((...args) => {
+      write(...args);
+      return false;
+    });
     forwardSecretEgressRequest({
       ...forwarding(request, response),
       host: "127.0.0.1",
@@ -87,7 +95,6 @@ it("forwards stream headers before the upstream sends its first body byte", asyn
   cleanups.push(() => {
     request.destroy();
   });
-  // The body remains held until the real downstream client receives its headers.
   const [response] = (await once(request, "response")) as [http.IncomingMessage];
   expect(response.statusCode).toBe(200);
   expect(response.headers["content-type"]).toBe("application/x-ndjson");
@@ -109,7 +116,6 @@ it.each([undefined, 0])(
     request.method = "POST";
     forwardSecretEgressRequest({
       ...forward,
-      // Node rejects protected values containing newlines before opening a socket.
       prepareRequest: () => ({
         target: new URL("https://localhost:1/"),
         headers: { "x-synthetic": "invalid\nheader" },
@@ -146,7 +152,6 @@ it.each([
   const submitted: Buffer[] = [];
   let completeWrite: (error?: Error | null) => void = () => {};
   const started = createDeferredCore();
-  // Real Writable backpressure avoids platform socket-buffer timing.
   const upstream = new Writable({
     highWaterMark: wait === "drain" ? 1 : body.length + 1,
     write(chunk: Buffer, _encoding, callback) {
@@ -187,7 +192,6 @@ it.each([
   expect(audit).not.toHaveBeenCalled();
 });
 
-// A later-tick upstream head must not throw outside the forwarder's try block.
 it("closes a rejected bodyless head instead of framing a 502 body", async () => {
   vi.mocked(httpsRequest).mockImplementationOnce(((...args: unknown[]) => {
     const callback = args.find((entry) => typeof entry === "function") as (
@@ -214,7 +218,6 @@ it("closes a rejected bodyless head instead of framing a 502 body", async () => 
   });
   await once(server.listen(0, "127.0.0.1"), "listening");
   const { port } = server.address() as AddressInfo;
-  // Rejection proves no head reached the client; Vitest catches uncaught callback errors.
   await expect(
     once(http.get({ host: "127.0.0.1", port, agent: false }), "response"),
   ).rejects.toMatchObject({ code: "ECONNRESET" });

@@ -14,7 +14,6 @@ export function replayConfigDraftEdits(
   if (!submitted || !current) {
     return null;
   }
-  // Keep unchanged acknowledgement branches shared for subsequent form edits.
   let draft = acknowledgedConfig;
   const replay = (
     before: Record<string, unknown>,
@@ -34,7 +33,6 @@ export function replayConfigDraftEdits(
         isRecord(after[key]) &&
         isRecord(canonical[key])
       ) {
-        // Separate fields can be added under the same previously absent object.
         replay(isRecord(before[key]) ? before[key] : {}, after[key], canonical[key], nextPath);
       } else if (!present || stableStringify(before[key]) !== stableStringify(after[key])) {
         const patched = copyWithPathPatch(
@@ -53,7 +51,6 @@ export function replayConfigDraftEdits(
   return draft;
 }
 
-// Redacted receipt values describe visibility, not a change to the stored secret.
 function projectConfigContent(
   config: Record<string, unknown>,
   canonical: Record<string, unknown>,

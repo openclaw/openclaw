@@ -106,6 +106,18 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     expectFreshFinalText("Hello\nWorld");
   });
 
+  it.each(["first", "all"] as const)(
+    "preserves the triggering message and %s mode for a queued answer",
+    async (replyToMode) => {
+      await runDraft({ replyToMode, message: { id: "1001", channelId: "c1" } });
+      expect(getLastDispatchReplyOptions()?.queuedOriginReply).toEqual({
+        source: "implicit",
+        replyToId: "1001",
+        mode: replyToMode,
+      });
+    },
+  );
+
   it("keeps the last message as the queued reply target for a shared-parent batch", async () => {
     await runDraft({
       ...createDirectMessageContextOverrides(),
@@ -554,8 +566,6 @@ describe("processDiscordMessage draft streaming progress", () => {
     expect(getDeliveredFinalTexts()).toEqual(["first answer", "second answer"]);
   });
 
-  // A message queued behind an active turn runs after its own dispatch has
-  // returned, and its final is routed outside deliverDiscordPayload.
   it("cleans up a late queued turn's progress draft after settlement", async () => {
     const elapseProgressDraftStartDelay = useProgressDraftStartDelay();
     const draftStream = createMockDraftStreamForTest();
@@ -607,7 +617,6 @@ describe("processDiscordMessage queued thread replies", () => {
       const reply = (threadId = "thread-queued") =>
         notifyDiscordActiveTurnThreadReplyDelivered({ sessionKey, accountId: "default", threadId });
       try {
-        // Creating a thread alone or answering another thread is not a source reply.
         expect(reply()).toBe(false);
         await notifyDiscordActiveTurnThreadCreated({
           sessionKey,

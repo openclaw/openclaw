@@ -22,11 +22,12 @@ import {
 const TEST_UNDICI_RUNTIME_DEPS_KEY = "__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__";
 const { agentCtor, envHttpProxyAgentCtor, proxyAgentCtor, logWarnMock } = vi.hoisted(() => {
   function createMockDispatcher(
-    this: { options: unknown; dispatch: Dispatcher["dispatch"] },
+    this: { options: unknown; dispatch: Dispatcher["dispatch"]; compose: () => unknown },
     options: unknown,
   ) {
     this.options = options;
     this.dispatch = vi.fn(() => true);
+    this.compose = () => this;
   }
   return {
     agentCtor: vi.fn(createMockDispatcher),
@@ -537,7 +538,6 @@ describe("redirect boundaries", () => {
     );
     const signal = await started.promise;
 
-    // Keep the deadline/cleanup ordering independent of event-loop starvation.
     await vi.advanceTimersByTimeAsync(1);
     expect(signal.aborted).toBe(true);
     expect(close).toHaveBeenCalledOnce();

@@ -66,7 +66,7 @@ suite.define(() => {
         );
         const row =
           surface === "list"
-            ? page.locator(".session-data-row").filter({ hasText: name })
+            ? page.locator(".session-row").filter({ hasText: name })
             : page.locator('.sidebar-recent-session[data-session-key="' + target.key + '"]');
         await ui.visible(row);
 
@@ -114,7 +114,6 @@ suite.define(() => {
       await ui.visible(row);
       await ui.archiveSession(page, row, "sidebar");
       await ui.sessionPatch(gateway, target.key, { archived: true });
-      // Other surfaces may list automations; the archive itself never asks about this row.
       expect(
         (await gateway.getRequests("cron.list")).filter(
           ({ params }) =>

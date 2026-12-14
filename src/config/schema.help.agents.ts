@@ -79,6 +79,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Agent avatar (workspace-relative path, http(s) URL, or data URI).",
   "agents.entries.*.nativeRuntimeConsent":
     "Harness IDs allowed to use their native permissions for this agent. New chats use Full access with sandbox off. Remove an ID to revoke remembered consent immediately; explicit per-chat consent is unchanged. Required sandbox and workspace boundaries still apply.",
+  "agents.defaults.cliLiveSessionMinFreeMiB":
+    "Minimum available host memory in MiB before starting a new CLI live session (default: 1024). Set to 0 to disable the memory check. Lower values increase the risk of running out of memory.",
   "agents.defaults.model.primary": "Primary model (provider/model).",
   "agents.defaults.model.fallbacks":
     "Ordered fallback models (provider/model). Used when the primary model fails.",
@@ -152,6 +154,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Compaction behavior for when context nears token limits, including the pre-compaction memory flush. Compaction replaces older history with one checkpoint that has fixed sections, a stated size budget, and the user's own messages quoted verbatim.",
   "agents.defaults.compaction.enabled":
     "Enable automatic compaction before a request that would not fit (default: true). Set false to stop threshold-driven compaction while keeping overflow recovery and manual /compact.",
+  "agents.defaults.compaction.idle":
+    "On by default: compacts a large idle session that returns after its prompt cache expired, using a summary made while the cache was still warm. Applies to sessions of at least 150,000 prompt tokens after two keep-warm prewarms; the pre-compaction memory flush runs right after the summary, and a session that returns while the cache is warm keeps its full history. Needs prompt cache keep-warm (promptCacheKeepWarm) and compaction.enabled. Set false to turn it off.",
   "agents.defaults.compaction.keepRecentTokens":
     "Minimum token budget preserved from the most recent conversation window during compaction. Use higher values to protect immediate context continuity and lower values to keep more long-tail history.",
   "agents.defaults.compaction.postIndexSync":

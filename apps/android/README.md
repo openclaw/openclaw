@@ -32,7 +32,14 @@ passwords, and pairing; **None** remains the default.
 The destination must use HTTPS with a certificate trusted by Android and a
 matching hostname. Existing certificate pins remain enforced, and authenticated
 requests never follow redirects. The reverse proxy must authenticate Basic and
-strip its Authorization header before forwarding to the Gateway.
+forward the separate Gateway authentication header. See
+[HTTP authentication behind a proxy](https://docs.openclaw.ai/gateway/config-gateway#http-authentication-behind-a-proxy).
+
+Newer Gateways advertise support for independent HTTP credentials. Android then
+retains the proxy login while authenticating image and source-preview requests
+to the Gateway. Older Gateways keep their existing behavior. If chat connects
+but images fail, update the Gateway and check that the proxy forwards
+`X-OpenClaw-Gateway-Authorization` unchanged on every Gateway-owned route.
 
 Once connected or paired, the proxy username is locked. Password changes and
 **Remove** preserve Gateway pairing; changing usernames requires **Forget Gateway**

@@ -108,8 +108,6 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionId: params.sessionId,
     workspaceDir: params.workspaceDir,
-    // Native-owned models are confirmed after startup; hooks must not publish
-    // stale bindings or private transport overrides as the selected model.
     ...(!usesSupervisionConnection &&
     connection.mutable.startupBinding?.preserveNativeModel !== true
       ? { modelProviderId: params.provider, modelId: params.modelId }
@@ -127,8 +125,6 @@ export async function prepareCodexAttemptContext(
       agentAccountId: params.agentAccountId,
     }),
     channelContext: params.channelContext,
-    // Prompt hooks (Active Memory recall) need the turn's host-resolved memory audience,
-    // as dynamic tools already receive it; the shared hook builder adds its currency guard.
     ...(params.memoryAudience ? { memoryAudience: params.memoryAudience } : {}),
     sandboxed: sandbox?.enabled === true,
     ...hookContextWindowFields,
@@ -169,7 +165,6 @@ export async function prepareCodexAttemptContext(
     });
     historyState.messages = (await readFencedHistory()) ?? historyState.messages;
   }
-  // The admission fence intentionally excludes this logical turn's committed results.
   historyState.messages.push(...(params.pluginRuntimeRefreshMessages ?? []));
   const workspaceBootstrapContext = await buildCodexWorkspaceBootstrapContext({
     params: runtimeParams,
@@ -193,8 +188,6 @@ export async function prepareCodexAttemptContext(
     dynamicTools: toolBridge.availableSpecs,
     remoteWorkspaceRoot: connection.appServer.remoteWorkspaceRoot,
   });
-  // Session-stable context on the native thread carrier, inside the cached prefix and
-  // separate from immutable policy. Managed relays add only parent-only text per request.
   const refreshableInstructions =
     joinPresentSections(
       skillsInstructions,
@@ -204,7 +197,6 @@ export async function prepareCodexAttemptContext(
     ) || undefined;
   const baseDeveloperInstructions = joinPresentSections(
     buildDeveloperInstructions(runtimeParams, {
-      // The lifecycle restores this section to creation policy if no relay is selected.
       omitConversationTurnContext: true,
       dynamicTools: toolBridge.specs,
       nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled && !attemptTools.directToolEndpoint,
@@ -213,8 +205,6 @@ export async function prepareCodexAttemptContext(
     }),
     agentWorkspaceDeveloperInstructions,
   );
-  // Pre-startup estimate of the base the thread lifecycle places, for history budgets and
-  // early reports. Reports adopt the lifecycle's own render once the thread is ready.
   const startupBinding = connection.mutable.startupBinding;
   const openClawBaseInstructions = resolveCodexOpenClawBaseInstructions(runtimeParams, {
     preparedRuntimePrompt,
@@ -260,9 +250,6 @@ export async function prepareCodexAttemptContext(
     contextEngineProjection: undefined,
     historyBootstrapItems: undefined,
     historyDeltaItems: undefined,
-    // Set by the no-engine continuity appliers; gates calibration recording so a
-    // dense direct or active-engine prompt can never persist a density sample
-    // that later shrinks continuity history it did not measure.
     noEngineContinuityProjectionApplied: false,
   };
   const codexContextProjectionMaxChars = resolveCodexContextEngineProjectionMaxChars({

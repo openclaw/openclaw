@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ensureOpenClawIdInvitePlaceholder } from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { createHumanMentionPolicy } from "./human-mention-policy.js";
+import { pageNotification } from "./mention-inbox-input.js";
 import { SESSION_KEY, mentionRoles, withMentionInbox } from "./mention-inbox.test-support.js";
 
 it("validates per-recipient mention grants while preserving legacy recipient eligibility", () => {
@@ -32,6 +33,14 @@ it("validates per-recipient mention grants while preserving legacy recipient eli
       },
     });
     const scope = { agentId: "main", sessionKey: SESSION_KEY };
+    const notify = (id: string) =>
+      f.inbox.validateRecipientsAsync(
+        f.aliceClient,
+        { ...scope, ...pageNotification({ pluginId: "notes", id: "detail" }) },
+        [id],
+      );
+    expect(await notify(f.bob.id)).toMatchObject({ ok: false });
+    expect(await notify(f.carol.id)).toMatchObject({ ok: true });
     const target = { ...scope, entry: loadSessionEntry(scope)! };
     const prepare = (
       access?: "read" | "suggest" | "send",

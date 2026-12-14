@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { BoardWidget } from "../../lib/board/types.ts";
 import { recordBoardWidgetTicketReceipt } from "../../lib/board/widget-ticket-lifetime.ts";
+import "../../lib/toast-host.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { WIDGET_PROMPT_EVENT } from "../mcp-app-pane-events.ts";
 import { boardWidget, gatewayContext } from "./board-view.test-support.ts";
@@ -223,18 +224,19 @@ describe("board widget frame", () => {
   }
   it("points at mcp.apps.sandboxOrigin when a derived remote sandbox origin fails", () => {
     const message = terminalFailureError("https://team.example.com:18790");
-    expect(message).toContain("mcp.apps.sandboxOrigin");
+    expect(message).toBe(
+      "The widget still couldn’t load after OpenClaw tried to renew access. If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can route a separate public address to the sandbox port and set mcp.apps.sandboxOrigin to that address.",
+    );
   });
 
-  it("keeps the authorization message when a sandbox origin is explicitly configured", () => {
+  it("keeps the generic load message when a sandbox origin is explicitly configured", () => {
     const message = terminalFailureError("https://widgets.example.com", {
       sandboxOrigin: "https://widgets.example.com",
     });
-    expect(message).toContain("authorization failed");
-    expect(message).not.toContain("mcp.apps.sandboxOrigin");
+    expect(message).toBe("The widget still couldn’t load after OpenClaw tried to renew access.");
   });
 
-  it("keeps the authorization message for loopback sandbox hosts", () => {
+  it("keeps the generic load message for loopback sandbox hosts", () => {
     for (const origin of [
       "http://localhost:18790",
       "http://127.0.0.1:18790",
@@ -242,8 +244,7 @@ describe("board widget frame", () => {
       "http://[::1]:18790",
     ]) {
       const message = terminalFailureError(origin);
-      expect(message).toContain("authorization failed");
-      expect(message).not.toContain("mcp.apps.sandboxOrigin");
+      expect(message).toBe("The widget still couldn’t load after OpenClaw tried to renew access.");
     }
   });
   it.each(["light", "dark"] as const)(
@@ -509,12 +510,13 @@ describe("board widget frame", () => {
       channel.port2.close();
     }
   });
-  it("shows link failure in the host strip without replacing the widget, and clears it on retry", async () => {
+  it("replaces the shared link failure toast on repeat and retires it after a successful open", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("<p>Saved widget</p>"));
     const open = vi.spyOn(window, "open").mockImplementation(() => {
       throw new Error("blocked");
     });
     const context = gatewayContext({ request: vi.fn() });
+    const toastHost = document.body.appendChild(document.createElement("openclaw-toast-host"));
     const { root, owner, frame } = mountFrame(
       sandboxWidget(),
       {
@@ -554,14 +556,22 @@ describe("board widget frame", () => {
       await response.promise;
     };
     await send("failed");
-    await waitForSolid(() => expect(root.textContent).toContain("Couldn’t open this link"));
+    await vi.dynamicImportSettled();
+    const activeAlerts = () => toastHost.querySelectorAll('[role="alert"][data-active="true"]');
+    await waitForSolid(() => {
+      expect(activeAlerts()).toHaveLength(1);
+      expect(activeAlerts()[0]?.textContent).toContain("Couldn’t open this link");
+    });
+    expect(root.textContent).not.toContain("Couldn’t open this link");
     expect(root.querySelector("iframe")).toBe(frame);
     expect(owner.error).toBe("");
     await send("repeated-failure");
-    expect(root.querySelectorAll('[role="status"]')).toHaveLength(1);
-    open.mockReturnValue({} as Window);
-    await send("retry");
-    await waitForSolid(() => expect(root.textContent).not.toContain("Couldn’t open this link"));
+    await waitForSolid(() => expect(activeAlerts()).toHaveLength(1));
+    expect(toastHost.querySelectorAll(".app-toast")).toHaveLength(1);
+    open.mockReturnValue(null);
+    await send("opened");
+    await waitForSolid(() => expect(activeAlerts()).toHaveLength(0));
+    expect(open).toHaveBeenCalledTimes(3);
     expect(root.querySelector("iframe")).toBe(frame);
   });
   it.each([

@@ -11,6 +11,7 @@ import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import type { AssistantMessage, Context } from "../llm/types.js";
+import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createWorkerLiveRuntime } from "./embedded-agent-live.runtime.js";
 import {
@@ -80,6 +81,42 @@ function assistantWithReplay(
 }
 
 describe("worker transcript provider replay", () => {
+  it("holds completed model output until pipelined input is acknowledged", async () => {
+    const acknowledged = createDeferredCore();
+    const started = createDeferredCore();
+    const runtime = createWorkerTranscriptRuntime({
+      commit: (_messages, submitted) => {
+        submitted?.();
+        return acknowledged.promise;
+      },
+    });
+    const stream = createAssistantMessageEventStream();
+    await runtime.withPipelinedInput(async () => {
+      await runtime.withSessionWriteSettlement(() =>
+        runtime.onMessagePersisted({
+          role: "user",
+          content: "fixture input",
+          timestamp: 1,
+        }),
+      );
+      const inference = runtime.startInference(() => {
+        started.resolve();
+        return stream;
+      });
+      let exposed = false;
+      void inference.then(() => {
+        exposed = true;
+      });
+      await started.promise;
+      stream.push({ type: "done", reason: "stop", message: assistantWithReplay() });
+      stream.end();
+      await stream.result();
+      expect(exposed).toBe(false);
+      acknowledged.resolve();
+      expect(await inference).toBe(stream);
+    });
+  });
+
   it.each([true, false])(
     "correlates identical assistant occurrences through guarded persistence (previews=%s)",
     async (previews) => {

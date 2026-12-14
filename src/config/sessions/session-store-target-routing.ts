@@ -38,7 +38,6 @@ let publishedInventoryEnvironment:
     }
   | undefined;
 
-/** Capture runtime routing without discovering physical store candidates. */
 export function captureSessionStoreEnvironment(
   cfg: OpenClawConfig,
   inputEnv?: NodeJS.ProcessEnv,
@@ -58,7 +57,6 @@ export function captureSessionStoreEnvironment(
     const env = cloneEnvWithPlatformSemantics(inputEnv ?? process.env);
     const stateDir = resolveStateDir(env);
     env.OPENCLAW_STATE_DIR = stateDir;
-    // Windows path resolution needs the proxy; worker requests need a plain snapshot.
     environment = {
       config,
       env,
@@ -66,14 +64,12 @@ export function captureSessionStoreEnvironment(
       serialized: Object.freeze({ ...env, OPENCLAW_STATE_DIR: stateDir }),
     };
     if (publication) {
-      // Config publication and env rollback both replace their existing owner-held identities.
       publishedInventoryEnvironment = { config, publication, captured: environment };
     }
   }
   return environment;
 }
 
-/** Capture the original logical cohort before asynchronous filesystem qualification. */
 export function captureSessionStoreInventoryRouting(
   environment: InventoryEnvironment,
   inputAgentIds: readonly string[],
@@ -84,8 +80,6 @@ export function captureSessionStoreInventoryRouting(
     configured: resolveSessionStorePathCore(config.session?.store, { agentId, env }),
     default: resolveSessionStorePathCore(undefined, { agentId, env }),
   });
-  // Only logical configured paths follow config/env publication; physical qualification
-  // belongs to this operation's discovery worker.
   const configuredPaths = (environment.configuredPaths ??= new Map(
     listConfiguredSessionStoreAgentIds(config).map((agentId) => [agentId, capturePaths(agentId)]),
   ));
@@ -148,18 +142,21 @@ export type CapturedSessionStoreTargetInventory = Omit<
   retiredAgentIds: string[];
 };
 
-/** Keep process-owned routing and admission facts on the host before physical qualification. */
+export type SessionStoreInventoryExclusions = {
+  agentIds?: ReadonlySet<string>;
+  databasePaths?: ReadonlySet<string>;
+};
+
 export function captureSessionStoreTargetInventory(
   cfg: OpenClawConfig,
   inputAgentIds: readonly string[],
   inputEnv?: NodeJS.ProcessEnv,
   selection?: SessionStoreTargetInventoryRequest["selection"],
   admission: "read" | "write" = "write",
+  exclusions?: SessionStoreInventoryExclusions,
 ): CapturedSessionStoreTargetInventory {
   const environment = captureSessionStoreEnvironment(cfg, inputEnv);
   const { config, env, serialized } = environment;
-  // Background inventories skip unavailable stores before joining their native opening.
-  // The preparing owner can still discover its own borrowed admission.
   const refusals =
     selection === "recovery" || selection === "configured"
       ? listAgentDatabaseAdmissionRefusals({ env }).filter((refusal) =>
@@ -172,6 +169,14 @@ export function captureSessionStoreTargetInventory(
   const excludedDatabasePaths = new Set(
     refusals.flatMap((refusal) => refusal.paths.map((pathname) => path.resolve(pathname))),
   );
+  if (selection === "recovery" || selection === "configured") {
+    for (const agentId of exclusions?.agentIds ?? []) {
+      excludedAgentIds.add(normalizeAgentId(agentId));
+    }
+    for (const pathname of exclusions?.databasePaths ?? []) {
+      excludedDatabasePaths.add(path.resolve(pathname));
+    }
+  }
   const { agentIds, paths, logicalPaths, roots, retired, perAgent } =
     captureSessionStoreInventoryRouting(environment, inputAgentIds, excludedAgentIds);
   return {
@@ -184,7 +189,7 @@ export function captureSessionStoreTargetInventory(
     logicalPaths: [...logicalPaths],
     roots: [...roots],
     retiredAgentIds: perAgent ? [...retired] : [],
-    ...(refusals.length > 0
+    ...(excludedAgentIds.size > 0 || excludedDatabasePaths.size > 0
       ? {
           recoveryExclusions: {
             agentIds: [...excludedAgentIds],

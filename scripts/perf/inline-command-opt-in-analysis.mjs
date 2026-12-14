@@ -1,12 +1,9 @@
-// Shared measurement facts; callers supply comparison identities and acceptance policy.
 import assert from "node:assert/strict";
 import { isAbsolute } from "node:path";
 
 const controlSource = "454004eab143e6bb25ee95f905fa650173e0c4a4";
 const commit = (value) => /^[a-f0-9]{40}$/u.test(value ?? "");
 
-// Both live measurement owners accept the same explicit comparison identities.
-// This validates measurement inputs; it does not select a numerical ship policy.
 export function comparisonPlanCells(plan, candidate) {
   assert.match(plan.contractId ?? "", /^[a-z0-9][a-z0-9._-]+$/iu);
   assert(Array.isArray(plan.cells), "Comparison plan must declare exact cells");

@@ -241,7 +241,7 @@ beforeEach(() => {
   params = createFixture();
 });
 
-it("stops admitted session work while preserving a detached producer", () =>
+it("replays session stops without cancelling newer work or detached producers", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg: OpenClawConfig = {
       session: { store: state.statePath("agents", "{agentId}", "sessions", "sessions.sqlite") },
@@ -290,6 +290,33 @@ it("stops admitted session work while preserving a detached producer", () =>
       expect(admittedInterrupt).toHaveBeenCalledOnce();
       expect(controller.signal.aborted).toBe(true);
       expect(loadSessionEntry({ agentId: "main", storePath, sessionKey })).toEqual(before);
+      const newer = registerChatAbortController({
+        target: captureSessionTarget({
+          storeScope: storePath,
+          sessionKey,
+          incarnation: entry!.sessionId,
+          agentId: "main",
+        }),
+        runId: "newer-producer",
+        sessionId: entry!.sessionId,
+        sessionKey,
+        agentId: "main",
+        kind: "agent",
+        timeoutMs: 1_000,
+      });
+      try {
+        params.respond.mockClear();
+        expect(await runChatSendPreAdmission(params)).toBe(false);
+        expectCached({ ok: true, aborted: true, runIds: ["admitted-producer"] });
+        expect(newer.entry?.input.abortSignal.aborted).toBe(false);
+        params.session.clientRunId = "new-stop";
+        params.session.pendingChatSendKey = pendingChatSendDedupeKey("new-stop");
+        params.request.p.idempotencyKey = "new-stop";
+        expect(await runChatSendPreAdmission(params)).toBe(false);
+        expect(newer.entry?.input.abortSignal.aborted).toBe(true);
+      } finally {
+        newer.cleanup();
+      }
     } finally {
       admission.release();
       detachActiveEmbeddedRun(entry!.sessionId, handle);
@@ -312,7 +339,6 @@ it.each([false, true])("scopes Stop by agent and optional session ID (%s)", (str
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     params.context.getRuntimeConfig = () => cfg;
-    // Routing is under test; without a session row these runs have no creator, so an admin stops.
     params.client = { connect: gatewayConnect(["operator.admin"]) } as never;
     const normalized = await normalizeChatSendRequest({
       client: params.client,
@@ -354,7 +380,6 @@ it.each([false, true])("scopes Stop by agent and optional session ID (%s)", (str
     const registrations = [
       ["selected", "research"],
       ["compatibility", "ops"],
-      // The same logical key has new active work after physical-target preparation.
       ...(strict ? [["replacement", "research"] as const] : []),
     ] as const;
     const sourceRegistrations = registrations.map(([runId, agentId]) => {
@@ -436,7 +461,6 @@ it.each(["pending", "active", "accepted", "terminal", "metadata"] as const)(
     }
     expect(await retry(params)).toBe(state !== "metadata");
     if (state === "pending" || state === "active") {
-      // The refusal names its session for the Gateway log.
       expect(params.respond).toHaveBeenCalledWith(
         false,
         undefined,
@@ -721,7 +745,6 @@ it.each(["unchanged", "profile merged"] as const)(
         message: "Selected account changed; select the account again.",
         details: { reason: "EXPECTED_PROFILE_MISMATCH", execution: "may_have_executed" },
       });
-      // Keep the selected ID exact: resolving both sides would silently follow a merge.
       params.assertCurrent = () => {
         if (readResidentUserProfileId(client.authenticatedUserProfile!.profileId) !== source.id) {
           throw mismatch;

@@ -138,8 +138,6 @@ export async function verifyGatewayMemoryReplacement(
     await old.manager.probeEmbeddingAvailability();
     expect(created).toEqual([1]);
     reloading = fixture.reload().catch((error: unknown) => error);
-    // The pre-fix Gateway can finish without entering memory cleanup; race that
-    // outcome so its missing owner produces an assertion rather than a deadlock.
     await Promise.race([
       entered.promise,
       reloading.then(() => expect(close).toHaveBeenCalledOnce()),
@@ -493,7 +491,6 @@ export async function verifyUnchangedMemoryServiceSurvivesReload(
   });
   const runtime = fixture.previousRegistry.memoryCapabilities[0]?.capability.providerRuntime;
   assert(runtime);
-  // Work admitted before the reload must finish inside the same memory service lifetime.
   const inFlight = release.promise.then(() => fixture.siblingStop.mock.calls.length);
   await expect(fixture.reload(config, ["first"])).resolves.toMatchObject({
     runtime: { pluginIds: ["first"] },

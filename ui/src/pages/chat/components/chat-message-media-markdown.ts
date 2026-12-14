@@ -20,7 +20,6 @@ export function prepareMarkdownMedia(
   return { markdown, media: { ...media, render } };
 }
 
-/** Slot preparation is pure; offscreen warming must not mount media resources. */
 export function prepareMarkdownMediaSource(content: readonly ProjectedMessageContent[]) {
   const text = content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n");
   let prefix = "OPENCLAWMEDIASLOT";

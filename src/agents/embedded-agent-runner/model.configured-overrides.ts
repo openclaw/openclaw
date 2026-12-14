@@ -13,6 +13,7 @@ import {
 import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import { materializeConfiguredProviderModelRows } from "../../config/model-provider-rows.js";
+import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Api, Model } from "../../llm/types.js";
@@ -23,16 +24,14 @@ import {
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import {
-  modelTransportRoutesMatch,
-  resolveCatalogOwnedModelCompat,
-} from "../model-compat-catalog.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { modelKey } from "../model-ref-shared.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
+import { resolveCatalogOwnedModelCompat } from "../model-thinking-compat.js";
 import { resolveProviderEndpoint } from "../provider-attribution.js";
 import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
@@ -55,7 +54,6 @@ import type { ProviderRuntimeHooks } from "./model.provider-hooks.js";
 import { resolveProviderTransport } from "./model.provider-transport.js";
 import type { ManifestModelCatalogProviderAliasMetadata } from "./model.static-catalog.js";
 
-/** A native transport change needs support from its model or provider route owner. */
 function hasConfiguredModelRouteSupport(params: {
   provider: string;
   modelId: string;
@@ -70,8 +68,6 @@ function hasConfiguredModelRouteSupport(params: {
     return true;
   }
   const endpoint = resolveProviderEndpoint(params.route.baseUrl, params.providerMetadataOwners);
-  // Vercel AI Gateway is classified only for app attribution; routing catalog models through it
-  // remains an operator-owned proxy route like any custom baseUrl.
   if (["custom", "local", "vercel-ai-gateway"].includes(endpoint.endpointClass)) {
     return true;
   }
@@ -82,8 +78,6 @@ function hasConfiguredModelRouteSupport(params: {
     return true;
   }
   const aliasTransport = params.manifestAlias.transport;
-  // A manifest alias explicitly lends its source catalog to its declared transport;
-  // aliases such as Azure leave the deployment endpoint to operator config.
   if (
     aliasTransport &&
     (!aliasTransport.api || aliasTransport.api === params.route.api) &&
@@ -165,10 +159,13 @@ export function resolveConfiguredProviderDefaultApi(params: {
 export function findInlineModelMatch(params: {
   providers: Record<string, InlineProviderConfig>;
   preparedModels?: readonly InlineModelEntry[];
+  useListing?: boolean;
   provider: string;
   modelId: string;
 }) {
-  const inlineModels = params.preparedModels ?? buildInlineProviderModels(params.providers);
+  const inlineModels =
+    params.preparedModels ??
+    buildInlineProviderModels(params.providers, { useListing: params.useListing });
   const normalizedProvider = normalizeProviderId(params.provider);
   const providers = new Set([
     params.provider,
@@ -190,7 +187,6 @@ export function findInlineModelMatch(params: {
     }
     return undefined;
   };
-  // Raw matches choose the provider before declared equivalents are considered.
   const rawMatch = find(providers);
   return find(
     rawMatch ? [rawMatch.provider] : providers,
@@ -203,9 +199,9 @@ export function resolveConfiguredProviderConfig(
   provider: string,
 ): InlineProviderConfig | undefined {
   const configuredProviders = cfg?.models?.providers;
-  return (
-    configuredProviders?.[provider] ?? findNormalizedProviderValue(configuredProviders, provider)
-  );
+  const selected =
+    configuredProviders?.[provider] ?? findNormalizedProviderValue(configuredProviders, provider);
+  return selected && projectOmlxModelDefaults(provider, selected, cfg?.models?.mode !== "replace");
 }
 
 export function mergeCatalogInlineModel(
@@ -229,6 +225,13 @@ export function mergeCatalogInlineModel(
   return {
     ...catalogModel,
     ...inlineModel,
+    ...(normalizeProviderId(inlineModel.provider) === "omlx" && inlineModel.input === undefined
+      ? {
+          input: modelTransportRoutesMatch(catalogModel, inlineModel)
+            ? catalogModel.input
+            : ["text"],
+        }
+      : {}),
     api: inlineModel.api ?? catalogModel.api,
     baseUrl:
       normalizeOptionalString(inlineModel.baseUrl) ?? normalizeOptionalString(catalogModel.baseUrl),
@@ -276,7 +279,6 @@ export function applyConfiguredProviderOverrides(params: {
   runtimeHooks?: ProviderRuntimeHooks;
   preferDiscoveredModelMetadata?: boolean;
   preferDiscoveredTransport?: boolean;
-  /** Original catalog donor before an inline model overlays its transport. */
   staticCatalogModel?: ProviderRuntimeModel;
   getStaticCatalogModel?: () => ProviderRuntimeModel | undefined;
   workspaceDir?: string;
@@ -385,7 +387,6 @@ export function applyConfiguredProviderOverrides(params: {
           }
         : {}),
       ...(resolvedParams ? { params: resolvedParams } : {}),
-      // Discovered models originate from models.json and may contain persistence markers.
       headers: requestConfig.headers,
     };
   }
@@ -474,8 +475,6 @@ export function applyConfiguredProviderOverrides(params: {
     ...params,
     providerConfig,
   });
-  // A retained alias owns transport identity and always takes the second branch
-  // below. Discovery-first ordering is therefore alias-free by construction.
   const preferDiscoveredTransport = params.preferDiscoveredTransport && !manifestAliasTransport;
   const transportSources = preferDiscoveredTransport
     ? [discoveredModel, metadataOverrideModel, providerConfig, configuredStaticCatalogModel]
@@ -514,7 +513,6 @@ export function applyConfiguredProviderOverrides(params: {
     (!discoveredModel
       ? (configuredStaticCatalogModel?.contextWindow ?? DEFAULT_CONTEXT_TOKENS)
       : undefined);
-  // An authored native window replaces its provenance; a prompt cap does not.
   const { contextWindowSource: _syntheticContextWindowSource, ...discoveredWithoutSizeSource } =
     discoveredModel ?? {};
   const discoveredSizing =
@@ -530,8 +528,6 @@ export function applyConfiguredProviderOverrides(params: {
     resolvedMaxTokens,
     contextWindow,
   );
-  // Output-limit provenance does not confer ownership of route capabilities.
-  // Resolve the catalog donor for configured rows instead of losing its defaults.
   let catalogModel =
     params.staticCatalogModel ??
     (discoveredModel?.maxTokensSource === "configured"
@@ -613,14 +609,12 @@ export function applyConfiguredProviderOverrides(params: {
           baseUrl: requestConfig.baseUrl ?? discoveredModel?.baseUrl,
           reasoning: resolvedReasoning,
           input: normalizedInput,
-          // Runtime defaults must not become authored price pins.
           cost: (() => {
             const catalogCost = discoveredModel?.cost ?? configuredStaticCatalogModel?.cost;
             let authoredCost = metadataOverrideModel?.cost;
             if (params.cfg && metadataOverrideModel) {
               const authoredSource = projectConfigOntoRuntimeSourceSnapshot(params.cfg);
               if (authoredSource !== params.cfg) {
-                // Source aliases resolve once; the selected runtime ID already names its row.
                 const authoredModelId = metadataOverrideModel.id.trim();
                 const sourceModel = materializeConfiguredProviderModelRows(
                   {
@@ -655,7 +649,6 @@ export function applyConfiguredProviderOverrides(params: {
             (catalogModel && modelTransportRoutesMatch(catalogModel, resolvedTransport)
               ? catalogModel.parameterCount
               : undefined),
-          // An unknown wire cap stays omitted; the context window is not an output limit.
           ...(normalizedResolvedMaxTokens !== undefined
             ? {
                 maxTokens: normalizedResolvedMaxTokens,

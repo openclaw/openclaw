@@ -5,7 +5,6 @@ const MAX_SQLITE_READER_OPERATIONS = 256;
 export type SqliteReaderMetric = { operation: string; count: number; readBytes: number };
 export type SqliteReaderCounter = {
   operation: string;
-  /** Completed measured operations, then physical storage bytes. */
   values: BigUint64Array<SharedArrayBuffer>;
 };
 
@@ -23,7 +22,6 @@ function boundedOperation<T>(entries: Map<string, T>, operation: string): string
     : "other";
 }
 
-/** Operation names come from internal reader commands, never database or session identities. */
 export function sqliteReaderCounter(operation: string): SqliteReaderCounter {
   const label = boundedOperation(metrics.counters, operation);
   let counter = metrics.counters.get(label);
@@ -37,7 +35,6 @@ export function sqliteReaderCounter(operation: string): SqliteReaderCounter {
   return counter;
 }
 
-/** Register buffers once; reads update shared counters without per-operation messages. */
 export function observeSqliteReaderCounters(listener: (counter: SqliteReaderCounter) => void) {
   metrics.listeners.add(listener);
   for (const counter of metrics.counters.values()) {
@@ -77,7 +74,6 @@ export function receive(source: object, counter: SqliteReaderCounter): void {
   counters.set(operation, { operation: label, values });
 }
 
-/** Native retirement folds final values before discarding the worker's shared buffers. */
 export function retire(source: object): void {
   const counters = metrics.workers.get(source);
   if (counters) {

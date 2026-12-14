@@ -84,7 +84,6 @@ it("shares maintenance across a reconnect wave without overtaking a queued dismi
     for (const result of await second) {
       expect(result).toMatchObject({ ok: true, payload: { items: [] } });
     }
-    // One synchronization per wave, plus dismissal maintenance and mutation synchronization.
     expect(snapshot).toHaveBeenCalledTimes(4);
   }));
 
@@ -246,7 +245,6 @@ it("refreshes 50 mention views without repeated warm preparation after viewer an
       const countCheckpoints = async (client: GatewayClient = f.bobClient) => {
         let checkpoints = 0;
         let active = true;
-        // Bun has no promise init hooks; a bounded pump lets unexpected I/O settle.
         const tick = () => {
           if (active && checkpoints < 256) {
             checkpoints++;

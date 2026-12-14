@@ -94,8 +94,6 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
   try {
     const env = { ...process.env };
     const runId = env[UPDATE_RUN_ID_ENV]?.trim();
-    // Capture before the first await, but identity is required only by legacy
-    // child-owned completion; a modern parent's unchanged path needs no probe.
     let parent: HandoffProcessIdentity | undefined;
     let parentError: unknown;
     if (runId && !params.opts.run) {
@@ -159,7 +157,6 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
       if (meta?.handoffId && meta.root) {
         const { assertManagedServiceUpdateHandoffRoot } =
           await import("../../infra/update-managed-service-handoff.js");
-        // A release link and the release it selects are one installation; pass one spelling.
         const sameInstallation = (candidate: string | null) =>
           candidate && updateInstallRootsMatch(meta.root!, candidate) ? meta.root! : candidate;
         await assertManagedServiceUpdateHandoffRoot({
@@ -190,7 +187,6 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
               "Legacy post-core update changed during admission.",
             );
           }
-          // Reuse the parent's row without admitting, adopting, or terminalizing another run.
           return await resumePostCoreUpdateInternal({
             ...resumed,
             ...(legacyPackageBridge &&
@@ -219,8 +215,6 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
         legacyPackageBridge && parent
           ? {
               legacyPackageParent: parent,
-              // Metadata correlates the shipped handoff, never substitutes for its
-              // unchanged lease row and the captured live package parent's identity.
               ...(meta?.handoffId && meta.root
                 ? { legacyPackageHandoff: { handoffId: meta.handoffId, root: meta.root } }
                 : {}),
@@ -231,8 +225,6 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
       completed = await resumePostCoreUpdateInternal(resumed);
     }
     const { pluginUpdate, result, assertRequesterCurrent } = completed;
-    // Shipped parents may stop this child as soon as this file appears. Publish
-    // only after the executor has joined its Doctor and released native custody.
     assertRequesterCurrent();
     if (process.env[POST_CORE_UPDATE_RESULT_PATH_ENV]) {
       await writePostCorePluginUpdateResultFile(
@@ -244,8 +236,6 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
       defaultRuntime.writeJson(result);
     }
   } catch (error) {
-    // Publish only after phase cleanup releases its leases. The parent owns
-    // recovery and triage; inherited TTY output cannot serve as its error record.
     await writePostCoreUpdateFailureFile(
       process.env[POST_CORE_UPDATE_RESULT_PATH_ENV],
       error,
@@ -254,7 +244,6 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
     );
     throw error;
   }
-  // A supplied executor belongs to the caller, which must settle it before exit.
   if (!params.opts.run?.executorFence) {
     defaultRuntime.exit(0);
   }
@@ -339,7 +328,6 @@ async function resumePostCoreUpdateInternal(
             return;
           }
           try {
-            // Settled diagnostics survive later failure without claiming candidate completion.
             recordPostCoreUpdateEvidence(runId, { warnings, pluginUpdate });
           } catch (error) {
             defaultRuntime.error(
@@ -370,15 +358,12 @@ async function resumePostCoreUpdateInternal(
         const { beginDoctorMaintenance } = await import("../../commands/doctor-maintenance.js");
         assertCurrent?.();
         maintenance = await beginDoctorMaintenance({
-          // Parent-owned completion retains native service custody, not state admission.
           root: parentOwnsCompletion ? null : params.root,
           options: { repair: true, nonInteractive: true, json: params.opts.json },
           runtime: { ...defaultRuntime, log: defaultRuntime.error },
           ...(params.opts.run ? { assertCurrent } : {}),
           legacyPostCore: params.legacyPostCore,
         });
-        // Each fresh Doctor holds its own database fences after admission. Release
-        // this scope before unscoped requester policy reads reopen shared state.
         await maintenance?.releaseState();
         assertCurrent?.();
         await completeSourceUpdateRuntime({
@@ -389,8 +374,6 @@ async function resumePostCoreUpdateInternal(
         });
         assertCurrent?.();
         if (!parentOwnsCompletion) {
-          // Shipped parents expect the child to prepare migration plugins and settle
-          // Doctor before plugin config writes; Doctor owns that preparation and its guards.
           const warning = await runUpdateFinalizationDoctorInFreshProcess({
             ...doctorOptions(),
             phase: "post-plugin",
@@ -428,8 +411,6 @@ async function resumePostCoreUpdateInternal(
           assertCurrent,
         });
         producedPluginUpdate = pluginUpdate;
-        // Shipped parents can stop the child as soon as its result appears.
-        // Their completion stays here, after the producer releases its lease.
         if (!parentOwnsCompletion) {
           const completed = await completePostCorePluginUpdate({
             ...doctorOptions(),
@@ -451,7 +432,6 @@ async function resumePostCoreUpdateInternal(
             pluginUpdate,
           );
         }
-        // Only the target process may restamp an unchanged downgrade config.
         const finalSnapshot = await readConfigFileSnapshot({ observe: false });
         assertCurrent?.();
         await persistValidatedDowngradeConfig(finalSnapshot, assertCurrent);
@@ -486,8 +466,6 @@ async function resumePostCoreUpdateInternal(
           }
         : { error };
   }
-  // A legacy parent can terminate this child as soon as its result appears.
-  // Settle child work and restore service custody before publishing either outcome.
   if (maintenance) {
     const owned = maintenance;
     outcome = await settleUpdateDoctorMaintenance(
@@ -535,7 +513,6 @@ async function resumePostCoreUpdateInternal(
   return { pluginUpdate, result, assertRequesterCurrent };
 }
 
-/** Shared plugin producer; entry points retain runtime preparation and completion ownership. */
 export async function convergePostCoreUpdatePlugins(params: {
   root: string;
   channel: UpdateChannel;
@@ -544,7 +521,6 @@ export async function convergePostCoreUpdatePlugins(params: {
   timeoutMs: number;
   preUpdateConfig?: PreUpdateConfigRestoreInput;
   parentPluginInstallRecords?: Record<string, PluginInstallRecord>;
-  /** Only an explicitly forwarded update start makes an empty index authoritative. */
   updateStartedAtMs?: number;
   assertCurrent?: () => void;
   requiresCohort?: boolean;
@@ -554,8 +530,6 @@ export async function convergePostCoreUpdatePlugins(params: {
 }> {
   const { assertCurrent } = params;
   assertCurrent?.();
-  // Shipped parents that predate the run ledger never pass a run id, so they
-  // cannot provide an executor or a plugin cohort; they keep plain convergence.
   const runlessLegacyParent =
     !params.opts.run && !process.env[UPDATE_RUN_ID_ENV]?.trim() && !params.requiresCohort;
   if (
@@ -569,8 +543,6 @@ export async function convergePostCoreUpdatePlugins(params: {
   }
   return await withUpdatePluginCohortConfigCapture(params.opts, () =>
     withPluginLifecycleLease({ assertCurrent, ...pluginIndexWriteLeaseOptions }, async () => {
-      // Entry points complete runtime artifacts and any legacy pre-convergence
-      // Doctor before capturing config. This phase consumes that committed generation.
       const preparedConfig = await preparePostCorePluginConfig({
         requestedChannel: params.requestedChannel,
         preUpdateConfig: params.preUpdateConfig,
@@ -578,7 +550,6 @@ export async function convergePostCoreUpdatePlugins(params: {
         observe: false,
         assertCurrent,
       });
-      // The updated doctor may have repaired or removed plugin installs before this process resumed.
       const currentPluginInstallRecords = await loadInstalledPluginIndexInstallRecords();
       const persistedPluginIndex = params.parentPluginInstallRecords
         ? await readPersistedInstalledPluginIndex()
@@ -605,12 +576,9 @@ export async function convergePostCoreUpdatePlugins(params: {
         workTimeoutMs: parseUpdateTimeoutMs(params.opts.timeout) ?? null,
         pluginInstallRecords,
         assertCurrent,
-        // An unchanged core copies its originals once plugins changed, before records publish.
         ...(params.opts.run?.captureOriginal
           ? { beforeRecordPublication: params.opts.run.captureOriginal }
           : {}),
-        // Shipped post-core markers predate cohort capture. A real retained pair
-        // still selects its owner; only the originating outer caller requires one.
         ...(params.opts.run?.executorFence &&
         (params.requiresCohort ||
           loadPluginCohortRecovery(params.opts.run.runId, { env: params.opts.run.env }))

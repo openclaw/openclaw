@@ -109,8 +109,6 @@ it("persists Off and drains its autosave before re-enabling memory", async () =>
   await waitForSolid(() => expect(activeEngine(element)).toBe("memory-lancedb"));
 
   selectEngine(element, "");
-  // Disabling the plugin would leave the slot pinned; only the explicit
-  // sentinel makes Off outlive a reload.
   expect(patchForm).toHaveBeenCalledWith(["plugins", "slots", "memory"], "none");
   expect(setEnabled).not.toHaveBeenCalled();
 
@@ -210,6 +208,18 @@ it("falls back to read-only add-on status rows without operator.admin", async ()
   expect(addonSwitch(element, "Active memory")).toBeNull();
   expect(addonSwitch(element, "Memory wiki")).toBeNull();
   expect(element.querySelector("a.memory-page__nav-row")?.textContent).toContain("All plugins");
+});
+
+it("skips plugins.list and config.schema.lookup without operator.read", async () => {
+  const { element, request, lookupSchemaPath, publishPluginGeneration } = createPage({
+    catalog: [addon("active-memory", true)],
+    scopes: ["operator.sessions.read"],
+  });
+  await waitForSolid(() => expect(addonStatus(element, "Active memory")).toBe("Unknown"));
+  publishPluginGeneration(1);
+  flush();
+  expect(request.mock.calls.map(([method]) => method)).not.toContain("plugins.list");
+  expect(lookupSchemaPath).not.toHaveBeenCalled();
 });
 
 it("ignores an older catalog reload from a parallel add-on mutation", async () => {
@@ -505,7 +515,6 @@ it("retires callbacks and pending RPCs when Config admits a same-agent Memory ro
   const first = settingsViews.at(-1)!;
   const pending = first.context.request("settings.test");
   element.routeData = memoryRoute("/settings/memory?agent=main&filter=second");
-  // Raw route input is not admitted until Config's existing route effect applies it.
   expect(first.context.signal.aborted).toBe(false);
   flush();
   expect(first.context.signal.aborted).toBe(true);
@@ -543,7 +552,6 @@ it.each([
         client: () => fixture.replaceClient(),
       };
       invalidate[change]();
-      // No flush: authority retires synchronously.
       expect(old.signal.aborted).toBe(true);
       expect(() => old.navigate("settings")).toThrow();
       const dispatches = request.mock.calls.length;
@@ -663,7 +671,7 @@ it.each([
   { configOwner: "custom-memory", catalog: "unavailable" },
   { configOwner: "memory-core", catalog: "same-ID override" },
 ])(
-  "keeps the complete presentation available for $configOwner with an unknown schema and $catalog catalog",
+  "shows settings while $configOwner support is unknown and names it when unsupported ($catalog catalog)",
   async ({ configOwner, catalog }) => {
     const schema = deferred<unknown>();
     const patchForm = vi.fn();
@@ -699,6 +707,11 @@ it.each([
       expect(runtimeConfig.removeFormValue).toHaveBeenCalledWith(frequencyPath);
       schema.resolve({ schema: { type: "object", additionalProperties: false }, children: [] });
       await waitText(element, "Not available for this engine");
+      expect(
+        [...element.querySelectorAll(".settings-row__desc")].map((row) => row.textContent),
+      ).toContain(
+        `The ${configOwner} plugin can’t save Dreaming settings. If you can change the memory engine, choose one that supports Dreaming.`,
+      );
       expect(element.querySelector('input[aria-label="Schedule (cron)"]')).toBeNull();
     } finally {
       schema.resolve({ type: "object" });

@@ -87,7 +87,6 @@ openclaw-pending-session-create {
   }
 }
 
-/* The composer frame must win even when the generic toast sheet loads later. */
 .chat-composer-neighbor-card,
 .chat-error.app-toast.chat-composer-neighbor-card {
   display: grid;
@@ -100,8 +99,6 @@ openclaw-pending-session-create {
 
 .chat-error.app-toast.chat-composer-neighbor-card {
   --app-toast-row: 20px;
-  /* The dismiss is optional: it takes an implicit track, so the copy keeps
-     the full width when there is none. */
   grid-template-columns: 18px minmax(0, 1fr);
   grid-auto-columns: auto;
   grid-auto-flow: column;
@@ -132,15 +129,11 @@ openclaw-pending-session-create {
   }
 }
 
-/* Recovery is a wash on the card surface in both error cards, never a darker
-   well or muted label that reads as disabled. */
 .chat-composer-neighbor-card .chat-error__refresh {
   --btn-bg: var(--surface-hover);
   color: var(--text);
 }
 
-/* A narrow composer puts the actions under the copy; the icon and dismiss
-   stay on the title line instead of centering on the taller card. */
 @container chat-composer (max-width: 480px) {
   .chat-error.app-toast.chat-composer-neighbor-card {
     align-items: start;
@@ -158,7 +151,6 @@ openclaw-pending-session-create {
   }
 }
 
-/* Keep long discard labels below the message on phones. */
 @media (max-width: 560px) {
   .chat-error .app-toast__content:has(> .chat-error__actions > .chat-error__discard) {
     grid-template-columns: minmax(0, 1fr);
@@ -195,8 +187,6 @@ openclaw-pending-session-create {
   transform: rotate(180deg);
 }
 
-/* Preserve the received diagnostic as text beyond the bounded summary. */
-
 .chat-error__dismiss,
 .chat-error.app-toast.chat-composer-neighbor-card > .app-toast__dismiss {
   display: inline-flex;
@@ -205,8 +195,6 @@ openclaw-pending-session-create {
   flex: 0 0 auto;
   width: 26px;
   height: 26px;
-  /* Pulls the hit target into the card's padding so the text stays the
-     tallest run and the card keeps its compact height. */
   margin: -4px -6px -4px 2px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -253,13 +241,10 @@ openclaw-pending-session-create {
   opacity: 0.1;
 }
 
-/* An iframe swallows the drag events of a file dropped over it, so widgets
-   and previews yield to the chat until the drag ends. */
 .chat[data-attachment-drop-active] iframe {
   pointer-events: none;
 }
 
-/* Center search in its own pane, including narrow split views. */
 .agent-chat__search-bar {
   display: flex;
   align-items: center;
@@ -303,8 +288,6 @@ openclaw-pending-session-create {
   color: var(--muted);
 }
 
-/* Search ranges only span .chat-text; keep browser-find colors without making
-   unrelated UI elements participate in highlight matching. */
 .chat-text::highlight(openclaw-chat-search) {
   background-color: Mark;
   color: MarkText;
@@ -370,9 +353,6 @@ openclaw-pending-session-create {
   gap: 5px;
 }
 
-/* Composer neighbors share one quiet card frame. Status color belongs to the
-   item, never to the surface: only the icon, heading and a low-opacity edge
-   carry tone while the card keeps the composer's own surface and geometry. */
 :is(.chat-composer-neighbor-card, .chat-pr.chat-pr) {
   border-radius: calc(16px * var(--openclaw-corner-radius-scale));
   corner-shape: superellipse(1.5);
@@ -456,9 +436,6 @@ openclaw-pending-session-create {
   animation: none;
 }
 
-/* General pane notices share the header plane, so their appearance never
-   steals height from the transcript. Keep this lane deliberately compact: it
-   may coexist with header controls on narrow panes. */
 .chat-topbar-notices {
   position: absolute;
   z-index: 24;
@@ -474,8 +451,6 @@ openclaw-pending-session-create {
   pointer-events: none;
 }
 
-/* Only header mutations can change the indicator clearance. Keeping :has() here
-   avoids invalidating the whole transcript when rows are mounted or retired. */
 .sidebar-region
   > .sidebar-region__header:has(.chat-pane__connection)
   ~ :where(.sidebar-region__primary)
@@ -629,8 +604,6 @@ openclaw-pending-session-create {
 }
 
 .chat-workbench__main {
-  /* Positioning context for the floating rail openers so they pin to the
-     thread column instead of overlapping an open right-docked rail. */
   position: relative;
   grid-column: 1;
   grid-row: 1;
@@ -642,8 +615,6 @@ openclaw-pending-session-create {
   min-height: 0;
 }
 
-/* Virtual geometry must commit with its rows. A global reduced-motion duration
-   otherwise activates the default "all" transition for offsets and height. */
 .chat-virtual-sizer,
 .chat-virtual-block {
   transition-property: none;
@@ -655,32 +626,22 @@ openclaw-pending-session-create {
 }
 
 .chat-thread-inner--virtual {
-  /* The owner sets the height; isolate intrinsic row sizing without clipping paint. */
   contain: size layout;
 }
 
 .chat-virtual-block {
-  /* Keep the row window in local coordinates, even near a long transcript's
-     tail. The outer extent owns scroll height; parked rows have no layout. */
   contain: size;
   position: absolute;
   top: 0;
   left: 0;
 }
 
-/* Browser flow preserves adjacency even when smooth scrolling skips a row's
-   measurement. flow-root includes child margins in each measured row.
-   The virtualizer bounds mounted rows, so overscan rows always lay out: a
-   skipped (content-visibility: auto) row kept its estimate until it reached
-   the viewport, then pushed the messages being read as it rendered. */
 .chat-virtual-row {
   position: relative;
   display: flow-root;
   width: 100%;
   contain: content;
 
-  /* WebKit paints the row's trailing margin when a native range crosses turns.
-     Keep the range intact; only its content should paint the selection. */
   &::selection {
     background-color: transparent;
   }
@@ -689,29 +650,22 @@ openclaw-pending-session-create {
     background-color: var(--selection-bg);
   }
 
-  /* WebKit restyles hidden parked subtrees that retain layout boxes.
-     Chromium needs those boxes for timely forecast paint. */
   @supports (-webkit-nbsp-mode: space) {
     &[data-prepared-row]:not([data-preparing-row]) {
       display: none;
     }
   }
 
-  /* Small notice rows must enter at their real height, not the virtual estimate. */
   &:has(> .chat-notice) {
     content-visibility: visible;
     contain: none;
   }
 
   &:focus-within {
-    /* Footer controls use a -4px block margin. Paint containment must clear
-       that overhang plus the 2px focus outline and its 3px offset. */
     overflow-clip-margin: 10px;
   }
 }
 
-/* A collapsed work summary keeps the normal message gap when the reply lives
-   in another virtual row. Keep its gutter avatar above the following row. */
 .chat-virtual-row:has(
   > .chat-group--frame-fragment > .chat-group-messages > .chat-work-group:only-child:not(.is-open)
 ) {
@@ -731,10 +685,6 @@ openclaw-pending-session-create {
 }
 
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  /* Revealed 44px footer targets can overhang the compact row by half their
-     height. Widen the paint clip instead of changing containment on hover.
-     Toggling content-visibility here while a context menu opens previously
-     crashed Chromium's renderer (Chrome for Testing 153). */
   .chat-virtual-row:has(.chat-group:hover),
   .chat-virtual-row:has(.chat-group:is(:focus-within, .chat-group--meta-revealed)) {
     overflow-clip-margin: 22px;
@@ -760,8 +710,6 @@ openclaw-pending-session-create {
   text-align: center;
 }
 
-/* Failed refresh with cached history keeps the transcript and shows a compact
-   banner instead; displacing content would hide the stale-but-useful messages. */
 .chat-history-error--inline,
 .chat-pending-inputs {
   flex: 0 0 auto;
@@ -771,7 +719,6 @@ openclaw-pending-session-create {
   padding: 8px 12px;
 }
 
-/* Included in the transcript virtualizer's header margin; keep this height exact. */
 .chat-pending-inputs--history {
   overflow: hidden;
   height: 44px;
@@ -789,9 +736,6 @@ openclaw-pending-session-create {
   border-block-end: 1px solid var(--border);
 }
 
-/* In-flow boundary above the virtualized transcript. The fixed height is a
-   contract with CHAT_HISTORY_BOUNDARY_HEIGHT_PX (chat-history-boundary.ts):
-   it becomes the virtualizer scrollMargin, so drift misaligns row offsets. */
 .chat-history-boundary {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -893,8 +837,6 @@ openclaw-pending-session-create {
   --chat-scroll-to-bottom-gap: 12px;
 }
 
-/* The zero-height anchor keeps the affordance out of the flex flow so showing
-   it never shrinks the transcript or moves the composer. */
 .chat-scroll-to-bottom-wrap {
   position: relative;
   align-self: stretch;
@@ -905,8 +847,6 @@ openclaw-pending-session-create {
 
 .chat-scroll-to-bottom {
   position: absolute;
-  /* Activity clearance is measured from the transcript's bottom edge, which
-     already lies below the composer's overlapping top. */
   bottom: calc(
     var(--chat-scroll-to-bottom-gap) +
       max(var(--chat-composer-overlap, 0px), var(--chat-scroll-to-bottom-clearance, 0px))
@@ -970,7 +910,6 @@ openclaw-pending-session-create {
     transition-property: opacity, visibility;
     transition-timing-function: linear;
     transition-delay: 0s, var(--duration-fast);
-    /* Keep the short fade despite the global reduced-motion duration reset. */
     transition-duration: var(--duration-fast), 0s !important;
   }
 
@@ -1063,23 +1002,26 @@ openclaw-pending-session-create {
   animation: fade-in 150ms var(--ease-out);
 }
 
-.context-usage__header,
 .context-usage__actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  margin-top: 3.7px;
 }
-/* The panel's own gutter already insets the heading. */
 .oc-menu-heading.context-usage__header {
+  min-height: 14px;
   padding-inline: 0;
+  > * {
+    line-height: 14px;
+  }
 }
 .context-usage__open {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
-  padding: 0;
+  height: 24px;
+  padding: 0 0 0 16px;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -1102,13 +1044,6 @@ openclaw-pending-session-create {
     }
   }
 }
-/* The label's caps sit 1px above its content-box center. Lift only the outline so it
-   centers on the line it shares with View context; both labels keep one baseline. */
-.context-usage__actions .chat-context__compact {
-  margin-top: -2px;
-  padding-top: 2px;
-}
-/* Shared Compact control: the composer popover and the context panel size it. */
 .chat-context__compact {
   display: inline-flex;
   flex: none;
@@ -1138,17 +1073,20 @@ openclaw-pending-session-create {
 }
 .context-usage__separator {
   height: 1px;
-  margin: 10px 0;
+  margin: 12px 0 8.92px;
   background: var(--details-separator);
 }
-/* Usage table: label, then right-aligned Cache and Cost columns shared by every row. */
 .context-usage__usage {
   display: grid;
-  gap: 4px 16px;
-  align-items: baseline;
+  gap: 0 16px;
   color: var(--muted);
   font-size: 12px;
+  line-height: 24px;
   white-space: nowrap;
+
+  &:last-child {
+    margin-bottom: -4.92px;
+  }
 }
 .context-usage__usage-row {
   display: contents;
@@ -1157,13 +1095,22 @@ openclaw-pending-session-create {
   }
   b {
     color: var(--text);
-    font-weight: 650;
+    font-weight: 600;
   }
 }
+.context-usage__cache {
+  display: flex;
+  justify-content: flex-end;
+  grid-column: 2 / -1;
+  contain: inline-size;
+}
 .context-usage__usage-head > * {
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  padding-bottom: 1.64px;
+  line-height: 14px;
+  &:not(:first-child) {
+    font-weight: 500;
+    margin-inline-end: -0.06em;
+  }
 }
 .context-usage__stats {
   margin: 0;
@@ -1297,17 +1244,19 @@ openclaw-pending-session-create {
   color: var(--danger);
 }
 .context-usage__report-skeleton {
-  margin-top: 10px;
-  height: 141px;
+  margin-top: 9px;
+  height: 129px;
 }
 .context-usage__skeleton-bar {
   height: 5px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--muted) 20%, transparent);
 }
 .context-usage__skeleton-row {
-  height: 26px;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  gap: 8px;
+  height: 24px;
   :is(i, span, b) {
     height: 8px;
     border-radius: 2px;
@@ -1315,7 +1264,6 @@ openclaw-pending-session-create {
   }
   i {
     width: 8px;
-    justify-self: center;
   }
   span {
     width: 70%;
@@ -1625,7 +1573,6 @@ openclaw-chat-video-player {
   animation: fade-in 0.12s var(--ease-out);
 }
 
-/* A compact strip on every pointer type: it floats over the transcript. */
 .chat-selection-popup button {
   gap: 6px;
   min-height: 24px;
@@ -1634,7 +1581,6 @@ openclaw-chat-video-player {
   white-space: nowrap;
 }
 
-/* The full-width notice lane passes pointer input through to the transcript. */
 .chat-gutter-stack {
   position: absolute;
   z-index: 24;
@@ -1663,7 +1609,6 @@ openclaw-chat-video-player {
   transform: none;
 }
 
-/* The tray is a .chat-queue; rows lead with the author's avatar, not a queue glyph. */
 .session-suggestions {
   font-size: 13px;
   line-height: 20px;
@@ -1699,7 +1644,6 @@ openclaw-chat-video-player {
   display: none;
 }
 
-/* The collapsed row previews one line; opening it shows the body. */
 .session-suggestion__preview {
   min-width: 0;
   overflow: hidden;
@@ -2065,7 +2009,7 @@ button.chat-pr__diff {
   background: var(--bg-hover);
 }
 
-.chat-ci__automation-options:disabled .chat-ci__automation-option {
+.chat-ci__automation-options:disabled:not([aria-busy]) > div > label {
   opacity: 0.6;
 }
 
@@ -2426,20 +2370,7 @@ openclaw-chat-ci-details {
   }
 }
 
-/* The session companion runs the same composer surface in a side panel, so it
-   keeps the shape, corner, border, focus and insets and changes only what being
-   a panel requires. Compound selectors so these land whatever order the panel's
-   stylesheet and this one resolve in.
-   The floor drops because this is not the page's main writing area: the shared
-   98px exists so a short draft still reads as a writing surface next to a full
-   transcript, and in a 400px rail that same floor would make a one-line prompt
-   the loudest thing in the panel. Two regions either way — a lower floor is
-   still the editor above its action row. */
 .chat-session-rail__composer.agent-chat__input {
-  /* No floor at all: the panel's prompt is a single line and its action row
-     carries one control, so a floor would only buy dead air between the two and
-     leave the send looking stranded at the bottom of an empty box. The two
-     regions still stack; they simply sit as close as their own content allows. */
   --chat-composer-min-height: auto;
   --chat-composer-editor-inset-block: 4px;
 
@@ -2451,15 +2382,10 @@ openclaw-chat-ci-details {
   margin-bottom: 20px;
 }
 
-/* One control in this row, so it keeps only the inset that stops the send from
-   touching the frame. The shared bottom margin is sized for a row of chips. */
 .chat-session-rail__composer.agent-chat__input .agent-chat__composer-footer {
   margin-bottom: 4px;
 }
 
-/* The rail is a resizable column, so the prompt meets widths the main composer
-   never sees. It gives up its side inset first: the draft is the only thing in
-   this region, so the frame yields to it rather than the other way round. */
 @media (max-width: 1100px) {
   .chat-session-rail__composer.agent-chat__input {
     --chat-composer-editor-inset-inline: 10px;
@@ -2468,8 +2394,6 @@ openclaw-chat-ci-details {
   }
 }
 
-/* Display-contents notice hosts remain DOM ancestors. Their cards must use
-   the composer's inset instead of applying a second one inside the shell. */
 .agent-chat__composer-notices
   :is(
     .chat-composer-neighbor-card,
@@ -2486,8 +2410,6 @@ openclaw-chat-ci-details {
   margin: 0;
 }
 
-/* Callouts near the composer keep its surface like the other neighbors; tone
-   stays in their text or icon, never in the fill. */
 .agent-chat__composer-notices .callout:is(.agent-chat__composer-alert, .agent-chat__talk-status),
 .agent-chat__disabled-banner.callout:not(.agent-chat__disabled-banner--replacement) {
   border-color: var(--chat-composer-hairline);
@@ -2508,9 +2430,6 @@ openclaw-chat-ci-details {
   width: 100%;
 }
 
-/* A replacement banner is the composer surface for a terminal session state,
-   not a blue information callout inside it. Match the Question surface so the
-   frame does not change shape when composition is unavailable. */
 .agent-chat__disabled-banner.agent-chat__disabled-banner--replacement.callout {
   position: relative;
   z-index: 1;
@@ -2585,7 +2504,6 @@ openclaw-chat-ci-details {
   min-width: 0;
 }
 
-/* Keep the desktop Subagents Stop appearance at the notice's button size. */
 .agent-chat__disabled-banner .agent-chat__disabled-banner-stop.btn {
   border-color: transparent;
   border-radius: 999px;
@@ -2654,9 +2572,6 @@ openclaw-chat-ci-details {
   background: transparent;
 }
 
-/* Flex row, not grid: WebKit (Mac/iOS WKWebView) never re-runs shrink-to-fit
-   intrinsic sizing for a grid flex-item while streamed transcript text grows,
-   freezing the turn at first-delta width and wrapping one character per line. */
 .agent-chat__voice-turn {
   display: flex;
   gap: 8px;
@@ -2718,9 +2633,6 @@ openclaw-chat-ci-details {
 
 @container chat-composer (max-width: 480px) {
   @media (hover: none) {
-    /* Touch has no hover reveal, so the microphone picker stays reachable as a
-       compact split-button segment without occupying the space between Mic and
-       Send. The outer actions retain the same 8px rhythm as desktop. */
     .agent-chat__input--chat .chat-talk-control {
       --chat-microphone-picker-width: 18px;
       position: relative;
@@ -2749,8 +2661,6 @@ openclaw-chat-ci-details {
     }
   }
 
-  /* Dictation reduces the footer to Stop + Send. Keep that pair docked to the
-     right even though the regular mobile footer releases the trail wrapper. */
   .agent-chat__input--chat.agent-chat__input--dictating .agent-chat__composer-footer {
     justify-content: flex-end;
   }
@@ -2791,12 +2701,16 @@ openclaw-chat-ci-details {
     --chat-composer-primary-icon-size: var(--chat-mobile-row-icon-size);
   }
 
-  .agent-chat__input--chat .chat-desktop-primary-action:not(:empty) {
+  .agent-chat__input--chat .chat-mobile-primary-action {
     display: inline-flex;
     margin-inline-start: var(--chat-mobile-row-action-gap);
   }
 
-  .agent-chat__input--chat .chat-desktop-primary-action .chat-send-btn {
+  .agent-chat__input--chat .chat-desktop-primary-action:not(.chat-mobile-primary-action) {
+    display: none;
+  }
+
+  .agent-chat__input--chat .chat-mobile-primary-action .chat-send-btn {
     border: 0;
     background-clip: border-box;
     padding: var(--chat-mobile-row-action-padding);
@@ -2808,7 +2722,6 @@ openclaw-chat-ci-details {
     stroke-width: var(--chat-mobile-row-permission-stroke);
   }
 
-  /* Stop keeps its smaller target regardless of lazy composer stylesheet order. */
   .agent-chat__input--chat .chat-send-btn.chat-send-btn--stop {
     width: var(--chat-mobile-row-target-size);
     min-width: var(--chat-mobile-row-target-size);
@@ -2824,11 +2737,6 @@ openclaw-chat-ci-details {
     fill: currentColor;
     stroke: none;
   }
-}
-
-.chat-send-btn[data-microphone-hold] {
-  -webkit-touch-callout: none;
-  user-select: none;
 }
 
 .agent-chat__input--chat .chat-talk-control .chat-talk-input-picker:focus-within {
@@ -2987,7 +2895,6 @@ openclaw-chat-ci-details {
     min-height: 44px;
   }
 
-  /* Keep the complete action list scrollable without covering the conversation. */
   .chat-panel-layout-menu > .oc-menu {
     --oc-overlay-max-height: min(360px, 50dvh);
 
@@ -3006,7 +2913,6 @@ openclaw-chat-ci-details {
     overflow-wrap: anywhere;
   }
 
-  /* The desktop shortcut rail consumes label space but offers no touch action. */
   .chat-panel-layout-menu .side-panel-type-option__shortcut,
   .chat-panel-layout-menu .session-menu__item > .oc-menu-item__details {
     display: none;
@@ -3066,7 +2972,6 @@ openclaw-chat-ci-details {
   background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
 }
 
-/* These collections clip rows at the group corners instead of rounding each row. */
 .chat-outputs__group,
 .chat-pr-mobile__group,
 .chat-sharing-mobile__group,

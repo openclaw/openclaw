@@ -402,6 +402,8 @@ it.each(["strict", "fresh"] as const)(
 it("retains the stored PostgreSQL floor when the newest step declares a lower floor", () => {
   const agent = {
     ...current.agent,
+    version: 45,
+    migrationSchema: undefined,
     postgresSteps: [{ version: 44 }, { version: 45, minReader: 43 }],
   };
   const head = { ...agent, version: 46, postgresSteps: [{ version: 46, minReader: 44 }] };

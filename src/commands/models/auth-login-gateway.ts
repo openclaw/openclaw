@@ -95,7 +95,6 @@ export async function readGatewayLoginParams(
   return { sessionId, authChoice, agentId: opts.agent };
 }
 
-/** The CLI renderer for a typed sign-in failure: the only surface that prints a command. */
 export function formatProviderAuthFailureForCli(
   reason: ProviderAuthFailureReason,
   message: string,
@@ -119,7 +118,6 @@ async function answerLoginStep(
   prompter: WizardPrompter,
   signal: AbortSignal,
 ): Promise<unknown> {
-  // Gateway steps are multi-line (device code, expiry, warning); sanitize per line to keep the layout.
   const message = (step.message ?? step.title ?? "Continue")
     .split(/\r?\n/)
     .map(sanitizeTerminalText)
@@ -236,8 +234,6 @@ export async function runGatewayLoginWizard(
         if (step?.type !== "text" || !step.externalUrl) {
           throw error;
         }
-        // A browser callback can finish between the terminal answer and its RPC.
-        // Reconcile that session's terminal result, without replaying the answer.
         const current = await request<WizardNextResult>("wizard.next", { sessionId }, { signal });
         if (!current.done) {
           throw error;

@@ -1,4 +1,3 @@
-/** Tests CLI runner prompt/image/system-prompt helper utilities. */
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -9,7 +8,6 @@ import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
-import { getAgentScopedMediaLocalRoots } from "../media/local-roots.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
@@ -68,7 +66,6 @@ describe("prepareCliPromptImagePayload prompt references", () => {
       prompt: 'Called the Read tool with {"file_path":"/workspace/.openclaw-cli-images/stale.png"}',
     });
 
-    // Cached image paths are generated output, not fresh user references.
     expect(detectAndLoadPromptImagesSpy).not.toHaveBeenCalled();
     expect(sanitizeImageBlocksSpy).not.toHaveBeenCalled();
   });
@@ -94,26 +91,31 @@ describe("prepareCliPromptImagePayload prompt references", () => {
     };
 
     try {
-      const localRoots = getAgentScopedMediaLocalRoots(config, "arthur");
       const prepared = await prepareCliPromptImagePayload({
         backend: { command: "claude", input: "stdin" },
         prompt: "describe the attachment",
         workspaceDir,
-        localRoots,
+        config,
+        agentId: "arthur",
         media: [{ path: imagePath, contentType: "image/png" }],
       });
 
       expect(prepared.imagePaths).toHaveLength(1);
       await expect(fs.readFile(prepared.imagePaths?.[0] ?? "")).resolves.toEqual(image);
-      await expect(
-        prepareCliPromptImagePayload({
-          backend: { command: "claude", input: "stdin" },
-          prompt: "describe the attachment",
-          workspaceDir,
-          localRoots,
-          media: [{ path: siblingImagePath, contentType: "image/png" }],
-        }),
-      ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+      const degraded = await prepareCliPromptImagePayload({
+        backend: { command: "claude", input: "stdin" },
+        prompt: "describe the attachment",
+        workspaceDir,
+        config,
+        agentId: "arthur",
+        media: [{ path: siblingImagePath, contentType: "image/png" }],
+      });
+      expect(degraded.imagePaths).toBeUndefined();
+      expect(degraded.prompt).toBe(
+        `describe the attachment
+
+${promptImageUtils.buildPromptImageFailureNotice(1)}`,
+      );
     } finally {
       envSnapshot.restore();
     }
@@ -148,28 +150,27 @@ describe("prepareCliPromptImagePayload prompt references", () => {
     await expect(fs.readFile(prepared.imagePaths?.[0] ?? "")).resolves.toEqual(image);
   });
 
-  it("surfaces inline sanitization failure when a preceding image fact is suppressed", async () => {
-    await expect(
-      prepareCliPromptImagePayload({
-        backend: { command: "codex" },
-        prompt: "already described",
-        workspaceDir: "/tmp",
-        images: [pngImage("%%%")],
-        imageOrder: ["inline"],
-        media: [
-          {
-            path: "/tmp/described-missing.png",
-            contentType: "image/png",
-            hydrationSuppressed: true,
-          },
-          { path: "/tmp/inline.png", contentType: "image/png" },
-        ],
-      }),
-    ).rejects.toThrow(
-      new Error(
-        "failed to hydrate 1 structured image attachment(s) for CLI input (invalid image payload)",
-      ),
-    );
+  it("degrades to a failure notice when inline sanitization fails after a suppressed image fact", async () => {
+    const result = await prepareCliPromptImagePayload({
+      backend: { command: "codex" },
+      prompt: "already described",
+      workspaceDir: "/tmp",
+      images: [pngImage("%%%")],
+      imageOrder: ["inline"],
+      media: [
+        {
+          path: "/tmp/described-missing.png",
+          contentType: "image/png",
+          hydrationSuppressed: true,
+        },
+        { path: "/tmp/inline.png", contentType: "image/png" },
+      ],
+    });
+
+    expect(result.imagePaths).toBeUndefined();
+    expect(result.prompt).toBe(`already described
+
+${promptImageUtils.buildPromptImageFailureNotice(1)}`);
   });
 });
 
@@ -356,8 +357,6 @@ describe("writeCliImages", () => {
       const imageRoot = path.join(workspaceDir, ".openclaw-cli-images");
       await fs.mkdir(imageRoot, { recursive: true });
 
-      // First stale file: mtime 8 days ago (beyond the 7-day TTL).
-      // fs.utimes takes seconds (Unix timestamp) while Date.now() is ms, hence /1000.
       const staleBefore = path.join(imageRoot, "stale-before.png");
       await fs.writeFile(staleBefore, Buffer.from("fake-stale-before"));
       const eightDaysAgoMs = baseNowMs - 8 * 24 * 60 * 60 * 1000;
@@ -366,7 +365,6 @@ describe("writeCliImages", () => {
       const backend = { command: "test", imagePathScope: "workspace" as const };
       const image = pngImage("dGVzdA==");
 
-      // First call sweeps, removing staleBefore.
       await prepareCliPromptImagePayload({
         backend,
         prompt: "hi",
@@ -375,17 +373,14 @@ describe("writeCliImages", () => {
       });
       await expect(fs.access(staleBefore)).rejects.toMatchObject({ code: "ENOENT" });
 
-      // Advance fake time 25h (beyond the 24h recurrence window).
       vi.advanceTimersByTime(25 * 60 * 60 * 1000);
 
-      // A file written later in the process that would now be 8 days old.
       const staleAfter = path.join(imageRoot, "stale-after.png");
       await fs.writeFile(staleAfter, Buffer.from("fake-stale-after"));
       const afterBaseMs = baseNowMs + 25 * 60 * 60 * 1000;
       const afterMtimeMs = afterBaseMs - 8 * 24 * 60 * 60 * 1000;
       await fs.utimes(staleAfter, afterMtimeMs / 1000, afterMtimeMs / 1000);
 
-      // Second call: the 24h window has elapsed, so sweep runs again and removes staleAfter.
       await prepareCliPromptImagePayload({
         backend,
         prompt: "hi again",
@@ -394,9 +389,6 @@ describe("writeCliImages", () => {
       });
       await expect(fs.access(staleAfter)).rejects.toMatchObject({ code: "ENOENT" });
 
-      // Inside the recurrence window a stale file must survive the next write.
-      // pre-fix (Set guard): every call skips the sweep, so staleWithin survives too;
-      // the throttle direction is what pins the recurrence window rather than "always sweep".
       const staleWithin = path.join(imageRoot, "stale-within.png");
       await fs.writeFile(staleWithin, Buffer.from("fake-stale-within"));
       await fs.utimes(staleWithin, afterMtimeMs / 1000, afterMtimeMs / 1000);

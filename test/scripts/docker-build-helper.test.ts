@@ -24,10 +24,12 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { publishDiagnostics } from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
 import { mainLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { readSystemdServiceExecStart } from "../../src/daemon/systemd-service-files.js";
 import { buildSystemdUnit } from "../../src/daemon/systemd-unit.js";
 import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
+import { redactSensitiveText } from "../../src/logging/redact.js";
 import { isPidAlive } from "../../src/shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import {
@@ -2146,7 +2148,7 @@ docker_e2e_run_with_harness image true
     const workDir = tempDirs.make("openclaw-docker-node-timeout-");
     writeExecutables(join(workDir, "bin"), {
       node: `#!/bin/bash\nexec ${shellQuote(process.execPath)} "$@"\n`,
-      docker: `#!/bin/bash\ninput="$(/bin/cat)"\nprintf "%s|%s\\n" "$*" "$input" >"$TMPDIR/docker-seen"\nexit 13\n`,
+      docker: `#!/bin/bash\nif [[ "$1" == info ]]; then echo 32; exit 0; fi\ninput="$(/bin/cat)"\nprintf "%s|%s\\n" "$*" "$input" >"$TMPDIR/docker-seen"\nexit 13\n`,
     });
 
     const script = repoShell(workDir)`
@@ -2192,7 +2194,11 @@ export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=32
 
 docker() {
   if [[ "$*" = "info --format {{.NCPU}}" ]]; then
-    echo 2
+    if [[ "\${CPU_PROBE_FAIL:-0}" = 1 ]]; then
+      echo "CPU probe unavailable" >&2
+      return 1
+    fi
+    echo "\${CPU_PROBE_RESULT:-2}"
     return
   fi
   printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
@@ -2216,6 +2222,20 @@ docker_e2e_docker_cmd run demo
 [[ "$(sed -n '4p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 2g --cpus 3 --pids-limit 99 demo" ]]
 [[ "$(sed -n '5p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 demo" ]]
 [[ "$(sed -n '6p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 2 --pids-limit 2048 demo" ]]
+
+CPU_PROBE_FAIL=1 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
+[[ "$(cat "$TMPDIR/probe-error")" = *"CPU probe unavailable"* ]]
+[[ "$(cat "$TMPDIR/probe-error")" = *"discovery failed"* ]]
+for result in 0 invalid; do
+  CPU_PROBE_RESULT="$result" docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+  [[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
+  [[ "$(cat "$TMPDIR/probe-error")" = *"discovery failed"* ]]
+done
+OPENCLAW_DOCKER_E2E_CPUS=2.5 docker_e2e_docker_cmd run demo
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 2 "* ]]
+CPU_PROBE_FAIL=1 OPENCLAW_DOCKER_E2E_CPUS=0.5 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 0.5 "* ]]
 `;
 
     execDockerSnippet(script);
@@ -3727,6 +3747,70 @@ exit ${exitCode}
       }
     },
   );
+
+  it("publishes a successful restart receipt without duplicating the private inventory", () => {
+    const workDir = tempDirs.make("openclaw-survivor-large-restart-inventory-");
+    const paths = readUpgradeSurvivorPaths(workDir);
+    mkdirSync(paths.artifactRoot);
+    const fixturePath = join(paths.artifactRoot, "restart-fixture.json");
+    const inventory = JSON.stringify({ files: ["PRIVATE_RESTART_INVENTORY".repeat(25_000)] });
+    writeFileSync(fixturePath, inventory);
+    const setup = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8").split(
+      "\nphase storage-preflight storage_preflight",
+    )[0];
+    const result = spawnDockerSnippet(
+      `${setup}
+baseline_spec=openclaw@2026.10.35
+baseline_version=2026.10.35
+candidate_version=2026.12.3
+installed_version=2026.12.3
+update_outcome=success
+restart_fixture_evidence=${shellQuote(fixturePath)}
+run_completed=1
+cleanup() { :; }
+exit 0
+`,
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: workDir,
+          OPENCLAW_STATE_DIR: workDir,
+          OPENCLAW_CONFIG_PATH: join(workDir, "absent"),
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE: "openclaw@2026.10.35",
+          OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND: "tarball",
+          OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
+          ...paths.env,
+          OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: paths.artifactRoot,
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const publicRoot = join(workDir, "public");
+    publishDiagnostics(paths.artifactRoot, publicRoot, redactSensitiveText, "passed");
+    const receipt = readFileSync(join(publicRoot, "summary.json"), "utf8");
+    expect(JSON.parse(receipt)).toMatchObject({
+      status: "passed",
+      scenario: "base",
+      updateRestartMode: "auto-auth",
+    });
+    expect(receipt).not.toContain("PRIVATE_RESTART_INVENTORY");
+    expect(readFileSync(fixturePath, "utf8")).toBe(inventory);
+
+    writeDiagnosticJson(paths.summaryJson, {
+      ...readDiagnosticJson(paths.summaryJson),
+      updateRecovery: "x".repeat(256 * 1024),
+    });
+    expect(() =>
+      publishDiagnostics(
+        paths.artifactRoot,
+        join(workDir, "oversized"),
+        redactSensitiveText,
+        "passed",
+      ),
+    ).toThrow();
+    expect(existsSync(join(workDir, "oversized", "summary.json"))).toBe(false);
+  });
 
   it.each([
     { publishedBaseline: false, scenario: "base", timeout: "" },

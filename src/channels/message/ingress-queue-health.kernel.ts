@@ -9,7 +9,6 @@ import type {
 } from "./ingress-queue-read-contract.js";
 import { DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS } from "./ingress-retry-policy.js";
 
-/** Count failed channel ingress events per channel account for operator health surfaces. */
 export function countFailedChannelIngressQueueEntriesInDatabase(
   db: EngineConnection,
 ): ChannelIngressFailedHealth[] {
@@ -41,7 +40,6 @@ export function countFailedChannelIngressQueueEntriesInDatabase(
   );
 }
 
-/** Aggregate active lanes whose retry or claim state can block later ingress. */
 export function countChannelIngressQueuePressureInDatabase(
   db: EngineConnection,
   now: number,

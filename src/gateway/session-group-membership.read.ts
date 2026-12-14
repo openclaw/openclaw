@@ -10,7 +10,6 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths
 import type { SessionGroupMembershipSnapshot } from "./session-group-catalog.types.js";
 import type { SessionMutationTarget } from "./session-mutation-authorization-error.js";
 
-/** Discovery runs on a read worker; mutation guards call it inside their owning transaction. */
 export function readSessionGroupMembership(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
