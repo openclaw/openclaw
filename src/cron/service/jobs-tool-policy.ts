@@ -28,6 +28,7 @@ import type {
   CronToolsAllowExecTargetRequirement,
   CronToolsAllowProvenance,
 } from "../types.js";
+import { isCronMetadataOnlyPatch } from "./jobs-mutation.js";
 import { isTimeScheduledJob } from "./jobs-scheduling.js";
 import type { CronAddOptions, CronUpdateOptions } from "./state.js";
 
@@ -216,15 +217,19 @@ export function reconcileCronOperatorSource(params: {
   }
   const previousExecutionRevision =
     previousJob && resolveCronOperatorExecutionRevision(previousJob);
-  if (!captured && previous && previous.executionRevision !== previousExecutionRevision) {
-    const keys = Object.keys(params.updatePatch ?? {});
-    const metadataOnly =
-      keys.length > 0 && keys.every((key) => key === "description" || key === "displayName");
-    if ((!job.enabled || metadataOnly) && executionRevision === previousExecutionRevision) {
+  if (!captured && previous) {
+    const stale = previous.executionRevision !== previousExecutionRevision;
+    const metadataOnly = params.updatePatch && isCronMetadataOnlyPatch(params.updatePatch);
+    if (
+      (metadataOnly || (stale && !job.enabled)) &&
+      executionRevision === previousExecutionRevision
+    ) {
       job.operatorSource = previous;
       return;
     }
-    throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+    if (stale) {
+      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+    }
   }
   const retained =
     previous &&

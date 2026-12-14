@@ -24,12 +24,18 @@ export function isCronDisableOnlyPatch(patch: CronJobPatch): boolean {
   return patch.enabled === false && Object.keys(patch).length === 1;
 }
 
+export function isCronMetadataOnlyPatch(patch: CronJobPatch): boolean {
+  const keys = Object.keys(patch);
+  return keys.length > 0 && keys.every((key) => key === "description" || key === "displayName");
+}
+
 export function cronUpdateRetainsExecutionAuthority(
   job: Pick<CronStoredJob, "operatorSource" | "ownerTransferPending">,
   patch: CronJobPatch,
 ): boolean {
   return (
     isCronDisableOnlyPatch(patch) ||
+    isCronMetadataOnlyPatch(patch) ||
     (job.operatorSource !== undefined &&
       !job.ownerTransferPending &&
       patch.enabled === true &&

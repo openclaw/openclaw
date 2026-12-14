@@ -1183,18 +1183,35 @@ it("pauses an unpinned job after the default agent changes without renewing its 
         },
       );
       agentId = "ops";
-      await dispatchGatewayRequestInProcess(
-        "cron.update",
-        { id: job.id, patch: { enabled: false } },
-        {
-          client: owner.client,
+      const update = (patch: CronJobPatch) =>
+        dispatchGatewayRequestInProcess(
+          "cron.update",
+          { id: job.id, patch },
+          { client: owner.client, context, hasCurrentClientAuthority: () => true },
+        );
+      for (const patch of [{ description: "Notes" }, { displayName: "Label" }]) {
+        await expect.soft(update(patch)).resolves.toMatchObject(patch);
+        expect.soft(await cron.readJob(job.id)).toMatchObject({
+          ...patch,
+          enabled: true,
+          operatorSource: job.operatorSource,
+        });
+      }
+      await expect(
+        restoreCronOperatorSource({
+          job: expectDefined(await cron.readJob(job.id), "edited job"),
           context,
-          hasCurrentClientAuthority: () => true,
-        },
-      );
+          deliveryAttemptFence: null,
+          sourceGuard() {},
+        }),
+      ).rejects.toThrow(/definition or conversation changed/);
+      await update({ enabled: false });
       expect(await cron.readJob(job.id)).toMatchObject({
         enabled: false,
         operatorSource: job.operatorSource,
+      });
+      await expect(update({ enabled: true })).rejects.toMatchObject({
+        details: { code: "automation-edit-sign-in" },
       });
       await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(/another agent/);
     } finally {

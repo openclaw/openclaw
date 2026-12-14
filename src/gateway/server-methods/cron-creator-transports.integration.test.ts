@@ -58,6 +58,7 @@ import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
+import { SharedGatewaySessionGenerationState } from "../server-shared-auth-generation.js";
 import {
   resolveGatewayChatCronCreatorAuthorityAdmission,
   resolveGatewayTemplateSetupCronAuthorityAdmission,
@@ -234,6 +235,8 @@ it("edits the requester’s personal automations from any conversation without b
     bob,
     bob,
   );
+  const generations = new SharedGatewaySessionGenerationState({ current: "old", required: null });
+  fixture.context.sharedGatewaySessionGenerationState = generations;
   let sequence = 0;
   const turn = async (
     profileId: string,
@@ -244,6 +247,8 @@ it("edits the requester’s personal automations from any conversation without b
     canRefresh = true,
   ) => {
     const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
+    client.usesSharedGatewayAuth = true;
+    client.sharedGatewaySessionGeneration = generations.current;
     client.internal = { authenticatedOperator: true, authenticatedControlUi: true };
     client.authPolicy = captureGatewayAuthPolicy(config, { role: "operator", authMethod: "token" });
     const source = expectDefined(
@@ -329,6 +334,19 @@ it("edits the requester’s personal automations from any conversation without b
     (await fixture.read()).find((j) => j.name === "Alice watch"),
     "watch on disk",
   );
+  expect(original.operatorSource?.source.snapshot.sharedGeneration).toBe("old");
+  generations.publish({ current: "new", required: "new" });
+  await turn(alice, byAlice, async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: original.id,
+      job: { description: "Creator notes" },
+    });
+  });
+  expect((await fixture.read()).find((job) => job.id === original.id)).toMatchObject({
+    description: "Creator notes",
+    operatorSource: original.operatorSource,
+  });
   const administrator = createOperatorClient({ profileId: bob, scopes: ["operator.admin"] });
   administrator.internal = { authenticatedOperator: true, authenticatedControlUi: true };
   administrator.authPolicy = captureGatewayAuthPolicy(config, {
@@ -473,6 +491,7 @@ it("edits the requester’s personal automations from any conversation without b
   );
   expect(original.operatorSource?.source.snapshot.profileId).toBe(alice);
   expect(updated.operatorSource?.source.snapshot.profileId).toBe(alice);
+  expect(updated.operatorSource?.source.snapshot.sharedGeneration).toBe("new");
   await turn(bob, byBob, async (tools) => {
     await expect(
       tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: original.id }),
