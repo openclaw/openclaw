@@ -624,21 +624,6 @@ describe("Persistent turn selection", () => {
     },
   );
 
-  it("offers Persistent on routed Astra even with an older fixed-effort list", () => {
-    const routed = {
-      ...row,
-      provider: "clawrouter",
-      id: "openai/gpt-6.3-astra",
-      baseUrl: "https://clawrouter.example/v1",
-      compat: { supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"] },
-    };
-    const levels = (entry: typeof routed) =>
-      listThinkingLevels(entry.provider, entry.id, [entry], "openclaw");
-    expect(levels(routed)).toContain("persistent");
-    expect(levels({ ...routed, id: "openai/gpt-6.2-astra" })).not.toContain("persistent");
-    expect(levels({ ...routed, api: "openai-completions" })).not.toContain("persistent");
-  });
-
   it("uses Codex account capabilities without making ChatGPT a Platform endpoint", () => {
     const catalog = [
       {

@@ -1,9 +1,7 @@
 import { loadBundledEntryExportSync } from "openclaw/plugin-sdk/channel-entry-contract";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import type {
-  ProviderDefaultThinkingPolicyContext,
   ProviderResolveDynamicModelContext,
-  ProviderThinkingProfile,
   AnyAgentTool,
   ProviderNormalizeToolSchemasContext,
   ProviderToolSchemaDiagnostic,
@@ -38,11 +36,10 @@ import {
   CLAWROUTER_MODEL_NOT_OFFERED_CODE,
   CLAWROUTER_POOL_UNAVAILABLE_CODE,
   decisionCapabilities,
-  CLAWROUTER_REASONING_EFFORT_LEVELS,
-  normalizeClawRouterReasoningEfforts,
   normalizeClawRouterResolvedModel,
 } from "./provider-catalog.js";
 import {
+  resolveThinkingProfile,
   resolveFastModeSupport,
   resolveNativeWebSearch,
   resolveServiceTiers,
@@ -200,28 +197,6 @@ const perplexityTools = {
     });
   },
 };
-
-function resolveClawRouterThinkingProfile(
-  ctx: ProviderDefaultThinkingPolicyContext,
-): ProviderThinkingProfile | undefined {
-  const efforts = normalizeClawRouterReasoningEfforts(ctx.compat?.supportedReasoningEfforts);
-  if (!efforts) {
-    return undefined;
-  }
-  const supported = new Set(efforts);
-  const levels: Array<ProviderThinkingProfile["levels"][number]> =
-    CLAWROUTER_REASONING_EFFORT_LEVELS.filter(([effort]) => supported.has(effort)).map(
-      ([, id]) => ({ id }),
-    );
-  const runtime = ctx.agentRuntime?.trim().toLowerCase();
-  if (
-    levels.some((level) => level.id === "max") &&
-    (runtime === "openclaw" || runtime === "auto")
-  ) {
-    levels.push({ id: "ultra" });
-  }
-  return { levels };
-}
 
 function configuredBaseUrl(
   config: ProviderResolveDynamicModelContext["config"],
@@ -548,7 +523,7 @@ export default defineSingleProviderPluginEntry({
           : undefined,
       resolveReasoningOutputMode: ({ modelApi }) =>
         modelApi === "google-generative-ai" ? "native" : undefined,
-      resolveThinkingProfile: resolveClawRouterThinkingProfile,
+      resolveThinkingProfile,
       normalizeToolSchemas: (ctx) => resolveToolFamily(ctx.modelId ?? "").normalizeToolSchemas(ctx),
       inspectToolSchemas: (ctx) => resolveToolFamily(ctx.modelId ?? "").inspectToolSchemas(ctx),
       isModernModelRef: () => true,

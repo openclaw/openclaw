@@ -33,10 +33,7 @@ import {
   safeDebugValue,
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
-import {
-  supportsNativeOpenAIResponsesEndpoint,
-  supportsPersistentResponsesEndpoint,
-} from "./openai-responses-endpoint.js";
+import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 import {
   isTimingItem,
   preserveCompactedTransition,
@@ -198,6 +195,11 @@ function createResponsesTransportExecutor(config: {
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
+        const persistentSupported =
+          nativeEndpoint ||
+          (model.compat &&
+            "supportsPersistentReasoning" in model.compat &&
+            model.compat.supportsPersistentReasoning === true);
         const nativeAstra = model.id === "gpt-6-astra" && nativeEndpoint;
         const asyncToolExecutionEligible =
           nativeAstra &&
@@ -235,7 +237,7 @@ function createResponsesTransportExecutor(config: {
           params = sanitizeResponsesImagePayload(params);
           if (
             !persistent &&
-            supportsPersistentResponsesEndpoint(model) &&
+            persistentSupported &&
             Array.isArray(params.input) &&
             params.input.some(isTimingItem)
           ) {
@@ -243,7 +245,7 @@ function createResponsesTransportExecutor(config: {
           }
           if (persistent) {
             if (
-              !supportsPersistentResponsesEndpoint(model) ||
+              !persistentSupported ||
               params.model !== model.id ||
               params.previous_response_id ||
               params.multi_agent?.enabled ||

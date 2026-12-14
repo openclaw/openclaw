@@ -25,7 +25,12 @@ import {
 import { converseBaseUrl, selectConverseOffer } from "./converse-offer.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { selectOpenCodeProxyOffer } from "./opencode-offer.js";
-import { CLAWROUTER_ROUTE_METADATA_KEY as ROUTE_METADATA_KEY } from "./provider-policy-api.js";
+import {
+  CLAWROUTER_ROUTE_METADATA_KEY as ROUTE_METADATA_KEY,
+  CLAWROUTER_REASONING_EFFORT_LEVELS,
+  normalizeClawRouterReasoningEfforts,
+  supportsPersistentReasoning,
+} from "./provider-policy-api.js";
 
 export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(
   manifest.modelCatalog.providers.clawrouter.models.find(
@@ -55,17 +60,6 @@ const DEFAULT_COST = {
   cacheWrite: 0,
 };
 
-export const CLAWROUTER_REASONING_EFFORT_LEVELS = [
-  ["none", "off"],
-  ["minimal", "minimal"],
-  ["low", "low"],
-  ["medium", "medium"],
-  ["high", "high"],
-  ["xhigh", "xhigh"],
-  ["max", "max"],
-] as const;
-type CatalogReasoningEffort = (typeof CLAWROUTER_REASONING_EFFORT_LEVELS)[number][0];
-
 type CatalogRoute = {
   endpoint?: string;
   path: string;
@@ -94,21 +88,9 @@ type RouteMetadata = {
   serviceTiers?: string[];
   permittedServiceTiers?: string[];
   hostedWebSearch?: true;
+  persistentReasoningDeadline?: "24h";
   openCode?: ReturnType<typeof selectOpenCodeProxyOffer>;
 };
-
-export function normalizeClawRouterReasoningEfforts(
-  value: unknown,
-): CatalogReasoningEffort[] | undefined {
-  if (!Array.isArray(value) || value.length > CLAWROUTER_REASONING_EFFORT_LEVELS.length) {
-    return undefined;
-  }
-  const advertised = new Set(value);
-  const efforts = CLAWROUTER_REASONING_EFFORT_LEVELS.filter(([effort]) =>
-    advertised.has(effort),
-  ).map(([effort]) => effort);
-  return efforts.length > 0 ? efforts : undefined;
-}
 
 function readCatalogRows(body: unknown, baseUrl: string): readonly unknown[] {
   const catalog = asOptionalRecord(body);
@@ -470,16 +452,6 @@ function buildRoutedModel(
     }
   }
   const parameters = asOptionalRecord(asOptionalRecord(row?.requestParameters)?.responses);
-  const thinkingLevels =
-    provider.id === "openai" &&
-    api === "openai-responses" &&
-    parameters?.persistentReasoningDeadline === "24h" &&
-    supportedReasoningEfforts
-      ? [
-          ...supportedReasoningEfforts.map((effort) => (effort === "none" ? "off" : effort)),
-          "persistent",
-        ]
-      : undefined;
   const permittedTiers =
     provider.id === "openai" && api === "openai-responses"
       ? provider.httpOffers.find(
@@ -502,7 +474,6 @@ function buildRoutedModel(
   const nativeFacts = NATIVE_MODEL_FACT_PROVIDERS.has(provider.id) ? identityFacts : undefined;
   const compat = {
     ...nativeFacts?.compat,
-    ...(thinkingLevels ? { thinkingLevels } : {}),
     ...(provider.id === "mistral" && api === "openai-completions"
       ? { ...MISTRAL_MODEL_TRANSPORT_PATCH, supportsReasoningEffort: false }
       : {}),
@@ -565,6 +536,11 @@ function buildRoutedModel(
       [ROUTE_METADATA_KEY]: {
         api,
         baseUrl,
+        ...(provider.id === "openai" &&
+        api === "openai-responses" &&
+        parameters?.persistentReasoningDeadline === "24h"
+          ? { persistentReasoningDeadline: "24h" }
+          : {}),
         ...(openCode ? { openCode } : {}),
         ...(upstreamModel ? { upstreamModel } : {}),
         ...(provider.id === "openai" &&
@@ -732,6 +708,10 @@ export function prepareClawRouterRequestModel(model: ProviderRuntimeModel): Prov
           compat: {
             ...model.compat,
             retryOnServiceTierNotAllowed: true,
+            supportsPersistentReasoning: supportsPersistentReasoning({
+              ...model,
+              modelId: model.id,
+            }),
             ...(model.id.startsWith("openai/") && model.compat?.supportsStrictMode === undefined
               ? { supportsStrictMode: true }
               : {}),
