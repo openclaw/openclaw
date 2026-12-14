@@ -170,7 +170,6 @@ it.each([1, 2] as const)(
       const index = calls++;
       if (index < release.length) {
         started[index]!.resolve();
-        // Both native and bridged calls keep their slots through abort-ignoring cleanup.
         await release[index]!.promise;
       }
       return answer;
@@ -203,7 +202,6 @@ it.each([1, 2] as const)(
       await expectOverloaded("optional");
       expect(await prefilter()).toMatchObject({ status: "unavailable", shouldPruneTools: false });
       expect(calls).toBe(3);
-      // Purpose text must not turn requested work into optional admission.
       const fourth = evaluate(providerVersion, {
         ...options(),
         purpose: "tool-prefilter.semantic-gate",
@@ -278,7 +276,6 @@ it.each([
     }
     await expect(pending).resolves.toMatchObject({ status: "ok" });
     expect(evaluate).toHaveBeenCalledOnce();
-    // Capture the handoff before credential preparation splits any profile suffix.
     expect(evaluate.mock.calls[0]?.[1]).toMatchObject({
       agentId: "specialist",
       model: { id: selectedModel },
@@ -316,9 +313,7 @@ it("keeps V1 admission errors terminal through a V2 call after adapter cleanup",
     admitted = false;
     try {
       context.isAdmissible?.();
-    } catch {
-      /* adapter sanitizes while joining cleanup */
-    }
+    } catch {}
     await Promise.resolve();
     return unavailable("transport");
   });

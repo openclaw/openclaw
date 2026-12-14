@@ -165,7 +165,6 @@ export async function runActiveSessionRevealScenario(page: Page, baseUrl: string
   await page.keyboard.press("Enter");
   await expectAttribute(documentation, "aria-expanded", "true");
   await expectAttribute(website, "aria-expanded", "false");
-  // A refresh must not reopen an intentional collapse on the same route.
   await toggle(root.key).focus();
   await page.keyboard.press("Enter");
   await expectAttribute(toggle(root.key), "aria-expanded", "false");
@@ -212,7 +211,6 @@ export async function runActiveSessionRevealScenario(page: Page, baseUrl: string
   }
   await expectAttribute(documentation, "aria-expanded", "true");
   await expectAttribute(website, "aria-expanded", "false");
-  // A cold direct URL starts with only lineage, before the child lists settle.
   await documentation.focus();
   await page.keyboard.press("Enter");
   await expectAttribute(documentation, "aria-expanded", "false");

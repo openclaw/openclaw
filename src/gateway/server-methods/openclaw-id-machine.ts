@@ -1,13 +1,3 @@
-// OpenClaw ID operations offered only on the computer that runs the claw: direct loopback
-// (`local_operator`), never over the tunnel or a proxied connection, by action:
-// - rebind_prepare / rebind_commit / rebind_cancel: "Move to new keys". prepare stages the next
-//   K_srv and K_gw and returns the binding the owner root signs, with Discovery's published
-//   descriptor when `code` (the owner account's link code) reads it; commit takes that R-signed
-//   binding and the code that publishes it; cancel deletes uncommitted staged keys;
-// - unlink_preview / unlink: "Unlink from OpenClaw ID" (OCF-281). preview returns the claw's id,
-//   address and how many people and devices lose access; unlink takes that `clawId`, signs the ClawUnlink with K_gw,
-//   clears the link and all membership and sends it to Discovery (pending when Discovery can't
-//   be reached).
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawIdService } from "../openclaw-id/service.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";

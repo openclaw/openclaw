@@ -2,6 +2,7 @@ import Foundation
 import OpenClawKit
 import os
 import Testing
+import UIKit
 @testable import OpenClaw
 
 @MainActor
@@ -23,6 +24,10 @@ struct GatewayBasicProxySettingsTests {
         let url = try #require(URL(string: "wss://127.0.0.1:1/claw"))
         let login = try GatewayBasicProxyLogin(url: url, username: "alice", password: "fixture")
         let requests = OSAllocatedUnfairLock(initialState: [URLRequest]())
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 32)).pngData { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 32))
+        }
         let authorization = try GatewayIngressAuthorization(
             origin: CloudflareAccessOrigin(url), principal: nil, revision: 0, registrationID: UUID(),
             headers: { try login.headers(for: $0, customHeaders: [:]) },
@@ -38,7 +43,7 @@ struct GatewayBasicProxySettingsTests {
                         dedicated && !missingDashboard
                             ? ["X-OpenClaw-Gateway-Authorization-Accepted": "v1"] : [:],
                         uniquingKeysWith: { _, new in new })))
-                return (Data("png".utf8), response)
+                return (png, response)
             }, basicLogin: login)
         let socket = GatewayTestWebSocketSession(taskFactory: {
             GatewayTestWebSocketTask(sendHook: { task, message, index in
@@ -82,7 +87,8 @@ struct GatewayBasicProxySettingsTests {
             await gateway.disconnect()
         }
         try #require(usesTicketedUpload == dedicated)
-        #expect(await loader.loadFavicon(host: "docs.example.com", ifCurrentRoute: route) == Data("png".utf8))
+        let favicon = try #require(await loader.loadFavicon(host: "docs.example.com", ifCurrentRoute: route))
+        #expect(favicon.width == 32 && favicon.height == 16)
         #expect(requests.withLock { requests in
             requests.count == 1 &&
                 requests.last?.url?.path == "/claw/__openclaw__/link-favicon/docs.example.com" &&

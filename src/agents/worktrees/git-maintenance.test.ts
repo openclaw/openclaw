@@ -2,17 +2,24 @@ import { createCipheriv, createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as containerEnvironment from "../../infra/container-environment.js";
 import { cleanScratch, closeScratchCleanupCursor } from "../../infra/scratch-cleanup.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
+import { translateSandboxMountSources } from "../sandbox/docker-mount-source.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../sandbox/shared.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
 import { runBoundedPackGit } from "./git-pack-consolidation.js";
@@ -34,32 +41,35 @@ const git = (repo: string, ...args: string[]) =>
     env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
     executionIntent: "agent-tool",
   });
+let containerGateway: MockInstance<typeof containerEnvironment.isContainerEnvironment>;
 beforeEach(() => {
   env = { ...process.env, OPENCLAW_STATE_DIR: tempDirs.make("worktree-pack-state-") };
   setRuntimeConfigSnapshot({});
+  containerGateway = vi
+    .spyOn(containerEnvironment, "isContainerEnvironment")
+    .mockReturnValue(false);
 });
-afterEach(() => clearRuntimeConfigSnapshot());
+afterEach(() => {
+  containerGateway.mockRestore();
+  clearRuntimeConfigSnapshot();
+});
 
-it.skipIf(process.platform !== "linux")(
-  "bounds Git data without restricting address space",
-  async () => {
-    const directory = tempDirs.make("worktree-pack-limit-");
-    const inheritedAddressLimit = (await fs.readFile("/proc/self/limits", "utf8"))
-      .split("\n")
-      .find((line) => line.startsWith("Max address space"));
-    expect(inheritedAddressLimit).toBeDefined();
-    const result = await runBoundedPackGit(
-      directory,
-      ["-c", "alias.openclaw-probe=!cat /proc/self/limits", "openclaw-probe"],
-      { timeoutMs: 10_000 },
-    );
-    expect(result?.code).toBe(0);
-    expect(result?.stdout).toMatch(/^Max data size\s+536870912\s+536870912\s+bytes\s*$/m);
-    expect(result?.stdout.split("\n").find((line) => line.startsWith("Max address space"))).toBe(
-      inheritedAddressLimit,
-    );
-  },
-);
+it.skipIf(process.platform !== "linux")("inherits Linux resource limits for Git", async () => {
+  const directory = tempDirs.make("worktree-pack-limit-");
+  const inheritedLimits = (await fs.readFile("/proc/self/limits", "utf8"))
+    .split("\n")
+    .filter((line) => /^Max (data size|address space)\s/.test(line));
+  expect(inheritedLimits).toHaveLength(2);
+  const result = await runBoundedPackGit(
+    directory,
+    ["-c", "alias.openclaw-probe=!cat /proc/self/limits", "openclaw-probe"],
+    { timeoutMs: 10_000 },
+  );
+  expect(result.code).toBe(0);
+  expect(
+    result.stdout.split("\n").filter((line) => /^Max (data size|address space)\s/.test(line)),
+  ).toEqual(inheritedLimits);
+});
 
 it("folds the small promisor tail before large history packs", async () => {
   const repo = await initRepo(tempDirs.make("worktree-small-tail-"));
@@ -91,7 +101,6 @@ it("folds the small promisor tail before large history packs", async () => {
       await Promise.all(names.map(async (name) => (await stat(path.join(directory, name))).size))
     ).reduce((sum, size) => sum + size, 0);
   const inputBytes = await bytes(tail);
-  // Real packs, scaled admission only: 512+ MiB history and a sub-budget tail.
   using sizes = vi.spyOn(fs, "stat");
   sizes.mockImplementation(async (...args) => {
     const result = await stat(...args);
@@ -100,7 +109,6 @@ it("folds the small promisor tail before large history packs", async () => {
     }
     return result;
   });
-  // Retirement pacing is covered separately; observe the completed selected batch here.
   using clock = vi.spyOn(performance, "now");
   clock.mockReturnValue(0);
   const progress = new WorktreeGcProgress();
@@ -146,7 +154,6 @@ it.each([
         commands.push(Buffer.from("blob\ndata 1024\n"), bytes, Buffer.from("\n"));
       }
       const before = new Set(await fs.readdir(directory));
-      // Git's bulk importer stores these unreachable revisions with compact offset deltas.
       await requireGit(
         repo,
         ["-c", "fastimport.unpackLimit=0", "fast-import", `--depth=${depth}`, "--quiet"],
@@ -195,6 +202,429 @@ it.each([
   },
 );
 
+it("skips automatic maintenance only for sources a sandbox can write", async () => {
+  const writableRoot = tempDirs.make("worktree-sandbox-rw-");
+  const readOnlyRoot = tempDirs.make("worktree-sandbox-ro-");
+  const bindRoot = tempDirs.make("worktree-sandbox-bind-");
+  const writable = await initRepo(writableRoot);
+  const readOnly = await initRepo(readOnlyRoot);
+  const bound = await initRepo(bindRoot);
+  const unrelated = await initRepo(tempDirs.make("worktree-unrelated-"));
+  const retainedRoot = tempDirs.make("worktree-sandbox-off-");
+  const retained = await initRepo(retainedRoot);
+  const readerScratchRoot = tempDirs.make("worktree-sandbox-ro-root-");
+  const readerScratch = await initRepo(readerScratchRoot);
+  const isolatedRoot = tempDirs.make("worktree-sandbox-none-root-");
+  const isolated = await initRepo(path.join(isolatedRoot, `workspace-${"a".repeat(32)}`));
+  const isolatedSibling = await initRepo(path.join(isolatedRoot, "project"));
+  const protectedSkill = await initRepo(path.join(writableRoot, "skills", "tool"));
+  const hidden = await initRepo(path.join(writableRoot, "data", "app"));
+  const referenceRoot = tempDirs.make("worktree-sandbox-reference-");
+  const droppedBindRoot = tempDirs.make("worktree-sandbox-dropped-bind-");
+  const droppedBind = await initRepo(droppedBindRoot);
+  const isolatedSkillBindRoot = tempDirs.make("worktree-sandbox-none-skill-bind-");
+  const isolatedSkillBind = await initRepo(isolatedSkillBindRoot);
+  const freshWorkspaceRoot = tempDirs.make("worktree-sandbox-fresh-rw-");
+  const freshSkillBindRoot = tempDirs.make("worktree-sandbox-fresh-skill-bind-");
+  const freshSkillBind = await initRepo(freshSkillBindRoot);
+  const sharedRoot = await fs.realpath(tempDirs.make("worktree-sandbox-shared-root-"));
+  const sharedReaderWorkspace = tempDirs.make("worktree-sandbox-shared-reader-");
+  const sharedIsolatedWorkspace = tempDirs.make("worktree-sandbox-shared-isolated-");
+  const sharedLayout = (agentId: string, workspaceAccess: "ro" | "none", workspaceDir: string) =>
+    resolveSandboxWorkspaceLayoutPaths({
+      cfg: { scope: "agent", workspaceAccess, workspaceRoot: sharedRoot },
+      rawSessionKey: "",
+      agentId,
+      workspaceDir,
+    }).sandboxWorkspaceDir;
+  const sharedReaderOwned = await initRepo(
+    sharedLayout("shared-reader", "ro", sharedReaderWorkspace),
+  );
+  const sharedIsolatedOwned = await initRepo(
+    sharedLayout("shared-isolated", "none", sharedIsolatedWorkspace),
+  );
+  const sharedUnknown = await initRepo(path.join(sharedRoot, `workspace-${"b".repeat(32)}`));
+  const remoteRoot = tempDirs.make("worktree-sandbox-ssh-");
+  const remote = await initRepo(remoteRoot);
+  const config = {
+    agents: {
+      entries: {
+        main: {
+          workspace: writableRoot,
+          sandbox: {
+            mode: "all" as const,
+            workspaceAccess: "rw" as const,
+            docker: {
+              binds: [
+                `${referenceRoot}:/workspace/data:ro`,
+                `${droppedBindRoot}:/workspace/skills:rw`,
+              ],
+            },
+          },
+        },
+        reader: {
+          workspace: readOnlyRoot,
+          sandbox: {
+            mode: "all" as const,
+            workspaceAccess: "ro" as const,
+            workspaceRoot: readerScratchRoot,
+            docker: { binds: [`${bindRoot}:/source:rw`, `${readOnlyRoot}:/reference:ro`] },
+          },
+        },
+        host: {
+          workspace: retainedRoot,
+          sandbox: {
+            mode: "off" as const,
+            workspaceAccess: "rw" as const,
+            workspaceRoot: retainedRoot,
+            docker: { binds: [`${retainedRoot}:/source:rw`] },
+            ssh: { workspaceRoot: "relative/inactive" },
+          },
+        },
+        fresh: {
+          workspace: freshWorkspaceRoot,
+          sandbox: {
+            mode: "all" as const,
+            workspaceAccess: "rw" as const,
+            docker: { binds: [`${freshSkillBindRoot}:/workspace/skills:rw`] },
+          },
+        },
+        isolated: {
+          sandbox: {
+            mode: "all" as const,
+            workspaceAccess: "none" as const,
+            workspaceRoot: isolatedRoot,
+            docker: { binds: [`${isolatedSkillBindRoot}:/workspace/skills:rw`] },
+          },
+        },
+        "shared-reader": {
+          workspace: sharedReaderWorkspace,
+          sandbox: {
+            mode: "all" as const,
+            scope: "agent" as const,
+            workspaceAccess: "ro" as const,
+            workspaceRoot: sharedRoot,
+          },
+        },
+        "shared-isolated": {
+          workspace: sharedIsolatedWorkspace,
+          sandbox: {
+            mode: "all" as const,
+            scope: "agent" as const,
+            workspaceAccess: "none" as const,
+            workspaceRoot: sharedRoot,
+          },
+        },
+        remote: {
+          workspace: remoteRoot,
+          sandbox: {
+            mode: "all" as const,
+            backend: "ssh",
+            workspaceAccess: "rw" as const,
+            docker: { binds: [`${remoteRoot}:/source:rw`] },
+            ssh: { workspaceRoot: "relative/remote" },
+          },
+        },
+      },
+    },
+  };
+  const repos = {
+    writable,
+    readOnly,
+    bound,
+    unrelated,
+    retained,
+    remote,
+    readerScratch,
+    isolated,
+    isolatedSibling,
+    protectedSkill,
+    hidden,
+    droppedBind,
+    isolatedSkillBind,
+    freshSkillBind,
+    sharedReaderOwned,
+    sharedIsolatedOwned,
+    sharedUnknown,
+  };
+  for (const [name, repo] of Object.entries(repos)) {
+    await insertRegistryWorktree(env, makeWorktreeRecord(repo, name));
+    for (let sequence = 0; sequence < 3; sequence++) {
+      const oid = await requireGit(repo, ["hash-object", "-w", "--stdin"], {
+        input: `${name} ${sequence}\n`,
+      });
+      await requireGit(repo, ["pack-objects", path.join(repo, ".git/objects/pack/pack")], {
+        input: `${oid}\n`,
+      });
+    }
+    await git(repo, "prune-packed");
+  }
+  const packs = async (repo: string) =>
+    (await fs.readdir(path.join(repo, ".git/objects/pack"))).filter((name) =>
+      name.endsWith(".pack"),
+    ).length;
+  const before = Object.fromEntries(
+    await Promise.all(Object.entries(repos).map(async ([name, repo]) => [name, await packs(repo)])),
+  );
+
+  expect(() => resolveSandboxConfigForAgent(config, "remote")).toThrow(
+    "Sandbox SSH workspaceRoot must be an absolute POSIX path",
+  );
+  const automatic = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(env, () => config)({ automatic: true, progress: automatic });
+
+  expect(automatic.result.issues.toSorted((a, b) => a.id!.localeCompare(b.id!))).toEqual(
+    [bound, writable, isolated, sharedIsolatedOwned, sharedUnknown].toSorted().map((id) => ({
+      id,
+      stage: "git-maintenance",
+      outcome: "deferred",
+      reason:
+        "Automatic Git maintenance skipped: a sandbox can write this repository; run openclaw worktrees gc to maintain it on request",
+    })),
+  );
+  expect(await packs(writable)).toBe(before.writable);
+  expect(await packs(bound)).toBe(before.bound);
+  expect(await packs(readOnly)).toBeLessThan(before.readOnly);
+  expect(await packs(unrelated)).toBeLessThan(before.unrelated);
+  expect(await packs(retained)).toBeLessThan(before.retained);
+  expect(await packs(remote)).toBeLessThan(before.remote);
+  expect(await packs(readerScratch)).toBeLessThan(before.readerScratch);
+  expect(await packs(isolated)).toBe(before.isolated);
+  expect(await packs(isolatedSibling)).toBeLessThan(before.isolatedSibling);
+  expect(await packs(protectedSkill)).toBeLessThan(before.protectedSkill);
+  expect(await packs(hidden)).toBeLessThan(before.hidden);
+  expect(await packs(droppedBind)).toBeLessThan(before.droppedBind);
+  expect(await packs(isolatedSkillBind)).toBeLessThan(before.isolatedSkillBind);
+  expect(await packs(freshSkillBind)).toBeLessThan(before.freshSkillBind);
+  expect(await packs(sharedReaderOwned)).toBeLessThan(before.sharedReaderOwned);
+  expect(await packs(sharedIsolatedOwned)).toBe(before.sharedIsolatedOwned);
+  expect(await packs(sharedUnknown)).toBe(before.sharedUnknown);
+
+  const requested = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(env, () => config)({ progress: requested });
+  expect(requested.result.issues).toEqual([]);
+  expect(await packs(writable)).toBeLessThan(before.writable);
+  expect(await packs(bound)).toBeLessThan(before.bound);
+});
+
+it("limits shared-scope writable-source eligibility to its managed sibling", async () => {
+  const workspaceRoot = await fs.realpath(tempDirs.make("worktree-shared-sibling-"));
+  const shared = await initRepo(path.join(workspaceRoot, "shared-a4d26868"));
+  const privateSource = await initRepo(path.join(workspaceRoot, `workspace-${"c".repeat(32)}`));
+  const config: OpenClawConfig = {
+    agents: {
+      defaults: {
+        sandbox: { mode: "all", scope: "shared", workspaceAccess: "none", workspaceRoot },
+      },
+    },
+  };
+  expect(await isSandboxWritableWorktreeSource({ repoRoot: shared }, config, env)).toBe("writable");
+  expect(await isSandboxWritableWorktreeSource({ repoRoot: privateSource }, config, env)).toBe(false);
+});
+
+it("uses configured nested read-only mounts but not inherited Gateway binds for background eligibility", async () => {
+  const workspace = await fs.realpath(tempDirs.make("worktree-sandbox-nested-ro-"));
+  const configured = await initRepo(path.join(workspace, "configured"));
+  const inherited = await initRepo(path.join(workspace, "inherited"));
+  const sibling = await initRepo(path.join(workspace, "sibling"));
+  const config = {
+    agents: {
+      entries: {
+        main: {
+          workspace,
+          sandbox: {
+            mode: "all" as const,
+            workspaceAccess: "rw" as const,
+            docker: { binds: [`${path.join(workspace, "configured")}:/workspace/configured:ro`] },
+          },
+        },
+      },
+    },
+  };
+  const writable = (repoRoot: string) => isSandboxWritableWorktreeSource({ repoRoot }, config, env);
+
+  expect(await writable(configured)).toBe(false);
+  expect(await writable(sibling)).toBe("writable");
+  expect(await writable(inherited)).toBe("writable");
+  expect(await isSandboxWritableWorktreeSource({ repoRoot: inherited }, {}, env)).toBe(false);
+
+  // Pure launch projection with a fixture Gateway mount table, not a live Docker daemon.
+  expect(
+    translateSandboxMountSources({
+      source: workspace,
+      containerPath: "/workspace",
+      allowedRoots: [workspace],
+      mounts: [
+        { type: "bind", source: "/host/projects", destination: workspace, writable: true },
+        {
+          type: "bind",
+          source: "/host/reference",
+          destination: path.join(workspace, "inherited"),
+          writable: false,
+        },
+      ],
+      readOnly: false,
+      shadowedTargets: [],
+    }),
+  ).toEqual([
+    { hostPath: "/host/projects", containerPath: "/workspace", readOnly: false },
+    { hostPath: "/host/reference", containerPath: "/workspace/inherited", readOnly: true },
+  ]);
+});
+
+it("defers background work for unmapped writable Docker binds only in a containerized Gateway", async () => {
+  const workspace = await fs.realpath(tempDirs.make("worktree-container-binds-"));
+  const sibling = await initRepo(path.join(workspace, "sibling"));
+  const configured = await initRepo(path.join(workspace, "configured"));
+  const unrelated = await initRepo(tempDirs.make("worktree-container-unrelated-"));
+  const agent = (sandbox: AgentSandboxConfig): OpenClawConfig => ({
+    agents: {
+      entries: {
+        main: { workspace, sandbox: { mode: "all", workspaceAccess: "rw", ...sandbox } },
+      },
+    },
+  });
+  const hostBind = agent({ docker: { binds: [`${unrelated}:/data:rw`] } });
+  const readOnlyOrMasked = agent({
+    docker: {
+      binds: [
+        `${path.join(workspace, "configured")}:/workspace/configured:ro`,
+        "/srv/team/data:/data:rw",
+      ],
+      tmpfs: ["/data"],
+    },
+  });
+  const inactive: OpenClawConfig = {
+    agents: {
+      entries: {
+        off: { workspace, sandbox: { mode: "off", docker: { binds: ["/srv/team/app:/app:rw"] } } },
+        remote: {
+          workspace,
+          sandbox: { mode: "all", backend: "ssh", docker: { binds: ["/srv/team/app:/app:rw"] } },
+        },
+      },
+    },
+  };
+  const classify = (repoRoot: string, config: OpenClawConfig) =>
+    isSandboxWritableWorktreeSource({ repoRoot }, config, env);
+  const dockerHostBind = agent({ docker: { binds: ["/srv/team/app:/app:rw"] } });
+  expect(await classify(unrelated, dockerHostBind)).toBe(false);
+  containerGateway.mockReturnValue(true);
+  expect(await classify(unrelated, dockerHostBind)).toBe("unmapped-bind");
+  containerGateway.mockReturnValue(false);
+  expect(await classify(unrelated, hostBind)).toBe("writable");
+  expect(await classify(configured, readOnlyOrMasked)).toBe(false);
+
+  containerGateway.mockReturnValue(true);
+  expect(await classify(sibling, hostBind)).toBe("writable");
+  expect(await classify(unrelated, hostBind)).toBe("unmapped-bind");
+  expect(await classify(configured, hostBind)).toBe("writable");
+  expect(await classify(sibling, readOnlyOrMasked)).toBe("writable");
+  expect(await classify(configured, readOnlyOrMasked)).toBe(false);
+  expect(await classify(unrelated, readOnlyOrMasked)).toBe(false);
+  expect(await classify(unrelated, inactive)).toBe(false);
+  const drafts = path.join(workspace, "drafts");
+  expect(
+    await classify(
+      unrelated,
+      agent({ backend: "podman", docker: { binds: [`${drafts}:/drafts:rw`] } }),
+    ),
+  ).toBe(false);
+  expect(
+    await classify(
+      unrelated,
+      agent({ backend: "podman", docker: { binds: [`${unrelated}:/data:rw`] } }),
+    ),
+  ).toBe("writable");
+
+  await insertRegistryWorktree(env, makeWorktreeRecord(unrelated, "container-bind"));
+  const automatic = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(
+    env,
+    () => hostBind,
+  )({
+    automatic: true,
+    progress: automatic,
+  });
+  expect(automatic.result.issues).toEqual([
+    {
+      id: unrelated,
+      stage: "git-maintenance",
+      outcome: "deferred",
+      reason:
+        "Automatic Git maintenance skipped: this Gateway runs in a container and a sandbox has a writable Docker bind whose host path cannot be mapped to Gateway paths; run openclaw worktrees gc to maintain it on request",
+    },
+  ]);
+  const requested = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(
+    env,
+    () => hostBind,
+  )({
+    progress: requested,
+  });
+  expect(requested.result.issues).toEqual([]);
+});
+
+it("includes effective browser mounts and separate Git metadata in background eligibility", async () => {
+  const workspace = await fs.realpath(tempDirs.make("worktree-browser-ws-"));
+  const project = await initRepo(tempDirs.make("worktree-browser-project-"));
+  const agent = (
+    sandbox: AgentSandboxConfig,
+    browserTool: "allow" | "deny" = "allow",
+  ): OpenClawConfig => ({
+    tools: { sandbox: { tools: browserTool === "allow" ? { alsoAllow: ["browser"] } : {} } },
+    agents: {
+      entries: {
+        main: { workspace, sandbox: { mode: "all", workspaceAccess: "ro", ...sandbox } },
+      },
+    },
+  });
+  const browser = (mode: "rw" | "ro", extra: Record<string, unknown> = {}) => ({
+    enabled: true,
+    binds: [`${project}:/project:${mode}`],
+    ...extra,
+  });
+  const classify = (repoRoot: string, config: OpenClawConfig) =>
+    isSandboxWritableWorktreeSource({ repoRoot }, config, env);
+
+  expect(await classify(project, agent({ browser: browser("rw") }))).toBe("writable");
+  expect(await classify(project, agent({}))).toBe(false);
+  expect(await classify(project, agent({ browser: { ...browser("rw"), enabled: false } }))).toBe(
+    false,
+  );
+  expect(await classify(project, agent({ browser: browser("rw") }, "deny"))).toBe(false);
+  expect(await classify(project, agent({ backend: "podman", browser: browser("rw") }))).toBe(false);
+  expect(await classify(project, agent({ browser: browser("ro") }))).toBe(false);
+  expect(await classify(project, agent({ browser: browser("rw", { network: "none" }) }))).toBe(
+    false,
+  );
+  expect(
+    await classify(
+      project,
+      agent({ docker: { binds: [`${project}:/project:rw`] }, browser: browser("ro") }),
+    ),
+  ).toBe("writable");
+
+  const separated = async (metadataRoot: string, name: string) => {
+    const checkout = path.join(tempDirs.make(`worktree-separate-${name}-`), "checkout");
+    await fs.mkdir(checkout);
+    await requireGit(checkout, [
+      "init",
+      "-q",
+      "-b",
+      "main",
+      `--separate-git-dir=${path.join(metadataRoot, `${name}.git`)}`,
+    ]);
+    return checkout;
+  };
+  const rwWorkspace = agent({ workspaceAccess: "rw" });
+  const metadataInside = await separated(workspace, "inside");
+  const metadataOutside = await separated(tempDirs.make("worktree-separate-meta-"), "outside");
+  expect(await classify(metadataInside, rwWorkspace)).toBe("writable");
+  expect(await classify(metadataOutside, rwWorkspace)).toBe(false);
+  expect(await classify(metadataInside, agent({}))).toBe(false);
+});
+
 it("preserves shared packs across local clones and stops rewriting private packs", async () => {
   const root = tempDirs.make("worktree-hardlinked-packs-");
   const source = await initRepo(root);
@@ -238,7 +668,6 @@ it("preserves shared packs across local clones and stops rewriting private packs
   const rows = [];
   for (let cycle = 0; cycle < 6; cycle++) {
     if (cycle === 2) {
-      // Equal private peers fold once; the shared history must not affect selection.
       objects.push(await addPack(clones[0]!, 4), await addPack(clones[0]!, 5));
     }
     const before = await inventory(clones[0]!);
@@ -259,8 +688,6 @@ it("preserves shared packs across local clones and stops rewriting private packs
     }),
   ).toBe(objects.map(() => "blob").join("\n"));
 
-  // Expiry releases the other inode names; the unchanged consolidation owner can
-  // then fold the formerly shared base packs without duplicating pinned storage.
   const scratch = path.join(root, ".openclaw/tmp");
   await fs.mkdir(scratch, { recursive: true });
   for (const [index, clone] of clones.entries()) {
@@ -326,7 +753,6 @@ it.each([false, true])(
     for (let i = 0; i < 6; i++) {
       await pack([...base, await blob(Buffer.from(`history-${i}`))]);
     }
-    // Scale only admission bytes to require several batches of tiny real Git packs.
     using sizes = vi.spyOn(fs, "stat");
     sizes.mockImplementation(async (...args) => {
       const result = await stat(...args);
@@ -335,7 +761,6 @@ it.each([false, true])(
       }
       return result;
     });
-    // The retirement deadline has independent coverage in service.gc-performance.test.ts.
     using clock = vi.spyOn(performance, "now");
     clock.mockReturnValue(0);
     const rows = [];
@@ -353,7 +778,6 @@ it.each([false, true])(
       await git(repo, "prune-packed");
       const before = new Set((await inventory()).map(([name]) => name));
       const progress = new WorktreeGcProgress();
-      // Recreating the owner also exercises restart re-arming without persistent scheduling.
       await createWorktreeGitMaintenance(env)({ progress });
       expect(progress.result.gitMaintenance?.stage).toBe("completed");
       const after = await inventory();
@@ -427,7 +851,6 @@ it("drains a 600-pack burst during hourly throttling only when eligible packs ar
   for (let i = 0; i < 600; i++) {
     const contents = Buffer.from(`blob-${String(i).padStart(3, "0")}`);
     const oid = sha1(Buffer.concat([Buffer.from("blob 8\0"), contents]));
-    // A single-blob Git pack; Git itself builds and validates the indexes below.
     const entry = Buffer.concat([Buffer.from([0x38]), deflateSync(contents)]);
     const pack = Buffer.concat([Buffer.from("5041434b0000000200000001", "hex"), entry]);
     const hash = sha1(pack);

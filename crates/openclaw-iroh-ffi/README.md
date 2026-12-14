@@ -1,7 +1,7 @@
 # openclaw-iroh-ffi
 
 OpenClaw-owned Swift and Kotlin bindings for the iroh primitives used by
-`openclaw/tunnel/1`. This standalone Cargo workspace pins **iroh 1.4.1** and
+`openclaw/tunnel/1`. This standalone Cargo workspace pins **iroh 1.4.2** and
 **UniFFI 0.31.2**. It does not depend on or change the Node/N-API crate.
 No application is switched to this transport by this crate alone.
 

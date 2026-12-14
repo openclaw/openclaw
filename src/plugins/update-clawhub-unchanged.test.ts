@@ -19,7 +19,6 @@ import { updateNpmInstalledPlugins } from "./update-installed.js";
 const createArchive = createClawHubArchiveFactory(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
-// A Claude-format bundle has no openclaw.extensions; retention must still recognize it.
 const BUNDLE_ARCHIVE_ENTRIES = {
   "package.json": JSON.stringify({ name: "demo", version: "2026.3.22" }),
   ".claude-plugin/plugin.json": JSON.stringify({

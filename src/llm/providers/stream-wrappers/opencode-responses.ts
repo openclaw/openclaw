@@ -154,9 +154,7 @@ function transformCall(
       }
       call.arguments = serialized ? JSON.stringify(args) : args;
     }
-  } catch {
-    // Leave partial or malformed arguments unchanged for normal validation.
-  }
+  } catch {}
 }
 
 function aliasWebSearch(payload: Record<string, unknown>): string | undefined {
@@ -223,8 +221,6 @@ export function createOpenCodeResponsesStreamWrapper(ctx: ProviderWrapStreamFnCo
           if (restored.type === "toolcall_delta") {
             const call = restored.partial.content[restored.contentIndex];
             if (call?.type === "toolCall" && (state.fields.get(call.name)?.length ?? 0) > 0) {
-              // Dynamic-record wire JSON is not prefix-compatible with restored object JSON.
-              // Defer argument bytes so consumers emit one canonical payload at toolcall_end.
               restored.delta = "";
               delete call.partialJson;
             }

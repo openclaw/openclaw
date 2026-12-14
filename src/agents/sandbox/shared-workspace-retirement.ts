@@ -186,6 +186,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
       }
     },
     context,
+    true,
   );
   if (!entered) {
     throw new Error("Legacy sandbox still has admitted work; retry after it settles");

@@ -17,7 +17,6 @@ const TRANSCRIPT_LIMITS = {
   totalChars: 24_000,
 } as const;
 
-// Transcript metadata and binary payloads do not belong in reviewer evidence.
 const OMITTED_FIELD =
   /^(?:details|media|(?:input_|output_)?(?:images?|image_url|audio|video)|(?:input_|output_)(?:file|document)|(?:image|audio|video|file|document)[_-]?(?:base64|bytes|data)|inline[_-]?data|base64|b64_json|blob|buffer|bytes|(?:source)?session[_-]?key|(?:origin)?session[_-]?id|(?:sender|peer|profile)[_-]?id)$/i;
 function omitPayloads(key: string, value: unknown): unknown {
@@ -46,9 +45,7 @@ function textOnly(value: string): string {
   if (/^\s*[[{]/.test(text)) {
     try {
       text = JSON.stringify(JSON.parse(text), omitPayloads) ?? "[media omitted]";
-    } catch {
-      // Ordinary prose and partial tool output stay text.
-    }
+    } catch {}
   }
   return text.replace(/\bdata:[^\s,]*,[^\s"'<>]*/gi, "[media omitted]");
 }
@@ -66,7 +63,6 @@ function userOrigin(message: AgentMessage): ExecAutoReviewTranscriptEntry["origi
   return identity?.type === "observation" ? "channel" : "unknown";
 }
 
-/** Projects current live messages into bounded reviewer evidence. */
 export function buildExecAutoReviewTranscript(params: {
   messages: readonly AgentMessage[];
   userTurnOrigins?: ReadonlyMap<AgentMessage, AgentMessage>;
@@ -161,7 +157,6 @@ export function buildExecAutoReviewTranscript(params: {
     }
   }
 
-  // Reserve the worst-case envelope, including omission-count digits, up front.
   const envelopeChars = estimateStringChars(
     JSON.stringify({
       entries: [],

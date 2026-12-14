@@ -51,7 +51,6 @@ export function ownedChatPaneRouteData(
     return data;
   }
   let cached = paneRouteData.get(data);
-  // Route identity owns one-shot draft/focus consumption; keep the projection stable.
   if (cached?.sessionKey !== sessionKey) {
     cached = { sessionKey, value: { ...data, sessionKey } };
     paneRouteData.set(data, cached);
@@ -89,8 +88,6 @@ export function navigateChatPage(
   targetAgentId?: string,
 ): void {
   const agentId = resolveSessionNavigationAgentId(context, targetAgentId ?? data?.agentId);
-  // Adopting a canonical global spelling is not a new conversation. Re-resolving
-  // its face before the roster arrives makes cached alias/global routes alternate.
   const sameSession =
     data &&
     uiConversationMatches(

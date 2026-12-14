@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
@@ -24,6 +25,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import {
   createSessionEntryWithTranscript,
   loadSessionEntry,
+  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -31,6 +33,7 @@ import * as sessionMailbox from "../../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as modelsList from "./models-list-result.js";
 import {
   createSessionMutationCatalog,
   startSessionMutationRequest,
@@ -133,7 +136,7 @@ async function seedSession(thinkingLevel = "low", overrides: Partial<SessionEntr
   });
 }
 
-async function patchSession(patch: Record<string, unknown>, config = cfg) {
+async function patchSession(patch: Record<string, unknown>, config = cfg, entries = catalog) {
   const params = { key: sessionKey, ...patch };
   const context = {
     ...createSessionMutationTestContext(config),
@@ -141,7 +144,7 @@ async function patchSession(patch: Record<string, unknown>, config = cfg) {
       createSessionMutationCatalog(
         config,
         { agentDir: () => "/fixture/agent", workspaceDir: "/fixture/workspace" },
-        catalog,
+        entries,
       ),
     getSessionEventSubscriberConnIds: () => new Set(),
     dedupe: new Map(),
@@ -159,6 +162,82 @@ async function patchSession(patch: Record<string, unknown>, config = cfg) {
 async function patchSuccessfully(patch: Record<string, unknown>, config = cfg) {
   expect((await patchSession(patch, config))[0]).toBe(true);
 }
+
+it("records inherited Blue falling back to Standard when the model changes", () =>
+  withState(async (state) => {
+    const entries = ["synthetic-blue-source", "synthetic-standard-target"].map<ModelCatalogEntry>(
+      (id) => ({
+        provider: "openai",
+        id,
+        name: id,
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    );
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: "openai/synthetic-blue-source",
+          models: {
+            "openai/synthetic-blue-source": {
+              agentRuntime: { id: "openclaw" },
+              params: { accessPrograms: { cyber: "daybreak_blue" } },
+            },
+            "openai/synthetic-standard-target": {
+              agentRuntime: { id: "openclaw" },
+              params: { accessPrograms: { cyber: "standard" } },
+            },
+          },
+        },
+      },
+    };
+    await seedSession("low", {
+      providerOverride: "openai",
+      modelOverride: "synthetic-blue-source",
+      cyberAccessProgram: undefined,
+    });
+    const listing = vi.spyOn(modelsList, "buildModelsListResult").mockResolvedValue({
+      models: [
+        {
+          provider: "openai",
+          id: "synthetic-standard-target",
+          name: "Synthetic target",
+          agentRuntime: { id: "openclaw", source: "implicit" },
+          availableAccessPrograms: { cyber: ["standard"] },
+          cyberAccessProgramDefault: "standard",
+        },
+      ],
+    });
+    const result = await patchSession(
+      { model: "openai/synthetic-standard-target", cyberAccessProgram: "standard" },
+      config,
+      entries,
+    );
+    expect(result[0]).toBe(true);
+    expect(loadSessionEntry(scope)).toMatchObject({ cyberAccessProgram: "standard" });
+    const notices = (
+      await loadTranscriptEvents({
+        ...scope,
+        sessionId,
+        storePath: path.join(state.sessionsDir(), "sessions.json"),
+      })
+    ).filter((event) => asOptionalRecord(event)?.customType === "openclaw.access-program-fallback");
+    expect(notices).toEqual([
+      expect.objectContaining({
+        type: "custom_message",
+        display: true,
+        excludeFromContext: true,
+        content: "Access level `blue` not available on this model, falling back to `standard`.",
+      }),
+    ]);
+    expect(listing).toHaveBeenCalledWith(
+      expect.objectContaining({
+        readScope: expect.objectContaining({
+          sessionEntry: expect.objectContaining({ cyberAccessProgram: "standard" }),
+        }),
+      }),
+    );
+  }));
 
 it.each([false, true])(
   "does not write history for model selections before a message is sent (incognito: %s)",
@@ -266,7 +345,6 @@ it.each(["standard", null] as const)(
         let turn: AdmittedFollowupTurn | undefined;
         try {
           turn = await admitQueued(state, queued);
-          // Awaiting each patch here keeps this turn admitted until its assertions finish.
           if (queued.prompt === "A") {
             admittedA = turn;
             expect(turn.queued.run).toMatchObject(selectionX);
@@ -327,8 +405,6 @@ it.each(["standard", null] as const)(
       const release = createDeferredCore();
       const admit = replyAdmission.admitReplyTurn;
       vi.spyOn(replyAdmission, "admitReplyTurn").mockImplementation(async (params) => {
-        // The source has been claimed and its initial run copied. Keep real
-        // admission behind an asynchronous boundary while the real patch commits.
         entered.resolve();
         await release.promise;
         return admit(params);
@@ -530,8 +606,6 @@ it.each([
             ...owner,
             available: async (agentId) => {
               const availableCatalog = await owner.available(agentId);
-              // The real patch has committed, but still holds lifecycle ordering
-              // while preparing its queue publication. Let B try to start here.
               if (
                 !held &&
                 (loadSessionEntry(scope)?.thinkingLevel === "high" ||
@@ -560,13 +634,10 @@ it.each([
         await committed.promise;
         expect(b.run).toMatchObject(selectionX);
         starting = admitQueued(state, b, async () => {
-          // Source adoption is awaited after admission. A newer write here
-          // must affect C without changing the already admitted B snapshot.
           await patchSuccessfully(later);
         });
         void starting.catch(requestingClaim.reject);
         await requestingClaim.promise;
-        // The writer fence holds mailbox selection before reply admission begins.
         expect(expectDefined(b.controllerInput, "queued input").claim).toBeUndefined();
         releaseRefresh.resolve();
         expect((await changing)[0]).toBe(true);

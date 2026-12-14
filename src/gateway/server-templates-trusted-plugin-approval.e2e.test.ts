@@ -94,7 +94,6 @@ it("lets the installed plugin request review and gates its effect on Allow once 
       })}\n---\n`,
     );
 
-    // Synthetic package uses the official catalog identity but no Lobster runtime dependency.
     const archive = await createClawHubArchive({
       "package.json": JSON.stringify({
         name: packageName,

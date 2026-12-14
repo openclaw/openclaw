@@ -42,7 +42,11 @@ extension OpenClawChatComposer {
     }
 
     private func cleanPhoneEditor(expandedLayout expanded: Bool) -> some View {
-        CleanComposerPhoneLayout(expanded: expanded) {
+        CleanComposerPhoneLayout(
+            expanded: expanded,
+            trailingControlsSpanRow: !self.isDictatingInComposer && self.cleanUsesStackedControls &&
+                !self.viewModel.isWaitingForComposerModelName)
+        {
             // Open, the field hugs its lines so the layout can place them; closed, it takes the
             // controls' full height, which centers the line on them and keeps the whole pill tappable.
             self.editorOverlay
@@ -54,10 +58,8 @@ extension OpenClawChatComposer {
                     ChatDictationDiscardButton {
                         ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
                     }
-                } else if expanded {
-                    self.cleanLeadingControls
-                } else {
-                    self.cleanAttachmentMenu
+                } else if !self.viewModel.usesSuggestionComposer {
+                    if expanded { self.cleanLeadingControls } else { self.cleanAttachmentMenu }
                 }
             }
             HStack(spacing: 0) {
@@ -185,7 +187,7 @@ extension OpenClawChatComposer {
     var cleanTrailingControls: some View {
         #if os(iOS)
         // Larger accessibility text gets its own row; at standard sizes only the name truncates.
-        if self.dynamicTypeSize.isAccessibilitySize, !self.cleanShowsCameraFlip {
+        if self.cleanUsesStackedControls {
             self.cleanStackedControls
         } else {
             self.cleanInlineControls(compactModel: false, showsSessionSettings: true)
@@ -200,6 +202,10 @@ extension OpenClawChatComposer {
     }
 
     #if os(iOS)
+    private var cleanUsesStackedControls: Bool {
+        self.dynamicTypeSize.isAccessibilitySize && !self.cleanShowsCameraFlip
+    }
+
     private var cleanStackedControls: some View {
         VStack(alignment: .trailing, spacing: 0) {
             HStack(spacing: 0) {
@@ -215,7 +221,7 @@ extension OpenClawChatComposer {
     @ViewBuilder
     private var cleanPhoneModelControls: some View {
         // The cold catalog reveals the name and its options together; a cached choice is ready now.
-        if !self.viewModel.isWaitingForComposerModelName {
+        if !self.viewModel.usesSuggestionComposer, !self.viewModel.isWaitingForComposerModelName {
             self.cleanInlineModelPicker(compact: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             if self.viewModel.composerOffersEffortChoices {
@@ -357,7 +363,7 @@ extension OpenClawChatComposer {
         // The provider's mark, then the name: it hugs short names and truncates long ones.
         CleanComposerModelChipLabel(
             name: self.viewModel.composerInlineModelChipName,
-            markAsset: self.cleanModelMarkAsset)
+            markAsset: self.viewModel.composerInlineModelMarkAsset)
         {
             self.cleanPhoneMenuChevron
         }
@@ -388,13 +394,6 @@ extension OpenClawChatComposer {
     }
 
     #if os(iOS)
-    private var cleanModelMarkAsset: String? {
-        guard let ref = self.viewModel.composerInlineModelRef,
-              let provider = ChatProviderMarks.markProviderID(provider: ref.provider, modelID: ref.modelID)
-        else { return nil }
-        return ChatProviderMarks.assetName(for: provider)
-    }
-
     private var cleanPhoneMenuChevron: some View {
         Image(systemName: "chevron.down")
             .font(OpenClawChatTypography.composerChevronGlyph)
@@ -516,13 +515,11 @@ extension OpenClawChatComposer {
         #endif
     }
 
-    /// The model chip opens sign-in itself when authentication blocks send. This row stands in for it only
-    /// while Talk or voice-note capture hides the chip.
+    /// The model chip opens sign-in itself when authentication blocks send. On the phone's clean composer the
+    /// status strip says so with Sign in, also while Talk or voice-note capture hides the chip, so no row.
     var showsModelSignInRow: Bool {
         #if os(iOS)
-        guard self.composerChrome == .clean else { return true }
-        if self.voiceNoteControl?.recorder.isRecording == true { return true }
-        return self.isTalkLive && self.viewModel.composerModelAvailabilityMessage != nil
+        self.composerChrome != .clean
         #else
         !self.usesDesktopModelMenu
         #endif
@@ -678,8 +675,9 @@ private struct CleanComposerModelChipLabel<Chevron: View>: View {
 }
 
 /// Lay out the same text view across focus changes so its responder, selection, and draft survive.
-private struct CleanComposerPhoneLayout: Layout {
+struct CleanComposerPhoneLayout: Layout {
     let expanded: Bool
+    let trailingControlsSpanRow: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let width = proposal.width ?? 320
@@ -716,15 +714,17 @@ private struct CleanComposerPhoneLayout: Layout {
         let top = self.expanded ? CleanChatComposerMetrics.expandedEditorTopInset : trailingEdge
         let leading = subviews[1].sizeThatFits(.unspecified)
         // The label can truncate up to the shield's target, never into it.
-        let trailingWidth = max(0, width - leadingEdge - trailingEdge - leading.width)
+        let leadingWidth = self.trailingControlsSpanRow ? 0 : leading.width
+        let trailingWidth = max(0, width - leadingEdge - trailingEdge - leadingWidth)
         var trailing = subviews[2].sizeThatFits(ProposedViewSize(
             width: self.expanded ? trailingWidth : nil, height: nil))
-        if self.expanded, trailing.height > leading.height * 1.5 {
+        if self.expanded, !self.trailingControlsSpanRow, trailing.height > leading.height * 1.5 {
             // Wrapped to two rows (large text): the model row sits above the shield, so it can span the row.
             trailing = subviews[2].sizeThatFits(ProposedViewSize(
                 width: max(0, width - leadingEdge - trailingEdge), height: nil))
         }
-        let fieldX = self.expanded ? CleanChatComposerMetrics.editorInlineInset : leadingEdge + leading.width
+        let fieldX = self.expanded || leading.width == 0 ? CleanChatComposerMetrics.editorInlineInset :
+            leadingEdge + leading.width
         let fieldEnd = self.expanded ? width - fieldX : width - trailingEdge - trailing.width - gap
         let fieldWidth = max(0, fieldEnd - fieldX)
         let field = subviews[0].sizeThatFits(ProposedViewSize(width: fieldWidth, height: nil))
@@ -754,26 +754,5 @@ struct SlashPanelHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
-    }
-}
-
-struct ChatNewSessionSlashOption: View {
-    let optionsPresented: Binding<Bool>
-    let dismissInput: () -> Void
-
-    var body: some View {
-        Divider()
-        Button {
-            self.optionsPresented.wrappedValue = true
-            self.dismissInput()
-        } label: {
-            Label("New session options…", systemImage: "slider.horizontal.3")
-                .font(OpenClawChatTypography.footnoteSemiBold)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 14)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("chat-new-session-options")
     }
 }

@@ -49,8 +49,6 @@ type PolicyPathTree = Map<string, PolicyPathTree>;
 function* dirFetchPolicyPaths(entries: readonly string[]): Generator<string, void> {
   const tree: PolicyPathTree = new Map();
   yield ".";
-  // TARs can omit parent headers. Visit each implied path once, retaining only
-  // component edges; the caller closes this walk at the existing descendant cap.
   for (const entry of entries) {
     let branch = tree;
     let relative = "";
@@ -284,7 +282,6 @@ async function invokePreflight(input: {
     }
     return { ok: false, result: preflight };
   }
-  // Old nodes ignore unknown request fields; confirm this restriction before the mutating call.
   if (
     input.op === "file.write" &&
     input.params.rejectHardlinks === true &&
@@ -423,8 +420,6 @@ export async function runPathPreflight(input: {
       return { ok: false, result: denied };
     }
 
-    // Bind the approved retry to this exact target so another replacement
-    // cannot race ahead of preflight I/O.
     preflight = await invokePreflight({
       ...input,
       expectedCanonicalPath: input.authorization.expectedCanonicalPath,

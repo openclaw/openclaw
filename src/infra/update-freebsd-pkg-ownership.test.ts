@@ -102,7 +102,6 @@ it.each(["directory", "file", "root"] as const)("resolves %s ownership aliases",
   let candidate = root;
   let registered: string;
   if (kind === "directory") {
-    // pkg matches literally: an install reached through an alias is still asked canonically.
     await fs.symlink(root, alias, "dir");
     candidate = alias;
     registered = path.join(root, "package.json");
@@ -151,7 +150,6 @@ it.each(["query", "realpath"] as const)(
     });
     await inspectTwice(inspect);
     expectWarning(onWarning, "did not finish within 100 ms");
-    // Observe any rejection orphaned by deadline admission; later roots are not asked.
     await nextEventLoopTurn();
     expect(query).toHaveBeenCalledOnce();
     expect(canonical).toHaveBeenCalled();
@@ -173,8 +171,6 @@ it("caps the inspection independently of a long installation timeout", async () 
   expect(query.mock.calls[0]?.[1]?.timeoutMs).toBeLessThanOrEqual(30_000);
 });
 
-// A fake pacman on PATH: the inventory listing has `FAKE_PACMAN_FILES` entries,
-// and the owner query follows pacman's exit status and C-locale messages.
 const FAKE_PACMAN = `#!/bin/sh
 if [ -n "$FAKE_PACMAN_ERROR" ]; then
   echo "error: failed to initialize alpm library:" >&2

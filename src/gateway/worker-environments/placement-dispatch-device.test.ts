@@ -154,7 +154,6 @@ describe("device worker placement dispatch", () => {
           ? { available: true, node: deviceProof() }
           : { available: false, unavailableReason: "unpaired" },
       );
-      // Stop at allocation: this regression owns admission, not Git or node transport.
       vi.mocked(harness.environments.createWithRequest).mockRejectedValue(
         new Error("allocation boundary reached"),
       );

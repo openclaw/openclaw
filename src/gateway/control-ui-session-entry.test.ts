@@ -88,7 +88,6 @@ describe("protected canonical session handoff", () => {
     const entered = createDeferred();
     const readReady = createDeferred();
     const completion = createDeferred();
-    // The physical source can differ from the logical agent in the URL.
     const refusal = createAgentDatabaseInspectionRefusal({
       agentId: "shared-store",
       paths: [],
@@ -155,7 +154,6 @@ describe("protected canonical session handoff", () => {
         expect(result.res.statusCode).toBe(probe ? 204 : 200);
         expect(result.serveApp).toHaveBeenCalledTimes(probe ? 0 : 1);
         expect(result.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
-        // Full writable preparation is deliberately still pending.
         expect(preparation.startup.hasPendingAgents).toBe(true);
       } finally {
         preparation.finish();
@@ -184,6 +182,8 @@ describe("protected canonical session handoff", () => {
 
   it.each([
     ["dashboard=expanded", "dashboard=expanded"],
+    ["message=earlier&transcript=saved", "message=second"],
+    ["message=earlier&transcript=saved", "transcript=second"],
     ["draft=Follow+up&dashboard=expanded&openclaw_mount_recovery=1791731984160", "draft=second"],
   ])("preserves %s through the app handoff, rejecting duplicates", async (query, duplicate) => {
     const path = `${canonical}?${query}`;
@@ -291,10 +291,8 @@ describe("protected canonical session handoff", () => {
       };
       const beforeFirstMessage = await openMain();
       rows.setEntry("agent:main:main", { sessionId: "first", updatedAt: 1 });
-      // The row appearing keeps an app document that was opened without one.
       expect(beforeFirstMessage?.()).toBe(true);
       await openMain();
-      // Any other missing session still ends the handoff.
       const missing = await request(entry, undefined, undefined, rows);
       expect(missing.res.statusCode).toBe(403);
       expect(missing.getBody()).toContain("Session unavailable");
@@ -329,6 +327,10 @@ describe("protected canonical session handoff", () => {
     "/control/chat/main/topic?openclaw_mount_recovery=1&token=secret",
     "/control/chat/main/topic?openclaw_mount_recovery=1&openclaw_mount_recovery=2",
     "/control/chat/main/topic?openclaw_mount_recovery=invalid",
+    "/control/chat/main/topic?message=",
+    "/control/chat/main/topic?transcript=+%20",
+    "/control/chat/main/topic?message=earlier%00",
+    "/control/chat/main/topic?transcript=saved%7F",
     "/control/chat/main?__openclawSessionFacePreference=1&__openclawSessionFacePreference=1",
     "/control/chat/main?__openclawSessionKey=first&__openclawSessionKey=second",
     "/control/chat/main?__openclawSessionKey=",

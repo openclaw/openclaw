@@ -154,7 +154,11 @@ async function assertLegacySharedWorkspaceRetired(params: {
         runtime.entry.createdAtMs !== migration.createdAtMs ||
         engine.id !== migration.engineId ||
         JSON.stringify(engine.globalArgs ?? []) !==
-          JSON.stringify(migration.engineTarget?.globalArgs ?? [])
+          JSON.stringify(
+            migration.engineId === "podman" && migration.engineTarget
+              ? bindPodmanSandboxEngine(migration.engineTarget).globalArgs
+              : migration.engineTarget?.globalArgs ?? [],
+          )
       ) {
         continue;
       }

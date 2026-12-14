@@ -1,27 +1,3 @@
-/**
- * Synthetic large-checkout empty-diff workload; no existing checkout is mutated.
- * Seed once (sequential file writes):
- *   node --import ./scripts/tsx.mjs scripts/perf/empty-checkout-diff-measure.ts --state-dir .local/empty-diff --seed --files 300000
- * Measure each revision in alternating order:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/empty-checkout-diff-measure.ts --state-dir .local/empty-diff --boundary owner --iterations 10 --output <result.json>
- * --boundary read exercises the production cache/worker owner; owner calls the
- * uncached collector. --scope all tests branch-relative reads; detach the seeded
- * repository first to make its resolved base equal HEAD. --rewrite rewrites
- * identical contents before each sample;
- * --rewrite-once rewrites before warmup to measure subsequent idle polls;
- * --refresh then refreshes the index outside measurement. --allocations selects
- * a separate sampled-allocation pass (parent isolate only; timings diagnostic).
- * --source-dir <snapshot> substitutes the six owners listed below in parent and
- * worker; save those files with relative paths before editing. --metadata-churn
- * changes a synthetic Git config comment before each sample to force collection.
- * Trace2 is enabled identically in both arms and records real Git command times.
- * --no-trace disables it for timing controls; allocation mode always disables it.
- * Allocation includes parent-isolate read + fixture/bookkeeping allocations,
- * excluding Git children and worker heaps. Memory after drain follows joined
- * worker shutdown and one main-isolate GC, separately from endpoint memory.
- * Acceptance: identical empty results, fewer scans/children, lower CPU or latency;
- * report shared-host load and every sample, without claiming low-count p99 gates.
- */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -168,8 +144,6 @@ if (values.seed) {
   );
   const preload = path.join(root, `source-loader-${process.pid}.mjs`);
   const loadedLog = path.join(root, `source-loads-${process.pid}.jsonl`);
-  // Source workers select their own execArgv. Propagate this same frozen-source
-  // selection through that bootstrap only; every measured operation stays real.
   await fs.writeFile(
     preload,
     `

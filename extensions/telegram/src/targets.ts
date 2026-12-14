@@ -19,7 +19,6 @@ export const TELEGRAM_INVALID_TOPIC_ID_MESSAGE =
 const TELEGRAM_INTERNAL_PREFIXES_RE = /^(?:telegram|tg):(?:\s*(?:telegram|tg|group):)*/i;
 
 export function stripTelegramInternalPrefixes(to: string): string {
-  // A Telegram prefix admits the following legacy group and repeated Telegram prefixes.
   return to.trim().replace(TELEGRAM_INTERNAL_PREFIXES_RE, "").trim();
 }
 
@@ -32,10 +31,6 @@ export function isNumericTelegramChatId(raw: string): boolean {
   return TELEGRAM_NUMERIC_CHAT_ID_REGEX.test(raw.trim());
 }
 
-/**
- * A Telegram user's DM chat id is the user id. Bots cannot open a DM by
- * username, and Telegram rejects the send until the user has started the bot.
- */
 export function resolveTelegramDirectTarget(params: {
   senderId: string;
 }): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
@@ -52,7 +47,6 @@ export function resolveTelegramDirectTarget(params: {
     : undefined;
 }
 
-/** Telegram refuses a DM until the user has started the bot, and after they block it. */
 function describeTelegramDirectSendFailure(params: { error: unknown }): string | undefined {
   const message = collectErrorGraphCandidates(params.error, (current) => [
     current.cause,
@@ -72,7 +66,6 @@ function describeTelegramDirectSendFailure(params: { error: unknown }): string |
   return undefined;
 }
 
-/** How notifications reach one Telegram user: their DM, and why Telegram refused it. */
 export const telegramDirectMessaging = {
   resolveDirectTarget: resolveTelegramDirectTarget,
   describeDirectSendFailure: describeTelegramDirectSendFailure,
@@ -105,13 +98,6 @@ function resolveTelegramChatType(chatId: string): "direct" | "group" | "unknown"
   return "unknown";
 }
 
-/**
- * Supported delivery targets:
- * - `chatId` (plain chat ID, t.me link, @username, or internal prefixes like `telegram:...`)
- * - `chatId:topicId` (numeric topic/thread ID)
- * - `chatId:topic:topicId` (explicit topic marker; preferred)
- * - `chatId:direct-topic:topicId` (channel Direct Messages topic)
- */
 export function parseTelegramTarget(to: string): TelegramTarget {
   const normalized = stripTelegramInternalPrefixes(to);
   const match = TELEGRAM_TOPIC_SUFFIX_REGEX.exec(normalized);
@@ -132,11 +118,6 @@ export function parseTelegramTarget(to: string): TelegramTarget {
   };
 }
 
-/**
- * True when a valid chat target carries a topic suffix whose id was rejected.
- * The parser then keeps the whole string as the chat id, so the suffix is still
- * attached to it. A garbage base target keeps the plain invalid-recipient error.
- */
 export function hasRejectedTelegramTopic(raw: string): boolean {
   const normalized = stripTelegramInternalPrefixes(raw);
   const base = TELEGRAM_TOPIC_SUFFIX_REGEX.exec(normalized)?.[1];
@@ -149,4 +130,15 @@ export function hasRejectedTelegramTopic(raw: string): boolean {
 
 export function resolveTelegramTargetChatType(target: string): "direct" | "group" | "unknown" {
   return parseTelegramTarget(target).chatType;
+}
+
+export function replaceTelegramTargetChatId(raw: string, chatId: string): string {
+  const target = parseTelegramTarget(raw);
+  return target.directMessagesTopicId != null
+    ? `${chatId}:direct-topic:${target.directMessagesTopicId}`
+    : target.messageThreadId == null
+      ? chatId
+      : raw.includes(":topic:")
+        ? `${chatId}:topic:${target.messageThreadId}`
+        : `${chatId}:${target.messageThreadId}`;
 }

@@ -47,11 +47,11 @@ struct ChatAssistantRunGroup: Identifiable {
     var includesLive = false
 
     var answerID: UUID? {
-        self.parts.reversed().compactMap { part -> UUID? in
+        for part in self.parts.reversed() {
             if case let .row(.message(message)) = part, message.presentationOwnsFooter,
                message.isCompletedReply { return message.presentationID }
-            return nil
-        }.first
+        }
+        return nil
     }
 
     /// Merge live starts and durable receipts before either platform groups its rows.
@@ -193,6 +193,8 @@ extension ChatTranscriptRow {
             let runs = work.messages.map(\.workRunID)
             guard let first = runs.first, let first, runs.allSatisfy({ $0 == first }) else { return nil }
             return first
+        case let .delegatedActivity(activity):
+            return activity.runID
         case .systemNotice, .historyDivider:
             return nil
         }

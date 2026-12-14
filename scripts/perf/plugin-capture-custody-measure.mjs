@@ -1,16 +1,3 @@
-// Build each pinned checkout with pnpm build sourcePerformance first.
-// Node26.12+: node --expose-gc <this script>
-// --repo <pinned checkout> --fixture <owned synthetic directory> --label A1-0
-// Serial A1/A2/A/B x5 processes. Each process measures cold and warm capture separately.
-// Wrap with /usr/bin/time -l for whole process-tree CPU (includes imports and fixture setup).
-// Recovery: --operation recovery [--fault recovery]. Measures the exported per-record owner
-// on a real loaded plugin; the Gateway wrapper is exercised by its integration regression.
-// Separate fault arms: --fault source|native --delay-ms 2000 [--expect-off-main].
-// The preload holds a successful mkdtempSync return, before the owner receives its result;
-// this is synthetic filesystem completion latency on APFS, not a btrfs measurement.
-// Acceptance: exact root-create work moves off MAIN, capture/native lifetime and cleanup hold,
-// fault-interval heartbeat remains responsive. Report every CPU/allocation/tail regression;
-// >20% requires owner acceptance. Surrounding Team-shaped DB/workspace files are not scanned.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -53,7 +40,6 @@ process.env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "absent-config.json");
 assert(![...process.execArgv, process.env.NODE_OPTIONS ?? ""].some((arg) => arg.includes("tsx")));
 const dist = path.join(repo, "dist");
 const builtModules = {};
-// Match explicit exports, as in state-read-boot-bench; never infer hashed aliases.
 async function built(prefix, names) {
   const result = {};
   for (const file of fs
@@ -95,7 +81,6 @@ if (values.fault) {
   process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ""} --import=${preload.href}`.trim();
   mainProbes = installCaptureCreateProbe(values.fault, Number(values["delay-ms"]), faultArm);
 }
-// The existing admission fixture helper generates these synthetic facts before the campaign.
 const { fixture, nativeSize } = JSON.parse(
   fs.readFileSync(path.join(fixtureRoot, "fixture.json"), "utf8"),
 );
@@ -125,7 +110,6 @@ const { closeDefaultRetainedNativeWorkerSource, captureRetainedNativeWorkerSourc
   "worker-native-lifecycle",
   ["closeDefaultRetainedNativeWorkerSource", "captureRetainedNativeWorkerSource"],
 );
-// Native Node stripping loads only the shared observation tool, never production owners.
 const { observeMainThreadFs } = await import(
   pathToFileURL(path.join(repo, "src/test-utils/main-thread-fs-spies.test-support.ts"))
 );
@@ -185,7 +169,6 @@ const childProbes = [];
 const childRoutes = [];
 const observeChild = ({ process: child }) => {
   let pending = "";
-  // Node publishes child_process from the constructor, before assigning stdio.
   child.once("spawn", () => {
     const argv = child.spawnargs;
     assert(
@@ -205,8 +188,6 @@ const observeChild = ({ process: child }) => {
     });
   });
 };
-// The Gateway integration regression exercises createPluginReloadRecovery. Its
-// bundled wrapper is private; this workload calls its exported per-record owner.
 async function measureRecovery() {
   const { loadOpenClawPluginsAsync } = await built("loader-runtime-load", [
     "loadOpenClawPluginsAsync",
@@ -471,7 +452,6 @@ try {
         assert.notEqual(capturedNative, fixture.filename);
         assert.equal(fs.statSync(capturedNative).size, nativeSize);
         assert.equal(fs.readFileSync(capturedNative).compare(fixtureBytes), 0);
-        // Validation reads are outside both owner timing and owner CPU/allocation intervals.
         const retirementCounters = counters();
         const retiringAt = performance.now();
         await prepared.artifact.disposeAsync();

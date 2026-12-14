@@ -13,6 +13,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { resolveDeliveryQueueStateEnv } from "../infra/delivery-queue-sqlite.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
 import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-storage.js";
@@ -233,9 +234,7 @@ function deriveAltText(source: string, index: number) {
       const name = path.basename(parsed.pathname || "").trim();
       return name || fallback;
     }
-  } catch {
-    // Fall through to local path handling.
-  }
+  } catch {}
   const localName = path.basename(source).trim();
   return localName || fallback;
 }
@@ -266,7 +265,6 @@ function parseMediaDataUrl(
   }
 
   const base64Part = afterPrefix.slice(commaIdx + 1);
-  // Quantified matches can exhaust the RegExp stack on large base64 payloads.
   if (!base64Part || /[^A-Za-z0-9+/=\s]/.test(base64Part)) {
     throw new Error("Invalid image data URL");
   }
@@ -354,7 +352,6 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
       if (!readAgentId) {
         continue;
       }
-      // Keep the literal session key separate from its owner. Both global spellings can exist.
       const key = `${readAgentId}:${sessionKey}`;
       let group = history.get(key);
       if (!group) {
@@ -386,8 +383,6 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
     }
   }
 
-  // Leave time between scheduled session reads for chat, without holding a reader or a
-  // transaction. Spend at most half the interval on pacing, and keep small sweeps quick.
   const scheduled = params?.scheduledSweep;
   const pauseMs = scheduled
     ? Math.min(500, Math.floor(scheduled.intervalMs / (2 * history.size)))
@@ -426,7 +421,6 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
         return index ?? false;
       },
     );
-    // Unavailable history cannot prove absence. A missing session can.
     if (matches === false) {
       continue;
     }
@@ -604,7 +598,6 @@ async function loadPendingPreparedAttachmentIds(stateDir: string): Promise<Set<s
     }
     return attachmentIds;
   } catch {
-    // Queue ownership must be readable before transient artifacts can be reaped safely.
     return null;
   }
 }
@@ -613,10 +606,6 @@ async function readManagedOutgoingAttachmentIndex(
   scope: SessionTranscriptReadScope,
   messageIds: Set<string>,
 ): Promise<Set<string> | null> {
-  // Archive file stats cannot establish current SQLite visibility. Reuse membership
-  // only within a cleanup pass; each new request must select canonical history again.
-  // Cleanup also owns off-path branches because rewind/switch can expose them again;
-  // serving stays limited to visible history.
   const index = new Set<string>();
   const requestedIds = [...messageIds];
   try {
@@ -645,7 +634,6 @@ async function readManagedOutgoingAttachmentIndex(
     if (extractErrorCode(error) !== "TRANSCRIPT_SOURCE_MESSAGE_TOO_LARGE") {
       throw error;
     }
-    // An incomplete scan cannot prove any attachment in this session is unreferenced.
     createSubsystemLogger("media").warn(
       `Retaining managed outgoing media for a session whose transcript exceeds the ${SOURCE_PAGE_MAX_BYTES}-byte page limit`,
     );
@@ -731,42 +719,127 @@ async function withManagedOutgoingMediaRead<T>(
   );
 }
 
-/** Restore an original image only for this retained assistant source in the current session. */
-export async function readManagedOutgoingContextImage(
-  params: ManagedOutgoingMediaArtifactRequest & {
-    agentId: string;
-    sessionId: string;
-    idempotencyKey: string;
-    maxBytes: number;
-    assertCurrent: () => void;
-  },
-): Promise<{ buffer: Buffer; mimeType: string } | null> {
-  params.assertCurrent();
-  const stateDir = params.stateDir ?? resolveStateDir();
-  const record = await resolveManagedOutgoingMediaArtifactRecord({ ...params, stateDir });
-  params.assertCurrent();
-  if (!record || resolveManagedMediaKind(record.original.contentType) !== "image") {
+type ContextImageRequest = Omit<ManagedOutgoingMediaArtifactRequest, "artifactId"> & {
+  artifactIds: readonly string[];
+  agentId: string;
+  sessionId: string;
+  idempotencyKey: string;
+  maxBytes: number;
+  assertCurrent: () => void;
+};
+
+async function resolveInheritedContextImageSource(
+  params: ContextImageRequest,
+  record: ManagedImageRecord,
+  stateDir: string,
+) {
+  const messageId = record.messageId;
+  if (!messageId) {
     return null;
   }
-  return withManagedOutgoingMediaRead(
-    record,
-    stateDir,
-    async (assertCurrent) => {
-      try {
-        const { buffer } = await readLocalFileSafely({
-          filePath: resolveManagedImageOriginalPath(record),
-          maxBytes: params.maxBytes,
-        });
+  const cfg = getRuntimeConfig();
+  const visited = new Set<string>();
+  const visibleImageIds = new Set<string>();
+  const agentId = normalizeAgentId(params.agentId);
+  let { sessionKey, sessionId } = params;
+  while (sessionKey !== record.sessionKey) {
+    if (visited.has(sessionId) || resolveManagedSessionOwnerAgentId(sessionKey) !== agentId) {
+      return null;
+    }
+    visited.add(sessionId);
+    const fork = await withManagedImageSessionRead(
+      {
+        cfg,
+        agentId,
+        sessionKey,
+        stateDir,
+        assertCurrent: params.assertCurrent,
+      },
+      async (scope, assertCurrent) => {
+        const { inheritedMessageSource } = await readSessionTranscriptAnchorsAsync(
+          { ...scope, sessionKey },
+          {
+            entryIds: [],
+            inheritedMessage: { sessionId, messageId, idempotencyKey: params.idempotencyKey },
+          },
+        );
+        if (!inheritedMessageSource || sessionKey !== params.sessionKey) {
+          assertCurrent();
+          return inheritedMessageSource ?? null;
+        }
+        const rows = await readSessionMessagesMatchingIdAsync(scope, messageId);
         assertCurrent();
-        return { buffer, mimeType: record.original.contentType };
-      } catch {
-        assertCurrent();
-        return null;
+        for (const message of rows) {
+          const row = asOptionalRecord(message);
+          if (row?.role === "assistant" && row.idempotencyKey === params.idempotencyKey) {
+            for (const block of readAssistantDisplayContent(row)) {
+              if (block.type === "image" && typeof block.artifactId === "string") {
+                visibleImageIds.add(block.artifactId);
+              }
+            }
+          }
+        }
+        return visibleImageIds.size > 0 ? inheritedMessageSource : null;
+      },
+    );
+    if (!fork) {
+      return null;
+    }
+    ({ sessionKey, sessionId } = fork);
+  }
+  return { sessionId, visibleImageIds };
+}
+
+export async function* readManagedOutgoingContextImages(params: ContextImageRequest) {
+  const stateDir = params.stateDir ?? resolveStateDir();
+  const sources = new Map<string, Awaited<ReturnType<typeof resolveInheritedContextImageSource>>>();
+  for (const artifactId of params.artifactIds) {
+    params.assertCurrent();
+    const record = await readManagedOutgoingMediaArtifactRecord({
+      ...params,
+      stateDir,
+      artifactId,
+    });
+    params.assertCurrent();
+    if (!record?.messageId || resolveManagedMediaKind(record.original.contentType) !== "image") {
+      continue;
+    }
+    let sessionId = params.sessionId;
+    if (record.sessionKey !== params.sessionKey) {
+      const key = JSON.stringify([record.sessionKey, record.messageId]);
+      let source = sources.get(key);
+      if (source === undefined) {
+        source = await resolveInheritedContextImageSource(params, record, stateDir);
+        sources.set(key, source);
       }
-    },
-    params.assertCurrent,
-    { sessionId: params.sessionId, idempotencyKey: params.idempotencyKey },
-  );
+      if (!source?.visibleImageIds.has(artifactId)) {
+        continue;
+      }
+      sessionId = source.sessionId;
+    }
+    const image = await withManagedOutgoingMediaRead(
+      record,
+      stateDir,
+      async (assertCurrent) => {
+        try {
+          const { buffer } = await readLocalFileSafely({
+            filePath: resolveManagedImageOriginalPath(record),
+            maxBytes: params.maxBytes,
+          });
+          assertCurrent();
+          return { buffer, mimeType: record.original.contentType };
+        } catch {
+          assertCurrent();
+          return null;
+        }
+      },
+      params.assertCurrent,
+      { sessionId, idempotencyKey: params.idempotencyKey },
+    );
+    if (image) {
+      yield image;
+    }
+  }
 }
 
 type ManagedOutgoingMediaArtifactRequest = {
@@ -779,15 +852,22 @@ type ManagedOutgoingMediaArtifactRequest = {
 
 async function resolveManagedOutgoingMediaArtifactRecord(
   params: ManagedOutgoingMediaArtifactRequest,
+) {
+  const record = await readManagedOutgoingMediaArtifactRecord(params);
+  return record?.sessionKey === params.sessionKey ? record : null;
+}
+
+async function readManagedOutgoingMediaArtifactRecord(
+  params: Omit<ManagedOutgoingMediaArtifactRequest, "sessionKey">,
 ): Promise<ManagedImageRecord | null> {
-  const { artifactId, sessionKey, agentId, defaultAgentId } = params;
+  const { artifactId, agentId, defaultAgentId } = params;
   const stateDir = params.stateDir ?? resolveStateDir();
   const parsed = parseManagedOutgoingArtifactId(artifactId);
   if (!parsed) {
     return null;
   }
   const record = await readManagedImageRecord(parsed.attachmentId, stateDir);
-  if (!record || record.sessionKey !== sessionKey) {
+  if (!record) {
     return null;
   }
   const requestedAgentId = agentId ? normalizeAgentId(agentId) : undefined;
@@ -806,7 +886,6 @@ async function resolveManagedOutgoingMediaArtifactRecord(
   return record;
 }
 
-/** Prepare a transcript-backed media source; the RPC owner grants the requesting reader access. */
 export async function resolveManagedOutgoingMediaArtifactDownload(
   params: ManagedOutgoingMediaArtifactRequest,
 ): Promise<ManagedOutgoingMediaArtifactDownload | null> {
@@ -816,7 +895,6 @@ export async function resolveManagedOutgoingMediaArtifactDownload(
     : null;
 }
 
-/** Upgrade legacy managed-image URLs that predate stable artifact ids. */
 export async function resolveManagedOutgoingMediaUrlDownload(params: {
   sessionKey: string;
   url: string;
@@ -834,7 +912,6 @@ export async function resolveManagedOutgoingMediaUrlDownload(params: {
   return await resolveManagedOutgoingMediaArtifactDownloadForRecord(record, stateDir);
 }
 
-/** Read a local preview through the same transcript ownership and thumbnail cache as HTTP. */
 export async function readManagedOutgoingImageThumbnail(
   params: ManagedOutgoingMediaArtifactRequest & {
     maxBytes: number;
@@ -895,11 +972,9 @@ export async function createManagedOutgoingMediaBlocks(params: {
   messageId?: string | null;
   limits?: ManagedImageAttachmentLimitsConfig | null;
   localRoots?: readonly string[] | "any";
-  /** Preserve the already-authorized sender/remote-workspace reader for delivered media. */
   mediaAccess?: OutboundMediaAccess;
   continueOnPrepareError?: boolean;
   onPrepareError?: (error: Error) => void;
-  /** Reports each complete source group, including warnings or a failure card. */
   onPrepared?: (item: PreparedOutgoingMedia, blocks: readonly ManagedMediaBlock[]) => void;
   assertCurrent?: () => void;
   abortSignal?: AbortSignal;
@@ -1013,8 +1088,6 @@ export async function createManagedOutgoingMediaBlocks(params: {
           if (item.imageOrigin === "explicit") {
             explicitDigest = sha256Hex(originalBuffer);
           } else if (item.imageOrigin === "inspection" && explicitImages?.size) {
-            // The merge appends inspection copies after explicit attachments. Compare
-            // authorized originals, not filenames, resized pixels, or failed sends.
             const original = explicitImages.get(sha256Hex(originalBuffer));
             if (original) {
               await unlinkIfExists(savedOriginal.path);
@@ -1283,9 +1356,6 @@ export async function handleManagedOutgoingMediaHttpRequest(
       sendMissingScopeForbidden(res, scopeAuth.missingScope);
       return true;
     }
-    // The reusable shared-secret route remains for older Control UI clients.
-    // Ticketed clients prove the exact transcript attachment instead of
-    // forwarding an owner credential through another HTTP stack.
     if (!resolveOpenAiCompatibleHttpSenderIsOwner(req, requestAuth)) {
       sendJson(res, 403, {
         ok: false,
@@ -1356,8 +1426,6 @@ export async function handleManagedOutgoingMediaHttpRequest(
           let responseContentType = record.original.contentType || "application/octet-stream";
           let responseFilename = record.original.filename;
           if (variant === "thumbnail") {
-            // A full-image ticket already authorizes these original bytes; the thumbnail
-            // is a lower-fidelity representation of the same transcript attachment.
             const thumbnail =
               mediaKind === "image"
                 ? await readImageThumbnailFromFile(
@@ -1421,7 +1489,6 @@ export async function handleManagedOutgoingMediaHttpRequest(
 
           const byteResponse = resolveByteResponse({
             file: opened.stat,
-            // Playback can replace a failed rendition with a successful one at the same URL.
             validators: isPlayback ? undefined : createImmutableFileValidators(opened.stat),
             method: req.method,
             request: req,
@@ -1434,7 +1501,6 @@ export async function handleManagedOutgoingMediaHttpRequest(
               selected.grant,
             );
           }
-          // Stream from the verified descriptor while retaining its session and reader authority.
           await byteStream.pipe(
             byteResponse,
             req.method,

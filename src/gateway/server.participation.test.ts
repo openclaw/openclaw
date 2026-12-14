@@ -56,7 +56,6 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
         { signal },
       );
       const target = { sessionKey: key, agentId: "main" };
-      // Retain the same prompt owner across creator → participant → creator requests.
       using promptOwner = retainEmbeddedSessionPromptState(sessionId);
       void promptOwner;
       const creatorTurn = async (runId: string, client = sender) => {
@@ -171,7 +170,6 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
         ),
       ).rejects.toThrow();
 
-      // The creator starts Full work as admin, then reviews as a non-admin named role.
       await sender.request("sessions.patch", { key, permissionMode: "full" }, { signal });
       await access("send");
       setUserProfileRole(alice.id, "creator");
@@ -407,7 +405,6 @@ it("serializes the exact invited tool ceiling without leaking it into creator or
       providerReplies.reply = (_body, response) => {
         if (!issued) {
           issued = true;
-          // A provider can still emit a removed tool name; it must not reach an executor.
           writeToolCall(response, "exec", {
             command: "printf forbidden-exec-ran",
             host: "gateway",

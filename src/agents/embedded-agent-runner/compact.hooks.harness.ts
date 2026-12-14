@@ -95,9 +95,6 @@ export const limitHistoryTurnsMock = vi.fn<typeof import("./history.js").limitHi
 );
 export const sessionManualCompactionMock = vi.fn();
 export const sessionAutomaticCompactionMock = vi.fn();
-// Bootstrap context for prepared compaction. Returns the production
-// BootstrapContext shape so the budget chain runs; tests override with
-// mockResolvedValueOnce to inject aggregate-exhaustion scenarios.
 export const resolveBootstrapContextForRunMock = vi.fn<
   typeof import("../bootstrap-files.js").resolveBootstrapContextForRun
 >(async () => ({
@@ -321,8 +318,6 @@ function createCompactHooksRuntimePlan(params: BuildAgentRuntimePlanParams): Age
         : {}),
       ...(params.sessionAuthProfileId && params.sessionAuthProfileSource
         ? {
-            // Person-linked pins forward at user-pin strength, matching
-            // buildAgentRuntimeAuthPlan.
             forwardedAuthProfileSource:
               params.sessionAuthProfileSource === "auto" ? ("auto" as const) : ("user" as const),
           }
@@ -735,7 +730,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     return {
       compactWithSafetyTimeout: actual.compactWithSafetyTimeout,
       resolveCompactionTimeoutMs: vi.fn(() => 30_000),
-      // Exercise delegate tagging, progress resets, and caller cancellation at their real owner.
       compactContextEngineWithSafetyTimeout: vi.fn(actual.compactContextEngineWithSafetyTimeout),
     };
   });

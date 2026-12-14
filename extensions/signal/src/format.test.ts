@@ -153,8 +153,6 @@ describe("Signal formatting", () => {
           { depth: 0, text: "Unquoted footer" },
         ].map(({ depth, header, text }) => {
           const prefix = "> ".repeat(depth);
-          // Fill one rendered packet before the inline header. The split, not
-          // the Markdown line boundary, makes the header eligible for styling.
           const width = limit - prefix.length;
           const padding =
             "notes ".repeat(Math.floor((width - 1) / 6)) + "review".slice(0, ((width - 1) % 6) + 1);

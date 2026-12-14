@@ -83,23 +83,37 @@ older runtime can still expose that root, including through a read-only mount,
 OpenClaw waits for its admitted work to settle, saves its writable layer and
 live tmpfs files under the state directory's `workspace-recovery` directory,
 and retires that exact runtime. The next use recreates it with current config.
-The completed migration is recorded, so later workspace preparation does not
-repeat it. If recovery or engine inspection is unavailable, only the affected
-transition is held. Restore the recorded engine or resolve the recovery error
-before retrying.
+The original request continues after successful recovery. Completed migrations
+are recorded and interrupted migrations resume on retry. If recovery or engine
+inspection is unavailable, preparation stops when it cannot establish that the
+legacy runtime is unrelated. Restore the named engine or resolve the recovery
+error before retrying.
+
+Recovery files remain available until you remove them. Inspect an archive with
+`tar -tf <archive>` and recover only the files you recognize into the new shared
+workspace. The old root can also contain private agent and session directories;
+copy selected files instead of moving or mounting the whole root.
 Other runtimes and configured sharing stay intact. Generated workspace
 directories cannot be symlinks; a configured `workspaceRoot` alias remains
 supported.
 
 ### `openclaw sandbox recover`
 
-When a guest file exceeds the 64 MiB reconciliation limit, or changed files and
-symlink targets together exceed the 768 MiB payload limit, the pending checkpoint
-is preserved and later messages cannot prepare the workspace. Aggregate errors
-report the actual byte count, limit, and largest newly created files. When a file
-is eligible for recovery, the local workspace error includes an exact recovery
-command and asks for a Gateway administrator. Use explicit recovery to move that
-selected file out of synchronization without losing its bytes:
+Local managed sandboxes leave changed regular files larger than 64 MiB in their
+sandbox, save other eligible changes, and continue with a notice listing every skipped path.
+Open Files, browse to each listed path, and choose Download to save its current
+sandbox contents. This also works for an oversized edit whose earlier saved copy
+is unchanged. Downloading does not move or remove the sandbox file.
+
+Publication, archiving, and host-to-sandbox imports remain strict. Save skipped
+files elsewhere before reducing their size or moving them outside the workspace.
+Explicit recovery can move a newly created skipped file out of synchronization
+without losing its bytes, including after the other changes have settled.
+
+If eligible changed files and symlink targets together exceed the 768 MiB payload
+limit, the pending checkpoint is preserved. Aggregate errors report the actual
+byte count, limit, and largest newly created files. When a file qualifies, the
+error includes an exact recovery command for a Gateway administrator:
 
 ```bash
 openclaw sandbox recover --session agent:main:dashboard:example --path artifacts/archive.tgz
@@ -108,15 +122,16 @@ openclaw sandbox recover --session agent:main:dashboard:example --path artifacts
 The command routes to the running Gateway with administrator authorization, or
 holds exclusive state ownership when run offline. It pauses the selected local
 sandbox while moving the file and leaves other source edits and the pending
-checkpoint intact. Retry the session afterward to settle the remaining changes;
-repeat for another selected file if the remaining payload still exceeds a limit.
+checkpoint, if any, intact. Retry the session afterward to settle remaining changes;
+repeat for another selected file if the remaining aggregate payload is still too large.
 
 Recovery also works across filesystem mounts: it copies, syncs, and verifies the
 file before removing the source when a rename cannot cross the mount boundary.
 
 Only new retained regular files qualify: either larger than 64 MiB individually,
-or nonempty files contributing to a currently oversized aggregate payload. Recovery
-rechecks the live aggregate before moving a smaller file; a stale error is not
+or nonempty files contributing to a currently oversized pending aggregate payload.
+Recovery rechecks that aggregate using eligible local changes, excluding individually
+oversized files, before moving a smaller file; a stale error is not
 relocation authority. Already-admitted source files, excluded caches, Git metadata,
 symlinks, and hardlinks are refused. This
 command does not increase limits, change ignore rules, delete files, or reset the
@@ -155,7 +170,9 @@ exist, recovery refuses further mutation so you can inspect both copies.
 
 Inspect the effective sandbox mode/scope/workspace access, sandbox tool policy, and elevated-tool gates (with fix-it config key paths).
 
-The report keeps `workspaceRoot` as the configured sandbox root and separately shows the effective host workspace, backend runtime workdir, and Docker mount table. For `workspaceAccess: "rw"`, the effective host workspace is the agent workspace rather than a directory below `workspaceRoot`.
+The report keeps `workspaceRoot` as the configured sandbox root and separately shows the effective host workspace, backend runtime workdir, and Docker/Podman mount table. For `workspaceAccess: "rw"`, the effective host workspace is the agent workspace rather than a directory below `workspaceRoot`.
+
+For sandboxed Docker and Podman sessions, binds that container creation would refuse are listed separately under **Refused bind mounts** (`sandbox.refusedBinds` in JSON). If an override applies, the refusal names its config key. `openclaw security audit` also warns about out-of-root sources and reserved targets against each agent's configured main-session workspace layout, without loading session-specific workspace overrides. Both commands report Podman bind targets that conflict with `/run/podman-init`.
 
 ```bash
 openclaw sandbox explain

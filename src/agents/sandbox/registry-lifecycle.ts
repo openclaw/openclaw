@@ -25,7 +25,12 @@ type Housekeeping = (cursor: SandboxPruneCursor) => Promise<void>;
 type RuntimeUseTarget =
   | { scopeKey: string; workspaceDir?: string }
   | { scopeKey?: string; workspaceDir: string };
-type RuntimeSlot = { reservations: number; active: number; pruning?: Promise<void> };
+type RuntimeSlot = {
+  reservations: number;
+  active: number;
+  pruning?: Promise<void>;
+  idle?: ReturnType<typeof createDeferredCore>;
+};
 
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const key = admission.identity.canonicalPath;
@@ -99,7 +104,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       if (work.isClosing && !isAsyncWorkScopeActiveHere(work.scope)) {
         return Promise.reject(new Error("Sandbox registry admission is closed"));
       }
-      // Accepted removal owns its persistence signal across scheduler cancellation.
       return work.scope.track(run);
     },
     async acquire(target: RuntimeUseTarget): Promise<Disposable> {
@@ -107,7 +111,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         throw new Error("Sandbox registry admission is closed");
       }
       const selected = selectSlots(target);
-      // Reserve before waiting so a later prune cannot overtake an admitted start.
       for (const { slot } of selected) {
         slot.reservations++;
       }
@@ -122,6 +125,10 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           slot.reservations--;
           if (active) {
             slot.active--;
+          }
+          if (!slot.reservations) {
+            slot.idle?.resolve();
+            slot.idle = undefined;
           }
         }
         forgetUnused(selected);
@@ -147,11 +154,22 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     prune(
       target: RuntimeUseTarget,
       run: (assertCurrent: () => void) => Promise<void>,
+      waitForIdle = false,
     ): Promise<void> {
       const selected = selectSlots(target);
       if (selected.some(({ slot }) => slot.reservations > 0 || slot.pruning !== undefined)) {
+        const pending = waitForIdle
+          ? selected.flatMap(({ slot }) => [
+              ...(slot.reservations > 0
+                ? [(slot.idle ??= createDeferredCore()).promise]
+                : []),
+              ...(slot.pruning ? [slot.pruning] : []),
+            ])
+          : [];
         forgetUnused(selected);
-        return Promise.resolve();
+        return pending.length
+          ? Promise.all(pending).then(() => owner.prune(target, run, waitForIdle))
+          : Promise.resolve();
       }
       const pending = createDeferredCore();
       for (const { slot } of selected) {
@@ -219,7 +237,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     stopHousekeepingTimer();
     await work.beginDrainAll();
     if (work.hasGateways) {
-      // Read admission may retire while the Gateway still owns the close prelude.
       work.reopen();
       armHousekeepingTimer();
     } else {
@@ -261,7 +278,6 @@ export function prepareSandboxRegistryClose() {
   return gateway;
 }
 
-/** A context holds its runtime scope; managed preparation also holds its exact projection. */
 export async function acquireSandboxRuntimeUse(
   target: RuntimeUseTarget,
   context = captureOpenClawStateWorkerContext(),
@@ -277,20 +293,20 @@ export async function acquireSandboxRuntimeUse(
   }
 }
 
-/** Pruning owns admission through removal; same-slot starts wait before using the runtime. */
 export function withSandboxRuntimePrune(
   entry: Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">,
   run: (assertPruneCurrent: () => void) => Promise<void>,
   context = captureOpenClawStateWorkerContext(),
+  waitForIdle = false,
 ): Promise<void> {
   context.admission.assertCurrent();
   return lifetime(context).prune(
     { scopeKey: entry.sessionKey, workspaceDir: entry.workspaceDir },
     run,
+    waitForIdle,
   );
 }
 
-/** Background housekeeping has state-root lifetime, not the initiating turn's async context. */
 export function maybeRunSandboxRegistryHousekeeping(
   run: Housekeeping,
   context = captureOpenClawStateWorkerContext(),
@@ -299,7 +315,6 @@ export function maybeRunSandboxRegistryHousekeeping(
   return lifetime(context).maybeRunHousekeeping(run);
 }
 
-/** Revisit idle runtimes even when no later turn arrives to request another pass. */
 export function startSandboxRegistryHousekeeping(
   run: Housekeeping,
   onError: (error: unknown) => void,
@@ -310,7 +325,6 @@ export function startSandboxRegistryHousekeeping(
   lifetime(context).startHousekeeping(run, onError, request);
 }
 
-/** Provider-confirmed removal keeps only exact terminal cleanup authority after read admission closes. */
 export async function finishSandboxRegistryRemoval(
   context: OpenClawStateWorkerContext,
   identity: DatabasePathIdentity,

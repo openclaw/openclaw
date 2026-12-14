@@ -57,6 +57,7 @@ route:
 
 For image-generation requests on a recognized Azure host, OpenClaw:
 
+- Uses the configured `models.providers.openai.apiKey` before `OPENAI_API_KEY`
 - Sends the `api-key` header instead of `Authorization: Bearer`
 - Uses deployment-scoped paths (`/openai/deployments/{deployment}/...`)
 - Appends `?api-version=...` to each request

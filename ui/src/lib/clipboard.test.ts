@@ -26,9 +26,11 @@ describe("copyToClipboard", () => {
 
   it("falls back to execCommand when the Clipboard API rejects", async () => {
     writeText.mockRejectedValue(new Error("denied"));
+    const onFailure = vi.fn();
 
-    expect(await copyToClipboard("hello")).toBe(true);
+    expect(await copyToClipboard("hello", undefined, onFailure)).toBe(true);
     expect(exec).toHaveBeenCalledWith("copy");
+    expect(onFailure).not.toHaveBeenCalled();
     expect(document.querySelector("textarea")).toBeNull();
   });
 
@@ -36,13 +38,15 @@ describe("copyToClipboard", () => {
     const pending = createDeferred();
     writeText.mockReturnValue(pending.promise);
     let current = true;
+    const onFailure = vi.fn();
 
-    const copy = copyToClipboard("hello", () => current);
+    const copy = copyToClipboard("hello", () => current, onFailure);
     current = false;
     pending.reject(new Error("denied"));
 
     expect(await copy).toBe(false);
     expect(exec).not.toHaveBeenCalled();
+    expect(onFailure).not.toHaveBeenCalled();
     expect(document.querySelector("textarea")).toBeNull();
   });
 
@@ -54,12 +58,15 @@ describe("copyToClipboard", () => {
     expect(document.querySelector("textarea")).toBeNull();
   });
 
-  it("returns false when both clipboard paths fail", async () => {
-    vi.stubGlobal("navigator", {});
+  it("reports a confirmed failure once when both clipboard paths fail", async () => {
+    writeText.mockRejectedValue(new Error("denied"));
     exec.mockReturnValue(false);
+    const onFailure = vi.fn();
 
-    expect(await copyToClipboard("hello")).toBe(false);
-    expect(exec).toHaveBeenCalledWith("copy");
+    expect(await copyToClipboard("hello", undefined, onFailure)).toBe(false);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("hello");
+    expect(exec).toHaveBeenCalledExactlyOnceWith("copy");
+    expect(onFailure).toHaveBeenCalledOnce();
     expect(document.querySelector("textarea")).toBeNull();
   });
 

@@ -14,8 +14,6 @@ export const DEFAULT_SANDBOX_WORKDIR = "/workspace";
 export const DEFAULT_SANDBOX_IDLE_HOURS = 24;
 export const DEFAULT_SANDBOX_MAX_AGE_DAYS = 7;
 
-// Shell bridges materialize complete stdout/stderr buffers in the gateway.
-// Bound sandbox-controlled output before it can exhaust the host heap.
 export const SANDBOX_COMMAND_MAX_BUFFER_BYTES = 100 * 1024 * 1024;
 
 export const DEFAULT_TOOL_ALLOW = [
@@ -44,7 +42,6 @@ export const DEFAULT_TOOL_ALLOW = [
   "update_goal",
 ] as const;
 
-// Provider docking: keep sandbox policy aligned with provider tool names.
 export const DEFAULT_TOOL_DENY = [
   "browser",
   "canvas",
@@ -61,8 +58,6 @@ export const DEFAULT_SANDBOX_COMMON_IMAGE = "openclaw-sandbox-common:trixie-slim
 export const SANDBOX_BROWSER_SECURITY_HASH_EPOCH = "2026-05-12-cdp-relay-auth";
 export const SANDBOX_BROWSER_IMAGE_CONTRACT_EPOCH = "2026-05-12-cdp-relay-auth";
 
-// Bump with shared Docker create-flag changes so existing ordinary and browser
-// sandboxes roll through the hash/recreate path instead of keeping stale flags.
 export const SANDBOX_DOCKER_CREATE_ARGS_EPOCH = "2026-11-09-bounded-tmpfs";
 
 export const DEFAULT_SANDBOX_BROWSER_PREFIX = "openclaw-sbx-browser-";

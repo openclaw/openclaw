@@ -47,8 +47,6 @@ export async function completeConfiguredRuntimeModels(
   }
   const { input, configuredModelRefs, configuredRuntimeModels, env } = agentFacts;
   const { config, agentDir, workspaceDir } = input;
-  // Both startup and full discovery complete static misses from their captured registry;
-  // borrowing an ambient plugin generation would change configured model ownership.
   return withPluginRuntimeGenerationScope(
     {
       metadataSnapshot: pluginGeneration.pluginMetadataSnapshot,
@@ -75,7 +73,6 @@ export async function completeConfiguredRuntimeModels(
             workspaceDir,
             env,
           });
-          // Complete only the synchronous fallback owners already used by this path.
           if (!runtimeProvider?.resolveDynamicModel) {
             continue;
           }
@@ -114,7 +111,6 @@ export async function completeConfiguredRuntimeModels(
   );
 }
 
-/** Prepare prompt aliases without promoting execution defaults into catalog metadata. */
 export function prepareConfiguredModelAliases(
   agentFacts: PreparedModelRuntimeAgentFacts,
   pluginGeneration: PreparedModelRuntimePluginGeneration,

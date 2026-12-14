@@ -32,7 +32,6 @@ import {
 
 function access(snapshot: ApplicationGatewaySnapshot) {
   const profileId = snapshot.phase === "connected" ? (snapshot.selfUser?.id ?? null) : null;
-  // Access comes from the authenticated connection, never a status RPC error.
   const canRead =
     snapshot.phase === "connected" &&
     Boolean(snapshot.hello?.auth) &&
@@ -47,7 +46,6 @@ function access(snapshot: ApplicationGatewaySnapshot) {
 type SetupKey = "personal" | "system" | `agent:${string}`;
 type AgentRowAgent = { id: string; name?: string; identity?: { name?: string } };
 
-/** Status, who the connection acts as, and a short use: read at a glance at every width. */
 function meta(status: SolidJSX.Element, handle: string | undefined, use: string | undefined) {
   return (
     <span class="settings-row__meta">
@@ -65,10 +63,6 @@ const CREDENTIAL_KIND_LABEL = {
   "app-installation": "agentTools.githubKindAppInstallation",
 } as const;
 
-/**
- * One agent's GitHub account. The row owns an agent-scoped identity, so giving the agent
- * its own account, changing it, or returning it to the shared account changes only this agent.
- */
 function AgentGitHubRow(props: {
   agent: AgentRowAgent;
   register: (agentId: string, identity: GitHubIdentityView) => () => void;
@@ -180,7 +174,6 @@ function AgentGitHubRow(props: {
   );
 }
 
-/** Profile credentials have their own read-scoped lifecycle, independent of users.self edits. */
 export function GitHubConnections() {
   const context = useApplication();
   const gateway = projectGateway(context.gateway);
@@ -191,7 +184,6 @@ export function GitHubConnections() {
   let clientRevision = 0;
   let canRead = false;
   let canAdmin = false;
-  // Gateway snapshots may mutate in place; retain the previous profile transition fact.
   let observedProfileId: string | null = null;
   const agentIdentities = new Map<string, GitHubIdentityView>();
   const authorizationSucceeded = () => setSetupKey(null);
@@ -238,7 +230,6 @@ export function GitHubConnections() {
       authorizable: canRead && observedProfileId !== null,
       configurable: false,
     });
-    // The shared account's status is read through an agent; any agent reports the same account.
     const agentId = context.settingsAgentSelection.state.selectedId;
     system.sync({
       ...common(snapshot),
@@ -287,7 +278,6 @@ export function GitHubConnections() {
       (next.phase === "connected" && next.selfUser !== undefined) || identityChanged
         ? (next.selfUser?.id ?? null)
         : observedProfileId;
-    // Access comes from the authenticated connection, never an error from users.github.status.
     const previousCanRead = canRead;
     const previousCanAdmin = canAdmin;
     if (next.phase === "connected" || identityChanged) {
@@ -333,7 +323,6 @@ export function GitHubConnections() {
     return {
       account,
       agentList,
-      // Config owns which agents carry their own account; without it the count is unknown.
       sharedAgentCount: config
         ? agentList.filter((agent) => !resolveAgentConfig(config, agent.id).entry?.tools?.github)
             .length
@@ -391,7 +380,6 @@ export function GitHubConnections() {
     void system.verify();
     agentIdentities.forEach((identity) => void identity.verify());
   };
-  /** The flow opens under the connection it changes, so nothing has to name its purpose. */
   const setupFor = (target: "personal" | "system") => {
     const identity = target === "personal" ? personal : system;
     return setupKey() === target || identity.read().authorizationActive ? (
@@ -532,7 +520,7 @@ export function GitHubConnections() {
                     )}
                     onClick={() => openSetup("personal")}
                   >
-                    {/* An unknown status can't promise either "connect" or "change". */}
+                    {}
                     {t(
                       !view().account
                         ? "githubConnections.manageShort"

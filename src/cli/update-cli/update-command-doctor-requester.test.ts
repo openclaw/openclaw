@@ -28,7 +28,6 @@ import { runPackageUpdateDoctor } from "./update-command-package.js";
 const { bindExecutionGuards, executionParams, mocks, successfulUpdate } =
   await import("./update-command-execution.test-support.js");
 
-// Git releases run Doctor in the release itself; only package updates delegate it.
 it.each([
   { kind: "package", fault: "requester-reassigned" },
   { kind: "package", fault: "migrated" },
@@ -188,7 +187,6 @@ it.each([
         expect(JSON.parse(await fs.readFile(received, "utf8"))).toMatchObject({
           fullIntegrityCheck: true,
         });
-        // Retained authority consumes admitted facts; a fresh runtime owns schema refusal.
         const readerUrl = pathToFileURL(path.resolve("src/state/openclaw-state-db.ts"));
         const admission = await runChild(
           [

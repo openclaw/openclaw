@@ -56,7 +56,6 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
   const registry = await read();
   const results: ListedRuntime<T>[] = [];
   for (const entry of registry.entries) {
-    // Select before probing: an unrelated backend may be unavailable or use another connection.
     if (matches && !matches(entry)) {
       continue;
     }
@@ -116,7 +115,6 @@ export async function listSandboxBrowsers(
   );
 }
 
-/** Retire only the physical generation fenced by local workspace settlement. */
 export async function removeSandboxRuntimeGeneration(params: {
   runtime:
     | { kind: "container"; entry: SandboxRegistryEntry }
@@ -157,8 +155,6 @@ export async function removeSandboxRuntimeGeneration(params: {
     signal: params.signal,
     preserve: params.preserve,
   });
-  // A name can be rebound without a registry update. Never forget its replacement's
-  // metadata or bridge merely because the old physical ID was already absent.
   const assertAbsent = async () => {
     const named = await execContainer(
       engine,

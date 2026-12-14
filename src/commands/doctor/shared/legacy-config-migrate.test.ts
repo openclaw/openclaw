@@ -1,5 +1,3 @@
-// Legacy config migration tests cover generic doctor repair of old config layouts.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";

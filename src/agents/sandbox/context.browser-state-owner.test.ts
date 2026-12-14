@@ -56,7 +56,6 @@ it("rejects hosted custody released during ordinary browser inspection before cr
       stdout: SANDBOX_BROWSER_IMAGE_CONTRACT_EPOCH,
       stderr: "",
     });
-    // Stop before bridge launch if the missing guard lets allocation run.
     docker.readDockerPort.mockResolvedValue(null);
     const restore = registerSandboxBackend("docker", async () => ({
       id: "docker",
