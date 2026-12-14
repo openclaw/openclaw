@@ -527,11 +527,15 @@ async function readWindowsTaskCommand(
           if (!span || spans.length !== rawArgs.length) {
             throw new Error("The saved Scheduled Task entrypoint could not be located.");
           }
+          const quoted = quoteCmdScriptArg(replacement);
+          if (quoted !== quoteCmdScriptArg(replacement, { delayedExpansion: false })) {
+            throw new Error(
+              "Choose a Git directory without an exclamation mark (!) and retry. Leave the Gateway task disabled.",
+            );
+          }
           const offset = rawLine.length - rawLine.trimStart().length;
           const updated =
-            rawLine.slice(0, offset + span.start) +
-            quoteCmdScriptArg(replacement) +
-            rawLine.slice(offset + span.end);
+            rawLine.slice(0, offset + span.start) + quoted + rawLine.slice(offset + span.end);
           return content.replace(/[^\r\n]+/gu, (candidate) =>
             candidate === rawLine ? updated : candidate,
           );

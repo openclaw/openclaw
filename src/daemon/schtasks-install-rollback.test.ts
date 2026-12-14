@@ -509,6 +509,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   const root = args.env.USERPROFILE;
   const npm = path.join(root, "npm");
   const checkout = path.join(root, "Git checkout");
+  let candidate = checkout;
   const previous = path.join(npm, "dist", "index.js");
   const replacement = path.join(checkout, "dist", "index.js");
   await writePackageRoot(npm, "1.0.0");
@@ -621,7 +622,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   const resolveRoot = openclawRoot.resolveOpenClawPackageRoot;
   vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockImplementation((params) =>
     params?.moduleUrl?.includes("/cli/daemon-cli/")
-      ? Promise.resolve(checkout)
+      ? Promise.resolve(candidate)
       : resolveRoot(params),
   );
   vi.spyOn(cliCleanup, "closeCliResources").mockResolvedValue(undefined);
@@ -685,6 +686,13 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
     await fs.unlink(runtimePath);
     await fs.link(installerNode, runtimePath);
+    candidate = path.join(root, "Claw!Lab");
+    await writePackageRoot(candidate, "2.0.0");
+    await fs.copyFile(path.join(checkout, "openclaw.mjs"), path.join(candidate, "openclaw.mjs"));
+    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(/exclamation mark/iu);
+    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
+    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    candidate = checkout;
     const sibling = { ...selected, taskPath: "OpenClaw Node", actions: [] };
     native.list.mockReturnValueOnce([sibling]);
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
