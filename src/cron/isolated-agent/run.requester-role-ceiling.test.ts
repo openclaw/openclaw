@@ -11,8 +11,10 @@ import {
 } from "../../agents/tools/gateway-caller-context.js";
 import {
   loadSessionEntry,
+  loadTranscriptEvents,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
+import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayAuthPolicy } from "../../gateway/auth-policy.js";
 import { resolveCurrentProjectGrant } from "../../gateway/operator-role-policy.js";
@@ -547,6 +549,15 @@ it("a demoted creator's next occurrence takes the new role", async () => {
     "history: another person's session": expect.stringMatching(/^refused/),
     "list: another person's session": "hidden",
   });
+  const scope = { agentId: "main", sessionKey: MAIN_KEY };
+  const sessionId = expectDefined(loadSessionEntry(scope)?.sessionId, "main session id");
+  const replies = (await loadTranscriptEvents({ ...scope, sessionId }))
+    .map(readTranscriptEventMessage)
+    .filter((message) => message?.model === "automation-result");
+  expect(replies.map((message) => message?.content)).toEqual([
+    [{ type: "text", text: "done" }],
+    [{ type: "text", text: "done" }],
+  ]);
 });
 
 it("a removed creator's occurrence keeps the preflight refusal and the job stays enabled", async () => {
