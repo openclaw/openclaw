@@ -450,11 +450,25 @@ async function readPlan(
   const groupConsecutiveUserTurns =
     shouldMergeConsecutiveTurns(replayModel.api) && replayPolicy.validateAnthropicTurns;
   const maxActiveTranscriptBytes = resolveMaxActiveTranscriptBytes(cfg);
+  // One projection per source serves both the switch-view and the window-coverage decisions.
+  const projections = new WeakMap<
+    readonly AgentMessage[],
+    Promise<{ filtered: AgentMessage[]; windowed: AgentMessage[] }>
+  >();
+  const project = (messages: readonly AgentMessage[]) => {
+    let projection = projections.get(messages);
+    if (!projection) {
+      projection = replayed(messages).then((filtered) => ({
+        filtered,
+        windowed: limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns }),
+      }));
+      projections.set(messages, projection);
+    }
+    return projection;
+  };
   const replaysWhole = async (messages: readonly AgentMessage[]) =>
     replaysWholeHistory({
-      messages: limitHistoryTurns(await replayed(messages), historyLimit, {
-        groupConsecutiveUserTurns,
-      }),
+      messages: (await project(messages)).windowed,
       route: `${route.provider}/${route.model}`,
       maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
       recorded: messages,
@@ -487,8 +501,7 @@ async function readPlan(
   // The summary request reads the foreground window and the transcript byte cut, but its cut
   // replaces all history before the kept tail, so either leaving out earlier messages only pings.
   const windowCovers = async (messages: readonly AgentMessage[]) => {
-    const filtered = await replayed(messages);
-    const windowed = limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns });
+    const { filtered, windowed } = await project(messages);
     return (
       windowed.length === filtered.length &&
       boundContextEngineAssembly(

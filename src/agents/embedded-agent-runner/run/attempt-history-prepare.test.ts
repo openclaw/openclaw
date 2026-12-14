@@ -653,13 +653,7 @@ it.each([
     } else {
       transcript.push(ask("back", "Back again", start), failed);
     }
-    const sent = await prepareSanitizedTurn(
-      engine,
-      transcript,
-      "back:user",
-      undefined,
-      transcriptPolicy,
-    );
+    const sent = await prepareSanitizedTurn(engine, transcript, "back:user", transcriptPolicy);
     const texts = sent.map((message) => JSON.stringify(message));
     expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
     expect(texts.some((text) => text.includes("answer 0 "))).toBe(true);
