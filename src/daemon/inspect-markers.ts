@@ -243,7 +243,13 @@ export async function detectSelectedSystemdGatewayServiceMarker(
     return null;
   }
   const markers = await Promise.all(
-    commands.map((command) => detectGatewayCommandMarker(command, environment)),
+    commands.map((command) =>
+      detectGatewayCommandMarker(command, environment, {
+        allowMissingEntrypoint: Boolean(
+          options.effectiveEnvironment || options.allowUnresolvedEnvironment,
+        ),
+      }),
+    ),
   );
   const marker =
     markers.length > 0 && markers.every((value) => value !== null) ? markers[0]! : null;

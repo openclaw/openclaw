@@ -419,7 +419,7 @@ async function assertLegacySystemdProcessOwnership(
   }
 }
 
-async function assertLegacySystemdDisableScope(
+async function assertLegacySystemdMutationScope(
   unit: LegacySystemdCandidate,
   command: GatewayServiceCommandConfig,
 ): Promise<void> {
@@ -430,7 +430,10 @@ async function assertLegacySystemdDisableScope(
       const trimmed = line.trim();
       if (trimmed.startsWith("[")) {
         section = trimmed;
-      } else if (section === "[Install]" && /^Also\s*=\s*\S/.test(trimmed)) {
+      } else if (
+        (section === "[Install]" && /^Also\s*=\s*\S/.test(trimmed)) ||
+        (section === "[Service]" && /^UnsetEnvironment\s*=\s*\S/.test(trimmed))
+      ) {
         throw legacySystemdOwnershipError(`${unit.name}.service`);
       }
     }
@@ -531,7 +534,7 @@ export async function uninstallLegacySystemdUnits({
     const ownedBackup =
       backup !== undefined &&
       (await detectSelectedSystemdGatewayServiceMarker(backup, inheritedEnvironment, env));
-    await assertLegacySystemdDisableScope(unit, command);
+    await assertLegacySystemdMutationScope(unit, command);
     await assertLegacySystemdProcessOwnership(env, unitName, command);
     await disableAndStopSystemdUserUnitForRemoval(env, unitName);
     await assertLegacySystemdRuntimeQuiescent(env, unitName);
