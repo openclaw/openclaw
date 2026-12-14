@@ -24,6 +24,7 @@ export type ExecAutoReviewDecision =
       rationale: string;
       risk: ExecAutoReviewRisk;
       userAuthorization?: ExecAutoReviewRisk;
+      approvalScope?: "one-shot";
     };
 
 export type ExecAutoReviewHost = "gateway" | "node" | "codex-app-server";

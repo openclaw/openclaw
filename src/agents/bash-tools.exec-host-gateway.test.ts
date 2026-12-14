@@ -629,6 +629,58 @@ describe("processGatewayAllowlist", () => {
     expect(approvalRouteMock).toHaveBeenCalledTimes(2);
   });
 
+  it.runIf(process.platform !== "win32").each([
+    {
+      approvalScope: undefined,
+      choices: ["allow-once", "allow-always", "deny"],
+      unavailable: undefined,
+    },
+    {
+      approvalScope: "one-shot",
+      choices: ["allow-once", "deny"],
+      unavailable: ["allow-always"],
+    },
+  ] as const)(
+    "advertises the approval actions for reviewer scope $approvalScope",
+    async ({ approvalScope, choices, unavailable }) => {
+      const command = "git status";
+      const env = { PATH: "/usr/bin:/bin" };
+      await configurePlanBackedCommand({ command, env });
+      reviewerMock.mockResolvedValue({
+        decision: "ask",
+        risk: "low",
+        rationale: "Operator confirmation required",
+        ...(approvalScope ? { approvalScope } : {}),
+      });
+      approvalDecisionMock.mockResolvedValueOnce("deny");
+
+      const result = await runGatewayAllowlist({
+        command,
+        env,
+        agentId: "main",
+        autoReview: true,
+        turnSourceChannel: "webchat",
+        approvalFollowupMode: "agent",
+      });
+
+      expect(reviewerMock).toHaveBeenCalledOnce();
+      expectPending(result);
+      expectCall(pendingResultMock, { allowedDecisions: choices });
+      const registration = gatewayMock.mock.calls.find(
+        ([method]) => method === "exec.approval.request",
+      );
+      expect(registration?.[2]).toBeDefined();
+      expect(registration?.[2]).toMatchObject({ command });
+      if (unavailable) {
+        expect(registration?.[2]).toMatchObject({ unavailableDecisions: unavailable });
+      } else {
+        expect(registration?.[2]).not.toHaveProperty("unavailableDecisions");
+      }
+      await waitForFollowup();
+      expectNoCalls(commitAuthorizationMock, runExecProcessMock);
+    },
+  );
+
   it("returns approval-required when non-interactive auto-review asks for a human", async () => {
     const command = "echo review";
     await configurePlanBackedCommand({ command });

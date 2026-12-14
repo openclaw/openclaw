@@ -88,13 +88,31 @@ describe("parseExecAutoReviewResponse", () => {
     ["gateway", "confirm-authorization", "high", "deny"],
     ["gateway", "confirm-authorization", "unknown", "deny"],
     ["gateway", "deny", "medium", "deny"],
-    ["node", "confirm-authorization", "medium", "deny"],
   ] as const)("routes %s %s with %s risk to %s", async (host, decision, risk, outcome) => {
     const rationale = "Could not verify authorization from the operator's request.";
     await expect(
       reviewExecResponse({ decision, risk, rationale, user_authorization: "unknown" }, host),
-    ).resolves.toEqual({ decision: outcome, risk, rationale, userAuthorization: "unknown" });
+    ).resolves.toEqual({
+      decision: outcome,
+      ...(outcome === "ask" ? { approvalScope: "one-shot" } : {}),
+      risk,
+      rationale,
+      userAuthorization: "unknown",
+    });
   });
+
+  it.each(["node", "codex-app-server"] as const)(
+    "uses the unsupported-response fallback for a Gateway verdict on %s",
+    async (host) => {
+      await expect(
+        reviewExecResponse({ decision: "confirm-authorization", risk: "medium" }, host),
+      ).resolves.toEqual({
+        decision: "ask",
+        risk: "unknown",
+        rationale: "exec reviewer returned an unsupported response",
+      });
+    },
+  );
 
   it("preserves optional user authorization without changing decision routing", async () => {
     const userAuthorization = "high";

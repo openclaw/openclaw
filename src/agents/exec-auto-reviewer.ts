@@ -249,7 +249,7 @@ function parseExecAutoReviewResponse(text: string, isGatewayExec: boolean): Exec
     return deferReview("exec reviewer returned an unsupported response");
   }
   const response = execAutoReviewResponseSchema.safeParse(parsed);
-  if (!response.success) {
+  if (!response.success || (!isGatewayExec && response.data.decision === "confirm-authorization")) {
     return deferReview("exec reviewer returned an unsupported response");
   }
 
@@ -263,12 +263,9 @@ function parseExecAutoReviewResponse(text: string, isGatewayExec: boolean): Exec
   );
   switch (decision) {
     case "confirm-authorization":
-      return {
-        decision: isGatewayExec && (risk === "low" || risk === "medium") ? "ask" : "deny",
-        risk,
-        rationale,
-        ...authorization,
-      };
+      return risk === "low" || risk === "medium"
+        ? { decision: "ask", approvalScope: "one-shot", risk, rationale, ...authorization }
+        : { decision: "deny", risk, rationale, ...authorization };
     case "deny":
     case "ask":
       return { decision, risk, rationale, ...authorization };
