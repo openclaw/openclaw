@@ -132,7 +132,6 @@ export function createChannelApprovalNativeRuntimeAdapter<
   };
 }
 
-/** Adapts a strongly typed channel native approval spec into the erased runtime contract. */
 export function createChannelApprovalNativeRuntimeAdapterAsync<
   TPendingPayload,
   TPreparedTarget,
@@ -280,9 +279,6 @@ type ChannelApprovalHandlerLifecycleSpec<
   onStopped?: () => Promise<void> | void;
 };
 
-/**
- * Adapter contract used by core to run a channel's native approval delivery lifecycle.
- */
 export type ChannelApprovalHandlerAdapter<
   TPendingEntry,
   TPreparedTarget,
@@ -334,7 +330,6 @@ type ChannelApprovalHandlerAdapterAsync<
   };
 };
 
-/** Creates a channel approval handler with synchronous availability callbacks. */
 export function createChannelApprovalHandler<
   TPendingEntry,
   TPreparedTarget,
@@ -353,7 +348,6 @@ export function createChannelApprovalHandler<
   return createChannelApprovalHandlerAsync(adapter);
 }
 
-/** Creates the shared approval handler runtime from channel-specific content and transport hooks. */
 function createChannelApprovalHandlerAsync<
   TPendingEntry,
   TPreparedTarget,
@@ -404,7 +398,6 @@ function createChannelApprovalHandlerAsync<
   });
 }
 
-/** Builds a shared approval handler from a plugin approval capability, or null when unsupported. */
 export async function createChannelApprovalHandlerFromCapability(params: {
   capability?: Pick<
     ChannelApprovalCapability,
@@ -449,8 +442,6 @@ export async function createChannelApprovalHandlerFromCapability(params: {
   const getRequestContext = (request: ApprovalRequest) => {
     let context = requestContexts.get(request.request);
     if (!context) {
-      // Normalization can replace the wrapper; the payload keeps one admitted
-      // config snapshot through selection, delivery, and cleanup.
       context = createContext();
       requestContexts.set(request.request, context);
     }
@@ -467,20 +458,6 @@ export async function createChannelApprovalHandlerFromCapability(params: {
     view: pendingContent.view,
     pendingPayload: pendingContent.payload,
   });
-  const retainEntry = (
-    request: ApprovalRequest,
-    approvalKind: ChannelApprovalKind,
-    wrapped: WrappedPendingEntry,
-  ) => {
-    const activeRequest = activeEntries.get(request.id) ?? {
-      request,
-      approvalKind,
-      entries: [],
-    };
-    activeRequest.entries.push(wrapped);
-    activeEntries.set(request.id, activeRequest);
-    return wrapped;
-  };
   const finalize = async (
     request: ApprovalRequest,
     entries: WrappedPendingEntry[],
@@ -612,47 +589,11 @@ export async function createChannelApprovalHandlerFromCapability(params: {
         await nativeRuntime.transport.prepareTarget(pendingContext(target)),
       deliverTarget: async (target) => {
         const { request, approvalKind, pendingContent } = target;
-        let uncertain = false;
-        let partialEntry: unknown;
-        let entry: unknown;
-        try {
-          entry = await nativeRuntime.transport.deliverPending({
-            ...pendingContext(target),
-            onDeliveryUncertain: (confirmedEntry) => {
-              uncertain = true;
-              partialEntry = confirmedEntry;
-            },
-          });
-        } finally {
-          if (uncertain) {
-            // A confirmed partial receipt has no actionable binding. Keep it in
-            // the same terminal lifecycle without claiming successful delivery.
-            let wrapped: WrappedPendingEntry | undefined;
-            if (partialEntry !== undefined) {
-              if (stopped) {
-                try {
-                  await nativeRuntime.interactions?.cancelDelivered?.({
-                    ...getRequestContext(request),
-                    entry: partialEntry,
-                    request,
-                    approvalKind,
-                  });
-                } catch (error) {
-                  log.error(`failed to cancel partial native approval: ${String(error)}`);
-                }
-              } else {
-                wrapped = retainEntry(request, approvalKind, { entry: partialEntry });
-              }
-            }
-            target.onDeliveryUncertain?.(wrapped);
-          }
-        }
+        const entry = await nativeRuntime.transport.deliverPending(pendingContext(target));
         if (!entry) {
           return null;
         }
         const entryContext = { ...getRequestContext(request), entry, request, approvalKind };
-        // Stop may race delivery or binding. Never bind after stop, and clean up
-        // unbound delivery effects through cancelDelivered rather than unbindPending.
         const binding = stopped
           ? undefined
           : await nativeRuntime.interactions?.bindPending?.({
@@ -675,7 +616,14 @@ export async function createChannelApprovalHandlerFromCapability(params: {
           entry,
           ...(binding === undefined || binding === null ? {} : { binding }),
         };
-        return retainEntry(request, approvalKind, wrapped);
+        const activeRequest = activeEntries.get(request.id) ?? {
+          request,
+          approvalKind,
+          entries: [],
+        };
+        activeRequest.entries.push(wrapped);
+        activeEntries.set(request.id, activeRequest);
+        return wrapped;
       },
     },
     lifecycle: {

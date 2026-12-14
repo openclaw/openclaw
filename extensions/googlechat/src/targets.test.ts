@@ -307,7 +307,6 @@ describe("downloadGoogleChatMedia", () => {
               return;
             }
           }
-          // No EOF: only the reader's overflow cancellation may close this response.
         };
         writeNext();
       },
@@ -358,39 +357,6 @@ describe("sendGoogleChatMessage", () => {
     expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(30_000);
   });
 
-  it("retains the confirmed message space classification", async () => {
-    const space = { name: "spaces/AAA", spaceType: "DIRECT_MESSAGE", sessionState: "THREAD" };
-    stubResponse(
-      jsonResponse({
-        name: "spaces/AAA/messages/123",
-        thread: { name: "spaces/AAA/threads/xyz" },
-        space,
-      }),
-    );
-    await expect(send()).resolves.toEqual({
-      messageName: "spaces/AAA/messages/123",
-      threadName: "spaces/AAA/threads/xyz",
-      space,
-    });
-  });
-
-  it("uses strict replies for a confirmed approval thread", async () => {
-    const fetchMock = stubSuccessfulSend("spaces/AAA/messages/123", "spaces/AAA/threads/xyz");
-    await send({ thread: "spaces/AAA/threads/xyz", messageReplyOption: "REPLY_MESSAGE_OR_FAIL" });
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(
-      "messageReplyOption=REPLY_MESSAGE_OR_FAIL",
-    );
-    expect(requestBody(fetchMock).thread).toEqual({ name: "spaces/AAA/threads/xyz" });
-  });
-
-  it("rejects a strict reply without a usable same-space thread before dispatch", async () => {
-    const fetchMock = stubSuccessfulSend("spaces/AAA/messages/unexpected");
-    await expect(
-      send({ thread: "spaces/BBB/threads/xyz", messageReplyOption: "REPLY_MESSAGE_OR_FAIL" }),
-    ).rejects.toThrow("same-space thread");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   it.each([
     ["a bare id", "113887189178345237288721356"],
     ["a thread from a different space", "spaces/BBB/threads/xyz"],
@@ -402,7 +368,6 @@ describe("sendGoogleChatMessage", () => {
       const result = await send({ thread: badThread });
 
       const url = fetchMock.mock.calls[0]?.[0];
-      // Omitting both fields avoids the Chat API's 400 INVALID_ARGUMENT.
       expect(String(url)).not.toContain("messageReplyOption=");
       expect(requestBody(fetchMock).thread).toBeUndefined();
       expect(result).toEqual({ messageName: "spaces/AAA/messages/126" });

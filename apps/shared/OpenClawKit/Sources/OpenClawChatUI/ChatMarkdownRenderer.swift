@@ -33,7 +33,7 @@ struct ChatMarkdownRenderer: View {
 
         private var usesTranscriptSize: Bool {
             #if os(iOS)
-            self == .response
+            self != .document
             #else
             false
             #endif
@@ -48,7 +48,10 @@ struct ChatMarkdownRenderer: View {
         }
 
         var proseFont: Font {
-            if self.usesTranscriptSize { return OpenClawChatTypography.transcriptBody }
+            if self.usesTranscriptSize {
+                let font = OpenClawChatTypography.transcriptBody
+                return self == .thinking ? font.italic() : font
+            }
             return self == .thinking ? OpenClawChatTypography.callout.italic() : OpenClawChatTypography.body
         }
 
@@ -82,9 +85,8 @@ struct ChatMarkdownRenderer: View {
                 return ChatMarkdownInlineFonts(
                     base: base, size: spec.size, relativeTo: spec.relativeTo, isHeading: true, ink: ink)
             }
-            let style: Font.TextStyle = self == .thinking ? .callout : .body
             return ChatMarkdownInlineFonts(
-                base: base, size: self.proseSize, relativeTo: style, isHeading: false, ink: ink)
+                base: base, size: self.proseSize, relativeTo: .body, isHeading: false, ink: ink)
             #else
             return nil
             #endif
@@ -322,6 +324,9 @@ struct ChatMarkdownRenderer: View {
                 .tint(self.proseLinkColor)
                 .textSelection(.enabled)
                 .lineSpacing(self.proseLineSpacing)
+                #if os(iOS)
+                .fixedSize(horizontal: false, vertical: self.context == .assistant && self.typography == .response)
+                #endif
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
         case let .heading(level, prose):
             let font = self.typography.headingFont(level: level)
@@ -333,8 +338,15 @@ struct ChatMarkdownRenderer: View {
                 .lineSpacing(self.headingLineSpacing)
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
                 .accessibilityAddTraits(.isHeader)
+        case let .image(item):
+            #if os(iOS)
+            ChatMarkdownPhoto(item: item)
+            #else
+            // Only iOS places images in the text (`placesImages`); elsewhere they follow it.
+            Text(verbatim: item.label)
+            #endif
         case let .code(code):
-            ChatCodeBlockView(block: code, bodyScale: self.typography.bodyScale)
+            ChatCodeBlockView(block: code, context: self.context, typography: self.typography)
         case let .math(math):
             ChatMathBlockView(block: math, textColor: self.textColor, bodyScale: self.typography.bodyScale)
         case let .table(table):
@@ -385,12 +397,18 @@ struct ChatMarkdownRenderer: View {
     func tableView(_ table: ChatMarkdownTable) -> ChatMarkdownTableView {
         #if os(iOS)
         // Only the transcript guarantees the reading column's width ceiling.
+        let initialWidth = self.readingPosition == nil ? 0 : self.column.columnWidth
         let alwaysScrolls = self.readingPosition != nil && ChatMarkdownTableView.overflowsReplyWidth(
             cardWidth: ChatColumnLayout.maxColumnWidth, columns: table.header.count)
         #else
+        let initialWidth: CGFloat = 0
         let alwaysScrolls = false
         #endif
-        return ChatMarkdownTableView(table: table, typography: self.typography, alwaysScrolls: alwaysScrolls)
+        return ChatMarkdownTableView(
+            table: table,
+            typography: self.typography,
+            alwaysScrolls: alwaysScrolls,
+            cardWidth: initialWidth)
     }
 
     func listView(_ list: ChatMarkdownList) -> ChatMarkdownListView {
@@ -599,17 +617,65 @@ struct ChatMarkdownRenderSnapshot {
     let images: [ChatMarkdownPreprocessor.InlineImage]
     let isComplete: Bool
     let filePaths: [String]
+    /// True when embedded images sit among the blocks. Their indexes then differ from the
+    /// streaming parser's, so a live bubble must not reuse these blocks as its parsed prefix.
+    let placedImages: Bool
+
+    #if os(iOS)
+    static let placesImages = true
+    #else
+    static let placesImages = false
+    #endif
 
     init(
         text: String,
         isComplete: Bool,
         preparesReveal: Bool = false,
+        placesImages: Bool = Self.placesImages,
         defaultDisclosureSummary: String = String(localized: "Details"),
         streamingSegments: (@MainActor (String) -> (
             blocks: [ChatMarkdownBlock], renderedPrefix: [ChatMarkdownRenderedBlock]))? = nil)
     {
         self.isComplete = isComplete
-        let processed = ChatMarkdownPreprocessor.preprocess(markdown: text)
+        let processed = ChatMarkdownPreprocessor.preprocess(markdown: text, preserveImagePositions: placesImages)
+        self.placedImages = !processed.parts.isEmpty
+        if self.placedImages {
+            enum Piece {
+                case block(ChatMarkdownBlock)
+                case image(ChatMarkdownPreprocessor.InlineImage)
+            }
+            let pieces = processed.parts.flatMap { part -> [Piece] in
+                switch part {
+                case let .image(image): [.image(image)]
+                case let .text(markdown):
+                    ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: isComplete).map(Piece.block)
+                }
+            }
+            // The same reveal target as a message without images: its last prose block.
+            let lastProseIndex: Int? = if preparesReveal, !isComplete {
+                pieces.lastIndex {
+                    if case .block(.prose) = $0 { return true }
+                    return false
+                }
+            } else {
+                nil
+            }
+            self.blocks = pieces.enumerated().map { index, piece in
+                switch piece {
+                case let .image(image):
+                    .image(image)
+                case let .block(block):
+                    Self.renderedBlock(
+                        block,
+                        isComplete: isComplete,
+                        preparesReveal: preparesReveal && (isComplete || index == lastProseIndex),
+                        defaultDisclosureSummary: defaultDisclosureSummary)
+                }
+            }
+            self.images = []
+            self.filePaths = Self.filePaths(in: self.blocks)
+            return
+        }
         let streaming = streamingSegments?(processed.cleaned)
         let segments = streaming?.blocks ?? ChatMarkdownBlockSegmenter.segments(
             markdown: processed.cleaned,
@@ -638,11 +704,12 @@ struct ChatMarkdownRenderSnapshot {
         self.filePaths = Self.filePaths(in: self.blocks)
     }
 
-    init(blocks: [ChatMarkdownRenderedBlock], images: [ChatMarkdownPreprocessor.InlineImage] = []) {
-        self.blocks = blocks
+    init(blocks nestedBlocks: [ChatMarkdownRenderedBlock], images: [ChatMarkdownPreprocessor.InlineImage] = []) {
+        self.blocks = nestedBlocks
         self.images = images
         self.isComplete = true
-        self.filePaths = Self.filePaths(in: blocks)
+        self.placedImages = false
+        self.filePaths = []
     }
 
     private static func renderedBlock(
@@ -730,6 +797,7 @@ struct ChatMarkdownRenderSnapshot {
                 disclosure.summary.filePaths + self.filePaths(in: disclosure.blocks)
             case let .quote(blocks):
                 self.filePaths(in: blocks)
+            case .image: []
             case .code, .math, .thematicBreak:
                 []
             }
@@ -753,6 +821,7 @@ struct ChatMarkdownRenderSnapshot {
 }
 
 enum ChatMarkdownRenderedBlock {
+    case image(ChatMarkdownPreprocessor.InlineImage)
     case prose(ChatMarkdownProse)
     case heading(level: Int, prose: ChatMarkdownProse)
     case code(ChatCodeBlock)
@@ -1263,7 +1332,7 @@ struct ChatInlineCodeRenderer: TextRenderer {
         context: inout GraphicsContext,
         opacity: (SwiftUI.Text.Layout.Run) -> Double = { _ in 1 })
     {
-        let fill = OpenClawChatTheme.assistantBubble
+        let fill = OpenClawChatTheme.contentBlock
         for line in layout {
             let lineBounds = line.typographicBounds.rect
             for run in line {

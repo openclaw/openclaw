@@ -24,7 +24,6 @@ type NodeWorkerHostClientId =
   | typeof GATEWAY_CLIENT_IDS.NODE_HOST
   | typeof GATEWAY_CLIENT_IDS.MACOS_APP;
 
-/** Both first-party hosts run the shared node runtime without changing client identity. */
 export function isNodeWorkerHostClientId(
   clientId: string | undefined,
 ): clientId is NodeWorkerHostClientId {
@@ -96,7 +95,6 @@ export function createNodeRunnerStatePublisher(
   getNode: (nodeId: string) => NodeRunnerRegistrySession | undefined,
   runnerInventoryByConn: ReadonlyMap<string, NodeRunnerInventoryRecord>,
 ) {
-  // Availability is an edge over the last published proof, not an inventory mutation alias.
   const availableNodeIds = new Set<string>();
   const observers = new Map<string, Set<() => void>>();
   let listener = (_nodeId: string, _change: NodeRunnerStateChange) => {};
@@ -144,7 +142,6 @@ export function createNodeRunnerStatePublisher(
 
 export type NodeRunnerStatePublisher = ReturnType<typeof createNodeRunnerStatePublisher>;
 
-/** Availability wakes admission; only a freshly read pairing-bound proof completes the wait. */
 export async function waitForNodeRunnerAvailability(
   publisher: NodeRunnerStatePublisher,
   transport: {
@@ -184,7 +181,6 @@ export async function waitForNodeRunnerAvailability(
   }
 }
 
-/** Project current connection facts without pairing reads, publications, or execution admission. */
 export function collectNodeRunnerCatalogState(params: {
   connectedNodes: ReadonlyArray<
     Pick<NodeRunnerRegistrySession, "nodeId" | "connId" | "pairingGeneration">
@@ -263,7 +259,6 @@ export function resolveNodeWorkerSupervisorProof(
     : undefined;
 }
 
-// Synchronous registry reads borrow admitted facts; only escaping proofs need a snapshot.
 function resolveNodeWorkerSupervisorState(
   node: NodeRunnerRegistrySession,
   runnerInventoryByConn: ReadonlyMap<string, NodeRunnerInventoryRecord>,

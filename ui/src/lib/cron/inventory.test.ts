@@ -321,7 +321,6 @@ it("ignores unrelated run churn and keeps known runtime facts without rereads", 
   expect(finished?.runningAtMs).toBeUndefined();
   expect(finished?.lastRunStatus).toBe("ok");
   expect(finished?.lastDeliveryError).toBe("Destination unavailable");
-  // The manual request finished, but its condition did not fire another payload run.
   receiveCronInventoryEvent(client, {
     type: "event",
     event: "cron",

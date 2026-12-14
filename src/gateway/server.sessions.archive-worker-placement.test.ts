@@ -99,7 +99,6 @@ const waitForPhase = (phase: Promise<unknown>, archive: Promise<unknown>) =>
   ]);
 
 afterEach(async () => {
-  // Join gated requests even when a runner timeout leaves the test body suspended.
   for (const cleanup of pendingArchiveCleanups) {
     await cleanup();
   }
@@ -217,7 +216,6 @@ test.each([false, true])(
       await release.promise;
       return await destroy(environmentId);
     });
-    // Keep the runtime read in flight through our own cleanup publication.
     const reclaimed = createDeferredCore();
     const reclaim = harness.service.reclaim.bind(harness.service);
     vi.spyOn(harness.service, "reclaim").mockImplementation(async (...args) => {

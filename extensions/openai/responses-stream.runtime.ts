@@ -118,7 +118,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
               classifyOpenAIBaseUrl(model.baseUrl) === "chatgpt")
           )
         ) {
-          // Standard is the session default, including routes without Daybreak support.
           if (cyber === "standard") {
             return underlying(model, context, options);
           }
@@ -135,7 +134,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
               if (!request) {
                 throw new Error("OpenAI access programs require a Responses request object.");
               }
-              // Program selection and speed are independent; neither grants account access.
               return { ...request, access_programs: cyber === undefined ? {} : { cyber } };
             },
             undefined,
@@ -154,9 +152,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
         transport: "sse",
       },
       streamFn: (model, context, options) => {
-        // Required by the OSS preview; remove when OpenAI retires this header.
-        // Shared provider policy can enable item references. This grant requires
-        // complete-context replay before request payload transforms run.
         const sharingOptions: SimpleStreamOptions & { replayResponsesItemIds: false } = {
           ...options,
           headers: mergeTransportHeaders(options?.headers, {
@@ -167,7 +162,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
           onPayload: wrapProviderPayloadHook(
             options?.onPayload,
             (payload, transformed) => {
-              // Scoped credential policy wins after caller and provider transforms.
               const request = asOptionalRecord(transformed ?? payload);
               if (!request) {
                 throw new Error("ChatGPT token sharing requires a Responses request object.");
@@ -182,7 +176,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
                 );
               }
               request.store = false;
-              // Direct SIWC rejects these API request controls, including the model's default token cap.
               for (const field of [
                 "context_management",
                 "metadata",
@@ -199,10 +192,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
             true,
           ),
         };
-        // SIWC runs on the Platform route, where the transport's session_id affinity
-        // header is off by default and the catalog guard drops a configured opt-in. The
-        // subscription backend keys its prompt cache on that header, so opt this route in;
-        // the transport still honours caller headers and cache-disabled turns.
         const sharingModel =
           model.compat && "sendSessionIdHeader" in model.compat
             ? model

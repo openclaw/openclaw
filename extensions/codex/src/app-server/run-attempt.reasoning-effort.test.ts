@@ -32,22 +32,17 @@ beforeAll(() => {
     (total, worker) => total + worker.started,
     0,
   );
-  // The scan pool is shared across cases; verify its file owner after all fixture cleanup.
   return async () => {
     try {
-      // A cold tsx transform starts esbuild's process-wide worker. stop() requests
-      // termination but does not await native exit; join only the work it starts.
       using terminate = vi.spyOn(Worker.prototype, "terminate");
       await stopEsbuild();
       await Promise.all(terminate.mock.results.map(({ value }) => value));
       await setImmediate();
-      // Unlike process.on("worker"), this includes children of the retained-worker supervisor.
       const { workerLifecycle } = getTrackedWorkerLifecycleSnapshot();
       expect(workerLifecycle.reduce((total, worker) => total + worker.started, 0)).toBeGreaterThan(
         startedBefore,
       );
       const liveWorkers = workerLifecycle.filter(({ script, started, retired }) => {
-        // The default native supervisor belongs to the process; its children belong to the fixture.
         if (script === "worker-native-lifecycle.worker.js") {
           return false;
         }

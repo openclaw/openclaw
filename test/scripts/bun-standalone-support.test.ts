@@ -25,6 +25,10 @@ import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const configuredBun = process.env.OPENCLAW_BUN_PATH?.trim();
+const bunCommand = configuredBun || "bun";
+const hasBun =
+  Boolean(configuredBun) || spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
 
 function fixture(failSupport = false) {
   const root = tempDirs.make("standalone-support-");
@@ -173,6 +177,7 @@ describe("matched standalone support artifacts", () => {
         target: "bun",
         splitting: true,
         format: "esm",
+        packages: "external",
         external: ["external-package"],
         compile: {
           outfile: path.join(input.outputRoot, "openclaw"),
@@ -199,6 +204,29 @@ describe("matched standalone support artifacts", () => {
       );
       expect(supportOptions.compile.allowCodeFromDisk).toBeUndefined();
       expect(fs.existsSync(path.join(input.outputRoot, "compile-standalone.mjs"))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || !hasBun)(
+    "keeps packages above the staging directory out of the executable",
+    async () => {
+      const input = fixture();
+      const tool = path.join(input.root, "node_modules/dev-tool");
+      fs.mkdirSync(tool, { recursive: true });
+      fs.writeFileSync(path.join(tool, "package.json"), '{"name":"dev-tool","main":"index.js"}');
+      fs.writeFileSync(path.join(tool, "index.js"), 'module.exports = "FROM_CHECKOUT";\n');
+      fs.appendFileSync(input.mainEntry, 'await import("dev-tool").catch(() => {});\n');
+      await compileStandaloneArtifacts(
+        compileOptions(input, {
+          bunExecutable: bunCommand,
+          mode: "jit",
+          compileFlags: [],
+          supportDestination: undefined,
+        }),
+      );
+      const executable = fs.readFileSync(path.join(input.outputRoot, "openclaw"));
+      expect(executable.includes("dev-tool")).toBe(true);
+      expect(executable.includes("FROM_CHECKOUT")).toBe(false);
     },
   );
 
@@ -231,6 +259,7 @@ describe("matched standalone support artifacts", () => {
         target: "bun",
         splitting: true,
         format: "esm",
+        packages: "external",
         external: ["external-package"],
         compile: {
           outfile: path.join(input.outputRoot, "openclaw"),
@@ -314,11 +343,6 @@ describe("matched standalone support artifacts", () => {
     const entry = "dist/extensions/demo/state-operation-api.js";
     const entries = { [entry]: "/$bunfs/root/runtime/" + entry };
     const adapter = createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths: entries, parse });
-    const record = {
-      origin: "bundled",
-      rootDir: path.join(runtimeRoot, "dist/extensions/demo"),
-      source: "state-operation-api.js",
-    };
     const result = spawnSync(
       process.execPath,
       [
@@ -336,11 +360,7 @@ globalThis.__openclawStandaloneCreateRequire = () => (target) => {
   required.push(target);
   return { selected: target };
 };
-globalThis.__openclawStandaloneBuildInfo = { build: { id: "image-a" } };
 ${adapter.bootstrap}
-globalThis.__openclawStandaloneBuildInfo = { build: { id: "image-b" } };
-const record = ${JSON.stringify(record)};
-const fingerprint = globalThis.__openclawStandaloneFingerprintArtifact;
 const filename = path.join(root, ${JSON.stringify(entry)});
 const fallback = (...args) => ({ fallback: args });
 const capture = globalThis.__openclawStandaloneCaptureOperationArtifact;
@@ -352,7 +372,6 @@ artifact.dispose();
 let disposedError;
 try { artifact.resolve(filename); } catch (error) { disposedError = error.message; }
 console.log(JSON.stringify({
-  fingerprints: [fingerprint(record), fingerprint({ ...record, sourcePreferred: true })],
   loaded,
   required,
   beforeDispose,
@@ -368,10 +387,6 @@ console.log(JSON.stringify({
     );
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
-      fingerprints: [
-        'image-a:["dist/extensions/demo","dist/extensions/demo/state-operation-api.js"]',
-        null,
-      ],
       loaded: { moduleExport: { selected: entries[entry] } },
       required: [entries[entry]],
       beforeDispose: [path.join(runtimeRoot, "dist"), true, path.join(runtimeRoot, entry)],

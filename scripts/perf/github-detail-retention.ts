@@ -1,11 +1,3 @@
-/**
- * Synthetic GitHub reader retention through the plugin API. No network or credentials.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/github-detail-retention.ts [baseline-detail.ts]
- * Freeze a baseline with git show BASE:extensions/github/src/detail.ts > baseline-detail.ts.
- * Run five serial A/B pairs plus A/A. Accept identical documents/request counts,
- * collection of complete-document raw responses, and lower post-GC retained heap.
- * ETags are absent to isolate the document cache from the separate bounded ETag cache.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -87,7 +79,6 @@ const metrics = {
 };
 await collect();
 const afterHeap = process.memoryUsage().heapUsed;
-// Observe freshly parsed response objects outside the timing/allocation interval.
 const parse = JSON.parse;
 JSON.parse = (text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
   const value: unknown = parse(text, reviver);

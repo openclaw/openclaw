@@ -1,14 +1,3 @@
-/**
- * Focused built-Gateway process publication proof, not a ten-minute stress campaign.
- * Run base and candidate sequentially with fresh output directories:
- * node --import ./scripts/tsx.mjs scripts/perf/process-change-gateway-measure.ts
- *   --entry /built/revision/dist/entry.js --output "$PWD/.local/process-change-base"
- * Seeds 10,800 sessions / 40 configured plugins, connects 70 clients, and runs
- * 21 mock-provider agent turns that start real background execs through burst, quiet,
- * resume, and exit. --sessions 100 selects setup smoke; full evidence uses 10,800.
- * The output directory needs trusted ancestors for the runtime's temp workspace.
- * Use matching source/build artifacts; this seeds current state, not an upgrade.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";

@@ -1,5 +1,3 @@
-// Shared mocks and harness for the non-interactive gateway onboarding suites.
-// vi.mock calls live here so sibling suites share one config-write/daemon/health surface.
 import fs from "node:fs/promises";
 import { afterAll, afterEach, beforeAll, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -53,7 +51,6 @@ const gatewayServiceMock = vi.hoisted(() => ({
 const readLastGatewayErrorLineMock = vi.hoisted(() =>
   vi.fn(async () => "Gateway failed to start: required secrets are unavailable."),
 );
-/** Suites swap reachability behavior per test; the hoisted mock factory reads the current value. */
 export const gatewayReachableState: { mock: WaitForGatewayReachableMock } = { mock: undefined };
 
 vi.mock("../config/io.js", async (importOriginal) => ({
@@ -104,7 +101,6 @@ vi.mock("../config/config.js", async (importActual) => {
       return committedConfigFiles.write(nextConfig, resolveTestConfigPath());
     },
     resolveConfigWriteAfterWrite: actual.resolveConfigWriteAfterWrite,
-    // Keep the operator's port and profile out of these synthetic config snapshots.
     resolveGatewayPort: (cfg: OpenClawConfig) => actual.resolveGatewayPort(cfg, {}),
     transformConfigFileWithRetry: async (
       params: Parameters<typeof import("../config/config.js").transformConfigFileWithRetry>[0],
@@ -163,7 +159,6 @@ async function loadGatewayOnboardModules(): Promise<void> {
   ({ runNonInteractiveSetup } = await import("./onboard-non-interactive.js"));
 }
 
-/** Owns one onboarding suite's temporary home and shared module setup. */
 export function useGatewayOnboardTestHarness(prefix: string) {
   let envSnapshot: ReturnType<typeof prepareOnboardGatewayTestEnv>;
   let tempHome: string | undefined;
@@ -190,7 +185,6 @@ export const getPseudoPort = (base: number): number => base + (process.pid % 100
 
 export const gatewayOnboardRuntime = createThrowingRuntime();
 
-// vi.hoisted values cannot be exported at their declaration; re-export them here.
 export {
   gatewayServiceMock,
   healthCommandMock,

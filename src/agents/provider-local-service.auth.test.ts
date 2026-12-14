@@ -150,7 +150,6 @@ describe("local service credential authority", () => {
         const track = localServiceProcess.trackLocalServiceProcess;
         vi.spyOn(localServiceProcess, "trackLocalServiceProcess").mockImplementation((child) => {
           const owned = track(child);
-          // Revoke synchronously before readiness dispatch, not in the child notification.
           state.current = false;
           return owned;
         });

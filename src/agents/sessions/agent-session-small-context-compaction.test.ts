@@ -253,7 +253,6 @@ describe("AgentSession small-context compaction", () => {
   });
 
   it("fits the summary request to a recovery window smaller than the catalog window", async () => {
-    // The catalog advertises 128k; overflow recovery learned the endpoint serves 8k.
     const model = { ...testModel, contextWindow: 128_000, maxTokens: 1_024 };
     const servingWindow = 8_000;
     const settingsManager = smallSettings();
@@ -289,7 +288,6 @@ describe("AgentSession small-context compaction", () => {
       1,
     );
     expect(requestChars.length).toBeGreaterThan(0);
-    // About four characters per token: every summary request fits the serving window.
     for (const chars of requestChars) {
       expect(chars / 4).toBeLessThan(servingWindow);
     }
@@ -357,7 +355,6 @@ describe("AgentSession small-context compaction", () => {
 
     const result = await session.compact();
 
-    // The human messages total about 22k tokens; the stored summary still fits the window.
     expect(result.summary).toContain("Ask 19.");
     expect(result.summary.length / 4).toBeLessThan(model.contextWindow - 1_024);
   });

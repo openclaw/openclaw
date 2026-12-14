@@ -82,7 +82,6 @@ async function requesterFixture(runId: string, childId: string) {
   };
 }
 
-/** Failure scenarios share the parent suite's runtime mocks and per-case reset. */
 export function registerRunEntryFailureTests(state: {
   runWithModelFallback: Mock;
   finalizedAttempts: string[];
@@ -139,7 +138,6 @@ export function registerRunEntryFailureTests(state: {
             const result = await withLocalSessionPlacementTurnSettlement(
               identity,
               async () => {
-                // CLI session persistence asks for this decision before releasing placement.
                 expect(options.classifyResult(candidate)).toBeNull();
                 expect(child.requesterTurnRunId).toBe(identity.runId);
                 return candidate;
@@ -271,7 +269,6 @@ export function registerRunEntryFailureTests(state: {
   it("does not replay a thrown channel-delivery attempt that already delivered its reply (#113788)", async () => {
     const failure = new Error("insufficient quota");
     state.runWithModelFallback.mockImplementationOnce(async (params: FallbackRunnerParams) => {
-      // Thrown attempts bypass classification; the error backstop must block replay.
       await expect(
         params.run(params.provider, params.model, initialAttemptOptions(params)),
       ).rejects.toBe(failure);

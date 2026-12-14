@@ -17,7 +17,6 @@ type TemplateCronCreatorCapture = CronAddOptions & {
   disposeOperatorSource?: () => void;
 };
 
-/** Both transports use the ordinary scheduler owner, with the same declaration and commit guards. */
 export function createTemplateCronGateway(
   cron: Pick<
     CronServiceContract,

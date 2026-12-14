@@ -15,7 +15,6 @@ import { isToolResultError } from "../tool-result-error.js";
 import { resolveProviderRefusal } from "./run/provider-refusal.js";
 import { recordEmbeddedToolReceipt } from "./tool-send-receipts.js";
 
-/** Tool-result bookkeeping; session compaction itself is owned by the session, not an extension. */
 export function buildEmbeddedExtensionFactories(params: {
   sessionManager: SessionManager;
   agentId?: string;
@@ -26,13 +25,11 @@ export function buildEmbeddedExtensionFactories(params: {
 }): ExtensionFactory[] {
   const factories: ExtensionFactory[] = [];
   const { agentId, sessionKey, runId, sessionManager } = params;
-  // Snapshot the prepared session once; tool results must never rediscover
-  // mutable session identity after a later turn has started.
-  const sessionId = params.sessionId ?? sessionManager.getSessionId?.();
+  const capturedSessionId = params.sessionId ?? sessionManager.getSessionId?.();
   const applyToolResultMiddleware = createAgentToolResultMiddlewareApplier({
     runtime: "openclaw",
     ...(agentId ? { agentId } : {}),
-    ...(sessionId ? { sessionId } : {}),
+    ...(capturedSessionId ? { sessionId: capturedSessionId } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     ...(runId ? { runId } : {}),
   });
@@ -56,7 +53,6 @@ export function buildEmbeddedExtensionFactories(params: {
         if (reportBlock?.type !== "text" || report === undefined) {
           return undefined;
         }
-        // One canonical report: don't leave draft counts alongside confirmed progress.
         const content: typeof message.content = [];
         for (const part of message.content) {
           if (part === reportBlock) {
@@ -86,7 +82,6 @@ export function buildEmbeddedExtensionFactories(params: {
         details: event.details,
       };
       if (eventToolCallId) {
-        // Delivery evidence stays private so middleware may fully replace result details.
         recordEmbeddedToolReceipt(
           sessionManager,
           eventToolCallId,
@@ -123,7 +118,6 @@ export function buildEmbeddedExtensionFactories(params: {
           isError,
         });
       }
-      // No middleware ran, so classification alone must not rewrite the tool's outcome.
       if (update === undefined && isError === event.isError) {
         return undefined;
       }

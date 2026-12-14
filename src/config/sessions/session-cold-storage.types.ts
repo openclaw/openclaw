@@ -35,6 +35,7 @@ export type SessionColdSource = {
 };
 
 export type SessionColdBatchOptions = SessionColdSource & {
+  signal?: AbortSignal;
   databaseOptions: OpenClawAgentDatabaseOptions;
   ownerStorePath: string;
   beforeMs: number;

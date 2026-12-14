@@ -9,7 +9,6 @@ export async function repairCanonicalSessionKeys(params: Parameters<typeof repai
   if (!params.apply) {
     return repairSessionKeys(params);
   }
-  // Match Doctor's offline owner; runtime admission must not inspect partly repaired rows.
   const { withDoctorSqliteMaintenanceLock } = await import("./doctor-sqlite-maintenance-lock.js");
   return withDoctorSqliteMaintenanceLock({
     env: params.env,

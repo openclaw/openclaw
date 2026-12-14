@@ -133,7 +133,6 @@ it("repairs a planned bundled owner omitted by a partial index after acquiring f
   const fullIndex = withPluginCache(createPluginCache(), () =>
     loadInstalledPluginIndex({ config, env }),
   );
-  // Older Doctor initialization persisted a projection with otherwise current metadata.
   await writePersistedInstalledPluginIndex(
     {
       ...fullIndex,
@@ -263,7 +262,6 @@ it.each([
     closeOpenClawStateDatabaseForTest();
     clearPluginDoctorContractRegistryCache();
     if (inventory === "staging-unavailable") {
-      // Invalidate an ordinary read before testing artifact-preserving discovery.
       expect(
         await readPluginDoctorContracts({
           config: cfg,
@@ -286,7 +284,6 @@ it.each([
           receipt.id === "config-machine-state" &&
           receipt.outcome !== "refused"
         ) {
-          // Fail discovery snapshots only after prerequisite schema preparation.
           vi.stubEnv("XDG_CACHE_HOME", unavailableCacheRoot);
           env.XDG_CACHE_HOME = unavailableCacheRoot;
           stagingFaultArmed = true;
@@ -308,7 +305,6 @@ it.each([
     }
     if (inventory !== "readable") {
       const blocker = result.stepReceipts.findIndex((receipt) => receipt.outcome === "refused");
-      // Agent history now needs the artifact-preserving snapshot before plugin inventory does.
       expect(result.stepReceipts[blocker]).toMatchObject({
         id: inventory === "staging-unavailable" ? "agent-migration-targets" : "plugin-doctor-state",
         refusal: {
@@ -336,7 +332,6 @@ it.each([
       return;
     }
     expect(result.warnings).toEqual([]);
-    // A later Doctor invocation must still plan the unconsumed handoff from live state.
     const repeated = await autoMigrateLegacyState(params);
     expect(repeated.postSessionPluginMigration).toEqual(result.postSessionPluginMigration);
     expect(repeated.stepReceipts.length).toBeGreaterThan(0);

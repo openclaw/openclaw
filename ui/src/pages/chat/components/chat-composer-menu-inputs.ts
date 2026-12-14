@@ -29,7 +29,6 @@ export function labelsForMcpTools(
     for (const label of labels.values()) {
       counts.set(label, (counts.get(label) ?? 0) + 1);
     }
-    // A raw fallback can collide with another friendly label, so resolve that chain too.
     for (const [name, label] of labels) {
       if (label !== name && (counts.get(label) ?? 0) > 1) {
         labels.set(name, name);
@@ -49,7 +48,6 @@ export const isToolDenied = (
       false)
     : tool.deniedBySession === true;
 
-/** Snapshot rendered values, not mutable DTO identities or action callbacks. */
 export function menuRenderInputs(
   menu: ChatComposerPlusMenuContentProps,
   view: ChatComposerPlusMenuView,

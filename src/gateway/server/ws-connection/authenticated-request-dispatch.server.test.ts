@@ -333,7 +333,6 @@ describe("authenticated WebSocket request trace dispatch", () => {
     );
     try {
       await bothObserved.promise;
-      // Pending starts cannot borrow the caller's parent admission.
       expect(getActiveGatewayRootWorkCount()).toBe(3);
     } finally {
       gate.release();

@@ -421,7 +421,6 @@ describe("sidebar attention refresh ownership", () => {
     wrap(issues(element, "panel__list")!);
     expect(document.activeElement).toBe(first);
 
-    // Escape closes the open header menu alone and leaves focus on its trigger.
     first.click();
     await waitForFast(() => expect(first.getAttribute("aria-expanded")).toBe("true"));
     first.dispatchEvent(
@@ -441,7 +440,6 @@ describe("sidebar attention refresh ownership", () => {
         : null;
       await openPanel(element, trigger);
 
-      // jsdom can focus the frame but does not emit the browsing-context blur.
       frame?.focus();
       window.dispatchEvent(new Event("blur"));
       flush();

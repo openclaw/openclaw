@@ -32,7 +32,6 @@ type ApprovalPageView = {
   resolveApproval: (decision: ApprovalDecision) => Promise<void>;
 };
 
-/** Exec requests always read as a warning; a plugin names its own severity. */
 export function approvalSeverity(presentation?: ApprovalPresentation) {
   const raw = presentation?.kind === "plugin" ? presentation.severity?.trim().toLowerCase() : null;
   return presentation?.kind === "exec" || raw === "warning" || raw === "warn"
@@ -258,7 +257,7 @@ export function ApprovalContent(props: {
           ]}
           aria-hidden="true"
         />
-        {/* The dot's hue is the only visible severity signal, so assistive tech gets the word. */}
+        {}
         <Show when={pending() && pluginPresentation()}>
           {(value) => (
             <span class="sr-only">{t(SEVERITY_LABEL_KEYS[approvalSeverity(value())])} </span>

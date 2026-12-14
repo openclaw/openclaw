@@ -1,4 +1,3 @@
-// Scans plugin manifest metadata without importing runtime entrypoints.
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as normalizeTrimmedString } from "@openclaw/normalization-core/string-coerce";
@@ -21,8 +20,6 @@ import {
 } from "./plugin-cache-files.js";
 import { registerPluginMetadataSnapshotReaders } from "./plugin-metadata-snapshot-readers.js";
 
-// Plugin manifest files are small metadata descriptors. Bound reads to prevent
-// a corrupted or hostile manifest from exhausting memory during metadata scan.
 const PLUGIN_MANIFEST_METADATA_MAX_BYTES = 256 * 1024;
 
 const log = createSubsystemLogger("plugins/manifest-metadata-scan");
@@ -175,7 +172,6 @@ function uniqueCandidateDirs(candidates: CandidateDir[]): CandidateDir[] {
   );
 }
 
-/** Lists plugin manifest metadata from installed, bundled, and global plugin roots. */
 export function listOpenClawPluginManifestMetadata(
   env: NodeJS.ProcessEnv = process.env,
 ): PluginManifestMetadataRecord[] {

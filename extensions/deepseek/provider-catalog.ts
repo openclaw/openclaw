@@ -11,7 +11,6 @@ export function buildDeepSeekProvider(
     models: defaults
       ? DEEPSEEK_MODEL_CATALOG.map((model) => {
           const captured = defaults.models.find((entry) => entry.id === model.id);
-          // Preserve the host's captured origin while standalone rows stay plain values.
           return captured ? { ...model, compat: { ...model.compat, ...captured.compat } } : model;
         })
       : DEEPSEEK_MODEL_CATALOG,

@@ -8,6 +8,7 @@ import { activateWorkshopPluginForTest } from "../skills/test-support/workshop-p
 import { prepareAgentMemoryPrompt } from "./memory-prompt-prepare.js";
 import { resolveOwnerPromptNumbers } from "./owner-display.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "./prompt-surface.js";
+import * as contextFiles from "./system-prompt-context-files.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
@@ -44,6 +45,30 @@ function expectPromptCase(
 }
 
 describe("buildAgentSystemPrompt", () => {
+  it("rerenders evicted large prefixes while keeping the newest warm", () => {
+    const params = (label: string) => ({
+      contextFiles: [{ path: "AGENTS.md", content: `${label}${"x".repeat(1_200_000)}` }],
+    });
+    const oldest = params("oldest");
+    const newest = params("newest");
+    const oldestPrompt = renderPrompt(oldest);
+    const newestPrompt = renderPrompt(newest);
+
+    const renderContext = vi.spyOn(contextFiles, "buildProjectContextSection");
+    try {
+      const cached = renderPrompt(newest);
+      const hotRenders = renderContext.mock.calls.length;
+      const reread = renderPrompt(oldest);
+      const oldRenders = renderContext.mock.calls.length - hotRenders;
+
+      expect(cached).toBe(newestPrompt);
+      expect(hotRenders).toBe(0);
+      expect(reread).toBe(oldestPrompt);
+      expect(oldRenders).toBe(1);
+    } finally {
+      renderContext.mockRestore();
+    }
+  });
   it.each<Partial<PromptParams>>([
     {},
     { promptMode: "minimal", promptSurface: "subagent" },
@@ -415,7 +440,6 @@ describe("buildAgentSystemPrompt", () => {
     ],
   ])("%s", expectPromptCase);
   it("preserves Workshop guidance for deferred Code Mode tools", async () => {
-    // The skill-workshop plugin registers the Workshop section as its tool's prompt guidance.
     onTestFinished((await activateWorkshopPluginForTest()).reset);
     const deferred = { toolNames: ["exec", "wait"], capabilityToolNames: ["skill_workshop"] };
     expect(renderPrompt({ ...deferred, codeModeActive: true, promptMode: "minimal" })).toContain(
@@ -600,8 +624,12 @@ describe("buildAgentSystemPrompt", () => {
   it("gates sub-agent orchestration guidance on available tools", () => {
     const msg = renderPrompt({ toolNames: ["message", "sessions_send"] });
     const spawn = renderPrompt({ toolNames: ["sessions_spawn"] });
-    expect(msg).not.toContain("delegate bounded independent work via `sessions_spawn`");
-    expect(spawn).toContain("delegate bounded independent work via `sessions_spawn`");
+    expect(msg).not.toContain(
+      "use `sessions_spawn` only when asked or for independent parallel work",
+    );
+    expect(spawn).toContain(
+      "use `sessions_spawn` only when asked or for independent parallel work",
+    );
   });
 
   it("keeps prefer delegation out of minimal prompts and conditions follow-up guidance", () => {
@@ -950,13 +978,16 @@ describe("system prompt memory and runtime cache boundary", () => {
       },
       { proactiveSubagentOrchestration: true },
       [["## Execution Bias"], ["## Proactive Sub-Agent Orchestration"]],
-      [["## Care", "## Delegation", "Execute work directly by default;"], ["Ultra active"]],
+      [
+        ["## Care", "## Delegation", "Work directly; use `sessions_spawn` only when asked"],
+        ["Ultra active"],
+      ],
       [
         [
           "## Care",
           "## Proactive Sub-Agent Orchestration",
           "Ultra active",
-          "Execute work directly by default;",
+          "Work directly; use `sessions_spawn` only when asked",
         ],
         ["## Delegation"],
       ],

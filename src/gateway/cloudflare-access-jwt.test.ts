@@ -22,7 +22,6 @@ const audience = "gateway-app";
 const email = "operator@example.test";
 const userHeader = "cf-access-authenticated-user-email";
 const assertionHeader = "cf-access-jwt-assertion";
-// Shape of a Cloudflare Access certs response recorded on 2026-11-16, with a test key.
 const jwk = { ...teamKey.publicKey.export({ format: "jwk" }), kid };
 
 function connect(issuer: string) {
@@ -91,7 +90,6 @@ describe("Cloudflare Access signing-key cache", () => {
     [
       "weak-rsa-key",
       () => {
-        // RS256 requires at least 2048-bit keys (RFC 7518 §3.3).
         const weak = generateKeyPairSync("rsa", { modulusLength: 1024 });
         return Response.json({ keys: [{ ...weak.publicKey.export({ format: "jwk" }), kid }] });
       },

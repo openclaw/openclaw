@@ -72,7 +72,6 @@ function expectChildReleased() {
   expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
 }
 
-// Enter a real live parent attempt, as an in-process sessions tool does.
 async function fromParent(
   run: (owner: {
     admittedRunContext: AdmittedRunContext;
@@ -160,7 +159,6 @@ describe("independent placement caller scope", () => {
             ).rejects.toBe(reachedWorkerExecution);
           };
           if (scenario === "closed parent") {
-            // Queue while parent ALS is active, then let its attempt close first.
             queued = ready.then(execute);
           } else {
             await execute();

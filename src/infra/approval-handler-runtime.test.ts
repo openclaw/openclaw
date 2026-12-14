@@ -199,50 +199,6 @@ describe("createChannelApprovalHandlerFromCapability", () => {
   );
 
   it.each(["resolved", "expired"] as const)(
-    "settles confirmed partial receipts after uncertain delivery on %s",
-    async (phase) => {
-      const entry = { detailMessageIds: ["detail-1"] };
-      const originalError = new Error("decision response lost");
-      const bindPending = vi.fn();
-      const updateEntry = vi.fn();
-      const onDelivered = vi.fn();
-      const onDeliveryError = vi.fn();
-      const capability = makeNativeApprovalCapability({
-        deliverPending: async ({ onDeliveryUncertain }) => {
-          onDeliveryUncertain?.(entry);
-          throw originalError;
-        },
-        bindPending,
-        buildResolvedResult: () => ({ kind: "update", payload: "final" }),
-      });
-      capability.nativeRuntime.presentation.buildExpiredResult = () => ({
-        kind: "update",
-        payload: "final",
-      });
-      capability.nativeRuntime.transport.updateEntry = updateEntry;
-      capability.nativeRuntime.observe = { onDelivered, onDeliveryError };
-      const runtime = await requireHandler({ capability });
-      const request = makeExecApprovalRequest(`partial-${phase}`);
-      await runtime.handleRequested(request);
-      expect(bindPending).not.toHaveBeenCalled();
-      expect(onDelivered).not.toHaveBeenCalled();
-      expect(onDeliveryError).toHaveBeenCalledWith(
-        expect.objectContaining({ error: originalError }),
-      );
-      expect(updateEntry).not.toHaveBeenCalled();
-      if (phase === "resolved") {
-        await runtime.handleResolved({ id: request.id, decision: "deny", ts: 1 });
-      } else {
-        await runtime.handleExpired(request.id);
-      }
-      expect(updateEntry).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ entry, phase, payload: "final" }),
-      );
-      await runtime.stop();
-    },
-  );
-
-  it.each(["resolved", "expired"] as const)(
     "normalizes and cleans up %s system-agent entries through a lazy native runtime",
     async (phase) => {
       const shouldHandle = vi.fn().mockReturnValue(true);

@@ -57,8 +57,6 @@ export async function resolveWorkerToolAuthority(params: {
         inheritRuntimeToolAllowlist: true,
       });
       if (capabilityProfile.policy.delegatedToolPolicy) {
-        // Worker-local tools do not carry the Gateway’s live delegation authority.
-        // This gate also covers dispatch of existing sessions and required placement.
         throw new Error(
           "Worker execution cannot enforce a delegated tool grant. Run this session locally.",
         );
@@ -103,7 +101,6 @@ export async function resolveWorkerToolAuthority(params: {
           modelId: params.modelRef.model,
         }),
       });
-      // Node/sandbox execution remains outside the worker-local exec transport.
       const execUnavailable = defaults.effectiveHost !== "gateway";
       const { effectiveHost: host, security, node: configuredNode } = defaults;
       const node = configuredNode?.trim();

@@ -49,13 +49,8 @@ import {
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
 import { enrichSlackWebApiError } from "./errors.js";
 import { chunkSlackMrkdwnText, markdownToSlackMrkdwnChunks } from "./format.js";
-import {
-  SLACK_EDIT_TEXT_MAX_BYTES,
-  SLACK_MESSAGE_TEXT_HARD_LIMIT,
-  SLACK_TEXT_LIMIT,
-} from "./limits.js";
+import { SLACK_EDIT_TEXT_MAX_BYTES, SLACK_TEXT_LIMIT } from "./limits.js";
 import type { SlackEventScope } from "./monitor/event-scope.js";
-import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 import { isSlackInvalidBlocksError } from "./native-data-blocks.js";
 import { buildSlackNativeDataDeliveryPlan } from "./native-data-fallback.js";
 import {
@@ -95,7 +90,6 @@ export type SlackSendIdentity = SlackPostMessageIdentity;
 
 type SlackResolvedDelivery = Readonly<{
   client: WebClient;
-  /** Request-free identity for preserving the shared per-credential DM cache. */
   dmCacheOwner?: WebClient;
   credential: string;
   identity?: SlackSendIdentity;
@@ -122,19 +116,12 @@ type SlackSendOpts = {
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   client?: WebClient;
-  /** Monitor-private listener context validated from the active event. */
   eventScope?: SlackEventScope;
-  /** Monitor-private delivery limits already resolved for the active listener. */
   textLimit?: number;
-  /** Slack-private marker for text that is already safe mrkdwn and must not be parsed again. */
   textIsSlackMrkdwn?: boolean;
-  /** Slack-private literal fallback text; disables mrkdwn parsing. */
   textIsSlackPlainText?: boolean;
-  /** Native literal display, including explicit mention tokens and disabled unfurls. */
   literalText?: boolean;
-  /** Producer-owned placement of authored text after final block compilation. */
   authoredTextPlacement?: SlackAuthoredTextPlacement;
-  /** Slack-private authored text outside blocks; enables ordered plain accessibility text. */
   nativeDataFallbackBaseText?: string;
   mediaMaxBytes?: number;
   threadTs?: string;
@@ -142,13 +129,9 @@ type SlackSendOpts = {
   identity?: SlackSendIdentity;
   blocks?: (Block | KnownBlock)[];
   metadata?: MessageMetadata;
-  /** Opaque durable intent id used to reconcile ambiguous platform outcomes. */
   deliveryQueueId?: string;
-  /** Refresh durable timing after the per-target queue and before Slack API work. */
   onPlatformSendDispatch?: () => Promise<void>;
-  /** Caller-owned currentness checked at every Slack request boundary. */
   assertDirectAdapterHandoff?: () => void;
-  /** Persist each concrete platform send before any later chunk can fail. */
   onDeliveryResult?: (result: SlackSendResult) => Promise<void> | void;
 };
 
@@ -368,11 +351,6 @@ async function resolveChannelId(
   recipient: SlackRecipient,
   params: { accountId?: string; token: string; dmCacheOwner?: WebClient },
 ): Promise<string> {
-  // Bare Slack user IDs are classified as user recipients by target parsing.
-  // chat.postMessage tolerates user IDs directly, but
-  // files.uploadV2 → completeUploadExternal validates channel_id against
-  // ^[CGDZ][A-Z0-9]{8,}$ and rejects user IDs. Resolve them via
-  // conversations.open only for paths that require the concrete DM channel ID.
   if (recipient.kind !== "user") {
     return recipient.id;
   }
@@ -415,8 +393,6 @@ function createSlackDeliveryMetadataId(queueId?: string): string | undefined {
   if (!normalized) {
     return undefined;
   }
-  // Slack metadata is visible to workspace apps and members. Keep the durable
-  // store key inside OpenClaw while retaining a stable provider-side marker.
   return createHash("sha256").update(normalized).digest("base64url");
 }
 
@@ -612,7 +588,6 @@ async function scanSlackConversationForDelivery(params: {
       deliveryParts.set(match.partIndex, match);
     }
     if (expectedPartCount !== undefined && deliveryParts.size === expectedPartCount) {
-      // Matching counts cover every validated index in [0, expectedPartCount).
       const completeParts = [...deliveryParts.values()].toSorted(
         (a, b) => a.partIndex - b.partIndex,
       );
@@ -637,8 +612,6 @@ async function scanSlackConversationForDelivery(params: {
       if (response.has_more === true) {
         break;
       }
-      // Marker absence cannot prove that Slack never committed the request: a
-      // delayed, deleted, or visibility-filtered message would make replay duplicate it.
       return {
         reconciliation: unresolvedSlackDelivery(
           deliveryParts.size > 0
@@ -716,8 +689,6 @@ export async function reconcileSlackUnknownSend(
   const oldest = formatSlackTimestampFromMs(
     searchStartedAt - SLACK_RECONCILE_LOOKBACK_MS - SLACK_RECONCILE_CLOCK_SKEW_MS,
   );
-  // Slack message timestamps use provider time. Bound the scan near the local
-  // attempt while leaving a generous skew budget between the two clocks.
   const latest = formatSlackTimestampFromMs(searchStartedAt + SLACK_RECONCILE_CLOCK_SKEW_MS);
 
   try {
@@ -808,8 +779,6 @@ export async function sendMessageSlack(
       if (opts.replyBroadcast && opts.mediaUrl) {
         throw new Error("Slack replyBroadcast is only supported for text or block thread replies.");
       }
-      // Durable signatures bind the concrete provider channel, so user-targeted
-      // sends must resolve U... to the resulting D... conversation first.
       const directUserPostChannelId =
         !opts.deliveryQueueId && recipient.kind === "user" && !opts.mediaUrl && !opts.threadTs
           ? recipient.id
@@ -864,9 +833,7 @@ export async function sendMessageSlack(
       const usesOrderedBlockAccessibility = Boolean(
         blocks && (hasNativeData || opts.authoredTextPlacement !== undefined),
       );
-      // Slack may auto-split over-limit text while returning only one timestamp.
-      // Plan explicit chunks so every delivered part remains in the receipt.
-      let orderedBlockDeliveryPlan =
+      const orderedBlockDeliveryPlan =
         blocks && usesOrderedBlockAccessibility
           ? buildSlackNativeDataDeliveryPlan({
               baseText: nativeDataFallbackBase,
@@ -874,23 +841,6 @@ export async function sendMessageSlack(
               textLimit: textChunkLimit,
             })
           : undefined;
-      if (blocks && opts.literalText && authoredTextPlacement === "blocks" && !hasNativeData) {
-        // The producer owns the complete accessibility text. Reconstructing it
-        // from Block Kit sections can insert whitespace inside an exact command.
-        const chunks = chunkTextForOutbound(trimmedMessage, textChunkLimit, {
-          preserveWhitespace: true,
-        });
-        orderedBlockDeliveryPlan = {
-          accessibilityText: trimmedMessage,
-          skipOriginalBlocks:
-            escapeSlackMrkdwn(trimmedMessage).length > SLACK_MESSAGE_TEXT_HARD_LIMIT,
-          fallbackMessages: chunks.map((text, index) =>
-            index === chunks.length - 1
-              ? { text, blocks, mrkdwn: false as const }
-              : { text, mrkdwn: false as const },
-          ),
-        };
-      }
       let pendingBlockFallback = orderedBlockDeliveryPlan?.skipOriginalBlocks
         ? orderedBlockDeliveryPlan
         : undefined;
@@ -936,8 +886,6 @@ export async function sendMessageSlack(
       }
       if (blocks) {
         if (pendingBlockFallback) {
-          // A truncated top-level fallback makes block content inaccessible to screen readers.
-          // Deliver controls plus complete text instead of attempting the native blocks.
           logVerbose(
             "slack send: native data accessibility exceeds hard limit, using text fallback",
           );
@@ -1057,8 +1005,6 @@ export async function sendMessageSlack(
       for (const [partIndex, part] of messages.entries()) {
         const carriesPrimaryMessageOptions = partIndex === 0 && !opts.mediaUrl;
         const baseMetadata = carriesPrimaryMessageOptions ? opts.metadata : undefined;
-        // Every post carries its index/count so reconciliation proves the complete
-        // logical text send and never mistakes a partial chunk fanout for success.
         const metadata = opts.mediaUrl
           ? baseMetadata
           : withSlackDeliveryMetadata(baseMetadata, {
@@ -1088,7 +1034,6 @@ export async function sendMessageSlack(
         messageId: lastMessageId,
         channelId: deliveredChannelId,
         threadTs: deliveredThreadTs,
-        // Finalization follows the actual question card even when a later part wins.
         ...(questionDelivery?.meta
           ? {
               meta: {

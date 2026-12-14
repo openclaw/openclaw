@@ -1,7 +1,3 @@
-// Scoped standing grants minted by cron-context allow-always approvals.
-// The minting operator_approvals row stays the sole authorization owner; a
-// grant is derivative correlation that lets the exact approved operation of
-// one cron job re-execute without re-prompting while it revalidates.
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Selectable } from "kysely";
@@ -83,7 +79,6 @@ function ensureStandingGrantSchema(db: EngineConnection): void {
     return;
   }
   const ddl = getAdmittedSqliteSchemaFacts(db)?.tableSql.get(STANDING_GRANT_TABLE);
-  // This retired, unshipped shape is recognized from admission's existing DDL facts.
   if (ddl && /\bexpires_at_ms\s+INTEGER\s+NOT\s+NULL\b/iu.test(ddl)) {
     db.exec(`DROP TABLE ${STANDING_GRANT_TABLE};`); // sqlite-allow-raw -- Unshipped-shape repair DDL.
   }
@@ -94,7 +89,6 @@ function decodeDefinitionGeneration(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : null;
 }
 
-/** A live import may change only the already captured member's explicit role representation. */
 export function migrateCronMemberSourceRoleStandingGrantReferences(
   db: EngineConnection,
   previous: CronStoredJob,
@@ -121,8 +115,6 @@ function migrateCronStandingGrantReferences(
     return;
   }
   const stateDb = getNodeSqliteKysely<StandingGrantDatabase>(db);
-  // Neither the authorization owner, operation, generation, revocation nor expiry changes.
-  // Stale generations/revisions stay stale; use-time parent-approval checks remain mandatory.
   const migrated = executeSqliteQuerySync(
     db,
     stateDb
@@ -154,25 +146,16 @@ function migrateCronStandingGrantReferences(
   operatorStandingGrantPublication.stagePostimages(db, migrated.rows);
 }
 
-/**
- * Mints one standing grant inside the caller's open write transaction — the
- * same transaction that resolves the minting approval to allow-always. A
- * re-mint for the same (agent, job, binding) replaces prior grants.
- */
 export function mintCronStandingGrantLocked(
   database: OpenClawStateDatabase,
   params: CronStandingGrantMintSpec & {
     approvalId: string;
     nowMs: number;
-    /** Terms freeze at mint: explicit override, else config default, else null (until revoked). */
     expiresAtMs: number | null;
   },
 ): void {
   ensureStandingGrantSchema(database.db);
   const stateDb = getNodeSqliteKysely<StandingGrantDatabase>(database.db);
-  // Expired grants are dead weight; drop them opportunistically at mint time,
-  // mirroring the operator-approval prune-on-insert pattern. NULL expiry rows
-  // live until revoked or superseded.
   const expired = executeSqliteQuerySync(
     database.db,
     stateDb
@@ -271,7 +254,6 @@ export function mintCronStandingGrantLocked(
   );
 }
 
-/** Worker snapshot lookup; only committed consumption authorizes a launch. */
 export function lookupCronStandingGrantInDatabase(
   db: EngineConnection,
   params: CronStandingGrantLookupInput,
@@ -309,8 +291,6 @@ export function lookupCronStandingGrantInDatabase(
     if (grant.expires_at_ms !== null && grant.expires_at_ms <= nowMs) {
       return { outcome: "expired" };
     }
-    // The run was started from the current job config; both the run-threaded
-    // revision and the authoritative row must equal the revision at mint.
     if (grant.job_config_revision !== params.jobConfigRevision) {
       return { outcome: "job-revision-changed" };
     }
@@ -318,7 +298,6 @@ export function lookupCronStandingGrantInDatabase(
       db,
       stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", params.cronJobId).limit(2),
     ).rows;
-    // Ambiguous multi-store rows fail closed to prompting like a missing job.
     if (jobRows.length !== 1) {
       return { outcome: "job-missing" };
     }
@@ -371,8 +350,6 @@ export function lookupCronStandingGrantInDatabase(
     ) {
       return { outcome: "receipt-not-current" };
     }
-    // Parent reversal fails closed: the approval row is the sole authorization
-    // owner, so a pruned/reversed row invalidates its derivative grant.
     const approvalRow = executeSqliteQueryTakeFirstSync(
       db,
       stateDb
@@ -423,7 +400,6 @@ export function lookupCronStandingGrantInDatabase(
   });
 }
 
-/** Called only by the existing shared-state writer transaction. */
 export function consumeCronStandingGrantInDatabase(
   params: CronStandingGrantLookupInput & {
     recordUse: boolean;
@@ -436,7 +412,6 @@ export function consumeCronStandingGrantInDatabase(
   );
 }
 
-/** Includes revoked and expired grants so the operator ledger retains history. */
 export function listCronStandingGrantsInDatabase(
   db: EngineConnection,
   params: { limit?: number } = {},
@@ -466,7 +441,6 @@ export function listCronStandingGrantsInDatabase(
   );
 }
 
-/** Repeated revocation preserves the original actor and timestamp. */
 export function revokeCronStandingGrantInDatabase(params: {
   grantId: string;
   revokedBy: string;

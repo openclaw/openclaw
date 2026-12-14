@@ -1,4 +1,3 @@
-// Session reset policy resolves automatic freshness for direct, group, and thread sessions.
 import {
   asFiniteNumber,
   asFiniteNumberInRange,
@@ -27,16 +26,12 @@ const DEFAULT_RESET_MODE: SessionResetMode = "none";
 const DEFAULT_RESET_AT_HOUR = 4;
 const DEFAULT_IDLE_MINUTES = 0;
 
-/** Returns the most recent daily reset boundary for the supplied wall-clock time. */
 function resolveDailyResetAtMs(now: number, atHour: number): number {
   const hour = normalizeResetAtHour(atHour);
   const today = new Date(now).setHours(hour, 0, 0, 0);
-  // Resolve each calendar day's authored hour from now; reusing today's date
-  // can carry a spring-forward adjustment into yesterday.
   return now < today ? new Date(now).setHours(hour - 24, 0, 0, 0) : today;
 }
 
-/** Resolves the effective reset policy for direct, group, or thread sessions. */
 export function resolveSessionResetPolicy(params: {
   sessionCfg?: SessionConfig;
   resetType: SessionResetType;
@@ -71,7 +66,6 @@ export function resolveSessionResetPolicy(params: {
   return { mode, atHour, idleMinutes, configured };
 }
 
-/** Evaluates whether a persisted session is still fresh under the resolved reset policy. */
 export function evaluateSessionFreshness(params: {
   updatedAt: number;
   sessionStartedAt?: number;
@@ -79,8 +73,6 @@ export function evaluateSessionFreshness(params: {
   now: number;
   policy: SessionResetPolicy;
 }): SessionFreshness {
-  // Older releases persisted updatedAt=0 as an explicit pending reset marker.
-  // Honor that one-time tombstone even when automatic resets are disabled.
   if (params.updatedAt === 0) {
     return { fresh: false };
   }
@@ -91,8 +83,6 @@ export function evaluateSessionFreshness(params: {
   const sessionStartedAt = resolveTimestamp(params.sessionStartedAt, params.now) ?? updatedAt;
   const lastInteractionAt =
     resolveTimestamp(params.lastInteractionAt, params.now) ?? sessionStartedAt;
-  // Daily reset uses session start, while idle reset uses last interaction; a continued session can
-  // stay idle-fresh even when its original transcript is old.
   const dailyResetAt =
     params.policy.mode === "daily"
       ? resolveDailyResetAtMs(params.now, params.policy.atHour)
@@ -105,8 +95,7 @@ export function evaluateSessionFreshness(params: {
   const staleIdle = idleExpiresAt != null && params.now > idleExpiresAt;
   const staleReason =
     staleDaily && staleIdle
-      ? // When both policies mark the session stale, report the boundary that went stale first.
-        (dailyResetAt ?? Number.POSITIVE_INFINITY) <= (idleExpiresAt ?? Number.POSITIVE_INFINITY)
+      ? (dailyResetAt ?? Number.POSITIVE_INFINITY) <= (idleExpiresAt ?? Number.POSITIVE_INFINITY)
         ? "daily"
         : "idle"
       : staleIdle

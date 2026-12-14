@@ -70,7 +70,6 @@ async function writeDiskPlugin(workspace: string) {
     }),
   );
   const entry = path.join(root, "index.cjs");
-  // This fixture deliberately has no core imports or injected registry/runtime objects.
   await fs.writeFile(
     entry,
     `module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
@@ -118,7 +117,6 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
       vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
       const tempDir = path.join(workspace, "profile-tmp");
       await fs.mkdir(tempDir, { recursive: true });
-      // Stubbing TMPDIR or NODE_OPTIONS here would reach database worker threads that outlive this case.
       const handoff = installPrivateUpdateHandoffStore(tempDir);
       handoff.assertDatabasePath(handoff.databasePath);
       const plugin = await writeDiskPlugin(workspace);
@@ -336,7 +334,6 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
       } finally {
         restoreActivePluginRegistrySnapshot(snapshot);
         clearPluginRegistryLoadCache();
-        // The private handoff store installs spies; do not leak its paths to the next case.
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
       }

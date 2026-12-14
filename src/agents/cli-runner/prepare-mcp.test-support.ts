@@ -197,8 +197,6 @@ export function registerCliMcpPreparationTests({
   createConfig: () => OpenClawConfig;
 }) {
   const setupLiveMcp = (turnOwnerToken: string) => {
-    // Keep real mint, transfer, capture and cleanup. Only external preparation
-    // seams are replaced, so the same regression also runs against token cleanup.
     resetCliRunnerPrepareTestDeps();
 
     setCliRunnerPrepareTestDeps({
@@ -400,8 +398,6 @@ export function registerCliMcpPreparationTests({
         expect(secondGrant?.admittedRunContext).toBe(second.params.admittedRunContext);
         expect(secondGrant?.isCurrent()).toBe(true);
 
-        // This cleanup must remove the transferred row before process removal.
-        // Resolving an inactive capture alone would conceal the retained-row bug.
         await finish(second);
         expect(grants.activateMcpLoopbackClientGrantCapture(processGrant)).toBe(false);
         expect(secondGrant?.isCurrent()).toBe(false);
@@ -427,7 +423,6 @@ export function registerCliMcpPreparationTests({
         await finish(third);
         expect(grants.activateMcpLoopbackClientGrantCapture(processGrant)).toBe(false);
       } finally {
-        // Only fixture teardown removes the process; all three turn assertions precede it.
         original.remove(handle);
       }
     } finally {
@@ -639,7 +634,6 @@ export function registerCliMcpPreparationTests({
   );
 
   it("hands the admitted turn's memory audience to the CLI grant and releases it at run end", async () => {
-    // Turn hooks now receive this audience too, and they accept only host-minted ones.
     await withChildAudience(true, async ({ audience: memoryAudience }) => {
       const sessionKey = AUDIENCE_CHILD_KEY;
       const release = vi.fn();
@@ -671,7 +665,6 @@ export function registerCliMcpPreparationTests({
           context: expect.not.objectContaining({ memoryAudience: expect.anything() }),
         }),
       );
-      // The prompt-build hook and the prepared turn carry the same audience as the grant.
       const hookCtx = runBeforePromptBuild.mock.calls[0]?.[1] as {
         memoryAudience?: MemoryAudience;
         assertMemoryAudienceCurrent?: () => void;
@@ -683,7 +676,6 @@ export function registerCliMcpPreparationTests({
       await context.preparedBackend.cleanup?.();
       expect(revokeMinted).toHaveBeenCalledExactlyOnceWith(mint.mock.results[0]?.value);
       expect(release).toHaveBeenCalledOnce();
-      // The grant that carries the audience is revoked before its leases end.
       expect(revokeMinted.mock.invocationCallOrder[0]).toBeLessThan(
         release.mock.invocationCallOrder[0] ?? 0,
       );
@@ -691,8 +683,6 @@ export function registerCliMcpPreparationTests({
   });
 
   it("admits a prepared-only scheduled run before resolving its shared turn audience", async () => {
-    // Cron hands over only a prepared admission. Its scheduled memory parent is keyed
-    // by the admitted run instance, so the audience resolves only after admission.
     await withChildAudience(true, async ({ audience: memoryAudience }) => {
       const sessionKey = AUDIENCE_CHILD_KEY;
       const admission = prepareSystemAgentRunAdmission({}, "run-scheduled", "main", "cron");

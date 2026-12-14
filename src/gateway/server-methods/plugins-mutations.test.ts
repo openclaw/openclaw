@@ -1,5 +1,3 @@
-// Plugin management mutation tests cover consent, publication, and cleanup outcomes.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -59,7 +57,6 @@ async function callHandler(
     ...authority,
     params,
     req: {} as never,
-    // Local RPCs carry both admitted administrator authority and host-attested ingress.
     client: (localClient
       ? {
           connect: { role: "operator", scopes: ["operator.admin"] },

@@ -67,7 +67,6 @@ async function captureNotice(sources: unknown[]) {
   return row?.pendingShellCalls?.notice;
 }
 
-// Restart recovery delivers an interrupted shell turn's reply only to the route saved with it.
 it.each([
   {
     name: "a channel request",

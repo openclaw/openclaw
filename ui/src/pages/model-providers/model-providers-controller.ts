@@ -43,6 +43,7 @@ import { createInstalledAgents } from "./installed-agents.tsx";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
 import { createModelProviderLogin } from "./login-controller.ts";
 import { connectAction, pendingModelConnection } from "./login-providers.ts";
+import { createModelPullSection } from "./model-pull-section.tsx";
 import type { ModelProvidersState } from "./page-state.ts";
 import { createModelProviderProfileActions } from "./profile-actions-controller.ts";
 import { updateRecordEntry } from "./record-state.ts";
@@ -92,10 +93,8 @@ export function createModelProviders(
   let stopCatalog: (() => void) | undefined;
   let catalogSearch: HTMLInputElement | undefined;
 
-  /** Client the current data was loaded from; a new client means stale data. */
   let dataClient: GatewayBrowserClient | null = null;
   let routeDataObserved = false;
-  // Global config writes survive agent switches; their card state does not.
   let agentEpoch = 0;
   const core = new ModelProviderCoreLoader(notify, {
     onStart: (reason) => {
@@ -113,7 +112,6 @@ export function createModelProviders(
     },
   });
   const refreshPolicy = new UsageRefreshPolicy({
-    // Route readiness gates automatic work; this page only consumes the provider lane.
     isSessionLoading: () => loaderPending || !routeDataObserved,
     isProviderLoading: () => supplemental.loading,
     reload: ({ provider }) => (provider && readAccess ? supplemental.loadUsage() : undefined),
@@ -196,7 +194,6 @@ export function createModelProviders(
       gatewayState.read();
       projection.read();
       const snapshot = context.gateway.snapshot;
-      // Retained config is presentation only; admission still requires a current snapshot.
       return (
         currentConfigObject(context.runtimeConfig.state) ??
         (snapshot.phase !== "connected" && dataClient && dataClient === snapshot.client
@@ -286,7 +283,6 @@ export function createModelProviders(
     previousRouteData = data;
     if (routeChanged && data) {
       pendingConnection = pendingModelConnection(data, previous, pendingConnection);
-      // Revalidation must not replace a search edited after navigation.
       if (data.provider !== previous?.provider) {
         setProviderQuery(canonicalModelAuthProviderId(data.provider ?? ""));
       }
@@ -327,12 +323,10 @@ export function createModelProviders(
     notify();
   }
 
-  // Route results drive the Gateway loading owner while the page stays mounted.
   createEffect(
     () => ({ routeData: inputs.routeData, pending: inputs.loaderPending ?? false }),
     (value) => synchronizeRoute(value.routeData, value.pending),
   );
-  // Dispatch deferred login/catalog requests once their owner admits them.
   createEffect(
     () => ({
       revision: projection.revision(),
@@ -391,9 +385,7 @@ export function createModelProviders(
           void refresh("publication");
         }
       }),
-      // Config-change events refresh installed agents after externally committed enablement changes.
       installedAgents.subscribe(context.gateway),
-      // Selection receipts retire probes, logins, confirmations, and queued orders for the old agent.
       context.settingsAgentSelection.subscribe(syncAgent),
     ];
     syncConfig();
@@ -401,7 +393,6 @@ export function createModelProviders(
     synchronizeRoute(inputs.routeData, inputs.loaderPending ?? false);
     return () => {
       mutations.retire();
-      // A coalesced catalog reload must not fire after the page is gone.
       core.invalidate();
       projection.dispose();
       connected = false;
@@ -426,7 +417,6 @@ export function createModelProviders(
     ) {
       void context.agents.ensureList();
     }
-    // The route owns initial loading, even when its page module is already cached.
     const client = gateway.client;
     if (
       !routeDataObserved ||
@@ -514,9 +504,6 @@ export function createModelProviders(
     state.data = null;
     dataClient = null;
     refreshPolicy.resetPayload();
-    // probeEpochs stays: per-card counters must remain monotonic across agent
-    // switches, or an in-flight probe from the old agent can reuse an epoch
-    // and clobber a newer probe's state (A->B->A ABA race).
     notify();
     ensureInitialData();
   }
@@ -533,7 +520,6 @@ export function createModelProviders(
     if (!gateway.connected || !readAccess || !client) {
       return Promise.resolve();
     }
-    // Another client's write is outside the selected owner, so reconcile every provider.
     const crossClient = pendingCredentialInvalidation;
     pendingCredentialInvalidation = false;
     const reconcile = providerId !== undefined || crossClient;
@@ -572,8 +558,6 @@ export function createModelProviders(
   });
   const { closeKeyEditor, mutateApiKey, saveDefaults } = configActions;
 
-  // Page-local snapshots are replaced by their writers; external mutable owners
-  // below still invalidate presentation on every notification.
   const providerData = createMemo(() => projection.read().data);
   const selectedAgentId = createMemo(() => projection.read().selectedAgentId);
   const defaultsDraft = createMemo(() => projection.read().defaultsDraft);
@@ -744,6 +728,7 @@ export function createModelProviders(
     };
   }
   return {
+    ModelPullSection: createModelPullSection(context.gateway),
     viewProps,
     installedAgents,
     discovery,

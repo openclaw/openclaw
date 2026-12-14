@@ -13,9 +13,7 @@ type NativeAgentDescriptor = {
 type AcpxNativeAgentStatus = NativeAgentDescriptor & {
   installation: "installed" | "missing" | "unverified";
   enabled: boolean;
-  /** Terminal command that signs the agent's own CLI in on the Gateway host. */
   signInCommand?: string;
-  /** Terminal command that updates the agent's own CLI when it cannot serve ACP. */
   updateCommand?: string;
 };
 
@@ -36,7 +34,6 @@ export function listAcpxNativeAgents(
   const registry = createAgentRegistry({ overrides: config.agents });
   const enabled = AcpxNativeAgentsSchema.parse(rawConfig?.nativeAgents);
   return agents.map((agent): AcpxNativeAgentStatus => {
-    // A configured command replaces the agent's own CLI launch.
     const cli = Object.hasOwn(config.agents, agent.id)
       ? undefined
       : resolveNativeCliLaunch(agent.id);

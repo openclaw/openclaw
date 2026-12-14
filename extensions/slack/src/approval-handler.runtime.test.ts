@@ -17,7 +17,6 @@ const { presentation, transport } = slackApprovalNativeRuntime;
 
 type SlackPayload = {
   text: string;
-  details?: SlackPayload[];
   blocks?: Array<{
     type?: string;
     text?: { type?: string; text?: string };
@@ -92,7 +91,10 @@ type PendingInput = (
     }
 ) & { metadata?: ApprovalMetadataView[]; decisions?: ApprovalDecision[] };
 
-async function buildPendingPayload(input: PendingInput): Promise<SlackPayload> {
+async function buildPendingPayload(
+  input: PendingInput,
+  cfg: Parameters<typeof presentation.buildPendingPayload>[0]["cfg"] = {},
+): Promise<SlackPayload> {
   const {
     decisions = input.approvalKind === "exec" ? ["allow-once"] : ["deny"],
     metadata = [],
@@ -100,6 +102,7 @@ async function buildPendingPayload(input: PendingInput): Promise<SlackPayload> {
   } = input;
   return (await presentation.buildPendingPayload({
     ...APPROVAL_CONTEXT,
+    cfg,
     approvalKind: input.approvalKind,
     request:
       input.approvalKind === "exec"
@@ -177,13 +180,10 @@ function expectPendingActions(
   labels: string[],
   decisions: ApprovalDecision[],
 ) {
-  expect(payload.text).toContain(`${kind === "exec" ? "Exec" : "Plugin"} approval required`);
+  expect(payload.text).toContain(`*${kind === "exec" ? "Exec" : "Plugin"} approval required*`);
   expect(payload.blocks?.[0]).toMatchObject({ block_id: "openclaw_approval_header" });
   const actions = findSlackActionsBlock(payload.blocks ?? []);
   expect(readSlackActionLabels(actions)).toEqual(labels);
-  for (const label of labels) {
-    expect(payload.text).toContain(label);
-  }
   expect(JSON.stringify(payload.blocks)).not.toContain("/approve");
   expect(decodeSlackApprovalElements(actions)).toEqual(
     decisions.map((decision) => expect.objectContaining({ approvalKind: kind, decision })),
@@ -213,7 +213,7 @@ async function updateSlackApprovalEntry(
 const UNPAIRED_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-function readPlainTexts(blocks: SlackPayload["blocks"]): string[] {
+function readMrkdwnTexts(blocks: SlackPayload["blocks"]): string[] {
   return (blocks ?? [])
     .flatMap((block) => {
       const texts: Array<{ type?: string; text?: string | { text?: string } }> = block.text
@@ -223,124 +223,34 @@ function readPlainTexts(blocks: SlackPayload["blocks"]): string[] {
     })
     .filter(
       (text): text is { type: string; text: string } =>
-        text?.type === "plain_text" && typeof text.text === "string",
+        text?.type === "mrkdwn" && typeof text.text === "string",
     )
     .map(({ text }) => text);
 }
 
-function findApprovalText(payload: SlackPayload, prefix: string): string {
-  const text = readPlainTexts(payload.blocks).find((entry) => entry.startsWith(prefix));
+function findApprovalMrkdwn(payload: SlackPayload, prefix: string): string {
+  const text = readMrkdwnTexts(payload.blocks).find((entry) => entry.startsWith(prefix));
   if (!text) {
-    throw new Error(`Expected Slack plain-text block starting with ${prefix}`);
+    throw new Error(`Expected Slack mrkdwn block starting with ${prefix}`);
   }
   return text;
 }
 
 describe("slackApprovalNativeRuntime", () => {
-  it("delivers every identified overflow detail before its decision", async () => {
-    const approvalId = "approval:overflow&exact";
-    const commandText = `printf '%s' '${"&".repeat(10_000)}'`;
+  it("keeps the command suffix and reports hidden characters without changing fallback text", async () => {
+    const commandText = `git status${" ".repeat(3000)}; touch /tmp/openclaw-repro-marker`;
     const payload = await buildPendingPayload({
       approvalKind: "exec",
-      approvalId,
+      approvalId: "req-padded",
       commandText,
-      decisions: ["allow-once", "deny"],
     });
-    expect(payload.details?.length).toBeGreaterThan(1);
-    const details = payload.details!;
-    expect(
-      details
-        .map(({ text }, index) => {
-          const prefix = `Exec approval detail ${index + 1}/${details.length}\nApproval ID: ${approvalId}\n`;
-          expect(text.startsWith(prefix)).toBe(true);
-          return text.slice(prefix.length);
-        })
-        .join(""),
-    ).toBe(
-      `Exec approval required\nA command needs your approval.\n\nCommand\n${commandText}\nApproval ID: ${approvalId}\n\nAllow Once, Deny`,
+    const commandMrkdwn = findApprovalMrkdwn(payload, "*Command*");
+    expect(commandMrkdwn).toContain("git status");
+    expect(commandMrkdwn).toContain("; touch /tmp/openclaw-repro-marker");
+    expect(commandMrkdwn).toMatch(/…\[\d+ chars hidden\]…/);
+    expect(payload.text).toBe(
+      `*Exec approval required*\nA command needs your approval.\n\n*Command*\n\`\`\`\n${commandText}\n\`\`\``,
     );
-    expect(payload.text).toContain(`Review all ${details.length} preceding detail messages`);
-    expect(payload.text).toContain(`approval ${approvalId}`);
-    expect(payload.text).toContain(`approve/${encodeURIComponent(approvalId)}`);
-    expectPendingActions(payload, "exec", ["Allow Once", "Deny"], ["allow-once", "deny"]);
-    expect(decodeSlackApprovalElements(findSlackActionsBlock(payload.blocks ?? []))).toEqual([
-      { type: "approval", approvalKind: "exec", approvalId, decision: "allow-once" },
-      { type: "approval", approvalKind: "exec", approvalId, decision: "deny" },
-    ]);
-    sendMessageSlackMock.mockReset().mockResolvedValue({
-      channelId: "C123",
-      messageId: "1712345678.999999",
-    });
-    const deliveryRequest = {
-      id: approvalId,
-      request: { command: commandText },
-      ...APPROVAL_TIMING,
-    };
-    const deliveryView = {
-      approvalKind: "exec",
-      phase: "pending",
-      approvalId,
-      title: "Exec approval",
-      commandText,
-      metadata: [],
-      actions: (["allow-once", "deny"] as const).map((decision) =>
-        buildApprovalAction("exec", approvalId, decision),
-      ),
-      expiresAtMs: APPROVAL_TIMING.expiresAtMs,
-    } satisfies Parameters<typeof presentation.buildPendingPayload>[0]["view"];
-    const deliveryPayload = await presentation.buildPendingPayload({
-      ...APPROVAL_CONTEXT,
-      request: deliveryRequest,
-      approvalKind: "exec",
-      nowMs: 0,
-      view: deliveryView,
-    });
-    const delivery = {
-      ...APPROVAL_CONTEXT,
-      context: { app: { client: {} }, config: {} },
-      request: deliveryRequest,
-      approvalKind: "exec",
-      view: deliveryView,
-      plannedTarget: {
-        surface: "origin",
-        reason: "preferred",
-        target: { to: "channel:C123" },
-      },
-      preparedTarget: { to: "channel:C123" },
-      pendingPayload: deliveryPayload,
-    } satisfies Parameters<typeof transport.deliverPending>[0];
-    await transport.deliverPending(delivery);
-    expect(sendMessageSlackMock.mock.calls.map((call) => call[1])).toEqual([
-      ...details.map(({ text }) => text),
-      payload.text,
-    ]);
-    sendMessageSlackMock.mockClear().mockRejectedValueOnce(new Error("detail rejected"));
-    await expect(transport.deliverPending(delivery)).rejects.toThrow("detail rejected");
-    expect(sendMessageSlackMock).toHaveBeenCalledTimes(1);
-
-    const onDeliveryUncertain = vi.fn();
-    sendMessageSlackMock.mockReset().mockImplementationOnce(async (_to, _text, options) => {
-      await options.onPlatformSendDispatch?.();
-      throw Object.assign(new Error("detail timeout"), { code: "ETIMEDOUT" });
-    });
-    await expect(transport.deliverPending({ ...delivery, onDeliveryUncertain })).rejects.toThrow(
-      "detail timeout",
-    );
-    expect(sendMessageSlackMock).toHaveBeenCalledTimes(1);
-    expect(onDeliveryUncertain).not.toHaveBeenCalled();
-
-    sendMessageSlackMock.mockReset().mockImplementation(async (_to, text, options) => {
-      await options.onPlatformSendDispatch?.();
-      if (text === payload.text) {
-        throw Object.assign(new Error("decision timeout"), { code: "ETIMEDOUT" });
-      }
-      return { channelId: "C123", messageId: "1712345678.999999" };
-    });
-    await expect(transport.deliverPending({ ...delivery, onDeliveryUncertain })).rejects.toThrow(
-      "decision timeout",
-    );
-    expect(sendMessageSlackMock).toHaveBeenCalledTimes(details.length + 1);
-    expect(onDeliveryUncertain).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -423,7 +333,7 @@ describe("slackApprovalNativeRuntime", () => {
     },
   );
 
-  it("keeps emoji whole in the complete exec approval command", async () => {
+  it("does not leave dangling surrogates when truncating exec approval command mrkdwn", async () => {
     const commandText = `${"a".repeat(2598)}😀tail`;
     const payload = await buildPendingPayload({
       approvalKind: "exec",
@@ -431,10 +341,71 @@ describe("slackApprovalNativeRuntime", () => {
       commandText,
     });
 
-    const commandTextBlock = findApprovalText(payload, "Command\n");
-    expect(commandTextBlock).toBe(`Command\n${commandText}`);
-    expect(UNPAIRED_SURROGATE_RE.test(commandTextBlock)).toBe(false);
+    const commandMrkdwn = findApprovalMrkdwn(payload, "*Command*");
+    expect(commandMrkdwn).toMatch(/…\[\d+ chars hidden\]…/);
+    expect(commandMrkdwn).toMatch(/😀tail\n```$/);
+    expect(UNPAIRED_SURROGATE_RE.test(commandMrkdwn)).toBe(false);
   });
+
+  it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])(
+    "rounds both preview cuts around %s in pending exec cards",
+    async (grapheme) => {
+      const head = "a".repeat(1289);
+      const tail = "z".repeat(1288);
+      const payload = await buildPendingPayload({
+        approvalKind: "exec",
+        approvalId: "req-grapheme",
+        commandText: `${head}${grapheme}${"x".repeat(2000)}${grapheme}${tail}`,
+      });
+      expect(findApprovalMrkdwn(payload, "*Command*")).toBe(
+        `*Command*\n\`\`\`\n${head}…[${2000 + 2 * grapheme.length} chars hidden]…${tail}\n\`\`\``,
+      );
+    },
+  );
+
+  it("leaves short pending exec command blocks and fallback text unchanged", async () => {
+    const payload = await buildPendingPayload(
+      { approvalKind: "exec", approvalId: "short", commandText: "echo hi" },
+      {
+        gateway: { publicOrigin: "https://gateway.example" },
+      },
+    );
+    expect(findApprovalMrkdwn(payload, "*Command*")).toBe("*Command*\n```\necho hi\n```");
+    expect(payload.text).toBe(
+      "*Exec approval required*\nA command needs your approval.\n\n*Command*\n```\necho hi\n```",
+    );
+    expect(JSON.stringify(payload.blocks)).not.toContain("Review in OpenClaw");
+  });
+
+  it.each([
+    { gateway: undefined, url: undefined },
+    {
+      gateway: { publicOrigin: "https://gateway.example", controlUi: { enabled: false } },
+      url: undefined,
+    },
+    {
+      gateway: { publicOrigin: "https://gateway.example" },
+      url: "https://gateway.example/approve/req%2Flink",
+    },
+    {
+      gateway: { publicOrigin: "https://gateway.example", controlUi: { basePath: " team/ " } },
+      url: "https://gateway.example/team/approve/req%2Flink",
+    },
+  ])(
+    "links shortened exec cards only to an enabled public Control UI: $url",
+    async ({ gateway, url }) => {
+      const payload = await buildPendingPayload(
+        { approvalKind: "exec", approvalId: "req/link", commandText: "x".repeat(3000) },
+        { gateway },
+      );
+      if (url) {
+        expect(readMrkdwnTexts(payload.blocks)).toContain(`<${url}|Review in OpenClaw>`);
+      } else {
+        expect(JSON.stringify(payload.blocks)).not.toContain("Review in OpenClaw");
+      }
+      expect(payload.text).not.toContain("Review in OpenClaw");
+    },
+  );
 
   it("renders only the allowed pending actions", async () => {
     const payload = await buildPendingPayload({
@@ -447,35 +418,6 @@ describe("slackApprovalNativeRuntime", () => {
     expectPendingActions(payload, "exec", ["Allow Once", "Deny"], ["allow-once", "deny"]);
     expect(JSON.stringify(payload.blocks)).not.toContain("Allow Always");
     expect(JSON.stringify(payload.blocks)).toContain("openclaw:approval_button");
-  });
-
-  it("keeps approval command and metadata bytes literal", async () => {
-    const commandText =
-      "printf '```<!date^0^visible|hidden>```' <https://example.test|label> &lt; :smile: *~_";
-    const payload = await buildPendingPayload({
-      approvalKind: "exec",
-      approvalId: "literal-approval",
-      commandText,
-      metadata: [{ label: "CWD", value: "<https://example.test|other> &lt;" }],
-      decisions: ["allow-once", "deny"],
-    });
-    expect(payload.blocks?.[1]?.text).toEqual({
-      type: "plain_text",
-      text: `Command\n${commandText}`,
-      emoji: false,
-    });
-    expect(readPlainTexts(payload.blocks)).toContain("CWD: <https://example.test|other> &lt;");
-    expect(payload.text).toContain(commandText);
-    expectPendingActions(payload, "exec", ["Allow Once", "Deny"], ["allow-once", "deny"]);
-  });
-
-  it("keeps plugin titles and descriptions literal", async () => {
-    const title = "Open <https://example.test|the docs> &lt;";
-    const description = "Notify <!channel> and preserve ``` *~_";
-    const payload = await buildPendingPayload({ ...SCREEN_SHARE_APPROVAL, title, description });
-    expect(readPlainTexts(payload.blocks)).toEqual(
-      expect.arrayContaining([`Plugin approval required\n${description}`, `Request\n${title}`]),
-    );
   });
 
   it("renders plugin pending approvals with plugin approval actions", async () => {
@@ -499,19 +441,18 @@ describe("slackApprovalNativeRuntime", () => {
       ["allow-once", "allow-always", "deny"],
     );
     expect(payload.text).toContain("Share screen with Computer Use");
-    expect(payload.text).toContain("Approval ID: plugin:req-1");
+    expect(payload.text).toContain("*Approval ID:* plugin:req-1");
     expect(payload.text).toContain(
-      "Scope: Send to 3 recipients via email (external): alice@example.com, +2 more",
+      "*Scope:* Send to 3 recipients via email (external): alice@example.com, +2 more",
     );
-    expect(readPlainTexts(payload.blocks)).toContain(
-      "Scope: Send to 3 recipients via email (external): alice@example.com, +2 more",
+    expect(readMrkdwnTexts(payload.blocks)).toContain(
+      "*Scope:* Send to 3 recipients via email (external): alice@example.com, +2 more",
     );
-    expect(payload.text).not.toContain("Command\n");
+    expect(payload.text).not.toContain("*Command*");
     expect(JSON.stringify(payload.blocks)).toContain("plugin:req-1");
   });
 
   it("preserves the Denied system-agent heading after denial", async () => {
-    const commandText = "restart the Gateway ```<!date^0^shown|hidden>```";
     const result = await presentation.buildResolvedResult({
       ...APPROVAL_CONTEXT,
       request: {
@@ -541,7 +482,7 @@ describe("slackApprovalNativeRuntime", () => {
         phase: "resolved",
         title: "OpenClaw change",
         metadata: [],
-        commandText,
+        commandText: "restart the Gateway",
         operationSummary: "restart the Gateway",
         decision: "deny",
         applicationStatus: "not-applied",
@@ -553,10 +494,10 @@ describe("slackApprovalNativeRuntime", () => {
     expect(result).toMatchObject({
       kind: "update",
       payload: {
-        text: `OpenClaw change approval: Denied\nResolved.\n\nChange\n${commandText}`,
+        text: "*OpenClaw change approval: Denied*\nResolved.\n\n*Change*\n```\nrestart the Gateway\n```",
         blocks: [
-          { text: { text: "OpenClaw change approval: Denied\nResolved." } },
-          { text: { type: "plain_text", text: `Change\n${commandText}` } },
+          { text: { text: "*OpenClaw change approval: Denied*\nResolved." } },
+          { text: { text: "*Change*\n```\nrestart the Gateway\n```" } },
         ],
       },
     });
@@ -573,13 +514,13 @@ describe("slackApprovalNativeRuntime", () => {
     }
     const resolvedPayload = resolved.payload as SlackPayload;
     const expiredPayload = expired.payload as SlackPayload;
-    expect(resolvedPayload.text).toContain("Plugin approval: Allowed once");
-    expect(resolvedPayload.text).toContain("Resolved by U123APPROVER.");
+    expect(resolvedPayload.text).toContain("*Plugin approval: Allowed once*");
+    expect(resolvedPayload.text).toContain("Resolved by <@U123APPROVER>.");
     expect(resolvedPayload.text).toContain("Share screen with Computer Use");
-    expect(resolvedPayload.text).not.toContain("Command\n");
-    expect(expiredPayload.text).toContain("Plugin approval expired");
+    expect(resolvedPayload.text).not.toContain("*Command*");
+    expect(expiredPayload.text).toContain("*Plugin approval expired*");
     expect(expiredPayload.text).toContain("Share screen with Computer Use");
-    expect(expiredPayload.text).not.toContain("Command\n");
+    expect(expiredPayload.text).not.toContain("*Command*");
     expect(
       (resolvedPayload.blocks as Array<{ type?: string }>).some(
         (block) => block.type === "actions",
@@ -589,7 +530,7 @@ describe("slackApprovalNativeRuntime", () => {
 
   it("caps resolved update fallback text to Slack chat.update limits while preserving blocks", async () => {
     const blocks = [
-      { type: "section", text: { type: "plain_text", text: "Command\nshort preview" } },
+      { type: "section", text: { type: "mrkdwn", text: "*Command*\n```short preview```" } },
     ];
     const chatUpdate = vi.fn(async (_payload: ChatUpdatePayload) => ({}));
     const context = { app: { client: { chat: { update: chatUpdate } } }, config: {} } as never;
@@ -600,7 +541,6 @@ describe("slackApprovalNativeRuntime", () => {
     });
 
     await updateSlackApprovalEntry(context, { text: "a".repeat(5000), blocks });
-    await updateSlackApprovalEntry(context, { text: `${"a".repeat(3995)}<zz`, blocks });
 
     const firstUpdate = chatUpdate.mock.calls[0]![0];
     const secondUpdate = chatUpdate.mock.calls[1]![0];
@@ -614,12 +554,6 @@ describe("slackApprovalNativeRuntime", () => {
     expect(secondUpdate.text).toMatch(/…$/);
     expect(secondUpdate.blocks).toBe(blocks);
     expect(countSlackTextUtf8Bytes(secondUpdate.text ?? "")).toBe(SLACK_CHAT_UPDATE_TEXT_MAX_BYTES);
-    expect(chatUpdate.mock.calls[2]![0]).toMatchObject({
-      text: `${"a".repeat(3995)}…`,
-      blocks,
-      parse: "full",
-      link_names: false,
-    });
   });
 
   it("keeps pending metadata context within Slack Block Kit limits", async () => {
@@ -639,35 +573,8 @@ describe("slackApprovalNativeRuntime", () => {
     const elements = contextBlock?.elements as Array<{ text?: string }> | undefined;
 
     expect(elements).toHaveLength(10);
-    expect(elements?.[0]?.text).toBe("Approval ID: req-1");
-    expect(elements?.[1]?.text).toHaveLength(3000);
-    expect(elements?.[1]?.text?.endsWith("…")).toBe(true);
-    expect(elements?.at(-1)?.text).toBe("…+4 more");
+    expect(elements?.[0]?.text).toHaveLength(3000);
+    expect(elements?.[0]?.text?.endsWith("…")).toBe(true);
+    expect(elements?.at(-1)?.text).toBe("…+3 more");
   });
-});
-
-it("retains the complete accepted exec command in bounded literal sections", async () => {
-  const commandText = `${"x".repeat(16_350)}😀; echo complete-tail`;
-  const payload = await buildPendingPayload({
-    approvalKind: "exec",
-    approvalId: "exact-request-1",
-    commandText,
-    decisions: ["allow-once", "deny"],
-  });
-  const sections = payload.blocks!.filter((block) => block.type === "section");
-  expect(
-    sections
-      .slice(1)
-      .map((block) => block.text?.text)
-      .join(""),
-  ).toBe(`Command\n${commandText}`);
-  expect(
-    sections.every((block) => block.text?.type === "plain_text" && block.text.text!.length <= 3000),
-  ).toBe(true);
-  expect(payload.blocks!.length).toBeLessThanOrEqual(50);
-  expect(readSlackActionLabels(findSlackActionsBlock(payload.blocks!))).toEqual([
-    "Allow Once",
-    "Deny",
-  ]);
-  expect(JSON.stringify(payload.blocks)).toContain("exact-request-1");
 });

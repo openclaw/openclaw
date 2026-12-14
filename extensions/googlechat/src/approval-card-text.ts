@@ -1,5 +1,7 @@
+import { truncateExecApprovalCommand } from "openclaw/plugin-sdk/approval-reply-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 
+export const GOOGLECHAT_APPROVAL_COMMAND_LIMIT = 1800;
 const MAX_TEXT_PARAGRAPH_CHARS = 1800;
 
 export function escapeGoogleChatApprovalCardText(text: string): string {
@@ -7,12 +9,13 @@ export function escapeGoogleChatApprovalCardText(text: string): string {
 }
 
 export function buildGoogleChatApprovalCodeWidget(text: string) {
-  const jsonString = text.includes("\r");
-  const content = jsonString ? JSON.stringify(text) : text;
-  const label = jsonString ? "JSON string. Decode it to recover the exact text.<br>" : "";
+  const preview = truncateExecApprovalCommand(text, GOOGLECHAT_APPROVAL_COMMAND_LIMIT);
+  // HTML normalizes carriage returns even inside preformatted text.
+  const jsonString = preview.includes("\r");
+  const code = jsonString ? JSON.stringify(preview) : preview;
   return {
     textParagraph: {
-      text: `${label}<pre><code>${escapeGoogleChatApprovalCardText(content)}</code></pre>`,
+      text: `${preview !== text ? "<b>Shortened command preview</b><br>" : ""}${jsonString ? "JSON string. Decode it to recover the displayed text.<br>" : ""}<pre><code>${escapeGoogleChatApprovalCardText(code)}</code></pre>`,
     },
   };
 }

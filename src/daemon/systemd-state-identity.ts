@@ -3,10 +3,15 @@ import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { execFileUtf8 } from "./exec-file.js";
 import type { SystemdBusQuery } from "./systemd-bus-query.js";
 
-export async function readSystemdAccountHome(user: string): Promise<string | undefined> {
+export async function readSystemdAccountHome(
+  user: string,
+  remainingMs = Infinity,
+): Promise<string | undefined> {
   try {
     const key = user || "0";
-    const result = await execFileUtf8("/usr/bin/getent", ["passwd", key], { timeout: 1_000 });
+    const result = await execFileUtf8("/usr/bin/getent", ["passwd", key], {
+      timeout: Math.min(1_000, remainingMs),
+    });
     const fields = result.stdout.trim().split(":");
     const name = fields[0];
     const uid = fields[2];
@@ -20,12 +25,10 @@ export async function readSystemdAccountHome(user: string): Promise<string | und
       ? home
       : undefined;
   } catch {
-    // NSS failures are uncertainty, never proof that the service has separate state.
     return undefined;
   }
 }
 
-/** Host paths cannot identify state when systemd supplies selectors or remaps storage. */
 export async function canResolveSystemdStateFromHost(
   query: SystemdBusQuery,
   destination: string,
@@ -93,7 +96,6 @@ export async function canResolveSystemdStateFromHost(
       !managerEnvironment.some(selectsState)
     );
   } catch {
-    // Unsupported properties and denied inspection do not establish separate state.
     return false;
   }
 }

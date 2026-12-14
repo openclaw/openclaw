@@ -43,7 +43,6 @@ import {
   receiptFenceForTest,
 } from "./store/run-receipt-store.test-support.js";
 
-// Telegram received the request, then the socket closed before its response arrived.
 function connectionResetAfterWrite() {
   return Object.assign(new Error("Network request for 'sendMessage' failed!"), {
     cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
@@ -165,7 +164,6 @@ describe("automation results after an ambiguous transport failure", () => {
     });
   }
 
-  // Runs the work while skipping its retry backoff and receipt polling.
   async function withoutWaiting<T>(work: Promise<T>): Promise<T> {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const pending = Symbol("pending");
@@ -178,8 +176,6 @@ describe("automation results after an ambiguous transport failure", () => {
     return await work;
   }
 
-  // An uncertain send may already have reached the chat: the result goes out once and the
-  // caller reports it as unknown, for run results and failure alerts alike.
   it.each([
     ["an automation result", true],
     ["a failure alert", false],

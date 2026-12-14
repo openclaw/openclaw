@@ -45,13 +45,11 @@ const transcriptStatsQuery = createSqliteQueryCache((database: EngineConnection)
         point
           ? db.selectNoFrom([id.as("value"), sql.lit(0).as("key")])
           : sqliteStringSetEntries(parameter(encodeSqliteStringSet));
-      // The archive owns all three stats, even while navigation rows remain in transcript_events.
       const hotIds = db
         .selectFrom(requested().as("ids"))
         .leftJoin("session_transcript_cold_archives as archive", "archive.session_id", "ids.value")
         .where("archive.session_id", "is", null)
         .select("ids.value");
-      // Requested IDs, not session windows, own the result: diagnostics also read orphan raw/cold rows.
       return db
         .selectFrom(requested().as("target"))
         .leftJoin(
@@ -109,7 +107,6 @@ const transcriptStatsQuery = createSqliteQueryCache((database: EngineConnection)
   };
 });
 
-/** Read ordered stats in bounded statements, preserving duplicate and missing session IDs. */
 export function readTranscriptStatsBatchFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionIds: readonly string[],
@@ -134,7 +131,6 @@ export function readTranscriptStatsBatchFromDatabase(
   }
 > {
   const queries = transcriptStatsQuery(database.db);
-  // Export groups always share their metadata read, including small indexing batches.
   const point = sessionIds.length <= (options.includeGeneration ? 1 : 10);
   const read = options.includeGeneration
     ? point
@@ -161,7 +157,6 @@ export function readTranscriptStatsBatchFromDatabase(
   });
 }
 
-/** Reads transcript freshness and byte size without materializing event rows. */
 export function readTranscriptStatsFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,

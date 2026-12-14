@@ -38,7 +38,6 @@ function idleStatus(): MaintenanceStatus {
   };
 }
 
-/** One sweep owner per Gateway, shared by periodic and explicit maintenance. */
 export function startSessionColdStorageMaintenance(params: {
   scheduler: GatewayScheduler;
   getRuntimeConfig: () => OpenClawConfig;
@@ -90,6 +89,7 @@ export function startSessionColdStorageMaintenance(params: {
           const result = await runSessionColdStorageMaintenance({
             config,
             assertCurrent,
+            signal: scheduler.signal,
             onProgress: (progress) => {
               status.archivedTranscripts = progress.archivedTranscripts;
               status.externalizedTranscripts = progress.externalizedTranscripts;
@@ -121,7 +121,6 @@ export function startSessionColdStorageMaintenance(params: {
     },
     stop: async () => {
       await scheduler.stop();
-      // A worker must relinquish its writer admission before database teardown.
       await inFlight?.catch(() => {});
       await previousDrain;
       if (owners.get(params.getRuntimeConfig) === owner) {
@@ -166,6 +165,5 @@ export function requestGatewaySessionColdStorageMaintenance(
   if (!owner) {
     throw new Error("Chat history maintenance is not running; wait for Gateway startup to finish");
   }
-  // The lifecycle owner records completion/errors and drains this job on shutdown.
   void owner.run().catch(() => {});
 }

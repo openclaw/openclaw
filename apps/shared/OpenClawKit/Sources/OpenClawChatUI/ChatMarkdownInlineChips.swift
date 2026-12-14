@@ -468,7 +468,8 @@ enum ChatMarkdownInlineChips {
     /// Cheap pre-check before parsing nested Markdown just to collect its file references:
     /// every file form needs a separator, a line suffix, a code span or a link destination.
     static func mayContainFileReference(_ markdown: String) -> Bool {
-        markdown.contains { $0 == "/" || $0 == "\\" || $0 == ":" || $0 == "`" || $0 == "(" }
+        markdown.unicodeScalars.contains { $0 == "." || $0 == "/" || $0 == "\\" || $0 == "%" || $0 == "&" } &&
+            markdown.contains { $0 == "/" || $0 == "\\" || $0 == ":" || $0 == "`" || $0 == "(" }
     }
 
     /// Inline-only Markdown (table cells) parsed and decorated like prose.
@@ -488,6 +489,7 @@ enum ChatMarkdownInlineChips {
             guard let reference,
                   let url = self.fileURL(for: FileTarget(path: reference.path, line: reference.line))
             else {
+                if !changed, range.upperBound == source.endIndex { break }
                 output.append(source[range])
                 continue
             }
@@ -651,12 +653,19 @@ enum ChatMarkdownInlineChips {
         inlineFonts: inout ChatMarkdownInlineFonts?,
         favicon: (URL) -> CGImage?) -> SwiftUI.Text
     {
+        if let run = attributed.runs.first, run.range.upperBound == attributed.endIndex,
+           run.inlinePresentationIntent == nil, run.link == nil,
+           run[ChatInlineFileReferenceAttribute.self] == nil, run[ChatInlineCodeInsetAttribute.self] == nil
+        {
+            return SwiftUI.Text(attributed)
+        }
         let resolved = fileLabels.map { self.resolvingFiles(in: attributed, labels: $0) } ?? attributed
         // After file references resolve: a resolved path reads as code too.
         let attributed = self.restyled(resolved, fonts: &inlineFonts)
         var text = SwiftUI.Text(verbatim: "")
         var hasChip = false
         for (link, range) in attributed.runs[\.link] {
+            if !hasChip, link == nil, range.upperBound == attributed.endIndex { break }
             let slice = self.codeMarkedText(AttributedString(attributed[range]))
             var prefix = SwiftUI.Text(verbatim: "")
             if let link {

@@ -46,7 +46,6 @@ function sanitizeCpuProfileResult(
 ) {
   assertProfile(profile.samples !== undefined && profile.timeDeltas !== undefined);
   let redactedNodeCount = 0;
-  // The runtime owns graph consistency; this boundary bounds and redacts its output.
   const nodes = profile.nodes.map((node): Profiler.ProfileNode => {
     const sanitized = sanitizeNode(node, packageRoot);
     redactedNodeCount += Number(sanitized.redacted);
@@ -84,8 +83,6 @@ export function sanitizeDiagnosticCpuProfile(
     return result;
   }
 
-  // Boot/deoptimization can produce deep stacks even at a coarse sampling interval.
-  // Count recorded samples, not hitCount: V8's deopt samples can have zero hits.
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const parents = new Map<number, number>();
   for (const node of nodes) {
@@ -111,7 +108,6 @@ export function sanitizeDiagnosticCpuProfile(
       node = byId.get(parents.get(node.id)!);
     }
     let elidedFrameCount = 0;
-    // Dependency-heavy stacks still need the application caller that owns the work.
     if (!stack.some((frame) => frame.url.startsWith("openclaw:"))) {
       let skipped = 0;
       while (node && !node.callFrame.url.startsWith("openclaw:")) {
@@ -157,7 +153,6 @@ export function sanitizeDiagnosticCpuProfile(
   return summary;
 }
 
-/** Captures CPU samples through Node's shared native profiler or Bun's inspector. */
 export async function captureDiagnosticCpuProfile(
   options: DiagnosticsCpuProfileParams & {
     signal: AbortSignal;
@@ -188,7 +183,6 @@ export async function captureDiagnosticCpuProfile(
       ...options,
       durationMs: requestedDurationMs,
       create: (inspector) => {
-        // Node 24's native API ignores the sampling interval, overflowing long batches.
         const capture =
           process.versions.bun || (batch && Number(process.versions.node.split(".")[0]) < 26)
             ? createInspectorProfileCapture(inspector, {
@@ -204,8 +198,6 @@ export async function captureDiagnosticCpuProfile(
         return {
           ...capture,
           setup: async () => {
-            // RPC duration bounds are admitted before this owner. Check the known
-            // file budget and writable destination before paying V8's startup scan.
             if (batch) {
               await reserveFile();
             }

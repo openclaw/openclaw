@@ -138,8 +138,6 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
     assertCurrent?: () => void,
   ) => {
     const material = credentialMaterial();
-    // Receipt, owner epoch, and credential hash commit together. A failed write leaves the
-    // durable lease retryable without ever admitting a partial identity.
     const ready = await move(
       record,
       "ready",
@@ -286,7 +284,6 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
         }
         throw error;
       }
-      // Commit transfers custody: caller closure cannot undo attachment or skip exact cleanup.
       pendingCredentials.delete(request.environmentId);
       await tunnels?.stop(request.environmentId, current.ownerEpoch);
       return stageCredential(

@@ -27,7 +27,6 @@ function roomKey(source: InternalFollowupRun): string {
   ]);
 }
 
-/** A group can share its quiet history across speakers, never their turns or authority. */
 export function carryPendingGroupHistory(
   source: InternalFollowupRun,
   candidates: InternalFollowupRun[],
@@ -68,7 +67,6 @@ export function carryPendingGroupHistory(
     }
     target.carried = target.spare ? combined.slice(-target.spare) : [];
   } catch {
-    // A channel's optional filter cannot block the queue's terminal overflow settlement.
     diagnosticLogger.warn("followup queue could not carry pending group history");
   }
 }
@@ -117,20 +115,39 @@ export function retainQueuedHistory(source: InternalFollowupRun): void {
 
 function readHistoryBlocks(source: InternalFollowupRun) {
   const history = source.pendingGroupHistory;
+  const input = source.controllerInput;
   if (!history?.active) {
     return undefined;
   }
   const { readBody, close } = history.active;
+  const { ownBlock, replyTarget } = history;
   const changes = new Map<string, string>();
+  let resolvedReplyTarget:
+    | { original: string; replacement: string; historyBlock: string; historyWithQuote?: string }
+    | undefined;
   function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
     const lines = block.split("\n");
     const offset = lines.length - rows.length;
+    let quoteEdit:
+      | { replacement: string; rowIndex: number; historyWithoutCaption?: string }
+      | undefined;
     for (const [i, { editable }] of rows.entries()) {
       if (!editable) {
         continue;
       }
       try {
-        lines[offset + i] = editable.format(readBody(editable.entry)) ?? "";
+        const body = readBody(editable.entry);
+        lines[offset + i] = editable.format(body) ?? "";
+        if (block === ownBlock && editable.entry === replyTarget?.entry) {
+          const replacement = replyTarget.renderEdit();
+          if (replacement !== undefined) {
+            quoteEdit = {
+              replacement: replacement.quote,
+              rowIndex: offset + i,
+              historyWithoutCaption: editable.format(replacement.historyWithoutCaption, true),
+            };
+          }
+        }
       } catch {
         diagnosticLogger.warn(
           "followup queue kept a captured group history line after a read failure",
@@ -141,48 +158,81 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     if (updated !== block) {
       changes.set(block, updated);
     }
+    if (quoteEdit && replyTarget) {
+      resolvedReplyTarget = {
+        original: replyTarget.original,
+        replacement: quoteEdit.replacement,
+        historyBlock: block,
+        historyWithQuote:
+          quoteEdit.historyWithoutCaption === undefined
+            ? undefined
+            : lines
+                .with(quoteEdit.rowIndex, quoteEdit.historyWithoutCaption)
+                .join(String.fromCharCode(10)),
+      };
+    }
   }
   try {
-    if (source.controllerInput?.retirementRequested || isFollowupRunAborted(source)) {
+    if (input?.retirementRequested || isFollowupRunAborted(source)) {
       return undefined;
     }
-    if (history.ownBlock) {
-      readBlock(history.ownBlock, history.own);
+    if (ownBlock) {
+      readBlock(ownBlock, history.own);
     }
     if (history.attached && history.carried.length) {
       readBlock(carriedHistoryBlock(history), history.carried);
     }
-    return changes.size ? changes : undefined;
+    return changes.size || resolvedReplyTarget
+      ? { changes, replyTarget: resolvedReplyTarget }
+      : undefined;
   } finally {
-    close();
+    if (input?.injection && !input.injection.accepted) {
+      void input.injectionOrder.settled.then((accepted) => {
+        if (accepted) {
+          close();
+        }
+      });
+    } else {
+      close();
+    }
   }
 }
 
-export function consumePendingGroupHistory(run: InternalFollowupRun): void {
+export function consumePendingGroupHistory(
+  run: InternalFollowupRun,
+): CurrentInboundPromptContext | undefined {
   const current = run.currentInboundContext;
   const sources: readonly InternalFollowupRun[] = run.controllerClaim?.sources ?? [
     run.controllerInput?.source ?? run,
   ];
   if (!current || !sources.some((source) => source.pendingGroupHistory?.active)) {
-    return;
+    return current;
   }
   const edits = sources.map(readHistoryBlocks);
   if (!edits.some(Boolean)) {
-    return;
+    return current;
   }
 
   const sections =
     sources.length > 1
       ? new Map(edits.map((edit, index) => [queuedContextLabel(index), edit]))
       : undefined;
-  function refreshBlocks(text: string, view = { pending: new Map(edits[0]) }) {
+  function makeView() {
+    return { pending: new Map(edits[0]?.changes), replyTarget: edits[0]?.replyTarget };
+  }
+  function refreshBlocks(text: string, view = makeView()) {
+    let quoteIndex = -1;
+    let quotePrefix = "";
     const blocks = text.split("\n\n");
     for (const [i, block] of blocks.entries()) {
       let prefix = "";
       if (sections) {
         const label = block.split("\n", 1)[0]!;
         if (sections.has(label)) {
-          view.pending = new Map(sections.get(label));
+          const edit = sections.get(label);
+          view.pending = new Map(edit?.changes);
+          view.replyTarget = edit?.replyTarget;
+          quoteIndex = -1;
           if (block === label) {
             continue;
           }
@@ -190,7 +240,17 @@ export function consumePendingGroupHistory(run: InternalFollowupRun): void {
         }
       }
       const original = block.slice(prefix.length);
-      const updated = view.pending.get(original);
+      let updated = view.pending.get(original);
+      if (view.replyTarget) {
+        if (original === view.replyTarget.original) {
+          quoteIndex = i;
+          quotePrefix = prefix;
+        } else if (quoteIndex >= 0 && original === view.replyTarget.historyBlock) {
+          blocks[quoteIndex] = quotePrefix + view.replyTarget.replacement;
+          updated = view.replyTarget.historyWithQuote ?? updated;
+          quoteIndex = -1;
+        }
+      }
       if (updated !== undefined) {
         blocks[i] = prefix + updated;
         view.pending.delete(original);
@@ -199,14 +259,14 @@ export function consumePendingGroupHistory(run: InternalFollowupRun): void {
     return blocks.join("\n\n");
   }
   function project<T extends CurrentInboundPromptContext>(context: T) {
-    const view = { pending: new Map(edits[0]) };
+    const view = makeView();
     const fragments = context.fragments?.map((fragment) => {
       const text = refreshBlocks(fragment.text, view);
       return text === fragment.text ? fragment : { ...fragment, text };
     });
     return { ...context, text: refreshBlocks(context.text), ...(fragments && { fragments }) };
   }
-  run.currentInboundContext = {
+  return {
     ...project(current),
     ...(current.resumableText !== undefined && {
       resumableText: refreshBlocks(current.resumableText),
@@ -217,7 +277,6 @@ export function consumePendingGroupHistory(run: InternalFollowupRun): void {
   };
 }
 
-/** Prepend only the missing older rows; the recipient's own history and later queue notes stay intact. */
 export function attachPendingGroupHistory(run: InternalFollowupRun): void {
   const history = run.pendingGroupHistory;
   const current = run.currentInboundContext;
@@ -245,7 +304,6 @@ export function preview(text: string, limit: number): string {
   return cleaned.length <= limit ? cleaned : `${truncateUtf16Safe(cleaned, limit - 1)}…`;
 }
 
-/** Context belongs to an existing turn, never to a second runnable backlog. */
 export function preserveAmbientOverflowContext(
   source: InternalFollowupRun,
   candidates: InternalFollowupRun[],
@@ -270,8 +328,6 @@ export function preserveAmbientOverflowContext(
     return false;
   }
   const approved = source.userTurnTranscriptRecorder?.getPendingInputMessage?.();
-  // Unstaged sources still owe their write hook. Never bypass it by copying raw
-  // text into another turn's context, or restore text the hook already redacted.
   const text = approved
     ? (extractTextFromChatContent(approved.content, { joinWith: "\n" }) ?? "")
     : source.userTurnTranscriptRecorder

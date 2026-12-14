@@ -92,7 +92,6 @@ vi.mock("../config/sessions/session-accessor.sqlite-scope.js", async (importOrig
       ...args: Parameters<typeof actual.runExclusiveSqliteSessionWrite<T>>
     ) => {
       const pending = actual.runExclusiveSqliteSessionWrite(...args);
-      // Observe enqueueing without replacing the real writer or supplying its authority.
       if (args[2] === "session.transcript.report") {
         boundary.onReportQueued?.();
       }
@@ -413,7 +412,6 @@ it.each(["SQL recovery report", "Git conflict retirement"] as const)(
         if (!report) {
           expect(pending[0]!.workspaceAcceptedAtMs).not.toBeNull();
         }
-        // Replace the durable owner while this process waits on the real writer.
         await placements.clearLocalTurnClaimsAfterRestartAsync();
         await placements.claimTurn({
           ...REQUEST,

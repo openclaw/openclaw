@@ -30,7 +30,6 @@ function createReadHarness(
 ) {
   let config: OpenClawConfig = {};
   let runnerRevision = 0;
-  // The dispatch fixture supplies the owners touched by these read-only methods.
   const context = {
     getRuntimeConfig: () => config,
     getCommittedRuntimeConfig: () => config,

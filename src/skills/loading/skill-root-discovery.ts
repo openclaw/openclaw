@@ -23,8 +23,6 @@ const DEFAULT_MAX_SKILLS_LOADED_PER_SOURCE = 200;
 const DEFAULT_MAX_SKILL_FILE_BYTES = 256_000;
 const DEFAULT_MIN_RAW_ENTRIES_PER_DIRECTORY_SCAN = 1_000;
 const DEFAULT_MAX_RAW_ENTRIES_PER_DIRECTORY_SCAN = 10_000;
-// Match Codex's bounded recursive skills discovery without letting broad
-// workspace roots turn into unbounded filesystem walks.
 const MAX_GROUPED_SKILL_SCAN_DEPTH = 6;
 const MAX_CONFIGURED_ROOT_GROUPED_SKILL_SCAN_DEPTH = 2;
 
@@ -79,8 +77,6 @@ function listChildDirectories(
     budget.remainingDirectoryScans -= 1;
   }
   const maxRawEntriesToScan = resolveRawEntryScanLimit(opts.maxCandidateDirs);
-  // Following links inside the walker drops lookup errors. Keep them visible
-  // here so audit reports broken targets while still scanning valid siblings.
   const scan = walkDirectorySync(dir, {
     maxDepth: 1,
     maxEntries: budget
@@ -373,7 +369,6 @@ export function discoverSkillCandidates(params: {
   limits: ResolvedSkillDiscoveryLimits;
   allowedSymlinkTargetRealPaths: readonly string[];
   terminal?: true;
-  /** A format-defined container: only matching, non-link immediate children are terminal skills. */
   acceptDirectChild?: (rootDir: string, skillDir: string) => boolean;
   onDiagnostic?: SkillDiscoveryReporter;
 }) {
@@ -396,7 +391,6 @@ export function discoverSkillCandidates(params: {
       rootIsSkill: true,
     };
   }
-  // Container roots never promote a child named "skills" over its siblings.
   const rootIsContainer = params.source === "openclaw-workshop" || Boolean(acceptDirectChild);
   const baseDir = rootIsContainer
     ? rootDir
@@ -435,8 +429,6 @@ export function discoverSkillCandidates(params: {
       skillFileStat,
     };
     const candidatePath = path.join(skillDir, "SKILL.md");
-    // The direct plugin scan already observed the parent and the regular file.
-    // Verify the full path once. Windows retains its component-level alias checks.
     if (
       source === "openclaw-extra" &&
       process.platform !== "win32" &&
@@ -452,7 +444,6 @@ export function discoverSkillCandidates(params: {
       candidatePath,
       onDiagnostic,
     });
-    // Let the root-scoped loader diagnose named paths that cannot be resolved.
     const filePath =
       resolved || tryRealpath(candidatePath) ? resolved : path.resolve(candidatePath);
     return filePath ? candidate : undefined;
@@ -600,7 +591,6 @@ export function discoverSkillCandidates(params: {
   };
 }
 
-/** Discover validated generated plugin-skill symlink candidates. */
 export function* discoverPluginSkills(
   params: {
     pluginSkillsDir: string;
@@ -611,8 +601,6 @@ export function* discoverPluginSkills(
   },
   coveredTarget: (name: string, rankOnly: boolean) => string | undefined,
 ): Generator<PluginSkillCandidate | { coveredTarget: string }> {
-  // Root order owns hardlink provenance, including aliases of the same directory.
-  // Resolve once per discovery and carry the first match through the file read.
   const allowedRoots = params.pluginSkillRoots.map(({ dir, rejectHardlinks }) => ({
     realPath: tryRealpath(dir),
     rejectHardlinks,
@@ -637,8 +625,6 @@ export function* discoverPluginSkills(
   const childDirs = childDirScan.dirs.toSorted().slice(0, maxCandidatesPerRoot);
   const windowLength = childDirs.length;
   if (childDirScan.truncated || childDirScan.dirs.length > windowLength) {
-    // Only check exact link names already reached through an active plugin's own root.
-    // These lookups can confirm a tie-break; they cannot introduce another skill.
     const inWindow = new Set(childDirs);
     for (const name of params.directLinkNames) {
       if (!inWindow.has(name) && !name.startsWith(".") && name !== "node_modules") {
@@ -648,23 +634,16 @@ export function* discoverPluginSkills(
   }
 
   for (const [index, name] of childDirs.entries()) {
-    // Join under the canonical directory: reads walk every path prefix, and a
-    // symlinked ancestor of the state dir (macOS /tmp) would otherwise be judged
-    // against the plugin's skill root and rejected.
     const skillDir = path.join(rootRealPath, name);
     const rankOnly = index >= windowLength;
     const covered = coveredTarget(name, rankOnly);
     if (covered !== undefined) {
       try {
-        // Both representations have the same read policy and publisher. A moved link
-        // takes the normal validation path.
         if (fs.readlinkSync(skillDir) === covered) {
           yield { coveredTarget: covered };
           continue;
         }
-      } catch {
-        // A missing or non-link entry is handled by the ordinary checks below.
-      }
+      } catch {}
     }
     if (!isSymlinkPath(skillDir)) {
       continue;

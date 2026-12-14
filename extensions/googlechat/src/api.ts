@@ -52,8 +52,6 @@ async function readGoogleChatErrorResponse(response: Response): Promise<string> 
       onIdleTimeout: ({ chunkTimeoutMs }) =>
         new Error(`Google Chat API error response stalled after ${chunkTimeoutMs}ms`),
     }).catch(formatErrorMessage)) ?? "";
-  // Remote API errors can reflect the request's Authorization header. Force
-  // tool-payload redaction before the text enters any surfaced error message.
   return redactToolPayloadText(text);
 }
 
@@ -80,7 +78,6 @@ async function withGoogleChatResponse<T>(
   assertDirectAdapterHandoff?.();
   const token = await getGoogleChatAccessToken(account);
   if (onPlatformSendDispatch) {
-    // Preparatory reads never mark a recipient-visible send as dispatched.
     assertDirectAdapterHandoff?.();
     await onPlatformSendDispatch();
   }
@@ -95,7 +92,6 @@ async function withGoogleChatResponse<T>(
     },
     auditContext,
     timeoutMs,
-    // The guard checks again after network preparation and on each redirect.
     beforeRequest: assertDirectAdapterHandoff,
   });
   try {
@@ -108,8 +104,6 @@ async function withGoogleChatResponse<T>(
     }
     return await handleResponse(response);
   } finally {
-    // Status-only responses leave an unread body. Start cancellation before
-    // release; awaiting it can deadlock when debug capture tees the stream.
     if (!response.bodyUsed) {
       void response.body?.cancel().catch(() => undefined);
     }
@@ -157,8 +151,6 @@ export async function downloadGoogleChatMedia(params: {
     account,
     url,
     auditContext: "googlechat.api.buffer",
-    // Media gets transfer time proportional to its accepted size, while a silent
-    // response body is still bounded independently below.
     timeoutMs: resolveGoogleChatMediaTimeoutMs(maxBytes),
     handleResponse: async (res) => {
       const lengthHeader = res.headers.get("content-length");
@@ -182,9 +174,7 @@ export async function downloadGoogleChatMedia(params: {
   });
 }
 
-// Invalid or cross-space thread names make Chat reject the entire send. Drop
-// them so the message still reaches the space as a new thread.
-export function isUsableGoogleChatThreadName(thread: string, space: string): boolean {
+function isUsableGoogleChatThreadName(thread: string, space: string): boolean {
   return /^spaces\/[^/]+\/threads\/[^/]+$/.test(thread) && thread.startsWith(`${space}/threads/`);
 }
 
@@ -194,15 +184,11 @@ export async function sendGoogleChatMessage(
     space: string;
     text?: string;
     thread?: string;
-    messageReplyOption?: "REPLY_MESSAGE_OR_FAIL";
     cardsV2?: GoogleChatCardV2[];
   },
-): Promise<{ messageName?: string; threadName?: string; space?: GoogleChatSpace } | null> {
+): Promise<{ messageName?: string; threadName?: string } | null> {
   const { account, space, text, thread, cardsV2 } = params;
   const usableThread = thread && isUsableGoogleChatThreadName(thread, space) ? thread : undefined;
-  if (params.messageReplyOption === "REPLY_MESSAGE_OR_FAIL" && !usableThread) {
-    throw new Error("Google Chat strict reply requires a usable same-space thread");
-  }
   if (
     text &&
     (!cardsV2 || cardsV2.length === 0) &&
@@ -212,17 +198,10 @@ export async function sendGoogleChatMessage(
   }
   const urlObj = new URL(`${CHAT_API_BASE}/${space}/messages`);
   if (usableThread) {
-    urlObj.searchParams.set(
-      "messageReplyOption",
-      params.messageReplyOption ?? "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD",
-    );
+    urlObj.searchParams.set("messageReplyOption", "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD");
   }
   const url = urlObj.toString();
-  const result = await fetchJson<{
-    name?: string;
-    thread?: { name?: string };
-    space?: GoogleChatSpace;
-  }>(
+  const result = await fetchJson<{ name?: string; thread?: { name?: string } }>(
     account,
     url,
     {
@@ -238,13 +217,7 @@ export async function sendGoogleChatMessage(
       onPlatformSendDispatch: params.onPlatformSendDispatch,
     },
   );
-  return result
-    ? {
-        messageName: result.name,
-        threadName: result.thread?.name,
-        ...(result.space ? { space: result.space } : {}),
-      }
-    : null;
+  return result ? { messageName: result.name, threadName: result.thread?.name } : null;
 }
 
 export async function updateGoogleChatMessage(params: {

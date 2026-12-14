@@ -21,7 +21,6 @@ test("projects.list projects raw Enterprise origins into read-safe identity with
       originUrl: "https://user:placeholder@ghe.example.test/acme/private.git?secret=placeholder",
     },
   ]);
-  // Read scope lists only public repositories; credential-bearing origins never reach the lookup.
   vi.stubGlobal("fetch", async () => Response.json({ visibility: "public" }));
   const invoke = (scopes: string[]) =>
     invokeProjectMethod("projects.list", {}, cfg, scopes, undefined, projectsHandlers);

@@ -36,7 +36,6 @@ export type CodexInferenceModelRequest = Readonly<{
   signal: AbortSignal;
 }>;
 
-/** An ephemeral caller already holds model authority; it cannot start child/background work. */
 export function createCodexBoundedInferenceModelBinding(params: {
   model: string;
   assertCurrent: () => void;
@@ -58,7 +57,6 @@ export function createCodexBoundedInferenceModelBinding(params: {
   };
 }
 
-/** Only host-owned authorization failures may cross the private transport boundary. */
 export class CodexInferenceAuthorizationError extends Error {
   constructor(reason: "model" | "owner") {
     super(
@@ -84,17 +82,12 @@ export function authorizationFailure(error: unknown): string | undefined {
   });
 }
 
-/**
- * A request body over the relay limit is deterministic: replaying the same history on a
- * fresh connection cannot make it fit, so it must not look like a transport failure.
- */
 export class CodexInferenceRequestTooLargeError extends Error {
   constructor() {
     super(CODEX_INFERENCE_REQUEST_TOO_LARGE);
   }
 }
 
-/** Native Codex maps status 400 to a terminal invalid request; 5xx and other statuses replay. */
 export function requestTooLargeFailure(error: unknown): string | undefined {
   if (!(error instanceof CodexInferenceRequestTooLargeError)) {
     return undefined;
@@ -110,7 +103,6 @@ export function requestTooLargeFailure(error: unknown): string | undefined {
   });
 }
 
-/** The route supplies its selected provider; native custody supplies the execution's source. */
 export function createCodexInferenceModelBinding(params: {
   client: CodexAppServerClient;
   provider: string;
@@ -215,7 +207,6 @@ export function createCodexInferenceModelBinding(params: {
       throw new CodexInferenceAuthorizationError("owner");
     }
     const captured = acquired;
-    // Native Images failures return to the still-allowed parent; its turn owns other models too.
     const cancelNativeTurn = () => {
       if (!imageTurnId) {
         captured.cancel();
@@ -304,7 +295,6 @@ export function createCodexInferenceModelBinding(params: {
   };
 }
 
-/** One preparation path binds both HTTP requests and reusable WebSocket frames. */
 export function createCodexInferenceDispatch(params: {
   requireAdmission?: boolean;
   context: ReturnType<typeof createCodexInferenceContext>;
@@ -357,7 +347,6 @@ export function createCodexInferenceDispatch(params: {
         });
       }
       signal.throwIfAborted();
-      // Instruction injection remains parent-only, independently of model authorization.
       const prepared =
         sampling && isJsonObject(value)
           ? context.prepare(value, metadata, params.requireAdmission)
@@ -372,7 +361,6 @@ export function createCodexInferenceDispatch(params: {
         execution?.assertCurrent();
       };
       assertPrepared();
-      // Preserve native bytes when instruction preparation left valid UTF-8 unchanged.
       const rewritten =
         prepared && (prepared.body !== value || !isUtf8(bytes))
           ? Buffer.from(JSON.stringify(prepared.body))
@@ -470,28 +458,39 @@ export async function readProxyBody(
   return Buffer.concat(chunks);
 }
 
-const RESPONSE_PREFIX = Buffer.from("response.");
+const RESPONSE_PREFIX = Buffer.from('"response.');
+const DOT = ".".charCodeAt(0);
 const UNICODE_ESCAPE = Buffer.from("\\u");
-const TERMINAL_SUFFIXES = new Map(
+const TERMINAL_TYPES_BY_SECOND_BYTE = new Map(
   ["completed", "failed", "incomplete"].map((suffix) => [
-    suffix.charCodeAt(0),
-    Buffer.from(suffix),
+    suffix.charCodeAt(1),
+    Buffer.from(`"response.${suffix}"`),
   ]),
 );
 
 export function isTerminalResponse(bytes: Buffer): boolean {
-  // Escaped event names also need JSON parsing. Otherwise look for a literal terminal name.
   if (!bytes.includes(UNICODE_ESCAPE)) {
-    let offset = 0;
-    let suffix: Buffer | undefined;
-    do {
-      const index = bytes.indexOf(RESPONSE_PREFIX, offset);
+    let dot = bytes.indexOf(DOT);
+    if (dot === -1) {
+      return false;
+    }
+    for (;;) {
+      const type = TERMINAL_TYPES_BY_SECOND_BYTE.get(bytes[dot + 2] ?? -1);
+      const start = dot + 1 - RESPONSE_PREFIX.length;
+      if (
+        type &&
+        start >= 0 &&
+        start + type.length <= bytes.length &&
+        type.compare(bytes, start, start + type.length) === 0
+      ) {
+        break;
+      }
+      const index = bytes.indexOf(RESPONSE_PREFIX, dot + 1);
       if (index === -1) {
         return false;
       }
-      offset = index + RESPONSE_PREFIX.length;
-      suffix = TERMINAL_SUFFIXES.get(bytes[offset] ?? -1);
-    } while (!suffix || !bytes.subarray(offset, offset + suffix.length).equals(suffix));
+      dot = index + RESPONSE_PREFIX.length - 1;
+    }
   }
   try {
     const event: unknown = JSON.parse(bytes.toString("utf8"));

@@ -198,11 +198,6 @@ function buildSessionStatusRouteDetails(params: {
 export function createSessionStatusTool(opts?: {
   agentSessionKey?: string;
   requesterAgentIdOverride?: string;
-  /**
-   * The actual live run session key. When the tool is constructed with a sandbox/policy
-   * session key (e.g. a Telegram direct peer key), this allows `session_status({sessionKey:
-   * "current"})` to resolve to the live run session instead of the stale sandbox key.
-   */
   runSessionKey?: string;
   config?: OpenClawConfig;
   sandboxed?: boolean;
@@ -212,7 +207,6 @@ export function createSessionStatusTool(opts?: {
   requesterFastMode?: EmbeddedRunFastModeParam;
   metadataSnapshot?: PluginMetadataSnapshot;
   callGateway?: AgentToolGatewayRequestCaller;
-  /** Active live-run route, kept separate from the persisted/origin delivery route. */
   activeDeliveryContext?: DeliveryContext;
 }): AnyAgentTool {
   return {
@@ -240,7 +234,6 @@ export function createSessionStatusTool(opts?: {
         a2aPolicy,
         creatorReads,
       } =
-        // A model change mutates the target; only reads admit creator-scoped access.
         params.model === undefined
           ? await resolveSessionReadToolContext(opts, gatewayCall)
           : { ...resolveSessionToolContext(opts), creatorReads: undefined };
@@ -271,7 +264,6 @@ export function createSessionStatusTool(opts?: {
       };
       const normalizeVisibilityTargetSessionKey = (sessionKey: string, sessionAgentId: string) => {
         const trimmed = sessionKey.trim();
-        // Preserve legacy bare main keys for requester tree checks.
         const isMain = trimmed.startsWith("agent:")
           ? parseAgentSessionKey(trimmed)?.rest === mainKey
           : isLegacyMainVisibilityKey(trimmed);
@@ -319,15 +311,12 @@ export function createSessionStatusTool(opts?: {
       const requestedKeyParam = readToolStringParam(params, "sessionKey");
       const isImplicitRunSessionStatus =
         requestedKeyParam === undefined && Boolean(opts?.runSessionKey?.trim());
-      // No-arg status should prefer the live run session when available.
       let requestedKeyInput =
         (isImplicitRunSessionStatus
           ? opts?.runSessionKey
           : (requestedKeyParam ?? opts?.agentSessionKey)
         )?.trim() ?? "";
 
-      // Track whether this is a semantic-current request (literal "current" or a
-      // current-client alias) BEFORE any rewrite, so visibility treats it as self.
       const currentSessionAlias = resolveCurrentSessionClientAlias({
         key: requestedKeyInput,
         requesterInternalKey: effectiveRequesterKey,
@@ -337,9 +326,6 @@ export function createSessionStatusTool(opts?: {
         isImplicitRunSessionStatus ||
         Boolean(currentSessionAlias);
 
-      // Resolve semantic "current" to the live run session key for lookup purposes.
-      // In sandboxed channel runs there may be no separate runSessionKey because the sandbox
-      // key already is the live requester; avoid probing literal "current" through the gateway.
       if (requestedKeyInput === "current" && (opts?.runSessionKey || opts?.sandboxed === true)) {
         requestedKeyInput = (opts.runSessionKey ?? effectiveRequesterKey).trim();
       }
@@ -364,8 +350,6 @@ export function createSessionStatusTool(opts?: {
             targetSessionKey: requestedKeyInput,
             requesterAgentId,
           });
-      // Semantic current is self for ordinary visibility, but its live-run key can
-      // still be process-only. Preserve that target for the shared guard before storage.
       const mustCheckRequestedKeyBeforeStore =
         !isSemanticCurrentRequest || isIncognitoSessionKey(requestedKeyInput);
       if (mustCheckRequestedKeyBeforeStore && !deferTargetOwnerResolution) {
@@ -397,7 +381,6 @@ export function createSessionStatusTool(opts?: {
           includeAliasFallback,
         });
 
-      // Resolve against the requester-scoped store first to avoid leaking default agent data.
       let resolved = deferTargetOwnerResolution
         ? undefined
         : await readStatusEntry(requestedKeyInput, requestedKeyInput !== "current");
@@ -428,8 +411,6 @@ export function createSessionStatusTool(opts?: {
             callGateway: gatewayCall,
           });
           if (!visibleSession.ok) {
-            // The resolver's copy already names the denying policy (including the
-            // group-watch carve-out); a local string here would drift from it.
             throw new Error(visibleSession.error);
           }
           const visibleAgentId = resolveSessionToolTargetAgentId({
@@ -513,7 +494,6 @@ export function createSessionStatusTool(opts?: {
         throw new Error(`Unknown ${kind}: ${requestedKeyInput}`);
       }
 
-      // Preserve caller-scoped raw-key/current lookups as "self" for visibility checks.
       const shouldTreatVisibilityTargetAsSelf =
         isSemanticCurrentRequest ||
         resolvedViaImplicitCurrentFallback ||
@@ -661,7 +641,6 @@ export function createSessionStatusTool(opts?: {
             statusSessionEntry.chatType === "channel" ||
             scopedResolved.key.includes(":group:") ||
             scopedResolved.key.includes(":channel:");
-          // Tool status may read persisted/configured facts, but must not start provider discovery.
           const thinkingCatalog = await loadPublishedPreparedModelCatalog({
             config: cfg,
             agentId,
@@ -743,7 +722,6 @@ ${JSON.stringify(routeDetails)}
             ? await resolveSessionCapabilities({
                 callGateway: gatewayCall,
                 agentId,
-                // The Gateway inventory resolves canonical keys, not legacy bare main aliases.
                 sessionKey: normalizeVisibilityTargetSessionKey(scopedResolved.key, agentId),
               })
             : undefined;

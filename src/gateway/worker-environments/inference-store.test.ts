@@ -499,7 +499,6 @@ describe("worker inference SQLite store", async () => {
               ) {
                 terminalReplies += 1;
                 if (terminalReplies === 1) {
-                  // The Worker reply reaches this receiver after COMMIT.
                   committedOutcome = value;
                   return originalReceive(slot, { ...reply, value: new Uint8Array([0]) }, owner);
                 }

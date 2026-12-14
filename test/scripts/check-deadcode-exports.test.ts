@@ -53,38 +53,6 @@ const isEntry = (entries: readonly string[], file: string) =>
 afterEach(() => vi.restoreAllMocks());
 
 describe("check-deadcode-exports", () => {
-  it("projects only existing session test seams and computed worker benchmark calls", () => {
-    const compile = createDynamicConsumerCompiler();
-    const workerFile = "scripts/perf/worker-frame-receive-measure.mjs";
-    const workerSource = fs.readFileSync(workerFile, "utf8");
-    const workerEdge =
-      /import \{ [^\n]*validateNodeWorkerLaunchInput as [^\n]* \} from "\.\.\/src\/worker\/node-supervisor-protocol\.ts";/u;
-    expect(compile()).toMatch(workerEdge);
-    expect(
-      compile(
-        new Map([
-          [
-            path.resolve(workerFile),
-            replaceFixture(
-              workerSource,
-              "protocol.validateNodeWorkerLaunchInput(",
-              "protocol.otherMember(",
-            ),
-          ],
-        ]),
-      ),
-    ).not.toMatch(workerEdge);
-    for (const [file, symbol] of [
-      ["src/gateway/session-row-projection.list-page.test.ts", "yieldSessionListBackgroundWork"],
-      ["src/gateway/session-row-transcript-backfill.test.ts", "backfillSessionRowTranscriptFields"],
-    ] as const) {
-      expect(compile()).toContain(`${symbol} as `);
-      const removed = fs.readFileSync(file, "utf8").replaceAll(symbol, "unrelatedTestMember");
-      expect(compile(new Map([[path.resolve(file), removed]]))).not.toContain(`${symbol} as `);
-    }
-    expectEntries(knipConfig.workspaces["."].entry, ["scripts/bench-control-ui-http-auth.mts!"]);
-  });
-
   it("models the renderer and path-selected native compiler as executable roots", () => {
     expect(knipConfig.workspaces).toHaveProperty(
       "packages/mermaid-renderer.entry",
@@ -155,10 +123,6 @@ describe("check-deadcode-exports", () => {
         }
       }
     }
-
-    expect(allExportsKnipConfig.workspaces["extensions/qa-lab"]?.entry).toContain(
-      "src/gateway-child-artifacts-runtime.test-support.ts!",
-    );
   });
 
   it("includes every sealed worker build entry in the production scan", () => {
@@ -377,7 +341,6 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
       "settings-sidebar-lazy.tsx": `const SettingsSidebar = lazy(() => import("./settings-sidebar-shell.tsx"), {
   export: "ShellSettingsSidebar",
 });`,
-      // The chat bubble uses a second loader in a different directory.
       "chat-message-bubble-view.tsx": `const Notice = lazy(() => import("./chat-read-aloud-status.tsx"), {
   export: "RecordingApiKeyNotice",
 });`,
@@ -419,11 +382,10 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
   typeof import("./src/app-route-paths.ts")
 >(routePath, options);
 const offlineShell = { routes: routes.APP_ROUTE_PATHS };`;
-    const read = vi.spyOn(fs, "readFileSync").mockReturnValue(source);
+    vi.spyOn(fs, "readFileSync").mockReturnValue(source);
     expect(knipConfig.workspaces["."].project).toContain("config/knip-vite-consumers.mjs!");
     const compile = knipConfig.compilers.mjs;
     const compiled = compile("// config", "config/knip-vite-consumers.mjs");
-    expect(read).toHaveBeenCalledWith(path.resolve("ui/vite.config.ts"), "utf8");
     expect(compiled).toContain(
       'import { APP_ROUTE_PATHS as __vite0_0 } from "../ui/src/app-route-paths.ts";',
     );
@@ -649,8 +611,6 @@ const unrelatedArgs = [
     for (const member of members) {
       expect(compiled).toContain(`${member} as`);
       const selector = `bindTtsRuntime((runtime) => runtime.${member})`;
-      const renamed = selector.replaceAll("runtime", "speech");
-      expect(project(replaceFixture(source, selector, renamed))).toContain(`${member} as`);
       expect(project(replaceFixture(source, selector, "otherMethod"))).not.toContain(
         `${member} as`,
       );

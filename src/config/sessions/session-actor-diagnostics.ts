@@ -12,7 +12,6 @@ const sequence = resolveGlobalSingleton(Symbol.for("openclaw.sessionActorCommand
 }));
 const unobserved: SessionActorObservation = { settled() {} };
 
-/** Census only: no session identifiers, payloads, or inferred database/transaction counts. */
 export function observeSessionActorCommand(
   phase: SessionActorPhase | "read",
 ): SessionActorObservation {
