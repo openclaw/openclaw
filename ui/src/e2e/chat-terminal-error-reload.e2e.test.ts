@@ -16,14 +16,31 @@ function message(
 
 suite.define(() => {
   it.each([
-    { name: "visible internal-result notice", suppressed: false, reloadActive: false },
-    { name: "suppressed internal-result notice", suppressed: true, reloadActive: false },
     {
-      name: "native shutdown failure after active-run reload",
+      name: "visible internal-result notice",
+      suppressed: false,
+      reloadActive: false,
+      nativeGuidance: false,
+    },
+    {
+      name: "suppressed internal-result notice",
+      suppressed: true,
+      reloadActive: false,
+      nativeGuidance: false,
+    },
+    {
+      name: "failure after active-run reload",
       suppressed: undefined,
       reloadActive: true,
+      nativeGuidance: false,
     },
-  ])("preserves $name", async ({ suppressed, reloadActive }) => {
+    {
+      name: "native shutdown guidance after active-run reload",
+      suppressed: undefined,
+      reloadActive: true,
+      nativeGuidance: true,
+    },
+  ])("preserves $name", async ({ suppressed, reloadActive, nativeGuidance }) => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       const runId = reloadActive ? "reloaded-run" : "followup-run";
       const now = Date.now();
@@ -77,7 +94,7 @@ suite.define(() => {
         await stop.waitFor();
         await draft.fill("Keep this unsent draft");
       }
-      const summary = reloadActive
+      const summary = nativeGuidance
         ? "The previous conversation process did not confirm shutdown; the conversation was preserved."
         : "No answer was returned. Ask again if you still need one.";
       const noticePolicy = suppressed === undefined ? {} : { suppressErrorNotice: suppressed };
@@ -100,7 +117,17 @@ suite.define(() => {
           ? { timestamp: now + 1 }
           : { display: !suppressed, excludeFromContext: true }),
         details: { runId, error: summary },
-        ...(!suppressed ? { openclawRunError: { runId, summary } } : {}),
+        ...(!suppressed
+          ? {
+              openclawRunError: {
+                runId,
+                summary,
+                ...(nativeGuidance
+                  ? { summaryAsTitle: true, presentation: { title: summary } }
+                  : {}),
+              },
+            }
+          : {}),
         __openclaw: { id: "failure", seq: reloadActive ? 2 : 3, runId },
       };
       const settled = {
@@ -141,6 +168,17 @@ suite.define(() => {
       await expectNotice();
       if (reloadActive) {
         const retry = page.getByRole("button", { name: "Try again", exact: true });
+        if (nativeGuidance) {
+          await failure.getByText(summary, { exact: true }).waitFor();
+          expect(await retry.count()).toBe(0);
+          expect(await draft.inputValue()).toBe("Keep this unsent draft");
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await page.reload();
+          await failure.getByText(summary, { exact: true }).waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.reset")).toHaveLength(0);
+          return;
+        }
         await retry.waitFor();
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         expect({

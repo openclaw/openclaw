@@ -171,6 +171,15 @@ it("uses preserved format diagnostics without exposing raw details", () => {
   expect(reply.text).not.toContain("PRIVATE_CANARY");
 });
 
+it("keeps curated preflight guidance as the public failure title", () => {
+  const userMessage =
+    "The previous conversation process did not confirm shutdown; the conversation was preserved.";
+  const error = new AgentHarnessPreflightError("PRIVATE_PREFLIGHT_CANARY", { userMessage });
+  const reply = externalReply(error);
+  expect(reply).toEqual({ text: userMessage, isGenericRunnerFailure: false, summaryAsTitle: true });
+  expect(JSON.stringify(reply)).not.toContain("PRIVATE_PREFLIGHT_CANARY");
+});
+
 it("keeps overloaded preflight diagnostics verbose-gated", () => {
   const message = `529 overloaded; reconnect before continuing. diagnostic-canary ${"x".repeat(1500)}`;
   const input = {

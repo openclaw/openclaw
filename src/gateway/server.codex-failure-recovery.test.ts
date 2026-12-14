@@ -106,8 +106,6 @@ function originalMethod<T, K extends keyof T>(owner: T, key: K): T[K] {
 }
 
 const CODEX_UNLOAD_CONFIRMATION_MS = 10_000;
-const RECOVERY_FAILURE_TEXT =
-  "⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
 const SHUTDOWN_FAILURE_DETAIL =
   "The previous conversation process did not confirm shutdown; the conversation was preserved.";
 
@@ -752,7 +750,7 @@ module.exports = {
       } else if (shutdown === "unconfirmed") {
         expect(await wait(continued.runId)).toMatchObject({
           status: "error",
-          error: RECOVERY_FAILURE_TEXT,
+          error: SHUTDOWN_FAILURE_DETAIL,
         });
         outcomeTimings.push({
           stage: "failed-reply",
@@ -777,7 +775,16 @@ module.exports = {
             isRecord(message.openclawRunError) &&
             message.openclawRunError.runId === continued.runId,
         );
-        expect(failureNotices).toHaveLength(1);
+        expect(failureNotices).toMatchObject([
+          {
+            openclawRunError: {
+              runId: continued.runId,
+              summary: SHUTDOWN_FAILURE_DETAIL,
+              summaryAsTitle: true,
+              presentation: { title: SHUTDOWN_FAILURE_DETAIL },
+            },
+          },
+        ]);
         assert(heldPeer, "healthy peer must be active before the failed handoff settles");
         expect(finalRuns.has(heldPeer.runId)).toBe(false);
         expect(nodeProcess.kill(exitGate.pid, 0)).toBe(true);
