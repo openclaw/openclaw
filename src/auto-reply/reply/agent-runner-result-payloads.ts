@@ -353,7 +353,8 @@ export async function prepareReplyAgentPayloads(state: {
     return result.replyPayloads;
   };
   const returnSilentFallbackFailureIfNeeded = async (): Promise<ReplyPayload | undefined> => {
-    if (backgroundMissingReply) {
+    // The first private final still has a delivery retry, even on a fallback model.
+    if (strandedFinal || backgroundMissingReply) {
       return undefined;
     }
     const silentFallbackFailurePayload = buildSilentFallbackFailurePayload({
