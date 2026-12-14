@@ -10,7 +10,7 @@ import { completeUpdateFailureSummary } from "./update-failure-result.js";
 import { claimUpdateResultInTransaction } from "./update-result-claim.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
 import { encodeRun, type UpdateRunLedgerOptions } from "./update-run-codec.js";
-import type { UpdateRunPhasePatch } from "./update-run-mutation.types.js";
+import type { UpdateRunPhasePatch, UpdateRunStepInput } from "./update-run-mutation.types.js";
 import { updateOwedStepRow, updateRunOwesSteps } from "./update-run-owed-step.js";
 import { decodeRun, readUpdateRunRecord } from "./update-run-read.kernel.js";
 import {
@@ -19,7 +19,6 @@ import {
   type UpdateRunDiagnostics,
   type UpdateRunPhase,
   type UpdateRunRecord,
-  type UpdateRunStep,
 } from "./update-run-record.js";
 import { updateRunStepKey } from "./update-run-step-key.js";
 import { upsertStep } from "./update-run-step-upsert.js";
@@ -79,9 +78,9 @@ export function applyUpdateRunPhase(
 
 export function applyUpdateRunStep(
   record: UpdateRunRecord,
-  { reason, ...step }: UpdateRunStep & { reason?: string },
+  { reason, settlePluginConvergence, ...step }: UpdateRunStepInput,
 ): void {
-  if (
+  const postActivation =
     record.finishedAtMs !== null &&
     (record.status === "succeeded" ||
       (record.status === "skipped" && record.reason === "already-current") ||
@@ -95,23 +94,25 @@ export function applyUpdateRunStep(
       "warning:recovery-artifact-cleanup",
       "diagnostic:recovery-artifact-cleanup",
       "plugins",
-    ].some((name) => step.step === name || step.step.startsWith(`${name}:`))
-  ) {
-    upsertStep(record, step);
-    if (step.step === "plugins" && step.status === "failed" && updateRunOwesSteps(record)) {
-      const cause = [step.detail?.trim().split("\n").at(-1), step.failureFacts?.[0]?.message];
-      upsertStep(
-        record,
-        updateOwedStepRow("plugin-convergence", cause.filter(Boolean).join(" ") || "failed"),
-      );
-    }
+    ].some((name) => step.step === name || step.step.startsWith(`${name}:`));
+  if (!postActivation && record.status !== "running") {
     return;
   }
-  if (record.status === "running") {
-    upsertStep(record, step);
-    if (reason !== undefined) {
-      record.reason = reason;
-    }
+  upsertStep(record, step);
+  if (record.status === "running" && reason !== undefined) {
+    record.reason = reason;
+  }
+  if (step.step !== "plugins" || !updateRunOwesSteps(record)) {
+    return;
+  }
+  if (postActivation && step.status === "failed") {
+    const cause = [step.detail?.trim().split("\n").at(-1), step.failureFacts?.[0]?.message];
+    upsertStep(
+      record,
+      updateOwedStepRow("plugin-convergence", cause.filter(Boolean).join(" ") || "failed"),
+    );
+  } else if (settlePluginConvergence && step.status === "completed") {
+    upsertStep(record, updateOwedStepRow("plugin-convergence"));
   }
 }
 
@@ -193,9 +194,10 @@ const REQUIRED_UPDATE_RUN_STEPS = new Set<string>([
   "git-runtime-rollback",
 ]);
 
-export function isRequiredUpdateRunStep(step: UpdateRunStep & { reason?: string }): boolean {
+export function isRequiredUpdateRunStep(step: UpdateRunStepInput): boolean {
   const key = updateRunStepKey(step.step);
   return (
+    step.settlePluginConvergence === true ||
     REQUIRED_UPDATE_RUN_STEPS.has(key) ||
     step.status === "failed" ||
     step.reason !== undefined ||

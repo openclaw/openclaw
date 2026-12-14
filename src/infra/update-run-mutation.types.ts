@@ -29,6 +29,11 @@ export type UpdateRunPatch = Partial<
 
 export type UpdateRunPhasePatch = UpdateRunPatch & { step?: UpdateRunStep };
 
+export type UpdateRunStepInput = UpdateRunStep & {
+  reason?: string;
+  settlePluginConvergence?: boolean;
+};
+
 export type UpdateRunWriteInput = {
   runId: string;
   redactionFacts: UpdateRunRedactionFacts;
@@ -65,7 +70,7 @@ export type UpdateRunWriteOperations = {
   };
   "updateRuns.recordStep": {
     input: UpdateRunWriteInput & {
-      step: UpdateRunStep & { reason?: string };
+      step: UpdateRunStepInput;
     };
     output: UpdateRunWriteResult;
   };

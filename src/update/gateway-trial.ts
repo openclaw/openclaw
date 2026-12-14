@@ -36,6 +36,7 @@ export function schedulePluginMaintenance(): void {
         return;
       }
       let pluginIds: string[] = [];
+      let settlePluginConvergence = false;
       let step: UpdateRunStep | undefined;
       try {
         const [
@@ -76,6 +77,7 @@ export function schedulePluginMaintenance(): void {
         step = result.step;
         const targets = result.plugins?.reloadTargets ?? [];
         pluginIds = targets.map((target) => target.pluginId);
+        let activated = targets.length === 0;
         if (targets.length > 0) {
           if (!reload) {
             throw new Error("The serving Gateway was not found for plugin reload");
@@ -97,6 +99,7 @@ export function schedulePluginMaintenance(): void {
               application.warnings?.join("\n") || "Gateway restart required to load edited code.",
             );
           }
+          activated = pluginIds.every((id) => application.pluginIds.includes(id));
           if (application.warnings?.length) {
             step.detail = redactSensitiveText(
               [step.detail, ...application.warnings].filter(Boolean).join("\n"),
@@ -106,6 +109,7 @@ export function schedulePluginMaintenance(): void {
         }
         getAsyncWorkSignal()?.throwIfAborted();
         step.endedAtMs = Date.now();
+        settlePluginConvergence = result.converged && activated;
       } catch (error) {
         if (getAsyncWorkSignal()?.aborted) {
           return;
@@ -132,7 +136,7 @@ export function schedulePluginMaintenance(): void {
         (!pluginStep || pluginStep.status === "pending" || pluginStep.status === "in_progress") &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
-        await recordUpdateRunStepAsync(lastRun.runId, step);
+        await recordUpdateRunStepAsync(lastRun.runId, { ...step, settlePluginConvergence });
         wakeUpdateRunWatcher(lastRun.runId);
       } else if (step.detail || step.failureFacts) {
         log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));

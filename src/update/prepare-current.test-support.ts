@@ -2,8 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
-import { getUpdateRunAsync } from "../infra/update-run-reader.js";
-import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
+import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import {
+  createUpdateRunAsync,
+  finishUpdateRunAsync,
+  recordUpdateRunStepAsync,
+} from "../infra/update-run-write.async.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -38,6 +43,7 @@ export function registerAlreadyCurrentUpdateTests() {
         }),
         changed: true,
         detail: undefined,
+        settles: false,
         exitCode: 0,
       },
       {
@@ -51,6 +57,7 @@ export function registerAlreadyCurrentUpdateTests() {
         }),
         changed: false,
         detail: undefined,
+        settles: true,
         exitCode: 0,
       },
       {
@@ -71,6 +78,7 @@ export function registerAlreadyCurrentUpdateTests() {
         }),
         changed: true,
         detail: undefined,
+        settles: true,
         exitCode: 0,
       },
       ...["an OpenClaw peer-link repair", "a stale npm-over-bundled removal"].map((name) => ({
@@ -78,6 +86,15 @@ export function registerAlreadyCurrentUpdateTests() {
         result: pluginResult({ changed: true, reloadTargets: [] }),
         changed: true,
         detail: undefined,
+        settles: true,
+        exitCode: 0,
+      })),
+      ...["plugin-config-conflict", "plugin-convergence"].map((reason) => ({
+        name: reason,
+        result: pluginResult({ status: "warning", warnings: [{ reason, message: "deferred" }] }),
+        changed: false,
+        detail: "deferred",
+        settles: false,
         exitCode: 0,
       })),
       {
@@ -94,6 +111,7 @@ export function registerAlreadyCurrentUpdateTests() {
         }),
         changed: false,
         detail: linked,
+        settles: true,
         exitCode: 0,
       },
       {
@@ -101,6 +119,7 @@ export function registerAlreadyCurrentUpdateTests() {
         result: pluginResult({ status: "error", reason: "fixture plugin update failed" }),
         changed: false,
         detail: "fixture plugin update failed",
+        settles: false,
         exitCode: 0,
       },
       {
@@ -109,6 +128,7 @@ export function registerAlreadyCurrentUpdateTests() {
         changed: false,
         detail:
           "OpenClaw refused shared state schema mutation because another Gateway owns that state directory.",
+        settles: false,
         exitCode: 1,
       },
     ])("still maintains plugins with the serving code and records $name", async (expected) => {
@@ -129,6 +149,9 @@ export function registerAlreadyCurrentUpdateTests() {
       );
       try {
         openOpenClawStateDatabase({ env: process.env });
+        const prior = await createUpdateRunAsync({ trigger: "cli" });
+        await finishUpdateRunAsync(prior.runId, { status: "succeeded" });
+        await recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
         const run = await createUpdateRunAsync({
           trigger: "cli",
           before: { version: "2026.11.21" },
@@ -160,6 +183,12 @@ export function registerAlreadyCurrentUpdateTests() {
         const plugins = record?.steps.find(({ step }) => step === "plugins");
         expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
         expect(plugins?.detail).toBe(expected.detail);
+        const pending = selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }));
+        expect(pending).toEqual(
+          !expected.settles
+            ? [expect.objectContaining({ id: "plugin-convergence", runId: prior.runId })]
+            : [],
+        );
         if (expected.result.status === "error") {
           expect(record?.origin.nextAction).toBeUndefined();
           expect(plugins?.failureFacts).toContainEqual(

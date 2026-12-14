@@ -12,7 +12,11 @@ import {
   resolveGitInstallDir,
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
-import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
+import {
+  listOwedPluginSteps,
+  pluginPhaseConverged,
+  type PostCorePluginUpdateResult,
+} from "../cli/update-cli/update-command-plugins-internals.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
@@ -29,7 +33,10 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
-import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
+import type {
+  UpdateRunPhasePatch,
+  UpdateRunStepInput,
+} from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type {
@@ -126,7 +133,8 @@ export async function prepareUpdate(params: {
   const env = params.env ?? process.env;
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
-  const recordStep = (step: UpdateRunStep) => recordUpdateRunStepAsync(params.runId, step, { env });
+  const recordStep = (step: UpdateRunStepInput) =>
+    recordUpdateRunStepAsync(params.runId, step, { env });
   const recordPhase = (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) =>
     recordUpdateRunPhaseAsync(params.runId, phase, patch, { env });
   const finishRun = (result: FinishUpdateRunInput) =>
@@ -145,7 +153,7 @@ export async function prepareUpdate(params: {
       await interruptSuperseded(supersededTrial.runId);
       await removeTrial(prefix);
     }
-    const { plugins, step } = await runPluginMaintenance({
+    const { plugins, step, converged } = await runPluginMaintenance({
       root: serving.root,
       node,
       env,
@@ -153,7 +161,10 @@ export async function prepareUpdate(params: {
       timeoutMs: remainingMs(),
       acceptCapabilities: params.acceptCapabilities,
     });
-    await recordStep(step);
+    await recordStep({
+      ...step,
+      settlePluginConvergence: converged && !plugins?.reloadTargets?.length,
+    });
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
     return { status: "current", version, pluginsChanged: plugins?.changed === true };
@@ -772,6 +783,7 @@ export async function runPluginMaintenance(params: {
   windowsBoot?: boolean;
 }): Promise<{
   plugins: PostCorePluginUpdateResult | undefined;
+  converged: boolean;
   step: UpdateRunStep;
 }> {
   const { root, node, env, timeoutMs } = params;
@@ -827,6 +839,10 @@ export async function runPluginMaintenance(params: {
   const retry = failed ? createPluginMaintenanceRetry("update", failedIds, consentOnly) : undefined;
   return {
     plugins,
+    converged:
+      !failed &&
+      pluginPhaseConverged(plugins) &&
+      !listOwedPluginSteps(plugins).some(({ id }) => id === "plugin-convergence"),
     step: {
       step: "plugins",
       status: failed ? "failed" : "completed",
