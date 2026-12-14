@@ -78,8 +78,6 @@ function catalogFixture(wait = reader(), toolExecutionAllow?: string[]) {
   };
   return { tool, params, catalogRef, apply, wait };
 }
-// An offered reader keeps the collector definition (prompt-cache stability); execution
-// denial of the reader is enforced by the spawn guard, not by hiding the fields.
 function expectCollection(tool: { parameters: unknown; description: unknown }, offered: boolean) {
   const assertion = <T>(value: T) => (offered ? expect(value) : expect(value).not);
   for (const field of ["collect", "outputSchema", "groupId"]) {
@@ -306,7 +304,6 @@ describe("collector tool availability", () => {
         restrictCatalog({ catalogRef, allowedToolNames });
       }
 
-      // Exercise the real spawn guard before schema assertions can hide an admitted child.
       await expectCollectionDenied(tool, "collect-after-revocation");
       expect(
         firstEntries.find((item) => item.name === "sessions_spawn")?.parameters,

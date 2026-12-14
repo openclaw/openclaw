@@ -84,6 +84,8 @@ import { defaultRuntime } from "../../runtime.js";
 import { readConfigMachineStateRowInDatabase } from "../../state/config-machine-state-row.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership-preflight.js";
+import { readNodeOnlyPendingTrial } from "../../update/installation-identity.js";
+import { readTrial, resolvePrefix, type Trial } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { reportHostOwnedUpdate } from "./host-owned.js";
@@ -147,8 +149,6 @@ export async function resolveUpdateCommandAdmissionEnv(params: {
   ) {
     return env;
   }
-  // A preview belongs to its explicit state directory. Real updates follow the
-  // same owned service selectors as finalization, then freeze them for all writers.
   if (
     !params.opts.dryRun &&
     !env[UPDATE_RUN_ID_ENV] &&
@@ -166,7 +166,6 @@ export async function resolveUpdateCommandAdmissionEnv(params: {
         serviceDefinitionEnv: resolveManagedGatewayServiceCommand(inspected.command)?.environment,
         invocationCwd: params.invocationCwd,
       });
-      // Contradictory native identity must refuse before database or target selection.
       if (resolveGatewayNativeServiceIdentityConflict(env)) {
         assertGatewayServiceManagementAllowedForUpdate(env);
       }
@@ -180,6 +179,7 @@ export async function admitUpdateCommandRun(params: {
   root: string;
   env: NodeJS.ProcessEnv;
   installKind?: "git" | "package" | "unknown";
+  nodeOnlyTrial?: Trial;
   serviceRoot?: string;
   expectedForeground?: true;
   initialization?: UpdateInitializationAdmission;
@@ -190,11 +190,7 @@ export async function admitUpdateCommandRun(params: {
     serviceRoot: params.serviceRoot,
     dryRun: params.opts.dryRun,
   });
-  // Engine selection and original-state capture already use this selected service profile.
   const { env } = params;
-  // A previous invocation may have died with a sealed restoration plan. Detect
-  // it before any writable owner open or history row creation changes that state.
-  // An inherited diagnostic run ID is not a durable continuation claim.
   await assertUpdateRecoveryAdmission({ env });
   assertUpdatePackageActivationAdmission(params.root, {
     serviceRoot: params.serviceRoot,
@@ -215,13 +211,23 @@ export async function admitUpdateCommandRun(params: {
       params.opts.run?.completionOwner === "gateway-restart" ||
       undefined,
   });
-  // A recorded data-at-risk mark is checked, never ignored, even when already current.
   const settleMark =
     params.opts.dryRun === true || env[POST_CORE_UPDATE_ENV] === "1"
       ? undefined
       : await verifyRecordedDataAtRiskBeforeUpdate(env, parseUpdateTimeoutMs(params.opts.timeout));
+  const supersedes = !env[UPDATE_RUN_ID_ENV]?.trim() && env[POST_CORE_UPDATE_ENV] !== "1";
+  const receipt =
+    supersedes && params.opts.dryRun === true && params.installKind !== "git"
+      ? await readTrial(resolvePrefix(env)).catch(() => false as const)
+      : undefined;
+  const nodeOnlyTrial = receipt
+    ? await readNodeOnlyPendingTrial(params.root, env, receipt)
+    : params.nodeOnlyTrial;
+  const keepsTrialRun =
+    receipt === false ||
+    (nodeOnlyTrial !== undefined &&
+      getUpdateRun(nodeOnlyTrial.runId, { env })?.status === "running");
   params.assertCurrent?.();
-  // Read reporting policy first: nothing may yield between activation admission and creation.
   const reportResult = params.opts.dryRun !== true && (await readUpdateResultPolicy(env));
   assertUpdatePackageActivationAdmission(params.root, {
     serviceRoot: params.serviceRoot,
@@ -240,8 +246,7 @@ export async function admitUpdateCommandRun(params: {
       preview: params.opts.dryRun === true,
       reportResult,
       origin: { driver, admission: { owner: "installed" } },
-      supersedeStaleIdentityless:
-        !env[UPDATE_RUN_ID_ENV]?.trim() && env[POST_CORE_UPDATE_ENV] !== "1",
+      supersedeStaleIdentityless: supersedes && !keepsTrialRun,
       target: {
         channel: params.opts.channel,
         tag: params.opts.tag,
@@ -257,6 +262,7 @@ export async function admitUpdateCommandRun(params: {
   const record = adoptUpdateRun(created.runId, ledgerOptions);
   const run: NonNullable<UpdateCommandOptions["run"]> = {
     runId: record.runId,
+    nodeOnlyTrial: params.nodeOnlyTrial,
     originalRecoveryCapture:
       params.initialization?.originalRecoveryCapture ?? params.opts.run?.originalRecoveryCapture,
     defaultStepTimeoutMs: record.trigger === "campaign" ? AUTO_UPDATE_STEP_TIMEOUT_MS : undefined,
@@ -278,13 +284,10 @@ export async function admitUpdateCommandRun(params: {
       admitMutableUpdateSignalRun(run, record);
     }
   }
-  // Adoption grants this invocation the run; register its terminal owner before
-  // any fallible enrichment can strand the committed row without a result.
   await params.onAdmitted?.(run);
   settleMark?.(record.runId);
   params.assertCurrent?.();
   if (!params.opts.dryRun && !env[UPDATE_RUN_ID_ENV]?.trim()) {
-    // Create the ledger before opening its reader; later update work may relocate it.
     await reconcileAbandonedUpdateRunsAsync(
       { excludeRunId: record.runId },
       { ...ledgerOptions, snapshot: true },
@@ -346,8 +349,6 @@ export function createUpdateRunProgress(
       }
     },
     deferLedgerWrites() {
-      // Candidate Doctor can advance SQLite beyond this process's reader. Hold
-      // activation receipts until the supported runtime owns ledger writes.
       deferred = true;
       retireMutableUpdateSignalLedgerRecording(run);
     },
@@ -359,7 +360,6 @@ export function createUpdateRunProgress(
         try {
           await persist(pendingSteps[0]);
         } catch (cause) {
-          // A lost reply cannot authorize replay of this receipt or its remaining tail.
           flushFailure = { cause };
           throw cause;
         }
@@ -377,7 +377,6 @@ export function createUpdateRunProgress(
     },
     async onStepComplete(step) {
       const endedAtMs = Date.now();
-      // A completed step may persist warnings; display its final committed row.
       let committed: UpdateRunRecord | undefined;
       for (const entry of updateRunStepsFromResultStep(step)) {
         committed = await record({
@@ -405,8 +404,6 @@ export function completeUpdateCommandRun(
     run.gatewayRestartRequired === true &&
     result.status === "ok" &&
     !completion.rolledBack;
-  // The live updater may hand an unverified foreground activation to the existing
-  // post-ready Gateway owner. This is pending publication, never terminal success.
   let ownPluginCohortPending = false;
   if (gatewayRestartPending && run.executorFence) {
     run.deadline?.remainingMs();
@@ -429,8 +426,6 @@ export function completeUpdateCommandRun(
       ownPluginCohortPending = true;
     }
   }
-  // A process-local result cannot complete an operationally pending update or
-  // authorize package retirement. Only the durable finalizer may close it.
   const inspected = withUpdateRunRead(
     ({ db }) => {
       const row = readConfigMachineStateRowInDatabase(db, UPDATE_RECOVERY_KEY_PREFIX + run.runId);
@@ -438,14 +433,11 @@ export function completeUpdateCommandRun(
     },
     { env: run.env },
   );
-  // A matching historical record only projects its saved outcome. Execution
-  // remains strict, while unrelated completed history grants no authority.
   const recovery =
     inspected?.format === "legacy-serving"
       ? inspected.record
       : loadUpdateRecovery(run.runId, { env: run.env });
   if (recovery && !ownPluginCohortPending) {
-    // Read the atomic durable outcome; diagnostics never authorize retention cleanup.
     const terminal =
       recovery.terminal &&
       getUpdateRun(run.runId, { env: run.env })?.status === recovery.terminal.status
@@ -464,8 +456,6 @@ export function completeUpdateCommandRun(
     });
   }
   const recordOptions = { ...run, redactPaths: result.root ? [result.root] : [] };
-  // Both finalization and outer CLI unwind come here. A verified restored generation
-  // stays with its helper until native recovery finishes; neither caller may close it early.
   const helperRecoveryPending =
     process.env.OPENCLAW_UPDATE_RUN_HANDOFF === "1" &&
     result.recovery?.serviceRestartSafe === true &&
@@ -512,7 +502,6 @@ export function completeUpdateCommandRun(
 }
 
 export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
-  // Refuse before preflight can inspect write ownership or admit a live run ledger.
   const runtimeFailure = process.versions.bun
     ? null
     : nodeRuntimeFailure(process.versions.node, await detectCurrentSqliteCapabilities());
@@ -558,7 +547,6 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   const requestedChannel = parseUpdateChannel(opts.channel);
   const devTarget = requestedChannel === "dev" ? readDevUpdateTarget() : undefined;
 
-  // The shim can move during preparation; the loaded module owns the executing generation.
   const executingRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
   const discoveredRoot = opts.sourceUpdate?.root ?? (await resolveUpdateRoot());
   const installKind = await resolveUpdateInstallKind(discoveredRoot, { timeoutMs });
@@ -592,11 +580,7 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   const pkgOwnership = createSystemPackageOwnershipInspection(
     timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS,
   );
-  // Inspect the invoking installation before a service can redirect its root,
-  // runtime or state. This also covers package-to-Git and preview requests.
   await pkgOwnership.assertUnowned(discoveredRoot);
-  // A post-core marker cannot bypass pending recovery without the live original
-  // owner. Check both roots before config/autostart preparation or history.
   const packageActivationNotes: string[] = [];
   const packageActivationSteps: UpdateStepResult[] = [];
   const admitPackageActivation = async (root: string) => {
@@ -619,7 +603,6 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
           packageActivationNotes.push(note);
         } else {
           defaultRuntime.error(note);
-          // The run does not exist yet; its target preparation records this step.
           packageActivationSteps.push({
             name: "package-publication-recovery",
             command: "settle previous package publication",
@@ -665,7 +648,6 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   if (handoffRoot) {
     const { assertManagedServiceUpdateHandoffRoot } =
       await import("../../infra/update-managed-service-handoff.js");
-    // A release link and the release it selects are one installation; pass one spelling.
     const sameInstallation = (candidate: string | null) =>
       candidate && updateInstallRootsMatch(handoffRoot, candidate) ? handoffRoot : candidate;
     await assertManagedServiceUpdateHandoffRoot({
@@ -704,7 +686,6 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   };
 }
 
-/** Prepare mutable runtime state only under the admitted installation owner. */
 export async function prepareMutableUpdateRuntime(
   env: NodeJS.ProcessEnv | undefined,
   fence: UpdateRecoveryFence,

@@ -318,8 +318,6 @@ it.skipIf(process.platform !== "linux")(
 );
 
 it("reports heap exhaustion, recovers, and bounds captured output below the heap limit", async () => {
-  // Vitest runs inside a Worker whose inherited heap flags can override resourceLimits.
-  // A standalone process exercises native OOM without changing the test runner's V8 flags.
   const observed = await runNodeProbe(`
       let boundaries = 0;
       let failure;
@@ -359,11 +357,9 @@ it("reports heap exhaustion, recovers, and bounds captured output below the heap
     result: { error: expect.stringContaining("Inspect any completed actions before retrying") },
   });
 });
-// Bun lacks V8's GCProfiler and --expose_gc; native OOM is covered above.
 it.skipIf(Boolean(process.versions.bun))(
   "stops sustained near-limit major collections even with zero reported duration and recovers",
   async () => {
-    // Keep retained allocations live and measure occupancy after native collections.
     const pressureSource = `
       const data = globalThis.retained = [];
       collectGarbage();
@@ -435,7 +431,6 @@ it.each([
             return;
           }
           const result = waiting(outcome);
-          // Pressure must spare live continuations even while their task is idle.
           channel("openclaw.memory.critical").publish({});
           expect(await resume(result)).toMatchObject({
             status: "completed",
@@ -472,7 +467,6 @@ it("interrupts guest execution after an async yield and recovers the worker", as
       { executionTimeoutMs: 30 },
     ),
   ).toMatchObject(guestTimeout);
-  // Includes cold Worker startup, but must not spend the 5 s wall budget.
   expect(performance.now() - started).toBeLessThan(2_000);
   expectComplete(await execute("return 42"), "42");
 });

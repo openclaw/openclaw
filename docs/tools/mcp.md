@@ -148,6 +148,8 @@ MCP bridge as `<server>__<tool>`, including when `tools.exec.host` is `"node"`.
 The Gateway owns the server connections, so Claude does not start duplicate
 stdio servers. Node execution does not change that mode's native Bash or user
 settings. See [CLI backend MCP overlays](/gateway/cli-backends#bundle-mcp-overlays).
+Native ACP chats, such as Antigravity, get the same tools inside the turn's
+`openclaw` server; see [OpenClaw tools in native chat](/tools/acp-agents-setup#openclaw-tools-in-native-chat).
 
 ## Interactive apps and plugin extensions
 
@@ -214,7 +216,7 @@ Agents sharing a native OAuth credential can reuse a fresh stored access token c
 
 **Authentication saved** means credentials were saved on the Gateway selected when sign-in started. It does not prove the server is reachable or its tools work; run a check or use the server next. Changing the selected Gateway or agent closes the dialog. A Gateway restart ends an unfinished browser sign-in, but does not remove saved credentials.
 
-Browser sign-in requires Settings on the Gateway's own HTTPS address (including an operator-managed reverse proxy or Tailscale Serve route), its local loopback address, or its published Tailscale address. A separately hosted UI cannot receive the Gateway's callback. Older Gateways and unsupported addresses keep the terminal instructions. Servers with an existing auth-profile mapping or per-requester identity use that account's sign-in path instead; Settings does not create a second credential for them.
+Browser sign-in requires Settings on the Gateway's own HTTPS address (including an operator-managed reverse proxy or Tailscale Serve route), its local loopback address, its published Tailscale address, or the linked claw's address when reached through [OpenClaw ID](/gateway/remote#openclaw-id-alongside-existing-access). A separately hosted UI cannot receive the Gateway's callback. Older Gateways and unsupported addresses keep the terminal instructions. Servers with an existing auth-profile mapping or per-requester identity use that account's sign-in path instead; Settings does not create a second credential for them.
 
 An unfinished CLI attempt can leave a client registration for the CLI callback. When no credentials have been saved, browser sign-in registers its own callback automatically. Registrations associated with saved credentials are retained so refresh tokens remain usable.
 

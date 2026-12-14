@@ -1,4 +1,3 @@
-/** Native composition entry for ordinary, restricted, and cold provider-hook loading. */
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { createExternalAuthRuntime } from "../agents/auth-profiles/external-auth.js";
@@ -58,8 +57,6 @@ const loadModelAuthRuntime = createLazyRuntimeModule(
   () => import("./runtime/runtime-model-auth.runtime.js"),
 );
 
-// Construction only binds callbacks. No profile reads, plugin loads, or network work occur here.
-// Hoisted entry functions let cold auth discovery re-enter this same binding without a module cycle.
 export function resolveRuntimePluginRegistry(
   options?: PluginLoadOptions,
 ): PluginRegistry | undefined {
@@ -67,7 +64,6 @@ export function resolveRuntimePluginRegistry(
   if (activeRegistry) {
     return activeRegistry;
   }
-  // Runtime helpers must not recurse while this exact snapshot is registering.
   return isPluginRegistryLoadInFlight(options)
     ? undefined
     : loadOpenClawPlugins({ ...options, activate: false });
@@ -95,8 +91,6 @@ const authAvailability = Object.freeze(
 let modelAuth: NativePluginLoadBindings["modelAuth"] | undefined;
 let modelConfig: NativePluginLoadBindings["modelConfig"] | undefined;
 let capabilityCatalogContext: NativePluginLoadBindings["capabilityCatalogContext"] | undefined;
-// Imports of store/hook facades must not construct unrelated policy surfaces.
-// Consumers share immutable defaults and retain their own mutable method views.
 const loaderBindings: NativePluginLoadBindings = {
   get modelAuth() {
     if (!modelAuth) {
@@ -196,9 +190,6 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
   return loadOpenClawPluginsCore(options, loaderBindings);
 }
 
-// Yielding loads can overlap, and a second same-key load would trip reentry detection. A
-// same-key caller joins the pending load instead and receives the registry it would otherwise
-// read from the cache once that load finished, checked against its own error policy.
 type PendingCachedLoad = { promise: Promise<PluginRegistry>; strict: boolean };
 const pendingCachedLoads = new WeakMap<object, Map<string, PendingCachedLoad>>();
 
@@ -206,7 +197,6 @@ function canShareAsyncPluginLoad(options: PluginLoadOptions): boolean {
   return options.activate === false && isCachedPluginRegistryLoad(options);
 }
 
-/** An async lookup may wait for this cache owner's published promise, never a synchronous load. */
 export function isAsyncPluginRegistryLoadBlocked(options: PluginLoadOptions): boolean {
   const { cacheState, cacheKey } = resolvePluginLoadCacheContext(options);
   return (
@@ -215,7 +205,6 @@ export function isAsyncPluginRegistryLoadBlocked(options: PluginLoadOptions): bo
   );
 }
 
-/** Keep network callbacks responsive without publishing a partially registered generation. */
 export async function loadOpenClawPluginsAsync(
   options: PluginLoadOptions = {},
 ): Promise<PluginRegistry> {
@@ -232,7 +221,6 @@ export async function loadOpenClawPluginsAsync(
   const strict = options.throwOnLoadError === true;
   for (let joined = pending.get(cacheKey); joined; joined = pending.get(cacheKey)) {
     if (!joined.strict) {
-      // A lenient load returns every diagnostic, as a cache hit would; apply this caller's policy.
       const registry = await joined.promise;
       maybeThrowOnPluginLoadError(registry, options.throwOnLoadError);
       return registry;
@@ -240,7 +228,6 @@ export async function loadOpenClawPluginsAsync(
     if (strict) {
       return joined.promise;
     }
-    // A strict load discards a failed registry, so a lenient caller loads its own once it settles.
     try {
       return await joined.promise;
     } catch {
@@ -276,7 +263,6 @@ async function runPluginLoadStepsAsync(
   return step.value;
 }
 
-/** Publishes synchronously, then joins every accepted health write before returning to its host. */
 export async function loadAndActivateRootPluginRegistry(
   options: PluginLoadOptions = {},
 ): Promise<PluginRegistry> {
@@ -296,7 +282,6 @@ export async function loadAndActivateRootPluginRegistry(
   }
 }
 
-/** Acquires a fresh discovery registry; release waits for its registration resources. */
 export async function acquirePluginRegistryForInspection(
   options: Omit<PluginLoadOptions, "activate" | "cache"> = {},
 ): Promise<{ registry: PluginRegistry; release: () => Promise<void> }> {
@@ -323,13 +308,10 @@ async function acquireRegistryResources(
     const instances = new Set(cache.instances);
     for (const record of registry?.plugins ?? []) {
       const instance = getPluginInstance(record);
-      // Borrowed records stay in the lending registry's custody.
       if (instance && instance.owner?.registry === registry) {
         instances.add(instance);
       }
     }
-    // Inspections own disposal, not host cleanup notifications or persistent session state.
-    // Construction owns rollback diagnostics; final release still joins physical cleanup.
     const results = await Promise.allSettled(
       [...instances]
         .filter((instance) => {
@@ -362,14 +344,12 @@ async function acquireRegistryResources(
   try {
     inheritPluginNativeAdmissions(getPluginCache(), cache);
     const loadRegistry = () => load(resources);
-    // Compose the supplied generation before entering the private registration cache.
     const registry = await (options.metadataSnapshot
       ? withPluginMetadataSnapshotScope(options.metadataSnapshot, loadRegistry, {
           cache,
           env: options.env,
         })
       : withPluginCache(cache, loadRegistry));
-    // An inline closure shares the retirement callback's context, including the cache.
     return { registry, release: resources.release.bind(resources) };
   } catch (error) {
     try {
@@ -402,7 +382,6 @@ export function loadOpenClawPluginsWithInternalOverrides(
   return step.value;
 }
 
-/** Owns the same narrow capability runtime without publishing or caching its registrations. */
 export function acquirePluginRegistryWithInternalOverrides(
   options: PluginLoadOptions & { cache: false; activate: false },
   overrides: ScopedRuntimeOverrides,
@@ -425,7 +404,6 @@ function loadRegistryWithInternalOverridesSteps(
     options.runtimeOptions?.modelAuth ?? { ...loaderBindings.modelAuth };
   const runtimeModelConfig = overrides.runtime.modelConfig ??
     options.runtimeOptions?.modelConfig ?? { ...loaderBindings.modelConfig };
-  // Policy facets stay getter-only; their method views remain mutable per runtime.
   const runtime = {
     config: overrides.runtime.config,
     get modelAuth() {
@@ -435,7 +413,6 @@ function loadRegistryWithInternalOverridesSteps(
       return runtimeModelConfig;
     },
   };
-  // Preserve supplied lazy services without reading their getters during registration.
   const runtimeDescriptors = Object.getOwnPropertyDescriptors(overrides.runtime);
   delete runtimeDescriptors.modelAuth;
   delete runtimeDescriptors.modelConfig;

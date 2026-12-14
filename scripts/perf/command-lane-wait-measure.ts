@@ -1,5 +1,3 @@
-// Synthetic owner-boundary admission workload. No Gateway, disk state, or operator data.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/command-lane-wait-measure.ts --output <path> [--allocations]
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";

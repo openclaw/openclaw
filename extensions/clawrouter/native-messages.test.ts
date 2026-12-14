@@ -220,7 +220,6 @@ it.each(["removed", "malformed", "explicitly denied legacy"])(
         () => undefined,
         (refusal: unknown) => refusal as Error & { code?: string },
       );
-      // The refusal names the model and the repair, and classifies so fallback skips it.
       expect(error?.message).toBe(
         `${notOffered()}. Choose a model it offers (openclaw models list --provider clawrouter), or ask your ClawRouter admin to grant this one.`,
       );

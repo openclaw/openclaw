@@ -159,7 +159,6 @@ async function seedOrigin(sessionKey: string, spawnedBy?: string) {
 let checkedReceipts = 0;
 
 async function completion(signal: AbortSignal) {
-  // A completion waits about a second for others to share its turn.
   await vi.waitFor(() => expect(receipts.length).toBeGreaterThan(checkedReceipts), WAKE_WAIT);
   checkedReceipts = receipts.length;
   const receipt = expectDefined(receipts.at(-1), "ordinary completion receipt");
@@ -207,7 +206,6 @@ test.each([
     scopeKey,
   });
   const processTool = createProcessTool({ scopeKey });
-  // A parent-owned file releases the child only after the background result is observed.
   const command = nodeCommand(
     `const fs = require("node:fs"); const release = ${JSON.stringify(releasePath)};
      const finish = () => { if (fs.existsSync(release)) { watcher.close(); process.stdout.write("FOLLOWUP_COMPLETE"); } };
@@ -294,7 +292,6 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
     const removed = createDeferredCore();
     let unsubscribe = () => {};
     if (scenario === "queued cron") {
-      // Cron persists the base before the exact run claims the shared transcript window.
       await replaceSessionEntry(base, { sessionId, updatedAt: Date.now() });
       unsubscribe = sessionChanges.subscribeFacts((change) => {
         if (
@@ -337,7 +334,6 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
         const { sessionId: processSessionId, followUp } = runningSession(started.details);
         await withinTest(waitForExecScope(sessionKey), signal);
         if (cron) {
-          // Without sessions_yield on this run, its exit cannot resume it.
           expect(followUp).toContain("collect it before ending the turn");
           expect(followUp).not.toContain("end this turn now");
         }
@@ -348,7 +344,6 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
           expect(
             readSessionTranscriptMessageEvents({ agentId: "main", sessionKey, sessionId }),
           ).toEqual([]);
-          // Successful cron teardown seals the alias after persisting its stable base.
           await upsertSessionEntryCore(exact, {
             cronRunContinuation: {
               lifecycleRevision: "original",
@@ -362,7 +357,6 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
         }
         return processSessionId;
       };
-      // Cron preparation and embedded execution share this controller admission.
       const processSessionId =
         scenario === "queued cron"
           ? await withSessionTurn(
@@ -422,9 +416,6 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
 test("wakes the session after the turn that started the exec retired its workspace gate", async ({
   signal,
 }) => {
-  // Incident: a worktree turn started a wake-armed exec and yielded. The exit callback
-  // inherited that turn's workspace gate, whose ownership check failed once the turn
-  // ended, so the wake was refused before it started and the result was dropped.
   const sessionKey = "agent:main:dashboard:retired-workspace-gate";
   const sessionId = sessionKey.replaceAll(":", "-");
   await seedOrigin(sessionKey);
@@ -433,8 +424,6 @@ test("wakes the session after the turn that started the exec retired its workspa
     { sessionKey, sessionId, agentId: "main" },
     { trackOwner: true },
   );
-  // Outside the workspace: a wake turn attests the content it saw, and removing it
-  // afterwards would read as a vanished workspace to later turns.
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "retired-gate-")));
   const releasePath = path.join(directory, "release");
   let retired = false;
@@ -459,7 +448,6 @@ test("wakes the session after the turn that started the exec retired its workspa
            const watcher = fs.watch(${JSON.stringify(directory)}, finish); finish();`,
         ),
     );
-    // The starting turn yields and ends before the command exits.
     retired = true;
     await fs.writeFile(releasePath, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
@@ -498,7 +486,6 @@ test("admits every completion that arrives while its cron run is live", async ({
       vi.waitFor(() => expect(receipts).toHaveLength(2)),
       signal,
     );
-    // Both were admitted while the run was live, so ending it refuses neither.
     for (const receipt of receipts) {
       expect(await withinTest(receipt.accepted, signal)).toEqual({ ok: true });
     }
@@ -524,7 +511,6 @@ test.for([
     await completion(signal);
     const [params] = expectDefined(model.mock.calls[0], "completion turn");
     expect(params.prompt).toContain("WAKE_PROVENANCE_DONE");
-    // The wake stays a non-owner internal turn; only the origin fact is added.
     expect(params.senderIsOwner).not.toBe(true);
     expect(params.inputProvenance).toStrictEqual({
       kind: "internal_system",
@@ -547,7 +533,6 @@ test.for([
     runIds: ["run-0", "run-0", "run-1"],
     turns: [[1], [2], [3]],
   },
-  // About 2,040 chars per result: three later results fit the shared turn, the fourth waits.
   {
     label: "stay within the size bound",
     runIds: Array(5).fill("run-0"),
@@ -577,7 +562,6 @@ test.for([
   });
   const directory = await fs.realpath(await fs.mkdtemp(path.join(state.workspaceDir, "batch-")));
   const release = (job: number) => path.join(directory, job === 1 ? "first" : "later");
-  // Every command captures its destination before any exit changes the session.
   for (const [index, runId] of runIds.entries()) {
     const job = index + 1;
     const script = `const t = setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(release(job))})) { clearInterval(t); process.stdout.write("BATCH_${job}" + "x".repeat(${testCase.pad ?? 0})); } }, 20);`;
@@ -590,18 +574,15 @@ test.for([
   await withinTest(firstTurn.promise, signal);
   await fs.writeFile(release(2), "");
   await withinTest(waitForExecScope(sessionKey), signal);
-  // Exit notification follows process settlement; wait until every later exit is queued.
   await vi.waitFor(
     () => expect(peekSystemEventEntries(sessionKey)).toHaveLength(runIds.length - 1),
     { timeout: 30_000 },
   );
-  // The later exits wait for the running completion turn instead of queueing their own.
   expect(receipts).toHaveLength(1);
   gate.resolve();
   const turnCount = (testCase.sizes ?? testCase.turns ?? []).length;
   await vi.waitFor(() => expect(receipts).toHaveLength(turnCount), { timeout: 30_000 });
   await completion(signal);
-  // Each turn names the run that launched its commands; later exits may finish in any order.
   const observed = calls.map((params) => ({
     jobs: (params.prompt.match(/BATCH_\d/g) ?? [])
       .map((job) => Number(job.slice(6)))
@@ -655,8 +636,6 @@ test("starts and notifies when identity enrichment fails, then resolves child id
 });
 
 function waitForRelease(release: string) {
-  // A test that fails before its release step must not leave the waiter running. A removed
-  // workspace has no waiter left to release.
   onTestFinished(() => fs.writeFile(release, "release").catch(() => {}));
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { watcher.close(); process.stdout.write("WAITER_DONE"); } }; const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, done); done();`;
 }
@@ -670,27 +649,39 @@ test("tells a woken conversation to end its wait and names its other running com
   const release = path.join(state.workspaceDir, "release-waiters");
   try {
     const first = runningSession((await exec("first-waiter", waitForRelease(release))).details);
-    // Every exit wakes by default, so the waiter need not print its result.
     expect(first.followUp).toContain(
       "Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn now; do not poll it or start another command for the same result.",
     );
     expect(first.followUp).toContain("run one command that loops until it holds");
-    // A waiter on its own push must not read a moving head as settled.
     expect(first.followUp).toContain(
       "pin the expected state: for example, wait for the exact commit you pushed and exit non-zero if it moved.",
     );
     expect(first.followUp).not.toContain("Also running");
-    // A second waiter in the same turn sees the first; the turn-start snapshot cannot.
     const second = runningSession((await exec("second-waiter", waitForRelease(release))).details);
     expect(second.followUp).toContain(`Also running in this conversation: ${first.sessionId} (`);
-    const idle = await createProcessTool({ scopeKey: sessionKey }).execute("idle-poll", {
-      action: "poll",
-      sessionId: first.sessionId,
-    });
-    expect(idle.content).toContainEqual({
-      type: "text",
-      text: expect.stringContaining("end this turn instead of polling."),
-    });
+    const processTool = createProcessTool({ scopeKey: sessionKey });
+    const idlePollText = async (sessionId: string) => {
+      const result = await processTool.execute("idle-poll", { action: "poll", sessionId });
+      return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    };
+    const idle = await idlePollText(first.sessionId);
+    expect(idle).toContain("end this turn instead of polling.");
+    expect(idle).not.toContain("in a row");
+    expect(await idlePollText(first.sessionId)).toContain(
+      "Process still running. Nothing new in 2 polls in a row. Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn now instead of polling; further polls of this command return nothing new until it prints or exits.",
+    );
+    const manual = runningSession(
+      (
+        await backgroundExec(sessionKey, { agentId: "main", notifyOnExit: false })(
+          "manual-waiter",
+          waitForRelease(release),
+        )
+      ).details,
+    );
+    await idlePollText(manual.sessionId);
+    const manualIdle = await idlePollText(manual.sessionId);
+    expect(manualIdle).toContain("Process still running.");
+    expect(manualIdle).not.toContain("in a row");
   } finally {
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
@@ -723,7 +714,6 @@ test("wakes a dashboard conversation on silent success, with exit, duration, a b
   expect(await fs.readFile(expectDefined(shortPath, "path"), "utf8")).toBe(
     `${"x".repeat(3000)}TAIL_END`,
   );
-  // The in-memory window keeps 200k chars; the file keeps every byte in order.
   const long = await wake('process.stdout.write("FIRST\\n" + "y".repeat(500000) + "LAST")');
   const [, longPath] = expectDefined(
     /\nFull output: (\S+) \(500010 bytes\)$/.exec(long),
@@ -749,7 +739,6 @@ test("wakes the same conversation after its session id rotates while the command
       )
     ).details,
   );
-  // Compaction installs a new physical session id and keeps the lifecycle revision.
   const rotated = await upsertSessionEntryCore(
     { agentId: "main", sessionKey },
     { sessionId: "rotated-session" },
@@ -771,7 +760,6 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
     (await backgroundExec(sessionKey, { agentId: "main" })("reset-waiter", waitForRelease(release)))
       .details,
   );
-  // A reset keeps the transcript id and starts a new lifecycle; the wake follows the key.
   await upsertSessionEntryCore({ agentId: "main", sessionKey }, { lifecycleRevision: "reset" });
   const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
   const calls = wakes.mock.calls.length;
@@ -786,7 +774,6 @@ test("notices a quiet background command once, and its exit still wakes the chat
   const sessionKey = "agent:main:dashboard:quiet-waiter";
   await seedOrigin(sessionKey);
   const release = path.join(state.workspaceDir, "release-quiet-waiter");
-  // Read the command's quiet-output deadline before restoring setTimeout (restore clears calls).
   const timers = vi.spyOn(globalThis, "setTimeout");
   let check: () => void;
   let processId: string;
@@ -809,14 +796,12 @@ test("notices a quiet background command once, and its exit still wakes the chat
   const session = expectDefined(getSession(processId), "quiet process");
   const rescheduled = vi.spyOn(globalThis, "setTimeout");
   try {
-    // Still inside its exec call: no notice, and the next check waits at least a minute.
     session.backgrounded = false;
     check();
     expect(rescheduled.mock.calls.map(([, delay]) => delay)).toEqual([60_000]);
     expect(wakes.mock.calls.length).toBe(calls);
     session.backgrounded = true;
     rescheduled.mockRestore();
-    // The deadline fires twice; the command is noticed once and never stopped.
     check();
     check();
   } finally {
@@ -829,7 +814,6 @@ test("notices a quiet background command once, and its exit still wakes the chat
       `^Exec still running with no output for 1[56]m.*\\(${processId}, running .*\\nNo output yet\\.\\nNothing was stopped\\. Inspect: process poll ${processId}\\. Stop: process kill ${processId}\\.`,
     ),
   );
-  // The notice's turn settles first; the exit wake follows it in the same chat.
   await completion(signal);
   await fs.writeFile(release, "release");
   await withinTest(waitForExecScope(sessionKey), signal);
@@ -843,7 +827,6 @@ test("keeps an emoji whole when the quiet-command notice caps its command and ou
   const sessionKey = "agent:main:dashboard:quiet-surrogate";
   await seedOrigin(sessionKey);
   const release = path.join(state.workspaceDir, "release-quiet-surrogate");
-  // 201 UTF-16 code units: the 200-unit output cap would otherwise end on half of the last emoji.
   const output = `z${"\u{1F9EA}".repeat(100)}`;
   const timers = vi.spyOn(globalThis, "setTimeout");
   let check: () => void;
@@ -878,7 +861,6 @@ test("keeps an emoji whole when the quiet-command notice caps its command and ou
   }
   await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
   const notice = String(wakes.mock.calls.at(-1)?.[0]);
-  // A capped astral character is dropped whole instead of reaching the model as half of it.
   expect(notice).not.toMatch(
     /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
   );
@@ -933,7 +915,6 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
     expect(started.followUp).toContain("If only waiting remains, call sessions_yield now");
     expect(started.followUp).not.toContain("wakes this conversation");
     if (yielded) {
-      // Another agent on the same raw session key is a different chat.
       expect(listYieldAwaitableExecs({ agentId: "research", sessionKey })).toEqual([]);
       const awaited = listYieldAwaitableExecs({ agentId: "main", sessionKey });
       expect(awaited.map((session) => session.id)).toEqual([started.sessionId]);
@@ -941,7 +922,6 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
     }
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
-    // A run that ended without yielding gets a passive notice; a yielded run gets a wake turn.
     await vi.waitFor(
       () =>
         expect(
@@ -974,7 +954,6 @@ test("resumes a yielded cron run in place with the exit instead of a session eve
     expect(await withinTest(resume.next(signal), signal)).toMatch(
       /^Exec completed \([^)]*\):\nWAITER_DONE$/,
     );
-    // Nothing awaited remains, so the run finishes with its resumed turn.
     expect(await resume.next(signal)).toBeUndefined();
     expect(vi.mocked(sessionEvents.enqueueSessionEventForHost)).not.toHaveBeenCalled();
   } finally {
@@ -988,7 +967,6 @@ test("reports manual collection after destination capture fails, then recovers o
 }) => {
   const sessionKey = "agent:main:exec-capture-failure";
   await seedOrigin(sessionKey);
-  // Force a cold destination read so the transport fault cannot be bypassed by writer receipts.
   sessionChanges.invalidate({
     agentId: "main",
     sessionKey,
@@ -1111,7 +1089,6 @@ test.for(["completed", "retry", "revoked", "missing"] as const)(
     const constructReview = (capabilities: PluginToolExecutionCapabilities) =>
       reviewFactory.create({
         ...capabilities,
-        // External sandbox and installed-skill facts stay fixed while the admitted source changes.
         sandbox: {
           workspaceDir: "/workspace",
           installedSkillRoots: { autoreview: "/protected/autoreview" },
@@ -1186,7 +1163,6 @@ test.for(["completed", "retry", "revoked", "missing"] as const)(
       } else {
         await completion(signal);
       }
-      // The stored retry releases its requester after reconciling the last settled receipt.
       await vi.waitFor(() => expect(references).toBe(0));
     } finally {
       proceed.resolve();

@@ -1,7 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/worker-frame-send.mts <isolated-root> [one-way-latency-ms=0]
-// Synthetic send-boundary probe, not a worker dispatch or AWS end-to-end benchmark.
-// Acceptance: separate synchronous send, write callback and raw receipt; never infer
-// transport latency from a callback or a local deflate-size estimate.
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { pbkdf2 } from "node:crypto";
@@ -66,8 +62,6 @@ if (process.argv[2] === "--peer") {
       from.on("error", () => to.destroy());
       from.on("close", () => to.destroy());
       from.on("data", (data) => {
-        // Delay arrival, not each previous chunk's completion. A serialized
-        // Transform callback would accidentally impose a bandwidth limit.
         const timer = setTimeout(() => {
           timers.delete(timer);
           to.write(data);
@@ -95,8 +89,6 @@ if (process.argv[2] === "--peer") {
       description: `Read synthetic resource ${i}. `.repeat(85),
       parameters: { type: "object", properties: { path: { type: "string" } } },
     }));
-    // Deterministic high-entropy text plus tool schemas; escaping in paramsJSON
-    // mirrors the nested JSON launch envelope. No captured prompts or credentials.
     let seed = 1;
     const text = Array.from({ length: 193_000 }, () => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -137,9 +129,6 @@ if (process.argv[2] === "--peer") {
     };
     for (let round = 0; round < 5; round++) {
       for (const loaded of [true, false]) {
-        // Controlled pool pressure; actual dispatch also hands credential delivery
-        // to its database worker. This intentionally tests the libuv hypothesis,
-        // not the complete dispatch workload or the peer's event-loop load.
         for (const observed of [false, true]) {
           for (const { kind, frame } of frames) {
             const work = loaded
@@ -170,8 +159,6 @@ if (process.argv[2] === "--peer") {
                 }
               };
             if (kind === "launch") {
-              // Baseline helper lacks a callback; a following empty native write
-              // settles behind the exact production send, without adding a WS frame.
               assert.ok(
                 sendNodeWebSocketEvent(transport, "node.invoke.request", () => frame, observe),
               );

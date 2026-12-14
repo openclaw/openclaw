@@ -248,7 +248,6 @@ export async function setupWorkerTurnLauncherTest(): Promise<void> {
     sessionId: SESSION_ID,
     updatedAt: Date.now(),
   };
-  // Placement fixtures do not own the automatic retention scheduler.
   await patchSessionEntryCore(sessionTarget, () => entry, {
     fallbackEntry: entry,
     skipMaintenance: true,
@@ -268,7 +267,6 @@ export async function cleanupWorkerTurnLauncherTest(
   cleanupAdmissionSink = undefined;
   clearRuntimeConfigSnapshot();
   if (options.reuseReadWorkers) {
-    // Retain reader execution only; this case's native handles and admission still close.
     await closeOpenClawStateDatabaseByPathAsync(database.path);
   } else {
     await closeOpenClawStateDatabaseAsync();
@@ -550,7 +548,6 @@ export function unusedEnvironments(): WorkerTurnEnvironmentService {
   return {
     get: vi.fn(() => undefined),
     ensureRetainedRunning: vi.fn(unexpectedAsync),
-    // Launcher-only fixtures assume a recognized lease; the service suite owns provider outcomes.
     inspectTurnLease: vi.fn(async () => {}),
     createGatewayTools: prepareGatewayTools,
     resolveSshIdentity: vi.fn(unexpectedAsync),
@@ -570,7 +567,6 @@ export function turn(
     ...(options.executionIdentity
       ? { logging: { audit: { enabled: true, executionIdentity: true } } }
       : {}),
-    // Launch the real model runtime without cold-loading unrelated bundled plugins.
     plugins: { allow: ["openai", ...(options.extraPlugins ?? [])], slots: { memory: "none" } },
     models: {
       providers: {

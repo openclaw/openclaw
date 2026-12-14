@@ -567,7 +567,6 @@ describe("message attachment image gallery projection", () => {
         container.querySelectorAll<HTMLImageElement>(".chat-message-image"),
         (image) => new URL(image.src).pathname,
       );
-    // In-order replies place unpositioned media above their text.
     await waitForSolid(() => expect(rendered()).toEqual(["/supplemental.png", "/inline.png"]));
     const tiles = container.querySelectorAll<HTMLButtonElement>(".chat-message-image-button");
     for (const [index, tile] of tiles.entries()) {

@@ -26,7 +26,6 @@ function uniqueDiagnostics(diagnostics: readonly Diagnostic[]): Diagnostic[] {
   });
 }
 
-/** Preserve compiler diagnostics across the native program's separate query surfaces. */
 export function collectNativeTypeScriptDiagnostics(
   project: Project,
   options: DiagnosticOptions = {},

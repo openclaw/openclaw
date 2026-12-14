@@ -89,13 +89,11 @@ it.each([
             { scheduleProjectionReconcile: false },
           );
           if (legacy) {
-            // Imported prefixes can have a canonical header without an auxiliary identity.
             database.db
               .prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq = 0")
               .run(scope.sessionId);
           }
           if (analyzed) {
-            // The same type-index seek must cover transcripts admitted without a backfill.
             clearHistoryNavigation(database, scope.sessionId);
           }
         },
@@ -120,7 +118,6 @@ it.each([
             observed[method] = new Proxy(observed[method], {
               apply(invoke, receiver: StatementSync, args) {
                 const result = Reflect.apply(invoke, receiver, args);
-                // Capture bindings before the executor releases the statement.
                 statements.set(statement, observed.expandedSQL);
                 return result;
               },
@@ -199,7 +196,6 @@ it("reads the live cache-TTL prefix without decoding obsolete checkpoints", asyn
     const decompress = vi.spyOn(resolveZstdCodec(), "decompress");
     try {
       const prefix = withCurrentProjectionSnapshot(scope, (projection) => {
-        // Observe event-table reads inside the selector, including work hidden by a sorter.
         db.exec(`CREATE TEMP VIEW transcript_events AS
           SELECT * FROM main.transcript_events WHERE observe_cache_ttl_event(seq)`);
         try {
@@ -240,8 +236,6 @@ it("hydrates a checkpoint-heavy transcript within the native worker heap limit",
       { database, scope },
       (function* () {
         yield { type: "session", id: scope.sessionId, version: 3 };
-        // The append owner flushes each MiB; neither fixture memory nor disk
-        // contains a materialized GiB of obsolete checkpoint text.
         for (let index = 0; index < obsoleteCount; index++) {
           yield checkpoint(`obsolete-${index}`, index === 0 ? null : `obsolete-${index - 1}`, data);
         }
@@ -258,8 +252,6 @@ it("hydrates a checkpoint-heavy transcript within the native worker heap limit",
       signal,
     });
 
-    // The production owner launches its real transcript worker with unchanged
-    // resourceLimits; only the newest checkpoint belongs in this small read.
     const result = await withSessionHistoryWorkerDatabase(
       { agentId: scope.agentId, path: database.path, env: state.env },
       (owner) =>

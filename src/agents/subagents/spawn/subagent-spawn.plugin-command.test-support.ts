@@ -33,7 +33,6 @@ import {
   type NativePluginSpawnTestOptions,
 } from "./subagent-spawn.production-boundary.test-support.js";
 
-/** Command dispatch must commit the actual user input before handing native authority to a plugin. */
 export function registerNativePluginCommandCases(options: NativePluginSpawnTestOptions) {
   const stopCase = it.for(["after settlement", "during collect"] as const);
   stopCase("native command /stop %s", async (stopTiming, { signal }) => {
@@ -118,7 +117,6 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
         }
         return { text: "review queued" };
       }
-      // The chat owns its children, so a reset keeps the stopped child collectable.
       const afterReset = await native.collect({
         ids: [expectDefined(childRunId, "accepted run")],
         timeoutSeconds: 0,
@@ -128,7 +126,6 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
       );
       return { text: "old child still owned" };
     });
-    // The actual registrar reads the manifest record before loader publication.
     const api = builder.createApi(record, { config: bound.cfg });
     api.registerCommand({
       name: "pstack-review",
@@ -201,7 +198,6 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
       if (!bound.parent.registered) {
         throw new Error("Command fixture requires its own requester source");
       }
-      // A running command owns an admitted turn, not just a reserved RPC source.
       return withSessionTurn(
         {
           sessionKey: parentSessionKey,
@@ -263,7 +259,6 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
               shouldContinue: false,
               reply: { text: "review aborted" },
             });
-            // Cancellation must settle the 30-second wait, not wait for its deadline.
             expect(performance.now() - stopStartedAt).toBeLessThan(10_000);
             expect(collectSettled).toBe(true);
             expect(collectFailure).toMatchObject({ name: "AbortError" });

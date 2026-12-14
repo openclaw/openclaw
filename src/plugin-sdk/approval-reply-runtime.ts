@@ -1,5 +1,4 @@
 export {
-  // Shipped Plugin SDK compatibility alias; remove in the next major release.
   buildApprovalButtonPresentation as buildApprovalPresentation,
   buildApprovalPresentationFromActionDescriptors,
   buildExecApprovalPresentation,

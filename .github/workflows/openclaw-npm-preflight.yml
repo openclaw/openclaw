@@ -212,6 +212,7 @@ jobs:
             --policy .release-harness/.github/actions/git-owner/release-ancestry.py
 
       - name: Setup ripgrep for source checks
+        timeout-minutes: 10
         uses: ./.release-harness/.github/actions/setup-ripgrep
 
       - name: Check source, test types, and architecture
@@ -252,7 +253,7 @@ jobs:
               # Keep preflight and policy in one invocation: policy reuses completed guards.
               guards) pnpm check --include-test-types --include-architecture --stage preflight --stage policy ;;
               types) pnpm check --include-test-types --include-architecture --stage typecheck ;;
-              lint-core) node --import tsx scripts/run-oxlint-shards.mts --only=core ;;
+              lint-core) OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE=1 node --import tsx scripts/run-oxlint-shards.mts --only=core ;;
               lint-extensions) node --import tsx scripts/run-oxlint-shards.mts --only=extensions ;;
               lintformat)
                 # The canonical lint wrapper also owns controller, i18n, and style checks.
@@ -403,12 +404,13 @@ jobs:
             packages/*/dist/
             extensions/*/src/host/**/.bundle.hash
             extensions/*/src/host/**/*.bundle.js
-          key: ${{ runner.os }}-npm-preflight-dist-v2-${{ steps.preflight_cache_key.outputs.sha }}-${{ hashFiles('pnpm-lock.yaml') }}
+          key: ${{ runner.os }}-npm-preflight-dist-v3-${{ steps.preflight_cache_key.outputs.sha }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Build
         if: steps.dist_build_cache.outputs.cache-hit != 'true'
         env:
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
+          OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1"
         run: pnpm build:package
 
       - name: Ensure Control UI release artifact

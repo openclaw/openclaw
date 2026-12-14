@@ -1,4 +1,3 @@
-/** Scheduling state and next-run computation for cron jobs. */
 import crypto from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
@@ -29,7 +28,6 @@ import type { CronJobPolicyContext, CronServiceState, DeferredCronNotifications 
 import { cronTimerWakeAtMs, MIN_REFIRE_GAP_MS } from "./timer-constants.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
-/** A new timer receipt owns continuation; never reopen the interrupted occurrence. */
 export function resolveCronRestartRetryAtMs(
   job: CronStoredJob,
   startedAtMs: number,
@@ -44,7 +42,6 @@ export function resolveCronRestartRetryAtMs(
   ) {
     return undefined;
   }
-  // Publish the same retry floor that recurring-run admission will enforce.
   const delay =
     job.schedule.kind === "at"
       ? MIN_REFIRE_GAP_MS
@@ -66,8 +63,6 @@ export type CronScheduleOwnership = {
   isJobActive: (jobId: string) => boolean;
 };
 
-// A matching process reservation keeps its durable queued/running marker live;
-// disabled jobs additionally require force-run ownership.
 function ownsCronRunMarker(
   ownership: CronScheduleOwnership,
   jobId: string,
@@ -92,7 +87,6 @@ export function normalizeStreamScheduleBounds(schedule: CronSchedule): CronSched
   };
 }
 
-/** Default retry delays applied after consecutive cron execution errors. */
 export const DEFAULT_ERROR_BACKOFF_SCHEDULE_MS = [
   30_000,
   60_000,
@@ -105,12 +99,10 @@ function isFiniteTimestamp(value: unknown): value is number {
   return asDateTimestampMs(value) !== undefined;
 }
 
-/** Returns whether a stored next-run timestamp is finite and schedulable. */
 export function hasScheduledNextRunAtMs(value: unknown): value is number {
   return isFiniteTimestamp(value) && value > 0;
 }
 
-/** Rejects outcome-generated schedule timestamps before they can persist or arm a timer. */
 export function resolveNextRunAtMsOrDisable(params: {
   state: CronJobPolicyContext;
   job: CronJob;
@@ -130,7 +122,6 @@ export function resolveNextRunAtMsOrDisable(params: {
   return undefined;
 }
 
-/** Resolves the newest persisted cron run status while older state is still readable. */
 export function resolveJobLastRunStatus(job: Pick<CronJob, "state">) {
   return job.state.lastRunStatus ?? job.state.lastStatus;
 }
@@ -140,7 +131,6 @@ export function isRecurringTimeSchedule(schedule: CronSchedule): boolean {
 }
 
 function lastRunAtMsForSchedule(job: CronJob): number | undefined {
-  // The save-time slot belongs to the replacement trigger, not the run that failed.
   const { lastRunAtMs, nextRunAtMs, scheduleActivatedAtMs } = job.state;
   if (
     job.trigger &&
@@ -152,8 +142,6 @@ function lastRunAtMsForSchedule(job: CronJob): number | undefined {
   ) {
     return undefined;
   }
-  // A failed or interrupted run stays in history. The edit marker keeps its
-  // timestamps out of the replacement schedule until that schedule launches.
   return isRecurringTimeSchedule(job.schedule) &&
     job.state.runningAtMs === undefined &&
     job.state.runningScheduleChangeId
@@ -161,7 +149,6 @@ function lastRunAtMsForSchedule(job: CronJob): number | undefined {
     : lastRunAtMs;
 }
 
-/** Resolves run end using the same persisted duration semantics as retry backoff. */
 export function resolveJobLastRunEndedAtMs(job: CronJob): number | undefined {
   const lastRunAtMs = lastRunAtMsForSchedule(job);
   if (!isFiniteTimestamp(lastRunAtMs)) {
@@ -174,7 +161,6 @@ export function resolveJobLastRunEndedAtMs(job: CronJob): number | undefined {
   return lastRunAtMs + lastDurationMs;
 }
 
-/** Resolves the retry backoff delay for a one-based consecutive error count. */
 export function errorBackoffMs(
   consecutiveErrors: number,
   scheduleMs = DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
@@ -187,7 +173,6 @@ export function normalizeConsecutiveErrors(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 }
 
-/** Returns the earliest retry timestamp after a failed cron run and its runtime duration. */
 export function resolveJobErrorBackoffUntilMs(
   job: CronJob,
   scheduleMs = DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
@@ -214,7 +199,6 @@ function resolveStableCronOffsetMs(jobId: string, staggerMs: number) {
   }
   const digest = crypto.createHash("sha256").update(jobId).digest();
   const offset = digest.readUInt32BE(0) % staggerMs;
-  // The offset is deterministic, so FIFO eviction does not change future scheduling semantics.
   pruneMapToMaxSize(staggerOffsetCache, STAGGER_OFFSET_CACHE_MAX - 1);
   staggerOffsetCache.set(cacheKey, offset);
   return offset;
@@ -231,8 +215,6 @@ function computeStaggeredCronNextRunAtMs(job: CronJob, nowMs: number) {
     return computeNextRunAtMs(job.schedule, nowMs);
   }
 
-  // Shift the schedule cursor backwards by the per-job offset so we can still
-  // target the current schedule window if its staggered slot has not passed yet.
   let cursorMs = Math.max(0, nowMs - offsetMs);
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const baseNext = computeNextRunAtMs(job.schedule, cursorMs);
@@ -259,8 +241,6 @@ function computeStaggeredCronPreviousRunAtMs(job: CronJob, nowMs: number) {
     return computePreviousRunAtMs(job.schedule, nowMs);
   }
 
-  // Shift the cursor backwards by the same per-job offset used for next-run
-  // math so previous-run lookup matches the effective staggered schedule.
   let cursorMs = Math.max(0, nowMs - offsetMs);
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const basePrevious = computePreviousRunAtMs(job.schedule, cursorMs);
@@ -283,9 +263,6 @@ function computeStaggeredCronPreviousRunAtOrBeforeMs(job: CronJob, nowMs: number
     return previous;
   }
 
-  // Croner previous-run queries are strict-before and second-granular. Keep
-  // the strict result, then probe past the current second to include a slot
-  // exactly at now without losing the prior slot between boundaries.
   const boundary = computeStaggeredCronPreviousRunAtMs(job, probeMs);
   if (
     isFiniteTimestamp(boundary) &&
@@ -318,7 +295,6 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
     return false;
   }
 
-  // Retry and trigger floors can fall between expression slots.
   const backoffUntilMs = resolveJobErrorBackoffUntilMs(job, DEFAULT_ERROR_BACKOFF_SCHEDULE_MS);
   if (
     (backoffUntilMs !== undefined && nowMs < backoffUntilMs && nextRun <= backoffUntilMs) ||
@@ -382,7 +358,6 @@ function hasInvalidExplicitEveryAnchor(schedule: { anchorMs?: number }): boolean
   return coerced === undefined || coerced < 0;
 }
 
-/** Finds an in-memory cron job or throws the public unknown-id error. */
 export function findJobOrThrow(state: CronServiceState, id: string) {
   const job = state.store?.jobs.find((j) => j.id === id);
   if (!job) {
@@ -391,7 +366,6 @@ export function findJobOrThrow(state: CronServiceState, id: string) {
   return job;
 }
 
-/** Returns the effective enabled flag, defaulting missing values to enabled. */
 export function isJobEnabled(job: Pick<CronJob, "enabled">): boolean {
   return job.enabled ?? true;
 }
@@ -404,12 +378,6 @@ export function isTimeScheduledJob(job: Pick<CronJob, "schedule">): boolean {
   );
 }
 
-/**
- * A new or changed trigger on an every schedule is evaluated now, in its scheduled runtime, so a
- * script that fails at run time fails while its creator is still in the conversation. Cron
- * schedules and times outside activeHours keep their own slot. A trigger that writes (the
- * contract says read-only) therefore runs once early; fire:true runs the payload now.
- */
 export function resolveFirstTriggerCheckAtMs(
   job: CronJob,
   nowMs: number,
@@ -423,7 +391,6 @@ export function resolveFirstTriggerCheckAtMs(
     : undefined;
 }
 
-/** Computes the next run timestamp for enabled jobs across every/at/cron schedules. */
 export function computeJobNextRunAtMs(
   job: CronJob,
   nowMs: number,
@@ -449,7 +416,6 @@ export function computeJobNextRunAtMs(
       schedule: job.schedule,
       fallbackAnchorMs,
     });
-    // A retry must not become a new anchor for the authored interval.
     const lastRunAtMs = opts?.preserveEveryAnchor ? undefined : lastRunAtMsForSchedule(job);
     if (isFiniteTimestamp(lastRunAtMs) && lastRunAtMs >= anchorMs) {
       const nextFromLastRun = Math.floor(lastRunAtMs) + everyMs;
@@ -474,7 +440,6 @@ export function computeJobNextRunAtMs(
   return isFiniteTimestamp(next) ? next : undefined;
 }
 
-/** Computes the latest effective cron timestamp at or before the supplied time. */
 export function computeJobPreviousRunAtOrBeforeMs(job: CronJob, nowMs: number): number | undefined {
   if (!isJobEnabled(job) || job.schedule.kind !== "cron") {
     return undefined;
@@ -482,10 +447,8 @@ export function computeJobPreviousRunAtOrBeforeMs(job: CronJob, nowMs: number): 
   return asDateTimestampMs(computeStaggeredCronPreviousRunAtOrBeforeMs(job, nowMs));
 }
 
-/** Maximum consecutive schedule errors before auto-disabling a job. */
 const MAX_SCHEDULE_ERRORS = 3;
 
-/** Records a schedule-computation failure and auto-disables after repeated errors. */
 export function recordScheduleComputeError(params: {
   state: CronJobPolicyContext;
   job: CronJob;
@@ -541,15 +504,10 @@ function normalizeJobTickState(params: {
     (job.schedule.kind === "stream" || job.schedule.kind === "event") &&
     !cronSourceIdentity(job)?.trim()
   ) {
-    // Identity is store-owned state. A hand-imported or pre-identity row must
-    // not reach the watcher (which fails closed on a missing identity) or
-    // admission (which would reject every batch); assign one like any other
-    // repairable tick state.
     setCronSourceIdentity(job, createCronSourceIdentity());
     changed = true;
   }
 
-  // Event schedules cannot retain a timed slot, including one preserved by a force run.
   if (
     (!isJobEnabled(job) && job.state.forcePreservedNextRunAtMs !== job.state.nextRunAtMs) ||
     !isTimeScheduledJob(job)
@@ -620,7 +578,6 @@ export function recomputeJobNextRunAtMs(params: {
       params.job.state.nextRunAtMs = newNext;
       changed = true;
     }
-    // Clear schedule error count on successful computation.
     if (params.job.state.scheduleErrorCount) {
       params.job.state.scheduleErrorCount = undefined;
       changed = true;
@@ -643,7 +600,6 @@ export function recomputeJobNextRunAtMs(params: {
   return changed;
 }
 
-/** Repairs schedule state while preserving due slots that have not executed. */
 type CronMaintenanceOptions = CronScheduleMaintenanceOptions & {
   deferredNotifications: DeferredCronNotifications;
 };
@@ -714,7 +670,6 @@ function deferredUserWindowUpdate(
     : undefined;
 }
 
-/** Avoid acquiring the writer when the persisted schedules need no repair. */
 export function needsCronTimerMaintenance(
   job: CronJob,
   nowMs: number,
@@ -819,7 +774,6 @@ export function recomputeSingleJobForMaintenance(
   return changed;
 }
 
-/** Returns the next enabled wake timestamp from committed job rows. */
 export function nextWakeAtMs(state: CronServiceState): number | undefined {
   let nextWake: number | undefined;
   for (const job of state.store?.jobs ?? []) {
@@ -838,7 +792,6 @@ export function nextWakeAtMs(state: CronServiceState): number | undefined {
   return nextWake;
 }
 
-/** Applies one canonical server-authored authority envelope to a tool-bearing job. */
 export function hasActiveCronRun(job: Pick<CronJob, "id" | "state">, activeInProcess?: boolean) {
   return (
     typeof job.state.queuedAtMs === "number" ||

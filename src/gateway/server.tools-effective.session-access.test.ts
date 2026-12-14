@@ -134,7 +134,6 @@ test("authenticated session readers can preview only accessible sessions and los
       ok: false,
       error: { code: "FORBIDDEN" },
     });
-    // Pause the real inventory owner's awaited harness hook, across the bundled-server boundary.
     holdPreview = true;
     const pending = rpcReq(reader.ws, "tools.effective", { sessionKey: sharedKey });
     const settled = Promise.allSettled([pending]);
@@ -148,7 +147,6 @@ test("authenticated session readers can preview only accessible sessions and los
         signal,
       );
       const id = "revoke-preview";
-      // rpcReq republishes config; raw transport keeps visibility as the sole invalidation.
       const revoked = onceMessage<Awaited<ReturnType<typeof rpcReq>>>(
         administrator.ws,
         (frame) => frame.type === "res" && frame.id === id,

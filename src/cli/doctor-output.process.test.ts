@@ -38,7 +38,6 @@ afterAll(() => {
 });
 
 function runDoctor(root: string, repair = false) {
-  // Share immutable package assets only; every invocation retains its own state and tracked child.
   doctorRuntime ??= {
     root: createBuiltRuntime(runtimeDirs.createTempDir("openclaw-doctor-runtime-"), packageDir),
     cache: runtimeDirs.createTempDir("oc-doctor-cache-"),

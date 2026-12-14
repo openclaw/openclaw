@@ -71,9 +71,7 @@ function finalize(
       if (readStatus(database, id) === status) {
         return;
       }
-    } catch {
-      // Preserve the transition failure when durable settlement cannot be established.
-    }
+    } catch {}
     throw error;
   }
 }

@@ -1,25 +1,3 @@
-/**
- * Measure the real session replacement transaction on synthetic, isolated state.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-replacement-write-measure.ts
- *   --output .local/buf464/base.json --owner-dir .local/buf464/base
- * Omit --owner-dir for the candidate. The sparse overlay uses the existing worker
- * benchmark loader; preserve the baseline replacement-state.ts at its source path.
- * Defaults: 10,000 sessions, 1,000 changed rows per transaction, five transactions
- * per timing/allocation pass. Preparation and durable readback are outside timing.
- * --snapshot-repeats controls saved prompt size (128 by default; 2048 is 62 KiB).
- * This runs the native writer owner in this isolate, including COMMIT; it excludes
- * worker transport, Gateway activity and queue wait. Five transaction samples do
- * not qualify a latency percentile. Allocation sampling is a separate pass.
- * --mode worker instead sends each replacement followed by three prepareWrite
- * neighbors through the real shared writer. It reports execute and queue timing;
- * CPU/allocation in that mode do not describe the worker and are omitted.
- * --mode metadata --batch 4 --passes 200 --hold-ms 20 measures committed metadata
- * preparation and patch completion under real concurrent writes. Repeat with --allocation
- * for main-isolate sampled allocation; --targets-per-patch 4 measures atomic batches.
- * Use --owner-dir for a sparse pristine baseline
- * of replacement-{projection,read,state,types,worker}.ts, and compare output hashes.
- * Commit retains the complete entry publication contract; no transcript is restored.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -252,7 +230,6 @@ try {
       });
       await commit(input);
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      // Current V8 returns collected samples; the Node declaration omits them.
       const samples = (profile as unknown as SamplingProfile).samples;
       allocatedBytes += samples.reduce((sum, sample) => sum + sample.size, 0);
     }

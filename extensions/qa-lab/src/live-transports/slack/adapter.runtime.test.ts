@@ -47,7 +47,6 @@ vi.mock("./slack-live.observations.js", async (importOriginal) => ({
 }));
 
 vi.mock("./slack-plugin.runtime.js", async () => {
-  // Vitest hoists this factory before static imports; keep the real plugin in its module graph.
   const runtime = await import("@openclaw/slack/test-api.js");
   return { loadSlackQaRuntime: () => runtime };
 });

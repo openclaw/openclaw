@@ -34,7 +34,6 @@ type Capture = {
   timer?: ReturnType<typeof setTimeout>;
 };
 
-/** Owns every Discord socket, codec, resource and packet deadline in one isolate. */
 export class DiscordAudioWorker {
   private readonly sdk = loadDiscordVoiceSdk();
   private connection?: VoiceConnection;
@@ -77,7 +76,6 @@ export class DiscordAudioWorker {
   }
 
   async connect(): Promise<void> {
-    // Readiness has an elapsed budget; native timeout delays require whole milliseconds.
     const deadline = performance.now() + this.options.connectTimeoutMs;
     if (this.stopped) {
       return;
@@ -94,8 +92,6 @@ export class DiscordAudioWorker {
         this.adapter = methods;
         return {
           sendPayload: (payload) => {
-            // Acceptance queues signalling only. A definite main-gateway send
-            // failure returns through gateway-failed and destroys this attempt.
             this.post({ type: "gateway-send", payload });
             return true;
           },
@@ -224,8 +220,6 @@ export class DiscordAudioWorker {
           onStart: () => this.post({ type: "output-start", id: command.id }),
           onClose: (_output, reason) => {
             this.outputs.delete(command.id);
-            // Natural retirement can acknowledge its last consumed marks after
-            // onClose. Deliver those before retiring their parent callbacks.
             queueMicrotask(() => this.post({ type: "output-close", id: command.id, reason }));
           },
           onError: (error) =>
@@ -295,14 +289,11 @@ export class DiscordAudioWorker {
   }
 
   private retireOutputs(): void {
-    // A failed realtime promotion retains its recording transport. Retire this
-    // generation atomically without permanently closing the reusable room player.
     this.roomPlayer.transition(() => {
       for (const lane of this.continuous.values()) {
         lane.close();
       }
       this.continuous.clear();
-      // Close only this generation; close callbacks retire entries from the map.
       const retiring = [...this.outputs.values()];
       for (const output of retiring) {
         output.close("session-close");
@@ -376,7 +367,6 @@ export class DiscordAudioWorker {
 
   private finalizeLater(capture: Capture, speaking: boolean): void {
     clearTimeout(capture.timer);
-    // Preserve the SDK's silence window, including with very short configured grace.
     capture.timer = setTimeout(
       () => this.stopCapture(capture),
       this.options.captureSilenceGraceMs + (speaking ? this.sdk.SpeakingMap.DELAY : 0),
@@ -392,13 +382,11 @@ export class DiscordAudioWorker {
     if (!connection || this.captures.has(id)) {
       return;
     }
-    // Only an admitted parent command can create a receiver subscription.
     const stream = connection.receiver.subscribe(userId, {
       end: { behavior: this.sdk.EndBehaviorType.Manual },
     });
     const capture: Capture = { userId, stream, pendingPackets: 0, pendingBytes: 0, closed: false };
     this.captures.set(id, capture);
-    // Packet inactivity also closes speakers whose speaking-end event never arrives.
     this.finalizeLater(capture, true);
     const input = new PassThrough({ objectMode: true });
     const recordingClock = new BigInt64Array(recordingEpoch);
@@ -471,8 +459,6 @@ export class DiscordAudioWorker {
     const finalized = () => {
       clearTimeout(capture.timer);
       capture.closed = true;
-      // SDK subscription cleanup registered first; only now can the same user
-      // subscribe again, independently of the old decoder or recorder frontier.
       this.post({ type: "capture-finalized", id });
       input.end();
     };
@@ -491,8 +477,6 @@ export class DiscordAudioWorker {
               frame: { pcm, ...receipt },
             });
           }
-          // A socket backlog must yield to the SDK packet clock, not drain in an
-          // unbroken microtask chain after decoding catches up.
           if (++decodedFrames % 8 === 0) {
             await new Promise<void>((resolve) => {
               setImmediate(resolve);
@@ -582,7 +566,6 @@ export class DiscordAudioWorker {
     const connection = this.connection;
     connection?.receiver.speaking.off("start", this.onSpeakingStart);
     connection?.receiver.speaking.off("end", this.onSpeakingEnd);
-    // Retire recovery callbacks before destroy emits terminal connection events.
     connection?.off(this.sdk.VoiceConnectionStatus.Disconnected, this.onDisconnected);
     connection?.off(this.sdk.VoiceConnectionStatus.Destroyed, this.onDestroyed);
     this.player.off("error", this.onError);
@@ -590,7 +573,6 @@ export class DiscordAudioWorker {
       connection.destroy();
     }
     this.post({ type: "gateway-destroy" });
-    // Capture decoders release their WASM handles before the runtime closes its port.
     await Promise.allSettled(this.tasks);
     this.post({ type: "stopped" });
   }

@@ -125,11 +125,8 @@ describe("config footprint guardrails", () => {
   it("keeps current channel schemas plugin-owned behind shipped compatibility exports", () => {
     const source = readSource("src/plugin-sdk/channel-config-schema.ts");
     const bundledSource = readSource("src/plugin-sdk/bundled-channel-config-schema.ts");
-    const bundledSection = bundledSource.slice(
-      bundledSource.indexOf("Bundled-channel config schemas"),
-    );
     const bundledSchemaExportBlocks = Array.from(
-      bundledSection.matchAll(
+      bundledSource.matchAll(
         /export \{(?<exports>[^}]*)\} from "\.\.\/config\/zod-schema\.providers-(?:googlechat|whatsapp)\.js";/g,
       ),
     )
@@ -137,7 +134,7 @@ describe("config footprint guardrails", () => {
       .filter((block): block is string => Boolean(block));
     expect(bundledSchemaExportBlocks).toHaveLength(2);
     const lazySchemaNames = Array.from(
-      bundledSection.matchAll(/\bexport const ([A-Z][A-Za-z0-9]+ConfigSchema)\b/g),
+      bundledSource.matchAll(/\bexport const ([A-Z][A-Za-z0-9]+ConfigSchema)\b/g),
       (match) => match[1],
     ).filter((name): name is string => Boolean(name));
     const exportedSchemaNames = [
@@ -161,16 +158,12 @@ describe("config footprint guardrails", () => {
     for (const schemaName of exportedSchemaNames) {
       expect(source).not.toContain(schemaName);
     }
-    expect(bundledSource).toContain("Bundled-channel config schemas");
-    expect(bundledSource).toContain("openclaw/plugin-sdk/channel-config-schema");
     expect(bundledSource).toMatch(
       /loadBundledConfigSchema<[^;]+?>\(\s*"imessage",\s*"IMessageConfigSchema",?\s*\)/u,
     );
     expect(bundledSource).toMatch(
       /loadBundledConfigSchema<[^;]+?>\(\s*"telegram",\s*"TelegramConfigSchema",?\s*\)/u,
     );
-    // The primitives facade re-exports the canonical channel-config-schema
-    // module; only bundled provider schemas bypass it.
     const primitivesSource = readSource("src/plugin-sdk/channel-config-primitives.ts");
     expect(primitivesSource).toContain('from "./channel-config-schema.js";');
     expect(primitivesSource).not.toContain("../channels/");
@@ -180,12 +173,8 @@ describe("config footprint guardrails", () => {
   });
 
   it("keeps internal src imports off the non-canonical channel config schema facades", () => {
-    // channel-config-schema is the canonical internal module; the primitives
-    // and bundled shells stay export-compatible for plugins only.
     const allowedShellImporters = new Set([
-      // The compatibility test exercises the shipped facade exports.
       "src/plugin-sdk/shipped-channel-compat.test.ts",
-      // This guardrail file embeds facade specifiers in shell-shape assertions.
       "src/plugins/contracts/config-footprint-guardrails.test.ts",
     ]);
     const facadeImportPattern =

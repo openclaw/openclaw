@@ -73,8 +73,6 @@ function mutationReceiver(effect: string, content: string) {
   `;
 }
 
-// The receiver's close event does not join its source-loader descendants, and
-// the process-group owner exposes no extinction promise. Only the test bounds this wait.
 async function waitForReceiverTreeExit(child: ReturnType<typeof spawn>, signal: AbortSignal) {
   while (isChildProcessTreeAlive(child)) {
     try {
@@ -283,8 +281,6 @@ it.for([false, true])(
             child.once("spawn", () => {
               try {
                 beforeInput(child.pid!);
-                // Copy only after actual PID binding has committed and closed. No
-                // lease facts or process identities are fabricated in the copy.
                 fsSync.copyFileSync(grant.databasePath, copy);
                 child.stdin.end(
                   JSON.stringify({

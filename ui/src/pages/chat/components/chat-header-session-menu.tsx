@@ -42,7 +42,6 @@ const Content = lazy(() => import("./chat-header-session-menu-content.tsx"), {
 });
 
 export type CompactMenuView = CompactSessionMenuView | "sharing" | "view" | "versions";
-/** Desktop conversation versions; mobile lists them in Details instead. */
 export type HeaderMenuVersions = {
   branches: readonly SessionBranch[];
   disabledReason: string | null;
@@ -50,7 +49,6 @@ export type HeaderMenuVersions = {
 };
 export type HeaderMenuProps = {
   session: SessionMenuData;
-  /** Pane-local actions before a catalog thread has session management metadata. */
   paneTitle?: string;
   worktreePath: string | null;
   onboarding: boolean;
@@ -91,7 +89,6 @@ export type HeaderMenuProps = {
   onOpenDetails?: (source: HTMLElement) => void;
   onSettingsChange: (patch: Partial<UiSettings>) => void;
   actionSource?: ChatHeaderSessionActionSource;
-  /** Returning false delegates to the loaded native dispatcher. */
   onAction?: (action: HeaderMenuAction) => void | false;
 };
 
@@ -137,7 +134,6 @@ function ChatHeaderSessionMenuShell(
   const mobile = () => props.mobile === true && Boolean(props.mobileHost) && !props.boardWidgetMenu;
   const focusReady = () => {
     const active = host.ownerDocument.activeElement;
-    // Reopening can remove the focused parked row while the trigger stays connected.
     if (
       menu?.overlay.open &&
       (active === openingFocus ||
@@ -255,7 +251,6 @@ function ChatHeaderSessionMenuShell(
       onBeforeShow={() => {
         openingFocus = host.ownerDocument.activeElement;
         setOpen(true);
-        // Refresh parked entries before completing the opening focus handoff.
         onSettled(focusReady);
       }}
       onOpenChange={(isOpen) => {

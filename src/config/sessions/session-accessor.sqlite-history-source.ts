@@ -32,7 +32,6 @@ import { readTranscriptPayload } from "./transcript-payload.js";
 
 type SqliteSourceCursor = Exclude<SessionTranscriptSourceCursor, { kind: "archive" }>;
 
-/** Page indexed positions, including hidden controls, without rebuilding a full marker map. */
 export function readSessionTranscriptSourcePageFromProjection(
   projection: CurrentTranscriptProjection,
   options: SessionTranscriptSourcePageOptions,
@@ -54,7 +53,6 @@ export function readSessionTranscriptSourcePageFromProjection(
     tailEventSeq: tail?.event_seq,
     resetSeq: window?.boundarySeq ?? null,
   };
-  // The physical tail fences invisible ancestors too; a visible anchor alone cannot protect cleanup.
   if (
     options.cursor &&
     (snapshot.generation !== projection.generation ||
@@ -64,7 +62,6 @@ export function readSessionTranscriptSourcePageFromProjection(
   ) {
     throw new SessionTranscriptProjectionUnavailableError(sessionId, "window-changed");
   }
-  // Let the archive owner select an empty source before spending this call's budget on branches.
   if (!options.cursor && snapshot.totalMessages === 0) {
     return {
       events: [],
@@ -148,7 +145,6 @@ export function readSessionTranscriptSourcePageFromProjection(
       ? query.where((eb) =>
           eb.or([
             eb("event.seq", "in", selectedSequences),
-            // Legacy handoffs can retain message.__openclaw.id without an indexed root ID.
             eb.not(
               eb.exists(
                 eb
@@ -234,7 +230,6 @@ export function readSessionTranscriptSourcePageFromProjection(
       cursor = undefined;
     }
   }
-  // Position only active rows: off-path ordinals deliberately retain their raw sequence contract.
   const positioned = positionTranscriptDisplayEvents(
     projection,
     readTranscriptDisplaySource(projection),

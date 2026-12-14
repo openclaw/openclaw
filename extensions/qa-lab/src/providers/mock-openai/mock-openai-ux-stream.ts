@@ -13,15 +13,6 @@ import {
   resolveCodeModeExecSurface,
 } from "./mock-openai-tool-routing.js";
 
-// Paced markdown reply for client UX harnesses (iOS `ios:behavior`). The prompt picks the
-// shape: `UXSTREAM chunks=400 interval=50` streams 400 deltas, 50 ms apart. The token is one
-// capitalized word because phone keyboards autocorrect lowercase phrases typed by UI drivers.
-// `UXAGENT steps=4 chunks=150 interval=20` is an agent turn instead: `steps` rounds of commentary
-// plus a tool call (progress card updates alternating with `exec`), then the same final reply.
-// Plain replies never showed tool rows or a progress card, and the iOS transcript only went
-// blank after a keyboard-up send in a turn shaped like this. Tool calls go through the
-// request's declared tool surface (direct, dispatcher or code mode), and a failed step ends the
-// turn with `UX-AGENT-TOOL-FAILED` instead of the reply, so a harness never passes on error rows.
 const QA_UX_AGENT_TOOL_FAILED = "UX-AGENT-TOOL-FAILED";
 const QA_UX_STREAM_PROMPT_RE = /\bUXSTREAM\b/;
 const QA_UX_AGENT_PROMPT_RE = /\bUXAGENT\b/;
@@ -58,10 +49,6 @@ export type QaUxStream = {
   deltaIntervalMs: number;
 };
 
-/**
- * `input`: the request's items, for how far the current agent turn has got and whether its last
- * tool step failed. `toolBody`: the request's tool declaration surface, to route tool calls.
- */
 export function resolveQaUxStream(
   prompt: string,
   input: ResponsesInputItem[],
@@ -91,8 +78,6 @@ export function resolveQaUxStream(
     }
   }
   if (completed < steps) {
-    // `label=<word>` names this turn's plan steps, so a client can tell its card from an earlier
-    // turn's card in the same chat.
     const label = /\blabel=([A-Za-z]+)/.exec(prompt)?.[1] ?? "Check";
     return { events: buildAgentStepEvents(completed, steps, label, toolBody), deltaIntervalMs: 0 };
   }
@@ -121,15 +106,12 @@ function buildAgentStepEvents(
     phase: "commentary" as const,
     text: `Step ${step + 1} of ${steps}: checking the ${WORDS[step % WORDS.length]} before the next ${WORDS[(step + 5) % WORDS.length]}.`,
   };
-  // The last step always updates the card with every step done: the runtime asks the model to
-  // reconcile a plan left unfinished, which would add a turn after the reply.
   const last = step === steps - 1;
   const plan = Array.from({ length: steps }, (_, index) => ({
     step: `${label} ${WORDS[index % WORDS.length]} ${index + 1}`,
     status: last || index < step ? "completed" : index === step ? "in_progress" : "pending",
   }));
   const marker = `ux-agent-step-${step + 1}`;
-  // Code mode's `exec` runs a script, not a shell command.
   const surface = resolveCodeModeExecSurface(toolBody);
   const execArgs =
     surface === "native"
@@ -141,7 +123,6 @@ function buildAgentStepEvents(
     step % 2 === 1 && !last
       ? buildScenarioToolCallEvents(toolBody, "exec", execArgs)
       : buildScenarioToolCallEvents(toolBody, "progress_card", { plan });
-  // The routed call, after the step's commentary in the same response.
   const stream = new MockResponseStream(`resp_mock_ux_agent_${step}`);
   stream.message(commentary);
   for (const event of toolEvents) {
@@ -162,8 +143,6 @@ function readIntOption(prompt: string, name: string, fallback: number, min: numb
   return Math.min(max, Math.max(min, value));
 }
 
-// Mixed markdown (headings, paragraphs, lists, fenced code) so streaming exercises the block
-// shapes that change height when they close.
 function buildUxStreamText(targetLength: number) {
   const blocks: string[] = [];
   let length = 0;

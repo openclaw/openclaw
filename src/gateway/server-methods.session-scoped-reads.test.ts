@@ -244,7 +244,6 @@ describe("narrow session read owners", () => {
         await dispatchRead("sessions.files.get", { client: reader, context, respond });
         expect(io).toHaveBeenCalledOnce();
         expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls)).toBe(true);
-        // The next read is admitted after the removal and refused.
         respond.mockClear();
         await dispatchRead("sessions.files.get", { client: reader, context, respond });
         expect(io).toHaveBeenCalledOnce();
@@ -689,7 +688,6 @@ describe("narrow session read owners", () => {
           expect(response.mock.calls[0]?.[0], JSON.stringify(response.mock.calls)).toBe(visible);
           expect(io).toHaveBeenCalledTimes(visible ? 1 : 0);
         }
-        // Broad nonadmin readers use the same visibility owner; adding narrow write cannot bypass it.
         await seed({
           sessionId: "scoped-read",
           updatedAt: 2,

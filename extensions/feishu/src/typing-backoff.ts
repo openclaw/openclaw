@@ -1,4 +1,3 @@
-/** Feishu API codes that should trip the typing circuit breaker. */
 const FEISHU_BACKOFF_CODES = new Set([99991400, 99991403, 429]);
 
 export class FeishuBackoffError extends Error {

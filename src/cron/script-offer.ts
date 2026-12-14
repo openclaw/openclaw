@@ -1,16 +1,9 @@
-/**
- * Compares a scheduled agent job's recorded choices with the one-command script that could
- * replace it. A run whose whole tool use was one `exec` that printed a single number records that
- * call and the number; an offer needs the whole decision to be one comparison and every run to agree.
- * Nothing here calls a tool or the model.
- */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { escapeRegExp } from "../shared/regexp.js";
 import { hashCronJobDefinition } from "./definition-hash.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronScriptEvidence } from "./types.js";
 
-/** `configRevision` is the job version the offer replaces; switching applies only to that version. */
 export type CronScriptOffer = {
   script: string;
   configRevision: string;
@@ -22,18 +15,11 @@ type CronScriptReading = NonNullable<CronScriptEvidence["reading"]>;
 
 const MAX_COMMAND_CHARS = 500;
 const MIN_CHECKED_RUNS = 4;
-/** Newest runs a comparison reads; older ones no longer describe the job. */
 export const MAX_COMPARED_RUNS = 20;
-/** Output that is one number and nothing else, so no other printed fact can steer the choice. */
 const OUTPUT_PATTERN = /^\s*(-?\d+(?:\.\d+)?)\s*%?\s*$/;
-/** Exec arguments a script repeats; any other argument changes placement or approval. */
 const REPLAYED_EXEC_ARGS = new Set(["command", "workdir", "env", "timeoutSeconds"]);
-/** A display title changes nothing, and scripts always wait for the command. */
 const IGNORED_EXEC_ARGS = new Set(["title", "yieldMs"]);
-/** Recording the outcome is what a script's return value does; every other action reads or changes state. */
 const IGNORED_AUTOMATION_ACTIONS = new Set(["record_result"]);
-// Each permitted procedural step concerns the same exec, its arguments, or the final reply.
-// A qualifier on one of these steps must not disappear along with it.
 const REPLAY_STEP =
   /^(?:(?:make|use) (?:exactly )?one (?:direct )?exec (?:tool )?call|use the (?:printed |returned )?(?:result|output|reading)|(?:give|return) (?:your |the )?final reply(?: immediately)?)$/i;
 const PROHIBITED_STEP =
@@ -47,13 +33,10 @@ const CONDITION = new RegExp(
   `^(?:(?:the )?([a-z]+(?: [a-z]+)*?) (?:is )?)?(${COMPARISON.source}) (${NUMBER.source})(${UNIT.source})$`,
   "i",
 );
-// A literal field with an explicit N substitution names the unmodified reading. Do not infer
-// aliases from similar words in the command, the agent’s observed replies, or the job name.
 const ALERT_FIELD = new RegExp(
   `^([a-z]+(?: [a-z]+)*?)(?: is |: )(?:(\\$)N( per unit)?|N(${UNIT.source}))\\.?$`,
   "i",
 );
-// An unquoted sample must be a numeric example, not another sentence of instructions.
 const EXAMPLE_REPLY = new RegExp(
   `(?:^|,? )(?:like|example reply): (?:[a-z]+ )?[a-z]+ is ${NUMBER.source}${UNIT.source}` +
     `(?:, (?:above|below) the ${NUMBER.source}${UNIT.source} limit)?$`,
@@ -70,7 +53,6 @@ const LIMIT_OPERATORS: Record<string, ">" | ">=" | "<" | "<="> = {
   under: "<",
 };
 
-/** Ties a run's evidence to the instructions and tools it ran with. */
 export function scriptEvidenceDefinition(payload: { message: string; toolsAllow?: string[] }) {
   return hashCronJobDefinition({
     message: payload.message,
@@ -78,7 +60,6 @@ export function scriptEvidenceDefinition(payload: { message: string; toolsAllow?
   });
 }
 
-/** Exec output as a script sees it (`aggregated`), or the text a CLI runtime relayed. */
 function toolOutputText(result: unknown): string | undefined {
   if (typeof result === "string") {
     return result;
@@ -96,10 +77,6 @@ function toolOutputText(result: unknown): string | undefined {
     : undefined;
 }
 
-/**
- * Records one run's evidence. A reading counts only when the run's whole tool use was a single
- * replayable `exec`; recording the outcome through `automations` is not part of the task.
- */
 export function createCronScriptEvidenceCollector(definition: string) {
   let toolCalls = 0;
   let pending: { toolCallId: string; args: Record<string, unknown> } | undefined;
@@ -160,7 +137,6 @@ function runChoice(entry: CronRunLogEntry): "alert" | "quiet" | undefined {
   if (entry.result) {
     return entry.result.outcome === "no_change" ? "quiet" : "alert";
   }
-  // A NO_REPLY turn records no summary at all; a suppressed reply was quiet on purpose too.
   return entry.summary?.trim() && !entry.deliverySuppressionReason ? "alert" : "quiet";
 }
 
@@ -168,10 +144,6 @@ type Limit = { operator: ">" | ">=" | "<" | "<="; value: number };
 type AlertText = [literal: string] | [prefix: string, suffix: string];
 type Rule = { args: Record<string, unknown>; limit: Limit; unit: string; alert?: AlertText };
 
-/**
- * A command or reply example can contain numbers without being a decision. An unrecognized
- * instruction, even in a separate sentence, could be another one.
- */
 function instructedRule(message: string, args: Record<string, unknown>): Rule | undefined {
   let comparison: RegExpExecArray | undefined;
   let hasCommand = false;
@@ -257,20 +229,15 @@ function instructedRule(message: string, args: Record<string, unknown>): Rule | 
     const commandWords =
       typeof args.command === "string" ? args.command.toLowerCase().split(/[^a-z]+/) : [];
     const fromCommand = (word: string) => commandWords.includes(word);
-    // The original disk check calls its reading "usage" without an explicit output field.
     const matchesField = field
       ? name === field[1]?.toLowerCase()
       : words.at(-1) === "usage" && words.slice(0, -1).every(fromCommand);
-    // A label cannot redefine the bare command value ("twice the reading"). Interior words
-    // in a compound must name the source, not join the metric to another condition.
     if (!matchesField || SCALAR.test(words.at(-1)!) || !words.slice(1, -1).every(fromCommand)) {
       return undefined;
     }
   }
   const boundUnit = unit?.trim().toLowerCase() ?? "";
   const readingUnit = field?.[2] ? `USD${field[3] ?? ""}` : field?.[4]?.trim();
-  // A bare number does not carry a scale. A unitful comparison must explicitly display the
-  // unmodified reading in that unit; the recorded alert texts must corroborate it below.
   if (boundUnit && readingUnit?.toLowerCase() !== boundUnit) {
     return undefined;
   }
@@ -295,8 +262,6 @@ function decide(limit: Limit, value: number): "alert" | "quiet" {
   return alert ? "alert" : "quiet";
 }
 
-/** A value can also occur in a fixed part of the message, such as the limit. Find an unambiguous
- * example; the caller still checks it against every alert, including ambiguous examples. */
 function observedAlertTemplate(runs: RunFacts[]): AlertText | undefined {
   for (const run of runs) {
     if (run.choice !== "alert" || !run.reading || !run.summary) {
@@ -352,7 +317,6 @@ function runTokens(entry: CronRunLogEntry): number | undefined {
   );
 }
 
-/** Newest-first history in, an offer when every checkable run agrees with the script. */
 export function compareCronJobWithScript(
   job: {
     sessionTarget: string;
@@ -363,7 +327,6 @@ export function compareCronJobWithScript(
   history: Array<{ entry: CronRunLogEntry; evidence?: CronScriptEvidence }>,
 ): CronScriptOffer | undefined {
   const definition = scriptEvidenceDefinition(job);
-  // Runs from an earlier version of the instructions or tools describe a different task.
   const runs = history.flatMap(({ entry, evidence }): RunFacts[] => {
     const choice = runChoice(entry);
     return choice && evidence?.definition === definition
@@ -378,8 +341,6 @@ export function compareCronJobWithScript(
         ]
       : [];
   });
-  // Every run must have used the same command. Bind any literal command/arguments in the prompt
-  // to that call, not to a command guessed from the wording.
   const args = runs.at(-1)?.reading?.args;
   const rule = args && instructedRule(job.message, args);
   if (!rule || job.sessionTarget !== "isolated") {
@@ -417,7 +378,6 @@ export function compareCronJobWithScript(
       }
       alertValues.add(value);
     }
-    // Only count a run as held out once earlier readings demonstrated both outcomes.
     if (branches.size === 2) {
       checked.push(run);
     }

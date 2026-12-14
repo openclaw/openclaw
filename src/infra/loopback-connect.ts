@@ -6,7 +6,6 @@ export function createLoopbackConnectOptions(port: number): TcpNetConnectOpts {
     port,
     autoSelectFamily: true,
     lookup(_hostname, options, callback) {
-      // Localhost records can omit a family even when its loopback listener works.
       queueMicrotask(() => {
         if (options.all) {
           callback(null, [

@@ -1,4 +1,3 @@
-/** Offline Doctor target discovery and legacy-source admission. */
 import fs from "node:fs";
 import path from "node:path";
 import { loadConfig } from "../config/config.js";
@@ -75,7 +74,6 @@ export async function prepareDoctorSessionSqliteTargets(
   if (params.mode === "import") {
     await repairEntryStates(resolved.targets);
   }
-  // Recovery reuses this preparation only after restoring or repairing each physical target.
   return { ...resolved, repairEntryStates };
 }
 
@@ -112,7 +110,6 @@ export function createMigrationTargetInput(
   };
 }
 
-// Direct store migrations are scoped by path; broader agent discovery needs runtime config.
 export function resolveDoctorSessionSqliteConfig(
   options: DoctorSessionSqliteOptions,
 ): OpenClawConfig {
@@ -210,7 +207,6 @@ export function resolveDoctorSessionSqliteTargets(params: {
     };
   }
   if (params.allAgents) {
-    // Discovery must admit validated directories even before either registry exists.
     const candidates = discoversHistory
       ? resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, { env: params.env })
       : resolveAllAgentSessionStoreTargetsSync(params.cfg, { env: params.env });

@@ -71,6 +71,18 @@ describePosix("captured baseline hash stdin", () => {
     env = { ...fixture.env, ...probe.env };
   });
 
+  it("runs captured-input process and event-loop regressions", () => {
+    const result = spawnSync(
+      node,
+      ["--test", join(process.cwd(), "test/scripts/pr-baseline-input.node.mjs")],
+      {
+        encoding: "utf8",
+        timeout: 30000,
+      },
+    );
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+  }, 35000);
+
   it("hashes exact empty, invalid UTF-8, newline-sensitive and large captured bytes", () => {
     for (const bytes of [
       Buffer.alloc(0),

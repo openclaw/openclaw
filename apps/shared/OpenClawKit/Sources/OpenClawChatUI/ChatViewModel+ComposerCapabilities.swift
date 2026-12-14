@@ -28,17 +28,22 @@ extension OpenClawChatViewModel {
         self.transport.supportsComposerCapabilities
     }
 
-    var composerCapabilityOwnerID: String {
-        let target = self.currentModelPatchTarget()
-        return Self.composerCapabilityOwnerID(target: target, sessionID: self.composerCapabilitySessionID)
+    private var isLocalComposerDraft: Bool {
+        self.newChatDraft?.key == self.sessionKey
     }
 
-    private static func composerCapabilityOwnerID(target: ModelPatchTarget, sessionID: String?) -> String {
+    var composerCapabilityOwnerID: String {
+        let target = self.currentModelPatchTarget()
+        return self.composerCapabilityOwnerID(target: target, sessionID: self.composerCapabilitySessionID)
+    }
+
+    private func composerCapabilityOwnerID(target: ModelPatchTarget, sessionID: String?) -> String {
         [
             target.canonicalSessionKey,
             target.agentID ?? "",
             target.sessionRoutingContract ?? "",
             sessionID ?? "",
+            self.isLocalComposerDraft ? "draft" : "session",
         ].joined(separator: "\u{1f}")
     }
 
@@ -288,7 +293,7 @@ extension OpenClawChatViewModel {
 
     func composerAddCapabilities(entry: OpenClawChatSessionEntry?) -> ChatComposerAddCapabilities {
         let target = self.currentModelPatchTarget(entry: entry)
-        let ownerID = Self.composerCapabilityOwnerID(
+        let ownerID = self.composerCapabilityOwnerID(
             target: target, sessionID: self.sessionId?.trimmedNonEmpty ?? entry?.sessionId?.trimmedNonEmpty)
         let ownerMatches = self.composerCapabilityState.ownerID == ownerID
         let catalog = ownerMatches ? self.composerCapabilityState.catalog : .init()
@@ -344,7 +349,8 @@ extension OpenClawChatViewModel {
         let target = self.currentModelPatchTarget()
         let catalog = await self.transport.loadComposerCapabilityCatalog(
             sessionKey: target.canonicalSessionKey,
-            agentID: target.agentID)
+            agentID: target.agentID,
+            isLocalDraft: self.isLocalComposerDraft)
         guard self.composerCapabilityState.loadGeneration == loadGeneration,
               self.composerCapabilityOwnerID == ownerID,
               self.currentModelPatchTarget() == target

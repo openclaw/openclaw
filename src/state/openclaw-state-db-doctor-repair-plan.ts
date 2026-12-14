@@ -67,7 +67,6 @@ type PlanRead = {
   now: number;
 };
 
-/** True when the guarded assertion refuses, which the repair reports as a warning. */
 function refuses(assertion: () => void): boolean {
   try {
     assertion();
@@ -77,26 +76,15 @@ function refuses(assertion: () => void): boolean {
   }
 }
 
-/**
- * Every condition doctor-scope `repairStateSchemaAsync` (openclaw-state-db-repair.ts) acts on
- * for a store at the current schema version, in repair order. Each answers from the rows or
- * catalog entries its step writes; a refusal (a warning from the repair) counts as work.
- * The version-gated steps (text normalization, bounded and historical migrations, table
- * retirements, the v8/v9/v12/v21 repairs and every versioned migration but publication drafts)
- * act only below the current version, which `schema-version` decides.
- * A same-version write added to the repair needs a condition here.
- */
 const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
   id: string;
   work(read: PlanRead): boolean;
 }> = [
-  // assertCanonicalAgentDatabasesPrimaryKey before any write.
   {
     id: "registry-key",
     work: ({ db, pathname }) =>
       refuses(() => assertCanonicalAgentDatabasesPrimaryKey(db, pathname)),
   },
-  // normalizeSqliteText, bounded migrations and markCurrentStateSchemaVersion.
   {
     id: "schema-version",
     work: ({ db }) =>
@@ -104,7 +92,6 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
       readStateSchemaContentVersion(db) !== OPENCLAW_STATE_SCHEMA_VERSION ||
       hasCurrentStateSchemaVersionWork(db),
   },
-  // classifyStateDatabaseIntegrity: index scan, orphan foreign keys, or the integrity refusal.
   {
     id: "integrity",
     work: ({ db, pathname, integrityCheck }) =>
@@ -121,22 +108,17 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
         ),
       ) !== "verified",
   },
-  // clearOpenClawDatabaseQuarantine after the repair commits.
   {
     id: "quarantine-store",
     work: ({ pathname, env }) => hasOpenClawDatabaseQuarantineClearWork(pathname, env),
   },
-  // recoverOrphanTaskDeliveryRows.
   { id: "orphan-task-delivery", work: ({ db }) => hasOrphanTaskDeliveryRows(db) },
-  // prepareClientCredentialMigration and recoverClientCredentialStore.
   {
     id: "client-credentials",
     work: ({ db, pathname, env }) =>
       hasClientCredentialStoreRecoveryWork(db, { path: pathname, env }),
   },
-  // migrateHistoricalStateImports(…, "doctor").
   { id: "historical-image-snapshots", work: ({ db }) => hasHistoricalImageReserveSnapshots(db) },
-  // assertSqliteSchemaTablesPresent.
   {
     id: "required-tables",
     work: ({ db, pathname }) =>
@@ -146,12 +128,10 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
         }),
       ),
   },
-  // dropLegacyStateTables.
   {
     id: "legacy-tables",
     work: ({ db }) => LEGACY_STATE_TABLES.some((table) => tableExists(db, table)),
   },
-  // repairAuditEventsSchema, repairOperatorApprovalSchema, assertCanonicalStateSchemaShape.
   {
     id: "audit-and-approval-schema",
     work: ({ db, pathname }) =>
@@ -159,14 +139,11 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
       detectOperatorApprovalSchemaMigration(db, pathname).length > 0 ||
       refuses(() => assertCanonicalStateSchemaShape(db, pathname)),
   },
-  // migrateSessionWatchCursorProvenance.
   {
     id: "session-watch",
     work: ({ db }) => needsSessionWatchCursorProvenanceMigration(db, OPENCLAW_STATE_SCHEMA_VERSION),
   },
-  // statePublicationDraftMigration, the one versioned migration that is not version-gated.
   { id: "publication-drafts", work: ({ db }) => needsPublicationDraftMigration(db) },
-  // ensureAdditiveStateColumns(…, "repair"): catalog changes, then each row backfill.
   { id: "additive-schema", work: ({ db }) => hasAdditiveStateSchemaRepairWork(db) },
   { id: "acp-replay-accounting", work: ({ db }) => hasAcpReplayEstimatedBytesWork(db) },
   { id: "cron-job-projection", work: ({ db }) => hasCronJobProjectionWork(db) },
@@ -177,9 +154,7 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
       hasLegacySubagentExecutionPayloadWork(db) || hasLegacySubagentRetainedResultWork(db),
   },
   { id: "operator-approval-refs", work: ({ db }) => hasOperatorApprovalResolutionRefWork(db) },
-  // backfillCronRunLogEntryJson and migrateLegacyCronRunLogsToTaskRuns act only on this table.
   { id: "legacy-cron-run-logs", work: ({ db }) => hasLegacyCronRunLogs(db) },
-  // executeCanonicalStateSchema and the STRICT rebuild: every runtime object, canonical.
   {
     id: "canonical-catalog",
     work: ({ db }) => {
@@ -208,7 +183,6 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
       );
     },
   },
-  // repairCanonicalSqliteIndexes rebuilds this drift set, and refuses an unexpected unique index.
   {
     id: "canonical-indexes",
     work: ({ db, pathname }) => {
@@ -224,7 +198,6 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
       return refused || drifted;
     },
   },
-  // assertCurrentStateRuntimeSchema before commit.
   {
     id: "runtime-schema",
     work: ({ db, pathname }) => refuses(() => assertCurrentStateRuntimeSchema(db, pathname)),
@@ -233,26 +206,15 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
 
 export type OpenClawStateSchemaRepairPlan = {
   decision: DoctorMaintenancePending;
-  /** Each condition read before the decision; a decision made before opening reads fewer. */
   conditions: Readonly<Record<string, DoctorMaintenancePending>>;
 };
 
-/**
- * Read-only plan for Doctor's shared-state schema repair (`prepareOpenClawStateDatabaseSchema`
- * in doctor mode): "none" only when every condition the repair acts on answers none.
- *
- * It reads the live store through {@link decideDoctorPendingFromLiveStores}, so it never
- * copies, opens for writing, takes the schema lease or begins a write transaction, and it is
- * "undecidable" for a store nobody holds open, under an updater's capture, and on PostgreSQL.
- * The integrity check is run fresh, as the repair does.
- */
 export async function planOpenClawStateDatabaseDoctorRepair(
   options: Parameters<typeof planRepair>[0],
 ): Promise<OpenClawStateSchemaRepairPlan> {
   try {
     return await planRepair(options);
   } catch {
-    // A failed check (an unreadable file, an unexpected stat error) leaves the repair to run.
     return { decision: "undecidable", conditions: {} };
   }
 }
@@ -270,7 +232,6 @@ async function planRepair(options: {
   if (!existsSync(pathname)) {
     return { decision: "none", conditions: {} };
   }
-  // Opening a store whose file mode drifted re-modes its WAL, so drift decides before any open.
   if (hasOpenClawStatePermissionDrift(pathname, env)) {
     return { decision: "work", conditions: { permissions: "work" } };
   }
@@ -282,7 +243,6 @@ async function planRepair(options: {
         ? "work"
         : "none";
       using db = openNodeSqliteDatabase(pathname, { readOnly: true });
-      // The dangling index makes ordinary catalog reads fail, so nothing else is decidable.
       if (hasDanglingSkillWorkshopCollectionReviewIndex(db)) {
         conditions["catalog-readability"] = "work";
         return "work";

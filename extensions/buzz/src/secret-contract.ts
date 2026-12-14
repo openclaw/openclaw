@@ -44,7 +44,6 @@ export function collectRuntimeConfigAssignments(params: {
           ownerId: `buzz:${accountId}`,
           requiredForGateway: false,
           disposition: "isolate",
-          // Recovery follows this identity and its effective policy, never another account's key.
           contract: resolved.config,
         },
         apply: (value) => {

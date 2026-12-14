@@ -1,9 +1,7 @@
-// Protects provider auth exchange output before it enters retained runtime state.
 import type { ProviderPreparedRuntimeAuth } from "../plugins/provider-runtime.types.js";
 import { looksLikeSecretSentinel, mintSecretSentinel } from "../secrets/sentinel.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 
-/** Re-sentinels credentials returned by a provider auth exchange. */
 export function protectPreparedProviderRuntimeAuth(params: {
   provider: string;
   preparedAuth: ProviderPreparedRuntimeAuth | null | undefined;

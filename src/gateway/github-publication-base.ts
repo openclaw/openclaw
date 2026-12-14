@@ -25,8 +25,6 @@ export function githubPublicationUnsafeConfigArgs(scope: "--local" | "--worktree
   ];
 }
 
-// Shared by node-executed capture and restore. Even intent-to-add can run clean
-// conversion while Git rewrites racily clean entries elsewhere in the index.
 export const GITHUB_PUBLICATION_CONFIG_GUARD = {
   worktreeConfigArgs,
   script: String.raw`
@@ -62,7 +60,6 @@ export function parseGitHubPublicationBaseBranch(baseRef: string, defaultBranch:
   return trimmed;
 }
 
-/** Returns the authenticated target-base SHA or fails the publication boundary closed. */
 export function parseGitHubPublicationBaseRef(raw: string, baseBranch: string): string {
   const parsed = safeParseJson(raw);
   const ref = isRecord(parsed) ? readNonBlankString(parsed.ref) : undefined;

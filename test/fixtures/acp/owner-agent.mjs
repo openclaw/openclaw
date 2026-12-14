@@ -12,9 +12,11 @@ import { agent, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprot
 const directory = process.argv[2];
 const modelControls = process.argv.slice(3).includes("--model-controls");
 const loadSession = !process.argv.slice(3).includes("--no-session-load");
+const httpMcp = process.argv.slice(3).includes("--http-mcp");
 const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
+const imagePrompts = process.argv.slice(3).includes("--image-prompts");
 const promptGateUrl = process.argv
   .slice(3)
   .find((value) => value.startsWith("--prompt-gate-url="))
@@ -96,7 +98,12 @@ async function holdControl(name, value) {
 agent()
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
-    agentCapabilities: { loadSession, sessionCapabilities: { close: {} } },
+    agentCapabilities: {
+      loadSession,
+      sessionCapabilities: { close: {} },
+      ...(imagePrompts ? { promptCapabilities: { image: true } } : {}),
+      ...(httpMcp ? { mcpCapabilities: { http: true } } : {}),
+    },
     authMethods: [],
   }))
   .onRequest(methods.agent.session.new, async ({ params: { cwd, mcpServers } }) => {
@@ -208,5 +215,9 @@ agent()
     await fs.rm(file(sessionId), { force: true });
     return {};
   })
-  .onNotification(methods.agent.session.cancel, () => {})
+  .onNotification(methods.agent.session.cancel, () => {
+    if (holdPromptReply) {
+      receipts?.sendReceipt(path.join(directory, "cancelled"), "received");
+    }
+  })
   .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));

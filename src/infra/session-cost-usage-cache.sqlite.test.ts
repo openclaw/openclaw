@@ -267,7 +267,6 @@ describe("session cost usage SQLite cache", () => {
       expect(rows[1]).toMatchObject({ value_json: newer.valueJson, updated_at: 999 });
       const migrated = rows[2]!;
       expect(migrated.updated_at).toBe(123);
-      // Version-6 reports move intact but predate the current pricing rules, so readers rebuild them.
       expect(migrated.value_json).toBe(encodeUsageCostRollup(entry).valueJson);
       expect(
         decodeUsageCostRollup(
@@ -352,7 +351,6 @@ describe("session cost usage SQLite cache", () => {
         "captureOpenClawAgentDatabaseAdmissionPublication",
       ).mockImplementation((target) => {
         const publish = capture(target);
-        // A retained reader can adopt the shared receipt while worker admission is pending.
         validationCache.getOpenClawAgentDatabaseValidation(database);
         return publish;
       });
@@ -468,7 +466,6 @@ describe("session cost usage SQLite cache", () => {
         const agentId = "worker-1";
         const { db } = openOpenClawAgentDatabase({ agentId });
         await using owner = await acquireUsageLock(agentId);
-        // Admit the writer before installing the fault-injection trigger.
         await owner.pruneRows([]);
         const insert = db.prepare(
           "INSERT INTO cache_entries (scope, key, value_json, blob, expires_at, updated_at) VALUES (?, ?, ?, NULL, NULL, ?)",
@@ -579,13 +576,11 @@ describe("session usage report rows", () => {
         expect.objectContaining({ provider: "anthropic", model: "", calls: 1, total_tokens: 5 }),
       ]);
 
-      // Upgrade from a build without report rows: the tables do not exist yet.
       db.exec(`DROP TABLE session_usage_tools; DROP TABLE session_usage_models;
         DROP TABLE session_usage_quarters; DROP TABLE session_usage_sources;`);
       await refreshCostUsageCacheForAgent(options);
       expect(reportRows(db)).toEqual(written);
 
-      // An older build rewrote the rollup without rows: its rows no longer count until rebuilt.
       db.exec(`UPDATE cache_entries SET updated_at = updated_at + 1
         WHERE scope = 'session-cost-usage-rollup-v3'`);
       await refreshCostUsageCacheForAgent(options);
@@ -595,7 +590,6 @@ describe("session usage report rows", () => {
       });
       expect(rollupUpdatedAt(db)).toBe(row.updatedAt + 1);
 
-      // A pruned rollup takes its rows with it.
       await fs.promises.rm(sessionFile);
       await refreshCostUsageCacheForAgent({ ...options, sessionFiles: undefined });
       expect(reportRows(db)).toEqual({ sources: [], quarters: [], models: [] });
@@ -715,7 +709,6 @@ it.each(["valid", "missing", "truncated"] as const)(
         expect(await runUsageCostWorker(prepared, operation)).toMatchObject({
           staleSessionFiles: [sessionFile],
         });
-        // No rebuildRows: the refresh owner must detect actual body corruption itself.
         await refreshCostUsageCacheForAgent(options);
         expect(await runUsageCostWorker(prepared, operation)).toMatchObject({
           staleSessionFiles: [],
@@ -837,7 +830,6 @@ it.each([
         sessionFile,
         JSON.stringify(fixtures.createUsageTranscriptEntry(7, costOptions)) + "\n",
       );
-      // A new build or catalog update changes the fingerprint for every model.
       const result = await runUsageCostWorker(
         prepareUsageCostWorker(options),
         sessionsOperation(sessionFile, "changed-pricing"),

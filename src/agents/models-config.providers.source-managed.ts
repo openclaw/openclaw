@@ -1,8 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/**
- * Enforces source-managed provider secret ownership rules.
- */
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveNonEnvSecretRefApiKeyMarker } from "../secrets/provider-credential-values.js";
@@ -11,12 +8,6 @@ import { resolveEnvSecretRefHeaderValueMarker } from "./model-auth-markers.js";
 import { normalizeProviderMapKeys } from "./models-config.merge.js";
 import type { ProviderConfig } from "./models-config.providers.secrets.js";
 
-/**
- * Reapplies source-managed secret markers to normalized provider config.
- *
- * This keeps runtime snapshots from materializing secret refs as plain values after config
- * normalization rewrites provider entries.
- */
 type ModelsConfig = NonNullable<OpenClawConfig["models"]>;
 
 type SourceProviderEntry = { providerKey: string; providerConfig: ProviderConfig };
@@ -35,8 +26,6 @@ export function normalizeSourceProviderLookup(
         { providerKey, providerConfig },
       ]),
   );
-  // Use the merge boundary's collision rule so a case alias cannot displace the
-  // canonical SecretRef owner and expose its resolved runtime value to models.json.
   return new Map(Object.entries(normalizeProviderMapKeys(validProviders)));
 }
 
@@ -88,7 +77,6 @@ function resolveSourceManagedHeaderMarkers(params: {
   return markers;
 }
 
-/** Preserves source-managed apiKey/header markers from the original provider config. */
 export function enforceSourceManagedProviderSecrets(params: {
   providers: ModelsConfig["providers"];
   sourceConfigForSecrets: OpenClawConfig | undefined;
@@ -138,8 +126,6 @@ export function enforceSourceManagedProviderSecrets(params: {
         ([headerName, marker]) => currentHeaders?.[headerName] !== marker,
       )
     ) {
-      // Merge marker headers over normalized headers so auth metadata remains managed while
-      // unrelated provider headers survive normalization.
       nextProvider = {
         ...nextProvider,
         headers: { ...currentHeaders, ...sourceHeaderMarkers },

@@ -1094,7 +1094,7 @@ Use `openclaw update status` and Doctor for recovery guidance.
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--no-restart`                                   | Prepare the new release without restarting the running Gateway. Its next start activates the pending trial with automatic rollback protection.                                                                                                                                                                                                                                                   |
 | `--channel <stable\|extended-stable\|beta\|dev>` | Set and save the update channel after any required downgrade confirmation, before preparing the release. Extended-stable is package-only.                                                                                                                                                                                                                                                        |
-| `--tag <dist-tag\|version\|spec>`                | Override the package target for this update only. On `extended-stable`, an explicit target overrides the default verified selection without replacing the saved channel; normal compatibility checks still apply. Package installs reject the `main` shorthand; use `--channel dev` for the supported checkout and build flow. Other explicit package specs keep their package-manager behavior. |
+| `--tag <dist-tag\|version\|spec>`                | Pin a Git release or override the package target. On `extended-stable`, an explicit target overrides the default verified selection without replacing the saved channel; normal compatibility checks still apply. Package installs reject the `main` shorthand; use `--channel dev` for the supported checkout and build flow. Other explicit package specs keep their package-manager behavior. |
 | `--dry-run`                                      | Preview planned actions (channel/tag/target/restart flow) without writing config, installing, syncing plugins, or restarting.                                                                                                                                                                                                                                                                    |
 | `--admission <auto\|installed>`                  | Choose candidate admission when supported (`auto`, the default), or force installed admission checks. This option has no environment-variable form. Dry runs always use installed checks.                                                                                                                                                                                                        |
 | `--json`                                         | Print the durable run record as JSON, including steps, outcome, and plugin-maintenance notes.                                                                                                                                                                                                                                                                                                    |
@@ -1233,9 +1233,21 @@ targets.
 completion profiles and caches are still repaired when needed; installing
 completion in a new shell profile remains an interactive choice.
 
-`--tag` changes only this package update. A saved `update.channel` continues to
-govern later foreground and automatic updates, even after a one-off beta
-install. Use `--channel` to change that policy.
+`openclaw update --tag v2026.12.7` on a Git checkout selects that exact release
+from its configured release remote. You can omit the leading `v`. An invalid
+version-like selector or a missing tag stops the update. Ordinary package aliases
+such as `latest` keep the Git channel selection. Use either `--tag` or `--sha`
+to pin a Git update.
+
+For a pinned Git release, `--dry-run` compares the tagged manifest with the
+serving Gateway, including from another worktree. If the Gateway is live but
+its version cannot be read, or the tagged manifest is unavailable, JSON
+reports `downgradeRisk: null`. Installing an older release or one whose risk
+is unknown requires confirmation or `--yes`. Git revision expressions and short
+commit IDs are rejected by `--tag`. Use a full commit ID with `--sha`.
+
+`--tag` applies to one update. The saved `update.channel` continues to govern
+later foreground and automatic updates. Use `--channel` to change that policy.
 
 For explicit package artifacts, configured plugin availability is checked against the privately staged package version before activation. `--dry-run` does not stage the artifact and reports that this check remains pending.
 

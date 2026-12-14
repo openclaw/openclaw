@@ -1,11 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-/**
- * Read-only upgrade contract for pre-removal session metadata. Historical transcript
- * references still protect stored generations/files from existing cleanup, and old
- * token measurements still enrich history. No runtime writes new checkpoints.
- * Remove only after an explicitly approved migration has preserved those facts.
- */
 type LegacyCompactionHistory = {
   sessionId?: string;
   preCompaction: { sessionId?: string; sessionFile?: string };
@@ -29,7 +23,6 @@ export function readLegacyCompactionMetrics(entry: unknown): LegacyCompactionMet
         : [];
     });
   } catch {
-    // Corrupt legacy metadata cannot hide readable transcript history.
     return [];
   }
 }
@@ -48,7 +41,6 @@ export function readLegacyCompactionHistory(entry: unknown): readonly LegacyComp
   if (checkpoints == null) {
     return [];
   }
-  // Malformed references must fail closed, not make protected history reclaimable.
   if (!Array.isArray(checkpoints)) {
     throw new TypeError("Invalid legacy compaction history references");
   }

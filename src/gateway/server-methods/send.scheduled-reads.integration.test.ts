@@ -140,7 +140,6 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
 
   const operationalRunInstance = createOperationalRunInstanceRef("scheduled-reads-run");
   const delegatedAuthority = claimAgentRunDelegatedAuthority(operationalRunInstance);
-  // Only the independently covered cron lifetime owner is controlled by this fixture.
   const permission = new AbortController();
   const tokens: string[] = [];
   const identity = { agentId: "main", runId: operationalRunInstance.runId, sessionKey, sessionId };
@@ -237,8 +236,6 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
       const parent = "agent:main:dashboard:control-ui";
       const tools = ["message"];
       const old = kind === "local";
-      // The production shape: a wildcard agent binding, a disabled literal default, and a named channel default.
-      // The other case has an explicit agent binding which must win over a different provider default.
       cfg = {
         ...cfg,
         bindings: [
@@ -263,7 +260,6 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
         sessionTarget: `session:${sessionKey}`,
         wakeMode: "now",
         payload: { kind: "agentTurn", message: "Read the configured channel", toolsAllow: tools },
-        // Reading must not take either account or authority from the announcement.
         delivery: {
           mode: "announce",
           channel: "discord",
@@ -579,7 +575,6 @@ describe("Gateway scheduled message actions through an installed Discord plugin"
             expectRead(await fixture.read(), `fresh-${expectedMutationCount}`);
             continue;
           }
-          // A fresh key forces account selection instead of replaying the first write.
           const response = await fixture.invokeAction("pin", {
             idempotencyKey: `scheduled-pin-${expectedMutationCount}-default-change`,
           });

@@ -211,7 +211,6 @@ describe("node workspace credential revocation", () => {
       ).rejects.toThrow("workspace-transfer-failed");
       await opened.promise;
 
-      // Credential deletion must fence transfers while every other owner fact stays live.
       await support.testState.store.revokeEnvironmentCredential(environmentId);
       expect(support.testState.store.get(environmentId)).toMatchObject({
         state: "attached",

@@ -5,7 +5,6 @@ import {
 } from "./presence-users.ts";
 import { listen } from "./reactive/listener.ts";
 
-/** Refreshes presentation at interaction expiry, without network polling. */
 export function createPresenceActivityLifecycle(
   viewers: () => readonly PresenceViewer[],
   refresh: () => void,
@@ -19,7 +18,6 @@ export function createPresenceActivityLifecycle(
     timer = undefined;
     deadline = undefined;
   };
-  // Call before rendering: an expiry during render must still have a scheduled wakeup.
   const sync = () => {
     const now = Date.now();
     const deadlines =
