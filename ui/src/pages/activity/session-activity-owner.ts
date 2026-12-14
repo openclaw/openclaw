@@ -489,13 +489,11 @@ export function createSessionActivity(notify: () => void) {
       limit: 100,
       includePeople: true,
       excludeSubagents: true,
+      excludeCron: true,
       excludeSystem: true,
       includeActivitySummary: true,
       sortBy: "activity",
       ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
-      ...(filters.personId && filters.sessionType !== "all"
-        ? { automationOrigin: filters.sessionType === "automations" }
-        : {}),
       ...(filters.query ? { search: filters.query } : {}),
       activeMinutes: timeFilterDays(filters.time) * 1440,
     } as const;

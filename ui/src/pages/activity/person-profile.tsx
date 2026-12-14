@@ -49,8 +49,6 @@ import {
 import {
   ACTIVITY_PHONE_QUERY,
   ACTIVITY_TIME_FILTERS,
-  ACTIVITY_SESSION_TYPES,
-  type ActivitySessionType,
   TIME_LABELS,
   timeFilterDays,
   type ActivityTimeFilter,
@@ -58,7 +56,7 @@ import {
 
 registerEnglishCatalog(registerActivityEnglish);
 
-export function usePendingProfile(
+export function useActivityProfileViewer(
   reference: () => string | null,
   online: () => ReadonlyMap<string, PresenceViewer>,
 ) {
@@ -710,44 +708,6 @@ export function PersonUsageBlock(props: {
         </Show>
       </section>
     </Show>
-  );
-}
-
-const SESSION_TYPE_LABELS = {
-  chats: "activity.profile.chats",
-  all: "activityFeed.allSessions",
-  automations: "activity.profile.automations",
-};
-
-export function SessionTypeMenu(props: {
-  value: ActivitySessionType;
-  onChange: (type: ActivitySessionType) => void;
-}) {
-  return (
-    <Menu
-      id="activity-session-type"
-      label={t("activity.profile.sessionType")}
-      triggerClass="activity-feed__select activity-feed__type-trigger"
-      placement="bottom-end"
-      items={ACTIVITY_SESSION_TYPES.map((id) => ({
-        id,
-        label: t(SESSION_TYPE_LABELS[id]),
-        type: "radio" as const,
-        checked: id === props.value,
-      }))}
-      onSelect={(item) => {
-        const type = ACTIVITY_SESSION_TYPES.find((id) => id === item.id);
-        if (type) {
-          props.onChange(type);
-        }
-      }}
-      trigger={
-        <>
-          <span>{t(SESSION_TYPE_LABELS[props.value])}</span>
-          <Icon name="chevronDown" />
-        </>
-      }
-    />
   );
 }
 

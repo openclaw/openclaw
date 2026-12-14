@@ -1,6 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import {
@@ -823,46 +822,21 @@ suite.define(() => {
     }
   }
 
-  it("filters profile sessions by origin across Running, Recent and search", () =>
+  it("names the offline profile in search when a direct link has no matching chats", () =>
     suite.withPage({ locale: "en-US", viewport: { width: 400, height: 900 } }, async ({ page }) => {
-      const gateway = await openProfile(page, priya.id, "light");
+      await openProfile(page, priya.id, "light");
+      await page.goto(
+        `${suite.server.baseUrl}activity/${priya.id}?type=automations&q=${encodeURIComponent(NO_MATCH)}`,
+      );
       const profile = page.locator(".activity-profile");
-      const trigger = profile.locator(".activity-feed__type-trigger");
-      const requests = async () =>
-        (await gateway.getRequests("sessions.list"))
-          .map((request) => asNullableRecord(request.params))
-          .filter((params) => params?.involvingProfileId === priya.id);
-      const expectOrigin = async (origin: boolean | undefined) => {
-        await expect
-          .poll(async () =>
-            (await requests())
-              .slice(-2)
-              .map((params) => [params?.activeOnly === true, params?.automationOrigin]),
-          )
-          .toEqual(
-            expect.arrayContaining([
-              [true, origin],
-              [false, origin],
-            ]),
-          );
-      };
-      await expectOrigin(false);
-      await trigger.click();
-      await page.locator('[data-value="automations"]').click();
-      await expectOrigin(true);
-      const search = profile.getByRole("searchbox");
-      await search.fill(NO_MATCH);
       await profile.locator(".activity-feed__empty").waitFor();
-      expect(new URL(page.url()).searchParams.get("type")).toBe("automations");
-      await expectOrigin(true);
-      await trigger.click();
-      await page.locator('[data-value="all"]').click();
-      await expectOrigin(undefined);
-      expect(await search.inputValue()).toBe(NO_MATCH);
-      await trigger.click();
-      await page.locator('[data-value="chats"]').click();
-      await expectOrigin(false);
-      expect(new URL(page.url()).searchParams.has("type")).toBe(false);
+      await expect
+        .poll(() => profile.locator(".activity-profile__label").textContent())
+        .toBe(names[priya.id]);
+      await expect
+        .poll(() => profile.getByRole("searchbox").getAttribute("aria-label"))
+        .toContain(names[priya.id]);
+      await capture(page, "offline-no-chats");
     }));
 
   it("keeps the profile, its search and usage while a search matches nothing", () =>

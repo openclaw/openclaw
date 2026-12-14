@@ -435,52 +435,48 @@ it("coalesces cold sidebar selection across row slices only for the same princip
     });
   }));
 
-it("filters Activity by session origin before paging and counting profile sessions", () =>
+it("excludes automation and subagent sessions before counting and paging Activity chats", () =>
   withListReader("activity-origin", async ({ context, client }) => {
-    const involvingProfileId = client.authenticatedUserProfile!.profileId;
-    for (const [id, createdVia, updatedAt] of [
-      ["discussion", "operator", 3],
-      ["daily", "cron", 2],
-      ["cron:weekly", undefined, 1],
+    const id = client.authenticatedUserProfile!.profileId;
+    for (const [name, createdVia, updatedAt] of [
+      ["daily", "cron", 5],
+      ["cron:weekly", undefined, 4],
+      ["subagent:review", "spawn", 3],
+      ["discussion", "operator", 2],
+      ["dashboard:followup", "spawn", 1],
     ] as const) {
-      writeListEntry(`agent:main:${id}`, {
-        sessionId: id,
+      writeListEntry(`agent:main:${name}`, {
+        sessionId: name,
         updatedAt,
-        label: id === "discussion" ? "Automation: report" : "Report",
-        createdActor: profileActor(involvingProfileId),
+        label: "Automation report",
+        createdActor: profileActor(id),
         createdVia,
         visibility: "shared",
       });
     }
     using _ = retainList(context);
-    const request = {
-      source: "activity",
-      sortBy: "activity",
-      involvingProfileId,
-      includePeople: true,
-      limit: 1,
-    } as const;
-    const chats = await readList(context, client, { ...request, automationOrigin: false });
-    expect(chats).toMatchObject({
-      totalCount: 1,
-      peopleSessionCount: 1,
-      sessions: [{ sessionId: "discussion" }],
-    });
-    const jobs = await readList(context, client, { ...request, automationOrigin: true });
-    expect(jobs).toMatchObject({
-      totalCount: 2,
-      peopleSessionCount: 2,
-      hasMore: true,
-      sessions: [{ sessionId: "daily" }],
-    });
-    const next = await readList(context, client, {
-      ...request,
-      automationOrigin: true,
-      offset: 1,
-      search: "report",
-    });
-    expect(next.sessions.map((row) => row.sessionId)).toEqual(["cron:weekly"]);
-    expect((await readList(context, client, request)).totalCount).toBe(3);
+    for (const involvingProfileId of [undefined, id]) {
+      const request = {
+        source: "activity",
+        sortBy: "activity",
+        involvingProfileId,
+        includePeople: true,
+        excludeSubagents: true,
+        excludeCron: true,
+        limit: 1,
+      } as const;
+      const first = await readList(context, client, request);
+      expect(first).toMatchObject({
+        totalCount: 2,
+        peopleSessionCount: 2,
+        people: [{ sessionCount: 2 }],
+        hasMore: true,
+        sessions: [{ sessionId: "discussion" }],
+      });
+      const next = await readList(context, client, { ...request, offset: 1, search: "report" });
+      expect(next.sessions.map((row) => row.sessionId)).toEqual(["dashboard:followup"]);
+    }
+    expect((await readList(context, client, { source: "sessions-page" })).totalCount).toBe(5);
   }));
 
 it("resolves archived-only profile references before filtering active sessions", () =>

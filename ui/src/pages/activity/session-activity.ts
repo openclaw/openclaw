@@ -30,32 +30,20 @@ export function timeFilterDays(time: ActivityTimeFilter): number {
   return Number.parseInt(time, 10);
 }
 
-export const ACTIVITY_SESSION_TYPES = ["chats", "all", "automations"] as const;
-export type ActivitySessionType = (typeof ACTIVITY_SESSION_TYPES)[number];
-export type SessionActivityFilters = {
-  personId: string | null;
-  query: string;
-  time: ActivityTimeFilter;
-  sessionType?: ActivitySessionType;
-};
+export type SessionActivityFilters = ReturnType<typeof parseSessionActivityFilters>;
 
 export function defaultTimeFilter(personId: string | null): ActivityTimeFilter {
   return personId ? "30d" : "7d";
 }
 
-export function parseSessionActivityFilters(
-  search: string,
-  pathPersonId?: string | null,
-): SessionActivityFilters {
+export function parseSessionActivityFilters(search: string, pathPersonId?: string | null) {
   const params = new URLSearchParams(search);
   const rawTime = params.get("time");
-  const type = params.get("type");
   const personId =
     pathPersonId ?? normalizeOptionalString(params.get(ACTIVITY_PERSON_PARAM)) ?? null;
   return {
     personId,
     query: params.get("q")?.trim() ?? "",
-    sessionType: personId && (type === "all" || type === "automations") ? type : undefined,
     time: ACTIVITY_TIME_FILTERS.find((time) => time === rawTime) ?? defaultTimeFilter(personId),
   };
 }
@@ -71,9 +59,6 @@ export function sessionActivityLocation(
   }
   if (filters.query) {
     params.set("q", filters.query);
-  }
-  if (filters.personId && filters.sessionType && filters.sessionType !== "chats") {
-    params.set("type", filters.sessionType);
   }
   const serialized = params.toString();
   const search = serialized ? `?${serialized}` : "";
