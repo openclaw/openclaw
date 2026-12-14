@@ -35,3 +35,18 @@ it("keeps approval store internals out of public approval helpers", () => {
     /ensureExecApprovalsSnapshot|persistAllowAlwaysDecisionLocked|recordAllowlistMatchesUseLocked|resolveExecApprovalsLocked|restoreExecApprovalsSnapshotLocked|updateExecApprovals/u,
   );
 });
+
+it("rejects callable surface growth from the canonical source graph", () => {
+  const callableExports = surfaceReport.publicStats.totals.callableExports;
+  expect(failures("PUBLIC_FUNCTION_EXPORTS", callableExports - 1)).toContain(
+    `public callable exports ${callableExports} > ${callableExports - 1}`,
+  );
+});
+
+it("rejects deprecated export growth by public entrypoint", () => {
+  const core = surfaceReport.publicStats.byEntrypoint.get("core")!;
+  surfaceReport.publicStats.byEntrypoint = new Map([["core", { ...core, deprecatedExports: 3 }]]);
+  expect(failures("PUBLIC_DEPRECATED_EXPORTS_BY_ENTRYPOINT", { core: 1 })).toContain(
+    "public deprecated exports in core 3 > 1",
+  );
+});
