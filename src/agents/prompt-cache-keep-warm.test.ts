@@ -1196,6 +1196,7 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
         vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
           workspaceDir: fixtureState.workspaceDir,
+          tools: [],
         });
         vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (_params, settle) =>
           settle({ ok: false, error: new Error(message), cancelled: false }),
@@ -1290,6 +1291,7 @@ describe("keep-warm eligibility", () => {
           });
           vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
             workspaceDir: fixtureState.workspaceDir,
+            tools: [],
           });
           const forkSpy = vi
             .spyOn(sessionForkRun, "runSessionFork")
