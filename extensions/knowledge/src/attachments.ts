@@ -168,7 +168,7 @@ function installChunk(
   row: ReturnType<typeof retainChunk>,
   current: () => void,
   hook: (stage: string) => void,
-  recoveryFileId?: string,
+  fileId = input.requestId,
 ): AttachOutput {
   const { metadata } = intent;
   current();
@@ -179,11 +179,12 @@ function installChunk(
   if (!input.final) {
     return { requestId: input.requestId, state: "uploading", receivedBytes: Number(row.received) };
   }
-  const destination = files.guard(`${scope}/artifacts/${input.requestId}/${input.filename}`, true);
+  const relative = `artifacts/${fileId}/${input.filename}`;
+  const destination = files.guard(`${scope}/${relative}`, true);
   for (const name of fs
     .readdirSync(path.dirname(destination))
     .filter((n) => n.startsWith(".upload-"))) {
-    const stageRelative = `${scope}/artifacts/${input.requestId}/${name}/original`;
+    const stageRelative = `${scope}/artifacts/${fileId}/${name}/original`;
     try {
       const staged = files.guard(stageRelative),
         a = fs.lstatSync(staged),
@@ -206,14 +207,7 @@ function installChunk(
       }
     }
   }
-  const fileId =
-    recoveryFileId && fs.lstatSync(destination, { throwIfNoEntry: false })
-      ? recoveryFileId
-      : input.requestId;
-  const relative = `artifacts/${fileId}/${input.filename}`;
-  const target =
-    fileId === input.requestId ? destination : files.guard(`${scope}/${relative}`, true);
-  const stageDir = fs.mkdtempSync(path.join(path.dirname(target), ".upload-"));
+  const stageDir = fs.mkdtempSync(path.join(path.dirname(destination), ".upload-"));
   const staging = path.join(stageDir, "original"),
     fd = fs.openSync(staging, "wx", 0o600);
   const digest = createHash("sha256");

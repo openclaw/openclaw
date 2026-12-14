@@ -195,6 +195,7 @@ it.each([
   ["attachment-after-link", "edit"],
   ["attachment-after-receipt", "edit"],
   ["attachment-after-link", "dangling symlink"],
+  ["attachment-before-receipt", "damaged descriptor"],
 ])(
   "retries an unpublished conversation after %s without overwriting a local %s",
   async (stage, change) => {
@@ -208,12 +209,19 @@ it.each([
     await expect(
       f.stopAt(stage).finishConversation(input, accessFor(f.owner, true)),
     ).rejects.toThrow("interrupted");
-    const file = path.join(
-      f.root,
-      "private",
-      "artifacts",
-      f.files().find((p) => p.endsWith("excerpt.txt"))!,
-    );
+    const files = f.files();
+    const artifact = (suffix: string) =>
+      path.join(
+        f.root,
+        "private",
+        "artifacts",
+        files.find((p) => p.endsWith(suffix))!,
+      );
+    const original = artifact("excerpt.txt");
+    const file = change === "damaged descriptor" ? artifact(".json") : original;
+    if (file !== original) {
+      await unlink(original);
+    }
     if (change === "dangling symlink") {
       await unlink(file);
       await symlink("missing", file);
@@ -223,6 +231,9 @@ it.each([
     const saved = await f.service.finish_conversation(input, f.owner);
     const claim = await f.record(saved.items![1]!.id);
     expect(claim.evidence?.[0]).toMatchObject({ verified: true, excerpt: text });
+    if (file !== original) {
+      await expect(readFile(original)).rejects.toMatchObject({ code: "ENOENT" });
+    }
     if (change === "dangling symlink") {
       expect(await readlink(file)).toBe("missing");
     } else {
