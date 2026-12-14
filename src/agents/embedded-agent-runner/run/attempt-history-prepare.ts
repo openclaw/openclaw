@@ -44,7 +44,6 @@ import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
-import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
 import {
   bindToolResultPromptProjectionKeys,
@@ -406,7 +405,6 @@ export async function prepareEmbeddedAttemptHistory(
           attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
           resolveMaxActiveTranscriptBytes(attempt.config),
         ),
-        maxSerializedBytes: resolveMaxActiveTranscriptBytes(attempt.config),
         recorded: replaySource,
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
@@ -437,10 +435,6 @@ export async function prepareEmbeddedAttemptHistory(
       if (view) {
         limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;
-        // Repacking a same-route view at the transcript limit rewrites its earlier prefix.
-        if (view.advanced && !view.switched && !cacheReadFork) {
-          declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
-        }
         if (view.switched) {
           log.info(
             `model switch view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} messages omitted`,

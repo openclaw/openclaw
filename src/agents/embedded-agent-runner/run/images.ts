@@ -60,7 +60,6 @@ import {
   type MediaImageLayout,
   readPersistedImageBlockFactIndexes,
   readPersistedMediaImageLayout,
-  suppressedMediaFactIndexes,
 } from "./prompt-image-metadata.js";
 
 export { hasHydratableMediaImages } from "./images.media-refs.js";
@@ -331,7 +330,10 @@ export async function detectAndLoadPromptImages(
   );
   const mediaImageLayout =
     (message ? readPersistedMediaImageLayout(message) : undefined) ?? params.mediaImageLayout;
-  const suppressed = suppressedMediaFactIndexes(media, mediaImageLayout);
+  const suppressed = new Set([
+    ...(mediaImageLayout?.suppressedFactIndexes ?? []),
+    ...media.flatMap((fact, index) => (fact.hydrationSuppressed === true ? [index] : [])),
+  ]);
   const imageFactIndexes = media.flatMap((fact, factIndex) =>
     isImageMediaFact(fact) && !suppressed.has(factIndex) ? [factIndex] : [],
   );

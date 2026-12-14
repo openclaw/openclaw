@@ -47,7 +47,6 @@ import { createToolResultPromptProjectionState } from "../session-prompt-state.j
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
-import { shouldPreemptivelyCompactBeforePrompt } from "./preemptive-compaction.js";
 
 // mock-isolation: Count repeated history hashing while preserving native digests.
 vi.mock("node:crypto", { spy: true });
@@ -364,58 +363,6 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
   heldGet.mockRestore();
 });
 
-it("sends a switch view that the configured transcript byte limit's later cut keeps whole", async () => {
-  const fixture = createFixture();
-  const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
-  fixture.messages.splice(0, fixture.messages.length, {
-    role: "user",
-    content: "GOAL: ship the handoff",
-    timestamp: 1,
-  });
-  for (let turn = 0; turn < 40; turn++) {
-    const assistant = createAssistantOutput(previous);
-    // Signatures spend no model-facing bytes but count in the serialized limit.
-    assistant.content = [
-      { type: "thinking", thinking: "t", thinkingSignature: "s".repeat(3_000) },
-      { type: "text", text: `answer ${turn} ${"a".repeat(1_000)}` },
-    ];
-    fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
-  }
-  const limit = 24_000;
-  Object.assign(fixture.input.attempt, {
-    config: {
-      ...fixture.input.attempt.config,
-      agents: { defaults: { compaction: { maxActiveTranscriptBytes: limit } } },
-    },
-  });
-  Object.assign(fixture.input.prepared.sessionRuntime, {
-    sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
-  });
-  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
-    capabilityToolNames: new Set(["sessions_history"]),
-    replayAllowedToolNames: new Set(["sessions_history"]),
-  });
-  const transcript = [...fixture.messages];
-  const switched = { ...anthropicModel, provider: "test-provider", id: "test-model" };
-  // The switch request, then the new model's growing replies on later turns.
-  for (let turn = 0; turn < 8; turn++) {
-    const pending: AgentMessage = { role: "user", content: `follow-up ${turn}`, timestamp: 3 };
-    fixture.agent.state.messages = [...transcript, pending];
-    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
-    const sent = fixture.agent.state.messages;
-    expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
-    expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
-    // The legacy engine's later cut applies the same limit to the history before the pending turn.
-    const history = sent.slice(0, -1);
-    expect(
-      boundContextEngineAssembly({ messages: history, estimatedTokens: 0 }, limit).messages,
-    ).toEqual(history);
-    const answer = createAssistantOutput(switched);
-    answer.content = [{ type: "text", text: `reply ${turn} ${"b".repeat(3_000)}` }];
-    transcript.push(pending, answer);
-  }
-});
-
 it.each([
   { pendingBytes: 16_000, turns: 40 },
   { pendingBytes: 30_000, turns: 40 },
@@ -663,7 +610,6 @@ async function prepareSanitizedTurn(
   engine: "legacy" | "none",
   transcript: AgentMessage[],
   idempotencyKey: unknown = Reflect.get(transcript.at(-1)!, "idempotencyKey"),
-  maxActiveTranscriptBytes?: number,
   transcriptPolicy?: TranscriptPolicy,
 ) {
   mocks.realReplay.on = true;
@@ -682,14 +628,6 @@ async function prepareSanitizedTurn(
     replayCurrentTranscript: true,
     userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey }) },
     contextTokenBudget: 64_000,
-    ...(maxActiveTranscriptBytes === undefined
-      ? {}
-      : {
-          config: {
-            ...fixture.input.attempt.config,
-            agents: { defaults: { compaction: { maxActiveTranscriptBytes } } },
-          },
-        }),
   });
   Object.assign(fixture.input.prepared.sessionRuntime, {
     sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
@@ -843,104 +781,6 @@ it.each([
       if (index > 0) {
         expect(messages.slice(0, sent[index - 1]!.length)).toEqual(sent[index - 1]);
       }
-    }
-  },
-);
-
-it.each([
-  { engine: "legacy", earlier: 16 },
-  { engine: "none", earlier: 16 },
-  { engine: "legacy", earlier: 3 },
-  { engine: "none", earlier: 3 },
-] as const)(
-  "declares a same-model view repack at the transcript limit to the prompt-cache observer ($engine engine, $earlier earlier turns)",
-  async ({ engine, earlier }) => {
-    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
-    clearPromptCacheObservations("parent-session");
-    const limit = 24_000;
-    using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
-    byteLimit.mockReturnValue(limit);
-    const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
-    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
-    const answer = (writer: typeof other, text: string) =>
-      Object.assign(createAssistantOutput(writer), { content: [{ type: "text", text }] });
-    const ask = (key: string, content: string, timestamp: number) => ({
-      role: "user" as const,
-      content,
-      idempotencyKey: `${key}:user`,
-      timestamp,
-    });
-    const observe = (messages: AgentMessage[]) =>
-      beginPromptCacheObservation({
-        sessionId: "parent-session",
-        sessionKey: "agent:main:main",
-        provider: "test-provider",
-        modelId: "test-model",
-        streamStrategy: "test",
-        systemPrompt: "System prompt",
-        tools: [],
-        messages: convertToLlm(messages),
-      });
-    // Each reply measured a request far over the budget, which no view sends.
-    const measuredReply = (turn: number) => {
-      const reply = answer(current, `reply ${turn} ${"r".repeat(2_000)}`);
-      reply.usage = {
-        ...reply.usage,
-        contextUsage: { state: "available", promptTokens: 900_000, totalTokens: 900_000 },
-      };
-      return reply;
-    };
-    const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", 1)];
-    // Sixteen earlier turns get a bounded view at once; three are replayed whole until this
-    // model's own turns reach the limit.
-    for (let turn = 0; turn < earlier; turn++) {
-      transcript.push(
-        ask(`q-${turn}`, `question ${turn}`, 2 + turn),
-        answer(other, `answer ${turn} ${"a".repeat(1_000)}`),
-      );
-    }
-    let sent: AgentMessage[] = [];
-    let repacks = 0;
-    const bounded: boolean[] = [];
-    try {
-      for (let turn = 0; turn < 12; turn++) {
-        transcript.push(ask(`next-${turn}`, `Next ${turn}`, 100 + turn));
-        const previous = sent;
-        sent = await prepareSanitizedTurn(engine, transcript, undefined, limit);
-        bounded.push(JSON.stringify(sent[0]).includes("[OpenClaw context handoff]"));
-        const repacked = turn > 0 && JSON.stringify(sent[0]) !== JSON.stringify(previous[0]);
-        if (repacked) {
-          repacks++;
-        }
-        // The first overflow moves the boundary once and is declared; append-only turns pass.
-        expect(() => observe(sent)).not.toThrow();
-        // A bounded view is priced from what it sends, on its first request, after a repack
-        // and on stable appends alike, so preflight does not compact it.
-        if (bounded.at(-1)) {
-          const decision = shouldPreemptivelyCompactBeforePrompt({
-            messages: sent,
-            prompt: "",
-            contextTokenBudget: 64_000,
-            reserveTokens: 4_000,
-            model: current,
-          });
-          expect(decision.shouldCompact).toBe(false);
-        }
-        transcript.push(measuredReply(turn));
-      }
-      expect(repacks).toBeGreaterThan(0);
-      // The first request is bounded only when the earlier history outgrew the cap; either way
-      // the conversation ends bounded.
-      expect(bounded[0]).toBe(earlier > 3);
-      expect(bounded.at(-1)).toBe(true);
-      // Append-only requests stay checked: an undeclared rewrite of an earlier message fails.
-      const rewritten = sent.map((message, index) =>
-        index === 1 ? Object.assign({ ...message }, { content: "edited" }) : message,
-      );
-      expect(() => observe(rewritten)).toThrow(/historyRewrite/);
-    } finally {
-      vi.unstubAllEnvs();
-      clearPromptCacheObservations("parent-session");
     }
   },
 );

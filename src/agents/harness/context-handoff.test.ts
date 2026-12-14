@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import { boundContextEngineAssembly } from "../../context-engine/bounded-context.js";
 import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
@@ -267,210 +266,54 @@ it("opens a new turn for an unsteered request that follows a completed tool batc
   expect(sticky.messages.slice(first.messages.length)).toEqual(next.slice(-2));
 });
 
-it("fits the final transcript byte limit, so its later cut keeps the pointer and pins", () => {
-  // Signatures and usage spend no model-facing bytes but count in the serialized limit.
-  const heavy = (index: number) =>
-    Object.assign(reply(A, `answer ${index} ${"a".repeat(1_000)}`), {
-      usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 }, note: "u".repeat(3_000) },
+it("prices every switch view from what it sends, after a held summary is gone too", () => {
+  // Each reply measured a request far larger than any view sends.
+  const measured = (text: string) => {
+    const message = reply(B, text);
+    return Object.assign(message, {
+      usage: {
+        ...Reflect.get(message, "usage"),
+        contextUsage: { state: "available", promptTokens: 900_000, totalTokens: 900_010 },
+      },
     });
-  const history = [
-    userTurn("GOAL: ship the handoff"),
-    ...Array.from({ length: 30 }, (_, index) => [
-      userTurn(`question ${index}`),
-      heavy(index),
-    ]).flat(),
-  ];
-  const limit = 20_000;
-  const view = (maxSerializedBytes?: number) =>
-    selectSwitchView({
-      messages: [...history, userTurn("pending")],
-      pendingStart: history.length,
-      route: B,
-      maxBytes: limit,
-      maxSerializedBytes,
-      now: clock,
-      cacheLifetimeMs: lifetime,
-      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
-      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
-    })!;
-  const laterCut = (messages: AgentMessage[]) =>
-    boundContextEngineAssembly({ messages: messages.slice(0, -1), estimatedTokens: 0 }, limit)
-      .messages;
-  // Without the serialized budget the later cut drops the pointer and the goal.
-  const unbounded = view().messages;
-  expect(laterCut(unbounded)[0]).not.toEqual(unbounded[0]);
-  const bounded = view(limit).messages;
-  expect(JSON.stringify(bounded[0])).toContain("[OpenClaw context handoff]");
-  expect(JSON.stringify(bounded[1])).toContain("GOAL: ship the handoff");
-  expect(laterCut(bounded)).toEqual(bounded.slice(0, -1));
-});
-
-it("keeps later turns, pointer and goal inside the transcript limit as the switched model's replies grow", () => {
-  const limit = 24_000;
-  const history = [
-    userTurn("GOAL: ship the handoff"),
-    ...Array.from({ length: 30 }, (_, index) => exchange(A, index, 1_000)).flat(),
-  ];
-  const viewAt = (transcript: AgentMessage[], pending: AgentMessage) =>
-    selectSwitchView({
-      messages: [...transcript, pending],
-      pendingStart: transcript.length,
-      route: B,
-      maxBytes: 64_000,
-      maxSerializedBytes: limit,
-      now: clock,
-      cacheLifetimeMs: lifetime,
-      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
-      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
-    })!;
-  const transcript = [...history];
-  let previous: AgentMessage[] | undefined;
-  let repacks = 0;
-  for (let turn = 0; turn < 14; turn++) {
-    const pending = userTurn(`follow-up ${turn}`);
-    const sent = viewAt(transcript, pending).messages.slice(0, -1);
-    // The legacy engine's later cut, over the history before the pending turn, keeps it whole.
-    expect(
-      boundContextEngineAssembly({ messages: sent, estimatedTokens: 0 }, limit).messages,
-    ).toEqual(sent);
-    expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
-    expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
-    if (previous) {
-      const stable = JSON.stringify(sent.slice(0, previous.length)) === JSON.stringify(previous);
-      // A 3,000-byte reply after the switch request still fits beside its prefix.
-      if (turn === 1) {
-        expect(stable).toBe(true);
-      }
-      repacks += stable ? 0 : 1;
-    }
-    previous = [...sent, pending];
-    transcript.push(pending, reply(B, `reply ${turn} ${"b".repeat(3_000)}`));
-  }
-  // Each repack leaves room for several more replies before the next one.
-  expect(repacks).toBeGreaterThan(0);
-  expect(repacks).toBeLessThanOrEqual(5);
-});
-
-it("packs a growing switched chat once per request, however often its view repacked", () => {
-  const limit = 24_000;
+  };
   const transcript = [
     userTurn("GOAL: ship the handoff"),
     ...Array.from({ length: 30 }, (_, index) => exchange(A, index, 1_000)).flat(),
   ];
-  for (let turn = 0; turn < 40; turn++) {
-    transcript.push(userTurn(`follow-up ${turn}`), reply(B, `reply ${turn} ${"b".repeat(7_000)}`));
-  }
-  let lookups = 0;
-  const messages = [...transcript, userTurn("pending")];
-  const view = selectSwitchView({
-    messages,
-    pendingStart: transcript.length,
-    route: B,
-    maxBytes: 64_000,
-    maxSerializedBytes: limit,
-    now: clock,
-    cacheLifetimeMs: lifetime,
-    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
-    entryId: (message) => {
-      lookups++;
-      return `id-${Reflect.get(message, "timestamp")}`;
-    },
-  })!;
-  // One selection reads each earlier message once, not once per earlier repack.
-  expect(lookups).toBeLessThanOrEqual(messages.length);
-  const sent = view.messages.slice(0, -1);
-  expect(
-    boundContextEngineAssembly({ messages: sent, estimatedTokens: 0 }, limit).messages,
-  ).toEqual(sent);
-});
-
-it.each([24_000, undefined])(
-  "prices every switch view from what it sends, after a held summary is gone too (limit %s)",
-  (limit) => {
-    // Each reply measured a request far larger than any view sends.
-    const measured = (text: string) => {
-      const message = reply(B, text);
-      return Object.assign(message, {
-        usage: {
-          ...Reflect.get(message, "usage"),
-          contextUsage: { state: "available", promptTokens: 900_000, totalTokens: 900_010 },
-        },
-      });
-    };
-    const transcript = [
-      userTurn("GOAL: ship the handoff"),
-      ...Array.from({ length: 30 }, (_, index) => exchange(A, index, 1_000)).flat(),
-    ];
-    const firstKeptEntryId = `id-${Reflect.get(transcript[41]!, "timestamp")}`;
-    const route = { provider: "openai", id: "gpt" };
-    let previous: AgentMessage[] | undefined;
-    const seen = { repacked: false, appended: false, summaryGone: false };
-    for (let turn = 0; turn < 12; turn++) {
-      const pending = userTurn(`follow-up ${turn}`);
-      // A held summary served the first turns, then went away (a restart, or idle summaries off).
-      const held = turn < 3;
-      const sent = selectSwitchView({
-        messages: [...transcript, pending],
-        pendingStart: transcript.length,
-        route: B,
-        maxBytes: 20_000,
-        maxSerializedBytes: limit,
-        now: clock,
-        cacheLifetimeMs: lifetime,
-        pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
-        entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
-        checkpoint: () =>
-          held ? { summary: "HELD SUMMARY", firstKeptEntryId, tokensBefore: 30_000 } : undefined,
-      })!.messages;
-      const pressure = estimateLlmBoundaryTokenPressure({ messages: sent, prompt: "", route });
-      const stable =
-        previous !== undefined &&
-        JSON.stringify(sent.slice(0, previous.length)) === JSON.stringify(previous);
-      seen.repacked ||= previous !== undefined && !stable;
-      seen.appended ||= stable;
-      seen.summaryGone ||= turn === 3 && JSON.stringify(previous).includes("HELD SUMMARY");
-      expect(JSON.stringify(sent).includes("HELD SUMMARY")).toBe(held);
-      expect(pressure).toBeLessThan(100_000);
-      previous = sent;
-      transcript.push(pending, measured(`reply ${turn} ${"b".repeat(5_000)}`));
-    }
-    expect(seen).toEqual({ repacked: true, appended: true, summaryGone: true });
-  },
-);
-
-it("bounds a history that is short to the model but over the transcript limit as stored", () => {
-  // Usage and signatures spend no model-facing bytes but count in the serialized limit.
-  const heavy = (index: number) =>
-    Object.assign(reply(A, `answer ${index}`), {
-      usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 }, note: "u".repeat(3_000) },
-    });
-  const history = [
-    userTurn("GOAL: ship the handoff"),
-    ...Array.from({ length: 12 }, (_, index) => [
-      userTurn(`question ${index}`),
-      heavy(index),
-    ]).flat(),
-  ];
-  const limit = 20_000;
-  const view = (maxSerializedBytes?: number) =>
-    selectSwitchView({
-      messages: [...history, userTurn("pending")],
-      pendingStart: history.length,
+  const firstKeptEntryId = `id-${Reflect.get(transcript[41]!, "timestamp")}`;
+  const route = { provider: "openai", id: "gpt" };
+  let previous: AgentMessage[] | undefined;
+  const seen = { repacked: false, appended: false, summaryGone: false };
+  for (let turn = 0; turn < 12; turn++) {
+    const pending = userTurn(`follow-up ${turn}`);
+    // A held summary served the first turns, then went away (a restart, or idle summaries off).
+    const held = turn < 3;
+    const sent = selectSwitchView({
+      messages: [...transcript, pending],
+      pendingStart: transcript.length,
       route: B,
-      maxBytes: 64_000,
-      maxSerializedBytes,
+      maxBytes: 20_000,
       now: clock,
       cacheLifetimeMs: lifetime,
       pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
       entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
-    });
-  expect(view()).toBeUndefined();
-  const sent = view(limit)!.messages.slice(0, -1);
-  expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
-  expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
-  expect(
-    boundContextEngineAssembly({ messages: sent, estimatedTokens: 0 }, limit).messages,
-  ).toEqual(sent);
+      checkpoint: () =>
+        held ? { summary: "HELD SUMMARY", firstKeptEntryId, tokensBefore: 30_000 } : undefined,
+    })!.messages;
+    const pressure = estimateLlmBoundaryTokenPressure({ messages: sent, prompt: "", route });
+    const stable =
+      previous !== undefined &&
+      JSON.stringify(sent.slice(0, previous.length)) === JSON.stringify(previous);
+    seen.repacked ||= previous !== undefined && !stable;
+    seen.appended ||= stable;
+    seen.summaryGone ||= turn === 3 && JSON.stringify(previous).includes("HELD SUMMARY");
+    expect(JSON.stringify(sent).includes("HELD SUMMARY")).toBe(held);
+    expect(pressure).toBeLessThan(100_000);
+    previous = sent;
+    transcript.push(pending, measured(`reply ${turn} ${"b".repeat(5_000)}`));
+  }
+  expect(seen).toEqual({ repacked: true, appended: true, summaryGone: true });
 });
 
 it("never splits a tool call from its result", () => {
@@ -738,43 +581,6 @@ it("charges images a request restores from a user turn's media facts", () => {
   expect(view?.switched).toBe(true);
 });
 
-it("charges no image for a photo the channel replaced with a description", () => {
-  const described = (index: number): AgentMessage =>
-    Object.assign(userTurn(`photo ${index}: a described harbor at dusk`), {
-      __openclaw: {
-        media: [{ path: `/tmp/photo-${index}.png`, contentType: "image/png" }],
-        mediaImageLayout: { slots: [], suppressedFactIndexes: [0] },
-      },
-    });
-  const history = Array.from({ length: 4 }, (_, index) => [
-    described(index),
-    reply(A, `seen ${index}`),
-  ]).flat();
-  expect(viewOf(history, B)).toBeUndefined();
-});
-
-it("charges no image for an inline copy of a suppressed fact", () => {
-  const described = (index: number): AgentMessage =>
-    ({
-      role: "user",
-      content: [
-        { type: "text", text: `photo ${index}` },
-        { type: "image", data: "aGk=", mimeType: "image/png" },
-      ],
-      timestamp: clock++,
-      __openclaw: {
-        media: [{ path: `/tmp/photo-${index}.png`, contentType: "image/png" }],
-        mediaImageLayout: { slots: [], suppressedFactIndexes: [0] },
-        mediaImageBlockFactIndexes: [0],
-      },
-    }) as AgentMessage;
-  const history = Array.from({ length: 4 }, (_, index) => [
-    described(index),
-    reply(A, `seen ${index}`),
-  ]).flat();
-  expect(viewOf(history, B)).toBeUndefined();
-});
-
 it("shares the whole-or-bounded decision with maintenance", () => {
   const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
   const backOnA = [...history, ...exchange(B, 40), ...exchange(A, 41)];
@@ -791,47 +597,6 @@ it("shares the whole-or-bounded decision with maintenance", () => {
   expect(decide(backOnA, A)).toBe(true);
   expect(decide(backOnA, B)).toBe(false);
   expect(decide(history, A)).toBe(true);
-});
-
-it("judges a warm return by the replies a request recorded, silent ones included", () => {
-  const hour = (message: AgentMessage) =>
-    Object.assign(message, {
-      usage: { ...Reflect.get(message, "usage"), cacheWrite5m: 0, cacheWrite1h: 1_000 },
-    });
-  const five = (message: AgentMessage) =>
-    Object.assign(message, {
-      usage: { ...Reflect.get(message, "usage"), cacheWrite5m: 1_000, cacheWrite1h: 0 },
-    });
-  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
-  const request = Object.assign(userTurn("Read the file."), { idempotencyKey: "read:user" });
-  // A ran a tool (writing a 5 minute tier) then ended silent, writing a one hour tier.
-  const call = five(reply(A, "reading", "read-1"));
-  const result = {
-    role: "toolResult",
-    toolCallId: "read-1",
-    toolName: "read",
-    content: [{ type: "text", text: "file" }],
-    isError: false,
-    timestamp: clock++,
-  } as AgentMessage;
-  clock += 20 * 60_000;
-  const silent = hour(reply(A, "NO_REPLY"));
-  const recorded = [...history, request, call, result, silent, ...exchange(B, 40)];
-  // Replay drops the silent reply.
-  const replayed = recorded.filter((message) => message !== silent);
-  const decide = (withRecord: boolean) =>
-    replaysWholeHistory({
-      messages: replayed,
-      route: A,
-      maxBytes: 20_000,
-      ...(withRecord ? { recorded } : {}),
-      now: clock + 10 * 60_000,
-      cacheLifetimeMs: lifetime,
-    });
-  // Ten minutes after the silent reply, its one hour tier keeps A warm.
-  expect(decide(true)).toBe(true);
-  // The tool call's time and tier alone say A went cold half an hour ago.
-  expect(decide(false)).toBe(false);
 });
 
 it("reads each warm return's cache lifetime from the replies since the other model's", () => {
@@ -853,87 +618,6 @@ it("reads each warm return's cache lifetime from the replies since the other mod
   });
   expect(read).toBeGreaterThan(0);
   expect(read).toBeLessThan(4 * history.length);
-});
-
-it("keeps a fallback that ended silent the route that answered it", () => {
-  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
-  const request = Object.assign(userTurn("Read the file."), { idempotencyKey: "read:user" });
-  const call = reply(A, "reading", "read-1");
-  const result = {
-    role: "toolResult",
-    toolCallId: "read-1",
-    toolName: "read",
-    content: [{ type: "text", text: "file" }],
-    isError: false,
-    timestamp: clock++,
-  } as AgentMessage;
-  // B took over after A's tool ran and ended silent; replay keeps only A's tool work.
-  const silent = reply(B, "NO_REPLY");
-  const recorded = [...history, request, call, result, silent];
-  const replayed = recorded.slice(0, -1);
-  const next = userTurn("And then?");
-  const view = (withRecord: boolean) =>
-    selectSwitchView({
-      messages: [...replayed, next],
-      pendingStart: replayed.length,
-      route: B,
-      maxBytes: 20_000,
-      ...(withRecord ? { recorded: [...recorded, next] } : {}),
-      now: clock,
-      cacheLifetimeMs: lifetime,
-      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
-      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
-    });
-  // B's fallback request already had its view: this request continues it, keeping that turn
-  // (A's tool work and all) after the same prefix rather than packing it as a new switch.
-  const continued = view(true)!;
-  expect(continued.switched).toBe(false);
-  expect(continued.messages.slice(-4)).toEqual([request, call, result, next]);
-  expect(view(false)!.switched).toBe(true);
-});
-
-it("bounds a warm return to the first model that outgrows the transcript limit", () => {
-  const limit = 24_000;
-  // About 23 KB on A, then about 3 KB on B, then back on A while its cache is warm.
-  const history = [
-    userTurn("GOAL: ship the handoff"),
-    ...Array.from({ length: 16 }, (_, index) => exchange(A, index, 1_000)).flat(),
-  ];
-  const backOnA = [...history, ...exchange(B, 40, 3_000)];
-  const serialized = (messages: AgentMessage[]) =>
-    messages.reduce((total, message) => total + Buffer.byteLength(JSON.stringify(message)) + 1, 2);
-  expect(serialized(history)).toBeLessThanOrEqual(limit);
-  expect(serialized(backOnA)).toBeGreaterThan(limit);
-  const sent = selectSwitchView({
-    messages: [...backOnA, userTurn("pending")],
-    pendingStart: backOnA.length,
-    route: A,
-    maxBytes: 64_000,
-    maxSerializedBytes: limit,
-    now: clock,
-    cacheLifetimeMs: lifetime,
-    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
-    entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
-  })!.messages.slice(0, -1);
-  // The later cut keeps the pointer, the goal and B's exchange instead of a recency cut.
-  expect(
-    boundContextEngineAssembly({ messages: sent, estimatedTokens: 0 }, limit).messages,
-  ).toEqual(sent);
-  expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
-  expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
-  expect(sent.slice(-2)).toEqual(backOnA.slice(-2));
-  // Maintenance shares the decision: this history is not replayed whole.
-  const decide = (maxSerializedBytes?: number) =>
-    replaysWholeHistory({
-      messages: backOnA,
-      route: A,
-      maxBytes: 64_000,
-      maxSerializedBytes,
-      now: clock,
-      cacheLifetimeMs: lifetime,
-    });
-  expect(decide()).toBe(true);
-  expect(decide(limit)).toBe(false);
 });
 
 it("opens a turn at each admitted input, keeping segments of one input together", () => {
@@ -964,28 +648,6 @@ it("opens a turn at each admitted input, keeping segments of one input together"
   const later = [admitted("hello", "hello"), reply(B, "hi")];
   expect(decide([...separate, ...later])).toBe(false);
   expect(decide([...segments, ...later])).toBe(true);
-});
-
-it("needs a surviving reply from another model to bound a history", () => {
-  // Replay dropped every silent reply: nothing shows another model answered.
-  const history = Array.from({ length: 30 }, (_, index) =>
-    userTurn(`q ${index} ${"q".repeat(3_000)}`),
-  );
-  expect(mayUseSwitchView(history, B)).toBe(false);
-  expect(viewOf([...history, userTurn("pending")], B, history.length)).toBeUndefined();
-  expect(
-    replaysWholeHistory({
-      messages: history,
-      route: B,
-      maxBytes: 20_000,
-      now: clock,
-      cacheLifetimeMs: lifetime,
-    }),
-  ).toBe(true);
-  // One surviving reply from A is evidence of a switch, and the history is bounded.
-  const switched = [...history.slice(0, 2), reply(A, "answer"), ...history.slice(2)];
-  expect(mayUseSwitchView(switched, B)).toBe(true);
-  expect(viewOf([...switched, userTurn("pending")], B, switched.length)).toBeDefined();
 });
 
 it("keeps a fallback back to this model warm or bounded by its cache, on later turns too", () => {

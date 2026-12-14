@@ -2,9 +2,7 @@ import { symlink } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
-import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import * as runtimeConfig from "../config/config.js";
-import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
@@ -306,8 +304,6 @@ describe("keep-warm eligibility", () => {
     silentFirst?: { provider: string; bytes: number };
     middleProvider?: string;
     signedReasoning?: number;
-    backgroundResult?: true;
-    compacted?: { thinking: number };
     copiedFork?: true;
     awaiting?: "none" | "command" | "retired";
   }) {
@@ -361,7 +357,6 @@ describe("keep-warm eligibility", () => {
         : {}),
     });
     const manager = await SessionManager.openAsync(scope);
-    let firstKeptId: string | undefined;
     for (let turn = 0; turn < 3; turn++) {
       const provider =
         (turn === 0 ? (params.firstAnswer ?? params.silentFirst)?.provider : undefined) ??
@@ -377,7 +372,7 @@ describe("keep-warm eligibility", () => {
           modelId: "gpt-5.6",
         });
       }
-      const userId = await manager.appendMessageAsync({
+      await manager.appendMessageAsync({
         role: "user",
         content:
           turn === 0 && params.silentFirst
@@ -386,13 +381,9 @@ describe("keep-warm eligibility", () => {
         timestamp: earlierAt + turn * 2,
         ...(turn === 2 && params.originProvenance ? { provenance: params.originProvenance } : {}),
       });
-      firstKeptId ??= userId;
       await manager.appendMessageAsync({
         role: "assistant",
         content: [
-          ...(turn === 0 && params.compacted?.thinking
-            ? [{ type: "thinking" as const, thinking: "t".repeat(params.compacted.thinking) }]
-            : []),
           ...(turn === 0 && params.signedReasoning
             ? [
                 {
@@ -427,32 +418,6 @@ describe("keep-warm eligibility", () => {
         stopReason: "stop",
         timestamp: earlierAt + turn * 2 + 1,
       });
-      const backgroundJobs = turn === 0 && params.backgroundResult ? 2 : 0;
-      for (let job = 0; job < backgroundJobs; job++) {
-        // Scheduled jobs' messages to this chat, recorded after the first answer.
-        await manager.appendMessageAsync({
-          role: "assistant",
-          content: [{ type: "text", text: `Nightly report ${job}: all checks passed.` }],
-          api: "openclaw-transcript",
-          provider: "openclaw",
-          model: "automation-result",
-          openclawAutomation: { kind: "cron", jobId: "job-1", runId: `run-${job}` },
-          usage: {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 0,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-          },
-          stopReason: "stop",
-          timestamp: earlierAt + 1,
-        } as AgentMessage);
-      }
-    }
-    if (params.compacted && firstKeptId) {
-      // A summary of work before the first turn, which every turn is kept after.
-      await manager.appendCompactionAsync("Earlier work summarized.", firstKeptId, 1_000);
     }
     for (const [index, delegation] of delegations.entries()) {
       const at = delegatedAt(index);
@@ -1694,120 +1659,6 @@ describe("keep-warm eligibility", () => {
       silentFirst: { provider: "anthropic", bytes: 200_000 },
       slot: "summary",
     },
-    // The group's history window holds only this route's answers, so the foreground replays it
-    // whole; the window still leaves out the earlier turns a summary would replace.
-    {
-      name: "a large group session whose history window excludes another model's answer",
-      promptTokens: 160_000,
-      pings: 2,
-      firstAnswer: { provider: "anthropic", bytes: 200_000 },
-      historyLimit: 1,
-      slot: "ping",
-    },
-    // The summary request reads only the window, and its cut would replace the earlier turns it
-    // left out, so the session pings instead.
-    {
-      name: "a large group session whose history window leaves out earlier turns",
-      promptTokens: 160_000,
-      pings: 2,
-      historyLimit: 1,
-      slot: "ping",
-    },
-    // The plan's bounded suffix fits the window; the full source the summary would cut does not.
-    {
-      name: "a large group session whose window covers only the planned suffix",
-      promptTokens: 160_000,
-      pings: 2,
-      firstAnswer: { provider: "openai", bytes: 9_000_000 },
-      // The window keeps up to 1.5 times its limit: three of the four turns.
-      historyLimit: 2,
-      slot: "ping",
-    },
-    // The final transcript byte cut leaves out earlier messages the summary would replace.
-    {
-      name: "byte limit below a large session's history",
-      promptTokens: 160_000,
-      pings: 2,
-      maxBytes: 4_000,
-      slot: "ping",
-    },
-    // An automation session pings only on the way to a summary, so it gets none.
-    {
-      name: "byte limit below an automation session's history, in its first pings",
-      promptTokens: 160_000,
-      pings: 1,
-      automation: true,
-      maxBytes: 4_000,
-      slot: "none",
-    },
-    {
-      name: "byte limit and a covering window on a large group session",
-      promptTokens: 160_000,
-      pings: 2,
-      historyLimit: 50,
-      maxBytes: 4_000,
-      slot: "ping",
-    },
-    {
-      name: "byte limit above a large session's history",
-      promptTokens: 160_000,
-      pings: 2,
-      maxBytes: 1_000_000,
-      slot: "summary",
-    },
-    {
-      name: "a large group session whose history window covers its history",
-      promptTokens: 160_000,
-      pings: 2,
-      historyLimit: 50,
-      slot: "summary",
-    },
-    // The window keeps up to 1.5 times its limit: all four turns.
-    {
-      name: "a group session whose window of three keeps its four turns",
-      promptTokens: 160_000,
-      pings: 2,
-      historyLimit: 3,
-      slot: "summary",
-    },
-    // A summary kept every turn; its prompt holds no thinking from before it.
-    {
-      name: "a session kept whole by its summary, under a byte limit",
-      promptTokens: 160_000,
-      pings: 2,
-      compacted: { thinking: 0 },
-      maxBytes: 100_000,
-      slot: "summary",
-    },
-    // The request drops thinking written before the summary, so the history fits the byte limit.
-    {
-      name: "a session past thinking from before its summary, under a byte limit",
-      promptTokens: 160_000,
-      pings: 2,
-      compacted: { thinking: 200_000 },
-      maxBytes: 100_000,
-      slot: "summary",
-    },
-    // The request replays scheduled jobs' messages as user turns: six turns, so the window leaves
-    // out the first turn the summary would replace.
-    {
-      name: "a group session whose window of three background results overflow",
-      promptTokens: 160_000,
-      pings: 2,
-      historyLimit: 3,
-      backgroundResult: true,
-      slot: "ping",
-    },
-    // The DM's per-peer window, resolved from the observed peer as the foreground reads it,
-    // leaves out another model's answer that the summary's cut would replace.
-    {
-      name: "a large DM whose per-peer history window excludes another model's answer",
-      promptTokens: 160_000,
-      pings: 2,
-      firstAnswer: { provider: "anthropic", bytes: 200_000 },
-      routePeer: "direct:peer",
-      slot: "ping",
-    },
     // Another model answered earlier, but the history fits the switch cap: this route replays it
     // whole, so the idle summary reuses its prefix.
     {
@@ -1871,16 +1722,6 @@ describe("keep-warm eligibility", () => {
       pings: 1,
       automation: true,
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
-      slot: "none",
-    },
-    // Its window covers the planned suffix but not the whole history, so no summary follows.
-    {
-      name: "an automation session whose window covers only the suffix, in its first pings",
-      promptTokens: 160_000,
-      pings: 1,
-      automation: true,
-      firstAnswer: { provider: "openai", bytes: 9_000_000 },
-      historyLimit: 2,
       slot: "none",
     },
     // A copied chat checks its whole history before its first pings too.
@@ -2000,12 +1841,7 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
       const replyTs = 1_700_000_000_000;
-      const sessionKey =
-        "historyLimit" in row
-          ? "agent:main:telegram:group:slot-group"
-          : "routePeer" in row
-            ? "agent:main:telegram:direct:direct:peer"
-            : "agent:main:dashboard:slot-session";
+      const sessionKey = "agent:main:dashboard:slot-session";
       const target = captureSessionTranscriptTargetBinding({
         ...scope,
         ...("receipt" in row
@@ -2032,8 +1868,6 @@ describe("keep-warm eligibility", () => {
           ...("silentFirst" in row ? { silentFirst: row.silentFirst } : {}),
           ...("middleProvider" in row ? { middleProvider: row.middleProvider } : {}),
           ...("signedReasoning" in row ? { signedReasoning: row.signedReasoning } : {}),
-          ...("backgroundResult" in row ? { backgroundResult: true as const } : {}),
-          ...("compacted" in row ? { compacted: row.compacted } : {}),
           ...("copiedFork" in row ? { copiedFork: true as const } : {}),
         });
         if ("nativeMemory" in row) {
@@ -2157,7 +1991,6 @@ describe("keep-warm eligibility", () => {
             dueAtMs: replyTs + 28 * 60_000,
           });
         }
-        const routePeer: string | undefined = "routePeer" in row ? row.routePeer : undefined;
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
           agents: {
             defaults: {
@@ -2173,23 +2006,7 @@ describe("keep-warm eligibility", () => {
               },
             },
           },
-          ...("historyLimit" in row
-            ? { channels: { telegram: { historyLimit: row.historyLimit } } }
-            : {}),
-          ...(routePeer
-            ? {
-                channels: {
-                  telegram: { dmHistoryLimit: 50, dms: { [routePeer]: { historyLimit: 1 } } },
-                },
-              }
-            : {}),
         });
-        if ("routePeer" in row) {
-          vi.spyOn(
-            conversationRegistry,
-            "resolveCurrentSessionPrimaryConversation",
-          ).mockResolvedValue({ routeContext: { peerId: row.routePeer } } as never);
-        }
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
         const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
         const lateAt = replyTs + 3 * 3_600_000;

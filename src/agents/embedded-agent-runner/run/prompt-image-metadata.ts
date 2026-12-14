@@ -1,6 +1,5 @@
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { MediaFact } from "../../../media/media-facts.js";
 import type { AgentMessage } from "../../runtime/index.js";
 
 export type ImageFactIndex = number | null;
@@ -51,15 +50,4 @@ export function readPersistedMediaImageLayout(message: object): MediaImageLayout
   return slots.length > 0 || suppressedFactIndexes.length > 0
     ? { slots, suppressedFactIndexes }
     : undefined;
-}
-
-/** Fact indexes a request does not hydrate: those the layout or this run suppressed. */
-export function suppressedMediaFactIndexes(
-  media: readonly MediaFact[],
-  layout: MediaImageLayout | undefined,
-): Set<number> {
-  return new Set([
-    ...(layout?.suppressedFactIndexes ?? []),
-    ...media.flatMap((fact, index) => (fact.hydrationSuppressed === true ? [index] : [])),
-  ]);
 }

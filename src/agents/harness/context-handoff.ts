@@ -15,11 +15,6 @@ import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata
 import { log } from "../embedded-agent-runner/logger.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
-import {
-  readPersistedImageBlockFactIndexes,
-  readPersistedMediaImageLayout,
-  suppressedMediaFactIndexes,
-} from "../embedded-agent-runner/run/prompt-image-metadata.js";
 
 /** Hard ceiling for a switch view. */
 const HANDOFF_CEILING_BYTES = 64_000;
@@ -45,8 +40,6 @@ export type HandoffItem<T> = {
   value: T;
   role: string;
   bytes: number;
-  /** Serialized size, as the final transcript byte limit measures it. */
-  serializedBytes?: number;
   /** Messages in this unit, for the pointer's counts; 1 when omitted. */
   count?: number;
   /** Lookup ids of its messages, oldest first. */
@@ -239,7 +232,6 @@ export function replaysWholeHistory(params: {
   messages: readonly AgentMessage[];
   route: string;
   maxBytes: number;
-  maxSerializedBytes?: number;
   recorded?: readonly AgentMessage[];
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
@@ -276,11 +268,6 @@ function withoutContextUsage(message: AgentMessage): AgentMessage {
   }
   const { contextUsage: _measured, ...usage } = message.usage;
   return { ...message, usage };
-}
-
-/** One history message as the final transcript byte limit counts it, separator included. */
-function serializedMessageBytes(message: AgentMessage): number {
-  return Buffer.byteLength(JSON.stringify(message), "utf8") + 1;
 }
 
 // Room for the role and separators each replayed message adds.
@@ -380,11 +367,6 @@ export function selectHandoff<T>(input: {
   summary?: HandoffItem<T>;
   /** `handoffMaxBytes`. */
   maxBytes: number;
-  /**
-   * The final transcript byte limit and the serialized size of a rendered pointer: the view
-   * then fits the later cut, which would otherwise drop its pointer and pins.
-   */
-  serialized?: { maxBytes: number; pointerBytes: (text: string) => number };
   pointer: HandoffPointer;
 }): { values: T[]; pointer?: string; omitted: number } {
   const { items, summary, pointer } = input;
@@ -400,29 +382,16 @@ export function selectHandoff<T>(input: {
       pointerBytes(renderPointer(pointer, 0, total, ids, Boolean(summary))),
       pointerBytes(renderPointer(pointer, total, total, [], false)),
     ) + String(total).length;
-  const { serialized } = input;
-  const widestSerialized = (ids: readonly string[]) =>
-    serialized
-      ? Math.max(
-          serialized.pointerBytes(renderPointer(pointer, 0, total, ids, Boolean(summary))),
-          serialized.pointerBytes(renderPointer(pointer, total, total, [], false)),
-        ) + String(total).length
-      : 0;
-  const fits = (ids: readonly string[]) =>
-    widest(ids) <= input.maxBytes && (!serialized || widestSerialized(ids) <= serialized.maxBytes);
+  const fits = (ids: readonly string[]) => widest(ids) <= input.maxBytes;
   const fitsPointer = total > 0 && fits([]);
   const idLimit = fitsPointer && fits(allIds.slice(-MAX_POINTER_IDS)) ? MAX_POINTER_IDS : 0;
   const pointerIds = idLimit ? allIds.slice(-idLimit) : [];
   let bytes = fitsPointer ? input.maxBytes - widest(pointerIds) : -1;
-  let serialBytes =
-    fitsPointer && serialized ? serialized.maxBytes - widestSerialized(pointerIds) : Infinity;
   const take = (item: HandoffItem<T>) => {
-    const serialSize = serialized ? (item.serializedBytes ?? 0) : 0;
-    if (item.bytes > bytes || serialSize > serialBytes) {
+    if (item.bytes > bytes) {
       return false;
     }
     bytes -= item.bytes;
-    serialBytes -= serialSize;
     return true;
   };
   const keepSummary = summary !== undefined && take(summary);
@@ -492,9 +461,9 @@ function replayMessageBytes(message: AgentMessage): number {
 }
 
 /**
- * Images a request sends for one message: inline blocks with no fact, plus each image fact the
- * media loader hydrates (one an inline block already copies counts once). Images a session's
- * earlier image decisions omit still count, so the estimate errs toward a smaller view.
+ * Images a request may send for one message: inline blocks plus the image facts the media
+ * loader can hydrate. An inline copy of a fact counts twice, so the estimate errs toward a
+ * smaller view.
  */
 function replayImageCount(message: AgentMessage, content: unknown): number {
   const inline = Array.isArray(content)
@@ -504,26 +473,11 @@ function replayImageCount(message: AgentMessage, content: unknown): number {
     message.role === "user"
       ? (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message))
       : undefined;
-  if (!media?.length) {
-    return inline;
-  }
-  const suppressed = suppressedMediaFactIndexes(media, readPersistedMediaImageLayout(message));
-  const facts = new Set(
-    media.flatMap((fact, index) =>
-      isImageMediaFact(fact) && !suppressed.has(index) ? [index] : [],
-    ),
+  return (
+    inline +
+    (media?.filter((fact) => isImageMediaFact(fact) && fact.hydrationSuppressed !== true).length ??
+      0)
   );
-  const blockFacts = readPersistedImageBlockFactIndexes(message);
-  if (!blockFacts) {
-    return Math.max(inline, facts.size);
-  }
-  const untied = Math.max(0, inline - blockFacts.filter((index) => index !== null).length);
-  for (const index of blockFacts) {
-    if (index !== null && !suppressed.has(index)) {
-      facts.add(index);
-    }
-  }
-  return untied + facts.size;
 }
 
 type ReplayTurn = {
@@ -571,12 +525,6 @@ export function selectSwitchView(params: {
   /** `provider/model` of this request. */
   route: string;
   maxBytes: number;
-  /**
-   * `maxActiveTranscriptBytes`: the later cut measures the history before the pending turn
-   * serialized. The view then takes at most half of it and later turns the rest; once they
-   * outgrow it, the view moves to a later turn boundary and repacks.
-   */
-  maxSerializedBytes?: number;
   /** Send time of this request when this route has not answered in the current run. */
   now: number;
   /** This route's prompt-cache lifetime as of the given history, or undefined for none. */
@@ -596,9 +544,6 @@ export function selectSwitchView(params: {
       messages: AgentMessage[];
       omitted: number;
       switched: boolean;
-      /** This request changed the history the previous request on this route sent: it was
-       * whole, or the view's boundary moved. */
-      advanced: boolean;
     }
   | undefined {
   const { messages, route, maxBytes } = params;
@@ -782,26 +727,13 @@ export function selectSwitchView(params: {
   const current = !pendingForeign && runs.at(-1)?.route === route ? runs.length - 1 : runs.length;
   const anchor = anchorOf(current, runs[current]?.start ?? turns.length);
   const historyEnd = turns[anchor]?.start ?? pendingStart;
-  const limit = params.maxSerializedBytes;
-  // The later cut's array brackets and, per message, its serialized size and separator.
-  const serializedBefore = new Float64Array(limit === undefined ? 0 : pendingStart + 1);
-  for (let index = 0; index < serializedBefore.length - 1; index++) {
-    serializedBefore[index + 1] =
-      serializedBefore[index]! + serializedMessageBytes(messages[index]!);
-  }
-  const serializedBetween = (from: number, to: number) =>
-    serializedBefore[to]! - serializedBefore[from]!;
-  // A route that has read this context from its start, or a small history, replays it whole
-  // while the transcript limit, if set, keeps it whole too.
-  const fitsCap =
+  // A route that has read this context from its start, or a small history, replays it whole.
+  if (
     anchor === 0 ||
-    bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes;
-  const fitsLimit = (end: number) => limit === undefined || serializedBetween(0, end) + 2 <= limit;
-  if (fitsCap && fitsLimit(pendingStart)) {
+    bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes
+  ) {
     return undefined;
   }
-  // The previous request on this route (its admitted turn is the last turn here) replayed whole.
-  const previousWhole = fitsCap && turns.length > 0 && fitsLimit(turns.at(-1)!.start);
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
@@ -812,13 +744,12 @@ export function selectSwitchView(params: {
   });
   const select = (
     checkpoint: { summary: string; firstKeptEntryId: string; tokensBefore: number } | undefined,
-    end: number,
   ) => {
     const kept = checkpoint
       ? messages.findIndex(
           (message, index) =>
             index >= first &&
-            index < end &&
+            index < historyEnd &&
             message.role !== "toolResult" &&
             !insidePair(index) &&
             params.entryId(message) === checkpoint.firstKeptEntryId,
@@ -829,7 +760,7 @@ export function selectSwitchView(params: {
     // group also runs on until every call in it has its result.
     const items: HandoffItem<AgentMessage[]>[] = [];
     let elided = false;
-    for (let index = sourceStart; index < end; index++) {
+    for (let index = sourceStart; index < historyEnd; index++) {
       const message = messages[index]!;
       const group = items.at(-1);
       const id = params.entryId(message);
@@ -842,7 +773,6 @@ export function selectSwitchView(params: {
       ) {
         group.value.push(stubbed);
         group.bytes += replayMessageBytes(stubbed);
-        group.serializedBytes = (group.serializedBytes ?? 0) + serializedMessageBytes(stubbed);
         group.count = (group.count ?? 1) + 1;
         group.ids = id ? [...(group.ids ?? []), id] : group.ids;
         continue;
@@ -851,7 +781,6 @@ export function selectSwitchView(params: {
         value: [stubbed],
         role: message.role,
         bytes: replayMessageBytes(stubbed),
-        serializedBytes: serializedMessageBytes(stubbed),
         ids: id ? [id] : [],
       });
     }
@@ -870,20 +799,11 @@ export function selectSwitchView(params: {
       value: [summaryMessage],
       role: "compactionSummary",
       bytes: replayMessageBytes(summaryMessage),
-      serializedBytes: serializedMessageBytes(summaryMessage),
     };
     const selection = selectHandoff({
       items,
       summary,
       maxBytes,
-      ...(limit !== undefined
-        ? {
-            serialized: {
-              maxBytes: Math.floor((limit - 2) / 2),
-              pointerBytes: (text: string) => serializedMessageBytes(pointerMessage(text)),
-            },
-          }
-        : {}),
       pointer: {
         ...pointerFacts,
         historyTool,
@@ -897,41 +817,17 @@ export function selectSwitchView(params: {
       : selection;
   };
   const checkpoint = params.checkpoint?.();
-  const view = (end: number) => {
-    const selection = (checkpoint && select(checkpoint, end)) ?? select(undefined, end)!;
-    const prefix = [
-      ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
-      ...selection.values.flat(),
-    ];
-    return { prefix, omitted: selection.omitted };
-  };
-  // One pass over the transcript gives every request the same boundary: a view takes at most
-  // half the limit, so it holds while the later turns fit the other half, and moves to the
-  // first turn that would overflow them, which then had none. One selection packs it.
-  let end = historyEnd;
-  // Earlier boundaries repeat the previous request's; only the pending turn's start is new.
-  let advanced = false;
-  if (limit !== undefined) {
-    const room = limit - 2 - Math.floor((limit - 2) / 2);
-    const starts = [...turns.slice(anchor).map((turn) => turn.start), pendingStart];
-    for (const start of starts) {
-      if (start > end && serializedBetween(end, start) > room) {
-        end = start;
-        advanced = start === pendingStart;
-      }
-    }
-  }
-  const { prefix, omitted } = view(end);
+  const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
   // since), so earlier replies' copies drop it and the request is priced from what it sends.
   return {
     messages: [
-      ...prefix,
-      ...messages.slice(end, pendingStart).map(withoutContextUsage),
+      ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
+      ...selection.values.flat(),
+      ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
       ...messages.slice(pendingStart),
     ],
-    omitted,
+    omitted: selection.omitted,
     switched: current === runs.length,
-    advanced: advanced || previousWhole,
   };
 }
