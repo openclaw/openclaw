@@ -1918,6 +1918,7 @@ describe("systemd service install and uninstall", () => {
       const { env, unitPath } = await fixture("user");
       const backup = "unverified previous definition";
       await writeUnit(`${unitPath}.bak`, backup);
+      vi.spyOn(systemdExec, "execBusctlUser").mockRestore();
       execFileMock.mockImplementation(async (_command, args) => {
         if (args.includes("GetUnit") && args.at(-1) === GATEWAY_SERVICE) {
           return state === "absent"
