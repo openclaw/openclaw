@@ -50,17 +50,18 @@ it("accepts custom-site Persian and Thai navigation without a host whitelist", (
   expect(result.status, result.stderr).toBe(0);
 });
 
-it.each([
-  { value: " 007 ", maxErrors: 7 },
-])("parses roots and output options with max-errors $value", ({ value, maxErrors }) => {
-  expect(
-    parseArgs(["docs", "README.md", "--json-out", "report.json", "--max-errors", value]),
-  ).toEqual({
-    roots: ["docs", "README.md"],
-    jsonOut: "report.json",
-    maxErrors,
-  });
-});
+it.each([{ value: " 007 ", maxErrors: 7 }])(
+  "parses roots and output options with max-errors $value",
+  ({ value, maxErrors }) => {
+    expect(
+      parseArgs(["docs", "README.md", "--json-out", "report.json", "--max-errors", value]),
+    ).toEqual({
+      roots: ["docs", "README.md"],
+      jsonOut: "report.json",
+      maxErrors,
+    });
+  },
+);
 
 it("rejects malformed max error limits", () => {
   for (const value of ["2x", "0", "9007199254740992", "1e3", "2.5"]) {

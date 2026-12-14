@@ -2466,7 +2466,6 @@ describe("publication source intent and durable binding", () => {
     },
   );
 
-
   publicationIt.each([
     ["v0.5", false],
     ["v0.5.0-rc.1", true],

@@ -340,9 +340,7 @@ describe("sampled simulator-tree footprint", () => {
       window: "boot-complete-test",
     });
   });
-  it.each([
-    {},
-  ])("rejects invalid samples %j", (value) => {
+  it.each([{}])("rejects invalid samples %j", (value) => {
     expect(() => parseMeasurement(value)).toThrow();
   });
   it("fails missing samples, errors, and uncovered beginning/end gaps", () => {
@@ -1735,10 +1733,7 @@ it.each([
     return;
   }
   const dirtySource = scenario.startsWith("dirty-");
-  const invalidRuntime = [
-    "unavailable-runtime",
-    "invalid-xcode-output",
-  ].includes(scenario);
+  const invalidRuntime = ["unavailable-runtime", "invalid-xcode-output"].includes(scenario);
   const failedBuild = scenario.startsWith("build-");
   const failedInstall = scenario.startsWith("gateway-install-");
   const failedPreflight = scenario.startsWith("gateway-preflight-");

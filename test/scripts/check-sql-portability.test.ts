@@ -122,7 +122,6 @@ it("honors expression-local SQLite markers and checks the selected production tr
   expect(main(root)).toBe(0);
   expect(main(root, true)).toBe(1);
 
-
   fs.writeFileSync(file, "");
   const sqlFile = path.join(root, "src", "query.sql");
   fs.writeFileSync(sqlFile, "-- stored query\nSELECT max(a, 0) FROM t LIMIT -1;");

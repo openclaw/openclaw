@@ -936,7 +936,6 @@ function packageToolingCheckoutFixture() {
 }
 
 describe("frozen admission workflow barriers", () => {
-
   it("keeps admission artifacts distinct across the owned nested release callers", () => {
     const jobs = Object.values(readWorkflow(RELEASE_CHECKS_WORKFLOW).jobs ?? {});
     const callers = jobs.filter(
@@ -7889,7 +7888,6 @@ NODE
     },
   );
 
-
   it("verifies immutable postpublish evidence before stable closeout reads it", () => {
     const workflow = readFileSync(STABLE_MAIN_CLOSEOUT_WORKFLOW, "utf8");
     const evidenceStep = workflowStep(
@@ -9271,26 +9269,27 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(result.stdout).toContain("Dispatched");
   });
 
-  it.each([
-    { exactTitleAt: 13, label: "after the former window" },
-  ])("adopts a returned child whose title converges $label", ({ exactTitleAt }) => {
-    const child = fullReleaseChild("artifact-docker");
-    const expectedTitle = `${child.runName} full-release-validation-77-2${child.nonceSuffix}`;
-    const titles = Array.from({ length: exactTitleAt }, (_, index) =>
-      index + 1 === exactTitleAt ? expectedTitle : child.runName,
-    );
+  it.each([{ exactTitleAt: 13, label: "after the former window" }])(
+    "adopts a returned child whose title converges $label",
+    ({ exactTitleAt }) => {
+      const child = fullReleaseChild("artifact-docker");
+      const expectedTitle = `${child.runName} full-release-validation-77-2${child.nonceSuffix}`;
+      const titles = Array.from({ length: exactTitleAt }, (_, index) =>
+        index + 1 === exactTitleAt ? expectedTitle : child.runName,
+      );
 
-    const { calls, result } = runFullReleaseChildDispatch(child, {
-      MOCK_GH_DISPATCH_OUTPUT: "https://github.com/openclaw/openclaw/actions/runs/101",
-      MOCK_GH_RUN_TITLES: JSON.stringify(titles),
-    });
+      const { calls, result } = runFullReleaseChildDispatch(child, {
+        MOCK_GH_DISPATCH_OUTPUT: "https://github.com/openclaw/openclaw/actions/runs/101",
+        MOCK_GH_RUN_TITLES: JSON.stringify(titles),
+      });
 
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(calls.filter(({ args }) => args[0] === "workflow")).toHaveLength(1);
-    expect(
-      calls.filter(({ args }) => args.some((value) => value.endsWith("/runs/101"))),
-    ).toHaveLength(exactTitleAt);
-  });
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(calls.filter(({ args }) => args[0] === "workflow")).toHaveLength(1);
+      expect(
+        calls.filter(({ args }) => args.some((value) => value.endsWith("/runs/101"))),
+      ).toHaveLength(exactTitleAt);
+    },
+  );
 
   it.each([
     ["title convergence", "artifact-docker", "run never became readable with display title", 60],
@@ -12527,9 +12526,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       expect(result.status, result.stderr).toBe(0);
       expect(output.baselines).toBe("");
       expect(output.scenarios?.split(" ")).toEqual(
-        soak
-          ? predecessorUpgradeSurvivorScenarios
-          : ["base"],
+        soak ? predecessorUpgradeSurvivorScenarios : ["base"],
       );
       expect(calls).toEqual([]);
     },

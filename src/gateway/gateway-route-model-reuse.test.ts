@@ -172,9 +172,7 @@ it(
         signal.throwIfAborted();
         const capacityModels = Array.from({ length: 65 }, (_, index) => capacityModelId(index));
         const modelIds = ["warmup", "stable", "dynamic", ...capacityModels];
-        const definitions = modelIds.map((id) =>
-          buildOpenAiResponsesTestModel(id, 128_000, 1024),
-        );
+        const definitions = modelIds.map((id) => buildOpenAiResponsesTestModel(id, 128_000, 1024));
         const cfg = {
           gateway: {
             port: gateway.port,

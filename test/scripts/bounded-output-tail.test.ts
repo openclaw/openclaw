@@ -10,6 +10,5 @@ describe("appendBoundedTail", () => {
 
     const prior = appendBoundedTail({ text: "abc", truncatedChars: 2 }, "def", 4);
     expect(prior).toEqual({ text: "cdef", truncatedChars: 4 });
-
   });
 });

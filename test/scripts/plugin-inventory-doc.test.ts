@@ -162,7 +162,6 @@ it.each<[string, Parameters<typeof doc.resolvePluginSurface>[0], string[]]>([
   expect(doc.resolvePluginSurface(manifest)).toEqual(expected),
 );
 
-
 it("generates capability regions from contracts and rejects stale docs or manifests", () => {
   const { root, manifest } = createInventoryRepository();
   const coreManifest = {

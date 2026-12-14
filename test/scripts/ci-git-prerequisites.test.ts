@@ -18,7 +18,6 @@ it.skipIf(process.platform === "win32").each(["historical"])(
   50_000,
 );
 
-
 it("fetches selected history with the initial checkout before the test worker runs", async ({
   signal,
 }) => {

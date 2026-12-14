@@ -2,7 +2,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { findMessagingTmpdirCallLines, main } from "../../scripts/check-no-random-messaging-tmp.mts";
+import {
+  findMessagingTmpdirCallLines,
+  main,
+} from "../../scripts/check-no-random-messaging-tmp.mts";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
 import * as repoRoot from "../../scripts/lib/repo-root.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";

@@ -891,7 +891,9 @@ describe("mock OpenAI response markers", () => {
       });
       expect(execArguments.code).toContain("catalog.all().some(");
 
-      input.push(toolResult({ status: "waiting", runId: "cm_fixture", reason: "pending_tools", output: [] }));
+      input.push(
+        toolResult({ status: "waiting", runId: "cm_fixture", reason: "pending_tools", output: [] }),
+      );
       const pending = await request();
       expect(pending.output?.[0]).toMatchObject({
         arguments: JSON.stringify({ runId: "cm_fixture" }),

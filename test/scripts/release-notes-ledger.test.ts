@@ -275,5 +275,4 @@ describe("renderContributionRecordEntry", () => {
     expect(renderContributionRecordEntry(entry)).toBe(line);
     expect(checkRecord(source, entry)).toEqual([]);
   });
-
 });

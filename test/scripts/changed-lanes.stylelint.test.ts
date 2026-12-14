@@ -12,13 +12,11 @@ const scriptPath = fileURLToPath(new URL("../../scripts/check-changed.mjs", impo
 const cssPaths = ["ui/src/styles/chat/composer-surface.css", "ui/src/styles/chat/composer.css"];
 
 describe("changed Stylelint targets", () => {
-  it.each(
-    [
-      { state: "present", deleteTypeScript: false, extension: "ts" },
-      { state: "present", deleteTypeScript: false, extension: "tsx" },
-      { state: "deleted", deleteTypeScript: true, extension: "tsx" },
-    ],
-  )("targets CSS with a $state .$extension UI test", ({ deleteTypeScript, extension }) => {
+  it.each([
+    { state: "present", deleteTypeScript: false, extension: "ts" },
+    { state: "present", deleteTypeScript: false, extension: "tsx" },
+    { state: "deleted", deleteTypeScript: true, extension: "tsx" },
+  ])("targets CSS with a $state .$extension UI test", ({ deleteTypeScript, extension }) => {
     const typescriptPath = `ui/src/e2e/composer-fixture.e2e.test.${extension}`;
     const cwd = tempDirs.make("openclaw-changed-stylelint-");
     for (const file of [typescriptPath, ...cssPaths]) {

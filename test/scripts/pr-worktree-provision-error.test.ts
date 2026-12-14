@@ -109,7 +109,6 @@ describe("native PR provisioning diagnostics", () => {
     expect(out.error.nodes).toEqual([{ type: "error", name: "Error", message }]);
   });
 
-
   it.skipIf(process.platform === "win32").each([
     { fault: "exit", status: 2, signal: null },
     { fault: "signal", status: null, signal: "SIGTERM" },

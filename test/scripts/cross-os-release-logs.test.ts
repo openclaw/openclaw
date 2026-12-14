@@ -43,5 +43,4 @@ describe("cross-OS release log reads", () => {
       readSpy.mockRestore();
     }
   });
-
 });

@@ -223,7 +223,6 @@ it("times out incomplete headers despite continued socket activity", async () =>
   );
 });
 
-
 it("requires initial ready logs before restart attribution", () => {
   for (const initialHttpListenLogMs of [10, null]) {
     expect(

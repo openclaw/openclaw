@@ -50,10 +50,7 @@ describe("planProofVideoRender", () => {
     expect(plan.durationSeconds).toBe(9);
   });
 
-
-  it.each([
-    { ...caption, image: "../outside.png" },
-  ])("rejects invalid authored cues: %j", (cue) => {
+  it.each([{ ...caption, image: "../outside.png" }])("rejects invalid authored cues: %j", (cue) => {
     expect(() => render([cue])).toThrow("Invalid proof-video cues:");
   });
 });

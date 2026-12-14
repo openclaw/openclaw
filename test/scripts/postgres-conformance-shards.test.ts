@@ -43,7 +43,6 @@ describe("PostgreSQL conformance cost model", () => {
     expect(estimate(["cli-a", "cli-b"])).toBe(64);
   });
 
-
   it("balances equal work across all shards without reserving space for the separate smoke job", () => {
     const targets = Array.from({ length: 12 }, (_, index) => `test-${index}`);
     const estimateWork = (selected: readonly string[]) => selected.length * 50;
@@ -51,7 +50,6 @@ describe("PostgreSQL conformance cost model", () => {
     expect(shards.map(estimateWork)).toEqual([200, 200, 200]);
     expect(shards.flat().toSorted()).toEqual(targets.toSorted());
   });
-
 
   it("retains unsampled targets and deterministically partitions the complete inventory", () => {
     const targets = ["a", "b", "c", "d", "new.test.ts"];

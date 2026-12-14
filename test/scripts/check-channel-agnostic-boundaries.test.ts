@@ -41,7 +41,7 @@ describe("check-channel-agnostic-boundaries", () => {
       'hardcoded system mark literal ("⚙️ Thread bindings enabled.")',
     ],
     [
-      '\nconst enabled = cfg.channels.discord;',
+      "\nconst enabled = cfg.channels.discord;",
       scanBoundary,
       'references config path "channels.discord"',
     ],

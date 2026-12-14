@@ -76,7 +76,6 @@ export const view = <div>{value} ·</div>;`,
 });
 
 describe("test selector native crash recovery", () => {
-
   it.each(nativeCrashes)(
     "rescans without workers after $signal and preserves complete facts and request order",
     async (crash) => {

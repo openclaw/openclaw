@@ -11,7 +11,6 @@ function listContractTests(rootDir = "src/channels/plugins/contracts"): string[]
 }
 
 describe("scripts/lib/channel-contract-test-plan.mts", () => {
-
   it("covers every channel contract test exactly once", () => {
     const shards = createChannelContractTestShards();
     expect(shards.map(({ checkName, runtime, task }) => [checkName, runtime, task])).toEqual([
@@ -41,5 +40,4 @@ describe("scripts/lib/channel-contract-test-plan.mts", () => {
     expect(payload.shards).toBe(2);
     expect(payload.files).toBeGreaterThan(0);
   });
-
 });

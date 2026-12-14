@@ -263,6 +263,10 @@ it("retains subscriber receipts delivered after the agent.wait response", () => 
 
 it("rejects missing milestone evidence", () => {
   expect(() =>
-    summarizeTurnStarts({ coldRounds: 1, turns: [turn({ firstAssistantDeltaMs: undefined })], phases }),
+    summarizeTurnStarts({
+      coldRounds: 1,
+      turns: [turn({ firstAssistantDeltaMs: undefined })],
+      phases,
+    }),
   ).toThrow("turn-start milestone");
 });

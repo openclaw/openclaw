@@ -1088,12 +1088,13 @@ it.each([
   expect(result.stderr).not.toContain("unverified source ran");
 });
 
-it.each([
-  ["pr_gh_plain pr view 42", "GitHub metadata reads require explicit JSON fields."],
-])("rejects invalid JSON field selection: %s", (command, diagnostic) => {
-  const result = readPrMetadata({}, command);
-  expectResult(result, 1, { stdout: "", stderr: `${diagnostic}\n` });
-});
+it.each([["pr_gh_plain pr view 42", "GitHub metadata reads require explicit JSON fields."]])(
+  "rejects invalid JSON field selection: %s",
+  (command, diagnostic) => {
+    const result = readPrMetadata({}, command);
+    expectResult(result, 1, { stdout: "", stderr: `${diagnostic}\n` });
+  },
+);
 
 it("preserves canonical repository identities for differently cased callers", () => {
   const result = readPrMetadata(

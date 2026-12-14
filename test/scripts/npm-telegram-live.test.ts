@@ -268,7 +268,6 @@ it.each([
   ).toBe(selected);
 });
 
-
 it.each([
   ["selects the explicit RTT scenario", undefined, [exactMarker], [exactMarker]],
   [
@@ -388,7 +387,6 @@ it.each([
 
   expect(testing.prioritizeRoundTripProbeScenario(requested, options)).toEqual(expected);
 });
-
 
 it("projects current config for historical package 2026.7.2-beta.3", () => {
   const mutateConfig = testing.resolvePackageConfigMutation({

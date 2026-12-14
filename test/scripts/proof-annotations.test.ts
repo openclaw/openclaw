@@ -72,5 +72,4 @@ describe("proof annotations", () => {
     expect(svg).toContain("&lt;script&gt;&amp;&quot;");
     expect(svg).not.toContain("<script>");
   });
-
 });

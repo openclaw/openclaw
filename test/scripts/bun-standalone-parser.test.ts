@@ -12,5 +12,4 @@ describe("standalone parser reuse", () => {
     expect(parse(source, { sourceType: "module", ecmaVersion: "latest" })).toBe(first);
     expect(owner).toHaveBeenCalledTimes(1);
   });
-
 });

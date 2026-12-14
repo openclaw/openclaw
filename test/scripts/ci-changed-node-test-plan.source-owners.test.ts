@@ -674,11 +674,12 @@ describe("CI changed Node test plan", () => {
     expect(selectedFiles(shards)).toContain(lintSuppressionInventory);
   });
 
-  it.each([
-    "scripts/perf/example.mts",
-  ])("keeps the lint inventory outside unsupported path %s", (changedPath) => {
-    expect(resolvePolicyTestTargets([changedPath])).not.toContain(lintSuppressionInventory);
-  });
+  it.each(["scripts/perf/example.mts"])(
+    "keeps the lint inventory outside unsupported path %s",
+    (changedPath) => {
+      expect(resolvePolicyTestTargets([changedPath])).not.toContain(lintSuppressionInventory);
+    },
+  );
 
   it("keeps erased-source owner selection independent of history", () => {
     const fixture = createErasedCoreSourceFixture();

@@ -51,6 +51,4 @@ describe("Control UI JSX class references", () => {
       ]),
     );
   });
-
-
 });

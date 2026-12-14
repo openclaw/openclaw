@@ -40,7 +40,6 @@ it.each(["", " --inspect", "bun\0other"])("rejects invalid executable %j", (valu
   ).toThrow("--gateway-runtime");
 });
 
-
 it("rejects affinity on Windows before spawn", () => {
   const options = { gatewayRuntime: "bun", gatewayCpus: "0,1" };
   expect(() => bench.buildGatewayBenchCommand(["entry.js"], options, "win32")).toThrow(

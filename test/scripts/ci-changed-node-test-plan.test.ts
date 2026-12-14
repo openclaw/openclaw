@@ -170,7 +170,6 @@ describe("selected boundary setup sharing", () => {
     });
   });
 
-
   it("retains the standalone gate when setup, concurrency, or timing cannot be shared", () => {
     const base = tooling();
     const variants = [
@@ -899,7 +898,6 @@ describe("CI changed Node test plan", () => {
       selected.mockRestore();
     }
   });
-
 
   it.each([
     {},

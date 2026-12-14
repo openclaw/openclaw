@@ -179,15 +179,16 @@ it("prints CLI help without generating evidence", () => {
   );
 });
 
-it.each([
-  [["--wat"], "Unsupported argument: --wat"],
-] as const)("reports CLI argument errors without a Node stack trace: %s", (args, error) => {
-  const result = runCli(args);
+it.each([[["--wat"], "Unsupported argument: --wat"]] as const)(
+  "reports CLI argument errors without a Node stack trace: %s",
+  (args, error) => {
+    const result = runCli(args);
 
-  expect(result).toMatchObject({ status: 1, stdout: "" });
-  expect(result.stderr.trim()).toBe(`${error}\n[dependency-release-evidence] FAILED (exit 1)`);
-  expect(result.stderr).not.toMatch(/Node\.js|\n {4}at /u);
-});
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr.trim()).toBe(`${error}\n[dependency-release-evidence] FAILED (exit 1)`);
+    expect(result.stderr).not.toMatch(/Node\.js|\n {4}at /u);
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "uses trusted report tooling for a separate target and retains known-malware evidence",

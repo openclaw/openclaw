@@ -96,7 +96,6 @@ describe("fixed icon-grid fit", () => {
     }
   });
 
-
   it("expands parsed nesting tokens without changing literal or escaped ampersands", () => {
     const { root, styles } = createAuditFixture({
       "other.css": String.raw`
@@ -112,7 +111,6 @@ describe("fixed icon-grid fit", () => {
       String.raw`.literal\& .toolbar > .icon + .toolbar > .icon`,
     ]);
   });
-
 
   it("audits current source and shared styles on each manual invocation", () => {
     const { root, styles, source } = createAuditFixture();

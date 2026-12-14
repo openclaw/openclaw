@@ -141,7 +141,6 @@ describe("session accessor guards", () => {
     );
   });
 
-
   it("allows only the runtime SDK forwarding import, not legacy calls", () => {
     const source = 'import { updateLastRoute } from "../../plugin-sdk/session-store-runtime.js";';
     const runtimePath = "/repo/src/plugins/runtime/runtime-channel.ts";

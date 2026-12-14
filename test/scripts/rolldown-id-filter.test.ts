@@ -12,5 +12,4 @@ describe("rolldown id filters", () => {
     expect(directory.test("C:/openclaw/src/assets/icon.png")).toBe(true);
     expect(directory.test("C:/openclaw/src/assets/nested/icon.png")).toBe(false);
   });
-
 });

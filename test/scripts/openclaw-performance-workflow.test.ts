@@ -1955,7 +1955,6 @@ printf '%s\\n' \
     expect(publish.run).not.toContain("report_jsons");
   });
 
-
   it("fails selected live Kova lanes when live auth is missing", () => {
     const configureAuth = findStep("Configure live OpenAI auth");
     const runKova = findStep("Run Kova");

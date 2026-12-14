@@ -193,5 +193,4 @@ describe("plugin index SQLite E2E helpers", () => {
       });
     },
   );
-
 });

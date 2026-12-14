@@ -190,7 +190,6 @@ describe("standalone resource allowlist", () => {
     expect(result.removedSymlinks).toBe(0);
   });
 
-
   it.each([
     "node_modules/.pnpm/example",
     "dist/../outside",

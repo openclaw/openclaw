@@ -42,7 +42,6 @@ function scenario() {
 }
 
 describe("adaptive CI cost model", () => {
-
   it("shadow collection adds overhead and realizes no test savings", () => {
     const input = scenario();
     input.mode = "shadow";

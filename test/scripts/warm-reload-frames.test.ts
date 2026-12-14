@@ -10,11 +10,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.ts";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 
-async function png(
-  directory: string,
-  name: string,
-  edits: Array<[number, number]> = [],
-) {
+async function png(directory: string, name: string, edits: Array<[number, number]> = []) {
   const pixels = new Uint8Array(128 * 80 * 4);
   for (let offset = 3; offset < pixels.length; offset += 4) {
     pixels[offset] = 255;

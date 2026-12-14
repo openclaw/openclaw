@@ -588,7 +588,6 @@ describe("known hourly main failures", () => {
     ).toHaveLength(count);
   });
 
-
   it.each(["", ":42", ":42:3"])(
     "keeps replayed failure attribution with location %j",
     (location) => {

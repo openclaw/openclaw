@@ -55,5 +55,4 @@ describe("scripts/lib/plugin-contract-test-plan.mts", () => {
     expect(payload.shards).toBe(2);
     expect(payload.files).toBeGreaterThan(0);
   });
-
 });

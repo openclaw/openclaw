@@ -337,10 +337,7 @@ function dropRetiredTables(filename: string) {
 }
 
 /** Simulates the candidate Doctor: export pending/quarantined drafts, drop tables, remove files. */
-function simulateWorkshopRetirement(
-  fixture: WorkshopFixture,
-  seeded: LegacySeed,
-) {
+function simulateWorkshopRetirement(fixture: WorkshopFixture, seeded: LegacySeed) {
   const proposals = join(fixture.state, "skill-workshop", "proposals");
   const exportRoot = join(fixture.state, "agents/main/agent/workshop-skills/.drafts");
   for (const id of seeded.after.exports) {

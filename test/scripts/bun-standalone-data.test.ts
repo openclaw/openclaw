@@ -24,7 +24,6 @@ it("decodes only requested routing rows and retains their identity", () => {
   expect(parse).toHaveBeenCalledTimes(2);
 });
 
-
 it("preserves escaped keys, falsy values and JSON omission without prototype lookups", () => {
   const entries = Object.assign(Object.create(null), {
     'path/"quoted"\\file\n\t.js': ["separator\u2028text"],

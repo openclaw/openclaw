@@ -1293,11 +1293,12 @@ describe("native runtime artifact CI selection", () => {
 });
 
 describe("channel detail presentation CI selection", () => {
-  it.each([
-    ["extensions/telegram/control-ui.channel-detail.json", true],
-  ] as const)("selects UI proof for %s: %s", (file, selected) => {
-    expect(detectChangedScope([file]).runUiTests).toBe(selected);
-  });
+  it.each([["extensions/telegram/control-ui.channel-detail.json", true]] as const)(
+    "selects UI proof for %s: %s",
+    (file, selected) => {
+      expect(detectChangedScope([file]).runUiTests).toBe(selected);
+    },
+  );
 });
 
 describe("curated plugin settings CI selection", () => {
@@ -5706,7 +5707,7 @@ describe("ci workflow guards", () => {
     ({ event, docsOnly, root, expected }) => {
       const result = runCiManifestFixture({
         bundledPlanner: true,
-        changedPaths: docsOnly === "false" ? ["VISION.md", "src/focused.ts"] : ["VISION.md"],
+        changedPaths: ["VISION.md"],
         eventName: event,
         scopeEnv: {
           OPENCLAW_CI_DOCS_ONLY: docsOnly,

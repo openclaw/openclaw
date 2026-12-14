@@ -60,8 +60,6 @@ describe("standalone build interface", () => {
     expect(() => parse(...flags)).toThrow(error);
   });
 
-
-
   it.each(["--compile-aot", "--aot-source"])(
     "maps trim, reports, and hardening to both compiler interfaces with %s",
     (mode) => {
@@ -113,12 +111,12 @@ describe("standalone build interface", () => {
     });
   });
 
-  it.each([
-    ["--no-compile-function-source"],
-    ["--disallow-code-generation-from-strings=strict"],
-  ])("requires AOT for compiler options %j", (...flags) => {
-    expect(() => parseStandaloneArguments(["out", ...flags])).toThrow("requires --compile-aot");
-  });
+  it.each([["--no-compile-function-source"], ["--disallow-code-generation-from-strings=strict"]])(
+    "requires AOT for compiler options %j",
+    (...flags) => {
+      expect(() => parseStandaloneArguments(["out", ...flags])).toThrow("requires --compile-aot");
+    },
+  );
 
   it.each([
     ["--no-compile-function-source", "--no-compile-function-source"],

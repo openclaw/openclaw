@@ -43,13 +43,13 @@ function rewrite(
 }
 
 describe("standalone import relocation", () => {
-  it.each([
-    '"commander"',
-    "`commander`",
-  ])("keeps a static import available to the bundler: %s", (specifier) => {
-    const source = `() => import(${specifier})`;
-    expect(rewrite(source)).toBe(source);
-  });
+  it.each(['"commander"', "`commander`"])(
+    "keeps a static import available to the bundler: %s",
+    (specifier) => {
+      const source = `() => import(${specifier})`;
+      expect(rewrite(source)).toBe(source);
+    },
+  );
 
   it("routes a template CommonJS import without making computed imports static", async () => {
     const calls: string[] = [];

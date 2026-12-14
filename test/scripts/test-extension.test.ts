@@ -900,7 +900,6 @@ it.each([
   },
 );
 
-
 it("reports single-plugin preparation rejection as infrastructure failure", () => {
   const result = runScriptResult(["firecrawl"], undefined, {
     ...process.env,

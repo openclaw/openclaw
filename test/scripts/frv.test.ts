@@ -1266,7 +1266,6 @@ describe("FRV continuation preflight", () => {
     },
   );
 
-
   it.each([
     [
       "mismatched",
@@ -2427,7 +2426,6 @@ describe("FRV same-parent recovery", () => {
       expect(posts[target]).toBe(target === "child" ? 1 : 2);
     },
   );
-
 
   it("keeps exact-terminal parent admission before dispatch", async () => {
     const scenario = rerunScenario({

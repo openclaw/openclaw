@@ -111,10 +111,7 @@ function assertArtifact(
   });
 }
 
-async function gateway(
-  tls: ReturnType<typeof createTlsFixture>,
-  deviceTokens: string[],
-) {
+async function gateway(tls: ReturnType<typeof createTlsFixture>, deviceTokens: string[]) {
   const requests: Array<Record<string, any>> = [];
   const pollTokens: string[] = [];
   let challengeCount = 0;

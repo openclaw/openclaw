@@ -105,10 +105,7 @@ exports.createJiti = () => require("node:querystring").parse("result=fixture%20f
   expect(nativeAdapter.builtinModules).toEqual([]);
   const builtins = adapter.finalize(nativeAdapter.builtinModules);
   fs.writeFileSync(path.join(artifact, "plugin.cjs"), "module.exports = { value: 42 };");
-  fs.writeFileSync(
-    path.join(artifact, "embedded.cjs"),
-    'module.exports = { value: "embedded" };',
-  );
+  fs.writeFileSync(path.join(artifact, "embedded.cjs"), 'module.exports = { value: "embedded" };');
   expect(fs.existsSync(path.join(artifact, "plugin-loader-entry.cjs"))).toBe(false);
   fs.writeFileSync(
     path.join(artifact, "bootstrap.mjs"),

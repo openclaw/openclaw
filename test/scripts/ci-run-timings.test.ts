@@ -191,7 +191,6 @@ describe("scripts/ci-run-timings.mjs", () => {
     expect(parseRunTimingArgs(args.split(" "))).toEqual({ ...timingDefaults, ...expected });
   });
 
-
   const job = {
     id: 1,
     name: "checks",

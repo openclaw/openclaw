@@ -77,8 +77,10 @@ describe(ruleName, () => {
     ).toHaveLength(1);
     const warnings = await lint(".new-parent { :is(.old-a,.old-b) { color: red; } }", allowances);
     expect(warnings).toHaveLength(2);
-    expect(warnings.some((warning) =>
-      warning.text.includes(`Prune selector allowance ${legacyId}: found 0, recorded 1`),
-    )).toBe(true);
+    expect(
+      warnings.some((warning) =>
+        warning.text.includes(`Prune selector allowance ${legacyId}: found 0, recorded 1`),
+      ),
+    ).toBe(true);
   });
 });

@@ -27,9 +27,7 @@ describe("Gateway load kernel counters", () => {
       user_usec: 1000,
       system_usec: 234,
     });
-    for (const text of [
-      "usage_usec",
-    ]) {
+    for (const text of ["usage_usec"]) {
       expect(() => parseGatewayCounters(text)).toThrow("Malformed");
     }
   });

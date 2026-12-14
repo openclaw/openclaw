@@ -591,7 +591,6 @@ else { console.error("Unexpected GitHub request:", endpoint); process.exit(1); }
     );
   });
 
-
   it.each([
     ["failure", { status: "completed", conclusion: "failure" }],
     ["pending", { status: "in_progress", conclusion: null }],

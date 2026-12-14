@@ -237,7 +237,6 @@ describe("runtime postbuild static assets", () => {
     }
   });
 
-
   it.each([
     { name: "normal root build", params: {}, included: false },
     { name: "isolated external build", params: { includeExternalPlugins: true }, included: true },
@@ -410,9 +409,7 @@ describe("runtime postbuild static assets", () => {
     await expectPathMissing(f.file(`dist/extensions/diffs/${output}`));
   });
 
-  it.each([
-    { rootPresent: false, output: "extensions" },
-  ])(
+  it.each([{ rootPresent: false, output: "extensions" }])(
     "skips overlay assets with rootPresent=$rootPresent and output=$output",
     async ({ rootPresent, output }) => {
       const rootDir = createTempDir("openclaw-runtime-postbuild-");

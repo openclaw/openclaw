@@ -227,7 +227,6 @@ describe("run-with-env", () => {
     });
   });
 
-
   it("prints wrapper help without spawning a command", () => {
     const result = runWrapper(["--help"]);
 

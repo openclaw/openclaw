@@ -102,5 +102,4 @@ describe.each(parsers)("standalone parser consumer contract: $name", ({ parse })
       expect(run).toThrow(SyntaxError);
     }
   });
-
 });

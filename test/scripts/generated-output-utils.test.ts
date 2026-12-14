@@ -34,7 +34,6 @@ it.each(
   }
 });
 
-
 it.each([true, false])("reads each existing output once, check=%s", (check) => {
   const repoRoot = tempDirs.make("generated-reads-");
   const outputPath = path.join(repoRoot, "generated.txt");

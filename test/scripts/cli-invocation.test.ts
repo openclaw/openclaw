@@ -103,7 +103,7 @@ it("projects build facts but trusts the executing image over its sidecar", () =>
 });
 
 it("uses renamed manifests and rejects unrelated or invalid runtime metadata", () => {
-  const { root, executable, runtime, manifest, file, write } = manifestFixture();
+  const { root, executable, runtime, manifest, write } = manifestFixture();
   const invalid = (read: () => unknown) => expect(read).toThrow("Invalid standalone");
   expect(cli.readStandaloneRuntimeManifest(executable)).toEqual(manifest);
   expect(cli.readStandaloneRuntimeManifestForRoot(runtime)).toEqual(manifest);
