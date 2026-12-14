@@ -367,7 +367,10 @@ export async function resolveChromeMcpDurableTargetHandles(params: {
                 sessionId,
               );
               probes.push({ nativeTargetId, sessionId, probeKey, token });
-            } catch {
+            } catch (error) {
+              if (params.options?.signal?.aborted) {
+                throw params.options.signal.reason ?? error;
+              }
               allAttached = false;
             }
           }
@@ -414,7 +417,10 @@ export async function resolveChromeMcpDurableTargetHandles(params: {
                       handlesByNativeTargetId.set(probe.nativeTargetId, tab.targetId);
                     }
                   }
-                } catch {
+                } catch (error) {
+                  if (params.options?.signal?.aborted) {
+                    throw params.options.signal.reason ?? error;
+                  }
                   allMatched = false;
                 }
               }
@@ -425,23 +431,33 @@ export async function resolveChromeMcpDurableTargetHandles(params: {
           }
           return { resolved: allMatched, handlesByNativeTargetId };
         } finally {
-          for (const probe of probes) {
-            await send(
-              "Runtime.evaluate",
-              {
-                expression: `delete globalThis[${JSON.stringify(probe.probeKey)}]; true;`,
-                returnByValue: true,
-              },
-              probe.sessionId,
-            ).catch(() => {});
-            await send("Target.detachFromTarget", { sessionId: probe.sessionId }).catch(() => {});
+          if (!params.options?.signal?.aborted) {
+            for (const probe of probes) {
+              if (params.options?.signal?.aborted) {
+                break;
+              }
+              await send(
+                "Runtime.evaluate",
+                {
+                  expression: `delete globalThis[${JSON.stringify(probe.probeKey)}]; true;`,
+                  returnByValue: true,
+                },
+                probe.sessionId,
+              ).catch(() => {});
+              if (params.options?.signal?.aborted) {
+                break;
+              }
+              await send("Target.detachFromTarget", { sessionId: probe.sessionId }).catch(() => {});
+            }
           }
         }
       },
       {
         lookup: resolvedContext.browserWebSocketLookup,
         signal: params.options?.signal,
-        handshakeTimeoutMs: params.options?.timeoutMs,
+        handshakeTimeoutMs: params.options?.timeoutMs ?? 5_000,
+        commandTimeoutMs: params.options?.timeoutMs ?? 5_000,
+        abortScope: "operation",
       },
     );
   } catch (error) {

@@ -491,9 +491,18 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           ...(ssrfPolicyOpts.allowOperatorPages ? { allowOperatorPages: true } : {}),
           ...(cdpActionTimeouts ? { timeouts: cdpActionTimeouts } : {}),
           ...(opts?.signal ? { signal: opts.signal } : {}),
+          ...(selectionSessionKey
+            ? {
+                onTargetCreated: (targetId) => {
+                  createdTargetId = targetId;
+                  claimInFlightTargetId(runtime, inFlightToken, targetId, selectionSessionKey);
+                  finishCdpCreate();
+                },
+              }
+            : {}),
         }).catch(() => null);
-        createdTargetId = createdViaCdp?.targetId;
         if (createdViaCdp?.targetId) {
+          createdTargetId = createdViaCdp.targetId;
           claimInFlightTargetId(
             runtime,
             inFlightToken,
@@ -630,6 +639,13 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             undefined,
             cdpPolicy,
           ).catch(() => {});
+          try {
+            await assertTabClosed(readTabs, createdTargetId, {
+              timeoutMs: cleanupTimeoutMs,
+            });
+          } catch {
+            claimInFlightTargetId(runtime, Symbol("unconfirmedFailedOpenTarget"), createdTargetId);
+          }
         }
       } finally {
         releaseInFlightTargetId(runtime, inFlightToken);

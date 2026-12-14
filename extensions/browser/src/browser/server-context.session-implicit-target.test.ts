@@ -17,7 +17,9 @@ import {
   stopBrowserControlRuntime,
   withBrowserControlStart,
 } from "../browser-control-state.js";
+import * as cdpModule from "./cdp.js";
 import { resolveBrowserConfig } from "./config.js";
+import * as pwAiModule from "./pw-ai-module.js";
 import { withBrowserRequestScope } from "./request-scope.js";
 import { createProfileSelectionOps } from "./server-context.selection.js";
 import {
@@ -26,6 +28,7 @@ import {
   releaseInFlightTargetId,
   resolveSelectionSessionKey,
 } from "./server-context.sticky.js";
+import { createProfileTabOps } from "./server-context.tab-ops.js";
 import type {
   BrowserOperationOptions,
   BrowserTab,
@@ -45,6 +48,7 @@ const SESSION_C = "agent:enzo:subagent:session-c";
 let restoreHome: (() => Promise<void>) | undefined;
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await stopBrowserControlRuntime({ requestedBy: "server", onWarn: () => {} });
   resetPluginStateStoreForTests();
   clearRuntimeConfigSnapshot();
@@ -842,5 +846,153 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
 
     expect(rollbackError).toBeInstanceOf(Error);
     expect(harness.tabs.map((t) => t.targetId)).toEqual(["OTHER_PAGE"]);
+  });
+
+  function createRawCdpOps() {
+    vi.spyOn(pwAiModule, "getPwAiModule").mockResolvedValue(null);
+    const resolved = resolveBrowserConfig({
+      enabled: true,
+      defaultProfile: "dark-templar",
+      profiles: { "dark-templar": { cdpPort: 18800, color: "#00AA00" } },
+      ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
+    });
+    const profile = {
+      name: "dark-templar",
+      cdpPort: 18800,
+      cdpUrl: "http://127.0.0.1:18800",
+      cdpHost: "127.0.0.1",
+      cdpIsLoopback: true,
+      color: "#00AA00",
+      driver: "openclaw" as const,
+      attachOnly: true,
+    };
+    const runtime: ProfileRuntimeState = { profile, running: null, lastTargetId: null };
+    const tabOps = createProfileTabOps({
+      profile,
+      runtime,
+      state: () => ({
+        server: null,
+        port: 18791,
+        resolved,
+        profiles: new Map([[profile.name, runtime]]),
+      }),
+    });
+    const selectionOps = createProfileSelectionOps({
+      profile,
+      runtime,
+      getCdpControlPolicy: () => ({ allowPrivateNetwork: true }),
+      listTabs: tabOps.listTabs,
+      openTab: tabOps.openTab,
+    });
+    return { tabOps, selectionOps };
+  }
+
+  it("keeps a failed raw CDP target reserved when /json/close succeeds but the target stays listed", async () => {
+    const cdpTargets = [
+      {
+        id: "EXISTING_UNOWNED",
+        title: "Existing",
+        url: "http://127.0.0.2/existing",
+        type: "page",
+        webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/page/EXISTING_UNOWNED",
+      },
+    ];
+    let closeCalls = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/json/list")) {
+        return new Response(JSON.stringify(cdpTargets), { status: 200 });
+      }
+      if (url.includes("/json/close/FAILED_RAW_CDP")) {
+        closeCalls += 1;
+        return new Response("Target is closing", { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof globalThis.fetch;
+    const controller = new AbortController();
+    vi.spyOn(cdpModule, "createTargetViaCdp").mockImplementation(async (opts) => {
+      cdpTargets.unshift({
+        id: "FAILED_RAW_CDP",
+        title: "",
+        url: "http://127.0.0.2/failed",
+        type: "page",
+        webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/page/FAILED_RAW_CDP",
+      });
+      opts.onTargetCreated?.("FAILED_RAW_CDP");
+      controller.abort(new Error("raw CDP navigation aborted"));
+      throw controller.signal.reason;
+    });
+
+    try {
+      const { tabOps, selectionOps } = createRawCdpOps();
+      await expect(
+        withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
+          tabOps.openTab("http://127.0.0.2/allowed", { signal: controller.signal }),
+        ),
+      ).rejects.toThrow("raw CDP navigation aborted");
+
+      expect(closeCalls).toBe(1);
+      const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
+        selectionOps.ensureTabAvailable(undefined),
+      );
+      expect(chosenB.targetId).toBe("EXISTING_UNOWNED");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("releases raw CDP creation wait once onTargetCreated publishes the targetId before navigation settles", async () => {
+    const cdpTargets = [
+      {
+        id: "EXISTING_UNOWNED",
+        title: "Existing",
+        url: "http://127.0.0.2/existing",
+        type: "page",
+        webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/page/EXISTING_UNOWNED",
+      },
+    ];
+    const navGate = Promise.withResolvers<void>();
+    const createdReady = Promise.withResolvers<void>();
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/json/list")) {
+        return new Response(JSON.stringify(cdpTargets), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof globalThis.fetch;
+    vi.spyOn(cdpModule, "createTargetViaCdp").mockImplementation(async (opts) => {
+      cdpTargets.unshift({
+        id: "SLOW_RAW_CDP",
+        title: "",
+        url: "http://127.0.0.2/slow",
+        type: "page",
+        webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/page/SLOW_RAW_CDP",
+      });
+      opts.onTargetCreated?.("SLOW_RAW_CDP");
+      createdReady.resolve();
+      await navGate.promise;
+      return { targetId: "SLOW_RAW_CDP", finalUrl: "http://127.0.0.2/slow" };
+    });
+
+    try {
+      const { tabOps, selectionOps } = createRawCdpOps();
+      const pendingOpenA = withBrowserRequestScope({ sessionKey: SESSION_A }, () =>
+        tabOps.openTab("http://127.0.0.2/slow"),
+      );
+      await createdReady.promise;
+
+      const chosenB = await withBrowserRequestScope({ sessionKey: SESSION_B }, () =>
+        selectionOps.ensureTabAvailable(undefined),
+      );
+      expect(chosenB.targetId).toBe("EXISTING_UNOWNED");
+
+      navGate.resolve();
+      const openedA = await pendingOpenA;
+      expect(openedA.targetId).toBe("SLOW_RAW_CDP");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

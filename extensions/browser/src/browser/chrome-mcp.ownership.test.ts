@@ -400,4 +400,49 @@ describe("Chrome MCP durable tab ownership", () => {
     expect(pageGlobals.get("NATIVE-A")).toEqual({});
     expect(detached).toEqual(["sess:NATIVE-A"]);
   });
+
+  it("bounds durable handle probe commands with operation abort scope and commandTimeoutMs", async () => {
+    const pages: FakePage[] = [{ id: 1, nativeTargetId: "NATIVE-A", url: "https://example.com/a" }];
+    const callTool = vi.fn(async (call: ToolCall) => {
+      if (call.name === "list_pages") {
+        return pagesResult(pages);
+      }
+      return textResult("{}");
+    });
+    setChromeMcpSessionFactoryForTest(() => createSessionStub(callTool, 123));
+
+    let capturedOpts: Record<string, unknown> | undefined;
+    const controller = new AbortController();
+    withCdpSocketMock.mockImplementationOnce(
+      async (_wsUrl: string, _fn: unknown, opts?: Record<string, unknown>) => {
+        capturedOpts = opts;
+        controller.abort(new Error("caller aborted probe"));
+        throw controller.signal.reason;
+      },
+    );
+
+    const tabs = await listChromeMcpTabs("chrome-live", cdpProfile);
+    await expect(
+      resolveChromeMcpDurableTargetHandles({
+        profileName: "chrome-live",
+        profileOptions: cdpProfile,
+        tabs,
+        durableRecords: [
+          {
+            nativeTargetId: "NATIVE-A",
+            profileFingerprint: "sha256:fixture-profile",
+            browserInstanceFingerprint: "sha256:fixture-browser",
+          },
+        ],
+        options: { cdpPolicy: {}, timeoutMs: 1234, signal: controller.signal },
+      }),
+    ).rejects.toThrow("caller aborted probe");
+
+    expect(capturedOpts).toMatchObject({
+      handshakeTimeoutMs: 1234,
+      commandTimeoutMs: 1234,
+      abortScope: "operation",
+      signal: controller.signal,
+    });
+  });
 });

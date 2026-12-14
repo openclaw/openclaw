@@ -158,6 +158,7 @@ export async function createTargetViaCdp(opts: {
   signal?: AbortSignal;
   waitForNavigationResult?: boolean;
   allowOperatorPages?: true;
+  onTargetCreated?: (targetId: string) => void;
 }): Promise<{ targetId: string; finalUrl?: string }> {
   opts.signal?.throwIfAborted();
   await assertBrowserNavigationAllowed({
@@ -213,6 +214,7 @@ export async function createTargetViaCdp(opts: {
           if (!targetId) {
             throw new Error("CDP Target.createTarget returned no targetId");
           }
+          opts.onTargetCreated?.(targetId);
           try {
             opts.signal?.throwIfAborted();
             const finalUrl = await prepareCdpTargetSession(
