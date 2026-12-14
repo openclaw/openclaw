@@ -187,9 +187,8 @@ describe.skipIf(process.platform !== "linux")(
         const codexHome = path.join(cwd, "codex-home");
         await fs.mkdir(codexHome);
         const result = spawnSync(
-          process.execPath,
+          bundledCodexLauncher,
           [
-            bundledCodexLauncher,
             "sandbox",
             "-c",
             'sandbox_mode="workspace-write"',
@@ -434,8 +433,8 @@ export default {
                   enabled: true,
                   config: {
                     appServer: {
-                      command: process.execPath,
-                      args: [bundledCodexLauncher, "app-server", "--listen", "stdio://"],
+                      // Set only the executable so the mock-provider arguments still come from QA.
+                      command: bundledCodexLauncher,
                       sandbox: "workspace-write",
                     },
                   },
