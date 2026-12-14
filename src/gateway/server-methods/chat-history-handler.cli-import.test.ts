@@ -1067,3 +1067,277 @@ it("does not substitute SQLite neighbors for filtered anchors", async () => {
     expect((await read({ messageId: hidden.messageId, limit: 2 })).messages).toEqual([]);
   });
 });
+
+it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat.history paging", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const configDir = path.join(state.home, "claude-config");
+    await withEnvAsync({ CLAUDE_CONFIG_DIR: configDir }, async () => {
+      const key = "agent:main:cli-history-attachment-aggregate";
+      const { scope, timestamp, sourcePath, append, native, write } = await seedCliHistory(
+        state,
+        key,
+        false,
+        {},
+        path.join(configDir, "projects"),
+      );
+      const imageBlock = (name: string) => ({
+        type: "image",
+        mimeType: "image/png",
+        url: `/api/chat/media/outgoing/${name}`,
+      });
+      const chartImage = imageBlock("chart.png");
+      const secondImage = imageBlock("second.png");
+      const mixedOwnedImage = imageBlock("mixed-chart.png");
+      const mixedTailText =
+        'Mixed final\nMEDIA:"/tmp/mixed-chart.png" "https://example.com/other.png?sig=abc,"';
+      const appendAggregate = (
+        id: string,
+        rawText: string,
+        displayText: string,
+        image: ReturnType<typeof imageBlock>,
+        mediaUrl: string,
+        ts: number,
+      ) =>
+        append(
+          "assistant",
+          [{ type: "text", text: rawText }],
+          ts,
+          {
+            idempotencyKey: `cli-assistant:${id}`,
+            provider: "claude-cli",
+            model: "claude-sonnet-4-6",
+            openclawDisplayContent: [{ type: "text", text: displayText }, image],
+            openclawDelivery: { mediaUrls: [mediaUrl] },
+          },
+          id,
+        );
+
+      await append("user", "Render the status chart", timestamp);
+      await appendAggregate(
+        "legacy-image-turn",
+        "Narration A\n\nFinal C\nMEDIA:/tmp/chart.png",
+        "Narration A\n\nFinal C",
+        chartImage,
+        "/tmp/chart.png",
+        timestamp + 5,
+      );
+      await append(
+        "user",
+        "Send the follow-up chart",
+        timestamp + 20,
+        { __openclaw: { replyToId: "legacy-image-turn" } },
+        "u2-reply-to-legacy",
+      );
+      await appendAggregate(
+        "legacy-media-tail-turn",
+        "Follow-up narration\n\nMEDIA:/tmp/second.png",
+        "Follow-up narration",
+        secondImage,
+        "/tmp/second.png",
+        timestamp + 25,
+      );
+      await append("user", "Send mixed attachments", timestamp + 40);
+      await appendAggregate(
+        "legacy-mixed-media-turn",
+        `Mixed narration\n\n${mixedTailText}`,
+        "Mixed narration\n\nMixed final",
+        mixedOwnedImage,
+        "/tmp/mixed-chart.png",
+        timestamp + 45,
+      );
+      await append("user", "Show inline snapshot", timestamp + 60);
+      await append(
+        "assistant",
+        [{ type: "text", text: "Inline narration\n\nInline done" }],
+        timestamp + 65,
+        {
+          idempotencyKey: "cli-assistant:legacy-inline-turn",
+          provider: "claude-cli",
+          model: "claude-sonnet-4-6",
+          openclawDisplayContent: [
+            { type: "text", text: "Inline narration\n\nInline done" },
+            {
+              type: "image",
+              mimeType: "image/png",
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+            },
+          ],
+        },
+        "legacy-inline-turn",
+      );
+
+      await write([
+        native("u1", "user", "Render the status chart", timestamp),
+        native("seg-a", "assistant", [{ type: "text", text: "Narration A" }], timestamp + 1, "u1"),
+        native(
+          "seg-c",
+          "assistant",
+          [{ type: "text", text: "Final C\nMEDIA:/tmp/chart.png" }],
+          timestamp + 2,
+          "seg-a",
+        ),
+        native("u2", "user", "Send the follow-up chart", timestamp + 20, "seg-c"),
+        native(
+          "seg-d",
+          "assistant",
+          [{ type: "text", text: "Follow-up narration" }],
+          timestamp + 21,
+          "u2",
+        ),
+        native(
+          "seg-media-only",
+          "assistant",
+          [{ type: "text", text: "MEDIA:/tmp/second.png" }],
+          timestamp + 22,
+          "seg-d",
+        ),
+        native("u3", "user", "Send mixed attachments", timestamp + 40, "seg-media-only"),
+        native(
+          "seg-e",
+          "assistant",
+          [{ type: "text", text: "Mixed narration" }],
+          timestamp + 41,
+          "u3",
+        ),
+        native(
+          "seg-mixed-tail",
+          "assistant",
+          [{ type: "text", text: mixedTailText }],
+          timestamp + 42,
+          "seg-e",
+        ),
+        native("u4", "user", "Show inline snapshot", timestamp + 60, "seg-mixed-tail"),
+        native(
+          "seg-f",
+          "assistant",
+          [{ type: "text", text: "Inline narration" }],
+          timestamp + 61,
+          "u4",
+        ),
+        native(
+          "seg-g",
+          "assistant",
+          [{ type: "text", text: "Inline done" }],
+          timestamp + 62,
+          "seg-f",
+        ),
+      ]);
+      const nativeJsonlBefore = await fs.readFile(sourcePath, "utf8");
+
+      const assistantField = (messages: unknown[], type: "text" | "image", field: "text" | "url") =>
+        messages.flatMap((raw) => {
+          const message = raw as { role?: unknown; content?: unknown };
+          if (message.role !== "assistant" || !Array.isArray(message.content)) {
+            return [];
+          }
+          return message.content.flatMap((block) => {
+            const item = block as Record<string, unknown>;
+            return item.type === type && typeof item[field] === "string" ? [item[field]] : [];
+          });
+        });
+
+      const read = await historyReader(key);
+      const full = await read({ limit: 30 });
+      expect(assistantField(full.messages, "text", "text")).toEqual([
+        "Narration A",
+        "Final C",
+        "Follow-up narration",
+        "Mixed narration",
+        'Mixed final\nMEDIA:"https://example.com/other.png?sig=abc,"',
+        "Inline narration",
+        "Inline done",
+      ]);
+      expect(assistantField(full.messages, "image", "url")).toEqual([
+        chartImage.url,
+        secondImage.url,
+        mixedOwnedImage.url,
+      ]);
+      const historyInlineMessage = messageWithId(full, "legacy-inline-turn") as
+        | { content?: Array<{ type?: string; artifactId?: string }> }
+        | undefined;
+      expect(historyInlineMessage?.content).toEqual([
+        expect.objectContaining({
+          type: "image",
+          mimeType: "image/png",
+          artifactId: expect.stringMatching(/^artifact_transcript_image_/),
+        }),
+      ]);
+      const historyInlineArtifactId = historyInlineMessage?.content?.[0]?.artifactId;
+      expect(ids(full)).not.toContain("seg-media-only");
+      expect(JSON.stringify(full.messages)).not.toMatch(
+        /MEDIA:\/tmp\/chart\.png|MEDIA:\/tmp\/second\.png|\/tmp\/mixed-chart\.png/,
+      );
+
+      let page = await read({ limit: 2 });
+      const paged = [...page.messages];
+      while (page.hasMore) {
+        page = await read({ offset: page.nextOffset, limit: 2 });
+        paged.unshift(...page.messages);
+      }
+      expect(paged.map(readChatHistoryMessageId)).toEqual(
+        full.messages.map(readChatHistoryMessageId),
+      );
+      expect(assistantField(paged, "text", "text")).toEqual(
+        assistantField(full.messages, "text", "text"),
+      );
+      expect(assistantField(paged, "image", "url")).toEqual(
+        assistantField(full.messages, "image", "url"),
+      );
+
+      expect(messageWithId(full, "u2-reply-to-legacy")).toMatchObject({
+        __openclaw: {
+          replyToId: "legacy-image-turn",
+          replyToMessage: {
+            ok: true,
+            message: { role: "assistant", content: [chartImage] },
+          },
+        },
+      });
+
+      const getMessage = await messageReader(key);
+      expect(await getMessage("legacy-image-turn")).toMatchObject({
+        ok: true,
+        message: { role: "assistant", content: [chartImage] },
+      });
+      expect(await getMessage("legacy-mixed-media-turn")).toMatchObject({
+        ok: true,
+        message: { role: "assistant", content: [mixedOwnedImage] },
+      });
+      expect(await getMessage("legacy-inline-turn")).toMatchObject({
+        ok: true,
+        message: {
+          role: "assistant",
+          content: [
+            expect.objectContaining({
+              type: "image",
+              mimeType: "image/png",
+              artifactId: historyInlineArtifactId,
+            }),
+          ],
+        },
+      });
+      expect(await getMessage("seg-c")).toMatchObject({
+        ok: true,
+        message: { role: "assistant", content: [{ type: "text", text: "Final C" }] },
+      });
+      expect(await getMessage("seg-mixed-tail")).toMatchObject({
+        ok: true,
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: 'Mixed final\nMEDIA:"https://example.com/other.png?sig=abc,"' },
+          ],
+        },
+      });
+      expect(await getMessage("seg-media-only")).toEqual(notFound);
+
+      const stored = await readSessionMessageByIdAsync(scope, "legacy-image-turn");
+      expect(stored.found).toBe(true);
+      expect(stored.message).toMatchObject({
+        content: [{ type: "text", text: "Narration A\n\nFinal C\nMEDIA:/tmp/chart.png" }],
+        openclawDisplayContent: [{ type: "text", text: "Narration A\n\nFinal C" }, chartImage],
+      });
+      expect(await fs.readFile(sourcePath, "utf8")).toBe(nativeJsonlBefore);
+    });
+  });
+});

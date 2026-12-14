@@ -340,6 +340,264 @@ function removeMarkdownImageSpans(line: string, matches: MarkdownImageMatch[]): 
   return pieces.join("");
 }
 
+type MediaDirectiveLineItem =
+  | { kind: "media"; url: string; rawToken: string; leadingBacktickConsumed?: boolean }
+  | { kind: "rejected" | "text"; rawToken: string; leadingBacktickConsumed?: boolean };
+
+type ParsedMediaDirectiveLine = {
+  prefix: string;
+  items: MediaDirectiveLineItem[];
+  mediaUrls: string[];
+  rejectedCount: number;
+  invalidParts: string[];
+  looksLikeLocalPath: boolean;
+  foundMediaToken: boolean;
+  wholePayloadBacktickWrapped: boolean;
+};
+
+function quotePromotedBacktickToken(rawToken: string): string {
+  const inner = rawToken.slice(1, -1);
+  if (!inner.includes('"')) {
+    return `"${inner}"`;
+  }
+  if (!inner.includes("'")) {
+    return `'${inner}'`;
+  }
+  return `\`${rawToken}`;
+}
+
+function parseMediaDirectiveLine(line: string): ParsedMediaDirectiveLine | null {
+  const match = MEDIA_TOKEN_RE.exec(line);
+  if (!match) {
+    return null;
+  }
+  const prefix = /^(\s*MEDIA:\s*)/i.exec(line)?.[1] ?? "";
+  const payload = expectDefined(match[1], "parse regex capture 1");
+  const hasLeadingBacktick = line.slice(prefix.length).startsWith("`") && !payload.startsWith("`");
+  const quotedList = readQuotedMediaReferenceList(payload);
+  const stripped = unwrapQuoted(payload);
+  const unwrapped = quotedList ? undefined : stripped;
+  const payloadValue = unwrapped ?? payload;
+  const parts = quotedList ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload));
+  const lastPart = parts.at(-1);
+  const wholePayloadBacktickWrapped =
+    hasLeadingBacktick &&
+    quotedList === null &&
+    unwrapped === undefined &&
+    parts.length > 1 &&
+    !parts.slice(0, -1).some((part) => part.includes("`")) &&
+    Boolean(lastPart?.endsWith("`")) &&
+    !lastPart!.slice(0, -1).includes("`");
+  const items: MediaDirectiveLineItem[] = [];
+  const mediaUrls: string[] = [];
+  let rejectedCount = 0;
+  let foundMediaToken = false;
+  const invalidParts: string[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = expectDefined(parts[index], "media directive part");
+    const leadingBacktickConsumed =
+      unwrapped === undefined && !wholePayloadBacktickWrapped && index === 0 && hasLeadingBacktick;
+    const rawToken =
+      unwrapped !== undefined
+        ? payload.trim()
+        : wholePayloadBacktickWrapped
+          ? index === parts.length - 1
+            ? part.slice(0, -1)
+            : part
+          : leadingBacktickConsumed
+            ? `\`${part}`
+            : part;
+    const base = leadingBacktickConsumed
+      ? { rawToken, leadingBacktickConsumed: true }
+      : { rawToken };
+    const quotedPart = unwrapped === undefined ? unwrapQuoted(part) : undefined;
+    const candidate = unwrapped ?? quotedPart ?? cleanCandidate(part);
+    if (isValidMedia(candidate, { allowSpaces: true, allowBareFilename: quotedList !== null })) {
+      mediaUrls.push(candidate);
+      items.push({ kind: "media", url: candidate, ...base });
+    } else if (beginsIndependentMediaSource(candidate) || looksLikeLocalFilePath(candidate)) {
+      rejectedCount += 1;
+      foundMediaToken = true;
+      items.push({ kind: "rejected", ...base });
+    } else if (!/\s/.test(part) || !hasTraversalOrUnsupportedHomeDirPrefix(candidate)) {
+      invalidParts.push(part);
+      items.push({ kind: "text", ...base });
+    }
+  }
+
+  const trimmedPayload = (stripped ?? payload).trim();
+  const looksLikeLocalPath =
+    looksLikeLocalFilePath(trimmedPayload) || FILE_URL_PREFIX_RE.test(trimmedPayload);
+  const replaceWithWholePayload = (url: string) => {
+    mediaUrls.splice(0, mediaUrls.length, url);
+    invalidParts.length = 0;
+    items.splice(0, items.length, {
+      kind: "media",
+      url,
+      rawToken: hasLeadingBacktick ? `\`${payload}` : payload,
+    });
+  };
+  if (
+    quotedList === null &&
+    !unwrapped &&
+    mediaUrls.length === 1 &&
+    invalidParts.length > 0 &&
+    !parts.slice(1).some(beginsIndependentMediaSource) &&
+    /\s/.test(payloadValue) &&
+    looksLikeLocalPath
+  ) {
+    const fallback = cleanCandidate(payloadValue);
+    if (isValidMedia(fallback, { allowSpaces: true })) {
+      replaceWithWholePayload(fallback);
+    }
+  }
+
+  if (quotedList === null && mediaUrls.length === 0) {
+    const fallback = unwrapped ?? cleanCandidate(payloadValue);
+    if (isValidMedia(fallback, { allowSpaces: true, allowBareFilename: true })) {
+      replaceWithWholePayload(fallback);
+    }
+  }
+
+  if (mediaUrls.length > 0 || looksLikeLocalPath || rejectedCount > 0) {
+    foundMediaToken = true;
+  }
+
+  return {
+    prefix,
+    items,
+    mediaUrls,
+    rejectedCount,
+    invalidParts,
+    looksLikeLocalPath,
+    foundMediaToken,
+    wholePayloadBacktickWrapped,
+  };
+}
+
+export function stripMatchingMediaDirectives(
+  raw: string,
+  shouldStrip: (url: string) => boolean,
+): { text: string; stripped: boolean } {
+  if (!/media:/i.test(raw)) {
+    return { text: raw, stripped: false };
+  }
+  const codeBlocks = findCodeRegions(raw).filter((region) => region.block);
+  const lines = raw.split(/(\r\n|\r|\n)/);
+  const entries: Array<{ text: string; sep: string; dropped: boolean }> = [];
+  let lineOffset = 0;
+  let codeBlockIndex = 0;
+  let stripped = false;
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 2) {
+    const line = expectDefined(lines[lineIndex], "media output line");
+    const sep = lines[lineIndex + 1] ?? "";
+    const lineEnd = lineOffset + line.length;
+    let codeBlock = codeBlocks[codeBlockIndex];
+    while (codeBlock && lineOffset >= codeBlock.end) {
+      codeBlockIndex += 1;
+      codeBlock = codeBlocks[codeBlockIndex];
+    }
+    const inCodeBlock = Boolean(codeBlock && lineEnd > codeBlock.start);
+    lineOffset += line.length + sep.length;
+
+    if (inCodeBlock || !/^\s*MEDIA:/i.test(line)) {
+      entries.push({ text: line, sep, dropped: false });
+      continue;
+    }
+    const parsedLine = parseMediaDirectiveLine(line);
+    if (!parsedLine || !parsedLine.mediaUrls.some(shouldStrip)) {
+      entries.push({ text: line, sep, dropped: false });
+      continue;
+    }
+    stripped = true;
+    const survivingItems = parsedLine.items.filter(
+      (item) => item.kind !== "media" || !shouldStrip(item.url),
+    );
+    const survivingMediaAndRejected = survivingItems.filter((item) => item.kind !== "text");
+    const survivingText = survivingItems
+      .filter((item) => item.kind === "text")
+      .map((item) => item.rawToken)
+      .join(" ")
+      .trim();
+    if (survivingMediaAndRejected.length > 0) {
+      const joinedMedia = survivingMediaAndRejected
+        .map((item, index) =>
+          index === 0 &&
+          !item.leadingBacktickConsumed &&
+          item.rawToken.length >= 2 &&
+          item.rawToken.startsWith("`") &&
+          item.rawToken.endsWith("`")
+            ? quotePromotedBacktickToken(item.rawToken)
+            : item.rawToken,
+        )
+        .join(" ");
+      const mediaLine = parsedLine.wholePayloadBacktickWrapped
+        ? `${parsedLine.prefix}\`${joinedMedia}\``
+        : `${parsedLine.prefix}${joinedMedia}`;
+      if (survivingText) {
+        entries.push({
+          text: mediaLine,
+          sep: sep || (raw.includes("\r\n") ? "\r\n" : "\n"),
+          dropped: false,
+        });
+        entries.push({ text: survivingText, sep, dropped: false });
+      } else {
+        entries.push({ text: mediaLine, sep, dropped: false });
+      }
+      continue;
+    }
+    entries.push(
+      survivingText
+        ? { text: survivingText, sep, dropped: false }
+        : { text: "", sep, dropped: true },
+    );
+  }
+
+  if (!stripped) {
+    return { text: raw, stripped: false };
+  }
+
+  const firstContent = entries.findIndex((entry) => !entry.dropped && entry.text.trim().length > 0);
+  if (firstContent === -1) {
+    return { text: "", stripped: true };
+  }
+  let lastContent = entries.length - 1;
+  while (
+    lastContent > firstContent &&
+    (entries[lastContent]!.dropped || !entries[lastContent]!.text.trim())
+  ) {
+    lastContent -= 1;
+  }
+
+  const droppedLeading = entries.slice(0, firstContent).some((entry) => entry.dropped);
+  const droppedTrailing = entries.slice(lastContent + 1).some((entry) => entry.dropped);
+  const firstKept = droppedLeading ? firstContent : 0;
+  const lastKept = droppedTrailing ? lastContent : entries.length - 1;
+
+  const pieces: string[] = [];
+  let skippedDropped = false;
+  let lastKeptWasBlank = false;
+  for (let index = firstKept; index <= lastKept; index += 1) {
+    const entry = entries[index]!;
+    if (entry.dropped) {
+      skippedDropped = true;
+      continue;
+    }
+    const isBlank = entry.text.trim().length === 0;
+    if (skippedDropped && lastKeptWasBlank && isBlank) {
+      continue;
+    }
+    skippedDropped = false;
+    lastKeptWasBlank = isBlank;
+    pieces.push(entry.text);
+    if (index < lastKept || !droppedTrailing) {
+      pieces.push(entry.sep);
+    }
+  }
+  return { text: pieces.join(""), stripped: true };
+}
+
 export function splitMediaOutput(
   raw: string,
   options: {
@@ -556,72 +814,27 @@ export function splitMediaOutput(
       continue;
     }
 
-    const match = MEDIA_TOKEN_RE.exec(line);
-    if (!match) {
+    const parsedLine = parseMediaDirectiveLine(line);
+    if (!parsedLine) {
       keepLine(line);
       pushTextSegment(line);
       lineOffset += line.length + lineSeparator.length;
       continue;
     }
 
-    const payload = expectDefined(match[1], "parse regex capture 1");
-    const quotedList = readQuotedMediaReferenceList(payload);
-    const stripped = unwrapQuoted(payload);
-    const unwrapped = quotedList ? undefined : stripped;
-    const payloadValue = unwrapped ?? payload;
-    const parts = quotedList ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload));
-    const mediaStartIndex = media.length;
-    const rejectedBefore = rejectedMediaCount;
-    const invalidParts: string[] = [];
-    for (const part of parts) {
-      const quotedPart = unwrapped === undefined ? unwrapQuoted(part) : undefined;
-      const candidate = unwrapped ?? quotedPart ?? cleanCandidate(part);
-      if (isValidMedia(candidate, { allowSpaces: true, allowBareFilename: quotedList !== null })) {
-        media.push(candidate);
-      } else if (beginsIndependentMediaSource(candidate) || looksLikeLocalFilePath(candidate)) {
-        rejectedMediaCount += 1;
-        foundMediaToken = true;
-      } else if (!/\s/.test(part) || !hasTraversalOrUnsupportedHomeDirPrefix(candidate)) {
-        invalidParts.push(part);
-      }
-    }
-
-    const trimmedPayload = (stripped ?? payload).trim();
-    const looksLikeLocalPath =
-      looksLikeLocalFilePath(trimmedPayload) || FILE_URL_PREFIX_RE.test(trimmedPayload);
-    if (
-      quotedList === null &&
-      !unwrapped &&
-      media.length - mediaStartIndex === 1 &&
-      invalidParts.length > 0 &&
-      !parts.slice(1).some(beginsIndependentMediaSource) &&
-      /\s/.test(payloadValue) &&
-      looksLikeLocalPath
-    ) {
-      const fallback = cleanCandidate(payloadValue);
-      if (isValidMedia(fallback, { allowSpaces: true })) {
-        media.splice(mediaStartIndex, media.length - mediaStartIndex, fallback);
-        invalidParts.length = 0;
-      }
-    }
-
-    if (quotedList === null && media.length === mediaStartIndex) {
-      const fallback = unwrapped ?? cleanCandidate(payloadValue);
-      if (isValidMedia(fallback, { allowSpaces: true, allowBareFilename: true })) {
-        media.push(fallback);
-        invalidParts.length = 0;
-      }
+    rejectedMediaCount += parsedLine.rejectedCount;
+    if (parsedLine.foundMediaToken) {
+      foundMediaToken = true;
     }
 
     let cleanedLine: string;
-    if (media.length > mediaStartIndex) {
-      foundMediaToken = true;
-      for (const url of media.slice(mediaStartIndex)) {
+    if (parsedLine.mediaUrls.length > 0) {
+      for (const url of parsedLine.mediaUrls) {
+        media.push(url);
         segments.push({ type: "media", url });
       }
-      cleanedLine = cleanLineText(invalidParts.join(" "));
-    } else if (looksLikeLocalPath || rejectedMediaCount > rejectedBefore) {
-      foundMediaToken = true;
+      cleanedLine = cleanLineText(parsedLine.invalidParts.join(" "));
+    } else if (parsedLine.looksLikeLocalPath || parsedLine.rejectedCount > 0) {
       cleanedLine = "";
     } else {
       cleanedLine = cleanLineText(line);

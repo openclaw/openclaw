@@ -1,16 +1,64 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readStringValue,
+} from "@openclaw/normalization-core/string-coerce";
 import { isToolResultBlock } from "../chat/tool-content.js";
+import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import { normalizeMediaReferenceForComparison } from "../media/media-reference-comparison.js";
+import { splitMediaOutput, stripMatchingMediaDirectives } from "../media/parse-output.js";
+import { splitMediaFromOutput } from "../media/parse.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import {
   hasAssistantDisplayableNonTextContent,
   hasTranscriptMediaFacts,
+  isAssistantTextContentType,
 } from "./chat-display-projection.helpers.js";
-import { DEDUPE_TIMESTAMP_WINDOW_MS } from "./cli-session-history-index-policy.js";
+import { sanitizeChatHistoryContentBlock } from "./chat-display-projection.sanitize.js";
+import {
+  DEDUPE_TIMESTAMP_WINDOW_MS,
+  extractRawRecordText,
+  normalizeComparableHistoryText,
+} from "./cli-session-history-index-policy.js";
+import { projectTranscriptImageArtifacts } from "./transcript-image-artifacts.js";
 
 const CLI_ASSISTANT_IDEMPOTENCY_PREFIX = "cli-assistant:";
+const MEDIA_DIRECTIVE_LINE_RE = /(?:^|[\r\n])\s*MEDIA:/iu;
+const MANAGED_OUTGOING_MEDIA_PATH_PREFIX = "/api/chat/media/outgoing/";
 
-type CliAssistantSegment = { text: string };
+export type CliAssistantAggregatePlan =
+  | { mode: "drop" }
+  | {
+      mode: "reconcile";
+      stripText: boolean;
+      ownedMediaKeys: readonly string[];
+    };
+
+type CoveredCliAggregate = {
+  id: number;
+  text: string;
+  plan: CliAssistantAggregatePlan;
+};
+
+type CoveredCliSegment = {
+  id: number;
+  text: string;
+  payload?: string | null;
+};
+
+type CoveredCliAggregateResolution = {
+  droppedAggregateIds: number[];
+  stripAggregateTextIds: number[];
+  droppedImportRefs: number[];
+  updatedImportPayloads: Map<number, string>;
+};
+
+type RewrittenSegmentEntry = {
+  text: string;
+  strippedMedia: boolean;
+  empty: boolean;
+  message?: unknown;
+};
 
 type LocalTurn = {
   order: number;
@@ -58,56 +106,424 @@ function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
   };
 }
 
-export function isCliAssistantAggregateMessage(
-  message: unknown,
-  role: string | undefined,
-): boolean {
+export function isCliAssistantAggregateMessage(message: unknown, role?: string): boolean {
   const record = asOptionalRecord(message);
+  const resolvedRole = role ?? normalizeOptionalString(record?.role);
   const key =
     normalizeOptionalString(record?.idempotencyKey) ??
     normalizeOptionalString(asOptionalRecord(record?.["__openclaw"])?.idempotencyKey);
-  return role === "assistant" && key?.startsWith(CLI_ASSISTANT_IDEMPOTENCY_PREFIX) === true;
+  return resolvedRole === "assistant" && key?.startsWith(CLI_ASSISTANT_IDEMPOTENCY_PREFIX) === true;
 }
 
-export function cliAssistantAggregateOwnsCanonicalAttachments(message: unknown): boolean {
-  const record = asOptionalRecord(message);
-  if (!record) {
+function extractAssistantDisplayBlockText(blocks: readonly unknown[]): string {
+  const parts: string[] = [];
+  for (const block of blocks) {
+    const item = asOptionalRecord(block);
+    if (!item || !isAssistantTextContentType(item.type)) {
+      continue;
+    }
+    const text = readStringValue(item.text);
+    if (text !== undefined) {
+      parts.push(text);
+    }
+  }
+  return parts.join("\n");
+}
+
+function collectAssistantMediaDirectiveKeys(text: string): Set<string> {
+  const keys = new Set<string>();
+  if (!MEDIA_DIRECTIVE_LINE_RE.test(text)) {
+    return keys;
+  }
+  const parsed = splitMediaOutput(text, { extractAudioDirectives: false });
+  for (const url of parsed.mediaUrls ?? []) {
+    const key = normalizeMediaReferenceForComparison(url);
+    if (key) {
+      keys.add(key);
+    }
+  }
+  return keys;
+}
+
+function isManagedOutgoingMediaReference(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) {
     return false;
   }
-  if (hasAssistantDisplayableNonTextContent(record)) {
+  if (trimmed.startsWith(MANAGED_OUTGOING_MEDIA_PATH_PREFIX)) {
     return true;
   }
-  const display = record[ASSISTANT_DISPLAY_CONTENT_FIELD];
-  if (Array.isArray(display) && hasAssistantDisplayableNonTextContent({ content: display })) {
-    return true;
+  try {
+    return new URL(trimmed, "http://localhost").pathname.startsWith(
+      MANAGED_OUTGOING_MEDIA_PATH_PREFIX,
+    );
+  } catch {
+    return false;
   }
-  if (hasTranscriptMediaFacts(record)) {
-    return true;
+}
+
+function directMediaKey(candidate: unknown): string | undefined {
+  if (
+    typeof candidate !== "string" ||
+    candidate.trim().length === 0 ||
+    isManagedOutgoingMediaReference(candidate)
+  ) {
+    return undefined;
   }
-  const mediaUrls = asOptionalRecord(record.openclawDelivery)?.mediaUrls;
-  return (
-    Array.isArray(mediaUrls) &&
-    mediaUrls.some((url) => typeof url === "string" && url.trim().length > 0)
+  return normalizeMediaReferenceForComparison(candidate);
+}
+
+function savedMediaUrl(item: Record<string, unknown>): string | undefined {
+  const url = normalizeOptionalString(item.url);
+  const source = asOptionalRecord(item.source);
+  switch (item.type) {
+    case "image":
+      return url ?? (item.omitted === true ? undefined : normalizeOptionalString(source?.url));
+    case "image_url":
+      return normalizeOptionalString(asOptionalRecord(item.image_url)?.url);
+    case "input_image":
+      return (
+        normalizeOptionalString(item.image_url) ??
+        normalizeOptionalString(asOptionalRecord(item.image_url)?.url)
+      );
+    case "attachment":
+      return normalizeOptionalString(asOptionalRecord(item.attachment)?.url);
+    case "audio":
+      return url ?? (source?.type === "url" ? normalizeOptionalString(source.url) : undefined);
+    case "video":
+      return url;
+    default:
+      return undefined;
+  }
+}
+
+function stripOwnedMediaDirectivesFromText(
+  text: string,
+  ownedMediaKeys: ReadonlySet<string>,
+): { text: string; stripped: boolean } {
+  if (ownedMediaKeys.size === 0 || !MEDIA_DIRECTIVE_LINE_RE.test(text)) {
+    return { text, stripped: false };
+  }
+  return stripMatchingMediaDirectives(text, (url) =>
+    ownedMediaKeys.has(normalizeMediaReferenceForComparison(url)),
   );
+}
+
+export function inspectCliAssistantAggregate(
+  message: unknown,
+): CliAssistantAggregatePlan | undefined {
+  const record = asOptionalRecord(message);
+  if (!record) {
+    return undefined;
+  }
+  const display = Array.isArray(record[ASSISTANT_DISPLAY_CONTENT_FIELD])
+    ? (record[ASSISTANT_DISPLAY_CONTENT_FIELD] as readonly unknown[])
+    : undefined;
+  const hasContentNonText = hasAssistantDisplayableNonTextContent(record);
+  const hasDisplayNonText = display
+    ? hasAssistantDisplayableNonTextContent({ content: display })
+    : false;
+  const hasDisplayBlock = display ? hasDisplayNonText : hasContentNonText;
+  const hasMediaFacts = hasTranscriptMediaFacts(record);
+  const rawDeliveryUrls = asOptionalRecord(record.openclawDelivery)?.mediaUrls;
+  const deliveryMediaUrls = Array.isArray(rawDeliveryUrls)
+    ? rawDeliveryUrls.filter(
+        (url): url is string => typeof url === "string" && url.trim().length > 0,
+      )
+    : [];
+  if (
+    !hasContentNonText &&
+    !hasDisplayNonText &&
+    !hasMediaFacts &&
+    deliveryMediaUrls.length === 0
+  ) {
+    return { mode: "drop" };
+  }
+
+  const rawContentText = extractRawRecordText(record);
+  if (!hasDisplayBlock) {
+    if (hasMediaFacts) {
+      return undefined;
+    }
+    const contentMediaKeys = collectAssistantMediaDirectiveKeys(rawContentText);
+    const deliveryKeys = deliveryMediaUrls
+      .map(normalizeMediaReferenceForComparison)
+      .filter((key) => key.length > 0);
+    return deliveryKeys.length > 0 && deliveryKeys.every((key) => contentMediaKeys.has(key))
+      ? { mode: "drop" }
+      : undefined;
+  }
+
+  const displayText = display ? extractAssistantDisplayBlockText(display) : undefined;
+  const displayMediaKeys = displayText
+    ? collectAssistantMediaDirectiveKeys(displayText)
+    : new Set<string>();
+  const directBlockKeys = new Set<string>();
+  let opaqueSavedMediaBlocks = 0;
+  const mediaBlocks =
+    display ?? (Array.isArray(record.content) ? (record.content as readonly unknown[]) : undefined);
+  for (const block of mediaBlocks ?? []) {
+    const item = asOptionalRecord(block);
+    if (!item) {
+      continue;
+    }
+    const url = savedMediaUrl(item);
+    if (item.type === "attachment_error" && asOptionalRecord(item.attachment)) {
+      opaqueSavedMediaBlocks += 1;
+      continue;
+    }
+    if (!url || displayMediaKeys.has(url)) {
+      continue;
+    }
+    const visible = asOptionalRecord(sanitizeChatHistoryContentBlock(item).block);
+    if (!visible || savedMediaUrl(visible) !== url) {
+      continue;
+    }
+    if (url.startsWith(MANAGED_OUTGOING_MEDIA_PATH_PREFIX)) {
+      opaqueSavedMediaBlocks += 1;
+    } else {
+      directBlockKeys.add(url);
+    }
+  }
+  const ownedMediaKeySet = new Set<string>(directBlockKeys);
+  let remainingOpaqueSlots = opaqueSavedMediaBlocks;
+  if (hasMediaFacts) {
+    const factKeys = new Set<string>();
+    let unmatchedFactCount = 0;
+    for (const fact of (readPersistedMediaFacts(record) ?? []).filter(isMeaningfulMediaFact)) {
+      const newKeys = [fact.url, fact.path]
+        .map(directMediaKey)
+        .filter(
+          (key): key is string =>
+            key !== undefined && !displayMediaKeys.has(key) && !directBlockKeys.has(key),
+        );
+      if (newKeys.length > 0) {
+        unmatchedFactCount += 1;
+        for (const key of newKeys) {
+          factKeys.add(key);
+        }
+      }
+    }
+    if (unmatchedFactCount > 0 && unmatchedFactCount <= remainingOpaqueSlots) {
+      for (const key of factKeys) {
+        ownedMediaKeySet.add(key);
+      }
+      remainingOpaqueSlots -= unmatchedFactCount;
+    }
+  }
+  const unmatchedDeliveryKeys = new Set<string>();
+  for (const url of deliveryMediaUrls) {
+    const key = directMediaKey(url);
+    if (key && !displayMediaKeys.has(key) && !ownedMediaKeySet.has(key)) {
+      unmatchedDeliveryKeys.add(key);
+    }
+  }
+  if (unmatchedDeliveryKeys.size > 0 && unmatchedDeliveryKeys.size <= remainingOpaqueSlots) {
+    for (const key of unmatchedDeliveryKeys) {
+      ownedMediaKeySet.add(key);
+    }
+  }
+  const ownedMediaKeys = [...ownedMediaKeySet];
+
+  let stripText = false;
+  if (displayText !== undefined) {
+    const normalizedDisplay = normalizeComparableHistoryText(displayText);
+    if (normalizedDisplay) {
+      stripText =
+        normalizedDisplay === normalizeComparableHistoryText(rawContentText) ||
+        (ownedMediaKeySet.size > 0 &&
+          normalizedDisplay ===
+            normalizeComparableHistoryText(
+              stripOwnedMediaDirectivesFromText(rawContentText, ownedMediaKeySet).text,
+            )) ||
+        normalizedDisplay ===
+          normalizeComparableHistoryText(
+            splitMediaFromOutput(rawContentText, { extractAudioDirectives: false }).text,
+          );
+    }
+  } else {
+    stripText = rawContentText.length > 0;
+  }
+
+  if (!stripText && ownedMediaKeys.length === 0) {
+    return undefined;
+  }
+  return { mode: "reconcile", stripText, ownedMediaKeys };
+}
+
+export function stripCoveredAggregateTextForDisplay(message: unknown): unknown {
+  const projected = projectTranscriptImageArtifacts(
+    message,
+    (image) => sanitizeChatHistoryContentBlock(image).block,
+  );
+  const record = asOptionalRecord(projected);
+  if (!record || record.role !== "assistant") {
+    return message;
+  }
+  const field = Array.isArray(record[ASSISTANT_DISPLAY_CONTENT_FIELD])
+    ? ASSISTANT_DISPLAY_CONTENT_FIELD
+    : "content";
+  const current = record[field];
+  let nextFieldValue: unknown = current;
+  let changed = false;
+  if (typeof current === "string") {
+    if (current.length > 0) {
+      nextFieldValue = [];
+      changed = true;
+    }
+  } else if (Array.isArray(current)) {
+    const filtered = current.filter((block) => {
+      const item = asOptionalRecord(block);
+      return !(item && isAssistantTextContentType(item.type));
+    });
+    if (filtered.length !== current.length) {
+      nextFieldValue = filtered;
+      changed = true;
+    }
+  }
+  const hasTopLevelText = typeof record.text === "string" && record.text.length > 0;
+  if (!changed && !hasTopLevelText) {
+    return message;
+  }
+  const next: Record<string, unknown> = {
+    ...record,
+    ...(changed ? { [field]: nextFieldValue } : {}),
+  };
+  if (hasTopLevelText) {
+    delete next.text;
+  }
+  return next;
+}
+
+function stripOwnedMediaDirectivesFromImportedMessage(
+  message: unknown,
+  ownedMediaKeys: ReadonlySet<string>,
+): { message: unknown; changed: boolean; empty: boolean } {
+  const record = asOptionalRecord(message);
+  if (!record || ownedMediaKeys.size === 0) {
+    return { message, changed: false, empty: false };
+  }
+  const stripField = (value: string): string | undefined => {
+    const stripped = stripOwnedMediaDirectivesFromText(value, ownedMediaKeys);
+    if (!stripped.stripped) {
+      return undefined;
+    }
+    return normalizeComparableHistoryText(stripped.text).length > 0 ? stripped.text : "";
+  };
+  let changed = false;
+  let nextText = record.text;
+  if (typeof record.text === "string") {
+    const stripped = stripField(record.text);
+    if (stripped !== undefined) {
+      nextText = stripped;
+      changed = true;
+    }
+  }
+  let nextContent = record.content;
+  if (typeof record.content === "string") {
+    const stripped = stripField(record.content);
+    if (stripped !== undefined) {
+      nextContent = stripped;
+      changed = true;
+    }
+  } else if (Array.isArray(record.content)) {
+    let blocksChanged = false;
+    const filtered: unknown[] = [];
+    for (const block of record.content) {
+      const item = asOptionalRecord(block);
+      if (item && isAssistantTextContentType(item.type) && typeof item.text === "string") {
+        const stripped = stripField(item.text);
+        if (stripped !== undefined) {
+          blocksChanged = true;
+          if (stripped.length > 0) {
+            filtered.push({ ...item, text: stripped });
+          }
+          continue;
+        }
+      }
+      filtered.push(block);
+    }
+    if (blocksChanged) {
+      nextContent = filtered;
+      changed = true;
+    }
+  }
+  if (!changed) {
+    return { message, changed: false, empty: false };
+  }
+  const hasVisibleContent =
+    typeof nextContent === "string"
+      ? normalizeComparableHistoryText(nextContent).length > 0
+      : Array.isArray(nextContent) &&
+        nextContent.some((block) => {
+          const item = asOptionalRecord(block);
+          return !(
+            item &&
+            isAssistantTextContentType(item.type) &&
+            typeof item.text === "string" &&
+            normalizeComparableHistoryText(item.text).length === 0
+          );
+        });
+  const hasVisibleText =
+    typeof nextText === "string" && normalizeComparableHistoryText(nextText).length > 0;
+  const next: Record<string, unknown> = {
+    ...record,
+    ...(nextContent !== record.content ? { content: nextContent } : {}),
+  };
+  if (nextText !== record.text) {
+    if (typeof nextText === "string" && nextText.trim().length > 0) {
+      next.text = nextText;
+    } else {
+      delete next.text;
+    }
+  }
+  return { message: next, changed: true, empty: !hasVisibleContent && !hasVisibleText };
 }
 
 function findCoveringSegmentRun(
   aggregateText: string,
-  segments: readonly CliAssistantSegment[],
-  consumed: Set<CliAssistantSegment>,
-): CliAssistantSegment[] | undefined {
+  segments: readonly CoveredCliSegment[],
+  consumed: ReadonlySet<CoveredCliSegment>,
+  readEntry?: (segment: CoveredCliSegment) => RewrittenSegmentEntry,
+): CoveredCliSegment[] | undefined {
+  const entries = readEntry
+    ? segments.map((segment) => (consumed.has(segment) ? undefined : readEntry(segment)))
+    : undefined;
   for (let start = 0; start < segments.length; start += 1) {
     let acc = "";
+    let sawStrippedMedia = false;
     for (let end = start; end < segments.length; end += 1) {
       const segment = segments[end];
       if (!segment || consumed.has(segment)) {
         break;
       }
-      acc = acc ? `${acc} ${segment.text}` : segment.text;
-      if (acc === aggregateText) {
-        return segments.slice(start, end + 1);
+      const entry = entries?.[end];
+      const text = entry ? entry.text : segment.text;
+      acc = acc && text ? `${acc} ${text}` : acc || text;
+      if (entry) {
+        sawStrippedMedia ||= entry.strippedMedia;
       }
-      if (acc.length >= aggregateText.length) {
+      if (acc === aggregateText && (!entries || sawStrippedMedia)) {
+        let last = end;
+        if (entries) {
+          while (last + 1 < segments.length) {
+            const nextSegment = segments[last + 1];
+            const nextEntry = entries[last + 1];
+            if (
+              !nextSegment ||
+              !nextEntry ||
+              consumed.has(nextSegment) ||
+              nextEntry.text !== "" ||
+              !nextEntry.strippedMedia
+            ) {
+              break;
+            }
+            last += 1;
+          }
+        }
+        return segments.slice(start, last + 1);
+      }
+      if (entries ? acc.length > aggregateText.length : acc.length >= aggregateText.length) {
         break;
       }
     }
@@ -249,25 +665,108 @@ type ImportedCoverageNote = {
   hasText?: boolean;
 };
 
-export function droppedCoveredAggregateIds(params: {
-  aggregates: ReadonlyArray<{ id: number; text: string }>;
-  segments: ReadonlyArray<CliAssistantSegment>;
-}): number[] {
+export function resolveCoveredCliAggregates(params: {
+  aggregates: ReadonlyArray<CoveredCliAggregate>;
+  segments: ReadonlyArray<CoveredCliSegment>;
+}): CoveredCliAggregateResolution {
+  const droppedAggregateIds: number[] = [];
+  const stripAggregateTextIds: number[] = [];
+  const droppedImportRefs: number[] = [];
+  const updatedImportPayloads = new Map<number, string>();
   if (params.aggregates.length === 0 || params.segments.length === 0) {
-    return [];
+    return {
+      droppedAggregateIds,
+      stripAggregateTextIds,
+      droppedImportRefs,
+      updatedImportPayloads,
+    };
   }
-  const consumed = new Set<CliAssistantSegment>();
-  const dropped: number[] = [];
+  const parsedPayloads = new Map<number, unknown>();
+  const readParsedPayload = (segment: CoveredCliSegment): unknown => {
+    if (!segment.payload || !/media:/i.test(segment.text)) {
+      return undefined;
+    }
+    if (!parsedPayloads.has(segment.id)) {
+      parsedPayloads.set(segment.id, JSON.parse(segment.payload));
+    }
+    return parsedPayloads.get(segment.id);
+  };
+  const consumed = new Set<CoveredCliSegment>();
   for (const aggregate of params.aggregates) {
-    const run = findCoveringSegmentRun(aggregate.text, params.segments, consumed);
-    if (run) {
-      for (const segment of run) {
-        consumed.add(segment);
+    let run = findCoveringSegmentRun(aggregate.text, params.segments, consumed);
+    let rewriteSegment: ((segment: CoveredCliSegment) => RewrittenSegmentEntry) | undefined;
+    if (aggregate.plan.mode === "reconcile" && aggregate.plan.ownedMediaKeys.length > 0) {
+      const ownedMediaKeys = new Set(aggregate.plan.ownedMediaKeys);
+      const cache = new Map<number, RewrittenSegmentEntry>();
+      rewriteSegment = (segment: CoveredCliSegment): RewrittenSegmentEntry => {
+        const existing = cache.get(segment.id);
+        if (existing) {
+          return existing;
+        }
+        const parsed = readParsedPayload(segment);
+        if (parsed === undefined) {
+          const entry: RewrittenSegmentEntry = {
+            text: segment.text,
+            strippedMedia: false,
+            empty: false,
+          };
+          cache.set(segment.id, entry);
+          return entry;
+        }
+        const result = stripOwnedMediaDirectivesFromImportedMessage(parsed, ownedMediaKeys);
+        const entry: RewrittenSegmentEntry = result.changed
+          ? {
+              text: result.empty
+                ? ""
+                : normalizeComparableHistoryText(
+                    extractRawRecordText(asOptionalRecord(result.message) ?? {}),
+                  ),
+              strippedMedia: true,
+              empty: result.empty,
+              message: result.message,
+            }
+          : { text: segment.text, strippedMedia: false, empty: false };
+        cache.set(segment.id, entry);
+        return entry;
+      };
+      if (!run || !run.some((segment) => rewriteSegment!(segment).strippedMedia)) {
+        run =
+          findCoveringSegmentRun(aggregate.text, params.segments, consumed, rewriteSegment) ?? run;
       }
-      dropped.push(aggregate.id);
+    }
+    if (!run) {
+      continue;
+    }
+    for (const segment of run) {
+      consumed.add(segment);
+    }
+    if (aggregate.plan.mode === "drop") {
+      droppedAggregateIds.push(aggregate.id);
+      continue;
+    }
+    if (aggregate.plan.stripText) {
+      stripAggregateTextIds.push(aggregate.id);
+    }
+    if (rewriteSegment) {
+      for (const segment of run) {
+        const entry = rewriteSegment(segment);
+        if (!entry.strippedMedia) {
+          continue;
+        }
+        if (entry.empty) {
+          droppedImportRefs.push(segment.id);
+        } else if (entry.message !== undefined) {
+          updatedImportPayloads.set(segment.id, JSON.stringify(entry.message));
+        }
+      }
     }
   }
-  return dropped;
+  return {
+    droppedAggregateIds,
+    stripAggregateTextIds,
+    droppedImportRefs,
+    updatedImportPayloads,
+  };
 }
 
 export function createCliAssistantCoverage(): {
