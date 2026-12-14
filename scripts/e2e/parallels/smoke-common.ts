@@ -322,12 +322,7 @@ if [ "$agent_ok" != true ]; then
 fi`;
 }
 
-export const POSIX_GATEWAY_PID_FILE = "/tmp/openclaw-parallels-gateway.pid";
-
-export function posixStopGatewayScript(
-  managedCommand?: string,
-  pidFile = POSIX_GATEWAY_PID_FILE,
-): string {
+export function posixStopGatewayScript(managedCommand?: string): string {
   const stop = managedCommand
     ? `gateway_stop_args=(gateway stop)
 if ${managedCommand} gateway stop --help | grep -Eq '^[[:space:]]+--force([[:space:]]|$)'; then
@@ -336,21 +331,14 @@ fi
 ${managedCommand} "\${gateway_stop_args[@]}"`
     : "pkill -f '^openclaw-gateway([[:space:]]|$)' || [ \"$?\" -eq 1 ]";
   return `${stop}
-launched_gateway_pid="$(cat ${shellQuote(pidFile)} 2>/dev/null || true)"
-if [ -n "$launched_gateway_pid" ]; then
-  kill "$launched_gateway_pid" 2>/dev/null || true
-  wait "$launched_gateway_pid" 2>/dev/null || true
-fi
 gateway_stop_deadline=$((SECONDS + 30))
-while pgrep -f '^openclaw-gateway([[:space:]]|$)' >/dev/null ||
-  { [ -n "$launched_gateway_pid" ] && kill -0 "$launched_gateway_pid" 2>/dev/null; }; do
+while pgrep -f '^openclaw-gateway([[:space:]]|$)' >/dev/null; do
   if [ "$SECONDS" -ge "$gateway_stop_deadline" ]; then
     echo "gateway did not release state ownership before the local agent turn" >&2
     exit 1
   fi
   sleep 1
-done
-rm -f ${shellQuote(pidFile)}`;
+done`;
 }
 
 export async function startSmokeArtifactServer(input: {

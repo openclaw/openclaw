@@ -43,7 +43,6 @@ import {
   packAndServeSmokeArtifact,
   printSmokeTargetSummary,
   posixAgentTurnScript,
-  POSIX_GATEWAY_PID_FILE,
   posixStopGatewayScript,
   posixRefOnboardArgs,
   parseSmokeCliArgs,
@@ -446,8 +445,7 @@ setsid sh -lc ` +
             this.auth.apiKeyValue,
           )} openclaw gateway run --bind loopback --port 18789 --force >/tmp/openclaw-parallels-linux-gateway.log 2>&1`,
         ) +
-        ` >/dev/null 2>&1 < /dev/null &
-echo $! >${POSIX_GATEWAY_PID_FILE}`,
+        String.raw` >/dev/null 2>&1 < /dev/null &`,
     );
     const deadline = Date.now() + 240_000;
     while (Date.now() < deadline) {

@@ -8,7 +8,6 @@ import {
   installSmokeRuntimeCompanions,
   SmokeRunController,
   type SmokeCliOptions,
-  posixStopGatewayScript,
 } from "../../scripts/e2e/parallels/smoke-common.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -158,30 +157,4 @@ ${script}`,
     bootstrap,
   });
   expect(bootstrap).toHaveBeenCalledTimes(needsBootstrap ? 1 : 0);
-});
-
-it.skipIf(process.platform === "win32")("stops only the Gateway that the lane launched", () => {
-  const pidFile = path.join(tempDirs.make("parallels-gateway-pid-"), "gateway.pid");
-  const output = execFileSync(
-    "bash",
-    [
-      "-c",
-      `set -euo pipefail
-pkill() { return 1; }
-pgrep() { return 1; }
-sleep 30 &
-echo $! >${shellQuote(pidFile)}
-launched=$!
-sleep 30 &
-bystander=$!
-${posixStopGatewayScript(undefined, pidFile)}
-kill -0 "$launched" 2>/dev/null && echo "launched alive" || echo "launched stopped"
-kill -0 "$bystander" 2>/dev/null && echo "bystander alive" || echo "bystander stopped"
-kill "$bystander"`,
-    ],
-    { encoding: "utf8" },
-  );
-
-  expect(output).toBe("launched stopped\nbystander alive\n");
-  expect(existsSync(pidFile)).toBe(false);
 });

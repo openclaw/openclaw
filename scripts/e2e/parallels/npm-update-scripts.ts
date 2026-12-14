@@ -17,11 +17,7 @@ import {
   modelProviderConfigBatchJson,
   resolveParallelsModelTimeoutSeconds,
 } from "./provider-auth.ts";
-import {
-  POSIX_GATEWAY_PID_FILE,
-  posixAgentTurnScript,
-  posixStopGatewayScript,
-} from "./smoke-common.ts";
+import { posixAgentTurnScript, posixStopGatewayScript } from "./smoke-common.ts";
 import type { Platform, ProviderAuth } from "./types.ts";
 
 interface NpmUpdateScriptInput {
@@ -329,7 +325,6 @@ ${posixUpdateAndVerifyScript(
   trap '' HUP
   with_provider_api_key /usr/bin/env OPENCLAW_HOME="$HOME" OPENCLAW_STATE_DIR="$HOME/.openclaw" OPENCLAW_CONFIG_PATH="$HOME/.openclaw/openclaw.json" "$OPENCLAW_BIN" gateway run --bind loopback --port 18789 --force >>"$gateway_log" 2>&1 </dev/null &
   gateway_pid=$!
-  echo "$gateway_pid" >${POSIX_GATEWAY_PID_FILE}
   sleep 1`,
 )}`;
 }
@@ -455,8 +450,7 @@ ${posixUpdateAndVerifyScript(
   with_provider_api_key setsid sh -lc ${shellQuote(
     "exec env OPENCLAW_HOME=/root OPENCLAW_STATE_DIR=/root/.openclaw OPENCLAW_CONFIG_PATH=/root/.openclaw/openclaw.json OPENCLAW_DISABLE_BONJOUR=1 OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --bind loopback --port 18789 --force >>/tmp/openclaw-parallels-linux-gateway.log 2>&1",
   )} >/dev/null 2>&1 < /dev/null &
-  gateway_pid=$!
-  echo "$gateway_pid" >/tmp/openclaw-parallels-gateway.pid`,
+  gateway_pid=$!`,
 )}`;
 }
 

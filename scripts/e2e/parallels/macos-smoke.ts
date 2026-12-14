@@ -47,7 +47,6 @@ import {
   parseSmokeCliArgs,
   printSmokeTargetSummary,
   posixAgentTurnScript,
-  POSIX_GATEWAY_PID_FILE,
   posixStopGatewayScript,
   posixRefOnboardArgs,
   SmokeRunController,
@@ -712,7 +711,6 @@ trap '' HUP
       )} OPENCLAW_HOME=${shellQuote(home)} OPENCLAW_STATE_DIR=${shellQuote(`${home}/.openclaw`)} OPENCLAW_CONFIG_PATH=${shellQuote(
         `${home}/.openclaw/openclaw.json`,
       )} ${guestOpenClawEntryRunner} gateway run --bind loopback --port 18789 --force </dev/null >/tmp/openclaw-parallels-macos-gateway.log 2>&1 &
-echo $! >${POSIX_GATEWAY_PID_FILE}
 sleep 1`,
     );
   }
