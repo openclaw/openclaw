@@ -202,6 +202,32 @@ describe("Codex bounded assistant continuity", () => {
     expect(input).toContain(`(poll-1, code 0, 2s): same output as #${anchor?.[1]}`);
   });
 
+  it("seeds a fresh thread after a switch into Codex with the bounded switch view", async () => {
+    const { params, manager } = await createHistory("openai");
+    params.contextTokenBudget = 200_000;
+    const previous = (text: string, timestamp: number) => ({
+      ...assistantMessage(text, timestamp),
+      provider: "mock",
+      model: "previous",
+    });
+    manager.appendMessage(userMessage("ORIGINAL_GOAL", 1));
+    manager.appendMessage(previous("first answer", 2));
+    manager.appendMessage(userMessage("界".repeat(30_000), 3));
+    manager.appendMessage(previous("second answer", 4));
+    manager.appendMessage(userMessage("LATEST_REQUEST", 5));
+    manager.appendMessage(previous("LATEST_REPLY", 6));
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+    const input = JSON.stringify(requestParams(harness, "turn/start").input);
+    expect(input).toContain("[OpenClaw context handoff]");
+    expect(input).toContain("ORIGINAL_GOAL");
+    expect(input).toContain("LATEST_REPLY");
+    expect(input).not.toContain("界");
+  });
+
   it("retains an assistant-only bounded suffix on a rotated native thread", async () => {
     const { params, manager } = await createHistory();
     manager.appendMessage(

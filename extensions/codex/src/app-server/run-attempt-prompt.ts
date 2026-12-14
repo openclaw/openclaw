@@ -1,4 +1,5 @@
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import {
   assembleHarnessContextEngine,
   CODEX_APP_SERVER_CONTEXT_ENGINE_HOST,
@@ -6,6 +7,7 @@ import {
   formatErrorMessage,
   resolveAgentHarnessBeforePromptBuildResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { selectNativeSwitchHistory } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   buildCodexSystemPromptReport,
@@ -183,11 +185,30 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       );
     }
   };
+  // A switch or fallback into Codex seeds a bounded history; the transcript is unchanged.
+  const switchHistory = (messages: AgentMessage[]) =>
+    params.continuation || params.pluginRuntimeRefreshMessages
+      ? undefined
+      : selectNativeSwitchHistory({
+          messages: messages.filter(
+            (message) =>
+              !currentUserTurnIdempotencyKey ||
+              Reflect.get(message, "idempotencyKey") !== currentUserTurnIdempotencyKey,
+          ),
+          route: `${params.provider}/${params.modelId}`,
+          sessionKey: contextSessionKey,
+          historyTool: availableToolNames().includes("sessions_history"),
+          contextTokens: effectiveContextTokenBudget ?? params.model.contextWindow,
+          config: params.config,
+        })?.messages;
   const applyContinuityProjection = async (
     messages = selectFreshHistory(historyState.messages),
   ) => {
     const projection = await projectContextEngineAssemblyForCodex({
-      assembledMessages: [...messages, ...(params.continuation?.messages ?? [])],
+      assembledMessages: [
+        ...(switchHistory(messages) ?? messages),
+        ...(params.continuation?.messages ?? []),
+      ],
       prompt: params.prompt,
       maxRenderedContextChars: codexContinuityProjectionMaxChars,
       toolPayloadMode:
@@ -284,6 +305,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
           imageHistory,
         },
         historyTokenBudget: historyBudget?.tokenBudget,
+        switchHistory,
         baseDeveloperInstructions,
         assertCurrent: assertProjectionCurrent,
       });

@@ -52,6 +52,40 @@ describe("Claude session gaps after a reset", () => {
     timestamp,
   });
 
+  it("recovers a bounded view only when a switch starts a fresh Claude session", async () => {
+    const { target, params, manager } = await createSession();
+    await manager.appendMessageAsync(makeUserMessage("ORIGINAL_GOAL", 1));
+    await manager.appendMessageAsync(assistant("mock", 2));
+    await manager.appendMessageAsync(makeUserMessage("界".repeat(30_000), 3));
+    await manager.appendMessageAsync(assistant("mock", 4));
+    await manager.appendMessageAsync(makeUserMessage("LATEST_REQUEST", 5));
+    await manager.appendMessageAsync(assistant("mock", 6));
+    const load = async () =>
+      JSON.stringify(
+        (
+          await loadCliSessionPromptContext({
+            ...params,
+            sessionKey: target.sessionKey,
+            provider: "claude-cli",
+            switchRoute: "claude-cli/test-model",
+            contextTokens: 200_000,
+            allowRawTranscriptReseed: true,
+            rawTranscriptReseedReason: "missing-transcript",
+          })
+        ).reseedMessages,
+      );
+    const switched = await load();
+    expect(switched).toContain("[OpenClaw context handoff]");
+    expect(switched).toContain("ORIGINAL_GOAL");
+    expect(switched).toContain("LATEST_REQUEST");
+    expect(switched).not.toContain("界");
+    await manager.appendMessageAsync(makeUserMessage("OWN_TURN", 7));
+    await manager.appendMessageAsync(assistant("claude-cli", 8));
+    const ordinary = await load();
+    expect(ordinary).not.toContain("[OpenClaw context handoff]");
+    expect(ordinary).toContain("界");
+  });
+
   it.each([
     ["new", false],
     ["new", true],

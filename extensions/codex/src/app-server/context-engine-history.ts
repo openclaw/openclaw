@@ -84,6 +84,8 @@ export async function prepareCodexContextEngineHistory(params: {
     "assembledMessages" | "systemPromptAddition" | "toolPayloadMode"
   >;
   historyTokenBudget?: number;
+  /** A switch or fallback into Codex: the bounded history it seeds instead of the host seed. */
+  switchHistory?: (messages: AgentMessage[]) => AgentMessage[] | undefined;
   baseDeveloperInstructions: string;
   assertCurrent: () => void;
 }) {
@@ -144,13 +146,15 @@ export async function prepareCodexContextEngineHistory(params: {
     ? undefined
     : prepareSeed
       ? async (assertSeedCurrent: () => void) => {
-          const seed = (
-            await prepareSeed({
-              assertCurrent: assertSeedCurrent,
-              signal: params.runtimeParams.abortSignal,
-              tokenBudget: params.historyTokenBudget,
-            })
-          ).filter(includeMessage);
+          const seed =
+            params.switchHistory?.(messages) ??
+            (
+              await prepareSeed({
+                assertCurrent: assertSeedCurrent,
+                signal: params.runtimeParams.abortSignal,
+                tokenBudget: params.historyTokenBudget,
+              })
+            ).filter(includeMessage);
           assertSeedCurrent();
           return buildSeed(seed);
         }

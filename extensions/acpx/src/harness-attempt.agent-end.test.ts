@@ -1270,6 +1270,44 @@ it("bounds restored attachments together without a host-bounded seed", async () 
   expect(first.turn.attachments).toEqual([{ data: "image-2", mediaType: "image/png" }]);
 });
 
+it("sizes the history of a switch into an ACP agent as the JSON it sends", async () => {
+  const reply = (text: string, timestamp: number, textSignature?: string) => ({
+    role: "assistant",
+    provider: "mock",
+    model: "previous",
+    stopReason: "stop",
+    timestamp,
+    content: [{ type: "text", text, ...(textSignature ? { textSignature } : {}) }],
+  });
+  const history = [
+    { role: "user", content: "ORIGINAL_GOAL", timestamp: 1 },
+    reply("OLD_REPLY", 2, "x".repeat(120_000)),
+    { role: "user", content: "LATEST_REQUEST", timestamp: 3 },
+    reply("LATEST_REPLY", 4),
+  ];
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () =>
+      history.map((message, index) => ({
+        type: "message",
+        id: `saved-${index}`,
+        parentId: index ? `saved-${index - 1}` : null,
+        message,
+      })),
+    buildSessionContext: () => ({ messages: history }),
+  });
+  streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+  await runAttempt(makeInput({ contextTokenBudget: 200_000, prompt: "ONLY_PENDING" }));
+  const text: string = streamMock.consume.mock.calls[0]?.[0].turn.text;
+  const context = text.split("Conversation context before this turn:\n")[1]?.split("\n\n")[0];
+  assert(context, "The switch must send earlier history");
+  expect(Buffer.byteLength(context)).toBeLessThanOrEqual(64_000);
+  expect(context).toContain("[OpenClaw context handoff]");
+  expect(context).toContain("ORIGINAL_GOAL");
+  expect(context).toContain("LATEST_REPLY");
+  expect(context).not.toContain("OLD_REPLY");
+  expect(text.match(/ONLY_PENDING/gu)).toHaveLength(1);
+});
+
 describe("runAcpHarnessAttempt assistant segments", () => {
   const chunk = (text: string, messageId?: string): AcpRuntimeEvent => ({
     type: "text_delta",

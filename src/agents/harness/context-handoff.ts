@@ -2,6 +2,8 @@ import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/com
 import { classifyToolUseResultPairing } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveMaxActiveTranscriptBytes } from "../../context-engine/transcript-byte-limit.js";
 import {
   isImageMediaFact,
   readPersistedMediaFacts,
@@ -9,6 +11,7 @@ import {
 } from "../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 
 /** Hard ceiling for a switch view. */
@@ -555,6 +558,8 @@ export function selectSwitchView(params: {
   entryId: (message: AgentMessage) => string | undefined;
   /** The transcript `messages` was replayed from, before normalization dropped silent replies. */
   recorded?: readonly AgentMessage[];
+  /** Size of one message as this consumer sends it; by default its replayed provider size. */
+  messageBytes?: (message: AgentMessage) => number;
   /** A ready idle summary of the transcript up to `firstKeptEntryId`; read only for a view. */
   checkpoint?: () =>
     | { summary: string; firstKeptEntryId: string; tokensBefore: number }
@@ -569,6 +574,7 @@ export function selectSwitchView(params: {
     }
   | undefined {
   const { messages, route, maxBytes } = params;
+  const measure = params.messageBytes ?? replayMessageBytes;
   const hasSummary = messages[0]?.role === "compactionSummary";
   const first = hasSummary ? 1 : 0;
   const { pendingStart } = params;
@@ -631,7 +637,7 @@ export function selectSwitchView(params: {
     }
     const turn = turns.at(-1)!;
     turn.end = index + 1;
-    turn.bytes += replayMessageBytes(message);
+    turn.bytes += measure(message);
     const replyRoute = messageRoute(message);
     if (replyRoute !== undefined && !turn.recorded && replayedAnswers(message)) {
       turn.mixed ||= answered !== undefined && answered !== replyRoute;
@@ -772,7 +778,7 @@ export function selectSwitchView(params: {
   // A route that has read this context from its start, or a small history, replays it whole.
   if (
     anchor === 0 ||
-    bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes
+    bytesBetween(0, anchor) + (hasSummary ? measure(messages[0]!) : 0) <= maxBytes
   ) {
     return undefined;
   }
@@ -817,7 +823,7 @@ export function selectSwitchView(params: {
           (message.role === "user" && isLateMedia(message)))
       ) {
         group.value.push(stubbed);
-        group.bytes += replayMessageBytes(stubbed);
+        group.bytes += measure(stubbed);
         group.count = (group.count ?? 1) + 1;
         group.ids = id ? [...(group.ids ?? []), id] : group.ids;
         continue;
@@ -825,7 +831,7 @@ export function selectSwitchView(params: {
       items.push({
         value: [stubbed],
         role: message.role,
-        bytes: replayMessageBytes(stubbed),
+        bytes: measure(stubbed),
         ids: id ? [id] : [],
       });
     }
@@ -843,7 +849,7 @@ export function selectSwitchView(params: {
     const summary = summaryMessage && {
       value: [summaryMessage],
       role: "compactionSummary",
-      bytes: replayMessageBytes(summaryMessage),
+      bytes: measure(summaryMessage),
     };
     const selection = selectHandoff({
       items,
@@ -874,4 +880,57 @@ export function selectSwitchView(params: {
       ? { record: { ...(previousModel ? { previousModel } : {}), omitted: selection.omitted } }
       : {}),
   };
+}
+
+/**
+ * The history a native harness seeds after a switch or fallback into `route`: what a fresh native
+ * session gets, or the rows a resumed one missed. `messages` excludes the admitted turn. Undefined
+ * when `selectSwitchView` makes no view (no other route answered, a history that fits, or a run of
+ * this route that was served the whole history); the harness then keeps its ordinary seed. A
+ * native seed carries no warm provider prefix of its own, so earlier runs of this route count as
+ * cold. The harness stamps `record` on the replies of the request it seeds, so the run's later
+ * seeds keep the view. A consumer that sends messages in another form sets `messageBytes`; the
+ * result then fits `maxBytes` as that form, except a compaction summary the selector pins.
+ */
+export function selectNativeSwitchHistory(params: {
+  messages: readonly AgentMessage[];
+  route: string;
+  sessionKey: string;
+  historyTool: boolean;
+  contextTokens?: number;
+  config?: OpenClawConfig;
+  /** Size of one message as this consumer sends it, separators included. */
+  messageBytes?: (message: AgentMessage) => number;
+}): { messages: AgentMessage[]; maxBytes: number; record?: ContextHandoffRecord } | undefined {
+  const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(params.config);
+  const cap = handoffMaxBytes(params.contextTokens ?? DEFAULT_CONTEXT_TOKENS, transcriptMaxBytes);
+  const { messageBytes } = params;
+  let kept = Infinity;
+  for (let maxBytes = cap; ; ) {
+    const view = selectSwitchView({
+      messages: params.messages,
+      pendingStart: params.messages.length,
+      route: params.route,
+      maxBytes,
+      transcriptMaxBytes,
+      now: Date.now(),
+      cacheLifetimeMs: () => undefined,
+      pointer: () => ({ sessionKey: params.sessionKey, historyTool: params.historyTool }),
+      entryId: () => undefined,
+      ...(messageBytes ? { messageBytes } : {}),
+    });
+    if (!view) {
+      return undefined;
+    }
+    // The pointer is reserved as text; in the consumer's form it can be a little larger. Stop
+    // once shrinking keeps no fewer messages (a pinned summary may exceed the cap by design).
+    const over = messageBytes
+      ? view.messages.reduce((sum, message) => sum + messageBytes(message), 0) - cap
+      : 0;
+    if (over <= 0 || view.messages.length >= kept) {
+      return { messages: view.messages, maxBytes: cap, ...(view.record && { record: view.record }) };
+    }
+    kept = view.messages.length;
+    maxBytes -= over;
+  }
 }

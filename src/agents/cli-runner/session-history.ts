@@ -31,6 +31,7 @@ import { SessionTranscriptStorageUnavailableError } from "../../config/sessions/
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { readSessionTranscriptWatermarkAsync } from "../../config/sessions/session-transcript-watermark.js";
 import type { CliSessionBinding } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import {
   annotateInterSessionPromptText,
@@ -50,6 +51,7 @@ import { projectPersistedSenderContext } from "../embedded-agent-runner/run/atte
 import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
 import { readPersistedMediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
 import { estimateToolResultTextChars } from "../embedded-agent-runner/tool-result-text-budget.js";
+import { selectNativeSwitchHistory } from "../harness/context-handoff.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isOpenClawRuntimeContextCustomMessage } from "../internal-runtime-context.js";
@@ -708,6 +710,10 @@ export async function loadCliSessionPromptContext(
     forkImageInput?: CliForkImageInput;
     recoverForkImages?: boolean;
     provider?: string;
+    /** `provider/model` this run records, when a switch into it may get a bounded history. */
+    switchRoute?: string;
+    contextTokens?: number;
+    config?: OpenClawConfig;
     runId?: string;
     cliSessionBinding?: CliSessionBinding;
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
@@ -941,9 +947,25 @@ export async function loadCliSessionPromptContext(
     (message) =>
       message.role === "user" || message.role === "assistant" || message.role === "toolResult",
   );
-  const selected = hasSummary
-    ? [summary, ...history.slice(-(MAX_CLI_SESSION_HISTORY_MESSAGES - 1))]
-    : history.slice(-MAX_CLI_SESSION_HISTORY_MESSAGES);
+  const admittedKey = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.idempotencyKey;
+  const switched =
+    params.switchRoute && params.sessionKey
+      ? selectNativeSwitchHistory({
+          messages: [...(hasSummary ? [summary] : []), ...history].filter(
+            (message) => !admittedKey || Reflect.get(message, "idempotencyKey") !== admittedKey,
+          ),
+          route: params.switchRoute,
+          sessionKey: params.sessionKey,
+          historyTool: params.tools?.some((tool) => tool.name === "sessions_history") === true,
+          contextTokens: params.contextTokens,
+          config: params.config,
+        })?.messages
+      : undefined;
+  const selected =
+    switched ??
+    (hasSummary
+      ? [summary, ...history.slice(-(MAX_CLI_SESSION_HISTORY_MESSAGES - 1))]
+      : history.slice(-MAX_CLI_SESSION_HISTORY_MESSAGES));
   const reseedMessages = selected.map((message): CliSessionReseedMessage => {
     const timestamp = timestampMsToIsoString(message.timestamp);
     return message.role === "compactionSummary"
