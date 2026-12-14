@@ -340,13 +340,15 @@ extension OpenClawSnapshotUITests {
 
     func launchPairedLiveGatewayApp(
         initialTab: String,
-        initialDestination: String) throws -> XCUIApplication
+        initialDestination: String,
+        appearance: String? = nil) throws -> XCUIApplication
     {
         let app = try self.startPairedLiveGatewayApp(
             initialTab: initialTab,
-            initialDestination: initialDestination)
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
-        app.buttons["Go to Chat"].tap()
+            initialDestination: initialDestination,
+            appearance: appearance)
+        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)
+            .wait(for: \.isHittable, toEqual: true, timeout: 45))
         return app
     }
 
@@ -364,12 +366,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let readiness = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(readiness["ready"] as? Bool, true)
-        XCTAssertTrue(app.staticTexts["You're connected"].exists)
-        app.buttons["Go to Chat"].tap()
+        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination).isHittable)
         return app
     }
 
-    func startPairedLiveGatewayApp(
+    private func startPairedLiveGatewayApp(
         initialTab: String,
         initialDestination: String,
         appearance: String? = nil) throws -> XCUIApplication
