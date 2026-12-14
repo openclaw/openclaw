@@ -24,10 +24,7 @@ import {
 } from "../utils/message-channel-normalize.js";
 import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority-grant.types.js";
 
-const DEFAULT_TTL_MS = 15 * 60_000;
-const MAX_TTL_MS = 24 * 60 * 60_000;
 const MAX_ACTIVE_CAPABILITIES = 4096;
-const RUN_LIFETIME_EXPIRES_AT_MS = Number.MAX_SAFE_INTEGER;
 
 type ScheduledMessageActionAuthority = {
   policy: ScheduledToolPolicyContext;
@@ -84,7 +81,6 @@ type MessageActionRequesterIdentity = {
 };
 
 type AgentRuntimeMessageActionContextBase = MessageActionRequesterIdentity & {
-  expiresAtMs: number;
   turnCapability?: string;
   sessionId?: string;
   sourceReplySessionKey?: string;
@@ -149,13 +145,6 @@ export function isTrustedMessageActionTurnIngress(provider: string | null | unde
   return normalized !== undefined && isDeliverableMessageChannel(normalized);
 }
 
-function resolveTtlMs(value: number | undefined): number {
-  if (!Number.isFinite(value) || value === undefined || value <= 0) {
-    return DEFAULT_TTL_MS;
-  }
-  return Math.min(Math.trunc(value), MAX_TTL_MS);
-}
-
 function copyToolContext(
   context: InternalChannelThreadingToolContext | undefined,
 ): InternalChannelThreadingToolContext | undefined {
@@ -178,14 +167,6 @@ function copyToolContext(
   };
 }
 
-function sweepExpiredMessageActionTurnCapabilities(nowMs: number): void {
-  for (const [token, capability] of capabilitiesByToken) {
-    if (nowMs >= capability.expiresAtMs) {
-      capabilitiesByToken.delete(token);
-    }
-  }
-}
-
 type MessageActionTurnInput = {
   agentId: string;
   runId: string;
@@ -196,9 +177,6 @@ type MessageActionTurnInput = {
     source: UserTurnPromptReactionSource;
     recorder: UserTurnTranscriptRecorder;
   };
-  expiresWithRun?: boolean;
-  ttlMs?: number;
-  nowMs?: number;
 } & MessageActionAuthorization &
   MessageActionRequesterIdentity;
 
@@ -209,8 +187,6 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
   if (!agentId || !runId || !sessionKey) {
     throw new Error("message action turn capability requires agent, run, and session identity");
   }
-  const nowMs = params.nowMs ?? Date.now();
-  sweepExpiredMessageActionTurnCapabilities(nowMs);
   pruneMapToMaxSize(capabilitiesByToken, MAX_ACTIVE_CAPABILITIES - 1);
   const token = randomBytes(32).toString("base64url");
   const capability: MessageActionTurnCapability = {
@@ -218,9 +194,6 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     agentId,
     runId,
     sessionKey,
-    expiresAtMs: params.expiresWithRun
-      ? RUN_LIFETIME_EXPIRES_AT_MS
-      : nowMs + resolveTtlMs(params.ttlMs),
     sessionId: normalizeOptionalString(params.sessionId),
     sourceReplySessionKey: normalizeOptionalString(params.sourceReplySessionKey),
     requesterAccountId: normalizeOptionalString(params.requesterAccountId),
@@ -231,7 +204,7 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     toolContext: copyToolContext(params.toolContext),
   };
   const assertActive = () => {
-    if (capabilitiesByToken.get(token) !== capability || Date.now() >= capability.expiresAtMs) {
+    if (capabilitiesByToken.get(token) !== capability) {
       throw new Error("message action turn capability is no longer active");
     }
   };
@@ -325,7 +298,6 @@ type MessageActionTurnCapabilityLookup = {
   runId?: string;
   sessionKey: string;
   sessionId?: string;
-  nowMs?: number;
 };
 
 function resolveStoredMessageActionTurnCapability(
@@ -336,15 +308,8 @@ function resolveStoredMessageActionTurnCapability(
     return undefined;
   }
   const capability = capabilitiesByToken.get(token);
-  if (!capability) {
-    return undefined;
-  }
-  const nowMs = params.nowMs ?? Date.now();
-  if (nowMs >= capability.expiresAtMs) {
-    capabilitiesByToken.delete(token);
-    return undefined;
-  }
   if (
+    !capability ||
     capability.agentId !== normalizeAgentId(params.agentId) ||
     capability.runId !== params.runId?.trim() ||
     capability.sessionKey !== params.sessionKey.trim() ||
@@ -393,7 +358,6 @@ function copyMessageActionTurnContext(
   capability: MessageActionTurnCapability,
 ): AgentRuntimeMessageActionContext {
   return {
-    expiresAtMs: capability.expiresAtMs,
     sessionId: capability.sessionId,
     sourceReplySessionKey: capability.sourceReplySessionKey,
     ...selectMessageActionRequesterIdentity(capability),
