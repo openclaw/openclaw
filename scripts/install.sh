@@ -4180,6 +4180,16 @@ prepare_stopped_git_gateway() {
                         {cwd, env, stdio:["ignore",2,2]});
                     if (run.status !== 0 || !(await matches())) process.exit(1);
                 }
+                const trial = read(path.join(prefix, "releases/.trial"));
+                const pending = trial?.phase === "pending" || (!trial?.phase && trial?.pending);
+                if (!trial?.phase && trial?.pending && path.resolve(prefix, fs.readlinkSync(slot)) !== path.resolve(prefix, trial.previous)) {
+                    throw new Error("The saved Gateway release changed. Check the service and retry.");
+                }
+                const start = pending ? path.resolve(prefix, trial.target) : slot;
+                if (!fs.statSync(path.join(start, "dist/index.js"), {throwIfNoEntry:false})?.isFile() ||
+                    build(start)?.commit !== revision || (!pending && fs.realpathSync(slot) !== owner)) {
+                    throw new Error("The saved Gateway launcher cannot start the requested build. Check its release directory and retry.");
+                }
                 console.log("prepared");
             } catch (error) {
                 console.error(error.message);
