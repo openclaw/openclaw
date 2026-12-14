@@ -94,6 +94,7 @@ suite.define(() => {
         },
       });
       const card = page.locator(".custodian__option-card");
+      await gateway.deferNext("openclaw.chat", { message: "no" });
       await card.getByRole("button", { name: "Skip for now", exact: true }).click();
       await expect.poll(async () => (await gateway.getRequests("openclaw.chat")).length).toBe(2);
       expect((await gateway.getRequests("openclaw.chat")).at(-1)?.params).toMatchObject({
