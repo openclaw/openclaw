@@ -13,7 +13,16 @@ struct RootSidebarRosterLoadingTests {
         struct Params: Decodable, Sendable {
             let offset: Int
             let limit: Int
-            let agentId: String
+            struct Relation: Decodable, Sendable {
+                let profileId: String
+                let relationship: String
+            }
+
+            let agentId: String?
+            let profileRelation: Relation?
+            let sortBy: String?
+            let excludeSubagents: Bool?
+            let configuredAgentsOnly: Bool?
             let archived: Bool?
             let search: String?
             let includeDerivedTitles: Bool?
@@ -94,7 +103,115 @@ struct RootSidebarRosterLoadingTests {
         }
     }
 
-    @Test func newSessionReadsOnlyItsOwnRosterRow() async throws {
+    @Test func `personal roster scopes every page and opens the selected bot`() async throws {
+        try await self.withGateway(
+            reply: { offset in
+                offset == 0
+                    ? #"{"sessions":[{"key":"agent:beta:design"}],"hasMore":true,"nextOffset":1}"#
+                    : #"{"sessions":[{"key":"agent:alpha:design"}],"hasMore":false}"#
+            },
+            run: { appModel, requests in
+                appModel.apply(.connected(.init()), to: .operator, route: nil)
+                await #expect(throws: URLError.self) { try await appModel.loadMyChatSessionRoster() }
+                #expect(await requests.values.isEmpty)
+
+                appModel.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+                let roster = try await appModel.loadMyChatSessionRoster()
+                #expect(roster.sessions.map(\.key) == ["agent:beta:design", "agent:alpha:design"])
+                #expect(appModel.chatDeliveryAgentId == "alpha")
+                let pages = await requests.values
+                #expect(pages.map(\.params.offset) == [0, 1])
+                #expect(pages.allSatisfy {
+                    $0.params.agentId == nil && $0.params.archived != true && $0.params.sortBy == "activity" &&
+                        $0.params.excludeSubagents == true && $0.params.configuredAgentsOnly == true &&
+                        $0.params.profileRelation?.relationship == "owned" &&
+                        $0.params.profileRelation?.profileId == "viewer"
+                })
+
+                let selected = try #require(roster.sessions.first)
+                appModel.selectPersonalSession(selected) { appModel.openChat(sessionKey: $0.key, preview: $0) }
+                #expect(appModel.selectedAgentId == "beta")
+                #expect(appModel.chatSessionKey == selected.key)
+                #expect(appModel.chatDeliveryAgentId == "beta")
+            })
+    }
+
+    @Test func `personal rename does not reload three pages or admit an unowned row`() async throws {
+        try await self.withGateway(
+            reply: { Self.page(offset: $0, total: 401, archived: false) },
+            searchReply: { key in
+                if key == "agent:beta:design" {
+                    return #"""
+                    {"sessions":[{"key":"agent:beta:design-review"},{"key":"agent:beta:design"}],
+                     "totalCount":2,"hasMore":false}
+                    """#
+                }
+                return Self.page(offset: 0, total: 0)
+            },
+            run: { appModel, requests in
+                let model = RootSidebarModel()
+                try await model.applyRoster(appModel.loadMyChatSessionRoster())
+                let key = "agent:alpha:session-400"
+                let patch = #"""
+                {"sessionKey":"agent:alpha:session-400","reason":"patch","session":{
+                  "key":"agent:alpha:session-400","kind":"direct","sessionId":"id-400",
+                  "label":"Renamed","lastActivityAt":99}}
+                """#
+                let change = try JSONDecoder().decode(OpenClawChatSessionsChangedEvent.self, from: Data(patch.utf8))
+                #expect(await model.applyPersonalChange(change, appModel: appModel))
+                #expect(model.sessions.first?.key == key)
+                #expect(model.sessions.first?.label == "Renamed")
+                #expect(model.sessions.count == 401)
+                #expect(await requests.values.map(\.params.offset) == [0, 200, 400])
+
+                let other = "agent:beta:other"
+                let readable = OpenClawChatSessionEntry(key: other, kind: "direct", sessionId: "other")
+                let event = OpenClawChatSessionsChangedEvent(sessionKey: other, reason: "create", session: readable)
+                #expect(await model.applyPersonalChange(event, appModel: appModel))
+                #expect(!model.sessions.contains { $0.key == other })
+                let reads = await requests.values.dropFirst(3)
+                #expect(reads.map(\.params.search) == [other])
+                #expect(reads.first?.params.limit == 8)
+                #expect(reads.first?.params.profileRelation?.profileId == "viewer")
+
+                let deletion = OpenClawChatSessionsChangedEvent(sessionKey: key, reason: "delete")
+                #expect(await model.applyPersonalChange(deletion, appModel: appModel))
+                #expect(!model.sessions.contains { $0.key == key })
+                let added = OpenClawChatSessionsChangedEvent(sessionKey: "agent:beta:design", reason: "create")
+                #expect(await model.applyPersonalChange(added, appModel: appModel))
+                #expect(model.sessions.last?.key == "agent:beta:design")
+                #expect(!model.sessions.contains { $0.key == "agent:beta:design-review" })
+                #expect(await requests.values.count == 5)
+
+                // Losing ownership must remove a previously listed row even when it is readable.
+                let transfer = #"""
+                {"sessionKey":"agent:alpha:session-1","reason":"patch","session":{
+                  "key":"agent:alpha:session-1","kind":"direct","sessionId":"id-1",
+                  "owner":{"actor":{"type":"human","id":"other"}}}}
+                """#
+                let moved = try JSONDecoder().decode(OpenClawChatSessionsChangedEvent.self, from: Data(transfer.utf8))
+                #expect(await model.applyPersonalChange(moved, appModel: appModel))
+                #expect(!model.sessions.contains { $0.key == "agent:alpha:session-1" })
+                #expect(await requests.values.last?.params.search == "agent:alpha:session-1")
+            })
+    }
+
+    @Test func `personal roster wakes without another gateway event`() async throws {
+        let model = RootSidebarModel()
+        let sleeper = OpenClawChatSessionEntry(
+            key: "agent:beta:sleeping",
+            snoozedUntil: Date.now.addingTimeInterval(0.3).timeIntervalSince1970 * 1000)
+        let archived = OpenClawChatSessionEntry(key: "agent:alpha:archived", archived: true)
+        let hidden = OpenClawChatSessionEntry(key: "agent:alpha:onboarding")
+        model.applyRoster(.init(sessions: [sleeper, archived, hidden], isCached: false))
+        model.setSnoozeWakeUpdatesActive(true)
+        defer { model.setSnoozeWakeUpdatesActive(false) }
+        #expect(model.activePersonalSessions.isEmpty)
+        try await TestWait
+            .observed("personal session wakes") { model.activePersonalSessions.map(\.key) == [sleeper.key] }
+    }
+
+    @Test func `new session reads only its own roster row`() async throws {
         let key = "agent:alpha:session-401"
         let event = Self.createdSessionEvent(401)
         let total = Mutex(401)
@@ -115,11 +232,14 @@ struct RootSidebarRosterLoadingTests {
                 let reads = await requests.values.dropFirst(initial)
                 #expect(reads.map(\.params.limit) == [1])
                 #expect(reads.map(\.params.search) == [key])
-                #expect(reads.allSatisfy { $0.params.agentId == "alpha" && $0.params.includeDerivedTitles == true })
+                #expect(reads.allSatisfy {
+                    $0.params.agentId == "alpha" && $0.params.includeDerivedTitles == true &&
+                        $0.params.profileRelation == nil && $0.params.configuredAgentsOnly == nil
+                })
             })
     }
 
-    @Test func missingRowRequiresCurrentRosterMembership() async throws {
+    @Test func `missing row requires current roster membership`() async throws {
         let requested = AsyncTestGate()
         let release = AsyncTestGate()
         try await self.withGateway(
@@ -154,6 +274,7 @@ struct RootSidebarRosterLoadingTests {
                 try await TestWait.value(of: pending, "retired row response")
                 #expect(model.sessions.map(\.key) == ["agent:alpha:session-0"])
                 #expect(await requests.values.map(\.params.limit) == [200, 1, 1])
+                #expect(await requests.values.allSatisfy { $0.params.profileRelation == nil })
             })
     }
 
