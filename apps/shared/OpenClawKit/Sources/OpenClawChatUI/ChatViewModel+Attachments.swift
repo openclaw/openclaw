@@ -280,7 +280,8 @@ extension OpenClawChatViewModel {
     /// True while replacing this model could move an attachment across chats.
     /// An attachment saved in its session's durable draft belongs to that draft instead.
     public var isAttachmentOwnerPinned: Bool {
-        attachmentOwnerIsActive() ||
+        self.composerDraftSync.moving ||
+            attachmentOwnerIsActive() ||
             isSendingAttachmentDraft ||
             attachmentStagingCount > 0 ||
             attachments.contains { composerDraftAttachmentPositions[$0.id] == nil }

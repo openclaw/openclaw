@@ -1185,8 +1185,7 @@ extension OpenClawChatViewModel {
             requestsComposerFocus: draft.requestsComposerFocus)
         fresh.project = project
         fresh.settings = draft.settings
-        self.newChatDraft = fresh
-        self.moveComposerToFreshSession(freshKey)
+        self.moveComposerToFreshSession(fresh)
     }
 
     @discardableResult
@@ -1286,6 +1285,7 @@ extension OpenClawChatViewModel {
 
     public func prepareNewChatDraftProjectForTurn(focusedSessionKey: String) async -> Bool {
         guard self.sessionKey == focusedSessionKey else { return true }
+        guard !self.composerDraftSync.moving else { return false }
         return await self.prepareNewChatDraftProject(for: self.currentSessionSnapshot())
     }
 

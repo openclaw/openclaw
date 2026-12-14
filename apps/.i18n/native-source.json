@@ -3354,6 +3354,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebarPages.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.472e88743ad96449","source":"Show more"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebarPages.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4c36ddaf8a05ba91","source":"Thread failed"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSidebarPages.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f909e3670ef8f380","source":"Thread queued"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+ComposerDrafts.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ce6d9485e359b604","source":"Couldn’t move this draft. Choose the project again to retry."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+ComposerDrafts.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5e95ae5867461c45","source":"Couldn’t save %@ with this draft. Send or remove it before switching chats."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+ComposerDrafts.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.fad811608482da37","source":"Too large to send: %@"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+ComposerDrafts.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2e932d6a96e7cc0c","source":"an earlier message"},

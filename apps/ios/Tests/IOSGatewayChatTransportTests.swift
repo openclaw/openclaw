@@ -1240,8 +1240,12 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
-    @Test @MainActor
-    func `moving a failed project draft transfers saved attachments to the new key only`() async throws {
+    enum ProjectDraftMove: CaseIterable {
+        case direct, retry, editDuringMove
+    }
+
+    @Test(arguments: ProjectDraftMove.allCases) @MainActor
+    func `moving a failed project draft preserves one attachment owner`(scenario: ProjectDraftMove) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let databases = try OpenClawClientDatabases(directoryURL: directory)
@@ -1268,16 +1272,53 @@ struct IOSGatewayChatTransportTests {
             let send = try #require(model.send())
             await send.value
             try #require(model.errorText?.contains("Choose another project, or try again.") == true)
+            if scenario == .retry {
+                let key = model.sessionKey
+                try await databases.stateQueue.write { db in
+                    try db.execute(sql: """
+                    CREATE TEMP TRIGGER block_draft_move BEFORE DELETE ON main.composer_drafts
+                    BEGIN SELECT RAISE(ABORT, 'draft move failed'); END
+                    """)
+                }
+                model.selectNewChatDraftProject(nil, for: key)
+                await model.composerDraftWrites?.value
+                try await databases.stateQueue.write { db in
+                    try db.execute(sql: "DROP TRIGGER temp.block_draft_move")
+                }
+                #expect(model.sessionKey == key)
+                #expect(model.errorText?.contains("Choose the project again") == true)
+                #expect(model.newChatDraftProject?.id == "sample-studio")
+                #expect(model.canSelectNewChatDraftProject)
+                #expect(model.input == "Keep this with its attachment")
+                #expect(model.attachments.map(\.data) == [data])
+                let retained = try #require(await store.loadComposerDraft(key: source))
+                #expect(retained.text == model.input)
+                #expect(retained.attachments.map(\.attachment.data) == [data])
+                let count = try await databases.stateQueue.read { db in
+                    try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM composer_drafts")
+                }
+                try #require(count == 1)
+            }
             model.selectNewChatDraftProject(nil, for: model.sessionKey)
             #expect(model.attachments.map(\.data) == [data])
+            let expected = scenario == .editDuringMove ? Data("replacement".utf8) : data
+            if scenario == .editDuringMove {
+                try model.removeAttachment(#require(model.attachments.first?.id))
+                model.attachments.append(OpenClawPendingAttachment(
+                    url: nil, data: expected, fileName: "edited.pdf", mimeType: "application/pdf", preview: nil))
+            }
             await model.composerDraftWrites?.value
+            await store.flushComposerDraftWrites()
 
             let destination = try #require(model.composerDraftKey)
             #expect(destination != source)
+            #expect(model.sessionKey != source)
+            #expect(model.newChatDraftProject == nil)
+            #expect(model.attachments.map(\.data) == [expected])
             #expect(model.input == "Keep this with its attachment")
             let freshDraft = try #require(await store.loadComposerDraft(key: destination))
             #expect(freshDraft.text == model.input)
-            #expect(freshDraft.attachments.map(\.attachment.data) == [data])
+            #expect(freshDraft.attachments.map(\.attachment.data) == [expected])
             let previous = try #require(await store.loadComposerDraft(key: source))
             #expect(previous.attachments.isEmpty)
             #expect(previous.text.isEmpty)
