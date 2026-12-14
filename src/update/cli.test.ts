@@ -10,6 +10,7 @@ import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import * as installStatus from "../infra/update-install-status.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
@@ -211,6 +212,7 @@ afterEach(async () => {
 
 it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
   const sha = "a".repeat(40);
+  const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
   await expect(
     runReleaseUpdateCli({
       json: true,
@@ -220,6 +222,7 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
       timeoutMs: 5_000,
     }),
   ).rejects.toThrow("refused for the test");
+  expect(discovery).toHaveBeenCalledOnce();
   expect(sent).toEqual([
     {
       target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },

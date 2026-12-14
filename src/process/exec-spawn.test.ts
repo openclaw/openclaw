@@ -15,7 +15,6 @@ import * as processIdentity from "../shared/pid-alive.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
 import { isChildProcessTreeAlive } from "./child-process-tree.js";
 import * as commandIdentity from "./command-process-identity.js";
-import { readCommandProcessCleanup } from "./exec-result.js";
 import { runCommandWithTimeout } from "./exec-runner.js";
 import { spawnCommand, withCommandProcessScope } from "./exec-spawn.js";
 import { isProcessGroupGoneByCensus } from "./supervisor/service-child-group-ownership.js";
@@ -179,19 +178,14 @@ describe("command process scope cancellation", () => {
                       if (output.includes("\n") && childPid === undefined) {
                         childPid = Number(output.trim());
                         (source === "scope" ? controller : caller).abort();
+                        identityReady.resolve();
                       }
                     },
                   },
                 ),
                 signal,
-              ).finally(() => identityReady.resolve());
-              expect(result.termination).toBe("signal");
-              expect(
-                await withinTest(
-                  Promise.resolve(readCommandProcessCleanup(result) ?? result.cleanup),
-                  signal,
-                ),
-              ).toBe("forced");
+              );
+              expect(result).toMatchObject({ termination: "signal", cleanup: "forced" });
               expect(Number.isSafeInteger(childPid)).toBe(true);
               expect(processIdentity.isPidAlive(childPid!)).toBe(false);
             }),

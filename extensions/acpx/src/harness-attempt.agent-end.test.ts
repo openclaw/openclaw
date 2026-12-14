@@ -146,6 +146,7 @@ function makeRecorder() {
     hasPersisted: () => persisted,
     isBlocked: () => false,
     getAdmissionReceipt: () => ({ entryId: "user-entry-1" }),
+    resolveMessage: async () => undefined,
     persistApproved: vi.fn(async () => {
       persisted = true;
     }),
@@ -497,6 +498,29 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
     error: expect.objectContaining({ message: expect.stringContaining("prompt-hook") }),
   });
   expect(toolsMock.close).toHaveBeenCalledTimes(1);
+});
+
+it("gives prompt hooks the admitted current message, not the previous turn", async () => {
+  const promptBuild = vi.fn(() => ({}));
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "before_prompt_build", handler: promptBuild }]),
+  );
+  const admitted = { role: "user", content: "what changed today?", timestamp: 2 } as const;
+  const recorder = Object.assign(makeRecorder(), {
+    message: admitted,
+    resolveMessage: async () => ({ ...admitted, idempotencyKey: "turn-2" }),
+  });
+  await runAttempt(
+    makeInput({ prompt: "what changed today?", userTurnTranscriptRecorder: recorder }),
+  );
+  expect(promptBuild).toHaveBeenCalledTimes(1);
+  expect(promptBuild.mock.calls[0]).toEqual([
+    expect.objectContaining({
+      currentUserMessage: "what changed today?",
+      currentUserMessageId: "turn-2",
+    }),
+    expect.anything(),
+  ]);
 });
 
 function failedToolStream(final?: string, terminalStatus: "completed" | "cancelled" = "completed") {
@@ -1805,6 +1829,10 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
   });
 
   it("runs an internal transcript continuation without a user-turn recorder", async () => {
+    const promptBuild = vi.fn(() => ({}));
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_prompt_build", handler: promptBuild }]),
+    );
     streamMock.consume.mockImplementation(
       async (params: { onOutputEvent?: (event: Record<string, unknown>) => Promise<void> }) => {
         await params.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: "Resumed" });
@@ -1819,6 +1847,9 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     );
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.assistantTexts).toEqual(["Resumed"]);
+    const [event] = promptBuild.mock.calls[0] as unknown as [Record<string, unknown>];
+    expect(event).toMatchObject({ prompt: "hello", currentUserMessage: "" });
+    expect(event).not.toHaveProperty("currentUserMessageId");
   });
 });
 
