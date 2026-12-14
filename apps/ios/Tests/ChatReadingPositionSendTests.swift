@@ -249,8 +249,19 @@ struct ChatReadingPositionSendTests {
         try #require(working.window != nil && text.window != nil)
         position.register(text, key: .cell(.live), listID: .live)
         position.register(working, key: .cell(.live), listID: .live)
+        collection.contentInset.bottom = 80
+        collection.contentOffset.y = 99.5
+        position.readerSettled()
+        layout.itemSize.height += 30
+        collection.layoutIfNeeded()
+        #expect(abs(collection.contentOffset.y - 129.5) <= 0.5)
+
+        collection.contentInset.bottom = 0
         collection.contentOffset.y = 25
         position.readerSettled()
+        layout.itemSize.height -= 30
+        collection.layoutIfNeeded()
+        #expect(abs(collection.contentOffset.y - 25) <= 0.5)
 
         layout.itemSize.height += 30
         collection.layoutIfNeeded()
