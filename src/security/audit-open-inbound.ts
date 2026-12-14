@@ -14,6 +14,14 @@ import { resolveLookupChildSchema } from "../config/schema.lookup.js";
 import { asSchemaObject, type ConfigJsonSchemaObject } from "../config/schema.shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePluginControlPlaneWorkspace } from "../plugins/control-plane-workspace.js";
+import type { PluginRegistrySnapshot } from "../plugins/plugin-registry-snapshot.js";
+import { inlineLocalSchemaRefs } from "../shared/json-schema-defaults.js";
+
+export type OpenInboundPolicy = {
+  path: string;
+  kind: "group" | "dm";
+  resolved?: true;
+};
 
 type InboundPolicyMetadata = {
   dmPolicies?: ReadonlyMap<string, ChannelDmPolicyMetadata>;
@@ -22,7 +30,12 @@ type InboundPolicyMetadata = {
 
 export async function loadInboundPolicyMetadata(
   config: OpenClawConfig,
-  options: { env: NodeJS.ProcessEnv; stateDir: string; workspaceDir?: string },
+  options: {
+    env: NodeJS.ProcessEnv;
+    stateDir: string;
+    workspaceDir?: string;
+    index?: PluginRegistrySnapshot;
+  },
 ): Promise<InboundPolicyMetadata> {
   if (!config.channels) {
     return {};
@@ -38,8 +51,12 @@ export async function loadInboundPolicyMetadata(
   const selection = resolveChannelSchemaSelection(registry, config, options.env);
   const schemas = new Map<string, ConfigJsonSchemaObject>();
   for (const entry of collectChannelSchemaMetadataWithOwnership(registry, selection)) {
-    if (entry.configSchema) {
-      schemas.set(entry.id, entry.configSchema);
+    if (!entry.configSchema || !Object.hasOwn(config.channels, entry.id)) {
+      continue;
+    }
+    const schema = asSchemaObject(inlineLocalSchemaRefs(entry.configSchema));
+    if (schema) {
+      schemas.set(entry.id, schema);
     }
   }
   return { dmPolicies: collectChannelDmPolicyMetadata(registry, selection), schemas };
@@ -48,14 +65,14 @@ export async function loadInboundPolicyMetadata(
 export function listConfiguredOpenInboundPolicyPaths(
   cfg: OpenClawConfig,
   metadata: InboundPolicyMetadata = {},
-): string[] {
-  const paths: string[] = [];
+): OpenInboundPolicy[] {
+  const policies: OpenInboundPolicy[] = [];
   visitConfiguredOpenInboundPolicies(cfg, {
     ...metadata,
-    onOpenGroupPolicy: (path) => paths.push(path),
-    onOpenDmPolicy: (path) => paths.push(path),
+    onOpenGroupPolicy: (path) => policies.push({ path, kind: "group" }),
+    onOpenDmPolicy: (path) => policies.push({ path, kind: "dm" }),
   });
-  return paths.toSorted();
+  return policies.toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 function declaresPolicy(

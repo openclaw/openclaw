@@ -308,12 +308,15 @@ export function collectChannelDmPolicyMetadata(
       packageChannelId,
       ...Object.keys(record.channelConfigs ?? {}),
     ]) {
+      const isPackageChannel =
+        channelId === packageChannelId ||
+        (channelId !== undefined && record.packageChannel?.aliases?.includes(channelId));
       put(
         channelId,
         originRank,
         record.id,
-        channelId === packageChannelId ? dmAllowFromMode : undefined,
-        channelId === packageChannelId ? openDmRequiresAllowFromWildcard : undefined,
+        isPackageChannel ? dmAllowFromMode : undefined,
+        isPackageChannel ? openDmRequiresAllowFromWildcard : undefined,
       );
     }
   }

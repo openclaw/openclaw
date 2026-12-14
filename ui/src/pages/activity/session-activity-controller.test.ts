@@ -416,6 +416,33 @@ it("keeps denial across pulse rollovers but admits explicit retry, reconnect and
   expect(request).toHaveBeenCalledTimes(4);
 });
 
+it("coalesces patches outside the person profile's loaded rows into the slow refresh", async () => {
+  const filters = { personId: "other", time: "7d" as const, query: "" };
+  request.mockResolvedValue(sessionActivityListing([active], { involvingProfileId: "other" }));
+  await controller.load(client, filters);
+  const initial = request.mock.calls.length;
+  for (let index = 0; index < 12; index++) {
+    controller.invalidate({ reason: "patch", sessionKey: `agent:main:other-${index}` });
+    await advance(5_000, initial);
+  }
+  await advance(5_000, initial + 1);
+
+  controller.invalidate({ reason: "patch", sessionKey: active.key });
+  const recentReads = () =>
+    request.mock.calls.filter(([, params]) => !(params as { activeOnly?: boolean })?.activeOnly)
+      .length;
+  const before = recentReads();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(recentReads()).toBe(before + 1);
+  controller.invalidate({
+    reason: "patch",
+    sessionKey: "agent:main:new-match",
+    session: { participants: [{ identity: { type: "profile", id: "other" } }] },
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(recentReads()).toBe(before + 2);
+});
+
 it("defers hidden authority changes, absorbs the catch-up and rejects pre-change responses", async () => {
   const { setVisibility } = setupPage();
   const filters = { personId: "other", time: "7d" as const, query: "" };
