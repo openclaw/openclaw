@@ -442,6 +442,7 @@ export function buildCachedChatItems(
   const previous = cached.input;
   if (
     projection === "visible" &&
+    !projections.unfiltered &&
     previous &&
     !cached.liveStream &&
     !(previous.searchOpen && previous.searchQuery?.matches) &&

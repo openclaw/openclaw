@@ -4,6 +4,8 @@ import {
   handleMarkdownCodeBlockClick,
   renderMarkdownCodeBlock,
 } from "../../../components/markdown-code-blocks.ts";
+import { loadMarkdownMath } from "../../../components/markdown-math-element.ts";
+import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { registerChatSearchTextBlock, watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
@@ -22,6 +24,45 @@ const nextFrame = () =>
   new Promise<void>((resolve) => {
     requestAnimationFrame(() => resolve());
   });
+
+it("publishes only the radical signs and the digits matched by Find", async () => {
+  await loadMarkdownMath();
+  const root = document.body.appendChild(document.createElement("section"));
+  const search = watchSearch(root);
+  const block = root.appendChild(document.createElement("div"));
+  block.className = "chat-text";
+  block.innerHTML = toSanitizedMarkdownHtml(
+    String.raw`\(\sqrt[3]{8}+3\sqrt{2}+\sqrt{\sqrt{\text{Reference signal}}}\)`,
+  );
+  const release = registerChatSearchTextBlock(block);
+  onTestFinished(() => {
+    search.close();
+    release();
+    root.remove();
+  });
+  const signs = () => [...block.querySelectorAll(".katex-html .mord.sqrt .hide-tail")];
+  await expect.poll(() => signs().length).toBe(4);
+  for (const [query, digits, expectedSigns] of [
+    ["√", "", signs()],
+    ["√8", "8", signs().slice(0, 1)],
+    ["3√2", "32", signs().slice(1, 2)],
+  ] as const) {
+    search.setQuery(compileTranscriptSearch(query));
+    await nextFrame();
+    const ranges = [...(CSS.highlights.get(CHAT_SEARCH_HIGHLIGHT) ?? [])].map((range) => {
+      if (!(range instanceof Range)) {
+        throw new TypeError("Expected a live DOM range");
+      }
+      return range;
+    });
+    expect(ranges.map((range) => range.toString()).join(""), query).toBe(digits);
+    const signRanges = ranges.filter((range) => range.startContainer instanceof Element);
+    expect(signRanges, query).toHaveLength(expectedSigns.length);
+    expect(new Set(signRanges.map((range) => range.startContainer)), query).toEqual(
+      new Set(expectedSigns),
+    );
+  }
+});
 
 it("updates changed text without replacing other blocks or panes and retires closed searches", async () => {
   const first = document.body.appendChild(document.createElement("section"));

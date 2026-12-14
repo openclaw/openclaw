@@ -52,9 +52,11 @@ it("keeps the full transcript for media when Find filters visible rows", () => {
   const generation = getChatItemsGeneration(full);
   const open = { ...props, searchOpen: true, searchQuery: compileTranscriptSearch("") };
   expect(getChatItemsGeneration(buildCachedChatItems(open))).toBe(generation);
-  expect(buildCachedChatItems({ ...open, searchQuery: compileTranscriptSearch("absent") })).toEqual(
-    [],
-  );
+  const noResults = { ...open, searchQuery: compileTranscriptSearch("absent") };
+  expect(buildCachedChatItems(noResults)).toEqual([]);
+  expect(buildCachedChatItems(props, "unfiltered")).toBe(full);
+  expect(buildCachedChatItems(props)).toEqual(full);
+  expect(buildCachedChatItems(noResults)).toEqual([]);
   expect(buildCachedChatItems(props, "unfiltered")).toBe(full);
 });
 

@@ -30,6 +30,7 @@ const IMAGE_SELECTOR = "img.markdown-inline-image, .markdown-inline-image-button
 const IMAGE_BARRIER = "￼";
 const MATH_SCROLL_REGION =
   ".markdown-math-inline-group, openclaw-markdown-math[data-display='true']";
+const MATCH_CLIP = `${MATH_SCROLL_REGION}, .code-block-viewport, .code-block-json-tree, .markdown-table__viewport`;
 const ROOT_BODY = ".mord.sqrt > .vlist-t";
 const ROOT_ROW = `${ROOT_BODY} > .vlist-r`;
 
@@ -239,10 +240,7 @@ function matchText(
         entry = {
           node,
           matches: [],
-          clip:
-            node.parentElement?.closest(
-              ".code-block-viewport, .code-block-json-tree, .markdown-table__viewport, .markdown-math-inline-group",
-            ) ?? (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
+          clip: (node instanceof Text ? node.parentElement : node)?.closest(MATCH_CLIP) ?? null,
         };
         matched.set(node, entry);
       }
@@ -419,6 +417,17 @@ function matchesFor(
     if (rendered.length) {
       for (const part of rendered) {
         part.clip = part.clip ?? entry.clip;
+        if (!reveal && part.node instanceof HTMLElement && part.node.matches(ROOT_BODY)) {
+          const sign = part.node.querySelector<HTMLElement>(
+            ":scope > .vlist-r > .vlist > span > .hide-tail",
+          );
+          if (sign) {
+            part.node = sign;
+            part.matches[0]!.to = sign.childNodes.length;
+          } else {
+            part.matches.length = 0;
+          }
+        }
       }
       if (reveal && mixed?.size) {
         if (equationRange && !equationRange.collapsed) {

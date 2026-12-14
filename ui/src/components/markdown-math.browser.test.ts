@@ -611,7 +611,7 @@ then \(\text{40 ms${wideLabel}}\)`,
   );
 
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {
-    const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance}\]`;
+    const equation = String.raw`\[\text{Opening balance${wideLabel}} = x   \leq \text{Closing balance}\]`;
     const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {
       tableInteractions: "enabled",
     });
@@ -619,6 +619,9 @@ then \(\text{40 ms${wideLabel}}\)`,
     host.querySelector("th")!.style.minWidth = "600px";
     host.style.width = "360px";
     await typeset(host);
+    await document.fonts.ready;
+    const math = host.querySelector<HTMLElement>(leafTag)!;
+    const table = host.querySelector<HTMLElement>(".markdown-table__viewport")!;
     const message = { role: "assistant", content: equation };
     const find = (query: string) => {
       const search = compileTranscriptSearch(query);
@@ -628,13 +631,24 @@ then \(\text{40 ms${wideLabel}}\)`,
     expect(find("Opening balance").range.getBoundingClientRect().left).toBeGreaterThan(
       host.getBoundingClientRect().right,
     );
+    expect(find("Closing balance").range.getBoundingClientRect().left).toBeGreaterThan(
+      math.getBoundingClientRect().right,
+    );
     for (const label of ["Opening balance", "Closing balance", "≤"]) {
       const { range, clip } = find(label);
       expect(range.toString().replaceAll("\u00a0", " ")).toBe(label);
-      revealInlineInScrollRegion(clip!, range);
-      expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
-        host.getBoundingClientRect().right + 1,
-      );
+      for (
+        let viewport = clip;
+        viewport;
+        viewport = viewport.parentElement?.closest(".markdown-table__viewport") ?? null
+      ) {
+        revealInlineInScrollRegion(viewport, range);
+      }
+      const { left, right } = range.getBoundingClientRect();
+      const inner = math.getBoundingClientRect();
+      const outer = table.getBoundingClientRect();
+      expect(left, label).toBeGreaterThanOrEqual(Math.max(inner.left, outer.left) - 1);
+      expect(right, label).toBeLessThanOrEqual(Math.min(inner.right, outer.right) + 1);
     }
     for (const source of [String.raw`\text`, String.raw`x \leq`]) {
       expect(find(source).range.startContainer).toBe(host.querySelector(leafTag));
