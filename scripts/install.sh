@@ -4011,13 +4011,18 @@ macos_gateway_runtime_from_status() {
 function runtime() {
   const fs = require("node:fs");
   const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
-  const [installRoot, method] = process.argv.slice(1);
+  const [installRoot, method, before] = process.argv.slice(1);
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
   if (service?.targetRole === "diagnostic-only") return "unknown";
   if (method === "git" && typeof service?.loaded !== "boolean") return "unverified";
-  let root = service?.layout?.packageRootReal;
-  const entry = service?.layout?.entrypoint;
+  let layout = service?.layout;
+  if (before && !service?.command && !layout?.packageRootReal && !layout?.entrypoint && fs.statSync(before, {throwIfNoEntry:false})?.size) {
+    const prior = JSON.parse(fs.readFileSync(before, "utf8")).service;
+    if (prior?.command && prior.targetRole !== "diagnostic-only") layout = prior.layout;
+  }
+  let root = layout?.packageRootReal;
+  const entry = layout?.entrypoint;
   if (!root && method === "git" && state === "stopped" && entry?.endsWith("/git-install/openclaw-launcher.mjs")) {
     const prefix = require("node:path").dirname(entry);
     const slot = prefix + "/openclaw";
@@ -4033,7 +4038,7 @@ function runtime() {
   return state === "stopped" && service.command ? "stopped " + root : "unverified";
 }
 try { console.log(runtime()); } catch { console.log(process.argv[2] === "git" ? "unverified" : "unknown"); }
-' "${2:-}" "${3:-}"
+' "${2:-}" "${3:-}" "${4:-}"
 }
 
 git_gateway_status_error() {
@@ -4063,7 +4068,7 @@ prepare_stopped_git_gateway() {
     if [[ -n "$changes" ]]; then changes=dirty; fi
     ui_info "Checking the saved Gateway for the next start"
     local owner source_root="$checkout" entry="src/update/git-reinstall.ts"
-    selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git < "$current")"
+    selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git "${gateway_status_before:-}" < "$current")"
     case "$selection" in
         "stopped "*) owner="${selection#stopped }" ;;
         unverified) git_gateway_status_error "Could not check which release the saved Gateway will start." "$node" "$checkout" "gateway status --deep"; return 1 ;;

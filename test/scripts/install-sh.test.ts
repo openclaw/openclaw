@@ -3609,6 +3609,12 @@ CLI
       if gateway_status_before="$PWD/stopped.json" prepare_stopped_git_gateway node "$PWD/linked" > recheck.log 2>&1; then
         echo "accepted inconclusive rebuilt status"
       fi
+      echo '{"service":{"loaded":false}}' > status.json
+      for prior in stopped unknown; do
+        if gateway_status_before="$PWD/$prior.json" prepare_stopped_git_gateway node "$PWD/linked" > recheck.log 2>&1; then
+          echo "lost service allowed publication ($prior)"
+        fi
+      done
       mv stopped.json status.json
       gateway_status_before="$PWD/unknown.json" EXPECT_PROFILE=1 prepare_stopped_git_gateway node "$PWD/linked"
       test -s prepared || { echo "skipped confirmed stopped Gateway"; exit 1; }
@@ -3723,6 +3729,7 @@ CLI
     expect(result.stdout).not.toMatch(/accepted inconclusive rebuilt status|unsafe recovery/);
     expect(result.stdout).not.toMatch(/accepted nested-only release|accepted missing entry/);
     expect(result.stdout).not.toContain("accepted incompatible pending trial");
+    expect(result.stdout).not.toContain("lost service allowed publication");
   });
 
   it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
