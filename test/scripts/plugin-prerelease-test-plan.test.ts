@@ -17,6 +17,7 @@ import {
   createPluginPrereleaseTestPlan,
   resolvePluginPrereleaseExtensionRuntime,
 } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
+import { resolveVitestPretestBuildMode } from "../../scripts/lib/vitest-build-prerequisites.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflowExpression,
@@ -619,12 +620,15 @@ export const createExtensionTestShards = () => [{
     const hourlyFileRows = parseExtensionMatrix(selected.plugin_prerelease_extension_matrix).filter(
       (row) => ["telegram", "codex"].includes(row.extensions_csv),
     );
-    expect(hourlyFileRows.map((row) => row.includePatterns.length)).toEqual(
-      releasedFileRows.map((row) => row.includePatterns.length),
-    );
-    expect(hourlyFileRows.flatMap((row) => row.includePatterns).toSorted()).toEqual(
-      releasedFileRows.flatMap((row) => row.includePatterns).toSorted(),
-    );
+    for (const row of hourlyFileRows) {
+      const selection = { config: row.vitest_config, includePatterns: row.includePatterns };
+      expect(row.exclusion_configs).toEqual([selection]);
+      expect(row.pretest_build_mode).toBe(
+        resolveVitestPretestBuildMode([
+          { configs: [selection.config], includePatterns: selection.includePatterns },
+        ]),
+      );
+    }
     expect(hourlyFileRows.slice(0, 2).map((row) => row.includePatterns)).toEqual(
       releasedFileRows.slice(0, 2).map((row) => row.includePatterns),
     );
@@ -718,22 +722,37 @@ export const createExtensionTestShards = () => [{
         ),
       ).values(),
     ];
-    const otherCoverage = (rows: ReturnType<typeof ownership>) => ({
-      fileJobs: rows.filter(
+    const otherCoverage = (rows: ReturnType<typeof ownership>) => {
+      const fileJobs = rows.filter(
         (row) => row.task === "extension-file-shard" && row.extensions_csv !== "knowledge",
-      ),
-      batchSelectors: rows
-        .flatMap((row) =>
-          row.task === "extensions-batch"
-            ? row.exclusion_configs.flatMap(({ config, includePatterns }) =>
-                includePatterns
-                  .filter((pattern) => !pattern.startsWith("extensions/knowledge/"))
-                  .map((pattern) => JSON.stringify([config, pattern])),
-              )
-            : [],
-        )
-        .toSorted(),
-    });
+      );
+      return {
+        fileJobs: fileJobs.map(
+          ({
+            includePatterns,
+            exclusion_configs: _exclusions,
+            pretest_build_mode: _build,
+            ...job
+          }) => ({ ...job, fileCount: includePatterns.length }),
+        ),
+        fileSelectors: fileJobs
+          .flatMap((row) =>
+            row.includePatterns.map((file) => JSON.stringify([row.vitest_config, file])),
+          )
+          .toSorted(),
+        batchSelectors: rows
+          .flatMap((row) =>
+            row.task === "extensions-batch"
+              ? row.exclusion_configs.flatMap(({ config, includePatterns }) =>
+                  includePatterns
+                    .filter((pattern) => !pattern.startsWith("extensions/knowledge/"))
+                    .map((pattern) => JSON.stringify([config, pattern])),
+                )
+              : [],
+          )
+          .toSorted(),
+      };
+    };
     const releaseOwnership = ownership(outputs(release.output).plugin_prerelease_extension_matrix);
     expect(otherCoverage(ownership(selected.plugin_prerelease_extension_matrix))).toEqual(
       otherCoverage(releaseOwnership),
