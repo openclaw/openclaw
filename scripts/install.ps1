@@ -2419,8 +2419,11 @@ function Remove-PreviousGitWrapper {
 
 function Get-OpenClawNpmPrefix {
     param([string]$NpmCommand)
-    $prefixOutput = @(Invoke-NpmCommand -CommandPath $NpmCommand -Arguments @("config", "get", "prefix") 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $prefixOutput.Count) { return $prefixOutput[-1].ToString().Trim() }
+    $rootOutput = @(Invoke-NpmCommand -CommandPath $NpmCommand -Arguments @("root", "-g") 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $rootOutput.Count) {
+        $root = $rootOutput[-1].ToString().Trim()
+        if ((Split-Path -Leaf $root) -ieq "node_modules") { return Split-Path -Parent $root }
+    }
 }
 
 function Find-IncompleteNpmPrefix {
@@ -2473,7 +2476,7 @@ function Remove-PreviousNpmOwner {
             }
             $Backups.Add((Start-NpmShimBackup -Path $file))
         }
-        Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("uninstall", "-g", "openclaw") | Out-Null
+        Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("uninstall", "-g", "openclaw", "--prefix", $prefix) | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "npm could not retire the previous OpenClaw package." }
         if (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/package.json")) {
             throw "npm left OpenClaw installed in $prefix. Check npm settings and retry."

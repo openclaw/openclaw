@@ -361,8 +361,8 @@ function Invoke-NpmCommand {
     param([string]$CommandPath, [string[]]$Arguments)
     $global:LASTEXITCODE = 0
     switch ($Arguments -join ' ') {
-        'config get prefix' { return $script:NpmPrefix }
-        'uninstall -g openclaw' {
+        'root -g' { return Join-Path $script:NpmPrefix 'node_modules' }
+        "uninstall -g openclaw --prefix $script:NpmPrefix" {
             if ($script:DryUninstall) { return }
             if ($script:UninstallFails) {
                 if ($layout -eq 'broken') { [IO.File]::WriteAllText($npmEntry, 'process.exit(42)') }
