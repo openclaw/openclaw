@@ -63,6 +63,50 @@ it("ci:full matches scheduled main UI coverage", () => {
 });
 
 it.each([
+  { qualification: true, full: false, realGateway: false },
+  { qualification: true, full: true, realGateway: true },
+  { qualification: false, full: false, realGateway: true },
+])(
+  "selects real-Gateway coverage for dispatch (qualification=$qualification, full=$full)",
+  ({ qualification, full, realGateway }) => {
+    const result = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "workflow_dispatch",
+      releaseGate: true,
+      runnerBackend: "hybrid",
+      nodeTestGroupsCodec: true,
+      uiReleaseTier: true,
+      changedPaths: ["src/gateway/control-ui.ts"],
+      selectedTestTargets: [...targets.mocked, ...targets.real],
+      changedPlannerSource: `
+        export const hasUiE2eAffectingChange = (_paths, { family }) => family !== "browser-extension";
+        export const createChangedNodeTestShards = () => [];
+        export const createChangedExtensionFallbackShards = () => [];
+      `,
+      scopeEnv: {
+        OPENCLAW_CI_QUALIFICATION: String(qualification),
+        OPENCLAW_CI_FULL: String(full),
+        OPENCLAW_CI_WORKFLOW_REVISION: "a".repeat(40),
+      },
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.run_ui_real_gateway).toBe(String(realGateway));
+    expect(result.outputs.run_ui_e2e).toBe("true");
+    const matrix = JSON.parse(
+      expectDefined(result.outputs.ui_real_gateway_matrix, "real-Gateway matrix"),
+    ) as { include: { test_groups_gzip_base64: string }[] };
+    expect(
+      matrix.include
+        .flatMap((row) => plannedFiles(row.test_groups_gzip_base64))
+        .toSorted(),
+    ).toEqual(realGateway ? [...targets.real].toSorted() : []);
+    expect(
+      plannedFiles(expectDefined(result.outputs.ui_e2e_test_groups_gzip_base64, "UI E2E inventory")),
+    ).toEqual([...targets.mocked, ...(realGateway ? targets.real : [])]);
+  },
+);
+
+it.each([
   { eventName: "workflow_dispatch", releaseContext: true, shardCount: 3 },
   { eventName: "pull_request", releaseContext: false, shardCount: 2 },
 ] as const)(
