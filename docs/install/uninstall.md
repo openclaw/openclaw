@@ -106,6 +106,33 @@ rm -rf /Applications/OpenClaw.app
 - If you used profiles (`--profile` / `OPENCLAW_PROFILE`), repeat steps 3-4 for each state dir (defaults are `~/.openclaw-<profile>`).
 - In remote mode, the state dir lives on the **gateway host**, so run steps 1-4 there too.
 
+## Workspace-only removal
+
+`openclaw uninstall --workspace` keeps state, configuration, credentials, and
+session stores. Preview and removal refuse a selection that would remove retained
+data or whose retained paths cannot be verified.
+
+For a file provider that uses `~`, a relative path, or environment substitutions:
+
+1. Inspect the Gateway's actual service definition or foreground launch context.
+   Identify its provider type and the existing credential file it already uses,
+   including its working directory, `HOME`, `USERPROFILE`, and `OPENCLAW_HOME`.
+   Do not infer these from the current CLI shell. Stop if the context is unknown.
+2. In the configuration or include that declares the provider, pin the **same
+   provider type** and the **same existing file** using a literal fully qualified
+   path: an absolute POSIX path or a drive/UNC-qualified Windows path. Do not
+   create, copy, or replace a secret to satisfy cleanup.
+3. Retry preview, then remove only after the preview succeeds:
+
+   ```bash
+   openclaw uninstall --workspace --yes --non-interactive --dry-run
+   openclaw uninstall --workspace --yes --non-interactive
+   ```
+
+Pinning does not make a workspace containing the retained file removable. Keep
+that workspace while the Gateway still depends on it. File-provider runtime
+configuration remains described in the [SecretRef contract](/gateway/secrets/secretref-contract).
+
 ## Manual service removal (CLI not installed)
 
 Use this if the gateway service keeps running but `openclaw` is missing.

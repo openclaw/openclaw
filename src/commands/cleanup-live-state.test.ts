@@ -401,6 +401,87 @@ it("refuses a home-relative provider shared by different Gateway and CLI homes",
   });
 });
 
+it.for(["outside", "inside"] as const)(
+  "retries workspace removal after pinning the same Gateway file (%s)",
+  async (layout) => {
+    const state = await makeState();
+    const workspace = state.path("selected-workspace");
+    const gatewayHome = layout === "inside" ? workspace : state.path("gateway-home");
+    const cliHome = state.path("cli-home");
+    await fs.mkdir(workspace);
+    await fs.mkdir(gatewayHome, { recursive: true });
+    await fs.mkdir(cliHome);
+    const credential = path.join(gatewayHome, "secrets.json");
+    const decoy = path.join(cliHome, "secrets.json");
+    const marker = path.join(workspace, "MEMORY.md");
+    await fs.writeFile(credential, '{"token":"synthetic Gateway value"}');
+    await fs.writeFile(decoy, '{"token":"different CLI value"}');
+    await fs.writeFile(marker, "selected workspace bytes");
+    const identity = await fs.stat(credential, { bigint: true });
+    expect(
+      await withEnvAsync(
+        { HOME: gatewayHome, USERPROFILE: gatewayHome, OPENCLAW_HOME: gatewayHome },
+        async () => resolveUserPath("~/secrets.json"),
+      ),
+    ).toBe(credential);
+    await fs.writeFile(
+      state.configPath,
+      JSON.stringify({
+        agents: { entries: { main: { workspace } } },
+        secrets: {
+          providers: {
+            retained: { source: "${CLEANUP_PIN_PROVIDER}", path: "~/secrets.json", mode: "json" },
+          },
+        },
+      }),
+    );
+    await withEnvAsync(
+      { HOME: cliHome, USERPROFILE: cliHome, OPENCLAW_HOME: cliHome, CLEANUP_PIN_PROVIDER: "file" },
+      async () => {
+        expect(resolveUserPath("~/secrets.json")).toBe(decoy);
+        const original = await readConfigFileSnapshot({
+          observe: false,
+          pluginValidation: "core-only",
+        });
+        expect(original.valid).toBe(true);
+        expect(original.sourceConfig).toMatchObject({
+          secrets: { providers: { retained: { source: "file" } } },
+        });
+        await expectWorkspaceRefusalPreserves(
+          [state.configPath, credential, decoy, marker],
+          "Use a literal provider source",
+        );
+
+        await state.writeConfig({
+          agents: { entries: { main: { workspace } } },
+          secrets: { providers: { retained: { source: "file", path: credential, mode: "json" } } },
+        });
+        const pinned = await readConfigFileSnapshot({
+          observe: false,
+          pluginValidation: "core-only",
+        });
+        expect(pinned.valid).toBe(true);
+        expect(pinned.authoredConfig).toMatchObject({
+          secrets: { providers: { retained: { source: "file", path: credential } } },
+        });
+        const retained = [state.configPath, credential, decoy];
+        const before = await readFiles(retained);
+        if (layout === "inside") {
+          await expectWorkspaceRefusalPreserves([...retained, marker]);
+        } else {
+          await uninstallWorkspaces(true);
+          await expect(fs.readFile(marker, "utf8")).resolves.toBe("selected workspace bytes");
+          await uninstallWorkspaces();
+          await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+        expect(await readFiles(retained)).toEqual(before);
+        const after = await fs.stat(credential, { bigint: true });
+        expect([after.dev, after.ino]).toEqual([identity.dev, identity.ino]);
+      },
+    );
+  },
+);
+
 it.for([
   { field: "path", value: "resolved", include: false },
   { field: "path", value: "missing", include: true },
@@ -590,6 +671,94 @@ it.for([
       expect.stringMatching(/TypeError|Cannot read properties/),
     );
     expect(await readFiles([state.configPath, marker])).toEqual(before);
+  },
+);
+
+it.for([
+  { field: "secrets", secrets: null },
+  { field: "secrets.providers", secrets: { providers: [] } },
+  { field: "secrets.providers.broken", secrets: { providers: { broken: null } } },
+  { field: "secrets.providers.broken.source", secrets: { providers: { broken: {} } } },
+  { field: "secrets.providers.broken.source", secrets: { providers: { broken: { source: 42 } } } },
+  {
+    field: "secrets.providers.broken.source",
+    secrets: { providers: { broken: { source: "unknown" } } },
+  },
+  {
+    field: "secrets.providers.broken.path",
+    secrets: { providers: { broken: { source: "file" } } },
+  },
+  {
+    field: "secrets.providers.broken.path",
+    secrets: { providers: { broken: { source: "file", path: 42 } } },
+  },
+])(
+  "reports authored $field when legacy roster validation stops early",
+  async ({ field, secrets }) => {
+    const state = await makeState();
+    const workspace = state.path("selected-workspace");
+    await fs.mkdir(workspace);
+    const marker = path.join(workspace, "MEMORY.md");
+    await fs.writeFile(marker, "preserved preview bytes");
+    await fs.writeFile(
+      state.configPath,
+      JSON.stringify({ agents: { entries: { main: { workspace, default: true } } }, secrets }),
+    );
+    const snapshot = await readConfigFileSnapshot({
+      observe: false,
+      pluginValidation: "core-only",
+    });
+    expect(snapshot.valid).toBe(false);
+    expect(snapshot.issues.some((issue) => issue.path === "agents.entries")).toBe(true);
+    expect(snapshot.issues.some((issue) => issue.path.startsWith("secrets"))).toBe(false);
+    const before = await readFiles([state.configPath, marker]);
+    const runtime = quietRuntime();
+    await expect(
+      uninstallCommand(runtime, { workspace: true, dryRun: true, yes: true, nonInteractive: true }),
+    ).rejects.toMatchObject({ name: "ExitError", code: 1 });
+    expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(`field ${field}: expected`));
+    expect(runtime.error).not.toHaveBeenCalledWith(
+      expect.stringMatching(/TypeError|indexOf|Cannot read properties/),
+    );
+    expect(await readFiles([state.configPath, marker])).toEqual(before);
+  },
+);
+
+it.for(["file", "env"] as const)(
+  "keeps inspectable %s provider preview with an unrelated legacy roster error",
+  async (source) => {
+    const state = await makeState();
+    const workspace = state.path("selected-workspace");
+    await fs.mkdir(workspace);
+    const credential = state.path("retained-credential");
+    await fs.writeFile(credential, "retained credential bytes");
+    await fs.writeFile(
+      state.configPath,
+      JSON.stringify({
+        agents: { entries: { main: { workspace, default: true } } },
+        secrets: {
+          providers: { retained: source === "file" ? { source, path: credential } : { source } },
+        },
+      }),
+    );
+    const snapshot = await readConfigFileSnapshot({
+      observe: false,
+      pluginValidation: "core-only",
+    });
+    expect(snapshot.valid).toBe(false);
+    expect(snapshot.issues.some((issue) => issue.path === "agents.entries")).toBe(true);
+    const before = await readFiles([state.configPath, credential]);
+    const runtime = quietRuntime();
+    await uninstallCommand(runtime, {
+      workspace: true,
+      dryRun: true,
+      yes: true,
+      nonInteractive: true,
+    });
+    expect(runtime.log).toHaveBeenCalledWith(
+      expect.stringMatching(/\[dry-run\].*selected-workspace/),
+    );
+    expect(await readFiles([state.configPath, credential])).toEqual(before);
   },
 );
 

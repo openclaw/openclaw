@@ -14,6 +14,7 @@ it("projects literal file providers without inventing env or exec storage", () =
             absolute: { source: "file", path: absolute, mode: "json" },
             single: { source: "file", path: path.join(absolute, "single"), mode: "singleValue" },
             environment: { source: "env" },
+            shared: { source: "store" },
             command: { source: "exec", command: path.resolve("unused-command") },
           },
         },
