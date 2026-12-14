@@ -811,12 +811,12 @@ class GatewayBootstrapAuthTest {
     plainPrefs.registerOnSharedPreferenceChangeListener(listener)
     try {
       withSetupCodeConnection(fixture, endpoint, tls.fingerprint) {
-        val desired = checkNotNull(desiredConnection(runtime, "nodeSession"))
+        assertNull(runtime.pendingGatewayTrust.value)
+        val desired = checkNotNull(desiredConnection(runtime, "nodeSession")) { "setup code did not start a connection pinned to its fingerprint" }
         assertEquals(endpoint.stableId, readField<GatewayEndpoint>(desired, "endpoint").stableId)
         assertEquals("setup-bootstrap-token", readField<String?>(desired, "bootstrapToken"))
         assertEquals(tls.fingerprint, readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
         assertEquals(oldPin, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
-        assertNull(runtime.pendingGatewayTrust.value)
 
         installControlPageGateway(authMethod = null)
         runtime.refreshGatewayConnection()
@@ -857,7 +857,9 @@ class GatewayBootstrapAuthTest {
     writeField(readField<GatewaySession>(runtime, "nodeSession"), "webSocketFactory", factory)
 
     withSetupCodeConnection(fixture, endpoint, tls.wrongFingerprint) {
-      val desired = checkNotNull(desiredConnection(runtime, "nodeSession"))
+      assertEquals(0, probes.get())
+      assertNull(runtime.pendingGatewayTrust.value)
+      checkNotNull(desiredConnection(runtime, "nodeSession")) { "setup code did not start a connection pinned to its fingerprint" }
       drainWithMainLooper {
         withTimeout(8_000) {
           val mismatch = observations.receive().failure.await()
@@ -879,7 +881,6 @@ class GatewayBootstrapAuthTest {
         }
       }
       assertEquals(tls.wrongFingerprint, readField<GatewayTlsParams>(checkNotNull(desiredConnection(runtime, "nodeSession")), "tls").expectedFingerprint)
-      assertEquals(tls.wrongFingerprint, readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
       assertEquals(savedPin, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
       assertNull(runtime.pendingGatewayTrust.value)
       assertEquals(0, probes.get())

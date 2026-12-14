@@ -520,7 +520,7 @@ class SecurePrefs(
             gatewayCredentialRevisions[key] != revision -> false
             credentials.bootstrapToken == null -> true
             credentials.bootstrapToken != bootstrapToken.trim() -> false
-            else -> commitSecureStrings(mapOf(key to json.encodeToString(credentials.copy(bootstrapToken = null))))
+            else -> commitSecureStrings(mapOf(key to json.encodeToString(loadGatewayCredentials(stableId).copy(bootstrapToken = null))))
           }
         }
       }
