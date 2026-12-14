@@ -64,6 +64,7 @@ export const recordPendingHistoryEntryIfEnabled = recordChannelHistoryEntryIfEna
 type MaybePromise<T> = T | Promise<T>;
 
 const DEFAULT_HISTORY_MEDIA_LIMIT = 4;
+const historyEntrySources = new WeakMap<HistoryEntry, HistoryEntry>();
 
 function isLocalHistoryMediaPath(path: string): boolean {
   return /^[a-z]:[\\/]/i.test(path) || !/^[a-z][a-z0-9+.-]*:/i.test(path);
@@ -132,10 +133,10 @@ export async function recordChannelHistoryEntryWithMedia<T extends HistoryEntry>
   if (params.shouldRecord && !params.shouldRecord()) {
     return [];
   }
-  const recordedEntry = typeof params.media === "function" ? { ...params.entry } : params.entry;
+  const recordedEntry = params.entry;
   const history =
     typeof params.media === "function"
-      ? recordChannelHistoryEntryIfEnabled({ ...params, entry: recordedEntry })
+      ? recordChannelHistoryEntryIfEnabled(params)
       : undefined;
   const resolvedMedia = typeof params.media === "function" ? await params.media() : params.media;
   if (params.shouldRecord && !params.shouldRecord()) {
@@ -150,7 +151,9 @@ export async function recordChannelHistoryEntryWithMedia<T extends HistoryEntry>
     const currentHistory = params.historyMap.get(params.historyKey);
     const entryIndex = currentHistory?.indexOf(recordedEntry) ?? -1;
     if (media.length > 0 && currentHistory && entryIndex >= 0) {
-      recordedEntry.media = media;
+      const enrichedEntry = { ...recordedEntry, media };
+      historyEntrySources.set(enrichedEntry, historyEntrySources.get(recordedEntry) ?? recordedEntry);
+      currentHistory[entryIndex] = enrichedEntry;
     }
     return history;
   }
@@ -273,10 +276,13 @@ export function clearChannelHistoryIfEnabled(params: {
   if (!params.capturedEntries.length || !history?.length) {
     return;
   }
-  const captured = new Set(params.capturedEntries);
+  const captured = new Set<HistoryEntry>();
+  for (const entry of params.capturedEntries) {
+    captured.add(historyEntrySources.get(entry) ?? entry);
+  }
   params.historyMap.set(
     params.historyKey,
-    history.filter((entry) => !captured.has(entry)),
+    history.filter((entry) => !captured.has(historyEntrySources.get(entry) ?? entry)),
   );
 }
 
