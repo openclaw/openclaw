@@ -63,8 +63,6 @@ struct ChatProTab: View {
               self.appModel.chatPresentation.ownerID == self.appModel.chatViewModelOwnerID,
               let model = self.viewModel, !model.isNewChatDraft,
               let checkout = self.appModel.chatPresentation.activeSessionPresentation?.checkout else { return nil }
-        let branch = OpenClawChatInfoPullRequests.checkoutBranch(for: model)
-        guard branch?.additions == nil, branch?.deletions == nil else { return nil }
         return ChatInfoCheckoutRead(
             target: model.currentSessionTarget,
             gatewayID: self.appModel.chatTranscriptCacheGatewayID,

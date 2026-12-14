@@ -69,10 +69,11 @@ enum ChatUnifiedDiff {
         var oldLine = 0
         var newLine = 0
         var seenHunk = false
-        let rows = patch.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { row in
+        var rows = patch.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { row in
             let text = String(bytes: row, encoding: .utf8) ?? ""
             return text.hasSuffix("\r") ? String(text.dropLast()) : text
         }
+        if rows.last?.isEmpty == true { rows.removeLast() }
         for raw in rows {
             if raw.hasPrefix("@@") {
                 let (oldStart, newStart) = self.hunkStarts(raw)
@@ -91,7 +92,7 @@ enum ChatUnifiedDiff {
             } else if raw.hasPrefix("-") {
                 lines.append(ChatDiffLine(id: lines.count, kind: .del, number: oldLine, text: String(raw.dropFirst())))
                 oldLine += 1
-            } else if raw.hasPrefix(" ") {
+            } else if raw.hasPrefix(" ") || raw.isEmpty {
                 lines.append(ChatDiffLine(id: lines.count, kind: .ctx, number: newLine, text: String(raw.dropFirst())))
                 oldLine += 1
                 newLine += 1
@@ -181,11 +182,15 @@ struct ChatChangesSheet: View {
                             .buttonStyle(.bordered)
                     }
                 case let .loaded(result) where result.files.isEmpty && result.truncated != true:
-                    ContentUnavailableView {
-                        Label {
-                            Text("No Changes Yet").font(OpenClawType.headline)
-                        } icon: { Image(systemName: "arrow.triangle.branch") }
-                    }
+                    List {}
+                        .overlay {
+                            ContentUnavailableView {
+                                Label {
+                                    Text("No Changes Yet").font(OpenClawType.headline)
+                                } icon: { Image(systemName: "arrow.triangle.branch") }
+                            }
+                        }
+                        .refreshable { await self.reload() }
                 case let .loaded(result):
                     List {
                         Section {

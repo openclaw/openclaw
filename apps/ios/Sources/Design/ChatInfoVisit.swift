@@ -75,11 +75,11 @@ struct ChatInfoVisit: Hashable {
             let feed = OpenClawChatInfoPullRequests(model: model)
             let branch = OpenClawChatInfoPullRequests.checkoutBranch(for: model)
             self.environment = ChatInfoEnvironment(session: self.session, feedBranch: branch?.branch)
-            self.checkoutChanges = branch?.additions != nil || branch?.deletions != nil
+            self.reviewsChanges = reviewsChanges && self.environment != nil
+            self.checkoutChanges = !self.reviewsChanges && (branch?.additions != nil || branch?.deletions != nil)
                 ? ChatInfoCheckoutChanges(additions: branch?.additions, deletions: branch?.deletions) :
                 uncommittedChanges
             self.pullRequests = feed.isEmpty ? nil : feed
-            self.reviewsChanges = reviewsChanges && self.environment != nil
         } else {
             self.environment = nil
             self.pullRequests = nil

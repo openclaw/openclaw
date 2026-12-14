@@ -47,4 +47,11 @@ struct ChatUnifiedDiffTests {
         #expect(lines.map(\.kind) == [.del, .add, .skip, .del])
         #expect(lines[2].number == 9)
     }
+
+    @Test func `counts a blank context row that has no leading space`() {
+        let patch = "@@ -1,3 +1,3 @@\n first\n\n-old\n+new\n"
+        let lines = ChatUnifiedDiff.lines(patch)
+        #expect(lines.map(\.kind) == [.ctx, .ctx, .del, .add])
+        #expect(lines.map(\.number) == [1, 2, 3, 3])
+    }
 }
