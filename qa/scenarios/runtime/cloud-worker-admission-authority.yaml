@@ -18,7 +18,6 @@ scenario:
     - docs/gateway/cloud-workers/session-lifecycle.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
-    - src/gateway/worker-environments/worker-turn-execution.ts
     - src/gateway/worker-environments/worker-turn-user-message.ts
     - src/gateway/worker-environments/admission.ts
     - test/e2e/qa-lab/runtime/cloud-worker-admission-authority-proof.ts

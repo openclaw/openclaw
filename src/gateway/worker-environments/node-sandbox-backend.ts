@@ -16,7 +16,7 @@ import {
 } from "../../worker/node-sandbox-exec-protocol.js";
 import type { NodeWorkerDuplexChannel } from "../node-registry-private.js";
 
-export type NodeSandboxProcessRequest = Pick<
+type NodeSandboxProcessRequest = Pick<
   NodeWorkerSandboxExecRequest,
   "argv" | "cwd" | "env" | "stdin" | "pty"
 > & { signal: AbortSignal; assertCurrent: () => void };

@@ -589,7 +589,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/mcp-oauth-provider.read.test.ts",
   "src/agents/mcp-oauth-store.test.ts",
   "src/worker/worker-fault-injection.cleanup.test.ts",
-  "src/worker/worker.chat-abort.test.ts",
   "src/worker/worker.fault-injection.test.ts",
   "src/worker/worker.transcript-failure.test.ts",
   "test/helpers/desktop-resize-real-fixture.test.ts",

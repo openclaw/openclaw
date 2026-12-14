@@ -28,7 +28,7 @@ import { withSessionTurn } from "../../sessions/session-controller.admission.js"
 import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../../sessions/session-controller.lifecycle.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { workerInferencePlacement } from "./inference-placement.js";
-import { placementTurnOwner, projectWorkerSessionTurnClaim } from "./placement-record.js";
+import { projectWorkerSessionTurnClaim } from "./placement-record.js";
 import type {
   WorkerSessionPlacementRecord,
   WorkerSessionPlacementStore,
@@ -556,7 +556,11 @@ export async function claimWorkerTurn(params: {
         ...params.identity,
         claimId: randomUUID(),
         runId: params.runId,
-        owner: placementTurnOwner(params.placement),
+        owner: {
+          kind: "local",
+          environmentId: params.placement.environmentId,
+          ownerEpoch: params.placement.activeOwnerEpoch,
+        },
       },
       assertCurrent,
     );

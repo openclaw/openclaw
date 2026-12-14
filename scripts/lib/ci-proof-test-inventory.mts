@@ -3331,7 +3331,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/wizard/setup.migration-transaction.test.ts",
   "src/wizard/setup.test.ts",
   "src/worker/worker-fault-injection.cleanup.test.ts",
-  "src/worker/worker.chat-abort.test.ts",
   "src/worker/worker.fault-injection.test.ts",
   "src/worker/worker.runtime.test.ts",
   "test/apns-worker-test-ownership.test.ts",

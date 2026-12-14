@@ -487,10 +487,7 @@ async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJ
       title: "Cloud worker admission and authority before worker I/O",
       sourcePath: `qa/scenarios/runtime/${SCENARIO_ID}.yaml`,
       docsRefs: ["docs/gateway/cloud-workers/session-lifecycle.md"],
-      codeRefs: [
-        "src/gateway/worker-environments/worker-turn-execution.ts",
-        "src/gateway/worker-environments/worker-turn-user-message.ts",
-      ],
+      codeRefs: ["src/gateway/worker-environments/worker-turn-user-message.ts"],
     },
   });
   const startedAt = Date.now();

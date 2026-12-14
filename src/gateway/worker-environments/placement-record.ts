@@ -85,12 +85,12 @@ export function sameWorkerSessionTurnClaim(
 }
 
 export function placementTurnOwner(placement: {
+  executionMode: WorkerPlacementExecutionMode;
   environmentId: string;
   activeOwnerEpoch: number;
-  turnClaim?: PersistedTurnClaim | null;
 }): WorkerSessionTurnOwner {
   return {
-    kind: placement.turnClaim?.owner === "worker" ? "worker" : "local",
+    kind: placement.executionMode === "remote-exec" ? "local" : "worker",
     environmentId: placement.environmentId,
     ownerEpoch: placement.activeOwnerEpoch,
   };
