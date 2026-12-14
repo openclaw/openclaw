@@ -97,11 +97,21 @@ export async function runCliAuthorizedPromptBuild(params: {
     return undefined;
   }
   const { invalidatedReason } = params;
+  const messages = await params.messages().catch((error: unknown) => {
+    cliBackendLog.warn(`authorized CLI prompt-build hook failed: ${String(error)}`);
+    return undefined;
+  });
+  if (!messages) {
+    return undefined;
+  }
+  if (admitted.beforePrompt && hookRunner.hasAuthorizedPromptBuildHooks(params.hookCtx)) {
+    await admitted.beforePrompt();
+  }
   try {
     return await hookRunner.runAuthorizedPromptBuild(
       {
         prompt: admitted.prompt,
-        messages: await params.messages(),
+        messages,
         continuity: {
           state: invalidatedReason ? "invalidated" : params.nativeSessionId ? "resumed" : "fresh",
           ...(invalidatedReason ? { invalidatedReason } : {}),

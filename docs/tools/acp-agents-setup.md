@@ -224,6 +224,18 @@ image prompts over ACP; otherwise OpenClaw saves the image and sends its path.
 OpenClaw uses the context window the agent reports during a turn for that chat's
 usage and compaction; a configured model context limit still takes precedence.
 
+When a native agent starts fresh or missed turns that ran elsewhere, OpenClaw
+sends that earlier conversation as readable text ahead of the new message. It
+leaves out thinking and signatures and shortens long tool output. The history
+fits in what the model's context window leaves after the instructions and the
+new message. A compaction summary comes first, followed by the newest turns.
+When there is room, a short note marks anything left out. Google Antigravity
+also caps prompt text near 192 KB, so OpenClaw shortens history to keep
+Antigravity prompt text within 160 KiB. The instructions and the new message are
+always sent whole, even when they alone exceed that limit or the context window;
+the history is then left out. Internal continuations, plugin refreshes and
+retries of the current turn keep their existing delivery.
+
 Installed native agents keep their own sign-in. During discovery, `/models` can
 report **Checking native agent** without requiring an OpenClaw API key. If
 availability is unconfirmed, check the native app on the Gateway host and run
@@ -261,7 +273,9 @@ Enabling a native app does not sign you in to that app.
 
 In a **Full access** chat, including a chat that runs with Full access through
 remembered consent, OpenClaw approves the agent's ACP tool permission requests
-without an approval prompt. Remembered consent also covers the owner's
+without an approval prompt. When the agent's tool restrictions keep it in a contained workspace,
+OpenClaw still approves calls to its own `openclaw` MCP tools, matched by
+exact tool name, and denies the agent's native tools. Remembered consent also covers the owner's
 scheduled automations on that agent, unless the automation limits its tools.
 A request still becomes an OpenClaw approval when
 the chat runs without Full access, or when the turn tightens exec with
