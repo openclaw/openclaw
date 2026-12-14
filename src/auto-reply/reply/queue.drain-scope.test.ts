@@ -77,7 +77,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     bindQueuedGroupHistory(run, pendingGroupHistory);
     return run;
   };
-  const evicted = makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
+  const evicted = makeRequest("Alice", ["too-old", "quiet", "expired", "hidden"], 4);
   const survivor = makeRequest("Bob", ["newest"], 2);
   const disposition = vi.fn();
   evicted.onQueueDisposition = disposition;
@@ -92,6 +92,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     expect(enqueueFollowupRun(key, evicted, settings)).toBe(true);
     const input = evicted.controllerInput!;
     handoffCompletedSourceReply(operation, evicted);
+    changes.set("expired", "");
     expect(enqueueFollowupRun(key, survivor, settings)).toBe(true);
     expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
@@ -115,7 +116,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     );
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
-    expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);
+    expect(context.text).not.toMatch(/too-old|expired|hidden|quote-Alice|ask-Alice/);
     expect(context.fragments?.[0]).toMatchObject({
       kind: "conversation-data",
       text: expect.stringContaining(editable ? "Room: changed A" : "Room: quiet"),

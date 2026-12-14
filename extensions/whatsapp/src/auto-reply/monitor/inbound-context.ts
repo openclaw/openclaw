@@ -56,6 +56,14 @@ function ensureGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): G
   return owner;
 }
 
+function isRestoredHistoryExpired(row: GroupHistoryEntry, now: number) {
+  return (
+    row.historyReceivedAt !== undefined &&
+    restoredHistory.has(row) &&
+    isGroupHistoryExpired(row.historyReceivedAt, now)
+  );
+}
+
 function currentGroupHistory(histories: Map<string, GroupHistoryEntry[]>, key: string) {
   const rows = histories.get(key);
   if (!rows?.length) {
@@ -63,19 +71,16 @@ function currentGroupHistory(histories: Map<string, GroupHistoryEntry[]>, key: s
   }
   // A blocked replay can leave restored entries in the unread buffer past their deadline.
   const now = Date.now();
-  const current = rows.filter(
-    (row) =>
-      row.historyReceivedAt === undefined ||
-      !restoredHistory.has(row) ||
-      !isGroupHistoryExpired(row.historyReceivedAt, now),
-  );
+  const current = rows.filter((row) => !isRestoredHistoryExpired(row, now));
   if (current.length !== rows.length) {
     histories.set(key, current);
   }
   return current;
 }
 
-function limitUnreadHistory(rows: GroupHistoryEntry[], limit: number, replay = false) {
+function limitUnreadHistory(entries: GroupHistoryEntry[], limit: number, replay = false) {
+  const now = Date.now();
+  const rows = entries.filter((row) => !isRestoredHistoryExpired(row, now));
   if (rows.length <= limit) {
     return rows;
   }
@@ -215,9 +220,11 @@ export function groupHistoryScope(
       const active = windows.get(scope) ?? new Map<PendingWindow, RefreshTransfer>();
       windows.set(scope, active);
       active.set(pending, (source) => {
-        const carried = pending().flatMap((entry) =>
-          senders.has(entry) ? [] : (sources.get(entry) ?? []),
-        );
+        const now = Date.now();
+        const carried = pending().flatMap((entry) => {
+          const row = !senders.has(entry) && sources.get(entry);
+          return row && !isRestoredHistoryExpired(row, now) ? [row] : [];
+        });
         if (!carried.some((row) => source.has(row))) {
           return undefined;
         }
@@ -237,6 +244,10 @@ export function groupHistoryScope(
         const source = sources.get(entry);
         if (!source) {
           return entry.body;
+        }
+        if (isRestoredHistoryExpired(source, Date.now())) {
+          entry.structuredContext = undefined;
+          return "";
         }
         entry.structuredContext = source.structuredContext;
         return source.body;
@@ -293,8 +304,12 @@ export function editGroupHistory(
   }
   let edited: { row: GroupHistoryEntry; messageId: string } | undefined;
   const editedRows = new Set<GroupHistoryEntry>();
+  const now = Date.now();
   for (const row of rows) {
-    if (matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
+    if (
+      !isRestoredHistoryExpired(row, now) &&
+      matchesGroupHistoryEdit(row, messageId, sender, authDir)
+    ) {
       editGroupHistoryEntry(row, messageId, replacement);
       editedRows.add(row);
       edited ??= { row, messageId };
@@ -364,6 +379,9 @@ export function snapshotGroupHistory(
           batchedMessages: siblings,
         })
       : entries.toSpliced(rowIndex, 1);
+    if (lastSibling && restoredHistory.has(row)) {
+      restoredHistory.set(contextEntries[rowIndex]!, "released");
+    }
   }
   if (reserve) {
     for (const entry of entries) {

@@ -21,6 +21,12 @@ import {
 } from "../../monitor-inbox.test-harness.js";
 import { lookupInboundMessageMeta } from "../../quoted-message.js";
 import { getWhatsAppRuntime } from "../../runtime.js";
+import {
+  recordGroupHistory,
+  restoreGroupHistory,
+  snapshotGroupHistory,
+  type GroupHistoryEntry,
+} from "./inbound-context.js";
 import { createWebOnMessageHandler } from "./on-message.js";
 
 installWebMonitorInboxUnitTestHooks();
@@ -769,6 +775,47 @@ describe("WhatsApp queued followup group context across restart", () => {
     );
     return read && (() => read(entries[0]!));
   }
+
+  it("stops reading a restored note that expires while the question waits in memory", async () => {
+    const { cfg, queue } = await deferQuestionsWithTwoEdits();
+    let read: (() => string) | undefined;
+    const defer = deferTurns([], false);
+    const monitor = await startMonitor(cfg, queue, async (params) => {
+      await defer(params);
+      read = retainQueuedNote(params);
+      return NO_REPLY;
+    });
+    try {
+      await vi.waitFor(() => expect(read?.()).toBe("Delivery: Saturday"), { timeout: 5_000 });
+      await waitForInboundWorkDrained();
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(Date.now() + 7 * 86_400_000);
+      expect(read?.()).toBe("");
+    } finally {
+      await monitor.listener.close();
+    }
+  });
+
+  it.each(["record", "restore"])(
+    "drops expired history before applying a one-note limit on %s",
+    (action) => {
+      const histories = new Map<string, GroupHistoryEntry[]>();
+      const saved = { sender: "Alice", body: "Thursday", historyReceivedAt: Date.now() };
+      const unread = { sender: "Bob", body: "Friday" };
+      using now = vi.spyOn(Date, "now");
+      if (action === "record") {
+        restoreGroupHistory(histories, GROUP_JID, [saved], 1);
+        now.mockReturnValue(saved.historyReceivedAt + 7 * 86_400_000);
+        recordGroupHistory(histories, GROUP_JID, unread, 1, true);
+      } else {
+        recordGroupHistory(histories, GROUP_JID, unread, 1);
+        now.mockReturnValue(saved.historyReceivedAt + 7 * 86_400_000);
+        restoreGroupHistory(histories, GROUP_JID, [saved], 1);
+      }
+      using snapshot = snapshotGroupHistory(histories, GROUP_JID, true, 1);
+      expect(snapshot.entries).toEqual([unread]);
+    },
+  );
 
   it("keeps a correction in memory until the queue retains the deferred question", async () => {
     const queue = createTestDurableInboundQueue();

@@ -54,14 +54,22 @@ export function carryPendingGroupHistory(
   if (!target) {
     return;
   }
+  // A retained line may have disappeared since admission. It must not displace a visible row.
+  function stillVisible(row: QueuedGroupHistory["own"][number], owner: QueuedGroupHistory) {
+    if (!row.editable || !owner.active) {
+      return true;
+    }
+    const body = owner.active.readBody(row.editable.entry);
+    return Boolean(body || row.editable.format(body));
+  }
   try {
-    const older = [...history.carried, ...history.own].filter(({ senderIds }) =>
-      target.includesSender(senderIds),
+    const older = [...history.carried, ...history.own].filter(
+      (row) => target.includesSender(row.senderIds) && stillVisible(row, history),
     );
     if (!older.length) {
       return;
     }
-    const combined = [...older, ...target.carried];
+    const combined = [...older, ...target.carried.filter((row) => stillVisible(row, target))];
     if (combined.length > target.spare) {
       target.truncated = true;
     }
