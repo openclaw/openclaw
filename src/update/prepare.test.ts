@@ -541,6 +541,78 @@ if (args[0] === 'pack') {
   );
 });
 
+describe("Windows staging rename resilience", () => {
+  it("retries the staged package rename when Windows briefly locks it", async () => {
+    const packedRoot = path.join(root, "packed", "package");
+    await fs.mkdir(packedRoot, { recursive: true });
+    await fs.writeFile(
+      path.join(packedRoot, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "2026.11.21", type: "module" }),
+    );
+    const archive = path.join(root, "openclaw.tgz");
+    await exec("tar", ["-czf", archive, "-C", path.dirname(packedRoot), "package"]);
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+    const prefix = path.join(staging, "npm-prefix");
+    const releaseRoot = path.join(staging, "openclaw");
+    const stagedSource = path.join(prefix, "node_modules", "openclaw");
+    const realRename = fs.rename.bind(fs);
+    const runCommand = processExec.runCommandWithTimeout;
+    let injected = false;
+    let stagingRenameAttempts = 0;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      const result = await runCommand(argv, options);
+      if (result.code === 0 && argv.includes("install")) {
+        await realRename(
+          path.join(prefix, "lib", "node_modules"),
+          path.join(prefix, "node_modules"),
+        );
+        vi.stubGlobal("process", { ...process, platform: "win32" });
+      }
+      return result;
+    });
+    vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (from === stagedSource && to === releaseRoot) {
+        stagingRenameAttempts++;
+        if (!injected) {
+          injected = true;
+          throw Object.assign(new Error("EPERM: operation not permitted, rename"), {
+            code: "EPERM",
+          });
+        }
+      }
+      return realRename(from, to);
+    });
+    try {
+      const result = await preparePackage({
+        spec: "openclaw@2026.11.21",
+        archivePath: archive,
+        staging,
+        npm: [requireNodeTool("npm")],
+        node,
+        timeoutMs: 10_000,
+        env: {
+          HOME: root,
+          PATH: process.env.PATH,
+          npm_config_offline: "true",
+          npm_config_cache: path.join(root, "cache"),
+        },
+      });
+      if (!result.ok) {
+        throw new Error(result.stderrTail);
+      }
+      expect(injected).toBe(true);
+      expect(stagingRenameAttempts).toBe(2);
+      expect(result).toMatchObject({ ok: true, releaseRoot, version: "2026.11.21" });
+      expect(
+        JSON.parse(await fs.readFile(path.join(releaseRoot, "package.json"), "utf8")).version,
+      ).toBe("2026.11.21");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("package release conversion", () => {
   const gitTargets = [true, false, "unreadable"] as const;
   it.each(gitTargets)("admits a Git target with release support %s", async (releaseAware) => {
