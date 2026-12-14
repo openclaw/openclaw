@@ -236,6 +236,7 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
   recoverStaleClaims(options?: {
     staleMs?: number;
     now?: number;
+    omitMetadataKeysOnFailure?: readonly string[];
     shouldRecover?: (
       claim: ChannelIngressQueueClaim<TPayload, TMetadata>,
     ) => boolean | Promise<boolean>;

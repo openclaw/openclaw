@@ -526,6 +526,7 @@ export function createChannelIngressDrainOwner<
     return await queue.recoverStaleClaims({
       staleMs: 0,
       now: now(),
+      omitMetadataKeysOnFailure: options.omitMetadataKeysOnFailure,
       shouldRecover: (claim) => {
         if (activeByClaim.has(activeClaimKey(claim))) {
           return false;

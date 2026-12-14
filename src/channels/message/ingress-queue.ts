@@ -206,6 +206,7 @@ export function createChannelIngressQueue<
     const context = capture();
     const shouldRecover = recoverOptions?.shouldRecover;
     const shouldRecoverCorrupt = recoverOptions?.shouldRecoverCorrupt;
+    const omitMetadataKeys = recoverOptions?.omitMetadataKeysOnFailure?.slice();
     const current = recoverOptions?.now ?? now();
     const cutoff = current - Math.max(0, Math.floor(recoverOptions?.staleMs ?? 0));
     const rows = await execute("channelIngress.staleClaims", { queueName, cutoff }, context);
@@ -234,7 +235,8 @@ export function createChannelIngressQueue<
         }
       }
       assertQueueCurrent(context);
-      if (await execute("channelIngress.recover", { row, cutoff, now: current }, context)) {
+      const input = { row, cutoff, now: current, omitMetadataKeys };
+      if (await execute("channelIngress.recover", input, context)) {
         recovered++;
       }
     }

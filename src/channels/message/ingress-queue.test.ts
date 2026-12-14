@@ -674,6 +674,7 @@ describe("channel ingress queue", () => {
           metadata_json: JSON.stringify(metadata),
           status: "claimed",
         });
+        await expect(queue.listClaims()).resolves.toEqual([]);
         const shouldRecoverCorrupt = vi.fn(() => false);
         await expect(
           queue.recoverStaleClaims({ staleMs: 10, now: 20, shouldRecoverCorrupt }),
@@ -729,9 +730,7 @@ describe("channel ingress queue", () => {
         });
         const resubmitted = await queue.resubmit?.("future-ownerless");
         expect(resubmitted?.kind).toBe("resubmitted");
-        if (resubmitted?.kind === "resubmitted") {
-          expect(resubmitted.record.metadata).toEqual({ diagnostic: "keep" });
-        }
+        expect(resubmitted).toHaveProperty("record.metadata", { diagnostic: "keep" });
       });
     });
     it("does not bypass recovery policy for a corrupt stale claim", async () => {
