@@ -481,15 +481,25 @@ export function buildInboundUserContext(
   const replyToBody = rawReplyToBody ? truncateBodyHeadTail(rawReplyToBody) : rawReplyToBody;
   const replyToSender = normalizePromptMetadataString(ctx.ReplyToSender);
   const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
+  let replyTarget: QueuedGroupHistory["replyTarget"];
   if (replyChainPayload.length > 0 && !chatWindowCoversReplyContext && !currentMessageContext) {
     appendJsonContext("Reply chain of current user message (nearest first):", replyChainPayload);
   } else if (hasReplyTargetMetadata && !chatWindowCoversReplyContext && !currentMessageContext) {
-    appendJsonContext("Reply target of current user message:", {
+    const label = markInboundContextLabel("Reply target of current user message:");
+    const metadata = {
       message_id: replyToId,
       sender_label: replyToSender,
       is_quote: ctx.ReplyToIsQuote === true ? true : undefined,
+    };
+    const original = formatContextJsonBlock(label, {
+      ...metadata,
       body: replyToBody || undefined,
     });
+    blocks.push(original);
+    const entry = pending?.replyTargetHistoryEntry;
+    if (replyToBody && entry && replyToId && entry.messageId === replyToId && !metadata.is_quote) {
+      replyTarget = { entry, original, withoutBody: formatContextJsonBlock(label, metadata) };
+    }
   }
 
   const forwardedFrom = normalizePromptMetadataString(ctx.ForwardedFrom);
@@ -623,6 +633,13 @@ export function buildInboundUserContext(
       blocks.push(historyText);
       if (pendingGroupHistory?.retainQueuedRows) {
         pendingGroupHistory.ownBlock = historyText;
+        const replyEntry = replyTarget?.entry;
+        if (
+          replyEntry &&
+          pendingGroupHistory.own.some((row) => row.editable?.entry === replyEntry)
+        ) {
+          pendingGroupHistory.replyTarget = replyTarget;
+        }
       }
       hasHistory = true;
     }

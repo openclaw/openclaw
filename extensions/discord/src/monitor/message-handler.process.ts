@@ -29,6 +29,7 @@ import { beginDiscordActiveTurnThreadRoute } from "../active-turn-thread-route.j
 import { chunkDiscordTextWithMode } from "../chunk.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
+import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { createDiscordMessageReactionRuntime } from "./message-handler.process-reactions.js";
@@ -163,6 +164,16 @@ async function processDiscordMessageWithHistory(
     return;
   }
   const { ctxPayload, persistedSessionKey, record, replyPlan } = processContext;
+  const referenced = historyEdits ? resolveDiscordReferencedReplyMessage(message) : null;
+  const referenceChannel = message.messageReference?.channel_id;
+  const referenceAuthor = referenced?.author;
+  const replyTarget =
+    referenced?.channelId === messageChannelId &&
+    (!referenceChannel || referenceChannel === messageChannelId) &&
+    referenced.id === ctxPayload.ReplyToId &&
+    referenceAuthor
+      ? { id: referenced.id, authorId: referenceAuthor.id }
+      : undefined;
   let deliverTarget = replyPlan.deliverTarget;
   const sourceReplyReference = replyPlan.replyReference;
   const sourceReplyToId = sourceReplyReference.peek();
@@ -651,7 +662,7 @@ async function processDiscordMessageWithHistory(
             limit: ctx.historyLimit,
           },
       replyOptions: {
-        pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit),
+        pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
         ...(turnAdoptionLifecycle ? bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle) : {}),
         abortSignal,

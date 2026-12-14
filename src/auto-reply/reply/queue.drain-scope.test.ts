@@ -26,6 +26,68 @@ import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
+it.each(["rendered", "different row", "over history limit", "omitted from submission"] as const)(
+  "preserves the native reply target when its editable caption is %s",
+  (kind) => {
+    const key = `agent:main:discord:channel:quoted-history-${kind.replaceAll(" ", "-")}`;
+    const target = { messageId: "900", body: "Thursday", sender: "Ada" };
+    const history =
+      kind === "different row"
+        ? [{ ...target, sender: "Other sender", body: "Other message" }]
+        : kind === "over history limit"
+          ? [target, { messageId: "901", sender: "Ada", body: "More recent" }]
+          : [target];
+    const { text, pendingGroupHistory } = buildInboundUserContext(
+      {
+        Provider: "discord",
+        ChatType: "channel",
+        InboundHistory: history,
+        SessionTranscriptContext: { historyKind: "recent", historyLimit: 1 },
+        ReplyToId: target.messageId,
+        ReplyToSender: target.sender,
+        ReplyToBody: target.body,
+      },
+      undefined,
+      undefined,
+      {
+        owner: Symbol(),
+        key,
+        limit: 1,
+        rowCount: history.length,
+        senders: new WeakMap(history.map((entry) => [entry, [entry.sender]])),
+        includesSender: () => false,
+        replyTargetHistoryEntry: target,
+        retainQueuedRows: () => (entry) => (entry === target ? "Friday" : entry.body),
+      },
+    );
+    const projected =
+      kind === "omitted from submission"
+        ? text.replace(pendingGroupHistory?.ownBlock ?? "", "")
+        : text;
+    const run = createRun(
+      {
+        prompt: "Which day?",
+        originatingChannel: "discord",
+        currentInboundContext: { text: projected },
+      },
+      { agentId: "main", sessionKey: key },
+    );
+    bindQueuedGroupHistory(run, pendingGroupHistory);
+    try {
+      expect(
+        enqueueFollowupRun(key, run, { mode: "followup", debounceMs: 0 }, "none", undefined, false),
+      ).toBe(true);
+      const rendered = consumePendingGroupHistory(run)?.text;
+      expect(rendered).toContain('"message_id":"900","sender_label":"Ada"');
+      expect(rendered?.match(/Thursday|Friday/g)).toEqual([
+        kind === "rendered" ? "Friday" : "Thursday",
+      ]);
+    } finally {
+      clearFollowupQueue(key, "reset");
+    }
+  },
+);
+
 it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");

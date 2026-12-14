@@ -104,6 +104,7 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
     replyOptions(
       ctx: { InboundHistory?: HistoryEntry[] },
       limit: number,
+      replyTarget?: { id: string; authorId: string },
     ): GetReplyOptions["pendingGroupHistory"] {
       const entries = ctx.InboundHistory;
       if (!entries?.length) {
@@ -112,6 +113,7 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
       const sources = new WeakMap<HistoryEntry, () => string>();
       const senders = new WeakMap<HistoryEntry, readonly string[]>();
       const selected = new Set<string>();
+      let replyTargetHistoryEntry: HistoryEntry | undefined;
       for (const entry of entries) {
         const id = entry.messageId;
         const row = id ? rows.get(id) : undefined;
@@ -119,6 +121,9 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
           return undefined;
         }
         selected.add(id);
+        if (replyTarget?.id === id && replyTarget.authorId === row.authorId) {
+          replyTargetHistoryEntry = entry;
+        }
         sources.set(entry, row.read);
         senders.set(entry, [row.authorId]);
       }
@@ -131,6 +136,7 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
         owner: Symbol("discord-native-history-selection"),
         key: channelId,
         limit,
+        replyTargetHistoryEntry,
         get rowCount() {
           return ctx.InboundHistory?.length ?? 0;
         },

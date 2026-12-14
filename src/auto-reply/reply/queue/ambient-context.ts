@@ -121,6 +121,7 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   }
   const { readBody, close } = history.active;
   const changes = new Map<string, string>();
+  let replyHistoryBlock: string | undefined;
   function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
     const lines = block.split("\n");
     const offset = lines.length - rows.length;
@@ -129,7 +130,11 @@ function readHistoryBlocks(source: InternalFollowupRun) {
         continue;
       }
       try {
-        lines[offset + i] = editable.format(readBody(editable.entry)) ?? "";
+        const line = editable.format(readBody(editable.entry));
+        lines[offset + i] = line ?? "";
+        if (line && block === history.ownBlock && editable.entry === history.replyTarget?.entry) {
+          replyHistoryBlock = block;
+        }
       } catch {
         diagnosticLogger.warn(
           "followup queue kept a captured group history line after a read failure",
@@ -151,7 +156,11 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     if (history.attached && history.carried.length) {
       readBlock(carriedHistoryBlock(history), history.carried);
     }
-    return changes.size ? changes : undefined;
+    const replyTarget =
+      replyHistoryBlock && history.replyTarget
+        ? { ...history.replyTarget, historyBlock: replyHistoryBlock }
+        : undefined;
+    return changes.size || replyTarget ? { changes, replyTarget } : undefined;
   } finally {
     if (input?.injection && !input.injection.accepted) {
       void input.injectionOrder.settled.then((accepted) => {
@@ -184,14 +193,22 @@ export function consumePendingGroupHistory(
     sources.length > 1
       ? new Map(edits.map((edit, index) => [queuedContextLabel(index), edit]))
       : undefined;
-  function refreshBlocks(text: string, view = { pending: new Map(edits[0]) }) {
+  function makeView() {
+    return { pending: new Map(edits[0]?.changes), replyTarget: edits[0]?.replyTarget };
+  }
+  function refreshBlocks(text: string, view = makeView()) {
+    let quoteIndex = -1;
+    let quotePrefix = "";
     const blocks = text.split("\n\n");
     for (const [i, block] of blocks.entries()) {
       let prefix = "";
       if (sections) {
         const label = block.split("\n", 1)[0]!;
         if (sections.has(label)) {
-          view.pending = new Map(sections.get(label));
+          const edit = sections.get(label);
+          view.pending = new Map(edit?.changes);
+          view.replyTarget = edit?.replyTarget;
+          quoteIndex = -1;
           if (block === label) {
             continue;
           }
@@ -199,6 +216,15 @@ export function consumePendingGroupHistory(
         }
       }
       const original = block.slice(prefix.length);
+      if (view.replyTarget) {
+        if (original === view.replyTarget.original) {
+          quoteIndex = i;
+          quotePrefix = prefix;
+        } else if (quoteIndex >= 0 && original === view.replyTarget.historyBlock) {
+          blocks[quoteIndex] = quotePrefix + view.replyTarget.withoutBody;
+          quoteIndex = -1;
+        }
+      }
       const updated = view.pending.get(original);
       if (updated !== undefined) {
         blocks[i] = prefix + updated;
@@ -208,7 +234,7 @@ export function consumePendingGroupHistory(
     return blocks.join("\n\n");
   }
   function project<T extends CurrentInboundPromptContext>(context: T) {
-    const view = { pending: new Map(edits[0]) };
+    const view = makeView();
     const fragments = context.fragments?.map((fragment) => {
       const text = refreshBlocks(fragment.text, view);
       return text === fragment.text ? fragment : { ...fragment, text };
