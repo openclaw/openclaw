@@ -127,7 +127,8 @@ export async function mutateSubagentRunForKill(
         { requesterNotified: params.suppressTaskDelivery },
       );
       continuationRetired =
-        initial.requesterSettleWake !== undefined &&
+        (initial.requesterSettleWake !== undefined ||
+          (initial.lateExecCompletion !== undefined && !initial.lateExecCompletion.settled)) &&
         initial.execution.status === "terminal" &&
         initial.pauseReason !== "sessions_yield";
       if (continuationRetired) {

@@ -19,7 +19,10 @@ import {
 } from "./subagent-lifecycle-events.js";
 import { prepareSubagentTerminalObservation } from "./subagent-registry-completion-runtime.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
-import { getSubagentRunsForRequesterSession } from "./subagent-registry-memory.js";
+import {
+  getSubagentRunsForChildSession,
+  getSubagentRunsForRequesterSession,
+} from "./subagent-registry-memory.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -75,15 +78,24 @@ export function createSubagentRegistryListener(config: {
         return;
       }
       const run = evt.data.phase === "error" ? getAgentRunContext(evt.runId) : undefined;
-      const watchdogStopped =
-        run?.watchdogStopped === true &&
-        run.sessionKey === evt.sessionKey &&
-        run.sessionId === evt.sessionId;
+      const watchdogStopped = run?.watchdogStopped === true;
       void runWithGatewayIndependentRootWorkContinuation(async () => {
         const phase = evt.data?.phase;
         let entry = runs.get(evt.runId);
         if (!entry) {
-          if (phase === "end" && evt.sessionKey?.includes(":subagent:")) {
+          if (
+            phase === "end" &&
+            evt.sessionKey &&
+            [...getSubagentRunsForChildSession(evt.sessionKey)].some(
+              (owner) =>
+                owner.lateExecCompletion &&
+                !owner.lateExecCompletion.settled &&
+                [
+                  owner.lateExecCompletion.runId,
+                  ...(owner.lateExecCompletion.previousRunIds ?? []),
+                ].includes(evt.runId),
+            )
+          ) {
             config.onLateExecCompleted?.();
           }
           return;
@@ -154,7 +166,6 @@ export function createSubagentRegistryListener(config: {
               watchdogStopped &&
               current.completionTarget === "parent" &&
               current.childSessionKey === evt.sessionKey &&
-              current.childSessionIdentity?.sessionId === evt.sessionId &&
               current.watchdogStopped !== true &&
               (startedAt === undefined || current.execution.startedAt === startedAt)
             ) {

@@ -25,6 +25,7 @@ import {
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../config/sessions/session-pending-input-store.js";
 import { parseSessionPendingInputMessage } from "../config/sessions/session-pending-input-value.js";
@@ -143,22 +144,38 @@ export async function prepareRestartCompletionCustody(
       }
       const runs = [...getSubagentRunsForRequesterSession(row.session_key)];
       const requester = entries.find(({ sessionKey }) => sessionKey === row.session_key)?.entry;
-      if (
-        (yieldedRunId === undefined || yieldedRunId === row.run_id) &&
-        runs.some(
-          (entry) =>
-            entry.requesterAgentId === agentId &&
-            entry.completionRequesterSessionId === row.session_id &&
-            requester?.sessionId === row.session_id &&
-            requester.archivedAt === undefined &&
-            requester.lifecycleRevision === entry.completionRequesterLifecycleRevision &&
-            entry.childSessionKey === message.provenance?.sourceSessionKey &&
-            entry.requesterOperatorSource !== undefined &&
-            entry.lateExecCompletion?.pendingMessage !== undefined &&
-            !entry.lateExecCompletion.settled &&
-            subagentLateExecCompletionRunId(entry) === row.run_id,
-        )
-      ) {
+      const corrections = new Map(
+        runs
+          .filter(
+            (entry) =>
+              entry.requesterAgentId === agentId &&
+              entry.completionRequesterSessionId !== undefined &&
+              requester?.archivedAt === undefined &&
+              matchesSessionGeneration(
+                {
+                  sessionId: entry.completionRequesterSessionId,
+                  lifecycleRevision: entry.completionRequesterLifecycleRevision,
+                  exact: "transcript",
+                },
+                requester,
+              ) &&
+              matchesSessionGeneration(
+                {
+                  sessionId: row.session_id,
+                  lifecycleRevision: requester?.lifecycleRevision,
+                  exact: "transcript",
+                },
+                requester,
+              ) &&
+              entry.childSessionKey === message.provenance?.sourceSessionKey &&
+              entry.requesterOperatorSource !== undefined &&
+              entry.lateExecCompletion?.pendingMessage !== undefined &&
+              !entry.lateExecCompletion.settled,
+          )
+          .map((entry) => [subagentLateExecCompletionRunId(entry), entry]),
+      );
+      const correction = corrections.get(row.run_id);
+      if (correction && (!yieldedRunId || corrections.get(yieldedRunId) === correction)) {
         return true;
       }
       const runsById = new Map(runs.map((entry) => [entry.runId, entry]));

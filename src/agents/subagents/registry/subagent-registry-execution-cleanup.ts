@@ -223,6 +223,7 @@ export function captureSubagentRetainedWork() {
       !entry.execution.endedAt ||
       isSubagentPausedByYield(entry) ||
       Boolean(entry.requesterSettleWake) ||
+      Boolean(entry.lateExecCompletion && !entry.lateExecCompletion.settled) ||
       captureSubagentEmbeddedExecution(entry) !== undefined ||
       hasRetainedControllerExecution(entry) ||
       captureExecRequestCancellation({

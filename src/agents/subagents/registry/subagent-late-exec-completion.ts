@@ -1,3 +1,8 @@
+import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../../../config/sessions/transcript-lease.js";
 import {
   isDefiniteRecoveryRefusal,
   restoreGatewayQueuedOperatorRecovery,
@@ -6,6 +11,7 @@ import type { GatewayContextResolver } from "../../../gateway/server-methods/typ
 import { withOperatorToolGatewayAuthority } from "../../../gateway/server-plugin-in-process-authority.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
+import { chatRef, type ChatRef } from "../../../sessions/chat-ref.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
@@ -15,10 +21,7 @@ import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state
 import { isInternalMessageChannel } from "../../../utils/message-channel.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { reserveSubagentControllerSource } from "../announce/subagent-announce-controller-source.js";
-import {
-  captureRequesterSessionEntryCurrent,
-  loadRequesterSessionEntry,
-} from "../announce/subagent-announce-delivery.runtime.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import { sendSubagentAnnounceDirectly } from "../announce/subagent-announce-direct-delivery.js";
 import { readSubagentRunFinalAnswerEvidence } from "../announce/subagent-announce-output.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -35,7 +38,7 @@ import {
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 function permitsLateExecCompletion(entry: SubagentRunRecord): boolean {
   return (
@@ -46,7 +49,7 @@ function permitsLateExecCompletion(entry: SubagentRunRecord): boolean {
     !isSubagentCompletionCancelled(entry) &&
     entry.suppressAnnounceReason === undefined &&
     ![...getSubagentRunsForChildSession(entry.childSessionKey, entry.childAgentId)].some(
-      (candidate) => (candidate.generation ?? 0) > (entry.generation ?? 0),
+      (candidate) => compareSubagentRunGeneration(candidate, entry) > 0,
     )
   );
 }
@@ -78,47 +81,62 @@ async function updateLateExecCompletion(
 export async function bindLateExecCompletion(params: {
   sourceRunId: string;
   continuationRunId: string;
-  childSessionKey: string;
-  childSessionId: string;
+  child: ChatRef;
   assertCurrent: () => void;
 }): Promise<void> {
-  const sources = [...getSubagentRunsForChildSession(params.childSessionKey)].filter(
-    (entry) =>
-      entry.runId === params.sourceRunId ||
-      entry.lateExecCompletion?.runId === params.sourceRunId ||
-      entry.lateExecCompletion?.previousRunIds?.includes(params.sourceRunId),
+  const sources = [
+    ...getSubagentRunsForChildSession(params.child.sessionKey, params.child.agentId),
+  ].filter((entry) =>
+    [
+      entry.runId,
+      entry.lateExecCompletion?.runId,
+      ...(entry.lateExecCompletion?.previousRunIds ?? []),
+    ].includes(params.sourceRunId),
   );
   const source = sources.length === 1 ? sources[0] : undefined;
-  if (
-    !source ||
-    !permitsLateExecCompletion(source) ||
-    source.childSessionKey !== params.childSessionKey ||
-    source.childSessionIdentity?.sessionId !== params.childSessionId
-  ) {
+  if (!source || !permitsLateExecCompletion(source) || !source.childSessionIdentity?.sessionId) {
     return;
   }
-  await updateLateExecCompletion(
-    source,
-    (current) => {
-      const correction = current.lateExecCompletion;
-      if (
-        correction?.pendingMessage ||
-        correction?.settled ||
-        correction?.runId === params.continuationRunId ||
-        correction?.previousRunIds?.includes(params.continuationRunId) ||
-        !permitsLateExecCompletion(current)
-      ) {
-        return correction;
-      }
-      return {
-        runId: params.continuationRunId,
-        ...(correction
-          ? { previousRunIds: [...(correction.previousRunIds ?? []), correction.runId] }
-          : {}),
-      };
-    },
-    params.assertCurrent,
-  );
+  let child: TranscriptLease | undefined;
+  try {
+    child = await acquireTranscriptLease(params.child, {
+      sessionId: source.childSessionIdentity.sessionId,
+      lifecycleRevision: source.childSessionIdentity.lifecycleRevision,
+    });
+    const lease = child;
+    await updateLateExecCompletion(
+      source,
+      (current) => {
+        const correction = current.lateExecCompletion;
+        if (
+          correction?.pendingMessage ||
+          correction?.settled ||
+          [correction?.runId, ...(correction?.previousRunIds ?? [])].includes(
+            params.continuationRunId,
+          ) ||
+          !permitsLateExecCompletion(current)
+        ) {
+          return correction;
+        }
+        return {
+          runId: params.continuationRunId,
+          ...(correction
+            ? { previousRunIds: [...(correction.previousRunIds ?? []), correction.runId] }
+            : {}),
+        };
+      },
+      () => {
+        params.assertCurrent();
+        lease.assertCurrent();
+      },
+    );
+  } catch (error) {
+    if (!isSessionDeliveryGenerationRevokedError(error)) {
+      throw error;
+    }
+  } finally {
+    child?.release();
+  }
 }
 
 const delivering = new Set<string>();
@@ -127,7 +145,7 @@ export async function deliverLateExecCompletion(
   observed: SubagentRunRecord,
   resolveGatewayContext: GatewayContextResolver,
 ): Promise<void> {
-  const correction = observed.lateExecCompletion;
+  let correction = observed.lateExecCompletion;
   if (
     !correction ||
     correction.settled ||
@@ -142,8 +160,8 @@ export async function deliverLateExecCompletion(
   }
   const context = captureOpenClawStateWorkerContext();
   delivering.add(observed.runId);
-  let parentCurrent: Awaited<ReturnType<typeof captureRequesterSessionEntryCurrent>> | undefined;
-  let childCurrent: Awaited<ReturnType<typeof captureRequesterSessionEntryCurrent>> | undefined;
+  let parentCurrent: TranscriptLease | undefined;
+  let childCurrent: TranscriptLease | undefined;
   let controllerInput: SessionControllerInput | undefined;
   let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
   const isCurrent = () => {
@@ -151,7 +169,7 @@ export async function deliverLateExecCompletion(
     return (
       current !== undefined &&
       isSameSubagentRunOwner(current, observed) &&
-      current.lateExecCompletion?.runId === correction.runId &&
+      current.lateExecCompletion !== undefined &&
       !current.lateExecCompletion.settled &&
       resolveGatewayContext() === gateway &&
       !isGatewayRestartDraining()
@@ -160,29 +178,26 @@ export async function deliverLateExecCompletion(
   const assertCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(context);
     if (!isCurrent()) {
-      throw new Error("Late subagent completion owner changed");
+      throw new Error("Late subagent completion owner is unavailable");
     }
   };
   const settle = () =>
     updateLateExecCompletion(
       observed,
-      () => ({ runId: correction.runId, settled: true }),
+      () => ({ runId: correction!.runId, settled: true }),
       assertCurrent,
     );
   try {
     assertCurrent();
-    const current = subagentRuns.get(observed.runId)!;
+    let current = subagentRuns.get(observed.runId)!;
     if (
       !permitsLateExecCompletion(current) ||
       !current.completionRequesterSessionId ||
       !current.requesterOperatorSource ||
-      (!correction.pendingMessage &&
+      ((current.delivery?.requesterDelivery?.state !== "consumed" || !correction.pendingMessage) &&
         Date.now() >= (current.execution.endedAt ?? Date.now()) + SESSION_DELIVERY_DEADLINE_MS)
     ) {
       await settle();
-      return;
-    }
-    if (current.delivery?.requesterDelivery?.state !== "consumed") {
       return;
     }
     const [requester, child] = await Promise.all([
@@ -195,9 +210,9 @@ export async function deliverLateExecCompletion(
     if (
       !parent ||
       !requester.agentId ||
+      !requester.storePath ||
+      !child.storePath ||
       parent.archivedAt !== undefined ||
-      parent.sessionId !== observed.completionRequesterSessionId ||
-      parent.lifecycleRevision !== observed.completionRequesterLifecycleRevision ||
       !child.entry ||
       child.entry.archivedAt !== undefined ||
       childAuthority.status !== "verified"
@@ -205,66 +220,84 @@ export async function deliverLateExecCompletion(
       await settle();
       return;
     }
-    let message = correction.pendingMessage;
-    let turnTainted = correction.turnTainted;
-    if (!message) {
-      if (child.entry.status !== "done" || child.entry.lastRunId !== correction.runId) {
-        return;
-      }
-      const answer = await readSubagentRunFinalAnswerEvidence({
-        ...observed,
-        runId: correction.runId,
-      });
-      assertCurrent();
-      if (!answer?.text) {
-        return;
-      }
-      message = [
-        "[Subagent Context] The same task completed after the earlier failure. Review the corrected result below; this is not a new assignment. Keep the result in this parent session. If the current conversation is the OpenClaw chat and your permitted message tool can reply to it, report the reviewed outcome with a final reply to the current chat, without a channel or target. Do not send this correction elsewhere.",
-        wrapPromptDataBlock({ label: "Task", text: observed.task }),
-        wrapPromptDataBlock({ label: "Report", text: answer.text }),
-      ].join("\n");
-      turnTainted = answer.turnTainted;
-      const frozen = message;
-      await updateLateExecCompletion(
-        observed,
-        (entry) =>
-          permitsLateExecCompletion(entry)
-            ? {
-                runId: correction.runId,
-                pendingMessage: frozen,
-                ...(turnTainted ? { turnTainted } : {}),
-              }
-            : undefined,
-        assertCurrent,
-      );
-    }
-    const frozenMessage = message;
-    parentCurrent = await captureRequesterSessionEntryCurrent(
-      observed.requesterSessionKey,
-      observed.requesterAgentId,
+    parentCurrent = await acquireTranscriptLease(
+      chatRef({
+        agentId: requester.agentId,
+        storePath: requester.storePath,
+        sessionKey: requester.canonicalKey,
+      }),
+      {
+        sessionId: current.completionRequesterSessionId,
+        lifecycleRevision: current.completionRequesterLifecycleRevision,
+      },
     );
-    childCurrent = await captureRequesterSessionEntryCurrent(
-      observed.childSessionKey,
-      observed.childAgentId,
+    childCurrent = await acquireTranscriptLease(
+      chatRef({
+        agentId: childAuthority.childAgentId,
+        storePath: child.storePath,
+        sessionKey: child.canonicalKey,
+      }),
+      childAuthority.sessionIdentity,
     );
     const sourceCurrent = () => {
       const entry = subagentRuns.get(observed.runId);
-      const currentParent = parentCurrent?.readCurrent();
-      const currentChild = childCurrent?.readCurrent();
-      return (
-        isCurrent() &&
-        entry !== undefined &&
-        permitsLateExecCompletion(entry) &&
-        currentParent?.sessionId === observed.completionRequesterSessionId &&
-        currentParent?.lifecycleRevision === observed.completionRequesterLifecycleRevision &&
-        currentChild?.sessionId === childAuthority.sessionIdentity.sessionId &&
-        currentChild?.lifecycleRevision === childAuthority.sessionIdentity.lifecycleRevision
-      );
+      parentCurrent!.assertCurrent();
+      childCurrent!.assertCurrent();
+      return isCurrent() && entry !== undefined && permitsLateExecCompletion(entry);
     };
     if (!sourceCurrent()) {
       return;
     }
+    if (!correction.pendingMessage) {
+      for (const runId of [...(correction.previousRunIds ?? []), correction.runId]) {
+        const answer = await readSubagentRunFinalAnswerEvidence({ ...observed, runId });
+        assertCurrent();
+        if (!sourceCurrent()) {
+          return;
+        }
+        if (!answer?.text || answer.completedAt === undefined) {
+          continue;
+        }
+        const message = [
+          "[Subagent Context] The same task completed after the earlier failure. Review the corrected result below; this is not a new assignment. Keep the result in this parent session. If the current conversation is the OpenClaw chat and your permitted message tool can reply to it, report the reviewed outcome with a final reply to the current chat, without a channel or target. Do not send this correction elsewhere.",
+          wrapPromptDataBlock({ label: "Task", text: observed.task }),
+          wrapPromptDataBlock({ label: "Report", text: answer.text }),
+        ].join("\n");
+        const frozen = await updateLateExecCompletion(
+          observed,
+          (entry) =>
+            entry.lateExecCompletion?.pendingMessage || entry.lateExecCompletion?.settled
+              ? entry.lateExecCompletion
+              : permitsLateExecCompletion(entry)
+                ? {
+                    runId,
+                    pendingMessage: message,
+                    ...(answer.turnTainted ? { turnTainted: true } : {}),
+                  }
+                : undefined,
+          () => {
+            assertCurrent();
+            parentCurrent!.assertCurrent();
+            childCurrent!.assertCurrent();
+          },
+        );
+        if (!frozen?.lateExecCompletion) {
+          return;
+        }
+        current = frozen;
+        correction = frozen.lateExecCompletion;
+        break;
+      }
+    }
+    const frozenMessage = correction.pendingMessage;
+    if (
+      !frozenMessage ||
+      correction.settled ||
+      current.delivery?.requesterDelivery?.state !== "consumed"
+    ) {
+      return;
+    }
+    const turnTainted = correction.turnTainted;
     const deliveryKey = subagentLateExecCompletionRunId(current)!;
     admitted = await restoreGatewayQueuedOperatorRecovery({
       agentId: requester.agentId,
@@ -335,7 +368,7 @@ export async function deliverLateExecCompletion(
       await settle();
     }
   } catch (error) {
-    if (isDefiniteRecoveryRefusal(error)) {
+    if (isDefiniteRecoveryRefusal(error) || isSessionDeliveryGenerationRevokedError(error)) {
       await settle();
     } else if (!isGatewayRestartDraining()) {
       subagentRegistryLog.warn("late subagent completion remains pending", {
