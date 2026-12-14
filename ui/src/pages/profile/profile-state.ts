@@ -41,6 +41,9 @@ export class ProfileState {
       gateway: this.context.gateway.snapshot,
       identityId: this.selfUser?.id ?? null,
       profileId: this.ownProfile?.id ?? null,
+      reconnect: new URLSearchParams(this.context.router.getState().location.search).get(
+        "reconnect",
+      ),
     }),
     subscribe: (listener) => {
       this.publishTarget = listener;

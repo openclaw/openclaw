@@ -3,7 +3,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { CronCompactJob, CronJob, ModelAuthStatusResult } from "../api/types.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { createMentionsCapability, type MentionsCapability } from "../app/mentions.ts";
-import { hasOperatorReadAccess } from "../app/operator-access.ts";
+import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../app/operator-access.ts";
 import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
@@ -305,6 +305,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const historicalUpdate = resolveSidebarHistoricalUpdateAttention(this.sources);
     const attention = buildSidebarAttentionEntries({
       modelAuthStatus: this.#modelAuthStatus,
+      canManageProviders: hasOperatorAdminAccess(gateway.hello?.auth ?? null),
       modelAuthAgentId: this.#modelAuthAgentId,
       now,
     });

@@ -18,6 +18,7 @@ type ModelAccountsSnapshot = {
   gateway: ApplicationGatewaySnapshot;
   identityId: string | null;
   profileId: string | null;
+  reconnect?: string | null;
 };
 
 export type ModelAccountsTargetSource = {
@@ -281,7 +282,7 @@ export class ModelAccountsState {
     );
   }
 
-  openSignIn() {
+  openSignIn(providerId?: string) {
     this.signIn = { providers: [], provider: "", method: "" };
     const pending = this.runAction(
       "request",
@@ -290,7 +291,9 @@ export class ModelAccountsState {
           profileId: target.profileId,
         }),
       ({ providers }) => {
-        const provider = onlyOption(providers);
+        const provider = providerId
+          ? providers.find((entry) => entry.id === providerId)
+          : onlyOption(providers);
         this.signIn = {
           providers,
           provider: provider?.methods.length ? provider.id : "",

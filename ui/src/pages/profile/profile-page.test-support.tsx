@@ -35,6 +35,7 @@ export function createConnectedContext(
   const subscribe = () => () => undefined;
   const baseContext = {
     router: {
+      getState: () => ({ location: { search: "" } }),
       subscribe(listener: () => void) {
         routeListeners.add(listener);
         return () => routeListeners.delete(listener);

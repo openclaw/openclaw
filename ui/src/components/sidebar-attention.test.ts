@@ -159,13 +159,20 @@ describe("model auth attention", () => {
     expect(item?.detail).toContain(status);
   });
   it.each([
-    ["setup_inactive", "refresh_failed", "Sign in", "openai:z-login"],
-    [undefined, "refresh_failed", "Review account", "main"],
-    ["missing_credential", "expired", "Review account", "main"],
-    ["setup_inactive", "expired", undefined, undefined],
+    ["setup_inactive", "refresh_failed", [["Sign in", "openai:z-login"]]],
+    [
+      undefined,
+      "refresh_failed",
+      [
+        ["Sign in", "openai:z-login"],
+        ["Update API key", "openai:a-key"],
+      ],
+    ],
+    ["missing_credential", "expired", [["Review account", "main"]]],
+    ["setup_inactive", "expired", []],
   ] as const)(
     "handles mixed account inventory with reason %s and OAuth %s",
-    (reasonCode, oauthReason, action, context) => {
+    (reasonCode, oauthReason, expected) => {
       const snapshot = authStatus(1);
       snapshot.providers = [
         {
@@ -183,9 +190,8 @@ describe("model auth attention", () => {
           ],
         },
       ];
-      const item = authItems("main", snapshot)[0];
-      expect(item?.inlineAction?.label).toBe(action);
-      expect(item?.meta?.context).toBe(context);
+      const items = authItems("main", snapshot);
+      expect(items.map((item) => [item.inlineAction?.label, item.meta?.context])).toEqual(expected);
     },
   );
   it("keeps identical provider warnings distinct across agents", () => {

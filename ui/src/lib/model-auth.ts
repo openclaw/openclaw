@@ -112,7 +112,10 @@ export async function loadModelAuthStatus(
       : await client.request<ModelAuthStatusResult>("models.authStatus", params);
     const snapshot = result ?? EMPTY_AUTH_STATUS;
     if (Array.isArray(snapshot.providers)) {
-      let next: number | undefined;
+      let next =
+        snapshot.personalExpiryAt === undefined
+          ? undefined
+          : requestedAt + (snapshot.personalExpiryAt - snapshot.ts);
       for (const provider of snapshot.providers) {
         for (const credential of [provider, ...provider.profiles]) {
           if (!credential.expiry) {

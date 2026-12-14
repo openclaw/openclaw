@@ -281,6 +281,58 @@ describe("sidebar attention source publication", () => {
     expectCalls(request, 5);
   });
 
+  it("dismisses only the broken account until it recovers", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    let broken = ["work", "studio"];
+    const auth = (): ModelAuthStatusResult => ({
+      ts: Date.now(),
+      providers: [
+        {
+          provider: "openai",
+          displayName: "OpenAI",
+          status: "expired",
+          profiles: broken.map((name) => ({
+            profileId: `openai:${name}`,
+            email: `${name}@example.test`,
+            type: "oauth",
+            status: "expired",
+            reasonCode: "refresh_failed",
+          })),
+        },
+      ],
+    });
+    const harness = gateway(inventoryRequest(() => cronPage(), auth), true);
+    store = activate(harness);
+    await waitLabels("OpenAI", "OpenAI");
+    const work = store.entries[0]?.dismissal;
+    if (!work) {
+      throw new Error("Expected an account notice");
+    }
+    store.dismiss(work);
+    const refresh = () => {
+      invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
+      harness.emitEvent("chat.metadata.changed", { authChanged: true });
+    };
+    refresh();
+    await settleRefresh();
+    expect(store.entries).toMatchObject([
+      {
+        detail: expect.stringContaining("studio@example.test"),
+        action: {
+          kind: "navigate",
+          routeId: "model-providers",
+          search: "?provider=openai&connect=1",
+        },
+      },
+    ]);
+    broken = ["studio"];
+    refresh();
+    await waitForFast(() => expect(dismissalState(harness).modelAuthExpired).toBeUndefined());
+    broken.push("work");
+    refresh();
+    await waitLabels("OpenAI", "OpenAI");
+  });
+
   it.each(["account", "reconnect", "tenant"] as const)(
     "keeps snoozes isolated across %s switches and reloads",
     async (boundary) => {

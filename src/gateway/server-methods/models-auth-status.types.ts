@@ -80,6 +80,13 @@ export type ModelProviderCapability = {
 export type ModelAuthStatusResult = {
   ts: number;
   providers: ModelAuthStatusProvider[];
+  personalReconnects?: {
+    provider: string;
+    displayName: string;
+    account?: string;
+    linkedAt: number;
+  }[];
+  personalExpiryAt?: number;
   usageRefreshAt?: number;
   unavailable?: {
     code: "PREPARED_MODEL_AUTH_UNAVAILABLE";

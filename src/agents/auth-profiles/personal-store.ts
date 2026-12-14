@@ -7,6 +7,7 @@ import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-o
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createChangeListeners } from "../../shared/listeners.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import {
@@ -22,6 +23,7 @@ import { captureUserProfileModelAccountLinksAuthority } from "../../state/user-p
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { AUTH_STORE_VERSION } from "./constants.js";
 import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
+import { isFailedOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { assertPersonalAuthProfileRuntime } from "./runtime-scope.js";
 import type {
   AuthProfileCredential,
@@ -29,6 +31,21 @@ import type {
   OAuthCredential,
   UserModelAuthProfile,
 } from "./types.js";
+
+export const personalSignInChanges = createChangeListeners();
+
+export function personalSignInStatus({ credential, usageStats }: UserModelAuthProfile) {
+  const expiresAt =
+    credential.type === "oauth"
+      ? credential.refreshExpiresAt
+      : credential.type === "token"
+        ? credential.expires
+        : undefined;
+  const rejected =
+    (credential.type === "oauth" && isFailedOAuthRefreshFence(credential)) ||
+    usageStats?.disabledReason === "auth_permanent";
+  return { expiresAt, rejected };
+}
 
 export type PersonalAuthProfileStore = {
   databasePath: string;
@@ -162,6 +179,13 @@ export function withPersonalAuthProfileStore<T>(
               },
               [context.admission.databasePath],
             );
+            const committed = (profile: UserModelAuthProfile) => {
+              const before = personalSignInStatus(expected);
+              if (!isDeepStrictEqual(before, personalSignInStatus(profile))) {
+                personalSignInChanges.publish();
+              }
+              return asStore(profile);
+            };
             try {
               const updated = await runOpenClawStateWorkerOperation(
                 context,
@@ -182,14 +206,14 @@ export function withPersonalAuthProfileStore<T>(
               if (!updated) {
                 throw new Error("Personal model account changed during its prepared update");
               }
-              return asStore(updated);
+              return committed(updated);
             } catch (error) {
               if (
                 isRecord(nativeAdmission?.committed?.facts) &&
                 nativeAdmission.committed.facts.digest === digest &&
                 hasSqliteWorkerOutcomeUnknown(error)
               ) {
-                return asStore(next);
+                return committed(next);
               }
               throw error;
             }

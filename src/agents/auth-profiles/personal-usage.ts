@@ -3,6 +3,7 @@ import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import { personalSignInChanges } from "./personal-store.js";
 import { assertPersonalAuthProfileRuntime } from "./runtime-scope.js";
 import type { AuthProfileStore } from "./types.js";
 import type { PersonalAuthProfileUsageReduction } from "./usage-reduction.js";
@@ -25,7 +26,11 @@ export function preparePersonalAuthProfileUsage(store: AuthProfileStore, profile
             input: { profileId, reduction },
           });
           if (result && isDeepStrictEqual(store.profiles[profileId], reduction.expectedProfile)) {
+            const wasRejected = store.usageStats?.[profileId]?.disabledReason === "auth_permanent";
             store.usageStats = { ...store.usageStats, [profileId]: result };
+            if (wasRejected !== (result.disabledReason === "auth_permanent")) {
+              personalSignInChanges.publish();
+            }
           }
           return result;
         },

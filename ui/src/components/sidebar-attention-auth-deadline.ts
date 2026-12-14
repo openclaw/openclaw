@@ -19,6 +19,8 @@ export function planDeadlineItems(
       const deadline = profile.refreshExpiresAt;
       if (
         profile.type !== "oauth" ||
+        profile.reasonCode === "refresh_failed" ||
+        profile.disabledReason === "auth_permanent" ||
         deadline === undefined ||
         deadline <= now ||
         deadline - now > WARNING_WINDOW_MS
