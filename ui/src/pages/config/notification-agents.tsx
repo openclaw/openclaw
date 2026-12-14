@@ -128,6 +128,7 @@ function AgentSelectionDialog(
   },
 ) {
   const [query, setQuery] = createSignal("");
+  const selectedIds = createMemo(() => new Set(props.selection.ids));
   const roster = createMemo(() => {
     const rows = (props.agentCatalog?.agentsList?.agents ?? []).map((agent) => ({
       id: agent.id,
@@ -222,11 +223,10 @@ function AgentSelectionDialog(
                 {(row) => (
                   <label class="settings-row notification-agents__option" data-settings-info>
                     <Checkbox
-                      checked={props.selection.ids.includes(row().id)}
+                      checked={selectedIds().has(row().id)}
                       disabled={
                         props.disabled ||
-                        (!props.selection.ids.includes(row().id) &&
-                          props.selection.ids.length >= 128)
+                        (props.selection.ids.length >= 128 && !selectedIds().has(row().id))
                       }
                       onChange={(event) =>
                         props.onDraft({

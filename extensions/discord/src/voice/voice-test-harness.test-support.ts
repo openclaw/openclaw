@@ -417,7 +417,7 @@ function buildVoiceTestHarness() {
       createManager(
         makeVoiceConfig({ followUsers: ["u-owner"], ...voice }, overrides),
         clientOverride,
-        {},
+        { plugins: { enabled: false } },
         "default",
         botUserId,
       ),

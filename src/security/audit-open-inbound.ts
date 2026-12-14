@@ -6,10 +6,16 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginPackageChannel } from "../plugins/manifest.js";
 
+export type OpenInboundPolicy = {
+  path: string;
+  kind: "group" | "dm";
+  resolved?: true;
+};
+
 export function listConfiguredOpenInboundPolicyPaths(
   cfg: OpenClawConfig,
   channels: readonly PluginPackageChannel[] = [],
-): string[] {
+): OpenInboundPolicy[] {
   const modes = new Map<string, ChannelDmAllowFromMode>();
   for (const channel of channels) {
     const mode = channel.doctorCapabilities?.dmAllowFromMode;
@@ -19,21 +25,21 @@ export function listConfiguredOpenInboundPolicyPaths(
       }
     }
   }
-  const paths: string[] = [];
+  const policies: OpenInboundPolicy[] = [];
   const visit = (value: unknown, scope: string, mode: ChannelDmAllowFromMode) => {
     const record = asNullableRecord(value);
     if (!record) {
       return;
     }
     if (record.groupPolicy === "open") {
-      paths.push(`${scope}.groupPolicy`);
+      policies.push({ path: `${scope}.groupPolicy`, kind: "group" });
     }
     if (resolveChannelDmPolicy({ account: record, mode }) === "open") {
       const nestedWins =
         mode === "nestedOnly"
           ? asNullableRecord(record.dm)?.policy != null
           : record.dmPolicy == null;
-      paths.push(`${scope}.${nestedWins ? "dm.policy" : "dmPolicy"}`);
+      policies.push({ path: `${scope}.${nestedWins ? "dm.policy" : "dmPolicy"}`, kind: "dm" });
     }
     for (const [key, nested] of Object.entries(record)) {
       visit(nested, `${scope}.${key}`, mode);
@@ -44,5 +50,5 @@ export function listConfiguredOpenInboundPolicyPaths(
       visit(channel, `channels.${id}`, modes.get(id) ?? "topOnly");
     }
   }
-  return paths.toSorted();
+  return policies.toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
