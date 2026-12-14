@@ -297,6 +297,7 @@ const linuxCleanupCases = [
   "worker",
   "offline-worker",
   "offline-override",
+  "offline-incomplete",
   "unverified",
   "unreadable",
   "backup-error",
@@ -344,6 +345,15 @@ it.each(linuxCleanupCases)(
       sourcePath: service.sourcePath,
     };
     read.mockResolvedValue(command);
+    if (kind === "offline-incomplete") {
+      read.mockImplementation(async (_, options) => {
+        options?.onCommandInspection?.({
+          kind: "unavailable",
+          error: new Error("multiple start commands"),
+        });
+        return { ...command, managedDefinition: command };
+      });
+    }
     if (kind === "offline-override") {
       read.mockResolvedValue({
         ...command,

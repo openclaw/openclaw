@@ -8,13 +8,16 @@ import {
   readCorrespondingLaunchAgentCommand,
   readLoadedLaunchAgentState,
 } from "../daemon/launchd-runtime.js";
+import { ServiceInspectionError } from "../daemon/service-inspection-error.js";
 import {
   hasGatewayServiceLauncherOverride,
+  type GatewayServiceCommandInspection,
   type SystemdServiceReadTarget,
 } from "../daemon/service-types.js";
 import { isSystemctlAvailable } from "../daemon/systemd-exec.js";
 import { readSystemdServiceRuntime } from "../daemon/systemd-runtime.js";
 import { readSystemdServiceExecStart } from "../daemon/systemd-service-files.js";
+import { isSystemdNotBooted } from "../daemon/systemd-unavailable.js";
 import { uninstallUserSystemdGatewayUnit } from "../daemon/systemd.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
@@ -43,7 +46,7 @@ export async function matchesLegacyLaunchAgent({ label, plistPath }: LegacyLaunc
         command.programArguments,
         command.workingDirectory,
       )) === "clawdbot" &&
-      (await readCorrespondingLaunchAgentCommand(env, launchAgent, 5_000)),
+      (await readCorrespondingLaunchAgentCommand(env, launchAgent, 5_000, plistPath)),
     );
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
@@ -60,10 +63,24 @@ async function legacyUnitAction(
 ): Promise<LinuxCleanup["action"] | undefined> {
   try {
     const available = await isSystemctlAvailable(process.env);
+    let inspection: GatewayServiceCommandInspection | undefined;
     const command = await readSystemdServiceExecStart(process.env, {
       systemdReadTarget: target,
       requireEffective: available,
+      onCommandInspection: (result) => {
+        inspection = result;
+      },
     });
+    if (
+      inspection?.kind === "unavailable" &&
+      !(
+        inspection.error instanceof ServiceInspectionError &&
+        inspection.error.reason === "service-manager-unavailable" &&
+        (await isSystemdNotBooted())
+      )
+    ) {
+      return undefined;
+    }
     if (
       !command ||
       command.sourcePath !== target.unitPath ||

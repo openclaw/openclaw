@@ -585,18 +585,28 @@ it("identifies old LaunchAgents by the Gateway they run, not the label or filena
   const legacy = "/Users/openclaw/lib/node_modules/clawdbot/dist/entry.js";
   const args = ["/usr/bin/other", "gateway", "run", "--config", "/Users/test/.clawdbot/other.json"];
   await write(path.join(userDir, "other.plist"), plist("other", args));
-  await write(
-    path.join(userDir, "ai.clawdbot.gateway.plist"),
-    plist("ai.clawdbot.gateway", ["/usr/bin/node", legacy, "gateway"]),
-  );
+  const plistPath = path.join(userDir, "agent.plist");
+  const programArguments = ["/usr/bin/node", legacy, "gateway"];
+  await write(plistPath, plist("ai.clawdbot.gateway", programArguments));
   const { services } = await findExtraGatewayServices({ HOME: home });
   expect(services).toMatchObject([
-    { label: "ai.clawdbot.gateway", legacy: true },
+    { label: "ai.clawdbot.gateway", sourcePath: plistPath, legacy: true },
     { label: "bare", legacy: false },
     { label: "org.example.clawdbot.current", legacy: false },
     { label: backup, legacy: false },
     { label: "missing", legacy: false },
   ]);
+  const loaded = {
+    target: `${launchdRuntime.resolveLaunchAgentGuiDomain()}/ai.clawdbot.gateway`,
+    sourcePath: plistPath,
+    program: "/usr/bin/node",
+    programArguments,
+    environment: {},
+  };
+  const env = { HOME: home, OPENCLAW_LAUNCHD_LABEL: "ai.clawdbot.gateway" };
+  await expect(
+    launchdRuntime.readCorrespondingLaunchAgentCommand(env, loaded, 5000, plistPath),
+  ).resolves.toMatchObject({ sourcePath: plistPath, programArguments });
   expect(
     renderGatewayServiceCleanupHints(services.filter((service) => service.label === backup)),
   ).toEqual([`launchctl print gui/$UID/${backup}`]);

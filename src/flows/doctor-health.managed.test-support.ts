@@ -112,7 +112,11 @@ async function runManagedRepair(
       vi.spyOn(
         await import("../daemon/systemd-command-query.js"),
         "createSystemdCommandQuery",
-      ).mockRejectedValue(new Error("No systemd user manager"));
+      ).mockRejectedValue(new ServiceInspectionError("service-manager-unavailable"));
+      vi.spyOn(
+        await import("../daemon/systemd-unavailable.js"),
+        "isSystemdNotBooted",
+      ).mockResolvedValue(true);
       const packages = await import("../infra/package-json.js");
       const readName = packages.readPackageName;
       vi.spyOn(packages, "readPackageName").mockImplementation(async (root) =>
