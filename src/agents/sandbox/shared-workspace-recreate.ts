@@ -1,10 +1,7 @@
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
-import {
-  type SandboxContainerEngine,
-  type SandboxContainerEngineTarget,
-} from "./container-engine.js";
+import type { SandboxContainerEngine, SandboxContainerEngineTarget } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import {
