@@ -14,7 +14,12 @@ import {
   resolveCronAuthenticatedChannelRequester,
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
-import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
+import {
+  findJobOrThrow,
+  isJobEnabled,
+  isRecurringTimeSchedule,
+  isTimeScheduledJob,
+} from "./jobs-scheduling.js";
 import {
   cronJobMessageActionAuthorityInputsEqual,
   resolveCronJobRunRevision,
@@ -71,8 +76,18 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(previousJob) ||
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
+  const disabling =
+    params.jobMutation.kind === "update"
+      ? params.jobMutation.patch.enabled === false
+      : isJobEnabled(previousJob) && !isJobEnabled(nextJob);
   const keepOverflowForJobCreatedAtMs =
-    !ownerChanged && !isJobEnabled(previousJob) ? previousJob.createdAtMs : undefined;
+    !ownerChanged &&
+    !disabling &&
+    !isJobEnabled(previousJob) &&
+    (!isJobEnabled(nextJob) ||
+      (isRecurringTimeSchedule(nextJob.schedule) && !nextJob.trigger?.once))
+      ? previousJob.createdAtMs
+      : undefined;
   const recovered =
     !isJobEnabled(previousJob) && isJobEnabled(nextJob)
       ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, keepOverflowForJobCreatedAtMs)
@@ -137,11 +152,7 @@ export async function persistUpdatedJob(params: {
       try {
         if (ownerChanged) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job ownership transferred.");
-        } else if (
-          params.jobMutation.kind === "update"
-            ? params.jobMutation.patch.enabled === false
-            : isJobEnabled(previousJob) && !isJobEnabled(nextJob)
-        ) {
+        } else if (disabling) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job disabled by operator.");
         }
       } finally {

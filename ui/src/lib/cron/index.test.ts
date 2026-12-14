@@ -562,7 +562,9 @@ it("round-trips hidden delivery destinations through clone and edit", async () =
 
   const { state, submit } = editJob(sourceJob);
   state.cronForm.deliveryThreadId = "thread-42";
-  expect(patchOf(await submit()).delivery).toEqual({
+  const patch = patchOf(await submit());
+  expect(patch).not.toHaveProperty("enabled");
+  expect(patch.delivery).toEqual({
     ...sourceJob.delivery,
     threadId: "thread-42",
   });

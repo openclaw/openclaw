@@ -438,6 +438,7 @@ export function enqueueAutomationSystemEvent(
   text: string,
   options: SystemEventOptions,
   automation: AutomationNoticeOwner,
+  pacedNoticeIds?: ReadonlySet<string>,
 ): "queued" | "coalesced" {
   automation.assertCurrent();
   if (
@@ -479,7 +480,8 @@ export function enqueueAutomationSystemEvent(
       if (
         !owner?.separateTurn &&
         owner?.jobId === automation.jobId &&
-        owner.notBeforeRunAtMs === automation.notBeforeRunAtMs
+        owner.notBeforeRunAtMs === automation.notBeforeRunAtMs &&
+        (!pacedNoticeIds || !owner.durableKey || pacedNoticeIds.has(owner.durableKey))
       ) {
         pendingChars += 1 + estimateStringChars(pending.text);
       }

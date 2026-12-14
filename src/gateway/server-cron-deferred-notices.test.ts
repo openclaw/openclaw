@@ -114,6 +114,7 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
   const expectedTarget = await captureSessionEventTargetForHost("main", SESSION);
   const start = Date.parse("2030-01-02T09:00:00Z");
   const tomorrow = start + 86_400_000;
+  const ready = "R".repeat(1200);
   const turns: string[][] = [];
   let now = start - 1;
   const cron = new CronService(
@@ -128,8 +129,9 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
         notices.start();
         if (now === start) {
           if (edit === "keep") {
-            await send("Ready");
-            await send("Ready");
+            await send(ready);
+            await send(ready);
+            await expect(send("S".repeat(1200))).rejects.toThrow("prompt limit");
           }
           return { status: "ok", nextCheck: { delayMs: 300_000 } };
         }
@@ -157,7 +159,7 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
       }),
     );
     if (edit === "keep") {
-      await adapter.deferSessionEvent("Ready", job, expectedTarget, () => {}, tomorrow, {
+      await adapter.deferSessionEvent(ready, job, expectedTarget, () => {}, tomorrow, {
         revision: resolveCronJobConfigRevision(job),
         assertCurrent() {},
         onOutcome() {},
@@ -182,7 +184,7 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
     now = tomorrow;
     await cron.run(job.id, "due");
     expect(turns).toEqual(
-      edit === "clear" ? [[], [], ["Ready"]] : [[], [], ["Ready", "Forced"], ["Ready"]],
+      edit === "clear" ? [[], [], ["Ready"]] : [[], [], [ready, "Forced"], [ready]],
     );
   } finally {
     cron.stop();
@@ -212,9 +214,9 @@ it("drains accepted notices in order when their combined text no longer fits one
   expect(await occurrenceNotices(job, 400)).toEqual([]);
 });
 
-it.each([false, true])(
-  "delivers overdue overflow after a one-shot is corrected (deleteAfterRun=%s)",
-  async (deleteAfterRun) => {
+it.each(["keep", "delete", "disable"])(
+  "handles overdue overflow after a one-shot is corrected (%s)",
+  async (mode) => {
     const adapter = gateway();
     const start = Date.parse("2030-01-02T09:00:00Z");
     const day = 86_400_000;
@@ -246,14 +248,16 @@ it.each([false, true])(
       await adapter.deferSessionEvent("future", job, undefined, () => {}, start + 2 * day);
       await cron.update(job.id, {
         schedule: { kind: "at", at: new Date(start + 900_000).toISOString() },
-        deleteAfterRun,
+        deleteAfterRun: mode === "delete",
       });
       now = start + day + 60_000;
       await cron.run(job.id, "due");
       expect(turns).toEqual([[a]]);
       expect(cron.getJob(job.id)).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
       resetSystemEventsForTest();
-      if (deleteAfterRun) {
+      if (mode === "disable") {
+        await cron.update(job.id, { enabled: false });
+      } else if (mode === "delete") {
         await cron.update(job.id, { name: "Updated reminder" });
         await cron.update(job.id, { schedule });
       } else {
@@ -267,7 +271,7 @@ it.each([false, true])(
       await cron.run(job.id, "due");
       now += day;
       await cron.run(job.id, "due");
-      expect(turns).toEqual([[a], [], [b], []]);
+      expect(turns).toEqual([[a], [], mode === "disable" ? [] : [b], []]);
     } finally {
       cron.stop();
     }

@@ -496,6 +496,7 @@ export function createGatewayCronTargetResolver(
                 markAdopted(key, id);
               },
             },
+            paced,
           );
         };
         const postRefusal = async (id: string) => {
