@@ -365,6 +365,20 @@ it("retains exact cleanup across benign refresh, removal, and connector config r
     }),
   ).rejects.toThrow("another webhook");
   const callerArguments = { nested: { a: 1, b: 2 }, calendar: "work" };
+  const inputSchema = {
+    type: "object",
+    properties: { calendar: { type: "string", "x-mcp-header": "Calendar" } },
+  };
+  await prepared.request(
+    "events/subscribe",
+    { ...subscription, arguments: subscription.arguments },
+    signal,
+    inputSchema,
+  );
+  expect(mocks.request.mock.lastCall?.[0]).toMatchObject({
+    method: "events/subscribe",
+    inputSchema,
+  });
   const subscribing = prepared.subscribe({ arguments: callerArguments });
   callerArguments.nested.a = 99;
   await subscribing;
@@ -382,9 +396,10 @@ it("retains exact cleanup across benign refresh, removal, and connector config r
   replacement.dispose();
   f.removed = true;
   await expect(prepared.list()).rejects.toThrow();
-  await prepared.unsubscribe(signal);
+  await prepared.unsubscribe(signal, inputSchema);
   expect(mocks.request.mock.lastCall?.[0]).toMatchObject({
     method: "events/unsubscribe",
+    inputSchema,
     server: { url: "https://calendar.example/mcp" },
     params: {
       name: subscription.name,

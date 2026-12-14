@@ -103,6 +103,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
   const listEvents = vi.fn(() => [{ ...definition, payloadSchema }]);
   let subscribed: Array<Record<string, unknown>>;
   let unsubscribed: Array<Record<string, unknown>>;
+  let requestSchemas: unknown[];
   let rejectedWrites: number;
   let rejectedDeletes: number;
   let beforeReply: (() => Promise<void>) | undefined;
@@ -174,6 +175,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
     payloadSchema = definition.payloadSchema;
     subscribed = [];
     unsubscribed = [];
+    requestSchemas = [];
     const assertCurrent = () => {
       if (!sources[0]?.enabled || sources[0].sourceIdentity !== "generation-a") {
         throw new Error("Source revoked");
@@ -251,7 +253,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
             assertAuthority();
           },
           dispose: vi.fn(),
-          request: async (method, params) => {
+          request: async (method, params, _signal, inputSchema) => {
             assertCurrent();
             if (method === "server/discover") {
               return { supportedVersions: ["2026-07-28"], capabilities: { events: {} } };
@@ -260,6 +262,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
               return { events: listEvents() };
             }
             subscribed.push(params);
+            requestSchemas.push(inputSchema);
             subscription = {
               name: params.name,
               arguments: params.arguments,
@@ -286,7 +289,8 @@ describe("MCP Events callback and subscription lifecycle", () => {
               truncated: false,
             };
           },
-          unsubscribe: async () => {
+          unsubscribe: async (_signal, inputSchema) => {
+            requestSchemas.push(inputSchema);
             beforeUnsubscribe?.();
             assert(subscription, "No captured subscription");
             unsubscribed.push(subscription);
@@ -403,6 +407,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
       await runSchedule("reconcile");
       await expectEvent(410);
       expect(unsubscribed).toHaveLength(1);
+      expect(requestSchemas).toEqual([definition.inputSchema, definition.inputSchema]);
     } finally {
       await registered.stop?.(context);
       await scheduler.stop();
@@ -645,6 +650,24 @@ describe("MCP Events callback and subscription lifecycle", () => {
     expect((await post(withUrl(123))).status).toBe(400);
     expect((await post(withUrl("https://example.org/comment"))).status).toBe(200);
     expect(await pending()).toMatchObject([{ payload: { eventId: "evt-1" } }]);
+  });
+
+  it("passes the re-read inputSchema to the subscribe request on a refresh", async () => {
+    await current!.start();
+    expect(requestSchemas).toEqual([definition.inputSchema]);
+    const reread = {
+      ...definition.inputSchema,
+      properties: {
+        ...definition.inputSchema.properties,
+        tenant: { type: "string", "x-mcp-header": "Tenant" },
+      },
+    };
+    listEvents.mockImplementationOnce(() => [
+      { ...definition, inputSchema: reread, payloadSchema },
+    ]);
+    await runSchedule("refresh:" + bindingId, true);
+    expect(subscribed).toHaveLength(2);
+    expect(requestSchemas.at(-1)).toEqual(reread);
   });
 
   it("rejects authentication, schema, envelope, control, and size failures without queue writes", async () => {
