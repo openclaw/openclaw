@@ -41,6 +41,7 @@ export type WorkspaceSandboxParams = Pick<
   | "skillsSnapshot"
   | "requireWorkspaceOnly"
   | "workspaceDir"
+  | "nativePlacementSandbox"
 > & {
   admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
   placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
@@ -201,7 +202,8 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         : undefined;
       assertCurrent();
       const sandbox =
-        sandboxRuntime && sandboxRuntimeStatus
+        params.nativePlacementSandbox ??
+        (sandboxRuntime && sandboxRuntimeStatus
           ? await sandboxRuntime.resolveSandboxContext({
               config: params.config,
               agentId: sandboxRuntimeStatus.agentId,
@@ -214,7 +216,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
               admittedRunContext: params.admittedRunContext,
               preparedRuntimeStatus: sandboxRuntimeStatus,
             })
-          : null;
+          : null);
       try {
         phases.mark("attempt.setup.workspace.roots");
         assertCurrent();
@@ -277,7 +279,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         throw error;
       }
     });
-  return await (params.placementSandbox
+  return await (params.placementSandbox || params.nativePlacementSandbox
     ? prepareWorkspace()
     : withSandboxRuntimeStatusInWorker(
         {

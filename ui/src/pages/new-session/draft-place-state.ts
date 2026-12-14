@@ -104,7 +104,7 @@ export class DraftPlaceState {
   }
 
   get deviceFolderRuntimeUnsupportedReason(): string | undefined {
-    return this.devicePlacementRuntime()?.cloudPlacementExecutionMode !== "worker-turn"
+    return this.devicePlacementRuntime()?.id !== "openclaw"
       ? t("newSession.deviceFolderRuntimeUnsupported")
       : undefined;
   }

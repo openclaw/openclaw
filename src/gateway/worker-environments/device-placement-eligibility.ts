@@ -1,8 +1,10 @@
 import { availableWorkerSlots } from "../../../packages/gateway-protocol/src/worker-capacity.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import type { DevicePlacementRequirement } from "../../agents/harness/types.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import {
-  resolveNodeWorkerExecutionIssue,
+  NODE_RUNNER_UPDATE_REQUIRED_ISSUE,
+  NODE_WORKER_SANDBOX_EXEC_VERSION,
   type NodeRunnerInventoryIssue,
 } from "../../infra/node-runner-inventory.js";
 import {
@@ -24,19 +26,17 @@ type DevicePlacementEligibility =
 export type WorkerNodePlacementAuthority = (
   node: NodeWorkerSupervisorNodeProof,
   requirement: DevicePlacementRequirement,
-  executionMode: "worker-turn" | "remote-exec",
 ) => boolean;
 
 export function createDevicePlacementAuthority(
   getTransport: () => NodeWorkerSupervisorTransport | undefined,
 ): WorkerNodePlacementAuthority {
-  return (node, requirement, executionMode) => {
+  return (node, requirement) => {
     if (
       getTransport()?.isCurrent(
         node,
         requirement.consumesWorkerSlot,
         requirement.requiredNodeCommands,
-        executionMode === "worker-turn",
       ) !== true
     ) {
       return false;
@@ -65,7 +65,6 @@ export async function resolveDevicePlacementEligibility(params: {
   environmentService: object | undefined;
   deviceId: string;
   runtimeId?: string;
-  executionMode: "worker-turn" | "remote-exec";
   requirement: DevicePlacementRequirement | undefined;
   config: OpenClawConfig;
   currentNode?: {
@@ -90,11 +89,11 @@ export async function resolveDevicePlacementEligibility(params: {
     return { ok: false, error: deviceUnavailableText(deviceId, availability) };
   }
   const node = availability.node;
-  const issue =
-    params.executionMode === "worker-turn"
-      ? resolveNodeWorkerExecutionIssue(node.workerHost)
-      : undefined;
-  if (issue) {
+  if (
+    params.runtimeId === OPENCLAW_AGENT_RUNTIME_ID &&
+    node.workerHost.sandboxExec !== NODE_WORKER_SANDBOX_EXEC_VERSION
+  ) {
+    const issue = NODE_RUNNER_UPDATE_REQUIRED_ISSUE;
     return {
       ok: false,
       error: deviceUnavailableText(deviceId, { available: false, issue }),

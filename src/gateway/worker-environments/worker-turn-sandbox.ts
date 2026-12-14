@@ -52,6 +52,7 @@ export async function prepareWorkerTurnSandbox(
     environments: options.environments,
     workspaceDir: workspace.kind === "local" ? workspace.path : placement.remoteWorkspaceDir,
     placement,
+    ...(params.nativeTools ? { nativeTools: true as const } : {}),
     assertCurrent: prepared.assertCurrent,
   });
   const assertCurrent = () => {

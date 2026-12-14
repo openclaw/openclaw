@@ -74,7 +74,6 @@ export async function selectDevicePlacementCandidates(params: {
           environmentService: params.environmentService,
           deviceId,
           runtimeId: params.runtimeId,
-          executionMode: params.executionMode,
           requirement,
           config: params.config,
           currentNode: params.nodeRegistry.get(deviceId),

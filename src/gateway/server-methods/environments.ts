@@ -353,7 +353,7 @@ export async function listGatewayEnvironments(
   const placement = runtimeId ? resolveWorkerPlacementCapabilities(runtimeId) : undefined;
   const { nodes, connectedNodes } = await readKnownNodeCatalog(
     context.nodeRegistry,
-    placement?.executionMode === "worker-turn" ? "worker-environments" : "environments",
+    "environments",
   );
   const managedCloudNodeIds = new Set(
     inventory.workers.flatMap((environment) =>

@@ -26,8 +26,8 @@ export function resolveWorkerPlacementCapabilities(runtime: string): {
   const runtimeId = runtime.trim();
   if (runtimeId === OPENCLAW_AGENT_RUNTIME_ID) {
     return {
-      executionMode: "worker-turn",
-      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      executionMode: "remote-exec",
+      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
     };
   }
   const placement = getRegisteredAgentHarness(runtimeId)?.harness.cloudPlacement;

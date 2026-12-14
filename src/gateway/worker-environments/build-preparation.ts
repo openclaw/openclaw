@@ -69,13 +69,10 @@ export function createWorkerEnvironmentBuildPreparation(options: BuildPreparatio
       );
     }
     authorize?.();
-    const executionMode = provider.supportedExecutionModes?.includes("worker-turn")
-      ? "worker-turn"
-      : "remote-exec";
     const intent = await providerLifecycle.prepareIntent(profileId, {
       projectPath: project.root,
       projectCommit: project.baseCommit,
-      executionMode,
+      executionMode: "remote-exec",
       setupAuthorized: true,
       signal,
     });

@@ -8,6 +8,7 @@ import {
   validateSessionsMoveParams,
   validateSessionsReclaimParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -287,7 +288,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         assertCurrent: sessionMutationAuthorization?.assertCurrent,
       });
       const { executionMode, devicePlacement } = resolveWorkerPlacementCapabilities(sessionRuntime);
-      if (entry.deviceFolder && executionMode !== "worker-turn") {
+      if (entry.deviceFolder && sessionRuntime !== OPENCLAW_AGENT_RUNTIME_ID) {
         respondInvalidWorkerSession(
           respond,
           "Existing device folders currently require the OpenClaw harness; choose an OpenClaw model instead of remote execution.",
@@ -307,7 +308,6 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
             environmentService: context.workerEnvironmentService,
             deviceId: target.deviceId,
             runtimeId: sessionRuntime,
-            executionMode,
             requirement: devicePlacement,
             config: context.getRuntimeConfig(),
             currentNode: context.nodeRegistry?.get?.(target.deviceId),
@@ -467,7 +467,6 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
                 environmentService: context.workerEnvironmentService,
                 deviceId: candidates[attempt]!,
                 runtimeId: sessionRuntime,
-                executionMode,
                 requirement: devicePlacement,
                 config: cfg,
                 currentNode: context.nodeRegistry.get(candidates[attempt]!),

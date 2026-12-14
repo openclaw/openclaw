@@ -79,7 +79,7 @@ export function createRequiredWorkerSessionPreparation(options: {
               sessionKey: identity.sessionKey!,
               agentId: identity.agentId!,
             },
-            { profileId: required, executionMode: "worker-turn", runSetupScript: false },
+            { profileId: required, executionMode: "remote-exec", runSetupScript: false },
             assertPolicyCurrent,
           );
         const placement = await options.dispatch.ensurePlacement({
@@ -88,11 +88,11 @@ export function createRequiredWorkerSessionPreparation(options: {
             sessionKey: identity.sessionKey!,
             agentId: identity.agentId!,
             profileId: required,
-            executionMode: "worker-turn",
+            executionMode: "remote-exec",
             requiredProfile: required,
             runSetupScript: false,
             readNativeCredential,
-            devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+            devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
           },
           assertCurrent,
           authorizeDispatch: assertPolicyCurrent,

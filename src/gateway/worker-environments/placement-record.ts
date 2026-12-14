@@ -1,5 +1,4 @@
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
 import type { WorkerSessionPlacementState } from "./placement-state.js";
 import type { WorkerWorkspaceResultConflict } from "./workspace-conflicts.js";
 
@@ -331,12 +330,6 @@ type ValidatedPlacementRecordShape = {
 export function assertRecordShape(
   record: PlacementRecordShape,
 ): asserts record is ValidatedPlacementRecordShape {
-  if (
-    record.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF &&
-    record.executionMode !== "worker-turn"
-  ) {
-    throw new Error("Device-folder placements require OpenClaw worker execution");
-  }
   const terminal = record.state === "reclaimed" || record.state === "failed";
   if (terminal) {
     normalizeNonNegativeInteger(record.terminalAtMs, "terminal timestamp");
@@ -419,8 +412,10 @@ export function assertRecordShape(
     record.state !== "local" &&
     record.state !== "requested" &&
     record.state !== "failed" &&
-    record.state !== "active" &&
-    record.state !== "draining"
+    !(
+      record.executionMode === "remote-exec" &&
+      (record.state === "active" || record.state === "draining")
+    )
   ) {
     throw new Error("Local turn claim requires local, dispatch-barrier, or failed placement");
   }
@@ -461,11 +456,17 @@ export function isCurrentPlacementTurnClaim(
   }
   if (record.state === "active" || record.state === "draining") {
     return (
+      record.executionMode === "remote-exec" &&
       claim.owner.environmentId === record.environmentId &&
       claim.owner.ownerEpoch === record.activeOwnerEpoch
     );
   }
-  if (record.state === "failed" && record.environmentId && record.activeOwnerEpoch !== null) {
+  if (
+    record.state === "failed" &&
+    record.executionMode === "remote-exec" &&
+    record.environmentId &&
+    record.activeOwnerEpoch !== null
+  ) {
     return (
       claim.owner.environmentId === record.environmentId &&
       claim.owner.ownerEpoch === record.activeOwnerEpoch

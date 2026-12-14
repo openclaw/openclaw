@@ -23,6 +23,7 @@ import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.j
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
+import { prepareSessionPlacementSandbox } from "../../session-placement-admission.js";
 import { createStableSkillAuthoring } from "../../stable-skill-authoring.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
 import { createToolTerminalObserver } from "../../tool-terminal-outcome.js";
@@ -283,6 +284,16 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         workspaceDir,
       })
     : null;
+  using nativePlacement = runtime.pluginHarnessOwnsTransport
+    ? null
+    : await prepareSessionPlacementSandbox({
+        agentId: workspaceResolution.agentId,
+        config: params.config,
+        sessionId,
+        sessionKey: resolvedSessionKey,
+        workspaceDir,
+        nativeTools: true,
+      });
   assertActiveRun();
   const pluginWorkspace = placement?.workspace;
   const continuationRetryCount = createAttemptContinuationRetryCount(
@@ -449,6 +460,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     startedAtMs: runInput.startedAtMs,
     contextEngineAgentId: runInput.contextEngineAgentId,
     ...(runtime.pluginHarnessOwnsTransport ? { sandbox: pluginSandbox } : {}),
+    ...(nativePlacement?.sandbox ? { nativePlacementSandbox: nativePlacement.sandbox } : {}),
     operation: "attempt",
     sessionId,
     sessionKey: resolvedSessionKey,
@@ -762,6 +774,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     rawAttempt = await withPreparedEmbeddedGatewayTools(attemptParams, () => {
       assertActiveRun();
       placement?.assertCurrent();
+      nativePlacement?.assertCurrent();
       return runEmbeddedAttemptWithBackend(attemptParams, nativeSessionRuntime, params.media);
     });
   } finally {

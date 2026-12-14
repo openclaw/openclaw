@@ -324,7 +324,7 @@ export function createWorkerSessionToolExecutor(
                       sessionKey: operation.childSessionKey,
                       agentId: targetAgentId,
                       profileId: sourceEnvironment.profileId,
-                      executionMode: "worker-turn",
+                      executionMode: "remote-exec",
                       inheritedProfile: {
                         providerId: sourceEnvironment.providerId,
                         profileSnapshot: sourceEnvironment.profileSnapshot,

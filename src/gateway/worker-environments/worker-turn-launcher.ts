@@ -38,7 +38,6 @@ import {
   releaseClaimIfOwned,
   requireActivePlacement,
   resolvePlacementIdentity,
-  resolveWorkerPlacementRuntimeOverride,
   waitForPendingWorkerResult,
   waitForInitialWorkerPlacement,
   waitForWorkerRuntimeRefresh,
@@ -63,9 +62,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
     prepareSandbox(params: SessionPlacementSandboxParams): Promise<PreparedSessionPlacementSandbox>;
   } = {
     withRequiredSession: options.withRequiredSession,
-    usesWorkerInference: requiredAdmission.usesWorkerInference,
-    resolveRuntimeOverride: (identity) =>
-      resolveWorkerPlacementRuntimeOverride(options.placements, identity),
     assertCompactionSuccessorAllowed: ({ currentTarget }) =>
       assertWorkerPlacementCompactionAllowed(options.placements.get(currentTarget.sessionId)),
     prepareSandbox: (params) => prepareWorkerTurnSandbox(options, params),
@@ -299,7 +295,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 placement,
                 runId: claim.runId,
                 assertCurrent: assertClaimCurrent,
-                isCancellationRequested: () => false,
                 ...(turn.abortSignal ? { signal: turn.abortSignal } : {}),
               });
             } catch (error) {
@@ -330,12 +325,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               continue;
             } finally {
               await retained?.release();
-            }
-            if (!admitted) {
-              routablePlacement = await readRoutablePlacement(
-                "Cloud worker placement disappeared after workspace reconciliation",
-              );
-              continue;
             }
             placement = admitted.placement;
             turnClaim = admitted.turnClaim;

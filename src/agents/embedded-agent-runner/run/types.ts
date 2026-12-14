@@ -126,6 +126,7 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   startedAtMs?: number;
   contextEngineAgentId?: string;
   sandbox?: SandboxContext | null;
+  nativePlacementSandbox?: SandboxContext;
   hostCapabilities?: import("../../harness/host-capability-types.js").AgentHarnessHostCapabilities;
   operation?: "attempt" | "settled-tool-finalization";
   pluginHarnessToolPolicyRestricted?: boolean;

@@ -682,7 +682,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     Object.values(getRuntimeConfig().cloudWorkers?.profiles ?? {}).flatMap((profile) => {
       const provider = resolveWorkerProvider(params.getPluginRegistry(), profile.provider);
       return provider?.requiresNodeEnrollment &&
-        provider.supportedExecutionModes?.includes("worker-turn")
+        provider.supportedExecutionModes?.includes("remote-exec")
         ? [profile.install ?? "bundle"]
         : [];
     }),
@@ -700,7 +700,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
         const results = await Promise.allSettled([
           prepareInstallation("bundle", signal),
           ...[...nodeInstalls].map((install) =>
-            prepareNodeArtifact({ executionMode: "worker-turn", install }, signal),
+            prepareNodeArtifact({ executionMode: "remote-exec", install }, signal),
           ),
         ]);
         for (const result of results) {

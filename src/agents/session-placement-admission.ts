@@ -56,6 +56,7 @@ export type SessionPlacementSandboxParams = {
   sessionId: string;
   sessionKey?: string;
   workspaceDir: string;
+  nativeTools?: true;
 };
 
 export type PreparedSessionPlacementSandbox = Disposable & {

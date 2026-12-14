@@ -59,6 +59,7 @@ export async function createPlacementSandbox(params: {
   environments: PlacementSandboxEnvironmentService;
   workspaceDir: string;
   placement: ActivePlacement;
+  nativeTools?: true;
   assertCurrent?: () => void;
 }): Promise<PlacementSandbox> {
   const { placement } = params;
@@ -149,7 +150,7 @@ export async function createPlacementSandbox(params: {
       placementSessionId: placement.sessionId,
       placementOwnerEpoch: environment.ownerEpoch,
     };
-    if (placement.executionMode === "remote-exec") {
+    if (!params.nativeTools) {
       assertCurrentEnvironment();
       return nodePlacement;
     }

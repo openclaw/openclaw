@@ -133,14 +133,12 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
         eb("worker_session_placements.agent_id", "=", identity.agentId),
         eb("worker_session_placements.session_key", "=", identity.sessionKey),
         eb.and([
-          ...(owner.kind === "worker"
-            ? [
-                eb.or([
-                  eb("worker_session_placements.execution_mode", "=", "worker-turn"),
-                  eb("worker_session_placements.execution_mode", "is", null),
-                ]),
-              ]
-            : []),
+          owner.kind === "worker"
+            ? eb.or([
+                eb("worker_session_placements.execution_mode", "=", "worker-turn"),
+                eb("worker_session_placements.execution_mode", "is", null),
+              ])
+            : eb("worker_session_placements.execution_mode", "=", "remote-exec"),
           eb(
             "worker_session_placements.state",
             "in",
@@ -247,6 +245,11 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
           ),
         ),
       )
+      .where((eb) =>
+        claim.owner.kind === "worker"
+          ? eb.or([eb("execution_mode", "=", "worker-turn"), eb("execution_mode", "is", null)])
+          : eb("execution_mode", "=", "remote-exec"),
+      )
       .where(
         "state",
         "in",
@@ -255,11 +258,7 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
       .where("environment_id", "=", claim.owner.environmentId!)
       .where("active_owner_epoch", "=", claim.owner.ownerEpoch!);
     if (claim.owner.kind === "worker") {
-      statement = statement
-        .where((eb) =>
-          eb.or([eb("execution_mode", "=", "worker-turn"), eb("execution_mode", "is", null)]),
-        )
-        .where("turn_claim_owner_epoch", "=", claim.owner.ownerEpoch);
+      statement = statement.where("turn_claim_owner_epoch", "=", claim.owner.ownerEpoch);
     }
     const placement = publishTurnRelease(db, claim, statement);
     if (!placement) {
@@ -373,6 +372,7 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
           pending.workspace_accepted_at_ms !== null ||
           (nodeDisconnect &&
             (current.state !== "active" ||
+              current.executionMode !== "remote-exec" ||
               claim.owner.kind !== "local" ||
               pending.gateway_instance_id !== instanceId ||
               pending.recovery_requested_at_ms !== null ||

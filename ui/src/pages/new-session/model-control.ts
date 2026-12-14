@@ -438,10 +438,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       accountSelected: Boolean(this.draftAccount),
       accountReady: this.accountSelectionReady(),
       metadataPending: this.metadataReader.pending,
-      inference:
-        runtime?.id === "openclaw" && runtime.cloudPlacementExecutionMode === "worker-turn"
-          ? inference
-          : undefined,
+      inference: runtime?.id === "openclaw" ? inference : undefined,
     });
   }
 
