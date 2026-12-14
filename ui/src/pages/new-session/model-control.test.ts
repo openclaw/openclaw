@@ -715,13 +715,14 @@ it.each(["model", "runtime"] as const)(
   },
 );
 
-it.each(["unsupported", "supported", "unknown", "runtime"] as const)(
+it.each(["unsupported", "supported", "unknown", "runtime", "proxy", "default"] as const)(
   "submits a restored Ultrafast preference without rewriting it (%s)",
   async (route) => {
     const model = "openai/speed-fixture";
     const { context } = contextWith([
       testModel("openai", "speed-fixture", {
         supportsFastMode: true,
+        supportsServiceTierRecovery: route !== "proxy",
         ...(route === "unknown"
           ? {}
           : { serviceTiers: route === "supported" ? ["ultrafast"] : ["default", "priority"] }),
@@ -740,10 +741,16 @@ it.each(["unsupported", "supported", "unknown", "runtime"] as const)(
       }),
     ]);
     context.config.current.newSessionModelDefaults = "last-used";
+    if (route === "default") {
+      Object.assign(context.sessions.state.result!.defaults!, {
+        model: "speed-fixture",
+        modelProvider: "openai",
+      });
+    }
     const { state, persistModelPreference } = createRepositoryFixture();
     const control = managed.track(state.modelControl);
     const preference = {
-      model,
+      model: route === "default" ? "" : model,
       fastMode: "ultrafast" as const,
       ...(route === "runtime" ? { agentRuntime: "codex" } : {}),
     };
@@ -753,8 +760,8 @@ it.each(["unsupported", "supported", "unknown", "runtime"] as const)(
       message: "Restored speed proof",
       visibility: "normal",
     });
-    expect(params.model).toBe(model);
-    if (route === "unsupported" || route === "runtime") {
+    expect(params.model).toBe(route === "default" ? undefined : model);
+    if (route === "unsupported") {
       expect(params).not.toHaveProperty("fastMode");
     } else {
       expect(params.fastMode).toBe("ultrafast");

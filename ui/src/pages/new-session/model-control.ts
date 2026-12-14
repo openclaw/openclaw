@@ -40,7 +40,6 @@ import {
   isDraftAccountModelAvailable,
   resolveDraftModelControls,
   resolveDraftModelTarget,
-  resolveDraftDefaultModelTarget,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
   type NewSessionModelMetadata,
@@ -466,21 +465,23 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (
       this.fastModeSelected ||
       this.fastMode !== "ultrafast" ||
+      !this.effectiveModel ||
       !this.ownsMetadata() ||
       this.metadataState.status !== "ready" ||
       this.metadataState.displayOnly
     ) {
       return this.fastMode;
     }
-    const target =
-      resolveDraftModelTarget(this.effectiveModel, undefined, this.catalog, this.agentRuntime) ??
-      resolveDraftDefaultModelTarget({
-        agent: this.pendingAgent,
-        defaults: this.pendingContext?.sessions.state.result?.defaults,
-        modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
-        catalog: this.catalog,
-      });
-    return target?.entry?.serviceTiers?.includes("ultrafast") === false ? undefined : this.fastMode;
+    const target = resolveDraftModelTarget(
+      this.effectiveModel,
+      undefined,
+      this.catalog,
+      this.agentRuntime,
+    );
+    return target?.entry?.supportsServiceTierRecovery === true &&
+      target.entry.serviceTiers?.includes("ultrafast") === false
+      ? undefined
+      : this.fastMode;
   }
 
   modelForSubmission(): string {

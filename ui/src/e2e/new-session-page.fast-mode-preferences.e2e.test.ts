@@ -95,6 +95,7 @@ suite.define(() => {
               provider: "openai",
               available: true,
               supportsFastMode: true,
+              supportsServiceTierRecovery: true,
               serviceTiers: ["default", "priority"],
             },
           ],
