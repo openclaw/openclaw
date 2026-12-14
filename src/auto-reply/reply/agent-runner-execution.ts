@@ -152,6 +152,7 @@ async function executeAgentTurnInternalLoop(
     run.model = err.model;
     run.authProfileId = err.authProfileId;
     run.authProfileIdSource = err.authProfileId ? err.authProfileIdSource : undefined;
+    run.authProfileRequired = err.authProfileId ? err.authProfileRequired : undefined;
     run.autoFallbackPrimaryProbe = undefined;
     liveModelSwitchRuntimeEntry = { agentRuntimeOverride: err.agentRuntimeOverride };
   };

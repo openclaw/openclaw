@@ -610,6 +610,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     resolvedApiKey: resolvedAttemptApiKey,
     authProfileId: runtime.lastProfileId,
     authProfileIdSource: explicitAuthProfile ? "user" : "auto",
+    requiredAuthProfileId: params.requiredAuthProfileId,
     initialReplayState: input.replayState,
     authStorage,
     authProfileStore,

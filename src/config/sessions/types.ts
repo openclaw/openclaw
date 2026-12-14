@@ -395,6 +395,7 @@ type SessionEntryCore = SessionEntryProvenance &
     authProfileOverride?: string;
     authProfileOverrideSource?: "auto" | "user" | "user-link";
     authProfileOverrideCompactionCount?: number;
+    authProfileOverrideRequired?: true;
     liveModelSwitchPending?: boolean;
     groupActivation?: "mention" | "always";
     groupActivationNeedsSystemIntro?: boolean;

@@ -47,6 +47,10 @@ vi.mock("../model-auth.js", () => ({
   resolveAuthProfileOrder,
   resolveModelAuthMode,
 }));
+vi.mock("../auth-profiles/store-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auth-profiles/store-runtime.js")>()),
+  loadAuthProfileStoreForRuntimeAsync: async () => ensureAuthProfileStore(),
+}));
 vi.mock("../model-runtime-aliases.js", () => ({
   resolveCliRuntimeExecutionProvider,
 }));
@@ -229,6 +233,55 @@ describe("runEmbeddedAgentViaCliBackendIfEligible gate", () => {
       expect.objectContaining({ workspaceDir: "/workspace" }),
     );
     expect(runCliAgent.mock.calls[0]?.[0]).toMatchObject({ provider: "claude-cli" });
+  });
+
+  it.each([false, true])(
+    "preserves a required account before an opaque CLI dispatch (required=%s)",
+    async (required) => {
+      resolveRuntimeCliBackends.mockReturnValue([
+        { id: "opaque-cli", config: { command: "opaque" }, subscriptionAuthDispatch: true },
+      ]);
+      resolveCliRuntimeExecutionProvider.mockReturnValue("opaque-cli");
+      ensureAuthProfileStore.mockReturnValue({
+        profiles: { "anthropic:delegated": { type: "oauth", provider: "anthropic" } },
+      });
+      const dispatch = runDispatch({
+        provider: "other-provider",
+        authProfileId: "anthropic:delegated",
+        ...(required ? { requiredAuthProfileId: "anthropic:delegated" } : {}),
+        config: {},
+        agentDir: "/agents/main",
+      });
+      if (required) {
+        await expect(dispatch).rejects.toThrow("cannot honor the required auth profile");
+        expect(runCliAgent).not.toHaveBeenCalled();
+      } else {
+        await expect(dispatch).resolves.toBeDefined();
+        expect(runCliAgent).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it("uses the required API-key account before subscription eligibility", async () => {
+    resolveRuntimeCliBackends.mockReturnValue([
+      {
+        id: "claude-cli",
+        modelProvider: "anthropic",
+        config: { command: "claude" },
+        subscriptionAuthDispatch: true,
+      },
+    ]);
+    ensureAuthProfileStore.mockReturnValue({ version: 1, profiles });
+    resolveAuthProfileOrder.mockReturnValue(["anthropic:claude-cli"]);
+    await expect(
+      runDispatch({
+        config: {},
+        agentDir: "/agents/main",
+        authProfileId: "anthropic:claude-cli",
+        requiredAuthProfileId: "anthropic:api",
+      }),
+    ).resolves.toBeUndefined();
+    expect(runCliAgent).not.toHaveBeenCalled();
   });
 
   it("dispatches when no credential mode resolves for the passthrough", async () => {
