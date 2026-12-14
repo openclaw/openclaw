@@ -481,39 +481,51 @@ function generatedDirectory() {
   }).sandboxWorkspaceDir;
 }
 
-it("cancels an optional engine inventory probe when admission is cancelled", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  config.agents!.defaults!.sandbox!.backend = "ssh";
-  const controller = new AbortController();
-  const execute = vi.mocked(execContainer).getMockImplementation()!;
-  let seenInfo = 0;
-  let pending: AbortSignal | undefined;
-  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-    if (engine.id === "docker" && args[0] === "info" && ++seenInfo === 2) {
-      pending = options?.signal;
-      return await new Promise((_, reject) =>
-        pending!.addEventListener("abort", () => reject(pending!.reason), { once: true }),
-      );
+it.each(["caller", "deadline"] as const)(
+  "keeps admission blocked when an optional engine probe loses its %s",
+  async (reason) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    config.agents!.defaults!.sandbox!.backend = "ssh";
+    const controller = new AbortController();
+    const deadline = new AbortController();
+    const timeout =
+      reason === "deadline"
+        ? vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal)
+        : undefined;
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    let seenInfo = 0;
+    let pending: AbortSignal | undefined;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === "docker" && args[0] === "info" && ++seenInfo === 2) {
+        pending = options?.signal;
+        return await new Promise((_, reject) =>
+          pending!.addEventListener("abort", () => reject(pending!.reason), { once: true }),
+        );
+      }
+      return await execute(engine, args, options);
+    });
+    const result = assertLegacySharedWorkspaceRetired({
+      cfg: resolveSandboxConfigForAgent(config, "private"),
+      config,
+      rootDir: root,
+      workspaceDir: generatedDirectory(),
+      scopeKey: "agent:private",
+      assertCurrent: owner.assertCurrent,
+      signal: controller.signal,
+    });
+    const rejected = expect(result).rejects.toThrow();
+    await vi.waitFor(() => expect(pending).toBeDefined());
+    (reason === "caller" ? controller : deadline).abort();
+    try {
+      await rejected;
+    } finally {
+      timeout?.mockRestore();
     }
-    return await execute(engine, args, options);
-  });
-  const result = assertLegacySharedWorkspaceRetired({
-    cfg: resolveSandboxConfigForAgent(config, "private"),
-    config,
-    rootDir: root,
-    workspaceDir: generatedDirectory(),
-    scopeKey: "agent:private",
-    assertCurrent: owner.assertCurrent,
-    signal: controller.signal,
-  });
-  const rejected = expect(result).rejects.toThrow();
-  await vi.waitFor(() => expect(pending).toBeDefined());
-  controller.abort();
-  await rejected;
-  expect(pending?.aborted).toBe(true);
-  expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "ps")).toBe(false);
-});
+    expect(pending?.aborted).toBe(true);
+    expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "ps")).toBe(false);
+  },
+);
 
 it("holds only the affected transition until its old writer is retired", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

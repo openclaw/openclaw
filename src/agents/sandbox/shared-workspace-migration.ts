@@ -185,16 +185,17 @@ export async function assertLegacySharedWorkspaceRetired(params: {
     addEngine(engine, runtime);
   }
   const optionalEngine = async (resolve: () => Promise<SandboxContainerEngine>) => {
+    const signal = probeSignal();
     try {
       const engine = await racePromiseWithAbortSignal(resolve(), params.signal);
       await execContainer(
         engine,
         ["info", "--format", engine.id === "docker" ? "{{.ID}}" : "{{json .Store}}"],
-        { signal: probeSignal() },
+        { signal },
       );
       return engine;
     } catch {
-      params.signal?.throwIfAborted();
+      signal.throwIfAborted();
       return undefined;
     }
   };

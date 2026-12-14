@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { t as listTar } from "tar/raw";
+import { Parser } from "tar/raw";
 import { resolveStateDir } from "../../config/state-dir.js";
 import {
   publishFileNoClobber,
@@ -25,6 +26,53 @@ import type {
 } from "./shared-workspace-migration.types.js";
 import { startSharedWorkspaceRecoveryHelper } from "./shared-workspace-recovery-helper.js";
 
+async function validateArchive(file: string, signal: AbortSignal): Promise<void> {
+  const parser = new Parser({ strict: true });
+  let terminator: number | undefined;
+  for await (const chunk of createReadStream(file, { signal })) {
+    signal.throwIfAborted();
+    if (!Buffer.isBuffer(chunk)) {
+      throw new Error("Sandbox recovery archive returned invalid input");
+    }
+    parser.push(chunk);
+    for (let event = parser.next(); event; event = parser.next()) {
+      if (event.type === "end") {
+        terminator = parser.offset - 512;
+        break;
+      }
+    }
+    if (terminator !== undefined) {
+      break;
+    }
+  }
+  if (terminator === undefined) {
+    throw new Error("Sandbox recovery archive has no complete tar terminator");
+  }
+  const handle = await fs.open(file, "r");
+  try {
+    const { size } = await handle.stat();
+    if (size % 512 !== 0 || size - terminator < 1024) {
+      throw new Error("Sandbox recovery archive has a truncated tar terminator");
+    }
+    const buffer = Buffer.alloc(64 * 1024);
+    for (let position = terminator; position < size;) {
+      signal.throwIfAborted();
+      const { bytesRead } = await handle.read(
+        buffer,
+        0,
+        Math.min(buffer.length, size - position),
+        position,
+      );
+      if (bytesRead === 0 || buffer.subarray(0, bytesRead).some((byte) => byte !== 0)) {
+        throw new Error("Sandbox recovery archive has invalid trailing data");
+      }
+      position += bytesRead;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
 async function archive(
   engine: SandboxContainerEngine,
   args: string[],
@@ -36,6 +84,8 @@ async function archive(
   const [command, ...argv] = buildSandboxContainerEngineArgv(engine, args);
   const env = { ...(engine.baseEnv ?? process.env) };
   stripGatewayAllocatorEnv(env);
+  const deadline = AbortSignal.timeout(10 * 60_000);
+  const operationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
     assertCurrent();
     const spawned = await spawnProcessToFile(
@@ -44,9 +94,7 @@ async function archive(
       {
         env,
         stdio: ["ignore", "pipe", "pipe"],
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)])
-          : AbortSignal.timeout(10 * 60_000),
+        signal: operationSignal,
       },
       { path: temporary },
       (launch) => {
@@ -66,7 +114,7 @@ async function archive(
         `Sandbox recovery archive failed: ${detail.trim() || spawned.child.exitCode}`,
       );
     }
-    await listTar({ file: temporary, strict: true });
+    await validateArchive(temporary, operationSignal);
     const handle = await fs.open(temporary, "r+");
     try {
       await handle.sync();

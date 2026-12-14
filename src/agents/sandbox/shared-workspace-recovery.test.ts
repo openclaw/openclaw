@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { c as createTar } from "tar/raw";
+import { c as createTar, Parser } from "tar/raw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
@@ -322,6 +322,72 @@ it("rejects a malformed archive even when its exporter exits successfully", asyn
     }),
   ).rejects.toThrow();
   expect(remove).not.toHaveBeenCalled();
+  expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
+});
+
+it.each([0, 100, 512])(
+  "rejects a valid entry followed by only %s bytes of tar termination",
+  async (tail) => {
+    archiveExit.code = 0;
+    const bytes = Buffer.from(archiveExit.data, "base64");
+    const parser = new Parser({ strict: true });
+    parser.push(bytes);
+    let event;
+    do {
+      event = parser.next();
+      expect(event).toBeDefined();
+    } while (event?.type !== "end");
+    archiveExit.data = bytes.subarray(0, parser.offset - 512 + tail).toString("base64");
+    const remove = vi.fn();
+    await expect(
+      preserveSharedWorkspaceRuntime({
+        engine: DOCKER_SANDBOX_ENGINE,
+        migration,
+        assertCurrent: () => {},
+        recovered: async () => {},
+        cleanupHelper: async () => {},
+        remove,
+        resume: async () => {},
+      }),
+    ).rejects.toThrow("tar terminator");
+    expect(remove).not.toHaveBeenCalled();
+    expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
+  },
+);
+
+it("resumes the runtime when admission is cancelled during archive validation", async () => {
+  archiveExit.code = 0;
+  const initial = await containerState(DOCKER_SANDBOX_ENGINE, migration.id);
+  vi.mocked(containerState).mockResolvedValue({ ...initial, running: true });
+  const controller = new AbortController();
+  const remove = vi.fn();
+  const resume = vi.fn(async () => {});
+  const original = Parser.prototype.next;
+  const next = vi.spyOn(Parser.prototype, "next").mockImplementation(function (this: Parser) {
+    const event = original.call(this);
+    if (event?.type === "entry") {
+      controller.abort();
+    }
+    return event;
+  });
+  try {
+    await expect(
+      preserveSharedWorkspaceRuntime({
+        engine: DOCKER_SANDBOX_ENGINE,
+        migration,
+        assertCurrent: () => controller.signal.throwIfAborted(),
+        signal: controller.signal,
+        recovered: async () => {},
+        cleanupHelper: async () => {},
+        remove,
+        resume,
+      }),
+    ).rejects.toThrow();
+  } finally {
+    next.mockRestore();
+  }
+  expect(remove).not.toHaveBeenCalled();
+  expect(resume).toHaveBeenCalledWith(expect.objectContaining({ pausedByMigration: false }));
   expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
 });
 
