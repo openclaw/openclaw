@@ -36,7 +36,6 @@ export function checkSharedWorktreeReceipt(row: GitHubPublicationRow): void {
   }
 }
 
-/** A malformed terminal row must not project as a new, pending publication. */
 export function assertReadableSharedGitHubPublication(
   row: Parameters<typeof projectGitHubPublicationResult>[0],
 ): void {
@@ -106,22 +105,8 @@ export function projectGitHubPublicationResult(
     | "branch"
     | "error_code"
     | "next_action"
-    | "last_effect"
-    | "effect_state"
   >,
 ): SessionGitHubPublicationResult {
-  const effect: Pick<SessionGitHubPublicationResult, "effect"> =
-    (row.last_effect === "push" || row.last_effect === "pull_request") &&
-    (row.effect_state === "dispatched" || row.effect_state === "observed")
-      ? {
-          effect: {
-            kind: row.last_effect,
-            status: row.effect_state,
-            ...(row.head_commit ? { headCommit: row.head_commit } : {}),
-            ...(row.pull_request_url ? { url: row.pull_request_url } : {}),
-          },
-        }
-      : {};
   const common = {
     requestId: row.request_id,
     publisher: {
@@ -134,8 +119,7 @@ export function projectGitHubPublicationResult(
       accountId: row.identity_account_id,
       login: row.identity_login,
     },
-    ...effect,
-  } satisfies Pick<SessionGitHubPublicationResult, "requestId" | "publisher" | "effect">;
+  } satisfies Pick<SessionGitHubPublicationResult, "requestId" | "publisher">;
   if (row.status === "published" && row.pull_request_url && row.repository && row.branch) {
     return {
       ...common,
@@ -160,7 +144,7 @@ export function projectGitHubPublicationResult(
       ...common,
       status: "needs_confirmation",
       message:
-        "Confirm the original My GitHub account, target, and workspace to continue this interrupted publication. Already-dispatched GitHub effects may have completed; confirmation checks them before retrying.",
+        "Confirm the original My GitHub account, target, and workspace to continue this interrupted publication. A push or pull request from the interrupted attempt may already exist; confirmation checks the branch before retrying.",
     };
   }
   return {

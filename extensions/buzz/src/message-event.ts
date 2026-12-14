@@ -15,8 +15,6 @@ export const BUZZ_INBOUND_MESSAGE_KINDS = [
 
 type BuzzInboundMessageKind = (typeof BUZZ_INBOUND_MESSAGE_KINDS)[number];
 
-// Buzz relay ingest accepts up to 256 KiB generally; diff events have their
-// own stricter validator. Keep inbound admission aligned with those limits.
 const BUZZ_MESSAGE_CONTENT_MAX_BYTES = 256 * 1024;
 const BUZZ_DIFF_CONTENT_MAX_BYTES = 60 * 1024;
 const BUZZ_DIFF_CONTEXT_FIELD_MAX_CHARS = 256;

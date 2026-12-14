@@ -57,7 +57,6 @@ it.for([
       });
     });
     initializeGlobalHookRunner(createMockPluginRegistry([{ hookName, handler }]));
-    // Observe completion without replacing either lifetime owner or polling its count.
     const continuations = [
       vi.spyOn(admission, "runWithGatewayIndependentRootWorkContinuation"),
       vi.spyOn(admission, "runWithGatewayDetachedWorkContinuation"),
@@ -90,7 +89,6 @@ it.for([
       }
       await withinTest(entered.promise, signal);
       root?.release();
-      // External work stays held until the triggering requester has fully closed.
       await parent?.drain();
       expect(effect).not.toHaveBeenCalled();
       expect(admission.getActiveGatewayRootWorkCount()).toBe(1);

@@ -192,7 +192,6 @@ it("projects shared-owner catalogs with bounded SQL and skips disabled seed rows
     kind: "list",
     value: { profileId: alice.profileId, entries: listed.result.value.entries },
   });
-  // Together with the canonical read's three profile queries, this retains the seven-query bound.
   expectCost(merged, 4);
   setUserProfileRole(alice.profileId!, "blocked", options);
   const blocked = measure("list", alias.id, writerConfig);
@@ -264,9 +263,10 @@ it("keeps solo defaults, counts aliases once, and never creates library tables o
   expect((await lib.list(admin)).multipleProfiles).toBe(false);
   ensureProfileForEmail("bob@example.test", options);
   expect(await lib.list(admin)).toMatchObject({
-    defaultTarget: "personal",
+    defaultTarget: "workspace",
     multipleProfiles: true,
   });
+  expect(await lib.list()).toMatchObject({ defaultTarget: "personal", multipleProfiles: true });
 });
 
 it("skips empty-session SQL and refreshes committed profile and library facts", async () => {
@@ -311,7 +311,7 @@ it("skips empty-session SQL and refreshes committed profile and library facts", 
   ensureProfileForEmail("second@example.test", options);
   expect((await prepareSession(admin, options)).presentation).toMatchObject({
     multipleProfiles: true,
-    defaultTarget: "personal",
+    defaultTarget: "workspace",
     canManageWorkspace: true,
   });
   setUserProfileRole(alice.profileId!, "reader", options);
@@ -616,7 +616,6 @@ it.each(["ordinary", "artifact-preserving", "disposable"] as const)(
         expect(skill.revision).toBe(pin.revision);
         expect(bytes("SKILL.md").toString("utf8")).toBe(resourceContent);
         expect(bytes("references/data.bin")).toEqual(Buffer.from([0, 255, 128]));
-        // The synchronous caller must reuse the same cache key as async preparation.
         expect(loadSelection([pin])[0]?.skill.name).toBe(pin.name);
         expect(await deliver(structuredClone(snapshot), noop)).toEqual(first);
         if (mode === "ordinary") {

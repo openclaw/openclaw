@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-// Implicit default stays on the generateContent path; Gemini 3.8 is an explicit opt-in.
 export const DEFAULT_GOOGLE_TTS_MODEL = "gemini-3.1-flash-tts-preview";
 
 const DEFAULT_GOOGLE_TTS_VOICE = "Kore";

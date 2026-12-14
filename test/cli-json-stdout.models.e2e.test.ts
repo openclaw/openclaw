@@ -20,7 +20,6 @@ async function seedPendingStateMigration(stateDir: string) {
   await fs.mkdir(path.dirname(databasePath), { recursive: true });
   const database = new DatabaseSync(databasePath);
   try {
-    // A native startup checkpoint has no history or credentials requiring Doctor custody.
     database.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "schema_meta"));
   } finally {
     database.close();
@@ -164,8 +163,6 @@ it("preserves model catalog refresh success payloads and persisted rows", async 
       );
     const readCatalogRow = () => readRemoteModelCatalog({ path: databasePath });
 
-    // Reuse the first refresh process to prove migration diagnostics remain
-    // on stderr instead of paying for a separate command matrix.
     await fs.writeFile(configPath, "{}\n", "utf8");
     await seedPendingStateMigration(stateDir);
     const human = runRefresh(["refresh"], "initial");

@@ -139,9 +139,7 @@ type SocketActivityEmitter = {
 async function closeWebSocketBestEffort(sock: { ws?: { close?: () => void | Promise<void> } }) {
   try {
     await sock.ws?.close?.();
-  } catch {
-    // ignore best-effort shutdown failures
-  }
+  } catch {}
 }
 
 export function closeWaSocket(
@@ -160,9 +158,7 @@ export function closeWaSocket(
       );
       return;
     }
-  } catch {
-    // Fall through to raw WebSocket cleanup when Baileys end throws.
-  }
+  } catch {}
   if (sock) {
     void closeWebSocketBestEffort(sock);
   }
@@ -273,7 +269,6 @@ export async function waitForWhatsAppLoginResult(params: {
       });
       await params.waitForCredentialPersistence?.();
       throwIfCredentialPersistenceFailed(params.getCredentialPersistenceFailure);
-      // Socket open only proves in-memory auth; require persisted creds before success.
       const persistedAuth = await readWebAuthExistsForDecision(params.authDir);
       throwIfCredentialPersistenceFailed(params.getCredentialPersistenceFailure);
       if (persistedAuth.outcome === "unstable") {
@@ -450,10 +445,6 @@ export class WhatsAppConnectionController {
     if (!jid && !lid) {
       return null;
     }
-    // Pre-resolve via the controller's authDir so e164 is populated from the
-    // auth-state PN<->LID mapping. That lets `identitiesOverlap()` recognize a
-    // successor logged into the same account even when the original socket
-    // exposes only the PN form and the successor exposes only the LID form.
     const resolved = resolveComparableIdentity({ jid, lid }, this.authDir);
     return { jid: resolved.jid, lid: resolved.lid, e164: resolved.e164 };
   }
@@ -607,8 +598,6 @@ export class WhatsAppConnectionController {
       this.current = connection;
       connection.unregisterTransportActivity = this.attachTransportActivityListener(sock);
       const previousRuntimeContextLease = this.runtimeContextLease;
-      // Publish only after the listener is ready. Lease tokens make disposal of this
-      // controller's previous registration unable to remove a newer replacement.
       this.runtimeContextLease = registerChannelRuntimeContext({
         channelRuntime: getWhatsAppChannelRuntime(),
         channelId: "whatsapp",
@@ -633,9 +622,7 @@ export class WhatsAppConnectionController {
         } else {
           try {
             await connection?.listener.close?.();
-          } catch {
-            // Socket closure remains authoritative for ownership release.
-          }
+          } catch {}
           if (this.socketRef.current === sock) {
             this.socketRef.current = null;
           }
@@ -775,8 +762,6 @@ export class WhatsAppConnectionController {
     if (!connection) {
       return;
     }
-    // Stop exposing the listener before any fallible teardown. The cleanup record
-    // remains reachable so later reconnect/shutdown attempts can finish safely.
     this.current = null;
     this.pendingSocketCleanup = connection;
     if (this.socketRef.current === connection.sock) {
@@ -796,9 +781,7 @@ export class WhatsAppConnectionController {
     }
     try {
       await connection.listener.close?.();
-    } catch {
-      // best-effort close
-    }
+    } catch {}
     await this.finishSocketCleanup(connection);
     if (this.pendingSocketCleanup === connection) {
       this.pendingSocketCleanup = null;
@@ -827,8 +810,6 @@ export class WhatsAppConnectionController {
         this.pendingOwnerContextLease?.dispose();
       } finally {
         this.pendingOwnerContextLease = null;
-        // Contexts stay unpublished even when a retryable owner release fails.
-        // Keeping that lease reference preserves fail-closed process ownership.
         if (this.connectionOwnerLease) {
           await this.connectionOwnerLease.release();
           this.connectionOwnerLease = null;
@@ -896,8 +877,6 @@ export class WhatsAppConnectionController {
           if (this.shuttingDown) {
             throw stoppedControllerError();
           }
-          // Keep a pending marker separate from the ready controller capability. This
-          // blocks a second socket without replacing a still-working controller on reload.
           this.pendingOwnerContextLease = registerChannelRuntimeContext({
             channelRuntime: getWhatsAppChannelRuntime(),
             channelId: "whatsapp",

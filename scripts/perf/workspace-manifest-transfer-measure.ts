@@ -1,12 +1,3 @@
-/**
- * Run with node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/workspace-manifest-transfer-measure.ts <temporary-root> <timing|allocation>.
- * Run five alternating A/A/B rounds from pinned checkouts. Compare identical golden
- * digests, main-thread CPU and allocation, total CPU, and wall time. Require a main
- * CPU/allocation win on the 20k/60k uploads beyond A/A noise, and investigate any
- * reproducible wall or total CPU regression. Fixture and final outputs are untraced.
- * Add --small-upload-tail for a longer timing sample of the 1k small delta.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -48,7 +39,6 @@ const frame = (bytes: Buffer, width: 4 | 8) => {
   return [header, bytes];
 };
 const sumCpu = ({ user, system }: NodeJS.CpuUsage) => (user + system) / 1000;
-// Digests from the baseline owner and real upload reader.
 const baselineGoldens = {
   1000: {
     none: "c946fe057f66c4b00407a02b2ed24c8fc3789de7ef77d74a57b4d312d24815ce",

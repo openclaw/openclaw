@@ -86,9 +86,7 @@ function createPluginRouteRuntimeClient(
   const authenticatedUserProfile = requestAuth?.authenticatedUserProfile;
   const operatorRoleActor = requestAuth?.operatorRoleActor;
   const operatorAccessAuthority = requestAuth?.operatorAccessAuthority;
-  // Work a relayed device starts here stays bound to that device, as on every other surface.
   const openclawIdPrincipal = requestAuth?.openclawIdPrincipal;
-  // A device token stays that device: method handlers see the same identity as on WebSocket.
   const operatorDeviceTokenIdentity = requestAuth?.operatorDeviceTokenIdentity;
   const client: NonNullable<GatewayRequestOptions["client"]> = {
     connId: `plugin-http:${clientIp ?? "unknown"}`,
@@ -141,8 +139,6 @@ async function withPluginRouteRuntimeScope<T>(
   auth: AuthorizedGatewayHttpRequest | undefined,
   isOpen: () => boolean,
 ): Promise<T> {
-  // HTTP clients are not in the connected-client set. Keep their prepared role/aliases
-  // current across handler and projection awaits, using the same publication owner.
   const client = scope.client;
   const stop =
     client?.authenticatedUserProfile && !client.remoteControlUiIngress
@@ -183,8 +179,6 @@ function getMissingPluginRouteRuntimeContext(
 }
 
 function canRunPluginHttpRouteWithoutAdmission(route: PluginHttpRouteRegistration): boolean {
-  // The manifest entitlement is plugin-wide; require the route-specific trusted operator
-  // surface so an ordinary sibling cannot start work after suspension reports ready.
   return (
     route.auth === "gateway" &&
     route.gatewayRuntimeScopeSurface === "trusted-operator" &&
@@ -206,7 +200,6 @@ function createPluginRouteRuntimeScope(params: {
   if (params.gatewayRequestClientIp) {
     markPluginHttpRequestClientIp(params.req, params.gatewayRequestClientIp);
   }
-  // A route without Gateway auth has no caller: its work runs as a polling channel's does.
   const requestAuth = params.route.auth === "gateway" ? params.gatewayRequestAuth : undefined;
   const runtimeClient =
     params.route.auth === "gateway"
@@ -313,7 +306,6 @@ export function createGatewayPluginRequestHandler(params: {
           )),
     );
     if (legacyRequest) {
-      // The original listener's handler owns unmatched paths too (including auth/parser errors).
       for (const route of routes) {
         if (permitsLegacyPluginRoute(req, route) && !matchedRoutes.includes(route)) {
           matchedRoutes.push(route);
@@ -353,8 +345,6 @@ export function createGatewayPluginRequestHandler(params: {
       ? controlUiPluginGrant.scopes
       : dispatchContext?.gatewayRequestOperatorScopes;
 
-    // Fail closed before invoking any handlers when matched gateway routes are
-    // missing the runtime auth/scope context they require.
     for (const route of matchedRoutes) {
       if (
         controlUiPluginGrant &&
@@ -375,8 +365,6 @@ export function createGatewayPluginRequestHandler(params: {
       }
     }
 
-    // The probe is intercepted only after route ownership and cookie auth are
-    // established. Plugin code never sees the reserved capability request.
     if (controlUiPluginGrant && respondControlUiPluginAuthCookieProbe(req, res)) {
       return true;
     }
@@ -412,8 +400,6 @@ export function createGatewayPluginRequestHandler(params: {
             )) !== false
           );
         };
-        // Entitled trusted-operator routes delegate substantive work through Gateway dispatch.
-        // An outer root would make gateway.suspend.prepare nested and permanently unreachable.
         const handled = canRunPluginHttpRouteWithoutAdmission(route)
           ? await runRoute()
           : await runWithGatewayHttpWorkAdmission(res, runRoute);
@@ -536,7 +522,18 @@ export function createGatewayPluginUpgradeHandler(params: {
       } catch (err) {
         log.warn(`plugin http upgrade failed (${route.pluginId ?? "unknown"}): ${String(err)}`);
         releaseAccessListener();
-        socket.destroy();
+        if (
+          !socket.destroyed &&
+          !socket.writableEnded &&
+          !socket.writableFinished &&
+          socket.writableLength === 0 &&
+          "bytesWritten" in socket &&
+          socket.bytesWritten === 0
+        ) {
+          rejectWebSocketUpgrade(socket, { status: 503 });
+        } else {
+          socket.destroy();
+        }
         return true;
       }
     }

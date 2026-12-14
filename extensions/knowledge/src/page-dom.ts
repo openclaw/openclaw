@@ -1,4 +1,3 @@
-/** DOM builders and display formatters shared by the Knowledge page views. */
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "./contract.js";
 import { t } from "./i18n/index.js";
@@ -80,7 +79,6 @@ export const time = (text: string) =>
   });
 export const clock = (text: string) =>
   new Date(text).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-/** Local day label for grouped rows: Today, Yesterday, or a short date (with year outside the current one). */
 export const dayHeading = (text: string) => {
   const day = new Date(text),
     today = new Date(),
@@ -100,7 +98,6 @@ export const dayHeading = (text: string) => {
   });
 };
 
-/** Collapsed ingestion reasoning: how an identity was resolved and how speech was attributed. */
 export const identificationDetails = (
   context?: string,
   confidence?: { level: string; basis: string },
@@ -129,7 +126,6 @@ export const identificationDetails = (
   return details;
 };
 
-/** Summary label whose text swaps with its details element's open state. */
 export const disclosureLabel = (closed: string, opened: string) => {
   const control = el("span", undefined, "knowledge-disclosure-label");
   control.append(
@@ -139,17 +135,13 @@ export const disclosureLabel = (closed: string, opened: string) => {
   );
   return control;
 };
-/** Drop a leading `# Title` heading that repeats the page title shown in the entity header. */
 export const withoutTitleHeading = (body: string, title: string) => {
   const match = /^\s*#[ \t]+(.+?)[ \t#]*(?:\r?\n|$)/.exec(body);
   return match && match[1]!.trim() === title.trim()
     ? body.slice(match[0].length).replace(/^\s*\n/, "")
     : body;
 };
-/** Page bodies longer than this preview behind "Show full notes". */
 export const longBodyChars = 3000;
-/** Claim text for compact rows: wikilinks read as their labels, since a row is one button. */
-/** Plain claim text: wiki links become their labels and internal comments, even ones cut off by a preview, are dropped. */
 export const plainLinks = (text: string) =>
   text
     .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
@@ -157,7 +149,6 @@ export const plainLinks = (text: string) =>
       (shown ?? target).trim(),
     )
     .trim();
-/** Short file kind for a retained original, from its recorded media type or extension. */
 export const fileKind = (e: { mediaType?: string; filename?: string; path: string }) => {
   const kinds: Record<string, string> = {
     "text/plain": t("knowledge.dom.fileKindText"),
@@ -174,7 +165,6 @@ export const fileKind = (e: { mediaType?: string; filename?: string; path: strin
     t("knowledge.dom.fileKindOther")
   );
 };
-/** Human-scale byte count, e.g. "49 KB". */
 export const fileSize = (bytes: number) =>
   bytes < 1024
     ? `${bytes} B`
@@ -182,7 +172,6 @@ export const fileSize = (bytes: number) =>
       ? `${Math.round(bytes / 1024)} KB`
       : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
-/** Labelled checkbox or radio row in a dialog's fieldset (knowledge-choice). */
 export function choice(
   type: "checkbox" | "radio",
   id: string,

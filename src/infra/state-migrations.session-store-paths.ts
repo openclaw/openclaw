@@ -48,8 +48,6 @@ function resolveSessionStorePathRelationship(
 }
 
 export function sessionStorePathsMatch(left: string, right: string): boolean {
-  // Ownership checks must fail closed: an inaccessible path may still alias the
-  // readable store, so preserve shared-owner policy until identity is known.
   return resolveSessionStorePathRelationship(left, right) !== "different";
 }
 
@@ -87,12 +85,9 @@ function sessionStorePathsHaveDistinctEntries(left: string, right: string): bool
     return false;
   }
   try {
-    // Replacing a final-component symlink splits it from its target. Parent
-    // symlink spellings are safe because both names still address one entry.
     if (fs.lstatSync(left).isSymbolicLink() || fs.lstatSync(right).isSymbolicLink()) {
       return true;
     }
-    // Hard links resolve to distinct pathnames and split on replacement.
     return fs.realpathSync.native(left) !== fs.realpathSync.native(right);
   } catch (err) {
     if (!hasErrnoCode(err, "ENOENT") && !hasErrnoCode(err, "ENOTDIR")) {
@@ -132,8 +127,6 @@ export function resolveSessionStoreAliasPlan(
   };
 }
 
-// Doctor migration must read legacy session stores even before a per-agent
-// SQLite DB exists; active runtime discovery remains SQLite-validated.
 export function resolveLegacyAcpMetadataSessionStoreTargets(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,

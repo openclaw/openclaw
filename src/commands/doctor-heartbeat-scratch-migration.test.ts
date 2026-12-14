@@ -489,8 +489,6 @@ describe("HEARTBEAT.md cron scratch migration", () => {
 
     expect(result.warnings.join("\n")).toContain("changed before the migration claim");
     await expectFile(fixture.heartbeatPath, "concurrent replacement\n");
-    // Nothing may be committed for a failed claim: scratch would otherwise
-    // shadow the restored replacement file on the next heartbeat.
     expect(result.changes).toEqual([]);
     const { monitor, storePath } = await loadMonitor();
     expect(readCronJobScratchState(storePath, monitor.id)).toEqual({ currentRevision: 0 });
@@ -499,8 +497,6 @@ describe("HEARTBEAT.md cron scratch migration", () => {
   it("never clobbers a recreated file when restoring a failed claim", async () => {
     const fixture = await createFixture("claimed original\n");
     const realpath = fs.realpath.bind(fs);
-    // Fail the claim after the rename, and recreate the destination before the
-    // restore runs — the classic editor atomic-save race.
     vi.spyOn(fs, "realpath").mockImplementation(async (target) => {
       if (String(target).includes(".doctor-importing-")) {
         await fs.writeFile(fixture.heartbeatPath, "editor rewrite\n", "utf8");
@@ -522,8 +518,6 @@ describe("HEARTBEAT.md cron scratch migration", () => {
   it("recovers an interrupted migration claim on the next doctor --fix", async () => {
     const fixture = await createFixture();
     const content = "interrupted checklist\n";
-    // Simulate a crash after the claim rename: only the claim file exists.
-    // Use a provably dead PID so recovery does not treat it as an active run.
     const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
     await fs.writeFile(
       `${fixture.heartbeatPath}.doctor-importing-${deadPid}-deadbeefdead`,
@@ -549,7 +543,6 @@ describe("HEARTBEAT.md cron scratch migration", () => {
 
   it("refuses to steal a claim held by a live doctor process", async () => {
     const fixture = await createFixture();
-    // This test's own PID is trivially alive and not ours-by-name.
     const claimPath = `${fixture.heartbeatPath}.doctor-importing-1-abcdefabcdef`;
     await fs.writeFile(claimPath, "in-flight migration\n", "utf8");
 

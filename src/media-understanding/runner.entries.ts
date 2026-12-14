@@ -98,12 +98,10 @@ function resolveProviderQuery(
     }
     for (const [key, value] of Object.entries(options)) {
       if (value !== undefined) {
-        // Preserve assignment semantics for prototype-named query keys.
         query[key] = value;
       }
     }
     if (providerId === "deepgram") {
-      // Resolve aliases within this layer before applying the next layer's overrides.
       for (const [input, output] of [
         ["detectLanguage", "detect_language"],
         ["smartFormat", "smart_format"],
@@ -120,7 +118,6 @@ function resolveProviderQuery(
     delete query.model;
   }
   if (providerId === "deepgram" && params.request?.language?.trim()) {
-    // Deepgram detection overrides language, even when the caller picked a dialect.
     delete query.detect_language;
     delete query.language;
     delete query.language_hint;
@@ -128,7 +125,6 @@ function resolveProviderQuery(
   return Object.keys(query).length > 0 ? query : undefined;
 }
 
-/** Builds the normalized decision record for one provider or CLI model attempt. */
 export function buildModelDecision(params: {
   entry: MediaUnderstandingModelConfig;
   entryType: "provider" | "cli";
@@ -185,7 +181,6 @@ function formatMissingProviderHint(providerId: string): string {
   if (!trimmed) {
     return "";
   }
-  // Channel-only and non-media providers must not receive media-plugin install hints.
   const providerEntry = listOfficialExternalProviderCatalogEntries().find((entry) => {
     const manifest = getOfficialExternalPluginCatalogManifest(entry);
     const mediaProviders = manifest?.contracts?.mediaUnderstandingProviders ?? [];
@@ -232,6 +227,28 @@ export async function runProviderEntry(params: {
   }
   const { maxBytes, maxChars, timeoutMs, prompt, hasConfiguredPrompt } =
     resolveEntryRunOptions(params);
+
+  const sectionRequest = params.config?.request;
+  const resolveSectionRequest = async () => {
+    if (!sectionRequest || !params.request?.resolveModelRequest) {
+      return params.config;
+    }
+    const entryHeaders = new Set(
+      Object.keys(entry.request?.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    const headerNames = Object.keys(sectionRequest.headers ?? {}).filter(
+      (name) => !entryHeaders.has(name.toLowerCase()),
+    );
+    const useBearer = !entry.request?.auth && sectionRequest.auth?.mode === "authorization-bearer";
+    return {
+      ...params.config,
+      request: await params.request.resolveModelRequest(
+        { request: sectionRequest },
+        headerNames,
+        useBearer,
+      ),
+    };
+  };
 
   if (capability === "image") {
     if (!params.agentDir) {
@@ -316,8 +333,6 @@ export async function runProviderEntry(params: {
     );
   }
 
-  // Resolve proxy-aware fetch from env vars (HTTPS_PROXY, HTTP_PROXY, etc.)
-  // so provider HTTP calls are routed through the proxy when configured.
   const fetchFn = resolveProxyFetchFromEnv();
 
   if (capability === "audio") {
@@ -332,14 +347,29 @@ export async function runProviderEntry(params: {
     });
     assertMinAudioSize({ size: media.size, attachmentIndex: params.attachmentIndex });
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
-    // STT prompts are spelling/context hints; injected instructions can be echoed on silence.
     const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
+    const resolvedEntry =
+      params.request?.resolveModelRequest && entry.request
+        ? {
+            ...entry,
+            request: await params.request.resolveModelRequest(
+              entry,
+              Object.keys(entry.request.headers ?? {}),
+              false,
+            ),
+          }
+        : entry;
     const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
-      entry,
+      resolvedEntry,
       params.configuredModelIndex,
       params.request?.resolveModelBearerToken,
     );
-    const transport = resolveProviderRequestContext({ ...params, entry: requestEntry, providerId });
+    const transport = resolveProviderRequestContext({
+      ...params,
+      config: await resolveSectionRequest(),
+      entry: requestEntry,
+      providerId,
+    });
     const providerQuery = resolveProviderQuery({
       ...params,
       providerId,
@@ -449,6 +479,7 @@ export async function runProviderEntry(params: {
   });
   const { baseUrl, headers, request } = resolveProviderRequestContext({
     ...params,
+    config: await resolveSectionRequest(),
     providerId,
   });
   const model =

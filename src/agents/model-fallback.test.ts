@@ -40,7 +40,7 @@ import {
   MissingAgentHarnessError,
   recordAgentHarnessPreflightOwner,
 } from "./harness/errors.js";
-import { prepareAgentHarnessNativeToolPolicyRestricted } from "./harness/execution-environment.js";
+import { prepareAgentHarnessNativeToolPolicies } from "./harness/execution-environment.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "./harness/support.js";
 import type { AgentHarness } from "./harness/types.js";
@@ -321,7 +321,6 @@ function createFallbackOnlyRun() {
   });
 }
 
-// Reported Anthropic/OpenAI-compatible insufficient_quota payload under HTTP 400.
 const INSUFFICIENT_QUOTA_PAYLOAD =
   '{"type":"error","error":{"type":"insufficient_quota","message":"Your account has insufficient quota balance to run this request."}}';
 
@@ -506,8 +505,6 @@ describe("runWithModelFallback", () => {
     },
   );
 
-  // Transport harnesses preserve provider ceiling figures only in rawError after replacing
-  // the visible message with context-overflow copy.
   const GROQ_REQUEST_CEILING_413 =
     "413 Request too large for model `openai/gpt-oss-120b` in organization `org_x` " +
     "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 8098, " +
@@ -751,11 +748,11 @@ describe("runWithModelFallback", () => {
       }
       using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
       const run = vi.fn(async (provider: string, model: string) => {
-        const restricted = await prepareAgentHarnessNativeToolPolicyRestricted(
+        const policies = await prepareAgentHarnessNativeToolPolicies(
           { config: cfg, provider, modelId: model },
           harness,
         );
-        assertPluginHarnessConversationToolPolicySupport(harness, restricted);
+        assertPluginHarnessConversationToolPolicySupport(harness, policies.toolPolicyRestricted);
         return model;
       });
       const pending = runWithModelFallback({

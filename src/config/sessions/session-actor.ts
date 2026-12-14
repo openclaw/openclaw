@@ -12,7 +12,6 @@ import {
 
 export type { SessionActorTransport } from "./session-actor-sqlite.js";
 
-/** The durable transport uses the same lifetime and phase owner as the memory backend. */
 export function createSessionActor(params: {
   target: SessionActorTarget;
   lifetime: SessionActorLifetime;

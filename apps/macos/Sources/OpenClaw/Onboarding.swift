@@ -805,9 +805,6 @@ struct OnboardingView: View {
     }
 
     var buttonTitle: String {
-        if self.activePageIndex == self.welcomePageIndex, self.selectedConnectionMode == .local {
-            return "Use this Mac"
-        }
         if self.activePageIndex == self.reachabilityPageIndex { return "Not now" }
         // A passing AI test finishes onboarding itself, so AI setup never offers "Finish".
         let finishes = self.currentPage == self.pageCount - 1 && self.activePageIndex != self.aiPageIndex

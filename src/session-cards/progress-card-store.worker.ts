@@ -21,7 +21,6 @@ export type ProgressCardWorkerOperations = {
   };
 };
 
-/** Borrows the canonical agent writer connection; reset shares its row kernel. */
 export function bindSqliteWorkerBackend(
   _input: undefined,
   context: SqliteWorkerDatabaseContext,
@@ -42,7 +41,6 @@ export function bindSqliteWorkerBackend(
         );
         return { ok: true, value };
       } catch (error) {
-        // The broker retains the original host error for a refused grant.
         if (isSqliteWorkerError(error, "closed")) {
           throw error;
         }

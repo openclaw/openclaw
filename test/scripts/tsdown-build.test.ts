@@ -684,14 +684,69 @@ describe("resolveTsdownBuildInvocation", () => {
     });
   });
 
-  it("points Docker refusals at the public build heap override", () => {
-    const shortfall = describeInsufficientTsdownHeap({
-      env: { OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS: "" },
+  it("advertises and honors OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB for local selected-plugin builds", () => {
+    const env = {
+      OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS: "codex",
+      OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB: "4608",
+    };
+    const refusal = describeInsufficientTsdownHeap({ env, cgroupMemoryLimitBytes: 4 * GiB });
+    expect(refusal?.fatal).toBe(true);
+    expect(refusal?.message).toContain("set OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB=<MB>");
+    expect(refusal?.message).not.toContain("OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB");
+    const hintedEnv = refusal?.message.match(/set (OPENCLAW_[A-Z0-9_]+)=<MB>/u)?.[1];
+    expect(hintedEnv).toBe("OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB");
+    const admitted = resolveTsdownBuildPlan({
+      env: { ...env, [hintedEnv!]: "4608" },
       cgroupMemoryLimitBytes: 4 * GiB,
     });
-    expect(shortfall?.fatal).toBe(true);
-    expect(shortfall?.message).toContain("set OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB=<MB>");
-    expect(shortfall?.message).not.toContain("set OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB=<MB>");
+    expect(admitted.maxOldSpaceMb).toBe(4608);
+    expect(admitted.heapShortfall).toBeNull();
+    const optedIn = describeInsufficientTsdownHeap({
+      env: { ...env, [hintedEnv!]: "4096" },
+      cgroupMemoryLimitBytes: 4 * GiB,
+    });
+    expect(optedIn?.fatal).toBe(false);
+    expect(optedIn?.message).toContain(
+      "Continuing because OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB explicitly requests 4096MB",
+    );
+  });
+
+  it("points Docker refusals and overrides at the public build heap override", () => {
+    expect(fs.readFileSync(path.resolve("Dockerfile"), "utf8")).toMatch(
+      /OPENCLAW_INTERNAL_DOCKER_BUILD=1[^\n]*OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB="\$OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB"[^\n]*pnpm build:docker/u,
+    );
+    const dockerEnv = {
+      OPENCLAW_INTERNAL_DOCKER_BUILD: "1",
+      OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS: "",
+      OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "",
+    };
+    const refusal = describeInsufficientTsdownHeap({
+      env: dockerEnv,
+      cgroupMemoryLimitBytes: 4 * GiB,
+    });
+    expect(refusal?.fatal).toBe(true);
+    expect(refusal?.message).toContain("set OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB=<MB>");
+    expect(refusal?.message).not.toContain("set OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB=<MB>");
+    const optedIn = describeInsufficientTsdownHeap({
+      env: { ...dockerEnv, OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "4096" },
+      cgroupMemoryLimitBytes: 4 * GiB,
+    });
+    expect(optedIn?.fatal).toBe(false);
+    expect(optedIn?.message).toContain(
+      "Continuing because OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB explicitly requests 4096MB",
+    );
+    expect(
+      resolveTsdownBuildPlan({
+        env: { ...dockerEnv, OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "4608" },
+        cgroupMemoryLimitBytes: 4 * GiB,
+      }).heapShortfall,
+    ).toBeNull();
+    expect(() =>
+      resolveTsdownBuildPlan({
+        env: { ...dockerEnv, OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "0" },
+        ...NO_MEMORY_LIMIT,
+      }),
+    ).toThrow("OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB must be");
   });
 
   it("refuses a fatal plan before cleanup and lets an explicit heap override proceed", async () => {

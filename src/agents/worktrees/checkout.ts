@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
+import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
@@ -51,7 +52,6 @@ type CheckoutOptions = WorktreeFilesystemOptions & {
   env: NodeJS.ProcessEnv;
   now: () => number;
   enabled: boolean;
-  /** Pool builders must not consume another ready slot or schedule themselves. */
   useWarmPool?: boolean;
   backgroundUsedAt?: number;
   repoRoot: string;
@@ -61,13 +61,10 @@ type CheckoutOptions = WorktreeFilesystemOptions & {
   base: string;
   branch?: string | { mode: "existing"; name: string };
   sourceProfile?: WorktreeSourceProfile;
-  /** Hydrate the registered commit and return its estimated checkout bytes. */
   prepareCommit?: (commit: string) => Promise<number>;
   onPromptReady?: (commit: string) => Promise<void>;
   rollbackGuard?: () => void;
-  /** Restore reuses a warm template, or materializes its snapshot after registration. */
   deferGitCheckout?: boolean;
-  /** This source is consumed by a sandboxed session, never host filter programs. */
   sourceOnly?: boolean;
   checkoutBudget?: Pick<GitCommandOptions, "timeoutMs" | "killGraceMs">;
   requireSpace: (cloneBytes?: number) => Promise<void>;
@@ -114,7 +111,6 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
   if (!backend) {
     return undefined;
   }
-  // Registration already pinned this commit before template selection.
   const commit = options.base;
   return await withWorktreeGitConfig(
     options.destination,
@@ -156,7 +152,6 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
             ),
           );
           if (warm) {
-            // The slot owns independent, validated bytes. Its unused source needs no reader.
             setWorktreePreparationTemplate("warm", {
               reason: "ready",
               identity: `${backend.id}:${cacheKey}:${contentKey}`,
@@ -181,6 +176,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
             ...templateOptions,
             destination,
             commit,
+            expectedContentKey: contentKey,
             git,
             gitOptions: gitOptions(templateOptions),
           })) !== contentKey
@@ -201,17 +197,15 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
         backgroundUsedAt: options.backgroundUsedAt,
         backend: backend.id,
         reuseOnly: options.deferGitCheckout,
-        requireSpace: options.requireSpace,
+        requireSpace: () => options.requireSpace(),
         validate: async (existing, templateOptions) => {
-          // --list includes this worktree's config.worktree when the extension is enabled.
-          // A clean sparse template can otherwise look identical to a full checkout.
           if (
             (await resolveWorktreeCheckoutKey({
               ...options,
               ...templateOptions,
               destination: existing.path,
               commit: existing.sourceCommit,
-              previousContentKey: existing.contentKey,
+              expectedContentKey: existing.contentKey,
               git,
               gitOptions: gitOptions({ ...options, ...templateOptions }),
             })) !== existing.contentKey
@@ -225,7 +219,6 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
           });
         },
         refresh: async (existing, preparing, templateOptions) => {
-          // Attribute changes can transform unchanged blobs; rebuild those trees.
           const attributes = await git.run(
             existing.path,
             [
@@ -254,6 +247,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
               ...options,
               destination: existing.path,
               commit,
+              expectedContentKey: contentKey,
               git,
               gitOptions: gitOptions(templateOptions),
             })) !== contentKey
@@ -315,7 +309,6 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
   );
 }
 
-/** Git owns registration, branches and indexes; the backend only materializes files. */
 export async function addManagedWorktree(input: CheckoutOptions): Promise<CheckoutResult> {
   const existingBranch = typeof input.branch === "object" ? input.branch.name : undefined;
   const createdBranch = typeof input.branch === "string" ? input.branch : undefined;
@@ -387,10 +380,10 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   }
   const rollbackGuard = input.rollbackGuard ?? input.commitGuard;
   const rollbackOptions = { beforeRun: rollbackGuard, killProcessTree: true };
-  // Capture rollback-owned metadata before cloning replaces .git; keep relative Git env paths anchored.
-  const absolute = await timeWorktreePreparationPhase("registrationMetadata", () =>
-    resolveGitMetadataPath(input.destination, ".", rollbackOptions),
-  );
+  const absolute = readGitMetadataDirectories(input.destination)?.gitDir;
+  if (!absolute) {
+    throw new Error("Worktree registration has no Git metadata; preserve it for recovery.");
+  }
   const relative = path.relative(input.repoRoot, absolute);
   const gitDir = Buffer.byteLength(relative) < Buffer.byteLength(absolute) ? relative : absolute;
   const readRegistration = (commandOptions: Parameters<typeof requireGit>[2]) =>
@@ -408,7 +401,6 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     throw new Error("Worktree registration changed during creation; preserve it for recovery.");
   }
   const options = { ...input, base: commit };
-  // Native PR owns its seed and partial checkout, including cancellation failures.
   let preserve = Boolean(existingBranch);
   let materializationStarted = false;
   const assertRegistration = async (
@@ -500,7 +492,6 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       if (!template) {
         throw error;
       }
-      // Tiny trees can need less space than the conservative clone metadata allowance.
       await options.requireSpace();
       setWorktreePreparationTemplate("unavailable", { reason: "clone-disk-admission", cloneBytes });
       template = undefined;
@@ -508,7 +499,6 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     }
     await assertUnprepared(gitOptions(options));
     if (profile) {
-      // Partial sparse materialization remains available for recovery, never rollback.
       preserve = true;
       await requireGit(
         options.destination,
@@ -595,15 +585,12 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       const cloneCompletedAtMs = Date.now();
       await assertRegistration();
       assertOwned(options);
-      // Windows marks Git's link hidden; replace the cloned link before writing ours.
       await timeWorktreePreparationPhase("checkoutMarker", async () => {
         await fs.unlink(markerPath);
         assertOwned(options);
         await fs.writeFile(markerPath, marker);
       });
       if (!options.deferGitCheckout && options.onPromptReady) {
-        // Cloning completed every prompt file; index preparation can overlap inference.
-        // Once published, failures must cancel preparation rather than replace its files.
         promptPublished = true;
         assertOwned(options);
         await timeWorktreePreparationPhase("promptReady", () => options.onPromptReady!(commit));
@@ -628,9 +615,6 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       }
       rollbackGuard();
       if (existingBranch && destinationRemoved && !(await worktreePathExists(absolute))) {
-        // Native PR provisioning owns this new clone, not its caller's branch.
-        // A lost registration cannot validate it; remove the settled clone while
-        // its template reader is still held, so the same PR can provision again.
         rollbackGuard();
         await nativeWorktreeFilesystem.remove(options.destination, { commitGuard: rollbackGuard });
         throw error;
@@ -682,7 +666,6 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       await retainedTemplate?.record.release("error" in outcome ? outcome.error : undefined);
     } catch (releaseError) {
       const result = "result" in outcome ? outcome.result : undefined;
-      // Preserve native settlement and lease errors, even if their cause is a database lock.
       if (
         result?.termination === "exit" &&
         result.code !== null &&
@@ -715,7 +698,6 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       }
       await removeFailedCheckout({ ...options, signal: undefined, commitGuard: rollbackGuard });
     } catch (error) {
-      // Lost cleanup authority leaves the registration for inspection, even when still empty.
       failures.push(error);
     }
   }

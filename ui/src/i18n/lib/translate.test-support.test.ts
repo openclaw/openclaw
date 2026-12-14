@@ -49,7 +49,6 @@ it.each([
     expect(storage.getItem("openclaw.i18n.locale")).toBe(state.preference);
   } finally {
     await restoreOuterLocale();
-    // Keep the regression fixture isolated even when testing the broken helper.
     for (const [name, value] of originalAttributes) {
       if (value === null) {
         root.removeAttribute(name);

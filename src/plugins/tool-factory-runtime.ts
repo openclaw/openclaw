@@ -1,4 +1,3 @@
-/** Invokes current-context plugin tool factories and reports one assembly's timings. */
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { captureToolReadReceipt, withoutToolReadReceipt } from "../agents/tool-effect-receipt.js";
@@ -44,7 +43,6 @@ function formatPluginToolFactoryTiming(timing: PluginToolFactoryTiming): string 
   ].join(" ");
 }
 
-/** Callback availability is captured once; missing records must never become a fallback after removal. */
 export function bindPluginToolCallbacks(
   entry: PluginToolRegistration,
   registry: PluginRegistry,
@@ -89,7 +87,6 @@ export function bindPluginToolCallbacks(
     if (pending) {
       await racePromiseWithAbortSignal(pending, signal);
     }
-    // Cancellation retains this context after the instance call has settled.
     const result = await withPluginRuntimePluginScope(
       { pluginId: entry.pluginId, pluginSource: entry.source },
       () =>
@@ -118,7 +115,6 @@ export function bindPluginToolCallbacks(
       ? { prepareArguments: (args: unknown) => invoke(() => prepare.call(tool, args)) }
       : {}),
   };
-  // A shadow preserves frozen factory objects and caller-defined fixed properties without violating Proxy invariants.
   const wrapped = new Proxy<AnyAgentTool>(Object.create(Object.getPrototypeOf(tool)), {
     get(target, key, receiver) {
       if (Object.hasOwn(target, key)) {
@@ -208,8 +204,6 @@ export function createPluginToolFactoryResolver(logError: (message: string) => v
         resolved = entry.factory(ctx);
       } catch (err) {
         failed = true;
-        // Only the config producer can confirm its diagnostic was emitted;
-        // unlogged or wrapped tagged errors still need this resolver's report.
         if (!(isInvalidConfigError(err) && err.diagnosticEmitted)) {
           logError(`plugin tool failed (${entry.pluginId}): ${formatErrorMessage(err)}`);
         }

@@ -72,6 +72,10 @@ afterEach(() => vi.resetAllMocks());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const timestamp = Date.UTC(2026, 8, 18);
+const SESSION_NODES_SQL = `CREATE TABLE session_nodes (
+  session_key TEXT NOT NULL PRIMARY KEY, current_session_id TEXT NOT NULL,
+  entry_json TEXT NOT NULL, updated_at INTEGER NOT NULL
+) STRICT`;
 const pricingFingerprint = "synthetic-pricing";
 function cacheDatabase() {
   const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
@@ -79,6 +83,16 @@ function cacheDatabase() {
     scope TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT, blob BLOB,
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
   )`);
+  db.exec(SESSION_NODES_SQL);
+  db.exec(`CREATE TABLE session_windows (
+    session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
+  ) STRICT;
+  CREATE TABLE transcript_events (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session_id, seq)
+  ) STRICT;
+  CREATE TABLE transcript_rewrite_watermarks (
+    session_id TEXT NOT NULL PRIMARY KEY, generation TEXT NOT NULL
+  ) STRICT;`);
   ensureSessionUsageTables(db);
   return db;
 }
@@ -120,7 +134,6 @@ function reportEntry(file: UsageCostTranscriptFile, tokens: number): UsageCostRo
   });
 }
 
-/** Commit one rollup with its month partitions and quarter rows, as the cache host does. */
 function writeRollup(
   db: DatabaseSync,
   key: string,
@@ -180,7 +193,6 @@ function execute(
     {
       kind: "usage-cost",
       location: { agentId: "main", databasePath: ":memory:", storePath: ":memory:", env: {} },
-      // The synthetic SQLite markers name a store outside the cache database.
       databases: [
         { agentId: "main", path: ":memory:" },
         { agentId: "main", path: "/synthetic/openclaw-agent.sqlite" },
@@ -294,7 +306,6 @@ it("spends the shared decoded budget on complete reports after preparing the sna
   const entries = [17, 23].map((tokens) => {
     const file = reportFile(`/synthetic/report-${tokens}.jsonl`, tokens);
     const entry = reportEntry(file, tokens);
-    // Untimestamped tool counts remain in the body, not its dated partitions.
     appendSessionUsageRollupContribution(entry.rollup, {
       toolNames: Array.from({ length: 32 }, (_, index) => `synthetic-unattributed-tool-${index}`),
       toolResultCounts: { total: 0, errors: 0 },
@@ -355,7 +366,6 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
   const file = reportFile("/synthetic/report.jsonl", 2);
   const write = (tokens: number) => writeReport(db, file, reportEntry(file, tokens));
   write(3);
-  // Borrow one native connection so an independent job can use it while discovery waits.
   borrowDatabase(db);
   const discovering = createDeferredCore();
   const resume = createDeferredCore();
@@ -398,7 +408,6 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
 it("refreshes a usage.cost cache written before a shorter SQLite transcript rewrite", async () => {
   const db = cacheDatabase();
   const filePath = "sqlite:main:usage-rewritten:/synthetic/openclaw-agent.sqlite";
-  // The rewrite rotated the generation and left fewer events than the cached checkpoint.
   const file: UsageCostTranscriptFile = {
     kind: "sqlite",
     filePath,
@@ -443,10 +452,6 @@ it("refreshes a usage.cost cache written before a shorter SQLite transcript rewr
   }
 });
 
-// Accounting semantics changed with the canonical-navigation repair, so a rollup an
-// older build published must not survive on an unchanged transcript: this side-cursor
-// history billed 0 tokens before, and the displaced reply's 10 tokens return only if
-// the semantic version retires the cached row.
 it("rebuilds a usage rollup published by an older accounting version", async () => {
   const at = (second: number) => new Date(timestamp + second * 1_000).toISOString();
   const filePath = path.join(tempDirs.make("usage-cache-version-"), "side-cursor.jsonl");
@@ -476,10 +481,8 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     inode: stats.ino,
   };
   const db = cacheDatabase();
-  // The cached checkpoint still matches the file exactly, so only the version retires it.
   writeReport(db, file, {
     ...reportEntry(file, 0),
-    // Version 11 shipped before the canonical-navigation accounting repair.
     version: 11,
     checkpoint: {
       ...createUsageCheckpoint(stats.size, stats.mtimeMs, stats.ino),
@@ -497,7 +500,6 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
   } as const;
   try {
-    // The retired row is reported stale, then republished with the spend it really made.
     expect(await execute(summary)).toMatchObject({
       summary: { totals: { totalTokens: 0 }, cacheStatus: { staleFiles: 1 } },
     });
@@ -528,12 +530,12 @@ it("adds rollup facts to report tables created before them, again after a rollba
       source_id INTEGER PRIMARY KEY, rollup_key TEXT NOT NULL UNIQUE,
       pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
     ) STRICT`);
+    db.exec(SESSION_NODES_SQL);
     const columns = () =>
       db
         .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")
         .all()
         .map((column) => column.name);
-    // A usage write that fails after the install rolls the column back with it.
     db.exec("BEGIN");
     ensureSessionUsageTables(db);
     db.exec("ROLLBACK");

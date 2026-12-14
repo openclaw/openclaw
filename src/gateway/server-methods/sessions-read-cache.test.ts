@@ -205,7 +205,6 @@ it("omits unchanged sidebar rows without reusing membership or revoked access", 
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const request = { agentId: "main", rowMode: "sidebar", limit: 50 } as const;
     const { context, list } = await listFixture(request);
-    // Cold admission can publish enriched facts after the first selected page.
     await list();
     const initial = await list();
     expect(initial.sessions.length).toBeGreaterThan(0);
