@@ -9,7 +9,6 @@ import {
 } from "../provider-secret-egress.js";
 import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
-  type AgentHarnessNativePermissions,
   isSystemAgentOnlyAllowlist,
   preparePluginHarnessToolPolicies,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
@@ -23,7 +22,7 @@ export async function preparePluginHarnessParams<
 >(
   params: T,
   harness: AgentHarnessImplementation,
-  nativePermissions: AgentHarnessNativePermissions,
+  nativePermissionsConsented: boolean,
   setInputAttachmentReadAllowed: (allowed: boolean) => void,
   hasRuntimePluginToolGrant: boolean,
   webSearchModel?: ModelRef | null,
@@ -67,12 +66,9 @@ export async function preparePluginHarnessParams<
     pluginHarnessToolPolicyRestricted: policies.toolPolicyRestricted,
     pluginHarnessToolPolicyScope: hasRuntimePluginToolGrant ? "turn" : policies.toolPolicyScope,
   };
-  const restrictedParams = nativePermissions.consented
-    ? policyParams
+  const effectiveParams = nativePermissionsConsented
+    ? { ...policyParams, permissionMode: "full" as const }
     : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
-  const effectiveParams = nativePermissions.fullAccess
-    ? { ...restrictedParams, permissionMode: "full" as const }
-    : restrictedParams;
   setToolPolicyScope?.(effectiveParams.pluginHarnessToolPolicyScope);
   setInputAttachmentReadAllowed(
     isRuntimeToolAllowed("read", effectiveParams.toolsAllow) &&
