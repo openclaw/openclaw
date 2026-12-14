@@ -376,7 +376,7 @@ async function memoryReport(
   }
   const older = await readHistory(host, session, agentId, history.olderCursor);
   if (!older) {
-    return first;
+    return selectMemoryReport(session, history, visible, false);
   }
   return selectMemoryReport(
     session,
