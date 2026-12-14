@@ -399,6 +399,13 @@ describe("tool terminal outcome observer", () => {
       expectedSpawnCalls: 1,
       warnings: ["⚠️ Sub-agent failed"],
     },
+    {
+      name: "keeps an unresolved catalog target failure across a later missing dispatch target and exec fallback",
+      steps: [failingCatalogCall, missingDispatchCall, fallbackExecCall],
+      expectedExecCalls: 1,
+      expectedSpawnCalls: 1,
+      warnings: ["⚠️ Sub-agent failed"],
+    },
   ])(
     "scheduled NO_REPLY run $name",
     async ({ steps, expectedExecCalls, expectedSpawnCalls, warnings }) => {

@@ -153,7 +153,7 @@ export function createToolTerminalObserver(
       };
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
-      } else {
+      } else if (!(failure.unknownTool && lastToolError && !lastToolError.unknownTool)) {
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
       }
