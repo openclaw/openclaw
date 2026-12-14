@@ -520,6 +520,30 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it("cancels without counting a failure when the owning attempt times out mid-flush", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry();
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const attempt = new AbortController();
+    let flushSignal: AbortSignal | undefined;
+    runWithModelFallbackMock.mockImplementationOnce(async (params: ModelFallbackParams) => {
+      flushSignal = params.abortSignal;
+      attempt.abort(new Error("attempt timed out"));
+      flushSignal?.throwIfAborted();
+      throw new Error("flush outlived its attempt");
+    });
+    const replyOperation = createReplyOperation();
+    const result = await runDefaultMemoryFlush(sessionEntry, {
+      storePath,
+      replyOperation,
+      attemptSignal: attempt.signal,
+    });
+    expect(flushSignal?.aborted).toBe(true);
+    expect(replyOperation.abortSignal.aborted).toBe(false);
+    expect(result.outcome).toBe("failed");
+    expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
+  });
+
   it.each<{
     stage: string;
     setup: (error: Error) => void | (() => void);
