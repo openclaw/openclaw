@@ -489,6 +489,7 @@ exit "$CHECK_STATUS"
 set -euo pipefail
 [[ ! -e .release-harness ]]
 printf '%s\\n' "node $*" >> "$TRACE"
+printf '%s\\n' "\${OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE:-} \${GOMAXPROCS:-} \${GOMEMLIMIT:-}" > "$TRACE.limits"
 exit "$CHECK_STATUS"
 `,
     { mode: 0o755 },
@@ -505,13 +506,21 @@ exit "$CHECK_STATUS"
         RUNNER_TEMP: join(root, "temp"),
         SOURCE_STAGE: stage,
         TRACE: trace,
+        OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE: "",
+        GOMAXPROCS: "1",
+        GOMEMLIMIT: "2GiB",
         PROBE_STATUS: String(probeStatus),
         CHECK_STATUS: String(checkStatus),
       },
     },
   );
   expect(existsSync(join(root, ".release-harness"))).toBe(true);
-  return { result, calls: existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n") : [] };
+  const limits = `${trace}.limits`;
+  return {
+    result,
+    calls: existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n") : [],
+    limits: existsSync(limits) ? readFileSync(limits, "utf8").trim() : undefined,
+  };
 }
 
 it("partitions the complete source inventory across five isolated workers", () => {
@@ -526,6 +535,9 @@ it("partitions the complete source inventory across five isolated workers", () =
   sourceStages.forEach((stage, index) => {
     const run = runSourceWorker(stage, "  --stage <name>\n");
     expect(run.result.status, run.result.stderr).toBe(0);
+    if (stage.startsWith("lint-")) {
+      expect(run.limits).toBe(stage === "lint-core" ? "1 1 2GiB" : "1 2GiB");
+    }
     expect(run.calls).toEqual(["check --help", ...expected[index]!]);
     for (const command of run.calls.filter((call) => call.includes("--only="))) {
       selections.push(parseShardRunnerArgs(command.split(" ")).only);
