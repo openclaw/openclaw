@@ -6,6 +6,7 @@ import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runt
 import { expect, vi } from "vitest";
 import { createMonitorContext } from "../auto-reply/monitor/monitor.test-support.js";
 import { createWebOnMessageHandler } from "../auto-reply/monitor/on-message.js";
+import { serializeWhatsAppDurableInboundMessage } from "./durable-payload.js";
 import {
   createWhatsAppIngressMonitor,
   createWhatsAppDurableInboundMessageId,
@@ -13,6 +14,7 @@ import {
   type WhatsAppIngressMetadata,
 } from "./durable-receive.js";
 import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
+import { createWhatsAppInboundMessageDebouncer } from "./message-debounce.js";
 import { createTestWebInboundMessage } from "./test-message.test-helper.js";
 
 function createQueue(stateDir: string) {
@@ -24,7 +26,16 @@ function createQueue(stateDir: string) {
 
 export async function requeueWhatsAppQuestion(
   stateDir: string,
-  enqueue: (ctx: MsgContext, opts: GetReplyOptions, restart: boolean) => Promise<void>,
+  enqueue: (
+    ctx: MsgContext,
+    opts: GetReplyOptions,
+    restart: boolean,
+    cfg: Parameters<typeof createWebOnMessageHandler>[0]["cfg"],
+  ) => Promise<void | Awaited<
+    ReturnType<
+      NonNullable<Parameters<typeof createWebOnMessageHandler>[0]["dispatchReplyFromConfig"]>
+    >
+  >>,
   policy?: {
     initialLimit: number;
     limit: number;
@@ -32,6 +43,13 @@ export async function requeueWhatsAppQuestion(
     mapping?: "unchanged" | "removed" | "changed";
   },
   editScenario?: "remapped" | "retry-checkpoint",
+  checkpoint?: {
+    batched: boolean;
+    failed: Promise<void>;
+    recapture: () => void;
+    stopQueued: () => Promise<void>;
+    waitRecovered: () => Promise<void>;
+  },
 ) {
   const remapForEdit = editScenario === "remapped";
   const queue = createQueue(stateDir);
@@ -71,7 +89,7 @@ export async function requeueWhatsAppQuestion(
       },
     });
   for (const restart of [false, true]) {
-    if (restart && editScenario === "retry-checkpoint") {
+    if (checkpoint || (restart && editScenario === "retry-checkpoint")) {
       vi.useFakeTimers();
     }
     if (restart && mappingPath) {
@@ -80,6 +98,9 @@ export async function requeueWhatsAppQuestion(
       } else if (policy?.mapping === "changed" || remapForEdit) {
         await fs.writeFile(mappingPath, JSON.stringify("+222"));
       }
+    }
+    if (checkpoint && restart) {
+      await vi.advanceTimersByTimeAsync(1_000);
     }
     const context = createMonitorContext();
     const handler = createWebOnMessageHandler({
@@ -102,26 +123,41 @@ export async function requeueWhatsAppQuestion(
         },
       },
       groupHistoryLimit: policy ? (restart ? policy.limit : policy.initialLimit) : 20,
-      dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
-        await enqueue(ctx, replyOptions!, restart);
+      dispatchReplyFromConfig: async ({ ctx, replyOptions, cfg }) => {
+        const result = await enqueue(ctx, replyOptions!, restart, cfg);
+        if (result) {
+          return result;
+        }
         replyOptions!.turnAdoptionLifecycle!.onDeferred!();
         return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
       },
     });
     const onError = vi.fn();
+    const debouncer = checkpoint
+      ? createWhatsAppInboundMessageDebouncer({
+          resolveDebounceMs: () => (restart ? 0 : 60_000),
+          onMessage: async (message) => {
+            await handler(message);
+          },
+          onError,
+          markRead: async () => {},
+          onPendingWorkChanged: () => {},
+        })
+      : undefined;
     const monitor = createWhatsAppIngressMonitor({
       queue,
       pollIntervalMs: 10,
       onError,
-      dispatch: async ({ message: raw }, lifecycle) => {
-        await handler(
-          attachWhatsAppIngressLifecycle(
-            raw.key.id === "edit"
-              ? inbound("note", raw.message!.conversation!, "111", true)
-              : inbound(raw.key.id!, raw.message!.conversation!, policy?.mapping ? "111" : "222"),
-            lifecycle,
-          ),
-        );
+      dispatch: async ({ message: raw, receiveOrder }, lifecycle) => {
+        const msg =
+          raw.key.id === "edit"
+            ? inbound("note", raw.message!.conversation!, "111", true)
+            : inbound(raw.key.id!, raw.message!.conversation!, policy?.mapping ? "111" : "222");
+        if (debouncer) {
+          await debouncer.enqueue({ ...msg, receiveOrder, turnAdoptionLifecycle: lifecycle });
+        } else {
+          await handler(attachWhatsAppIngressLifecycle(msg, lifecycle));
+        }
         return { kind: raw.key.id === "edit" ? "completed" : "deferred" };
       },
     });
@@ -148,15 +184,66 @@ export async function requeueWhatsAppQuestion(
           folded.group = { ...folded.group, batchedMessages };
           await handler(folded);
         }
+        if (checkpoint?.batched) {
+          await monitor.admit({
+            message: {
+              key: { remoteJid: group, id: "part" },
+              message: { conversation: "Which day" },
+            },
+            receivedAt: 1,
+            receiveOrder: 1,
+          });
+        }
         await monitor.admit({
           message: {
             key: { remoteJid: group, id: "ask" },
-            message: { conversation: "Which day @123?" },
+            message: { conversation: checkpoint?.batched ? "@123?" : "Which day @123?" },
           },
-          receivedAt: 1,
+          receivedAt: checkpoint?.batched ? 2 : 1,
+          receiveOrder: 2,
         });
       }
       await monitor.waitForIdle();
+      if (checkpoint && debouncer) {
+        if (!restart) {
+          const flushed = debouncer.drain();
+          await Promise.race([
+            checkpoint.failed,
+            flushed.then(() => {
+              throw onError.mock.calls[0]?.[0] ?? new Error("checkpoint write was not reached");
+            }),
+          ]);
+          if (checkpoint.batched) {
+            checkpoint.recapture();
+          }
+          await monitor.pause();
+          await vi.advanceTimersByTimeAsync(1_000);
+          await flushed;
+          await checkpoint.stopQueued();
+        } else {
+          await debouncer.drain();
+          await checkpoint.waitRecovered();
+          expect(await queue.listClaims()).toEqual([]);
+          expect(await queue.listPending()).toEqual([]);
+          for (const id of checkpoint.batched ? ["part", "ask"] : ["ask"]) {
+            expect(
+              (
+                await queue.enqueue(
+                  createWhatsAppDurableInboundMessageId({ remoteJid: group, id }),
+                  {
+                    message: serializeWhatsAppDurableInboundMessage({
+                      key: { remoteJid: group, id },
+                      message: { conversation: "duplicate" },
+                    }),
+                    receivedAt: 1,
+                  },
+                )
+              ).kind,
+            ).toBe("completed");
+          }
+        }
+        continue;
+      }
       expect(onError).not.toHaveBeenCalled();
       const claims = await queue.listClaims();
       expect(claims).toHaveLength(1);
@@ -212,7 +299,9 @@ export async function requeueWhatsAppQuestion(
     } finally {
       await Promise.allSettled(context.backgroundTasks);
       await monitor.stop();
-      vi.useRealTimers();
+      if (!checkpoint || restart) {
+        vi.useRealTimers();
+      }
     }
   }
 }

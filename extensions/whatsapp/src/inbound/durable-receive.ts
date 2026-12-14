@@ -199,9 +199,6 @@ export function createWhatsAppIngressMonitor(params: {
               return pending;
             }
             const ownerId = ingressIds.at(-1) ?? claim.id;
-            if (ownerId !== claim.id && metadata.groupHistoryIngressIds?.at(-1) === ownerId) {
-              return pending;
-            }
             const next =
               ownerId === claim.id
                 ? {

@@ -247,8 +247,11 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                     ...history,
                     capture: async (sessionKey, snapshot) => {
                       await Promise.all(
-                        histories.map((member) => member.capture(sessionKey, snapshot, ingressIds)),
+                        histories
+                          .slice(0, -1)
+                          .map((member) => member.capture(sessionKey, snapshot, ingressIds)),
                       );
+                      await history.capture(sessionKey, snapshot, ingressIds);
                     },
                     settled: async () => {
                       await Promise.all(histories.map((member) => member.settled()));

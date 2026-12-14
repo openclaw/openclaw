@@ -3,9 +3,10 @@ import { Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import * as workerReplies from "../../infra/sqlite-worker-broker-reply.js";
-import type { SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
+import { SqliteWorkerError, type SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import * as stateWorker from "../../state/openclaw-state-worker-store.js";
 import { createTestIngressQueue, withTempState } from "./ingress-drain.test-helpers.js";
 import { createChannelIngressQueue } from "./ingress-queue.js";
 
@@ -32,6 +33,64 @@ async function seedClaim(stateDir: string) {
 }
 
 describe("channel ingress claim ownership", () => {
+  it.each(["reclaimed", "access lost", "unknown outcome"] as const)(
+    "does not retry checkpoint writes after %s",
+    async (mode) => {
+      await withTempState(async (stateDir) => {
+        const options = { channelId: "test", accountId: "checkpoint", stateDir };
+        let current = true;
+        const failure =
+          mode === "unknown outcome"
+            ? new Error("checkpoint reply lost", {
+                cause: new SqliteWorkerError("lost outcome", "outcome-unknown"),
+              })
+            : new Error("checkpoint authority revoked");
+        const queue = createChannelIngressQueue<{ text: string }, { snapshot: string }>(
+          options,
+          () => {
+            if (!current) {
+              throw failure;
+            }
+          },
+        );
+        await queue.enqueue("event", { text: "question" }, { metadata: { snapshot: "before" } });
+        const claim = expectDefined(await queue.claim("event"), "checkpoint claim");
+        if (mode === "reclaimed") {
+          await queue.release(claim, { recordAttempt: false });
+          const replacement = await queue.claim("event", { ownerId: "replacement" });
+          expect(replacement).not.toBeNull();
+          await expect(
+            queue.refreshClaim!(claim, { metadata: { snapshot: "after" } }),
+          ).resolves.toBe(false);
+          expect(await queue.listClaims()).toEqual([replacement]);
+        } else {
+          let writes = 0;
+          using _ = probe.command(stateWorker, async (command, args, scope) => {
+            if (
+              command.type === "channelIngress.refresh" &&
+              command.input &&
+              typeof command.input === "object" &&
+              "metadataJson" in command.input &&
+              command.input.metadataJson
+            ) {
+              writes++;
+              if (mode === "access lost") {
+                current = false;
+              }
+              throw failure;
+            }
+            return scope.execute(command, args);
+          });
+          await expect(
+            queue.refreshClaim!(claim, { metadata: { snapshot: "after" } }),
+          ).rejects.toBe(failure);
+          expect(writes).toBe(1);
+          expect(await createChannelIngressQueue(options).listClaims()).toEqual([claim]);
+        }
+      });
+    },
+  );
+
   it("deduplicates batched and competing admissions without replacing the first payload", async () => {
     await withTempState(async (stateDir) => {
       const queue = createTestIngressQueue(stateDir, { now: () => 100 });

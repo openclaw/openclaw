@@ -1,13 +1,67 @@
 import { sleepWithAbort } from "@openclaw/retry";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { IngressAdoptionLostError, isIngressAdoptionLostError } from "./ingress-drain-state.js";
-import type { ChannelIngressQueue, ChannelIngressQueueClaim } from "./ingress-queue.types.js";
+import type {
+  ChannelIngressQueue,
+  ChannelIngressQueueClaim,
+  ChannelIngressQueueClaimRef,
+} from "./ingress-queue.types.js";
 import {
   DEFAULT_INGRESS_RETRY_BASE_MS,
   DEFAULT_INGRESS_RETRY_MAX_MS,
 } from "./ingress-retry-policy.js";
 
-const INGRESS_TOMBSTONE_RETRY_MAX_ATTEMPTS = 8;
+const INGRESS_CLAIM_WRITE_RETRY_MAX_ATTEMPTS = 8;
+
+export async function retryIngressClaimWrite(params: {
+  claim: ChannelIngressQueueClaimRef;
+  label: "tombstone" | "dead-letter" | "release" | "checkpoint";
+  write: () => Promise<boolean>;
+  falseMeansReclaimed: boolean;
+  abortSignal?: AbortSignal;
+  isStopped: () => boolean;
+  formatError: (error: unknown) => string;
+  log: (message: string) => void;
+}): Promise<boolean> {
+  let attempt = 0;
+  for (;;) {
+    if (attempt > 0 && params.isStopped()) {
+      throw new Error("ingress drain stopped during claim write");
+    }
+    try {
+      const committed = await params.write();
+      if (!committed && params.falseMeansReclaimed) {
+        throw new IngressAdoptionLostError("reclaimed");
+      }
+      return committed;
+    } catch (err) {
+      if (isIngressAdoptionLostError(err) || hasSqliteWorkerOutcomeUnknown(err)) {
+        throw err;
+      }
+      attempt += 1;
+      if (params.isStopped() || attempt >= INGRESS_CLAIM_WRITE_RETRY_MAX_ATTEMPTS) {
+        if (attempt >= INGRESS_CLAIM_WRITE_RETRY_MAX_ATTEMPTS && !params.isStopped()) {
+          params.log(
+            `ingress drain: ${params.label} write failed for event ${params.claim.id} after ${attempt} attempt(s); holding claim: ${params.formatError(err)}`,
+          );
+        }
+        throw err;
+      }
+      const delayMs = Math.min(
+        DEFAULT_INGRESS_RETRY_MAX_MS,
+        DEFAULT_INGRESS_RETRY_BASE_MS * 2 ** (attempt - 1),
+      );
+      const displayId = params.claim.id.replace(/^0+(?=\d)/, "") || params.claim.id;
+      params.log(
+        `ingress drain: ${params.label} retry ${attempt}/${INGRESS_CLAIM_WRITE_RETRY_MAX_ATTEMPTS} for event ${params.claim.id} in ${delayMs}ms: ${params.formatError(err)}`,
+      );
+      if (params.label === "tombstone") {
+        params.log(`completion retry ${attempt} scheduled for event ${displayId}`);
+      }
+      await sleepWithAbort(delayMs, params.abortSignal, { ref: false });
+    }
+  }
+}
 
 export function createIngressWriter<TPayload, TMetadata, TCompletedMetadata>(
   options: { abortSignal?: AbortSignal; omitMetadataKeysOnFailure?: readonly string[] },
@@ -27,51 +81,19 @@ export function createIngressWriter<TPayload, TMetadata, TCompletedMetadata>(
     onTerminal: (id: string) => void;
   },
 ) {
-  const commitClaimWriteWithRetry = async (params: {
+  const commitClaimWriteWithRetry = (params: {
     claim: ChannelIngressQueueClaim<TPayload, TMetadata>;
     label: "tombstone" | "dead-letter" | "release";
     write: () => Promise<boolean>;
     falseMeansReclaimed: boolean;
-  }): Promise<boolean> => {
-    let attempt = 0;
-    for (;;) {
-      if (attempt > 0 && isStopped()) {
-        throw new Error("ingress drain stopped during claim write");
-      }
-      try {
-        const committed = await params.write();
-        if (!committed && params.falseMeansReclaimed) {
-          throw new IngressAdoptionLostError("reclaimed");
-        }
-        return committed;
-      } catch (err) {
-        if (isIngressAdoptionLostError(err) || hasSqliteWorkerOutcomeUnknown(err)) {
-          throw err;
-        }
-        attempt += 1;
-        if (isStopped() || attempt >= INGRESS_TOMBSTONE_RETRY_MAX_ATTEMPTS) {
-          if (attempt >= INGRESS_TOMBSTONE_RETRY_MAX_ATTEMPTS && !isStopped()) {
-            log(
-              `ingress drain: ${params.label} write failed for event ${params.claim.id} after ${attempt} attempt(s); holding claim: ${formatError(err)}`,
-            );
-          }
-          throw err;
-        }
-        const delayMs = Math.min(
-          DEFAULT_INGRESS_RETRY_MAX_MS,
-          DEFAULT_INGRESS_RETRY_BASE_MS * 2 ** (attempt - 1),
-        );
-        const displayId = params.claim.id.replace(/^0+(?=\d)/, "") || params.claim.id;
-        log(
-          `ingress drain: ${params.label} retry ${attempt}/${INGRESS_TOMBSTONE_RETRY_MAX_ATTEMPTS} for event ${params.claim.id} in ${delayMs}ms: ${formatError(err)}`,
-        );
-        if (params.label === "tombstone") {
-          log(`completion retry ${attempt} scheduled for event ${displayId}`);
-        }
-        await sleepWithAbort(delayMs, options.abortSignal, { ref: false });
-      }
-    }
-  };
+  }) =>
+    retryIngressClaimWrite({
+      ...params,
+      abortSignal: options.abortSignal,
+      isStopped,
+      formatError,
+      log,
+    });
 
   const completeClaimWithRetry = async (
     claim: ChannelIngressQueueClaim<TPayload, TMetadata>,

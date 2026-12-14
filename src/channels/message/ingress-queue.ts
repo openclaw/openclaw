@@ -1,10 +1,13 @@
+import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "../../infra/sqlite-worker-operation-settlement.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
+import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import { retryIngressClaimWrite } from "./ingress-claim-writes.js";
 import { resolveChannelIngressStateEnv } from "./ingress-queue-client.js";
 import { invalidateChannelIngressHealth } from "./ingress-queue-health-cache.js";
 import {
@@ -492,14 +495,38 @@ export function createChannelIngressQueue<
       });
       return row ? claimedRecord<TPayload, TMetadata>(row) : null;
     },
-    refreshClaim: async (claim, refreshOptions) =>
-      await execute("channelIngress.refresh", {
-        ...mutation(claim, refreshOptions?.refreshedAt ?? now()),
-        metadataJson:
-          refreshOptions?.metadata === undefined
-            ? undefined
-            : JSON.stringify(refreshOptions.metadata),
-      }),
+    refreshClaim: async (claim, refreshOptions) => {
+      const context = capture();
+      const metadataJson =
+        refreshOptions?.metadata === undefined
+          ? undefined
+          : JSON.stringify(refreshOptions.metadata);
+      const input = { ...mutation(claim, refreshOptions?.refreshedAt ?? now()), metadataJson };
+      const write = () =>
+        execute(
+          "channelIngress.refresh",
+          {
+            ...input,
+            now: refreshOptions?.refreshedAt ?? now(),
+          },
+          context,
+        );
+      if (metadataJson === undefined) {
+        return write();
+      }
+      return retryIngressClaimWrite({
+        claim,
+        label: "checkpoint",
+        write,
+        falseMeansReclaimed: false,
+        isStopped: () => {
+          assertQueueCurrent(context);
+          return false;
+        },
+        formatError: formatErrorMessage,
+        log: (message) => diagnosticLogger.warn(message),
+      });
+    },
     complete: async (value, completeOptions) =>
       await execute("channelIngress.complete", {
         ...scope,
