@@ -29,6 +29,13 @@ These are per-request envelopes. The Discord Gateway WebSocket reconnect loop is
 separate and does not use them: it allows up to 50 reconnect attempts and backs
 off exponentially from 2000 ms to a 30000 ms cap, with no jitter.
 
+Reconnect loops that use the shared numeric backoff helper add jitter to the
+nominal delay. As the upper end of that range reaches the cap, the range stops
+growing rather than all draws landing on the cap. For example, a Slack relay
+that repeatedly fails to connect waits between 24 and 30 seconds at its
+30-second cap. A fixed initial delay equal to the cap leaves no room for jitter.
+Server-provided retry minimums are handled separately, as described below.
+
 ## Behavior
 
 ### Shared request retries
