@@ -4030,7 +4030,7 @@ function runtime() {
     const slot = prefix + "/openclaw";
     root = fs.realpathSync(fs.existsSync(slot) ? slot : prefix + "/lib/node_modules/openclaw");
   }
-  if (method === "git" && state === "stopped" && service?.command && !root) return "missing-root";
+  if (method === "git" && state !== "running" && service?.command && !root) return "missing-root";
   if (root === installRoot) return state;
   if (method !== "git" || state === "running" || !/\/git-install\/releases\/[^/]+\/(?:lib\/node_modules\/)?openclaw$/.test(root)) return "unknown";
   const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
