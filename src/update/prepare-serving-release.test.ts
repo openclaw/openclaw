@@ -762,10 +762,11 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.each(["serving", "updater", "checkout", "nested"] as const)(
+  it.each(["serving", "updater", "checkout", "nested retry", "nested no-restart"] as const)(
     "preserves the dirty repository and running release when invoked by %s",
     async (invoker) => {
-      const nested = invoker === "nested";
+      const localPin = invoker === "nested no-restart";
+      const nested = localPin || invoker === "nested retry";
       const fixture = await selectedRelease(nested);
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
       const entry = path.join(fixture.checkout, "dist", "entry.mjs");
@@ -787,22 +788,59 @@ describe("preparing the selected Git release", () => {
       }
       const ownerContents = await fs.readFile(fixture.packagePath);
       const ownerStatus = (await fixture.git("status", "--porcelain")).stdout;
-      const run = await createUpdateRunAsync({
-        trigger: "cli",
-        before: { version: invoker === "serving" ? servingVersion : targetVersion },
-      });
-
       const update = {
-        runId: run.runId,
         runningRoot: nested ? fixture.updater : fixture[invoker],
         runningVersion: invoker === "serving" ? servingVersion : targetVersion,
         channel: "dev",
         sha: fixture.targetSha,
         node,
-      } satisfies Parameters<typeof prepareUpdate>[0];
-      const result = await prepareUpdate(update);
+      } as const;
+      const prepare = async () => {
+        const { runId } = await createUpdateRunAsync({
+          trigger: "cli",
+          before: { version: update.runningVersion },
+        });
+        return prepareUpdate({ ...update, runId });
+      };
+      const legacySlot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
+      if (invoker === "nested retry") {
+        const symlink = fs.symlink;
+        const failure = vi
+          .spyOn(fs, "symlink")
+          .mockImplementation((target, link, type) =>
+            path.dirname(link) === path.dirname(legacySlot)
+              ? Promise.reject(new Error("The legacy release link could not be replaced"))
+              : symlink(target, link, type),
+          );
+        try {
+          expect((await prepare()).status).toBe("failed");
+        } finally {
+          failure.mockRestore();
+        }
+        expect(await readTrial()).toBeNull();
+        expect(await fs.realpath(legacySlot)).toBe(fixture.serving);
+      }
+      if (localPin) {
+        const exitCode = process.exitCode;
+        const runtime = vi.replaceProperty(process, "execPath", node);
+        try {
+          await runReleaseUpdateCli({
+            runningRoot: fixture.updater,
+            sha: fixture.targetSha,
+            restart: false,
+            json: true,
+            storedChannel: "dev",
+          });
+        } finally {
+          runtime.restore();
+          process.exitCode = exitCode;
+        }
+        const [record] = await listUpdateRunsAsync();
+        expect(record?.phase, [record?.reason, record?.nextAction].join(": ")).toBe("activating");
+      } else {
+        expect((await prepare()).status).toBe("pending");
+      }
 
-      expect(result.status).toBe("pending");
       const trial = await readTrial();
       expect(trial).toMatchObject({ phase: "pending", version: targetVersion });
       assert(trial);
@@ -814,9 +852,7 @@ describe("preparing the selected Git release", () => {
           expect.any(String),
           "openclaw",
         ]);
-        expect(
-          await fs.realpath(path.join(fixture.prefix, "lib", "node_modules", "openclaw")),
-        ).toBe(previous);
+        expect(await fs.realpath(legacySlot)).toBe(previous);
         for (const [release, sha] of [
           [previous, fixture.servingSha],
           [path.resolve(fixture.prefix, trial.target), fixture.targetSha],
@@ -828,7 +864,7 @@ describe("preparing the selected Git release", () => {
       } else {
         expect(previous).toBe(fixture.serving);
       }
-      expect((await getUpdateRunAsync(run.runId))?.before).toMatchObject({
+      expect((await getUpdateRunAsync(trial.runId))?.before).toMatchObject({
         version: servingVersion,
         sha: fixture.servingSha,
         buildId: "serving-build",

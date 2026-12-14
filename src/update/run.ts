@@ -184,7 +184,7 @@ export async function prepareUpdate(params: {
       : fail("no-target", `No update target: ${formatErrorMessage(error)}`);
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let releaseRoot: string | undefined;
-  let rollbackRoot: string | undefined;
+  let rollback: { root: string; serving: ServingRelease } | undefined;
   let gitCheckout: string | undefined;
   const discardBuild = async (root: string) => {
     if (gitCheckout) {
@@ -256,7 +256,6 @@ export async function prepareUpdate(params: {
       const nestedSlot =
         !trial &&
         params.sha &&
-        !pin &&
         !params.firstDevSwitch &&
         resolveTargetKind("git", params.requestedChannel) === "git"
           ? await readNestedGitSlot(prefix)
@@ -493,18 +492,20 @@ export async function prepareUpdate(params: {
           ...(status === "in_progress" ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
         });
       };
+      const buildGit = (git: Extract<UpdateTarget, { kind: "git" }>, dir: string, old?: string) =>
+        prepareGit({
+          checkout: git.checkout,
+          runningRoot,
+          sha: old ?? git.sha,
+          replayedRoot: old ? undefined : git.replayedRoot,
+          staging: dir,
+          node,
+          timeoutMs: remainingMs(),
+          onStep: old ? (name, status) => onStep("rollback:" + name, status) : onStep,
+        });
       const prepared: PrepareResult =
         target.kind === "git"
-          ? await prepareGit({
-              checkout: target.checkout,
-              runningRoot,
-              sha: target.sha,
-              replayedRoot: target.replayedRoot,
-              staging: staging.path,
-              node,
-              timeoutMs: remainingMs(),
-              onStep,
-            })
+          ? await buildGit(target, staging.path)
           : await preparePackage({
               spec: target.spec,
               archivePath: target.archivePath,
@@ -624,16 +625,8 @@ export async function prepareUpdate(params: {
             );
           }
           const dirs = await createGitReleaseDirs(prefix);
-          rollbackRoot = dirs.releaseRoot;
-          const rebuilt = await prepareGit({
-            checkout: target.checkout,
-            runningRoot,
-            sha: servingSha,
-            staging: dirs.releasePrefix,
-            node,
-            timeoutMs: remainingMs(),
-            onStep: (name, status) => onStep("rollback:" + name, status),
-          });
+          rollback = { root: dirs.releaseRoot, serving };
+          const rebuilt = await buildGit(target, dirs.releasePrefix, servingSha);
           if (!rebuilt.ok) {
             return await fail(
               rebuilt.reason,
@@ -642,9 +635,9 @@ export async function prepareUpdate(params: {
             );
           }
           const probe = await runCommandWithTimeout(
-            [node, path.join(rollbackRoot, "dist", "index.js"), "--version"],
+            [node, path.join(rollback.root, "dist", "index.js"), "--version"],
             {
-              cwd: rollbackRoot,
+              cwd: rollback.root,
               baseEnv: {
                 ...env,
                 OPENCLAW_LAUNCHER_IPC: undefined,
@@ -657,7 +650,7 @@ export async function prepareUpdate(params: {
           if (
             probe.code !== 0 ||
             probe.termination !== "exit" ||
-            (await readBuiltRuntimeCommit(rollbackRoot)) !== servingSha
+            (await readBuiltRuntimeCommit(rollback.root)) !== servingSha
           ) {
             return await fail(
               "release-check-failed",
@@ -669,16 +662,14 @@ export async function prepareUpdate(params: {
         }
       }
       const warnings: string[] = [];
-      const fallback = rollbackRoot;
       const { launcher, previous } = await attachLauncher({
         prefix,
-        runningRoot: fallback ?? runningRoot,
-        selected: fallback ? undefined : serving.selection?.capture.target,
+        runningRoot: rollback?.root ?? runningRoot,
+        selected: rollback ? undefined : serving.selection?.capture.target,
         convertService: globalPackage,
         env,
         warn: (message) => warnings.push(message),
       });
-      rollbackRoot = undefined;
       if (target.kind === "git" && target.checkout !== runningRoot) {
         await markForwarding(target.checkout, launcher, prefix);
       }
@@ -722,7 +713,7 @@ export async function prepareUpdate(params: {
         },
       });
       await verifyServingRelease(serving);
-      if (fallback && serving.selection) {
+      if (rollback && serving.selection) {
         const { slot, capture } = serving.selection;
         await switchPackageReleaseLink({
           slot,
@@ -731,6 +722,7 @@ export async function prepareUpdate(params: {
           assertCurrent: () => {},
         });
       }
+      rollback = undefined;
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
@@ -776,10 +768,19 @@ export async function prepareUpdate(params: {
       ) {
         await discardBuild(abandonedRoot);
       }
-      if (rollbackRoot) {
-        const selected = await fs.realpath(gitReleaseSlot(prefix)).catch(() => null);
-        if (!selected || selected !== (await fs.realpath(rollbackRoot).catch(() => null))) {
-          await discardBuild(rollbackRoot);
+      if (rollback) {
+        const slot = gitReleaseSlot(prefix);
+        const rebuilt = await fs.realpath(rollback.root).catch(() => undefined);
+        const selected = () => fs.realpath(slot).catch(() => null);
+        await verifyServingRelease(rollback.serving)
+          .then(async () => {
+            if (rebuilt === (await selected())) {
+              await fs.unlink(slot);
+            }
+          })
+          .catch(() => undefined);
+        if (rebuilt !== (await selected())) {
+          await discardBuild(rollback.root);
         }
       }
       try {
