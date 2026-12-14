@@ -577,6 +577,69 @@ describe("AgentSession loop correctness", () => {
       expect(sessionManager.buildSessionContext()).toEqual(originalContext);
     },
   );
+
+  it.each(["cancelled", "refused", "committed"] as const)(
+    "settles a successful summary whose checkpoint was %s exactly once",
+    async (discard) => {
+      const sessionManager = SessionManager.inMemory();
+      await appendHistory(
+        sessionManager,
+        createAssistant(testModel, "historical answer to preserve"),
+      );
+      let summaryRequests = 0;
+      streamMocks.streamSimple.mockImplementation((activeModel: Model, context: Context) => {
+        if (!isSummaryRequest(context)) {
+          return textResponse(activeModel, "usable next reply");
+        }
+        summaryRequests++;
+        return createAssistantResultStream(
+          createAssistant(activeModel, checkpointText({ Goal: "Preserve the answer." })),
+        );
+      });
+      const { session } = await createTestSession({
+        sessionManager,
+        settingsManager: createAutoCompactionSettings(),
+        resourceLoader: await createResourceLoader(),
+      });
+      const appendCompaction = sessionManager.appendCompactionAsync.bind(sessionManager);
+      if (discard === "refused") {
+        vi.spyOn(sessionManager, "appendCompactionAsync").mockRejectedValueOnce(
+          new Error("transcript write refused"),
+        );
+      }
+      if (discard === "committed") {
+        vi.spyOn(sessionManager, "appendCompactionAsync").mockImplementationOnce(
+          async (...args) => {
+            await appendCompaction(...args);
+            throw new Error("transcript write settled late");
+          },
+        );
+      }
+      const originalEntries = sessionManager.getEntries();
+      const originalContext = sessionManager.buildSessionContext();
+      await session[agentSessionAutomaticCompaction](undefined, undefined, {
+        onSummaryReady: () => {
+          if (discard === "cancelled") {
+            session.abortCompaction();
+          }
+        },
+      }).catch(() => undefined);
+      expect(summaryRequests).toBe(1);
+      const charged = expect.objectContaining({ input: 1, output: 1, totalTokens: 2 });
+      expect(sessionManager.getEntries().slice(originalEntries.length)).toEqual([
+        discard === "committed"
+          ? expect.objectContaining({ type: "compaction", usage: charged })
+          : expect.objectContaining({
+              type: "custom",
+              customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
+              data: { provider: testModel.provider, model: testModel.id, usage: charged },
+            }),
+      ]);
+      if (discard !== "committed") {
+        expect(sessionManager.buildSessionContext()).toEqual(originalContext);
+      }
+    },
+  );
 });
 
 describe("AgentSession extension dispatch", () => {

@@ -6,6 +6,7 @@ import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/re
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
@@ -568,178 +569,220 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     options.onSummaryReady?.();
 
-    if (options.signal.aborted) {
-      return { status: "aborted" };
-    }
-
-    // The checkpoint is final as generated, and a hook's compaction is its own; nothing is
-    // cut or appended after it.
-    const completedCompaction = compactionResult;
-
-    // Custom hooks may choose a different retained boundary. Validate their
-    // complete result before commit, without modifying an already audited artifact.
-    const { firstKeptEntryId } = completedCompaction;
-    const firstKeptIndex = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
-    // An idle summary was generated earlier; the history it keeps must still be on this branch.
-    if (completedCompaction === options.precomputed?.result && firstKeptIndex < 0) {
-      throw new Error("The idle summary's kept history is no longer on the current branch.");
-    }
-    if (pendingEntryIndex >= 0 && (firstKeptIndex < 0 || firstKeptIndex > pendingEntryIndex)) {
-      throw new Error("Compaction must retain the unprocessed pending user request.");
-    }
-    if (
-      requestBudget &&
-      requestTokenLimit !== undefined &&
-      estimateCompactedRequestTokens(
-        projectReplacement(completedCompaction, completedCompaction.summary),
-        requestBudget,
-      ) > requestTokenLimit
-    ) {
-      throw new Error(
-        "The finalized compaction exceeds the foreground request budget. Reduce the request or select a larger context window.",
-      );
-    }
-
-    const idleTarget = options.precomputed ? this.sessionManager.getSessionTarget() : undefined;
-    const idleSource = options.precomputed
-      ? await resolveIdleCompactionSource(options.precomputed, this.sessionManager, options.signal)
-      : undefined;
-    const committed = await withSessionManagerWrite(this.sessionManager, async () => {
-      const currentController = isManual
-        ? this.compactionAbortController
-        : this.autoCompactionAbortController;
-      if (options.signal.aborted || currentController?.signal !== options.signal) {
-        return undefined;
+    const summaryUsage =
+      fromExtension || !compactionResult.summaryUsage
+        ? undefined
+        : { provider: model.provider, model: model.id, ...compactionResult.summaryUsage };
+    const checkpointEntryId = generateSessionEntryId();
+    let appending = false;
+    let charged = false;
+    try {
+      if (options.signal.aborted) {
+        return { status: "aborted" };
       }
-      // Revalidate after admission too. In-memory transcripts have no SQLite
-      // writer fence, and cancellation must not publish a replaced context.
-      assertContextReplacementActive?.();
-      const idle = options.precomputed;
+
+      // The checkpoint is final as generated, and a hook's compaction is its own; nothing is
+      // cut or appended after it.
+      const completedCompaction = compactionResult;
+
+      // Custom hooks may choose a different retained boundary. Validate their
+      // complete result before commit, without modifying an already audited artifact.
+      const { firstKeptEntryId } = completedCompaction;
+      const firstKeptIndex = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
+      // An idle summary was generated earlier; the history it keeps must still be on this branch.
+      if (completedCompaction === options.precomputed?.result && firstKeptIndex < 0) {
+        throw new Error("The idle summary's kept history is no longer on the current branch.");
+      }
+      if (pendingEntryIndex >= 0 && (firstKeptIndex < 0 || firstKeptIndex > pendingEntryIndex)) {
+        throw new Error("Compaction must retain the unprocessed pending user request.");
+      }
       if (
-        idle &&
-        completedCompaction === idle.result &&
-        (!sameSessionTranscriptTargetBinding(idleTarget, this.sessionManager.getSessionTarget()) ||
-          !matchesIdleCompactionHistory(
-            idle,
-            idleSource,
-            this.sessionManager,
-            this.sessionManager.getBranch(),
-          ))
+        requestBudget &&
+        requestTokenLimit !== undefined &&
+        estimateCompactedRequestTokens(
+          projectReplacement(completedCompaction, completedCompaction.summary),
+          requestBudget,
+        ) > requestTokenLimit
       ) {
-        return undefined;
+        throw new Error(
+          "The finalized compaction exceeds the foreground request budget. Reduce the request or select a larger context window.",
+        );
       }
-      const replacementMessages = sanitizeCompactionReplayMessages(
-        projectReplacement(completedCompaction, completedCompaction.summary),
-        { preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction },
-      );
-      const estimateTokensAfter = (messages: AgentMessage[]) =>
-        requestBudget
-          ? estimateCompactedRequestTokens(messages, {
-              ...requestBudget,
-              pendingTokens: 0,
-            })
-          : estimateContextTokens(messages).tokens;
-      const tokensAfter = estimateTokensAfter(replacementMessages);
-      const assertCommitCurrent = () => {
-        options.signal.throwIfAborted();
-        const controller = isManual
+
+      const idleTarget = options.precomputed ? this.sessionManager.getSessionTarget() : undefined;
+      const idleSource = options.precomputed
+        ? await resolveIdleCompactionSource(
+            options.precomputed,
+            this.sessionManager,
+            options.signal,
+          )
+        : undefined;
+      const committed = await withSessionManagerWrite(this.sessionManager, async () => {
+        const currentController = isManual
           ? this.compactionAbortController
           : this.autoCompactionAbortController;
-        if (controller?.signal !== options.signal) {
-          throw new Error("Compaction context changed before transcript commit");
+        if (options.signal.aborted || currentController?.signal !== options.signal) {
+          return undefined;
         }
+        // Revalidate after admission too. In-memory transcripts have no SQLite
+        // writer fence, and cancellation must not publish a replaced context.
         assertContextReplacementActive?.();
-      };
-      const preparedIdle = completedCompaction === idle?.result ? idle : undefined;
-      const summaryUsage = fromExtension
-        ? undefined
-        : completedCompaction.summaryUsage && {
-            provider: model.provider,
-            model: model.id,
-            ...completedCompaction.summaryUsage,
-          };
-      const append = () =>
-        withSessionCompactionEntryUsage(this.sessionManager, summaryUsage, () =>
-          this.sessionManager.appendCompactionAsync(
-            completedCompaction.summary,
-            completedCompaction.firstKeptEntryId,
-            completedCompaction.tokensBefore,
-            completedCompaction.details,
-            fromExtension,
-            { itemId: options.itemId },
-            tokensAfter,
-            preparedIdle ? options.itemId : undefined,
-          ),
+        const idle = options.precomputed;
+        if (
+          idle &&
+          completedCompaction === idle.result &&
+          (!sameSessionTranscriptTargetBinding(
+            idleTarget,
+            this.sessionManager.getSessionTarget(),
+          ) ||
+            !matchesIdleCompactionHistory(
+              idle,
+              idleSource,
+              this.sessionManager,
+              this.sessionManager.getBranch(),
+            ))
+        ) {
+          return undefined;
+        }
+        const replacementMessages = sanitizeCompactionReplayMessages(
+          projectReplacement(completedCompaction, completedCompaction.summary),
+          { preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction },
         );
-      const target = this.sessionManager.getSessionTarget();
-      if (preparedIdle) {
-        promptCacheKeepWarmState.held.beginAppend(preparedIdle, {
-          itemId: options.itemId,
-          before: captureSessionModelContextView(this.sessionManager),
-        });
-      }
-      let recovered: { entry: CompactionEntry; messages: AgentMessage[] } | undefined;
-      let entryId: string;
-      try {
-        entryId = await (target
-          ? withSessionTranscriptWriteAssertion(target, assertCommitCurrent, append)
-          : append());
-        if (preparedIdle) {
-          promptCacheKeepWarmState.held.settleAppend(preparedIdle);
-        }
-      } catch (error) {
-        if (!preparedIdle) {
-          throw error;
-        }
-        if (error instanceof SqliteTranscriptMutationConflictError) {
-          promptCacheKeepWarmState.held.settleAppend(preparedIdle);
-          throw error;
-        }
-        await this.sessionManager.reloadPersistedTranscriptAsync(options.signal);
-        assertCommitCurrent();
-        const checkpoint = await this.reconcilePreparedAppend(
-          preparedIdle,
-          assertCommitCurrent,
-          options.signal,
-        );
-        if (!checkpoint) {
-          throw error;
-        }
-        if (typeof checkpoint === "string") {
-          if (checkpoint === "unselected") {
-            return unselectedCheckpoint;
+        const estimateTokensAfter = (messages: AgentMessage[]) =>
+          requestBudget
+            ? estimateCompactedRequestTokens(messages, {
+                ...requestBudget,
+                pendingTokens: 0,
+              })
+            : estimateContextTokens(messages).tokens;
+        const tokensAfter = estimateTokensAfter(replacementMessages);
+        const assertCommitCurrent = () => {
+          options.signal.throwIfAborted();
+          const controller = isManual
+            ? this.compactionAbortController
+            : this.autoCompactionAbortController;
+          if (controller?.signal !== options.signal) {
+            throw new Error("Compaction context changed before transcript commit");
           }
-          throw error;
+          assertContextReplacementActive?.();
+        };
+        const preparedIdle = completedCompaction === idle?.result ? idle : undefined;
+        const append = () =>
+          withSessionCompactionEntryUsage(this.sessionManager, summaryUsage, () =>
+            this.sessionManager.appendCompactionAsync(
+              completedCompaction.summary,
+              completedCompaction.firstKeptEntryId,
+              completedCompaction.tokensBefore,
+              completedCompaction.details,
+              fromExtension,
+              { itemId: options.itemId },
+              tokensAfter,
+              preparedIdle ? options.itemId : checkpointEntryId,
+            ),
+          );
+        const target = this.sessionManager.getSessionTarget();
+        if (preparedIdle) {
+          promptCacheKeepWarmState.held.beginAppend(preparedIdle, {
+            itemId: options.itemId,
+            before: captureSessionModelContextView(this.sessionManager),
+          });
         }
-        if ("entry" in checkpoint) {
-          recovered = checkpoint;
-          entryId = checkpoint.entry.id;
-        } else {
-          entryId = checkpoint.id;
+        let recovered: { entry: CompactionEntry; messages: AgentMessage[] } | undefined;
+        let entryId: string;
+        try {
+          appending = true;
+          entryId = await (target
+            ? withSessionTranscriptWriteAssertion(target, assertCommitCurrent, append)
+            : append());
+          charged = true;
+          if (preparedIdle) {
+            promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+          }
+        } catch (error) {
+          if (!preparedIdle) {
+            throw error;
+          }
+          if (error instanceof SqliteTranscriptMutationConflictError) {
+            promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+            throw error;
+          }
+          await this.sessionManager.reloadPersistedTranscriptAsync(options.signal);
+          assertCommitCurrent();
+          const checkpoint = await this.reconcilePreparedAppend(
+            preparedIdle,
+            assertCommitCurrent,
+            options.signal,
+          );
+          if (!checkpoint) {
+            throw error;
+          }
+          if (typeof checkpoint === "string") {
+            if (checkpoint === "unselected") {
+              return unselectedCheckpoint;
+            }
+            throw error;
+          }
+          if ("entry" in checkpoint) {
+            recovered = checkpoint;
+            entryId = checkpoint.entry.id;
+          } else {
+            entryId = checkpoint.id;
+          }
         }
+        return {
+          entryId,
+          recoveredEntry: recovered?.entry,
+          tokensAfter: this.publishCompactionContext(
+            completedCompaction,
+            estimateTokensAfter,
+            onContextReplaced,
+            recovered?.messages,
+          ),
+        };
+      });
+      if (committed === undefined) {
+        return { status: "aborted" };
       }
-      return {
-        entryId,
-        recoveredEntry: recovered?.entry,
-        tokensAfter: this.publishCompactionContext(
-          completedCompaction,
-          estimateTokensAfter,
-          onContextReplaced,
-          recovered?.messages,
-        ),
-      };
-    });
-    if (committed === undefined) {
-      return { status: "aborted" };
-    }
-    if ("status" in committed) {
-      return committed;
-    }
-    const { entryId, recoveredEntry, tokensAfter } = committed;
+      if ("status" in committed) {
+        return committed;
+      }
+      const { entryId, recoveredEntry, tokensAfter } = committed;
 
-    await this.notifyCompactionExtension(entryId, fromExtension, recoveredEntry);
+      await this.notifyCompactionExtension(entryId, fromExtension, recoveredEntry);
 
-    return { status: "completed", result: completedCompaction, tokensAfter };
+      return { status: "completed", result: completedCompaction, tokensAfter };
+    } finally {
+      if (summaryUsage && !charged) {
+        await this.settleDiscardedSummaryUsage(
+          summaryUsage,
+          appending ? checkpointEntryId : undefined,
+        );
+      }
+    }
+  }
+
+  private async settleDiscardedSummaryUsage(
+    receipt: CompactionEntryUsage,
+    attemptedEntryId: string | undefined,
+  ): Promise<void> {
+    if (attemptedEntryId) {
+      if (this.sessionManager.getEntry(attemptedEntryId)) {
+        return;
+      }
+      const target = this.sessionManager.getSessionTarget();
+      const persisted =
+        target &&
+        (await readActiveTranscriptEntryAnchorAsync({ ...target, entryId: attemptedEntryId }).catch(
+          (error: unknown) => {
+            log.warn(`discarded compaction summary usage was not settled: ${String(error)}`);
+            return "unknown" as const;
+          },
+        ));
+      if (persisted) {
+        return;
+      }
+    }
+    await this.appendCompactionAttemptReceipt(receipt);
   }
 
   private async appendCompactionAttemptReceipt(receipt: CompactionEntryUsage): Promise<void> {

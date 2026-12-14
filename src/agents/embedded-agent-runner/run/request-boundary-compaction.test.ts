@@ -1101,6 +1101,108 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(f.manager)).toBeUndefined();
   });
 
+  it.each([false, true])(
+    "adopts a held summary after its production receipt unless a reply intervened: %s",
+    async (intervening) => {
+      const f = await idleSession();
+      const production = {
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 30, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 35 },
+      };
+      await f.manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, production);
+      if (intervening) {
+        await f.manager.appendMessageAsync(
+          createAssistant(model, [{ type: "text", text: "a later reply" }], "stop", 11),
+        );
+      }
+      await f.submit("what is the codeword?");
+      const held = compactionEntries(f.manager).filter(
+        (entry) => entry.type === "compaction" && entry.summary === heldSummary,
+      );
+      expect(held).toEqual(
+        intervening ? [] : [expect.not.objectContaining({ usage: expect.anything() })],
+      );
+      if (!intervening) {
+        expect(requests).toHaveLength(0);
+      }
+      expect(
+        f.manager
+          .getEntries()
+          .filter(
+            (entry) =>
+              entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE,
+          )
+          .map((entry) => (entry.type === "custom" ? entry.data : undefined))
+          .slice(0, 1),
+      ).toEqual([production]);
+    },
+  );
+
+  it("settles each summary the final budget rejects once, keeping the idle production receipt", async () => {
+    const { scope, manager } = await storedManager();
+    await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    const tailId = await manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "Kept detail. ".repeat(3_000) }], "stop", 5),
+    );
+    await manager.appendMessageAsync({ role: "user", content: "anything else?", timestamp: 6 });
+    const anchorId = await manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "noted" }], "stop", 10),
+    );
+    const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: anchorId! });
+    const production = {
+      provider: model.provider,
+      model: model.id,
+      usage: { input: 30, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 35 },
+    };
+    await manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, production);
+    promptCacheKeepWarmState.held
+      .prepare(idleKey, manager.getSessionTarget()!, source!.storePath)
+      .hold({
+        source: source!,
+        route: { provider: model.provider, model: model.id },
+        expiresAt: Date.now() - 60_000,
+        endedAt: Date.now() - 6 * 60_000,
+        result: {
+          summary: `${heldSummary}\n${"Checkpoint detail. ".repeat(600)}`,
+          firstKeptEntryId: tailId!,
+          tokensBefore: 150_000,
+        },
+      });
+    const f = await fixture({ history: manager, config: idleOn });
+    await f.submit(`new request ${"word ".repeat(18_000)}`).catch(() => undefined);
+    const summaryRequests = requests.filter(isSummaryRequest).length;
+    expect(summaryRequests).toBeGreaterThan(0);
+    expect(
+      f.events.some(
+        (event) =>
+          event.type === "compaction_end" &&
+          event.outcome.status === "failed" &&
+          "reason" in event.outcome &&
+          /exceeds the foreground request budget/u.test(String(event.outcome.reason)),
+      ),
+    ).toBe(true);
+    expect(compactionEntries(manager)).toEqual([]);
+    expect(
+      manager
+        .getEntries()
+        .filter(
+          (entry) => entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE,
+        )
+        .map((entry) => (entry.type === "custom" ? entry.data : undefined)),
+    ).toEqual([
+      production,
+      {
+        provider: model.provider,
+        model: model.id,
+        usage: expect.objectContaining({
+          input: 30 * summaryRequests,
+          output: 5 * summaryRequests,
+        }),
+      },
+    ]);
+  });
+
   it("keeps the summary and refuses another write when failure reconciliation cannot read history", async () => {
     const f = await idleSession();
     const held = heldFor(f.manager);

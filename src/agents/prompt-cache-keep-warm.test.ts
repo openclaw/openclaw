@@ -1479,6 +1479,20 @@ describe("keep-warm eligibility", () => {
     },
     { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
     {
+      name: "a summary whose production receipt reports a transcript change",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      receiptNotifies: true,
+    },
+    {
+      name: "a summary whose production receipt could not be written",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      receiptRefused: true,
+    },
+    {
       name: "two unusable summary replies",
       promptTokens: 160_000,
       pings: 2,
@@ -1787,11 +1801,14 @@ describe("keep-warm eligibility", () => {
           .mockImplementation(() => {});
         let secondAppend: string | null | undefined;
         let summaryCall = 0;
+        let notifyReceipt: (() => void) | undefined;
         const controller = new AbortController();
         const forkSpy = vi
           .spyOn(sessionForkRun, "runSessionFork")
           .mockImplementation(async (params, settle) => {
             summaryCall++;
+            notifyReceipt = () =>
+              notePromptCacheKeepWarmChange({ ...params.source, scope: "transcript" }, Date.now());
             if ("retryHit" in row) {
               now.mockReturnValue(replyTs + 28 * 60_000 + 1_000 + summaryCall * 10_000);
             }
@@ -1900,7 +1917,27 @@ describe("keep-warm eligibility", () => {
             });
           });
 
+        const refusedReceipt =
+          "receiptRefused" in row
+            ? vi
+                .spyOn(SessionManager, "openAsync")
+                .mockRejectedValueOnce(new Error("receipt store unavailable"))
+            : undefined;
+        const appendCustom = SessionManager.prototype.appendCustomEntryAsync;
+        const receiptChange =
+          "receiptNotifies" in row
+            ? vi
+                .spyOn(SessionManager.prototype, "appendCustomEntryAsync")
+                .mockImplementation(async function (this: SessionManager, ...args) {
+                  const id = await appendCustom.apply(this, args);
+                  if (args[0] === COMPACTION_ATTEMPT_CUSTOM_TYPE) {
+                    notifyReceipt?.();
+                  }
+                  return id;
+                })
+            : undefined;
         await runPromptCacheKeepWarm(controller.signal);
+        refusedReceipt?.mockRestore();
         const sent = forkSpy.mock.calls.map(([params]) =>
           params.cachedReply && params.prompt.includes(CHECKPOINT_INSTRUCTION_MARKER)
             ? "summary"
@@ -1942,7 +1979,11 @@ describe("keep-warm eligibility", () => {
             expect(promptCacheKeepWarmState.held.get(key, bounded.getSessionTarget())).toBe(held);
             expect(promptCacheKeepWarmState.held.get(key, foregroundScope)).toBeUndefined();
           }
-          expect(foreground.getLeafId()).toBe(anchorEntryId);
+          expect(foreground.getBranch().at(-1)).toMatchObject({
+            type: "custom",
+            customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
+            parentId: anchorEntryId,
+          });
           await foreground.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, {
             usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 },
             provider: "openai",
@@ -2014,16 +2055,28 @@ describe("keep-warm eligibility", () => {
               .getEntries()
               .findLast((entry) => entry.type === "compaction");
             expect(committed?.summary).toContain("Answer the greeting.");
-            expect(committed).toMatchObject({
-              provider: "openai",
-              model: "gpt-5.6",
-              usage: {
-                input: 10,
-                output: 5,
-                cacheRead: row.promptTokens - 10,
-                cost: { total: 0, status: "unavailable" },
-              },
-            });
+            expect(committed).not.toHaveProperty("usage");
+            expect(
+              foreground
+                .getEntries()
+                .flatMap((entry) =>
+                  entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
+                    ? [entry.data]
+                    : [],
+                ),
+            ).toEqual([
+              expect.objectContaining({
+                provider: "openai",
+                model: "gpt-5.6",
+                usage: expect.objectContaining({
+                  input: 10,
+                  output: 5,
+                  cacheRead: row.promptTokens - 10,
+                  cost: expect.objectContaining({ total: 0, status: "unavailable" }),
+                }),
+              }),
+              expect.objectContaining({ usage: expect.objectContaining({ input: 1 }) }),
+            ]);
             expect(forkSpy).toHaveBeenCalledTimes(1);
           } finally {
             session.dispose();
@@ -2054,15 +2107,41 @@ describe("keep-warm eligibility", () => {
             expect(forkSpy).toHaveBeenCalledTimes(1);
             expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
           }
+          if ("receiptNotifies" in row) {
+            expect(held).toBeDefined();
+            now.mockReturnValue(replyTs + 35 * 60_000);
+            await runPromptCacheKeepWarm(new AbortController().signal);
+            receiptChange?.mockRestore();
+            expect(forkSpy).toHaveBeenCalledTimes(1);
+            expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
+          }
           expect(held?.result.summary).toContain("Answer the greeting.");
-          expect(held?.result.summaryUsage?.usage).toMatchObject(
-            "noUsage" in row
-              ? {}
-              : {
-                  input: "retryHit" in row ? 20 : 10,
-                  output: "retryHit" in row ? 10 : 5,
-                  cost: { status: "unavailable" },
-                },
+          if ("receiptRefused" in row) {
+            expect(held?.result.summaryUsage?.usage).toMatchObject({ input: 10, output: 5 });
+          } else {
+            expect(held?.result).not.toHaveProperty("summaryUsage");
+          }
+          const summaryReceipts = (await SessionManager.openAsync(target))
+            .getEntries()
+            .flatMap((entry) =>
+              entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
+                ? [entry.data]
+                : [],
+            );
+          expect(summaryReceipts).toEqual(
+            "noUsage" in row || "receiptRefused" in row
+              ? []
+              : [
+                  expect.objectContaining({
+                    provider: "openai",
+                    model: "gpt-5.6",
+                    usage: expect.objectContaining({
+                      input: "retryHit" in row ? 20 : 10,
+                      output: "retryHit" in row ? 10 : 5,
+                      cost: expect.objectContaining({ status: "unavailable" }),
+                    }),
+                  }),
+                ],
           );
           expect(held?.endedAt).toBe(
             "late" in row

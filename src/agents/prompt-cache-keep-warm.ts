@@ -730,6 +730,13 @@ async function summarizeIdleSession(params: {
     }
     return undefined;
   });
+  if (result?.summaryUsage && (failure || endedAt === undefined)) {
+    await recordIdleSummaryAttempts(source, {
+      provider: model.provider,
+      model: model.model,
+      ...result.summaryUsage,
+    });
+  }
   if (failure) {
     return failure;
   }
@@ -755,14 +762,39 @@ async function summarizeIdleSession(params: {
 async function recordIdleSummaryAttempts(
   source: NonNullable<Plan["source"]>,
   receipt: CompactionEntryUsage,
-): Promise<void> {
+): Promise<"recorded" | "not recorded" | "unknown"> {
+  const receiptIds = (manager: SessionManager) =>
+    manager
+      .getEntries()
+      .flatMap((entry) =>
+        entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
+          ? [entry.id]
+          : [],
+      );
+  let manager: SessionManager;
   try {
-    const manager = await SessionManager.openAsync(source);
+    manager = await SessionManager.openAsync(source);
+  } catch (error) {
+    log.warn(`Prompt cache idle summary attempts were not recorded: ${formatErrorMessage(error)}`);
+    return "not recorded";
+  }
+  const before = new Set(receiptIds(manager));
+  try {
     await withSessionManagerWrite(manager, () =>
       manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt),
     );
+    return "recorded";
   } catch (error) {
     log.warn(`Prompt cache idle summary attempts were not recorded: ${formatErrorMessage(error)}`);
+  }
+  try {
+    const reopened = await SessionManager.openAsync(source);
+    return receiptIds(reopened).some((id) => !before.has(id)) ? "recorded" : "not recorded";
+  } catch (error) {
+    log.warn(
+      `Prompt cache idle summary attempt record could not be confirmed: ${formatErrorMessage(error)}`,
+    );
+    return "unknown";
   }
 }
 
@@ -1017,6 +1049,22 @@ async function processCandidate(
     output: usage?.output ?? 0,
   });
   const current = state.candidates.get(key);
+  const produced = outcome.summary?.result;
+  if (produced?.summaryUsage) {
+    const recorded = await recordIdleSummaryAttempts(source, {
+      provider: model.provider,
+      model: model.model,
+      ...produced.summaryUsage,
+    });
+    if (recorded !== "not recorded") {
+      delete produced.summaryUsage;
+    }
+    if (current) {
+      state.candidates.set(key, current);
+    } else {
+      state.candidates.delete(key);
+    }
+  }
   if (
     preparation &&
     outcome.summary &&
