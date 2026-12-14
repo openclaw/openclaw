@@ -5,6 +5,7 @@ import "./subagent-registry.persistence.mocks.test-support.js";
 
 // oxfmt-ignore
 import { useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
+import { captureCompletedLateExecResult } from "../../../auto-reply/reply/agent-runner-execution-outcome.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -147,20 +148,20 @@ describe("late command completion", () => {
       },
       status: "ok" | "failed" = "ok",
     ) =>
-      expectDefined(
-        completions.get(runId),
-        "bound continuation",
-      )({
-        runId,
-        outcome: {
-          kind: "settled",
-          status,
-          result,
-          resolved: { provider: "test", model: "test" },
-          fallback: { exhausted: false, attempts: [] },
-          autoCompactionCount: 0,
+      captureCompletedLateExecResult(
+        {
+          runId,
+          outcome: {
+            kind: "settled",
+            status,
+            result,
+            resolved: { provider: "test", model: "test" },
+            fallback: { exhausted: false, attempts: [] },
+            autoCompactionCount: 0,
+          },
         },
-      });
+        expectDefined(completions.get(runId), "bound continuation"),
+      );
     const deliver = () => deliverLateExecCompletion(current(), () => context);
     return {
       person,

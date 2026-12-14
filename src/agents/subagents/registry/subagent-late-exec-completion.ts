@@ -1,4 +1,3 @@
-import type { AgentTurnExecutionResult } from "../../../auto-reply/reply/agent-runner-execution.types.js";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import {
   acquireTranscriptLease,
@@ -119,7 +118,7 @@ export async function bindLateExecCompletion(params: {
   continuationRunId: string;
   child: ChatRef;
   assertCurrent: () => void;
-}): Promise<((result: AgentTurnExecutionResult) => Promise<void>) | undefined> {
+}): Promise<(() => Promise<void>) | undefined> {
   const sources = [
     ...getSubagentRunsForChildSession(params.child.sessionKey, params.child.agentId),
   ].filter((entry) =>
@@ -169,17 +168,7 @@ export async function bindLateExecCompletion(params: {
     if (!bound?.lateExecCompletion || bound.lateExecCompletion.settled) {
       return undefined;
     }
-    return async ({ outcome }) => {
-      if (
-        outcome.kind !== "settled" ||
-        outcome.status !== "ok" ||
-        outcome.result.meta?.yielded ||
-        outcome.result.meta?.continuationPending ||
-        outcome.result.unfinishedPlanSaved ||
-        outcome.result.meta?.terminalReply?.disposition !== "visible"
-      ) {
-        return;
-      }
+    return async () => {
       const completedChild = await acquireTranscriptLease(params.child, {
         sessionId: source.childSessionIdentity!.sessionId,
         lifecycleRevision: source.childSessionIdentity!.lifecycleRevision,
