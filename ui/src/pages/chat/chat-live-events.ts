@@ -5,7 +5,7 @@ import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 
-type LiveEventHandler = typeof import("./chat-live-events.runtime.ts").handleChatLiveEvent;
+type LiveEvents = Pick<typeof import("./chat-live-events.runtime.ts"), "handleChatLiveEvent">;
 type PendingEvent = {
   event: GatewayEventFrame;
   isPresented: () => boolean;
@@ -13,12 +13,17 @@ type PendingEvent = {
 };
 type PendingEvents = { events: PendingEvent[]; disposed: boolean };
 const pendingByPane = new WeakMap<ChatPageHost, PendingEvents>();
-let dispatch: LiveEventHandler | undefined;
-let loading: Promise<LiveEventHandler> | undefined;
+let runtime: LiveEvents | undefined;
+let loading: Promise<LiveEvents> | undefined;
 
-function loadChatLiveEvents() {
-  return (loading ??= import("./chat-live-events.runtime.ts").then(
-    ({ handleChatLiveEvent }) => (dispatch = handleChatLiveEvent),
+async function importChatLiveEvents(): Promise<LiveEvents> {
+  const { handleChatLiveEvent } = await import("./chat-live-events.runtime.ts");
+  return { handleChatLiveEvent };
+}
+
+function loadChatLiveEvents(): Promise<LiveEvents> {
+  return (loading ??= importChatLiveEvents().then(
+    (loaded) => (runtime = loaded),
     (error: unknown) => {
       loading = undefined;
       throw error;
@@ -42,8 +47,8 @@ export function dispatchChatLiveEvent(
   isPresented: () => boolean,
 ): void {
   const existing = pendingByPane.get(state);
-  if (dispatch && !existing) {
-    dispatch(state, event, isPresented);
+  if (runtime && !existing) {
+    runtime.handleChatLiveEvent(state, event, isPresented);
     return;
   }
   const client = state.client;
@@ -73,7 +78,7 @@ export function dispatchChatLiveEvent(
         let frame: PendingEvent | undefined;
         while ((frame = pending.events.shift())) {
           if (frame.isCurrent()) {
-            loaded(state, frame.event, frame.isPresented);
+            loaded.handleChatLiveEvent(state, frame.event, frame.isPresented);
           }
         }
       } finally {
