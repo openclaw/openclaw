@@ -115,14 +115,17 @@ it("keeps a condition bound to its approved read-only MCP source", async () => {
   };
   const replacement = createMcpFixture([], undefined, "replaced-notes");
   await expect(
-    replacement.evaluate({ ...input, scribeReaders: { pluginId: "notes" } }),
+    replacement.evaluate({ ...input, scribeReaders: { pluginId: "notes", skills: [] } }),
   ).resolves.toMatchObject({ kind: "error" });
   expect(replacement.starts()).toBe(0);
   expect(replacement.calls()).toEqual([]);
-  const allowed = await fixture.evaluate({ ...input, scribeReaders: { pluginId: "notes" } });
+  const allowed = await fixture.evaluate({
+    ...input,
+    scribeReaders: { pluginId: "notes", skills: [] },
+  });
   expect(allowed).toMatchObject({ kind: "evaluated", state: { tool: "list_sources" } });
   const approvedStarts = fixture.starts();
-  for (const scribeReaders of [{ pluginId: "replaced-notes" }, undefined]) {
+  for (const scribeReaders of [{ pluginId: "replaced-notes", skills: [] }, undefined]) {
     await expect(fixture.evaluate({ ...input, scribeReaders })).resolves.toMatchObject({
       kind: "error",
     });

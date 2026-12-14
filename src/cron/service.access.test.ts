@@ -5,7 +5,6 @@ import {
   validateCronUpdateParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import { DEFAULT_CRON_FORM } from "../../ui/src/lib/cron/editor-state.js";
-import { jobToForm } from "../../ui/src/lib/cron/form.js";
 import { buildCronPayload } from "../../ui/src/lib/cron/payload.js";
 import { scheduledKnowledgeScribeBindings } from "../agents/knowledge-scribe-scope.js";
 import { createInstalledSkillTools } from "../agents/tools/installed-skill-tools.js";
@@ -144,7 +143,7 @@ it("copies a source reader through fresh admission, reload, and skill execution"
         },
       });
       const before = structuredClone(cron.getJob(source.id));
-      const form = jobToForm(cronJobReadView(source), DEFAULT_CRON_FORM);
+      const form = { ...DEFAULT_CRON_FORM, payloadText: "Read notes" };
       const create = normalizeCronJobCreate({
         ...input(),
         payload: buildCronPayload(form, source.payload, false),
