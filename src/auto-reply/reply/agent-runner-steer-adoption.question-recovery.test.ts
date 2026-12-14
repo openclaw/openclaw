@@ -64,8 +64,8 @@ function startSteer(
 }
 
 describe("question response custody through reply adoption", () => {
-  it("leaves unmatched hidden-run input in visible FIFO followups", async ({ signal }) => {
-    const key = "agent:main:hidden-followup";
+  it.for(["hidden", "peer"])("keeps %s input in FIFO", async (owner, { signal }) => {
+    const key = `agent:main:${owner}-followup`;
     const first = createQueueTestRun({ prompt: "first input", messageId: "hidden-first" });
     const firstEntered = createDeferred();
     const secondEntered = createDeferred();
@@ -90,10 +90,12 @@ describe("question response custody through reply adoption", () => {
               assertCurrent,
             }),
         });
-        registerAgentRunContext("accepted-backing-work", {
-          isControlUiVisible: false,
-          projectSessionMessages: false,
-        });
+        registerAgentRunContext(
+          "accepted-backing-work",
+          owner === "peer"
+            ? { isControlUiVisible: true, replyOwnedByPeerSession: true }
+            : { isControlUiVisible: false, projectSessionMessages: false },
+        );
         for (const run of [
           first,
           { ...first, prompt: "second input", messageId: "hidden-second" },

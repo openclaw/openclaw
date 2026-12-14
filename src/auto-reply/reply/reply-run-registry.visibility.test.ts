@@ -6,7 +6,11 @@ import {
   QuestionDispatchRefusedError,
   QuestionDispatchUnsupportedError,
 } from "../../agents/harness/gateway-question-dispatch.js";
-import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import {
+  claimAgentRunContext,
+  clearAgentRunContext,
+  registerAgentRunContext,
+} from "../../infra/agent-run-registry.js";
 import type {
   ReplyBackendHandle,
   ReplyBackendMessageInjectionV2,
@@ -46,11 +50,12 @@ function questionRun(
   injection: Partial<ReplyBackendMessageInjectionV2> = {},
   backend: Partial<ReplyBackendHandle> = {},
   operation = createTestReplyOperation(),
+  pendingQuestion = true,
 ) {
   const queue = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
     injection.queueMessage ?? (async () => {}),
   );
-  const claim = vi.fn(async () => true);
+  const claim = vi.fn(async () => pendingQuestion);
   startRun(
     {
       toolAuthorityFingerprint: "same-owner",
@@ -168,6 +173,41 @@ it("leaves new human input for a visible followup instead of a hidden coordinati
     reason: "input_visibility_mismatch",
   });
   expect(queueMessage).not.toHaveBeenCalled();
+});
+
+it("keeps a person's message out of a run another session started", async () => {
+  const { operation, queue, claim } = questionRun({}, { runId: hiddenRunId }, undefined, false);
+  claimAgentRunContext(hiddenRunId, { replyOwnedByPeerSession: true });
+  registerAgentRunContext(hiddenRunId, { isControlUiVisible: true });
+  await expect(inboundOutcome(operation)).resolves.toMatchObject({ status: "rejected" });
+  expect(claim).toHaveBeenCalledOnce();
+  expect(queue).not.toHaveBeenCalled();
+});
+
+it("lets a person steer a reused run id admitted again for their own chat", async () => {
+  const { operation, queue } = questionRun({}, { runId: hiddenRunId }, undefined, false);
+  claimAgentRunContext(hiddenRunId, { replyOwnedByPeerSession: true });
+  claimAgentRunContext(hiddenRunId, { replyOwnedByPeerSession: false });
+  await expect(inboundOutcome(operation)).resolves.toMatchObject({ status: "accepted" });
+  expect(queue).toHaveBeenCalledOnce();
+});
+
+it("does not claim a peer question for a different authority", async () => {
+  const { operation, queue, claim } = questionRun({}, { runId: hiddenRunId });
+  claimAgentRunContext(hiddenRunId, { replyOwnedByPeerSession: true });
+  await expect(
+    inboundOutcome(operation, { toolAuthorityFingerprint: "other-owner" }),
+  ).resolves.toMatchObject({ status: "rejected" });
+  expect(claim).not.toHaveBeenCalled();
+  expect(queue).not.toHaveBeenCalled();
+});
+
+it("still takes a person's answer to a question in a run another session started", async () => {
+  const { operation, queue, claim } = questionRun({}, { runId: hiddenRunId });
+  claimAgentRunContext(hiddenRunId, { replyOwnedByPeerSession: true });
+  await expect(inboundOutcome(operation)).resolves.toMatchObject({ status: "accepted" });
+  expect(claim).toHaveBeenCalledOnce();
+  expect(queue).not.toHaveBeenCalled();
 });
 
 it.each([
