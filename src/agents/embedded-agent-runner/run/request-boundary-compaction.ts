@@ -12,7 +12,9 @@ import {
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
 import {
+  isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
+  readsForeignIdleSummary,
   resolveIdleCompactionSource,
 } from "../../prompt-cache-idle-compaction.js";
 import {
@@ -105,6 +107,11 @@ export function createRequestBoundaryCompaction(params: {
   streamStrategy?: string;
   runId?: string;
   isToolBoundarySafe?: () => boolean;
+  /**
+   * The request history is a switch view of the branch: the warm request lacks history the
+   * cut would replace, so only the full-source cold summary may commit.
+   */
+  projectedHistory?: boolean;
   timeoutMs: number;
   authProfileId?: string;
   assertActive: () => void;
@@ -179,6 +186,7 @@ export function createRequestBoundaryCompaction(params: {
         ? undefined
         : shouldPreemptivelyCompactBeforePrompt({
             ...budget,
+            route: model,
             messages: context.messages,
             systemPrompt: context.systemPrompt,
             prompt: "",
@@ -363,24 +371,32 @@ export function createRequestBoundaryCompaction(params: {
       if (idle.applicationAttempted) {
         await reconcile();
       }
+      const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
+      const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
       const ineligible =
-        model.provider !== idle.route.provider ||
-        model.id !== idle.route.model ||
+        otherModel ||
         params.authProfileId !== idle.route.authProfileId ||
-        params.postCompaction?.config?.agents?.defaults?.compaction?.enabled === false ||
-        params.isToolBoundarySafe?.() !== true ||
-        params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
-        params.postCompaction?.config?.agents?.defaults?.compaction?.idle === false;
+        disabled ||
+        params.isToolBoundarySafe?.() !== true;
       if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
         await readSourceAndCheckRequest();
       }
       const stale = ineligible || !matchesHistory();
       if (stale || Date.now() <= idle.expiresAt) {
         checkRequest();
-        discard();
-        log.debug(
-          `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
-        );
+        // Another model's summary stays for its switch view unless settings turned idle
+        // summaries off.
+        const readable =
+          otherModel &&
+          !disabled &&
+          (await readsForeignIdleSummary(idle, manager, requestOptions.signal));
+        assertActive();
+        if (!readable) {
+          discard();
+          log.debug(
+            `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
+          );
+        }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
         idle.applicationAttempted = true;
         await compact(estimateHistoryTokens(), undefined, idle);
@@ -454,7 +470,7 @@ export function createRequestBoundaryCompaction(params: {
     const summaryPrefixTokens = estimateHistoryTokens();
     await compact(
       summaryPrefixTokens,
-      summaryPrefixTokens > windowTokens
+      summaryPrefixTokens > windowTokens || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
             if (

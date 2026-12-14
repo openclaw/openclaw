@@ -377,7 +377,8 @@ describe("buildAttemptSystemPrompt", () => {
           } else {
             for (const rule of [
               "## Rules",
-              "Your final reply is the task result.",
+              "When the task is done, your final reply is the task result.",
+              "finish independent work, then stop and say exactly what you need.",
               "Schedule only when tasked and allowed.",
               kind === "leaf"
                 ? "You are a leaf worker and cannot spawn children."
