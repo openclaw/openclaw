@@ -2081,7 +2081,11 @@ selection and skips their refresh. `OPENCLAW_DEV_SOURCE_ROOT` is not required.
 
 Managed npm plugins on the beta channel use the same newest-of-beta/latest
 selection, including official plugins such as `@openclaw/codex`. An older beta
-tag cannot hold a plugin behind the current stable release. Startup repair
+tag cannot hold a plugin behind the current stable release. When that release
+requires a newer plugin API or OpenClaw version than the installed core
+exposes, OpenClaw installs the newest older beta or stable release that the
+core supports. If no published release is compatible, the plugin step reports
+the incompatibility. Startup repair
 leaves already-current packages in place so a no-op refresh does not require
 another restart.
 
