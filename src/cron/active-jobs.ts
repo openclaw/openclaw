@@ -95,7 +95,7 @@ export type CronActiveJobMarker = {
   scheduleMutated?: true;
   deferredNoticeIds?: Set<string>;
   onceIntervalChangeId?: string;
-  onceDeliveryEdit?: "same" | "retry-only";
+  onceNonTimingEdit?: "same" | "retry-only";
   triggerMutated?: true;
   messageSourceAuthorityRevoked?: true;
   jobRemoved?: true;
@@ -232,19 +232,16 @@ export function noteActiveCronJobScheduleMutation(
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
     marker.onceIntervalChangeId =
-      marker.scheduleMutated || marker.onceDeliveryEdit ? undefined : onceIntervalChangeId;
+      marker.scheduleMutated || marker.onceNonTimingEdit ? undefined : onceIntervalChangeId;
     marker.scheduleMutated = true;
   }
 }
 
-export function noteActiveCronJobDeliveryMutation(
-  jobId: string,
-  match: "same" | "retry-only",
-): void {
+export function noteActiveCronJobNonTimingEdit(jobId: string, match: "same" | "retry-only"): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
-    if (marker.onceDeliveryEdit !== "retry-only") {
-      marker.onceDeliveryEdit = match;
+    if (marker.onceNonTimingEdit !== "retry-only") {
+      marker.onceNonTimingEdit = match;
     }
     marker.onceIntervalChangeId = undefined;
   }

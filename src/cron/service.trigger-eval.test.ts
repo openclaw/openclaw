@@ -643,6 +643,17 @@ describe("cron trigger evaluation", () => {
     expect(saved.operatorSource?.source.sourceRunId).toBe("renew");
   });
 
+  it("keeps the new prompt armed after an interval and name change", async () => {
+    const pending = await pendingWatcher({
+      name: "staging",
+      schedule: { kind: "every", everyMs: 30_000 },
+      payload: { kind: "agentTurn", message: "Check the service named in the header" },
+    });
+    const edit = { name: "production", schedule: { kind: "every", everyMs: 45_000 } } as const;
+    await pending.h.cron.update(pending.jobId, edit);
+    expect(await expectWatcherCompletion(pending, true)).toMatchObject(edit);
+  });
+
   it.each(["update", "redeclaration"])(
     "disarms after a cron expression edit during the run (%s)",
     async (edit) => {
@@ -662,7 +673,7 @@ describe("cron trigger evaluation", () => {
         });
       } else {
         await h.cron.update(jobId, { schedule });
-        await h.cron.update(jobId, { name: "Renamed watcher" });
+        await h.cron.update(jobId, { displayName: "Renamed watcher" });
       }
       expect((await expectWatcherCompletion(pending, false)).schedule).toMatchObject(schedule);
     },
@@ -870,6 +881,28 @@ describe("cron trigger evaluation", () => {
     });
     await onTimer(h.state);
     expect(h.events.filter((event) => event.action === "finished")).toHaveLength(1);
+  });
+
+  it("keeps the provider reset when another operator changes the description", async () => {
+    const reset = Date.now() + 3_600_000;
+    const h = await createHarness({
+      evaluateCronTrigger: async () => evaluated(true),
+      runIsolatedAgentJob: async ({ job }) => {
+        await h.cron.update(job.id, { description: "Updated" }, { editorProfileId: "other" });
+        return { status: "error", error: "429", rateLimitResetAt: reset };
+      },
+    });
+    const job = await h.cron.add(
+      watcher({ trigger: { script: "fire", once: true }, delivery: { mode: "none" } }),
+      { operatorSource: gatewaySource, directGatewayCapture: true },
+    );
+    await runWhenDue(h.cron, job.id);
+    const saved = h.cron.getJob(job.id)!;
+    expect(saved).toMatchObject({
+      description: "Updated",
+      operatorSource: { source: gatewaySource },
+    });
+    expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
   });
 
   const deliveryCases = [

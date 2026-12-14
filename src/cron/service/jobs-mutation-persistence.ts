@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  noteActiveCronJobDeliveryMutation,
   noteActiveCronJobMessageSourceAuthorityMutation,
+  noteActiveCronJobNonTimingEdit,
   noteActiveCronJobScheduleMutation,
   noteActiveCronJobTriggerMutation,
   requestActiveCronJobCancellation,
@@ -133,10 +133,11 @@ export async function persistUpdatedJob(params: {
     previousJob.trigger?.once === true &&
     runningAtMs !== undefined &&
     isRecurringTimeSchedule(previousJob.schedule);
+  const profile =
+    previousJob.operatorSource?.source.snapshot.profileId ?? previousJob.ownerProfileId;
+  const otherEditor = params.editorProfileId && profile && params.editorProfileId !== profile;
   function resolveTaskMatch(saved: CronStoredJob, deliveryChanged: boolean): WatcherMatch {
-    const profile =
-      previousJob.operatorSource?.source.snapshot.profileId ?? previousJob.ownerProfileId;
-    if (ownerChanged || (params.editorProfileId && profile && params.editorProfileId !== profile)) {
+    if (ownerChanged || (scheduleChanged && otherEditor)) {
       return "replacement";
     }
     const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
@@ -163,7 +164,6 @@ export async function persistUpdatedJob(params: {
       (scheduleChanged && !cadenceEdit) ||
       resolveCronJobRunRevision({
         ...saved,
-        name: previousJob.name,
         delivery: previousJob.delivery,
         schedule: previous,
       }) !== resolveCronJobRunRevision(previousJob)
@@ -252,8 +252,8 @@ export async function persistUpdatedJob(params: {
               ? committedJob.state.runningScheduleChangeId
               : undefined,
           );
-        } else if (deliveryChanged) {
-          noteActiveCronJobDeliveryMutation(nextJob.id, match);
+        } else if (deliveryChanged || otherEditor) {
+          noteActiveCronJobNonTimingEdit(nextJob.id, match);
         }
       }
       try {
