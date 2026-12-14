@@ -1,4 +1,3 @@
-// Verifies shell environment key metadata used by config IO.
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";

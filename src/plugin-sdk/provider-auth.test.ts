@@ -441,7 +441,6 @@ describe("Copilot domain normalization", () => {
       "github.com",
       "acme.ghe.com",
     ]);
-    // Service subdomains would produce broken token-exchange hosts such as api.api.acme.ghe.com.
     const rejected = [
       "api.acme.ghe.com",
       "copilot-api.acme.ghe.com",

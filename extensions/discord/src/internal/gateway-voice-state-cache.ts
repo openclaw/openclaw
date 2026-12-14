@@ -39,8 +39,6 @@ export class DiscordGatewayVoiceStateCache {
 
   apply(payload: GatewayDispatchPayload): void {
     if (payload.t === GatewayDispatchEvents.Ready) {
-      // READY starts a fresh session. Its following GUILD_CREATE events rebuild
-      // the authoritative voice roster; retaining the old session leaks stale users.
       this.clear();
       return;
     }
@@ -75,8 +73,6 @@ export class DiscordGatewayVoiceStateCache {
       }
       const states = this.statesByGuild.get(guildId) ?? new Map<string, APIVoiceState>();
       const previous = states.get(state.user_id);
-      // Discord may omit member metadata from a later state update. Keep the
-      // snapshot identity so participant labels and human/bot policy stay stable.
       const current = {
         ...state,
         ...(state.member ? {} : previous?.member ? { member: previous.member } : {}),

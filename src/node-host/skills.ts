@@ -13,7 +13,6 @@ import { loadSingleSkillDirectory } from "../skills/loading/local-loader.js";
 import { tryRealpath } from "../skills/loading/symlink-targets.js";
 import { resolveConfigDir } from "../utils.js";
 
-/** Resolve an advertised node skill directory locator to this node's canonical path. */
 export function resolveNodeHostedSkillDirectory(locator: string, nodeId: string): string | null {
   if (!locator.startsWith("node://")) {
     return null;
@@ -62,7 +61,6 @@ function listCandidateSkills(skillsDir: string): Array<{ name: string; filePath:
       console.warn(`node host skill skipped (${filePath}): ${String(error)}`);
     }
   }
-  // Accepted names must match their unique child directories, so this is descriptor order.
   return candidates.toSorted((left, right) => left.name.localeCompare(right.name, "en"));
 }
 
@@ -104,7 +102,6 @@ export function scanNodeHostedSkills(): NodeSkillDescriptor[] {
       }
       continue;
     }
-    // Metadata and advertised instructions must come from the same bounded descriptor read.
     const { skill, frontmatter, content } = loaded;
     if (!frontmatter.name?.trim() || candidate.name !== skill.name) {
       console.warn(

@@ -278,9 +278,36 @@ matching rules. It is not a certificate that no related information remains.
 Root `MEMORY.md`, `USER.md`, and personal `users/<profile-id>/USER.md` keep
 one trust record per file with the file hash, origin class, time, and session
 of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
-`apply_patch` tools, dreaming promotion, and `memory forget` rewrites. A tool
-write records `untrusted` when the turn is not an owner turn or when the turn
-is tainted by network-sourced tool results.
+`apply_patch` tools, dreaming promotion, and `memory forget` rewrites.
+
+| Source                                                         | When a tracked agent write records `untrusted`                                                                     |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Sender                                                         | From the start of a non-owner turn. In groups, OpenClaw checks who started the turn.                               |
+| `web_search`, `web_fetch`, `browser`, or `decision_evaluate`   | After a tool result, even in an owner turn.                                                                        |
+| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After a tool result, except from a local stdio tool that declares `openWorldHint: false`.                          |
+| Tool Search                                                    | After a call to a network-marked tool, or when `tool_search` or `tool_describe` returns an external catalog entry. |
+| [Code Mode](/tools/code-mode)                                  | After OpenClaw receives a cell result marked as network-sourced.                                                   |
+| [Plugin tools](/plugins/tool-plugins#network-sourced-results)  | After a tool returns content marked as network-sourced.                                                            |
+
+Tool Search and Code Mode can discover a local stdio tool that declares
+`openWorldHint: false` without marking the turn. A lookup that also returns
+an external entry or shared server instructions still marks the result. In
+Code Mode this applies when a cell reads or returns metadata, or reads or
+lists a declaration covering those sources. An unused search handle adds no marker.
+
+Network-marked execution errors count too. OpenClaw's own preflight refusals
+and the caller's cancellation reason add no marker. A local file read adds none
+either. Explicit `memory_get` and `memory_search` still return quarantined notes;
+their contents keep subsequent tracked writes `untrusted` for that turn. On
+restart, an unsettled recall, dispatcher, or Code Mode result stays untrusted
+when its saved details cannot establish a clean source. A completed OpenAI
+Responses hosted web search marks later writes in the same turn as `untrusted`.
+Merely making search available does not. Other provider-native searches depend
+on what their integration reports.
+
+A user message that starts a new run clears the previous run's marker.
+Retrying or steering an active run keeps its marker for later writes.
+Existing file trust records still apply.
 
 A record applies only to the exact content it hashed. A Control UI save, a
 shell command, an editor, git, or a sync client changes the file without a

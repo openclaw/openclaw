@@ -35,7 +35,6 @@ export async function prepareTlonGroupAdmission(params: {
     readStringField(params.messageSeal, "parent-id") ??
     readStringField(params.messageSeal, "parent") ??
     null;
-  // Code nodes are left out so a ship name inside code never counts as a mention.
   const mentionText = extractMessageText(params.messageContent, true);
   const mentioned = isBotMentioned(mentionText, botShipName, params.botNickname ?? undefined);
   const configuredThreadMention =
@@ -44,7 +43,6 @@ export async function prepareTlonGroupAdmission(params: {
   const botParticipatedInThread = Boolean(
     params.isThreadReply && parentId && params.hasParticipatedInThread(parentId),
   );
-  // Participation can admit a reply before settings make bot-owned threads mention-only.
   const threadRootAuthor =
     !mentioned &&
     params.isThreadReply &&

@@ -75,7 +75,6 @@ it("rechecks artifact membership and retains admitted GitHub receipt reads", asy
       );
     const ticket = await download();
     expect(ticket.url).toBeDefined();
-    // The isolated loopback fixture uses a static self-signed test certificate.
     const dispatcher = new Agent({ connect: { rejectUnauthorized: false } });
     try {
       const bytes = () =>

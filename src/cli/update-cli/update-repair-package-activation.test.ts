@@ -85,8 +85,6 @@ async function preparedOwnershipMismatch() {
   });
   const record = openPackageActivationJournal(f.anchor).read();
   const observed = fs.lstatSync(f.launcher);
-  // 2026.9.7 recorded the backup's gid when lchown could not preserve the live
-  // link's group. Manual replacement must not require replaying that old intent.
   record.descriptor.launchers[0]!.previous = JSON.stringify([
     "symlink",
     observed.mode.toString(),
@@ -306,7 +304,6 @@ describe.skipIf(process.platform === "win32")("public package repair of obsolete
         await writePackageDistInventory(f.packageRoot);
       }
       if (published) {
-        // The writer must publish a new inode; the fixture only remaps device numbers afterward.
         expect(fs.lstatSync(f.launcher).ino.toString()).not.toBe(
           f.historical.launchers[0]!.candidateIdentity.split(":")[1],
         );

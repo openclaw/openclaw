@@ -15,7 +15,6 @@ let latestUpdateRestartSentinel: RestartSentinelPayload | null = null;
 let refreshTail = Promise.resolve();
 const preparations = new WeakMap<UpdateCheckLifecycle, Promise<void>>();
 
-/** Startup and reconnects join one preparation; update producers publish later snapshots. */
 export async function prepareLatestUpdateRestartSentinel(
   env?: NodeJS.ProcessEnv,
   lifecycle = currentUpdateCheckLifecycle(),
@@ -36,7 +35,6 @@ export function refreshLatestUpdateRestartSentinel(
   env: NodeJS.ProcessEnv = captureDeliveryQueueStateContext().workerContext.environment,
   isCurrent: () => boolean = () => true,
 ): Promise<RestartSentinelPayload | null> {
-  // Explicit refreshes read in order; reports must not join an earlier owner's snapshot.
   const refresh = refreshTail.then(async () => {
     if (!isCurrent()) {
       return latestUpdateRestartSentinel;
@@ -50,7 +48,6 @@ export function refreshLatestUpdateRestartSentinel(
       !current || isPendingControlPlaneUpdateRestartSentinel(current.payload)
         ? current
         : ((await finalizeUpdateRestartSentinelRunningVersion(undefined, env)) ?? current);
-    // A late read must not replace a newer producer publication or a successor Gateway.
     if (
       sentinel?.payload.kind === "update" &&
       latestUpdateRestartSentinel === previous &&
@@ -67,7 +64,6 @@ export function refreshLatestUpdateRestartSentinel(
   return refresh;
 }
 
-/** Readers share an immutable snapshot; publication preserves previously returned generations. */
 export function getLatestUpdateRestartSentinel(): RestartSentinelPayload | null {
   return latestUpdateRestartSentinel;
 }

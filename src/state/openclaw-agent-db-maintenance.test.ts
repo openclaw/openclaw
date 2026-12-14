@@ -36,7 +36,10 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   openOpenClawAgentDatabase as openAgentDb,
 } from "./openclaw-agent-db.js";
-import { seedLegacyAgentFixture } from "./openclaw-agent-db.test-support.js";
+import {
+  seedLegacyAgentFixture,
+  stampAgentSchemaForTest,
+} from "./openclaw-agent-db.test-support.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { runExistingOpenClawStateWriteTransaction as writeExistingState } from "./openclaw-state-db-existing-write.js";
 import * as stateReads from "./openclaw-state-db-readonly.js";
@@ -117,7 +120,6 @@ function installIndexDrift(pathname: string) {
       DROP INDEX idx_agent_cache_expiry;
       CREATE INDEX idx_agent_cache_expiry ON cache_entries(key);
     `);
-    // The claimed definition disagrees with the b-tree, exercising genuine integrity failure.
     database.enableDefensive?.(false);
     database.exec("PRAGMA writable_schema=ON;");
     database
@@ -158,8 +160,6 @@ function withAbortableMaintenance<T>(
   signal: AbortSignal,
   run: (maintenance: OpenClawStateLeaseContext) => Promise<T>,
 ): Promise<T> {
-  // Exercise the existing lease owner's abort signal without adding a production
-  // cancellation option or replacing the closure-bound maintenance context.
   return withOpenClawStateLease(
     {
       ...leaseOptions(f.env),
@@ -263,7 +263,6 @@ describe("asynchronous agent database maintenance admission", () => {
     let native: DatabaseSync | undefined;
     observeWritableOpen(f.options.pathname, (database) => (native = database));
     try {
-      // The Worker receives an admitted claim independently of its native open.
       await withOpenClawStateLease(leaseOptions(f.env), (maintenance) =>
         withMaintenanceAuthority(maintenance, resolveOpenClawStateSqlitePath(f.env), async () => {
           expect(() => f.prepare().claim()).toThrow(/maintenance is in progress/);
@@ -302,7 +301,7 @@ describe("asynchronous agent database maintenance admission", () => {
                 "other-agent",
               );
             } else {
-              db.exec(`PRAGMA user_version=${OPENCLAW_AGENT_SCHEMA_VERSION + 1};`);
+              stampAgentSchemaForTest(db, f.options.agentId, OPENCLAW_AGENT_SCHEMA_VERSION + 1);
             }
           });
         } else if (loss === "abort") {
@@ -437,9 +436,10 @@ it.each(["quick", "full", "unspecified", "no-scope"] as const)(
                   sqliteIntegrityCheck: mode === "unspecified" ? undefined : mode,
                   assertDatabaseAccess: (pathname) => expect(pathname).toBe(state.path),
                 });
-          const release = () => releaseAgentLease(leaseId, { env }, "read-only");
+          const release = () => {
+            releaseAgentLease(leaseId, { env }, "read-only");
+          };
           scope?.own({}, "agent-resources", release);
-          // Exercise cleanup without borrowing the fixture's earlier FULL admission.
           revokeSqliteDatabaseAdmissionsForPath(state.path);
           const reads = observeSqliteReadSql(StatementSync.prototype);
           try {
@@ -501,7 +501,6 @@ it.for(["journal replaced", "lease expired"] as const)(
           signal.throwIfAborted();
           interrupted = true;
           if (loss === "lease expired") {
-            // Expire deletion's 60s grant while the separate maintenance grant stays live.
             clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_001);
             return;
           }

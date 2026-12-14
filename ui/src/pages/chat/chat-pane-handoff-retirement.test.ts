@@ -33,8 +33,6 @@ it.each(["gateway", "principal"] as const)(
       const otherOwner = gateway.snapshot.client;
       principal.recoveryScope = "original";
       fixture.publish({ ...gateway.snapshot, client: owner });
-      // A principal change retires presentation identity irreversibly. Stage
-      // the current owner again so deletion, not the switch, retires this entry.
       preparePaneSessionHandoff(context, "original", key, { draft: "retire", attachments: [] });
       retireSessionPaneHandoffs(context, [{ key, retireBeforeRevision: 200 }]);
 

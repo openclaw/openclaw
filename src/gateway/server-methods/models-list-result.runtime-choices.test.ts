@@ -53,7 +53,7 @@ function nativeModel(base: ModelCatalogEntry, nativeRuntime: string, windowId: s
 function projectorFor(
   cfg: OpenClawConfig,
   snapshot: ModelCatalogSnapshot,
-  extra: Partial<Parameters<typeof createModelCatalogDecisions>[0]> = {},
+  extra: Partial<Parameters<typeof createModelCatalogDecisions>[0]>,
   provider?: string,
 ) {
   return createModelCatalogDecisions({
@@ -200,7 +200,6 @@ it.each([false, true, "revoked"] as const)(
           },
         };
         const projector = projectorFor(cfg, { entries, routeVariants: entries }, {}, provider);
-        // Auth scope preparation visits configured models before projection begins.
         const visitsAfterConstruction = new Map(configuredRowVisits);
         if (rejectAuth === "revoked") {
           const entered = createDeferred();
@@ -312,7 +311,6 @@ it("bounds configured-row indexing through hydrated implicit OpenAI picker reads
       expect(entries).toHaveLength(5);
       const merge = providerModelConfig.resolveMergedModelProviderModels;
       let indexedRows = 0;
-      // Only exported-owner calls with this captured pair are witnessed; lexical calls are not.
       const witness: typeof merge = (input) => {
         const result = merge(input);
         if (input.models && (input.models === runtimeRows || input.models === sourceRows)) {

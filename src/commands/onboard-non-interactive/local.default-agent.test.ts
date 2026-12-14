@@ -1,4 +1,3 @@
-// Non-interactive setup tests keep provisioning and output on the configured default agent.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
@@ -72,7 +71,7 @@ const localOptions = {
 } satisfies OnboardOptions;
 
 function runLocal(
-  opts: Partial<OnboardOptions> = {},
+  opts: Partial<OnboardOptions>,
   baseConfig: OpenClawConfig = {},
   sourceConfigBeforeMigrations = baseConfig,
 ) {
@@ -114,7 +113,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         tailscaleMode: "off",
       }),
     );
-    // An early config conflict can leave the one-shot real writer unused.
     mocks.commitConfig
       .mockReset()
       .mockImplementation(async ({ nextConfig }: { nextConfig: OpenClawConfig }) => nextConfig);
@@ -265,7 +263,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         const configPath = path.join(configDir, "openclaw.json");
         const workspace = path.join(home, "workspace");
         const agentId = existing ? "robby" : "main";
-        // Remove the helper's legacy main sessions to exercise first-install admission.
         await fs.rm(path.join(configDir, "agents"), { recursive: true });
         const initialConfig = {
           agents: { defaults: { model: { primary: "fixture/baseline" } } },

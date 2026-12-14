@@ -366,7 +366,6 @@ it.for([
       .mockImplementationOnce(async (...args) => {
         intercept.mockRestore();
         const execution = await capture(...args);
-        // Discovery must finish its cold admission before a writer can hold the read queue.
         priorWriter = runOpenClawAgentWorkerWrite(target, async () => {
           writerEntered.resolve();
           await releaseWriter.promise;

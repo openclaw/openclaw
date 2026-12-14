@@ -138,7 +138,6 @@ it.skipIf(process.platform === "win32").each([
         ) {
           controller.abort();
         }
-        // Backpressure must not cancel an owned Doctor process.
         return stream !== "stdout" || mode !== "normal";
       });
     }

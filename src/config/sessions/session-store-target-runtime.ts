@@ -39,12 +39,9 @@ export function prepareSessionStoreTargetInventoryRead(
   unchangedBy?: Parameters<typeof prepareOpenClawAgentDatabaseRegistrySnapshotRead>[1],
   registeredDatabases?: SessionStoreRegistryRead,
   registry = prepareOpenClawAgentDatabaseRegistrySnapshotRead({ env: request.env }, unchangedBy),
-  /** Access checks use the worker pool's reserved class-0 lane. */
   pointRead?: true,
 ) {
   const { candidates, ...prepared } = request;
-  // Security-scoped inventories can supply a stricter witness. Ordinary discovery
-  // keeps its selected registry snapshot; later registrations affect the next read.
   const assertRegistryCurrent = unchangedBy
     ? registry.assertCurrent
     : registry.assertAdmissionCurrent;
@@ -166,7 +163,6 @@ export async function withSessionStoreTarget<T>(
   );
 }
 
-/** A live prepared source already owns physical qualification; cold locators use discovery. */
 export async function prepareSessionStoreReaderCandidates(
   storePath: string,
   options: {

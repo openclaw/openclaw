@@ -119,7 +119,6 @@ describe("worktree run lease", () => {
   }
 
   it("shares concurrent runs with SQL-free admission and refcounted Git custody", async () => {
-    // A running Gateway already has an ordered cleanup group before its first worktree turn.
     const unregister = registerProcessExitCleanup(() => {});
     const exitListeners = process.listenerCount("exit");
     let parent: Awaited<ReturnType<typeof acquireWorktreeRunLease>> | undefined;
@@ -166,6 +165,40 @@ describe("worktree run lease", () => {
     await lease.release();
     expect(live()).toBe(false);
   });
+
+  it.each(["unlocked", "externally locked"] as const)(
+    "settles the old run after restoring an %s checkout",
+    async (restoredLock) => {
+      const lease = await acquire();
+      try {
+        await expectCustody(true);
+        await git(repo, "worktree", "remove", "--force", "--force", created.path);
+        await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+        const restored = await service.restore({ id: created.id });
+        expect(restored).toMatchObject({ id: created.id, path: created.path });
+        if (restoredLock === "externally locked") {
+          await git(repo, "worktree", "lock", "--reason", "operator backup", restored.path);
+        }
+
+        await expect(lease.release()).resolves.toBeUndefined();
+        expect(live()).toBe(false);
+        if (restoredLock === "externally locked") {
+          expect(await lock()).toEqual({ kind: "foreign", reason: "operator backup" });
+          await git(repo, "worktree", "unlock", restored.path);
+        }
+
+        const next = await acquire();
+        try {
+          await expectCustody(true);
+        } finally {
+          await next.release();
+        }
+        await expectCustody(false);
+      } finally {
+        await lease.release().catch(() => runLeaseTesting.resetForTest());
+      }
+    },
+  );
 
   it("releases received work's run lease before shutdown closes plugin state admission", async () => {
     const host = new LegacyPluginSdkResourceHost();
@@ -223,7 +256,6 @@ describe("worktree run lease", () => {
     } finally {
       release.resolve();
       await outcome;
-      // A baseline failure retains real custody; release it outside the retired plugin frame.
       await runLeaseTesting.drainPendingCleanupsForTest();
       await runEnd.drain().catch(() => {});
       await host.close();
@@ -281,7 +313,6 @@ describe("worktree run lease", () => {
                     admitting
                       ? {
                           settled: retained.settled.then((native) => {
-                            // Keep the real write; fault only delivery and its settlement evidence.
                             accepted.resolve(native);
                             return reported.promise;
                           }),
@@ -359,7 +390,6 @@ describe("worktree run lease", () => {
         }
         if (settlement === "unknown") {
           await incumbent.release().catch(() => {});
-          // The real native write settled; discard only this fixture's injected uncertainty.
           runLeaseTesting.resetForTest();
         } else {
           await incumbent.release().catch(() => {});
@@ -559,7 +589,6 @@ describe("worktree run lease", () => {
           await successor.drain();
         }
       } finally {
-        // An uncertain release must never be replayed by fixture teardown.
         if (unknown) {
           runLeaseTesting.resetForTest();
         }

@@ -251,8 +251,6 @@ async function cleanupNativeTask(params: {
     cleanupErrors.push(new Error("Scheduled Task cleanup left related processes alive"));
   }
   try {
-    // Service guards observe config in this test process. Native child exit does
-    // not close that parent-held database; release only this fixture before unlink.
     const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: params.stateDir });
     const cachedStateHandleClosed = await closeOpenClawStateDatabaseByPathAsync(databasePath);
     console.log(`[windows-schtasks-cleanup] ${JSON.stringify({ cachedStateHandleClosed })}`);
@@ -265,7 +263,6 @@ async function cleanupNativeTask(params: {
   if (params.preserveEvidence) {
     return;
   }
-  // Stop at the first filesystem failure so remaining fixture evidence survives.
   for (const cleanupPath of [params.stateDir, params.rootDir]) {
     await fs.rm(cleanupPath, { recursive: true, force: true });
   }
@@ -291,7 +288,6 @@ async function createIntegrationRoot(
   }
   const rootDir = path.resolve(configuredRoot);
   try {
-    // Cleanup may only remove a directory this exact run created.
     await fs.mkdir(rootDir);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") {
@@ -494,8 +490,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
         expect(command?.environment?.OPENCLAW_GATEWAY_PORT).toBe(String(gatewayPort));
         expect(command?.environment?.OPENCLAW_SERVICE_KIND).toBe("gateway");
         expect(command?.environment?.OPENCLAW_WINDOWS_TASK_NAME).toBe(taskName);
-        // An executed exit 23 need not trigger Scheduler retry. Request recovery only
-        // after failure cleanup; IgnoreNew prevents overlap if Scheduler also retries.
         const recoveryMutations: string[] = [];
         await service.start({
           env,
@@ -552,8 +546,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
             ownedPids,
             before: processCapture,
           };
-          // External Scheduler stop must own extinction; service.stop() also kills
-          // listeners and would conceal a surviving hidden launcher process tree.
           if (method === "schtasks /End") {
             const stopped = await execSchtasks(["/End", "/TN", taskName]);
             expect(stopped.code, stopped.stderr || stopped.stdout).toBe(0);
@@ -565,7 +557,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
           } catch (error) {
             externalStop.failure = {
               capturedAt: new Date().toISOString(),
-              // Include the original PIDs even if an orphan lost its matching ancestor.
               processCapture: readRelatedProcessDiagnostics([], ownedPids),
               signalProbes: ownedPids.map((pid) => {
                 try {
@@ -599,7 +590,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
         expect(["absent", "dead"]).toContain(ownerlessState);
         const doctorAdmission = resolveDoctorUpdateAdmission(env);
         const ownerlessStopMutations: string[] = [];
-        // Doctor's SQLite admission must remain usable while a Ready Task holds state exclusion.
         await service.stop({
           env,
           stdout,
@@ -671,10 +661,7 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
         await waitForRuntimeStatus(readRuntime, "running", hostedRestartPid);
         expect(readTaskPrincipal(taskName).taskState).toBe(TASK_STATE_RUNNING);
 
-        // Keep the generated failure policy enabled. A successful hosted exit
-        // must settle through the supervisor, without external /End or task edits.
         expect(taskXml).toContain("<Interval>PT1M</Interval>");
-        // Exported XML can omit Enabled=true; inspect the registered task's effective value.
         expect(readTaskPrincipal(taskName).enabled).toBe(true);
         const response = await fetch("http://127.0.0.1:" + gatewayPort + "/approved-stop", {
           method: "POST",
@@ -731,8 +718,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
         }
         const runEventsBefore = await fs.readFile(eventsPath, "utf8");
         const observationStartedAt = Date.now();
-        // PT1M is a behavior under test, not a timeout workaround. Preserve the
-        // suite's existing 240s and the workflow step's 5m caps.
         do {
           await sleep(1_000);
           expect(await fs.readFile(eventsPath, "utf8")).toBe(runEventsBefore);
@@ -781,8 +766,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
         expect(await canBindLoopbackPort(gatewayPort)).toBe(true);
         expect(await readTaskDefinitionSnapshot("OpenClaw Gateway")).toEqual(defaultTaskBefore);
 
-        // Startup-folder recovery launches the same persisted Gateway command outside
-        // Task Scheduler. Prove control resolves the inner child, then extinguishes its tree.
         const startupFallbackControlProof = await proveStartupFallbackGatewayControl({
           activePidPath,
           clearActivePid,
@@ -896,7 +879,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
     if (testFailed) {
       throw testError;
     }
-    // A passing lifecycle alone is not a completed proof: cleanup must also succeed.
     if (pendingProof) {
       await fs.mkdir(path.dirname(pendingProof.path), { recursive: true });
       await fs.writeFile(pendingProof.path, pendingProof.content, "utf8");

@@ -168,7 +168,6 @@ describe("loadWebMedia", () => {
           "ffe1002245786966000049492a0008000000010012010300010000000600000000000000",
           "hex",
         );
-        // The TIFF orientation value starts at byte 28 of this APP1 segment.
         exif.writeUInt16LE(orientation, 28);
         buffer = Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
       }
@@ -329,7 +328,6 @@ describe("loadWebMedia", () => {
 
   it("rejects oversized local media before an unbounded file-handle read", async () => {
     const maxBytes = 1.5 * 1024 * 1024;
-    // Sparse and well past the cap, so an uncapped read would consume all of it.
     const file = await writeFile("oversized.bin", Buffer.alloc(0));
     await fs.truncate(file, maxBytes * 4);
     const unboundedRead = vi.fn(() => Promise.reject(new Error("unbounded read invoked")));
@@ -354,7 +352,6 @@ describe("loadWebMedia", () => {
     );
     expect(observedOpen).toBe(true);
     expect(unboundedRead).not.toHaveBeenCalled();
-    // fs-safe reads with FileHandle.read; a bounded read stops one byte past the cap.
     expect(bytesRead).toBeLessThanOrEqual(maxBytes + 1);
   });
 

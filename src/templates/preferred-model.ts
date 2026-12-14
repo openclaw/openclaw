@@ -1,6 +1,5 @@
 import type { ModelChoice } from "../../packages/gateway-protocol/src/schema/model-catalog.js";
 
-/** Select only a model the host's ordinary picker currently offers for chat. */
 export async function resolveTemplatePreferredModel(
   requested: string,
   loadModels: () => Promise<readonly ModelChoice[]>,
@@ -9,7 +8,6 @@ export async function resolveTemplatePreferredModel(
   try {
     models = await loadModels();
   } catch {
-    // A preference must not make Add depend on optional catalog readiness.
     return undefined;
   }
   const offered = models.find(

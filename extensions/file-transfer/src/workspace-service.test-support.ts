@@ -5,7 +5,6 @@ import plugin from "../index.js";
 import { duplexPeer } from "./node-host/node-host.test-support.js";
 import { createCtx } from "./shared/node-invoke-policy.test-support.js";
 
-/** Use the plugin's registrations instead of maintaining a parallel command router. */
 export function createWorkspaceNodeDispatcher(remote: string) {
   const commands = new Map(plugin.nodeHostCommands!.map((command) => [command.command, command]));
   const policies = new Map<string, Plugin.OpenClawPluginNodeInvokePolicy>();
@@ -56,7 +55,6 @@ export function createWorkspaceNodeDispatcher(remote: string) {
   };
 }
 
-/** Real policy and file handlers; only the paired connection is replaced here. */
 export function createNodeWorkspaceTestTransport(
   api: Plugin.OpenClawPluginApi,
   remote: string,

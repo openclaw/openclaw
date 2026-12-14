@@ -298,6 +298,7 @@ async function verifyInstalledPackageRetention(
     const siblingRecord = initial.pluginRegistry.plugins.find((record) => record.id === "sibling");
     const siblingHandler = initial.pluginRegistry.gatewayHandlers["sibling.probe"];
     const packageDir = writePackage("installed-probe");
+    const canonicalPackageDir = fs.realpathSync(packageDir);
     const config: OpenClawConfig = {
       ...initialConfig,
       plugins: {
@@ -306,7 +307,6 @@ async function verifyInstalledPackageRetention(
         entries: { ...initialConfig.plugins?.entries, "installed-probe": { enabled: true } },
       },
     };
-    // Managed npm roots live outside discovery directories and are owned by the persisted ledger.
     const writeInstall = (installedAt?: string, version = "1.0.0") =>
       writePersistedInstalledPluginIndex(
         loadInstalledPluginIndex({
@@ -387,7 +387,6 @@ async function verifyInstalledPackageRetention(
     const validated = validateConfigObjectWithPlugins(config, { env });
     assert.ok(validated.ok, JSON.stringify(validated));
     expect(validated.config.plugins?.entries?.sibling?.config).toEqual(sibling.settings);
-    // Startup uses authored config; the first install applies a validated runtime snapshot.
     assert.ok(siblingRecord);
     const siblingInstance = getPluginInstance(siblingRecord);
     assert.ok(siblingInstance);
@@ -431,7 +430,7 @@ async function verifyInstalledPackageRetention(
           isRecord(message) &&
           isRecord(message.input) &&
           message.input.operation === "capture" &&
-          message.input.rootDir === packageDir,
+          message.input.rootDir === canonicalPackageDir,
       );
       const worker = posts.mock.contexts[capture];
       assert.ok(
@@ -468,7 +467,7 @@ async function verifyInstalledPackageRetention(
       expect(unbuilt.runtime.generation).toBeGreaterThan(firstReceipt.runtime.generation);
       expect(unbuilt.runtime.sourceDigests).not.toEqual(firstReceipt.runtime.sourceDigests);
       expect(unbuilt.runtime.selectedEntries).toEqual({
-        "installed-probe": path.join(packageDir, "dist", "index.js"),
+        "installed-probe": path.join(canonicalPackageDir, "dist", "index.js"),
       });
     }
     const first = await probe("installed-probe");
@@ -491,8 +490,6 @@ async function verifyInstalledPackageRetention(
       const healthyHelper = path.join(healthyDir, "dist", "helper.cjs");
       fs.writeFileSync(healthyHelper, 'module.exports = "candidate-D";');
       beforeAttachment = () => {
-        // D's candidate loaded the new bytes. Its recovery must use captured old
-        // code even when the original dependency becomes unreadable before start.
         fs.writeFileSync(healthyHelper, "module.exports = ;");
         beforeAttachment = undefined;
       };
@@ -587,7 +584,6 @@ async function verifyInstalledPackageRetention(
           expect(await probe("installed-probe")).toEqual(first);
           expect(await probe("sibling")).toEqual(sibling);
 
-          // The original write retains its resources after the replacement times out.
           release.resolve();
           await call;
           expect(fs.readFileSync(effectsPath, "utf8")).toBe("completed once");
@@ -635,7 +631,6 @@ async function verifyInstalledPackageRetention(
         assert.ok(capturedEntry);
         expect(capturedEntry).not.toBe(path.join(packageDir, "dist", "index.js"));
         capturedBytes = fs.readFileSync(capturedEntry, "utf8");
-        // Physical source cleanup remains owned after the caller's observation budget expires.
         blockedInstance.onModuleDispose(async () => {
           entered.resolve();
           await release.promise;
@@ -704,7 +699,6 @@ async function verifyInstalledPackageRetention(
         fs.rmSync(stopFailurePath, { force: true });
         fs.writeFileSync(path.join(packageDir, "dist", "helper.cjs"), 'module.exports = "retry";');
         if (cleanupRetry !== "gateway-stop") {
-          // Plugin cleanup releases its lock before module cleanup relinquishes captured code.
           assert.ok(capturedEntry);
           expect(fs.existsSync(resourcePath)).toBe(false);
           expect(fs.readFileSync(capturedEntry, "utf8")).toBe(capturedBytes);
@@ -724,8 +718,6 @@ async function verifyInstalledPackageRetention(
           assert.ok(timeout instanceof PluginInstanceDrainTimeoutError);
           await timeout.settled;
           expect(fs.existsSync(capturedEntry)).toBe(false);
-          // Admission may wait or reject while cleanup is pending. A subsequent
-          // retry after settlement must work without a Gateway restart either way.
           const outcome = await pendingOutcome;
           if (!outcome.accepted) {
             expect(outcome.error).toMatchObject({ details: { committed: false } });
@@ -766,7 +758,6 @@ async function verifyInstalledPackageRetention(
     expect(await probe("sibling")).toEqual(sibling);
     expect(unchangedReceipt.application.pluginIds).toEqual([]);
 
-    // Same-version reinstall changes the committed install input, not the manifest.
     fs.writeFileSync(path.join(packageDir, "dist", "helper.cjs"), 'module.exports = "B";');
     await writeInstall("2026-09-07T00:00:00.000Z");
     const changedReceipt = await refresh();
@@ -784,7 +775,6 @@ async function verifyInstalledPackageRetention(
     expect(changedReceipt.application.pluginIds).toEqual(["installed-probe"]);
     expect(await probe("sibling")).toEqual(sibling);
 
-    // Explicit reload forces the selected owner even when all inputs and bytes match.
     const secondReceipt = await reload();
     const second = await probe("installed-probe");
     expect(second.helper).toBe("B");
@@ -835,7 +825,6 @@ async function verifyInstalledPackageRetention(
         },
       },
     };
-    // Broad configuration reloads derive their affected owners from candidate identity.
     await expect(reload(rejectedConfig, [])).rejects.toMatchObject({
       details: { phase: "activate", committed: false, pluginIds: ["installed-probe"] },
     });
@@ -970,7 +959,6 @@ async function verifyInstalledPackageRetention(
       expect(await probe("bundled-probe", { starts: 4, stops: 3 })).toMatchObject({ helper: "A" });
       expect(await probe("sibling")).toEqual(sibling);
 
-      // The operator opt-in recaptures the edited bundled code for explicit reload targets.
       vi.stubEnv("OPENCLAW_DEV_RELOAD_BUNDLED_PLUGINS", "1");
       try {
         const devReload = await reload(changedSettings, ["bundled-probe"]);

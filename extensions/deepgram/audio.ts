@@ -34,8 +34,6 @@ function readDeepgramTranscript(payload: Record<string, unknown>): string | unde
     }
     transcripts.push(alternative.transcript.trim());
   }
-  // Multichannel results contain independent tracks, not alternative hypotheses.
-  // Retain the best transcript per track in provider order, including repeats.
   return transcripts.length ? transcripts.filter(Boolean).join("\n\n") : undefined;
 }
 
@@ -98,9 +96,11 @@ export async function transcribeDeepgramAudio(
   });
 
   try {
-    await assertOkOrThrowHttpError(res, "Audio transcription failed");
+    await assertOkOrThrowHttpError(res, "Audio transcription failed", { requestHeaders: headers });
 
-    const payload = await readProviderJsonObjectResponse(res, "Audio transcription failed");
+    const payload = await readProviderJsonObjectResponse(res, "Audio transcription failed", {
+      requestHeaders: headers,
+    });
     const transcript = requireTranscriptionText(
       readDeepgramTranscript(payload),
       "Audio transcription response missing transcript",
