@@ -402,7 +402,7 @@ async function routeReplyOperation(
         }
       }
       params.onFinalDelivery({
-        status,
+        status: remainder ? "pending" : status,
         route: evidence.caption === "rejected" ? "rejected" : complete ? captionRoute : undefined,
         mediaRoutes,
         ...(remainder ? { captionRemainder: remainder } : {}),
