@@ -4042,7 +4042,7 @@ macos_gateway_runtime_from_status() {
     # shellcheck disable=SC2016
     "$1" -e '
 const [installRoot, method, seconds] = process.argv.slice(1);
-function runtime() {
+async function runtime() {
   const fs = require("node:fs");
   const status = fs.readFileSync(0, "utf8");
   if (method === "git" && !status) {
@@ -4055,7 +4055,9 @@ function runtime() {
     const options = {encoding:"utf8", timeout:Number(seconds) * 1000};
     const agent = spawnSync("launchctl", ["print", "gui/" + process.getuid() + "/" + label], options);
     if (agent.error || !agent.status || !/could not find service|no such process|not found/i.test(agent.stderr || agent.stdout)) process.exit(1);
-    const systemProbe = require(require("node:path").resolve(process.argv[4], "../../src/daemon/launchd-system-probe.mjs")).systemLaunchDaemonShellProbe;
+    const { systemLaunchDaemonShellProbe: systemProbe } = await import(
+      require("node:url").pathToFileURL(require("node:path").resolve(process.argv[4], "../../src/daemon/launchd-system-probe.mjs"))
+    );
     const system = spawnSync("/bin/bash", ["-uc", systemProbe + "\ntest -z \"$openclaw_system_launchd_conflict\""], {
       ...options, env: {...process.env, openclaw_system_launchd_label: label},
     });
@@ -4095,10 +4097,10 @@ function runtime() {
   if (method !== "git" || !service?.loaded || state !== "stopped" || !release.test(root)) return "unknown";
   return commonDir(root) === commonDir(installRoot) ? "stopped " + root : "unknown";
 }
-try { console.log(runtime()); } catch {
+runtime().then(console.log).catch(() => {
   if (method === "git") process.exit(1);
   console.log("unknown");
-}
+});
 ' "${2:-}" "${3:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}" "${BASH_SOURCE[0]:-}"
 }
 

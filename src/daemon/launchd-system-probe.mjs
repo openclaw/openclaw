@@ -31,6 +31,11 @@ if [ -z "$openclaw_system_launchd_conflict" ]; then
           if [ ! -r "$openclaw_system_launchd_plist" ]; then
             continue
           fi
+          if [ ! -f "$openclaw_system_launchd_plist" ]; then
+            openclaw_system_launchd_conflict="$openclaw_system_launchd_plist"
+            openclaw_system_launchd_detail="not a regular system LaunchDaemon plist: $openclaw_system_launchd_plist"
+            break
+          fi
           if openclaw_system_launchd_plist_label=$(/usr/bin/plutil -extract Label raw -expect string -n -o - -- "$openclaw_system_launchd_plist" 2>&1; openclaw_system_launchd_parse_status=$?; printf '.'; exit "$openclaw_system_launchd_parse_status"); then
             openclaw_system_launchd_plist_label=\${openclaw_system_launchd_plist_label%.}
             if [ "$openclaw_system_launchd_plist_label" != "$openclaw_system_launchd_label" ]; then
