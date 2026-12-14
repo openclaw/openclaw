@@ -188,9 +188,6 @@ export function mergeProviderModels(
       catalogReasoningEfforts: implicitCatalogReasoningEfforts,
       ...implicitMetadata
     } = implicitModel;
-    // Authored effort metadata owns the row: catalog provenance may not survive
-    // a configured declaration, or a runtime capability refresh could replace
-    // the operator's own thinking map, effort tiers, or effort mapping (#160758).
     const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
     return Object.assign(
       {},

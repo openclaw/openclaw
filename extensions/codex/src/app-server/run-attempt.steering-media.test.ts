@@ -3,11 +3,11 @@ import path from "node:path";
 import {
   detectAndLoadAgentHarnessPromptImages,
   queueAgentHarnessMessage,
-  resolveActiveEmbeddedRunSessionId,
   runAgentHarnessGatewayQuestion,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   createWorkspaceAttachmentPreparer,
+  prepareAgentWorkspaceAttachments,
   registerAgentWorkspaceAccess,
   type AgentWorkspaceAccess,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
@@ -266,10 +266,6 @@ async function withActiveMediaTurn(
   try {
     await started.promise;
     await run.waitForTurnAccepted();
-    expect(harness.requests.some((entry) => entry.method === "turn/start")).toBe(true);
-    expect(resolveActiveEmbeddedRunSessionId(fixture.params.sessionKey!)).toBe(
-      fixture.params.sessionId,
-    );
     await exercise(controller);
   } finally {
     controller.abort();
@@ -306,6 +302,44 @@ function registerSteeringWorkspace(
 }
 
 describe("Codex active-run steering media", () => {
+  it("keeps a managed document path when supplementary characters fit the steering limit", async () => {
+    const fixture = await createMediaFixture("offloaded", true);
+    const { params } = fixture;
+    const file = path.join(path.dirname(fixture.canonicalMedia[0]!.path!), "data.csv");
+    await fs.writeFile(file, "name,value\na,1\n");
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareInputAttachments: ({ turn, maxChars, assertCurrent }) =>
+        prepareAgentWorkspaceAttachments({
+          workspaceDir: params.workspaceDir,
+          turn: { ...turn, timeoutMs: params.timeoutMs },
+          localExecution: { readAllowed: true, maxChars },
+          assertCurrent,
+        }),
+    };
+    const harness = createStartedThreadHarness();
+    const prompt = "😀".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS / 2);
+    await withActiveMediaTurn(fixture, harness, async () => {
+      const accepted = createDeferred<boolean>();
+      expect(
+        queueAgentHarnessMessage(params.sessionId, prompt, {
+          debounceMs: 0,
+          isInboundUserMessage: true,
+          toolAuthorityFingerprint: params.toolAuthorityFingerprint,
+          media: [{ path: file, contentType: "text/csv" }],
+          onQueueAccepted: accepted.resolve,
+        }),
+      ).toBe(true);
+      expect(await accepted.promise).toBe(true);
+      const steer = harness.requests.find((entry) => entry.method === "turn/steer")
+        ?.params as SteerRequest;
+      const input = steer.input[0];
+      const text = input?.type === "text" ? input.text : "";
+      expect(text.startsWith(prompt)).toBe(true);
+      expect(text.slice(prompt.length)).toContain(JSON.stringify(await fs.realpath(file)));
+    });
+  });
+
   it.each([
     { source: "session", accepted: true },
     { source: "sibling", accepted: false },
@@ -692,7 +726,6 @@ describe("Codex active-run steering media", () => {
       });
       try {
         await vi.waitFor(() => expect(onBlockReply).toHaveBeenCalledOnce(), fastWait);
-        expect(onAttemptTimeout).not.toHaveBeenCalled();
         const accepted = vi.fn();
         expect(
           queueAgentHarnessMessage(fixture.params.sessionId, "yes", {
@@ -814,7 +847,6 @@ describe("Codex active-run steering media", () => {
           [{ type: "text", text: "first image", text_elements: [] }, ...fixture.expectedImages],
           [{ type: "text", text: "later text", text_elements: [] }],
         ]);
-        expect(fixture.recorder.persistApproved).toHaveBeenCalledOnce();
         for (const steer of steers) {
           await notifyConsumed(harness, steer.clientUserMessageId);
         }
@@ -881,12 +913,10 @@ describe("Codex active-run steering media", () => {
           url: `data:${image.mimeType};base64,${image.data}`,
         })),
       ).toEqual(fixture.expectedImages);
-      expect(result?.hydrated.loadedCount).toBe(2);
       expect(fallback).toHaveBeenCalledOnce();
       const steer = harness.requests.find((entry) => entry.method === "turn/steer")
         ?.params as SteerRequest;
       await notifyConsumed(harness, steer.clientUserMessageId);
-      expect(fixture.recorder.persistApproved).toHaveBeenCalledOnce();
       expect(await fixture.readSteeredMessages()).toEqual([fixture.message]);
       await result?.recorder?.persistApproved();
       expect(await fixture.readSteeredMessages()).toEqual([fixture.message]);

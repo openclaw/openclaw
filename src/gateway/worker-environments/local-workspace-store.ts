@@ -44,6 +44,7 @@ import type {
   LocalWorkspaceBaselineDocument,
   LocalWorkspaceManifestAction,
   LocalWorkspaceManifestMutation,
+  LocalWorkspaceManifestScan,
   LocalWorkspaceManifestValue,
   LocalWorkspaceMutation,
   LocalWorkspacePreparedUpdate,
@@ -147,6 +148,7 @@ export async function hasLocalWorkspaceProjection(id: string, env?: NodeJS.Proce
 }
 
 export type LocalWorkspaceStore = {
+  omissions?: LocalWorkspaceManifestScan["oversizedFiles"];
   signal: AbortSignal;
   workerAuthority: WorktreeWorkerAuthority;
   assertCurrent: () => void;
