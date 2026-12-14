@@ -134,6 +134,7 @@ import { prepareReplySessionParentFork } from "./session-parent-fork-prepare.js"
 import {
   clearCommittedSessionResetRuntimeState,
   prepareSessionResetCleanupGuard,
+  SessionResetCleanupConflictError,
   stopSessionResetWork,
 } from "./session-reset-cleanup.js";
 import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
@@ -262,22 +263,30 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           return preparedOutcome;
         }
         const current = await runLockedAttempt();
-        if (
-          current.kind === "complete" ||
-          current.sessionId !== candidate.sessionId ||
-          current.lifecycleRevision !== candidate.lifecycleRevision
-        ) {
+        if (current.kind === "complete") {
           return current;
         }
-        const cleanup = await prepareSessionResetCleanupGuard({
-          agentId: attemptContext.agentId,
-          sessionKey: current.sessionKey,
-          storePath: attemptContext.storePath,
-          expectedSession: current,
-          assertCurrent: () => params.signal?.throwIfAborted(),
-        });
+        let cleanup: Awaited<ReturnType<typeof prepareSessionResetCleanupGuard>> | undefined;
         try {
+          cleanup = await prepareSessionResetCleanupGuard({
+            agentId: attemptContext.agentId,
+            sessionKey: current.sessionKey,
+            storePath: attemptContext.storePath,
+            expectedSession: candidate,
+            assertCurrent: () => params.signal?.throwIfAborted(),
+          });
           cleanup.assertCurrent();
+        } catch (error) {
+          cleanup?.release();
+          if (!(error instanceof SessionResetCleanupConflictError)) {
+            throw error;
+          }
+          cleanup = undefined;
+        }
+        if (!cleanup) {
+          return current;
+        }
+        try {
           await resetRegisteredAgentHarnessSessions({
             agentId: attemptContext.agentId,
             sessionId: current.sessionId,

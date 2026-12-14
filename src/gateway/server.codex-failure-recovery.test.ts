@@ -11,7 +11,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
 import * as gatewayFixture from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { model as createModel } from "../agents/model-catalog-fixtures.test-support.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
@@ -131,10 +131,10 @@ const cases: Array<{
   },
 ];
 
-it.each(cases)(
+it.for(cases)(
   "chat.send $name",
   { timeout: 180_000 },
-  async ({ healthy, activeSibling, idleSibling, shutdown }) => {
+  async ({ healthy, activeSibling, idleSibling, shutdown }, { signal }) => {
     const failFirst = !healthy;
     const dirs = useAutoCleanupTempDirTracker(onTestFinished);
     const root = await fs.realpath(dirs.make("gateway-native-recovery-"));
@@ -540,11 +540,7 @@ module.exports = {
       assert(exitGate);
       const firstSource = getRpcSource(first.runId);
       if (firstSource) {
-        await withTestTimeout(
-          captureSessionControllerSourceSettlement(firstSource.input),
-          10_000,
-          "first source did not settle",
-        );
+        await withinTest(captureSessionControllerSourceSettlement(firstSource.input), signal);
       }
       const api = await loadBundledPluginFacade<{
         loadCodexResetIsolationTestFixture: () => Promise<{
@@ -620,11 +616,7 @@ module.exports = {
             text: "RECOVERY_WAKE_CONTROL",
           }),
         ).toMatchObject({ ok: true });
-        const wakeRunId = await withTestTimeout(
-          wakeCompleted.promise,
-          30_000,
-          "main wake blocked behind native reset",
-        );
+        const wakeRunId = await withinTest(wakeCompleted.promise, signal);
         expect((await ready(wakeRunId)).clientId).not.toBe(previous.clientId);
         await assertHistoryAnswer("agent:main:main", "RECOVERY_WAKE_CONTROL_OK");
         expect(resetSourceSettled).toBe(false);
@@ -635,13 +627,9 @@ module.exports = {
           JSON.stringify({ resetSourceSettled, controls: recoveryControls }),
         );
         exitGate.release();
-        await withTestTimeout(exitGate.exited, 10_000, "retired native process did not exit");
+        await withinTest(exitGate.exited, signal);
         expect(await wait(resetting.runId)).toMatchObject({ status: "ok" });
-        await withTestTimeout(
-          resetSettlement,
-          10_000,
-          "reset source did not settle after native exit",
-        );
+        await withinTest(resetSettlement, signal);
         expect(resetSource.input.phase).toBe("consumed");
         expect(resetSource.input.mailbox.entries).not.toContain(resetSource.input);
         const cancelled = await queuedDuringReset;
@@ -718,7 +706,7 @@ module.exports = {
         await assertOriginalBinding();
         if (shutdown === "cancelled") {
           assert(source && sourceSettlement, "canceled startup source must be observable");
-          await withTestTimeout(sourceSettlement, 10_000, "canceled source did not settle");
+          await withinTest(sourceSettlement, signal);
           expect(source.input.phase).toBe("consumed");
           expect(source.input.mailbox.entries).not.toContain(source.input);
           const successor = await start("Continue after the cancelled startup.", "after-cancel");
@@ -750,7 +738,7 @@ module.exports = {
             text: "RECOVERY_WAKE_CONTROL",
           });
           expect(wake, JSON.stringify(wake)).toMatchObject({ ok: true });
-          await withTestTimeout(wakeCompleted.promise, 30_000, "main-session wake did not finish");
+          await withinTest(wakeCompleted.promise, signal);
           await assertHistoryAnswer("agent:main:main", "RECOVERY_WAKE_CONTROL_OK");
           expect(recoveryControls).toEqual([
             "RECOVERY_SIBLING_CONTROL",
