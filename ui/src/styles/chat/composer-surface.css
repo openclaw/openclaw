@@ -63,6 +63,10 @@
   overflow-y: auto;
 }
 
+.chat-activity-pills[data-navigates] + .chat-footer__context {
+  padding-block: 0 4px;
+}
+
 .chat-footer__context:not(
   :has(
     > :not(
