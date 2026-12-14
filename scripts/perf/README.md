@@ -1,5 +1,29 @@
 # Team-shaped synthetic state
 
+## Knowledge source import
+
+`knowledge-import-gateway.mjs` runs the real isolated Gateway and native run-bound
+MCP tool path without model inference. It verifies a multi-chunk import stays in
+its admitted conversation when private access increases, then verifies fresh work
+uses the new grant. Baseline and candidate must be clean, frozen source checkouts
+with dependencies and their own runtime artifacts prepared. Each arm verifies its
+Knowledge entrypoint and access-module hash.
+
+```sh
+node --import ./scripts/tsx.mjs scripts/perf/knowledge-import-gateway.mjs \
+  --base /path/to/main --base-head <full-main-commit> \
+  --candidate /path/to/candidate --candidate-head <full-candidate-commit> \
+  --state-dir .openclaw/tmp/knowledge-import-comparison --samples 5
+```
+
+The state directory must not exist. The synthetic 155,651-byte source uses four
+data chunks and one final commit call. Five serial AB pairs measure equal-work
+normal and warm imports separately from setup and the deterministic widening
+control. Report storage-worker assertion round trips, attachment calls, elapsed
+and CPU time, RSS, median/p95/min/max, and exact retained bytes/hash/partition.
+A 20% regression stops qualification. This is source-runtime native-MCP proof,
+not a model turn, Control UI, cold-disk, or 32 MiB throughput claim.
+
 ## Audit retention page reads
 
 `audit-retention-fixture.mjs` expands a small database created by the real audit
