@@ -377,6 +377,33 @@ describe("runMessageAction core send routing", () => {
     });
   });
 
+  it("explains how to recover from a resolved thread before posting", async () => {
+    const sendText = vi.fn();
+    const bind = vi.fn();
+    registerTestChatPlugin(
+      { deliveryMode: "direct", chunker: (text) => [text], sendText },
+      {
+        actions: { describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }) },
+        threading: { resolveAutoThreadId: () => "topic-1" },
+      },
+    );
+    await expect(
+      runMessageAction({
+        params: { message: "agenda", accountId: "default" },
+        toolContext: {
+          currentChannelProvider: "testchat",
+          currentChannelId: "channel:abc",
+          currentThreadTs: "topic-1",
+        },
+        beforeTextSend: { bind, validate: vi.fn() },
+      }),
+    ).rejects.toThrow(
+      "Nothing was posted; choose a bound group without a thread or omit run for a plain send.",
+    );
+    expect(bind).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
   it("preserves an explicit provider reply target with its canonical thread root", async () => {
     const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "C1"));
     registerTestChatPlugin(

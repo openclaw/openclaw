@@ -505,6 +505,11 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
           tool.execute("long", { ...args, run: true, message: "x".repeat(281) }),
         ).rejects.toThrow("shorten the request or omit run");
         await expect(
+          tool.execute("explicit-thread", { ...args, run: true, threadId: "topic-1" }),
+        ).rejects.toThrow(
+          "Nothing was posted; choose a bound group without a thread or omit run for a plain send.",
+        );
+        await expect(
           tool.execute("missing", { ...args, run: true, target: "nextcloud-talk:unbound" }),
         ).rejects.toThrow("bound conversation");
         await expect(

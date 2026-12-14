@@ -580,7 +580,7 @@ function* createMessageToolSteps(
           )
         ) {
           throw new Error(
-            "Run needs sessions_send and one explicit text destination. Nothing was posted.",
+            "Run needs sessions_send and one explicit text destination. Nothing was posted; choose a bound group without a thread or omit run for a plain send.",
           );
         }
         caller.assertToolAllowed("sessions_send");
