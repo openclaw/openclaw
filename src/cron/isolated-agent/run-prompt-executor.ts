@@ -695,6 +695,7 @@ export function createCronPromptExecutor(
           disableMessageTool: !sourceDelivery.messageTool.enabled,
           forceMessageTool: sourceDelivery.messageTool.force,
           allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
+          releaseUnstartedProbe: runOptions.releaseUnstartedProbe,
           assistantErrorTranscript: runOptions.assistantErrorTranscript,
           abortSignal: params.abortSignal,
           onLaneWait: params.onLaneWait,
@@ -712,35 +713,31 @@ export function createCronPromptExecutor(
         params.lifecycle.capture("error", error);
         throw error;
       })
-      .finally(() => {
-        cronRunExecSource.dispose();
-      });
+      .finally(() => cronRunExecSource.dispose());
+    const { result: runResult, provider: fallbackProvider, model: fallbackModel } = fallbackResult;
     const terminal = resolveDeferredLifecycleTerminal(
-      fallbackResult.result,
+      runResult,
       params.lifecycle.getDeferredError(),
     );
-    const executionError =
-      terminal.error ??
-      (fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted"
-        ? "Agent run failed"
-        : undefined);
+    const failed = runResult.meta.error || fallbackResult.outcome === "exhausted";
+    const executionError = terminal.error ?? (failed ? "Agent run failed" : undefined);
     if (executionError) {
       params.lifecycle.capture("error", executionError, terminal.metadata);
     } else {
-      params.lifecycle.capture("end", fallbackResult.result);
+      params.lifecycle.capture("end", runResult);
     }
-    params.liveSelection.provider = fallbackResult.provider;
-    params.liveSelection.model = fallbackResult.model;
+    params.liveSelection.provider = fallbackProvider;
+    params.liveSelection.model = fallbackModel;
     setCronSessionRuntimeModel({
       entry: params.cronSession.sessionEntry,
-      provider: fallbackResult.provider,
-      model: fallbackResult.model,
+      provider: fallbackProvider,
+      model: fallbackModel,
     });
     const completed = {
-      runResult: fallbackResult.result,
+      runResult,
       currentContextSnapshot,
-      fallbackProvider: fallbackResult.provider,
-      fallbackModel: fallbackResult.model,
+      fallbackProvider,
+      fallbackModel,
       runStartedAt,
       runEndedAt: Date.now(),
     };

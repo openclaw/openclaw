@@ -38,9 +38,12 @@ import { withSessionPlacementForcedTerminalSettlement } from "../../session-plac
 import { detachActiveEmbeddedRun, attachActiveEmbeddedRun } from "../runs.js";
 import { createEmbeddedRunHandle } from "../runs.test-support.js";
 import { outsideExecutionCapacity } from "./execution-capacity.js";
+import type {
+  RunEmbeddedAgentInternalParams,
+  RunEmbeddedAgentParamsWithSessionFile,
+} from "./internal-params.js";
 import { createLaneControllerFixture } from "./lane-controller.test-support.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS as GRACE_MS } from "./lane-runtime.js";
-import type { RunEmbeddedAgentParams } from "./params.js";
 import { claimAgentSessionWriter } from "./session-bootstrap.js";
 
 // mock-isolation: Deadline and custody tests exercise raw work without durable writer admission.
@@ -65,8 +68,12 @@ afterEach(() => {
 
 const key = "agent:main:controller-execution";
 const globalLane = "test:controller-global";
-function create(runId: string, overrides: Partial<RunEmbeddedAgentParams> = {}, lane = globalLane) {
-  const params: RunEmbeddedAgentParams & { sessionFile: string } = {
+function create(
+  runId: string,
+  overrides: Partial<RunEmbeddedAgentInternalParams> = {},
+  lane = globalLane,
+) {
+  const params: RunEmbeddedAgentParamsWithSessionFile = {
     admittedRunContext: overrides.admittedRunContext ?? createTestAdmittedRunContext(runId),
     sessionKey: key,
     sessionId: "incarnation",
@@ -179,6 +186,37 @@ describe("controller-owned execution guard", () => {
       await Promise.allSettled([...holders, run]);
     }
   });
+
+  it.each([false, true])(
+    "only releases an unstarted probe when placement rejected before admission (%s)",
+    async (admitted) => {
+      const refusal = new Error("fixture settlement refusal");
+      const releaseUnstartedProbe = vi.fn();
+      const local = vi.fn(async () => {
+        throw refusal;
+      });
+      const uninstall = installSessionPlacementAdmissionProvider({
+        assertCompactionSuccessorAllowed() {},
+        executeLocalTurn: async (_claim, runLocal) => runLocal(),
+        executeTurn: async (_claim, _params, runLocal) => {
+          if (!admitted) {
+            throw refusal;
+          }
+          return await runLocal();
+        },
+      });
+      const state = create("probe-placement-admission", { releaseUnstartedProbe });
+      try {
+        await expect(
+          state.controller.enqueueSession(() => state.controller.enqueueGlobal(local)),
+        ).rejects.toBe(refusal);
+        expect(local).toHaveBeenCalledTimes(admitted ? 1 : 0);
+        expect(releaseUnstartedProbe).toHaveBeenCalledTimes(admitted ? 0 : 1);
+      } finally {
+        uninstall();
+      }
+    },
+  );
 
   it("distinguishes admitted writer and placement waits from global capacity", async () => {
     const writerEntered = createDeferred();

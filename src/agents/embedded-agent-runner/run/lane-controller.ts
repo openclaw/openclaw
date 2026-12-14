@@ -60,7 +60,10 @@ import {
 import type { RunEmbeddedAgentParams } from "./params.js";
 import { claimAgentSessionWriter } from "./session-bootstrap.js";
 
-type LaneParams = RunEmbeddedAgentParams & { sessionFile: string };
+type LaneParams = RunEmbeddedAgentParams & {
+  sessionFile: string;
+  releaseUnstartedProbe?: () => void;
+};
 
 export function createEmbeddedRunLaneController<TParams extends LaneParams>(options: {
   getLifecycleGeneration: () => string;
@@ -152,6 +155,7 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
   const noteLaneTaskProgress = () => {
     laneTaskProgressAtMs = Date.now();
   };
+  let placementAdmitted = false;
   let assertPlacementCurrent: (() => void) | undefined;
   let activeAttemptOwner: object | undefined;
   let recoverAttemptDeadline: (() => Promise<boolean>) | undefined;
@@ -443,6 +447,7 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
             waitingWatchdog?.progress("semantic", "global_capacity:admitted");
             params.replyOperation?.markGlobalLaneWaitEnded();
             params.onLaneWait?.({ waitMs: 0, queuedAhead: 0, waiting: false });
+            placementAdmitted = true;
           },
         ),
       );
@@ -670,6 +675,11 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
           }
         },
       );
+    } catch (error) {
+      if (!placementAdmitted) {
+        params.releaseUnstartedProbe?.();
+      }
+      throw error;
     } finally {
       releaseQueuedContext("abandoned");
     }

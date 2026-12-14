@@ -1,13 +1,11 @@
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
 import { createEmbeddedRunLaneController } from "./lane-controller.js";
-import type { RunEmbeddedAgentParams } from "./params.js";
-
-type LaneParams = RunEmbeddedAgentParams & { sessionFile: string };
 
 export function createLaneControllerFixture(
-  initialParams: LaneParams,
+  initialParams: RunEmbeddedAgentParamsWithSessionFile,
   options: {
     globalLane: string;
     lifecycleGeneration?: string;

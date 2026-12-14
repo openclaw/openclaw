@@ -357,6 +357,7 @@ async function runEmbeddedAgentForSession(
                 error instanceof PreparedModelRuntimeOwnerNotPublishedError &&
                 error.admissionBlocked
               ) {
+                params.releaseUnstartedProbe?.();
                 throw new PreparedModelRuntimeInitialRunAdmissionError(error);
               }
               throw error;
@@ -746,7 +747,5 @@ async function runEmbeddedAgentForSession(
       },
       runSession,
     ),
-  ).finally(() => {
-    revokeMessageActionTurnCapability(recoveryMessageActionTurnCapability);
-  });
+  ).finally(() => revokeMessageActionTurnCapability(recoveryMessageActionTurnCapability));
 }

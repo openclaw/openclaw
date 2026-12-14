@@ -88,6 +88,16 @@ describe("agent-runner-utils", () => {
     hoisted.isReasoningTagProviderMock.mockReturnValue(false);
   });
 
+  it("passes probe custody to the embedded execution owner without releasing it", async () => {
+    const releaseUnstartedProbe = vi.fn();
+    const run = await buildExecution({
+      cooldownProbe: { allowTransientCooldownProbe: true, releaseUnstartedProbe },
+    });
+    expect(run.allowTransientCooldownProbe).toBe(true);
+    expect(run.releaseUnstartedProbe).toBe(releaseUnstartedProbe);
+    expect(releaseUnstartedProbe).not.toHaveBeenCalled();
+  });
+
   it.each([true, undefined] as const)(
     "carries admitted restart board authoring, not provenance (%s)",
     async (admitted) => {

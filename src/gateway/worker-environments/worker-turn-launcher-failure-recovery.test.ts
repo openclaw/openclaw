@@ -516,10 +516,10 @@ describe("worker turn launcher failure recovery", () => {
   it.each([
     [false, new WorkerRunnerUnavailableError(), "The device runner is offline"],
     [true, new WorkerRunnerUnavailableError(), "The device runner is offline"],
-    [true, new WorkerRunnerCapacityError(), "device worker capacity remained full"],
+    [true, new WorkerRunnerCapacityError(), "device worker capacity remained full", true],
   ] as const)(
     "preserves placement state after a runner rejection (dispatched: %s)",
-    async (dispatched, error, expectedMessage) => {
+    async (dispatched, error, expectedMessage, nodeSupervisor = false) => {
       await fx.seedActivePlacement();
       const startReconcile = vi.spyOn(fx.placements, "startReconcile");
       const environments = workerEnvironment({
@@ -531,11 +531,27 @@ describe("worker turn launcher failure recovery", () => {
         }),
         reconcileWorkspace: vi.fn(fx.reconcileUnchangedLocalWorkspace),
       });
+      if (nodeSupervisor) {
+        environments.get = vi.fn(() => ({
+          ...fx.attachedEnvironment(),
+          providerId: "device",
+          nodeDeviceId: "paired-node-1",
+          sshEndpoint: null,
+        }));
+      }
       const { stopTunnel, destroy, acknowledgeCredentialDelivery } = environments;
       const provider = createLauncher({ environments });
       const runLocal = vi.fn(localResult);
 
-      await expect(executeTurn(provider, "run-failed", runLocal)).rejects.toThrow(expectedMessage);
+      const releaseUnstartedProbe = vi.fn();
+      await expect(
+        provider.executeTurn(
+          runIdentity("run-failed"),
+          { ...fx.turn("run-failed"), releaseUnstartedProbe },
+          runLocal,
+        ),
+      ).rejects.toThrow(expectedMessage);
+      expect(releaseUnstartedProbe).toHaveBeenCalledTimes(!dispatched || nodeSupervisor ? 1 : 0);
       if (error instanceof WorkerRunnerUnavailableError) {
         expect(error.providerDispatchStarted).toBe(dispatched ? undefined : false);
       }

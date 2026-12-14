@@ -148,13 +148,13 @@ describe("cooldown probe reservations", () => {
         profileIds: ["openai-profile-1"],
       });
     const first = markProbeAttempt(now, throttleKey);
-    const current = markProbeAttempt(now + 1, throttleKey);
+    const current = markProbeAttempt(now, throttleKey);
 
     releaseProbeAttempt(first);
-    expect(decision(now + 30_000)).toEqual({ type: "suspend_session", reason: "rate_limit" });
+    expect(decision(now + 29_999)).toEqual({ type: "suspend_session", reason: "rate_limit" });
 
     releaseProbeAttempt(current);
-    expect(decision(now + 30_000)).toEqual({
+    expect(decision(now + 29_999)).toEqual({
       type: "attempt",
       reason: "rate_limit",
       markProbe: true,
@@ -167,6 +167,23 @@ describe("cooldown probe reservations", () => {
       .mockRejectedValueOnce(preflightError);
     await withCooldownedProbe("fallback-preflight-probe-failure", run, async (invoke) => {
       await expect(invoke()).rejects.toBe(preflightError);
+      await expect(invoke()).resolves.toMatchObject({
+        outcome: "completed",
+        result: "primary recovered",
+      });
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+  });
+  it("retries after the execution owner releases an unstarted probe", async () => {
+    const run = vi
+      .fn<ModelFallbackRunFn<string>>(async () => "primary recovered")
+      .mockImplementationOnce(async (_provider, _model, options) => {
+        expect(options?.releaseUnstartedProbe).toBeTypeOf("function");
+        options?.releaseUnstartedProbe?.();
+        throw new Error("unstarted execution owner refusal");
+      });
+    await withCooldownedProbe("fallback-execution-owner-probe-refusal", run, async (invoke) => {
+      await expect(invoke()).rejects.toThrow("unstarted execution owner refusal");
       await expect(invoke()).resolves.toMatchObject({
         outcome: "completed",
         result: "primary recovered",
