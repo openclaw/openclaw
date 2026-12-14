@@ -27,6 +27,7 @@ export function warnUnappliedDeclarationOptions(
   const passed = (option: string) => command.getOptionValueSource(option) === "cli";
   const { name, description, wakeMode, sessionTarget, sessionKey, agentId, deleteAfterRun } =
     requested;
+  const resolvedSession = resolveCronCurrentSessionTarget({ sessionTarget, sessionKey });
   const unapplied = [
     job.name !== name && "--name",
     passed("description") && (job.description ?? "") !== (description ?? "") && "--description",
@@ -35,8 +36,8 @@ export function warnUnappliedDeclarationOptions(
       (normalizeOptionalString(command.getOptionValue("wake")) ? "--wake" : "--wake now"),
     passed("session") &&
       job.sessionTarget !== sessionTarget &&
-      job.sessionTarget !== resolveCronCurrentSessionTarget({ sessionTarget, sessionKey }) &&
-      "--session",
+      job.sessionTarget !== resolvedSession &&
+      (resolvedSession === sessionTarget ? "--session" : `--session ${resolvedSession}`),
     passed("sessionKey") &&
       (job.sessionKey ?? "") !== (sessionKey ?? "") &&
       (sessionKey ? "--session-key" : "--clear-session-key"),
@@ -50,17 +51,16 @@ export function warnUnappliedDeclarationOptions(
   if (unapplied.length === 0) {
     return;
   }
-  const gatewayFlags = ["url", "port", "token", "password"]
-    .filter(passed)
-    .map((option) => `--${option}`);
-  const sameGateway = gatewayFlags.length
-    ? ` and the same ${gatewayFlags.join(", ")} you used here`
-    : "";
-  const editCommand = formatCliCommand(`openclaw automations edit ${job.id}`);
+  const gatewayOptions = ["url", "port", "token", "password"].filter(passed).join(", ");
+  const sameGateway = gatewayOptions && ` and the same Gateway ${gatewayOptions} you used here`;
+  const editCommand = formatCliCommand("openclaw automations edit");
+  const editTarget = /^[A-Za-z0-9][\w.:-]*$/.test(job.id)
+    ? `to: ${editCommand} ${job.id}`
+    : `to ${editCommand}, with the job id last, as one argument (after -- if it starts with a hyphen). Job id: ${job.id}`;
   defaultRuntime.error(
     theme.warn(
       `Not applied to the existing automation ${job.id}: ${unapplied.join(", ")}. ` +
-        `To change them, pass those options${sameGateway} to: ${editCommand}`,
+        `To change them, pass those options${sameGateway} ${editTarget}`,
     ),
   );
 }

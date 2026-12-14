@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { redactSensitiveText } from "../../logging/redact.js";
 import { defaultRuntime } from "../../runtime.js";
 
 const callGatewayFromCli = vi.hoisted(() => vi.fn());
@@ -215,10 +216,21 @@ describe("automations add with an existing declaration key", () => {
 
     await add([...keyed, "--name", "second", "--port", "19001", "--token", "fixture-secret"]);
 
-    expect(warnings()).toContain("and the same --port, --token you used here to: openclaw");
+    expect(warnings()).toContain("and the same Gateway port, token you used here to: openclaw");
     expect(warnings()).not.toContain("19001");
     expect(warnings()).not.toContain("fixture-secret");
   });
+
+  it.each([["--token"], ["--password"], ["--url", "--port", "--token", "--password"]])(
+    "keeps the warning readable after log redaction with %s",
+    async (...flags) => {
+      reply({ created: false, updated: false, job: stored });
+
+      await add([...keyed, "--name", "second", ...flags.flatMap((flag) => [flag, "19001"])]);
+
+      expect(redactSensitiveText(warnings())).toBe(warnings());
+    },
+  );
 
   it("includes Gateway flags passed before the add subcommand", async () => {
     reply({ created: false, updated: false, job: stored });
@@ -239,8 +251,28 @@ describe("automations add with an existing declaration key", () => {
       { from: "user" },
     );
 
-    expect(warnings()).toContain("and the same --url you used here to: openclaw");
+    expect(warnings()).toContain("and the same Gateway url you used here to: openclaw");
     expect(warnings()).not.toContain("19001");
+  });
+
+  it("names the session target add resolved when edit would save another", async () => {
+    reply({ created: false, updated: false, job: { ...stored, sessionTarget: "main" } });
+
+    await add([...keyed, "--name", "first", "--session", "current"]);
+
+    expect(warnings()).toContain("job-1: --session isolated.");
+  });
+
+  it.each(["daily report", "-x"])("keeps the job id %s out of the edit command", async (id) => {
+    reply({ created: false, updated: false, job: { ...stored, id } });
+
+    await add([...keyed, "--name", "second"]);
+
+    expect(warnings()).toContain(
+      "openclaw automations edit, with the job id last, as one argument",
+    );
+    expect(warnings()).toContain(`Job id: ${id}`);
+    expect(warnings()).not.toContain(`automations edit ${id}`);
   });
 
   it("stays quiet when the job is new", async () => {
