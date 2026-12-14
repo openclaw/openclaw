@@ -1,5 +1,54 @@
 # Team-shaped synthetic state
 
+## Message admission during startup verification
+
+Run on Linux with Python 3, util-linux `fincore` and a disk-backed directory
+whose block-device statistics are visible under `/sys/dev/block`. Use a new
+state directory for every pair. The following keeps about 50 GiB of disposable
+fixtures; remove only the generated directory when finished.
+
+```bash
+set -euo pipefail
+umask 077
+root=$(mktemp -d "$HOME/admission-overlap.XXXXXXXX")
+for sessions in 10800 16200; do
+  for cache in warm cold; do
+    args=()
+    if [[ $cache == cold ]]; then args+=(--cold); fi
+    for pair in {1..5}; do
+      name="$root/$sessions-$cache-$pair"
+      node --expose-gc --import ./scripts/tsx.mjs scripts/perf/chat-send-persist-measure.ts \
+        --mode overlap --state-dir "$name" --sessions "$sessions" --writers 4 \
+        --iterations 100 "${args[@]}" > "$name.json"
+    done
+  done
+done
+```
+
+Each pair runs fresh writer-only and verification processes in sequence. Both
+seed the same session history, warm up 16 inputs and truncate the WAL before
+timing. Warm reads the main file; cold requests eviction of that file only.
+The benchmark checks page residency (at least 99% warm or below 1% cold), not
+SQLite's private cache or the storage controller's cache.
+
+`overlapIndices` selects zero-based input positions whose staging intervals
+intersect the successful full `PRAGMA integrity_check` in the child. The probe
+uses the same Linux monotonic clock as the parent. `overlap` compares just those
+positions in both arms. `beforeSettlement` compares the first N admissions
+completed when the verifier returned, including any during process startup or
+cleanup. `all` compares the entire loop. Report sample counts with percentiles:
+a short scan can leave very few observations in the tail.
+
+Queue and execution times are summed session actor command spans per input.
+WAL growth is the net file-size change. Device bytes and mean milliseconds per
+completed read or write cover the whole device during the loop and verifier
+drain, including unrelated I/O; null means no completed requests. Do not infer
+causality from these counters. Run allocation profiling separately. To check
+clean restarts, run `agent-db-verification-restart.mjs --root <seed>` with a
+fresh `derived-index-admission-measure.ts --mode seed` fixture of at least
+10,000 sessions. It requires one full check after invalidation and none in
+either subsequent process.
+
 ## Audit retention page reads
 
 `audit-retention-fixture.mjs` expands a small database created by the real audit

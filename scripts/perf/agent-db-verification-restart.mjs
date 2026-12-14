@@ -112,6 +112,7 @@ try {
     admission.revokeSqliteDatabaseAdmissionsForPath(options.path);
     validation.invalidateOpenClawAgentDatabaseValidation(options.path);
     assert(!admission.readSqliteDatabaseIntegrityVerification(options.path));
+    const checksBeforeInvalidatedOpen = fullChecks;
     const cpu = process.cpuUsage();
     const before = performance.now();
     if (values.allocation) {
@@ -126,6 +127,8 @@ try {
     await prepare().verify();
     const verified = Boolean(admission.readSqliteDatabaseIntegrityVerification(options.path));
     await owner.closeOpenClawAgentDatabasesAsync(root);
+    assert.equal(fullChecks - checksBeforeInvalidatedOpen, 1);
+    assert(verified);
     const recoveryMs = performance.now() - before;
     const used = process.cpuUsage(cpu);
     let allocatedBytes;
@@ -162,7 +165,10 @@ try {
         { encoding: "utf8" },
       );
       assert.equal(child.status, 0, child.stderr);
-      restarts.push(JSON.parse(child.stdout.trim().split("\n").at(-1)));
+      const restart = JSON.parse(child.stdout.trim().split("\n").at(-1));
+      assert.equal(restart.inherited, true);
+      assert.equal(restart.fullChecks, 0);
+      restarts.push(restart);
     }
     console.log(
       JSON.stringify({

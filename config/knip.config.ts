@@ -38,6 +38,9 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 const repositoryScriptEntries = [
   "scripts/bench-control-ui-http-auth.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
+  "scripts/perf/chat-send-persist-measure.ts!",
+  "scripts/perf/chat-send-integrity-preload.mjs!",
+  "scripts/perf/agent-db-verification-restart.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",

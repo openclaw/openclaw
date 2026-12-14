@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { realpathSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -9,19 +10,26 @@ import { parseArgs } from "node:util";
 import type { SessionPendingInputAuthorityFacts } from "../../src/config/sessions/session-pending-input-authority.js";
 import type { SessionMutationAuthorization } from "../../src/gateway/server-methods/types.js";
 import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { nowMs, prepareOverlap, quantiles, runPair } from "./chat-send-persist-overlap.ts";
 
 const { values } = parseArgs({
   options: {
     "state-dir": { type: "string" },
-    iterations: { type: "string", default: "2000" },
+    iterations: { type: "string" },
+    arm: { type: "string" },
+    cold: { type: "boolean", default: false },
     sessions: { type: "string", default: "10000" },
     mode: { type: "string", default: "timing" },
     writers: { type: "string", default: "4" },
   },
 });
 assert(values["state-dir"], "--state-dir must name a new synthetic directory");
-assert(values.mode === "timing" || values.mode === "allocation");
-const iterations = Number(values.iterations),
+const paired = values.mode === "overlap";
+assert(paired || values.mode === "timing" || values.mode === "allocation");
+assert(!paired || process.platform === "linux", "Overlap mode requires Linux");
+assert(paired || (!values.cold && !values.arm));
+assert(values.arm === undefined || values.arm === "control" || values.arm === "verification");
+const iterations = Number(values.iterations ?? (paired ? 100 : 2000)),
   sessions = Number(values.sessions),
   writers = Number(values.writers);
 assert(Number.isSafeInteger(iterations) && iterations > 0);
@@ -30,6 +38,13 @@ assert(Number.isSafeInteger(writers) && writers >= 0 && writers < 16);
 const stateDir = path.resolve(values["state-dir"]);
 await mkdir(path.dirname(stateDir), { recursive: true });
 await mkdir(stateDir);
+if (paired && !values.arm) {
+  writeFileSync(
+    1,
+    JSON.stringify(runPair(stateDir, sessions, iterations, writers, values.cold)) + "\n",
+  );
+  process.exit(0);
+}
 process.env.OPENCLAW_STATE_DIR = stateDir;
 process.env.OPENCLAW_HOME = stateDir;
 const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
@@ -65,6 +80,9 @@ const cfg = {
 };
 setRuntimeConfigSnapshot(cfg);
 const database = openOpenClawAgentDatabase({ agentId: "main" });
+if (paired) {
+  assert(realpathSync(database.path).startsWith(realpathSync(stateDir) + path.sep));
+}
 const scope = (index: number) => ({
   agentId: "main",
   storePath: database.path,
@@ -78,6 +96,7 @@ runOpenClawAgentWriteTransaction(
         sessionId: scope(index).sessionId,
         updatedAt: 1,
         status: index < 32 ? undefined : "done",
+        ...(paired && index >= 32 ? { label: "Synthetic history ".repeat(1024) } : {}),
         skillsSnapshot: { prompt: "Synthetic retained instructions. ".repeat(32), skills: [] },
       });
     }
@@ -135,18 +154,6 @@ const observer = new PerformanceObserver((list) => {
     pauses.push({ kind, duration: entry.duration });
   }
 });
-function quantiles(samples: number[]) {
-  const sorted = samples.toSorted((a, b) => a - b);
-  const p = (fraction: number) => sorted[Math.ceil(sorted.length * fraction) - 1] ?? 0;
-  return {
-    count: sorted.length,
-    p50: p(0.5),
-    p90: p(0.9),
-    p95: p(0.95),
-    p99: p(0.99),
-    max: sorted.at(-1) ?? 0,
-  };
-}
 async function measure() {
   try {
     for (let index = 0; index < 16; index++) {
@@ -206,6 +213,7 @@ async function measure() {
       assert(authority);
       return authority;
     });
+    let overlap: Awaited<ReturnType<typeof prepareOverlap>> | undefined;
     async function run(index: number, measured: boolean) {
       const slot = ((index % 16) + 16) % 16,
         target = scope(slot),
@@ -231,7 +239,9 @@ async function measure() {
           backgroundWrites++;
         }
       });
-      const start = performance.now();
+      const start = overlap ? nowMs() : performance.now();
+      let queueMs = 0,
+        executionMs = 0;
       const stage = () =>
         withSessionInputActor({ phase: "acceptInput", acquire: async () => actors[slot] }, () =>
           stageSessionPendingInput(target, {
@@ -253,7 +263,14 @@ async function measure() {
               const begin = performance.now();
               return () => {
                 const samples = phases.get(name) ?? [];
-                samples.push(durationMs ?? performance.now() - begin);
+                const duration = durationMs ?? performance.now() - begin;
+                samples.push(duration);
+                if (overlap && name === "session.actor.command.queue") {
+                  queueMs += duration;
+                }
+                if (overlap && name === "session.actor.command.execute") {
+                  executionMs += duration;
+                }
                 phases.set(name, samples);
               };
             }, stage)
@@ -261,11 +278,18 @@ async function measure() {
       ).then((receipt) => {
         assert(receipt?.state === "queued");
         if (measured) {
-          latencies.push(performance.now() - start);
+          const end = overlap ? nowMs() : performance.now();
+          latencies.push(end - start);
+          overlap?.admissions.push({ start, end, queueMs, executionMs });
         }
         return receipt;
       });
-      const [receipt] = await Promise.all([staging, ...background]);
+      const [receipt] = await Promise.all([staging, ...background]).catch(
+        async (error: unknown) => {
+          await Promise.allSettled([staging, ...background]);
+          throw error;
+        },
+      );
       receipt.finish("interrupted", "failed");
       await receipt.settled?.();
     }
@@ -275,7 +299,11 @@ async function measure() {
     authorityReads = 0;
     preparedChecks = 0;
     await setImmediate();
-    observer.observe({ entryTypes: ["gc"] });
+    if (paired) {
+      overlap = await prepareOverlap(database.db, database.path, values.cold);
+    } else {
+      observer.observe({ entryTypes: ["gc"] });
+    }
     if (values.mode === "allocation") {
       inspector.connect();
       inspectorConnected = true;
@@ -289,8 +317,36 @@ async function measure() {
     const main = process.threadCpuUsage(),
       total = process.cpuUsage(),
       start = performance.now();
-    for (let index = 0; index < iterations; index++) {
-      await run(index, true);
+    const verification = values.arm === "verification" ? overlap?.verify() : undefined;
+    const admissions = async () => {
+      for (let index = 0; index < iterations; index++) {
+        overlap?.controller.signal.throwIfAborted();
+        await run(index, true);
+      }
+    };
+    const writes = admissions();
+    try {
+      await Promise.all([writes, verification]);
+    } catch (error) {
+      overlap?.controller.abort(error);
+      await Promise.allSettled([writes, verification]);
+      throw error;
+    }
+    if (overlap) {
+      assert(
+        phases.has("session.actor.command.queue") && phases.has("session.actor.command.execute"),
+      );
+      return {
+        ...overlap.finish(),
+        iterations,
+        sessions,
+        writers,
+        backgroundWrites,
+        authorityReads,
+        preparedChecks,
+        load: before.load,
+        elapsedMs: performance.now() - start,
+      };
     }
     const elapsedMs = performance.now() - start,
       mainUsed = process.threadCpuUsage(main),
@@ -347,7 +403,9 @@ async function measure() {
 }
 try {
   const result = await measure();
-  memoryCheckpoints.push(await memoryCheckpoint("afterCleanup"));
+  if (!paired) {
+    memoryCheckpoints.push(await memoryCheckpoint("afterCleanup"));
+  }
   console.log(JSON.stringify(result));
 } finally {
   inspector.disconnect();
