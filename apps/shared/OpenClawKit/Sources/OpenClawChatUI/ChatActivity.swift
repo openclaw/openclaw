@@ -249,8 +249,8 @@ struct ChatActivityPill: Equatable, Identifiable {
     var shimmers = false
     var pullRequestState: ChatPullRequestState?
     var checkMark: ChatActivityCheckRow.Kind?
-    /// A person's initial in place of the leading glyph.
-    var personInitial: String?
+    /// A person's avatar in place of the leading glyph.
+    var person: OpenClawSessionPerson?
 
     /// Notices read as status: no button, nothing to open.
     var isPassive = false
@@ -269,6 +269,8 @@ struct ChatActivityInput {
     var pullRequests: OpenClawSessionPullRequestSnapshot?
     var suggestions: [OpenClawSessionSuggestion] = []
     var canResolveSuggestions = false
+    /// Your own profile, so the pill names your own suggestion as yours.
+    var viewerID: String?
 }
 
 enum ChatActivityRules {
@@ -277,7 +279,10 @@ enum ChatActivityRules {
     static func pills(_ input: ChatActivityInput) -> [ChatActivityPill] {
         var pills: [ChatActivityPill] = []
         if let suggestion = input.suggestions.first {
-            pills.append(self.suggestion(suggestion, opens: input.canResolveSuggestions))
+            pills.append(self.suggestion(
+                suggestion,
+                opens: input.canResolveSuggestions,
+                isYours: input.viewerID != nil && suggestion.author.id == input.viewerID))
         }
         let working = input.children.filter(\.isWorking)
         if !input.approvalPending, !working.isEmpty {
@@ -330,9 +335,14 @@ enum ChatActivityRules {
     }
 
     /// The oldest pending suggestion, with who sent it. It opens the decision only for an owner.
-    static func suggestion(_ suggestion: OpenClawSessionSuggestion, opens: Bool) -> ChatActivityPill {
-        let name = suggestion.author.displayName
-        let label = String(format: String(localized: "%@’s suggestion"), name)
+    static func suggestion(
+        _ suggestion: OpenClawSessionSuggestion,
+        opens: Bool,
+        isYours: Bool = false) -> ChatActivityPill
+    {
+        let label = isYours
+            ? String(localized: "Your suggestion")
+            : String(format: String(localized: "%@’s suggestion"), suggestion.author.displayName)
         let status = String(localized: "Awaiting approval")
         var pill = ChatActivityPill(
             kind: .suggestion(suggestion.id),
@@ -342,7 +352,7 @@ enum ChatActivityRules {
             badge: nil,
             labelTone: .neutral,
             accessibilityLabel: label + ", " + status)
-        pill.personInitial = String(name.prefix(1)).uppercased()
+        pill.person = suggestion.author
         pill.isPassive = !opens
         return pill
     }
