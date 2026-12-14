@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,6 +6,7 @@ import type { OpenClawConfig } from "../src/config/config.js";
 import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.js";
 import { readRemoteModelCatalog } from "../src/model-catalog/remote-store.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../src/state/openclaw-state-schema.js";
+import { createNodeEvalArgs } from "../src/test-utils/node-process.js";
 import {
   withCliHome,
   expectCliError,
@@ -17,12 +17,12 @@ import {
   preloadArgs,
 } from "./cli-json-stdout-contract.test-support.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
+import { runNodeScript } from "./helpers/run-node-script.js";
 
 it("preserves saved credentials when an explicit model agent is rejected", async () => {
   await withCliHome(async (home) => {
     const stateDir = path.join(home, ".openclaw");
     const configPath = path.join(home, "openclaw.json");
-    const agentDir = path.join(stateDir, "agents", "main", "agent");
     const workspace = path.join(home, "workspace");
     const profileId = "openai:manual";
     const fakeKey = `sk-${"synthetic".repeat(4)}`;
@@ -77,8 +77,14 @@ it("preserves saved credentials when an explicit model agent is rejected", async
       `${fakeKey}\n`,
     );
 
-    const { ensureAuthProfileStoreAsync } = await import("openclaw/plugin-sdk/provider-auth");
-    const snapshot = async () => {
+    // CLI writes happen in separate processes; each observation needs fresh auth-store caches.
+    const snapshotSource = `
+      import { createHash } from "node:crypto";
+      import fs from "node:fs";
+      import path from "node:path";
+      import { ensureAuthProfileStoreAsync } from "openclaw/plugin-sdk/provider-auth";
+      const config = JSON.parse(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH, "utf8"));
+      const agentDir = path.join(process.env.OPENCLAW_STATE_DIR, "agents", "main", "agent");
       const store = await ensureAuthProfileStoreAsync(agentDir, {
         config,
         readOnly: true,
@@ -87,11 +93,31 @@ it("preserves saved credentials when an explicit model agent is rejected", async
         externalCliProviderIds: [],
         externalCliProfileIds: [],
       });
-      const profile = store.profiles[profileId];
-      return {
+      const profile = store.profiles["openai:manual"];
+      process.stdout.write(JSON.stringify({
         present: Boolean(profile),
-        keyMatches: profile?.type === "api_key" && profile.key === fakeKey,
+        keyMatches: profile?.type === "api_key" && profile.key === "sk-" + "synthetic".repeat(4),
         digest: profile ? createHash("sha256").update(JSON.stringify(profile)).digest("hex") : null,
+      }));
+    `;
+    const snapshot = async () => {
+      const result = await runNodeScript(
+        createNodeEvalArgs(snapshotSource, { execArgv }),
+        { PATH: process.env.PATH, HOME: home, USERPROFILE: home, ...env },
+        60_000,
+        {
+          cwd: process.cwd(),
+          maxBuffer: 10 * 1024 * 1024,
+          requireProcessTreeExit: process.platform !== "win32",
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(!result.stdout.includes(fakeKey) && !result.stderr.includes(fakeKey)).toBe(true);
+      expect(result.status, result.stderr.replaceAll(fakeKey, "<synthetic-key>")).toBe(0);
+      return JSON.parse(result.stdout) as {
+        present: boolean;
+        keyMatches: boolean;
+        digest: string | null;
       };
     };
     const before = await snapshot();
