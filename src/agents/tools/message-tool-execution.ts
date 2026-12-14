@@ -1,10 +1,15 @@
+import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
   normalizeOptionalStringifiedId,
 } from "@openclaw/normalization-core/string-coerce";
-import { findMarkdownTableRanges } from "../../../packages/markdown-core/src/ir.js";
+import {
+  getInternalToolExecutionPreparer,
+  type InternalToolExecutionPreparer,
+} from "../../../packages/agent-core/src/internal-hooks.js";
+import { markdownToIRWithMeta } from "../../../packages/markdown-core/src/ir.js";
 import { resolveModelResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { isScheduledMessageWriteAction } from "../../channels/plugins/message-action-dispatch.js";
@@ -252,7 +257,7 @@ function* createMessageToolSteps(
         }
       : undefined;
 
-  let boundSend: AnyAgentTool["execute"] | undefined;
+  let boundSend: InternalToolExecutionPreparer | undefined;
   const tool: AnyAgentTool = {
     label: "Message",
     name: "message",
@@ -574,9 +579,23 @@ function* createMessageToolSteps(
                 `Run needs nonempty text up to ${SESSIONS_SEND_DESCRIPTION_MAX_LENGTH} characters. Nothing was posted; shorten the request or omit run.`,
               );
             }
-            if (message !== message.trim() || findMarkdownTableRanges(message).length) {
+            const { ir, hasTables } = markdownToIRWithMeta(message, {
+              enableSpoilers: true,
+              enableHtmlUnderline: true,
+              linkify: false,
+              autolink: false,
+              tableMode: "block",
+            });
+            if (
+              message !== message.trim() ||
+              message.includes("||") ||
+              hasTables ||
+              ir.text !== message ||
+              ir.styles.length ||
+              ir.links.length
+            ) {
               throw new Error(
-                "Run needs plain text without tables or surrounding whitespace. Nothing was posted; use plain text or omit run.",
+                "Run needs plain text without tables, spoilers, markup or surrounding whitespace. Nothing was posted; use plain text or omit run.",
               );
             }
           },
@@ -953,20 +972,28 @@ function* createMessageToolSteps(
               (result.accountId ?? accountId) === runTarget.accountId
             ) {
               try {
-                const sent = await sessionsSend(
-                  toolCallId + ":run",
-                  {
-                    sessionKey: runTarget.sessionKey,
-                    message,
-                    timeoutSeconds: 0,
-                  },
+                const expected = { sessionKey: runTarget.sessionKey, message, timeoutSeconds: 0 };
+                const prepared = await sessionsSend({
+                  toolCallId: toolCallId + ":run",
+                  args: { ...expected },
                   signal,
-                );
-                const status = readToolResultStatus(sent);
-                session =
-                  status === "blocked" || status === "forbidden"
-                    ? "not_started"
-                    : (status ?? "unknown");
+                });
+                try {
+                  if (prepared.kind === "immediate") {
+                    if (prepared.outcome.kind === "error") {
+                      throw prepared.outcome.error;
+                    }
+                  } else if (isDeepStrictEqual(prepared.args, expected)) {
+                    Object.freeze(prepared.args);
+                    const status = readToolResultStatus(await prepared.execute());
+                    session =
+                      status === "blocked" || status === "forbidden"
+                        ? "not_started"
+                        : (status ?? "unknown");
+                  }
+                } finally {
+                  prepared.dispose();
+                }
               } catch (error) {
                 session =
                   getBeforeToolCallFailureDisposition(error) === "blocked"
@@ -1013,7 +1040,7 @@ function* createMessageToolSteps(
       const candidate = callable.get("sessions_send");
       boundSend =
         candidate && isExecutable(candidate) && isToolWrappedWithBeforeToolCallHook(candidate)
-          ? candidate.execute
+          ? getInternalToolExecutionPreparer(candidate)
           : undefined;
       if (
         !options?.scheduledToolPolicy &&
