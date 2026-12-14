@@ -39,6 +39,7 @@ export class AcpTranslatorDisconnects {
       options?: { recordDisconnectNotice?: boolean },
     ) => Promise<void>,
     private readonly restoreSubscription: (pending: AcpPendingPrompt) => Promise<void> | undefined,
+    private readonly followSteerTarget: (pending: AcpPendingPrompt, runId: string) => void,
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -207,6 +208,11 @@ export class AcpTranslatorDisconnects {
         continue;
       }
       if (this.disconnectGeneration !== observedDisconnectGeneration) {
+        continue;
+      }
+      if (result && currentPending.replyRunId) {
+        currentPending.disconnectContext = undefined;
+        this.followSteerTarget(currentPending, currentPending.replyRunId);
         continue;
       }
       if (subscriptionError) {

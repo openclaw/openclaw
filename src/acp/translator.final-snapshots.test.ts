@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { expectOversizedPromptRejected } from "./translator.bridge-test-helpers.js";
 import {
@@ -108,56 +108,64 @@ describe("acp final chat snapshots", () => {
     ).toEqual(["BRA", "VO"]);
   });
 
-  it.each([
-    ["still running", false],
-    ["already finished", true],
-  ])(
-    "delivers the consuming run's reply to a steered follow-up when it is %s",
-    async (_label, finishedBeforeHandoff) => {
-      const messages: Record<string, unknown>[] = [];
-      let consumingStatus = finishedBeforeHandoff ? "ok" : "timeout";
-      const { chat, active, sessionUpdate } = createPromptScenario({
-        request: (method, params) =>
-          method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY
-            ? { sessionId: "session-id", messages }
-            : method === "agent.wait" && params?.runId === "run-a"
-              ? { status: consumingStatus }
-              : {},
-      });
-      const { result, runId, settlement } = await active();
-      const answer = (text: string) => ({
-        role: "assistant",
-        content: [{ type: "text", text }],
-        __openclaw: { runId: "run-a" },
-      });
-      messages.push(answer("Pre-steer answer"), {
-        role: "user",
-        content: "hello",
-        __openclaw: { idempotencyKey: `${runId}:user`, steerTargetRunId: "run-a" },
-      });
-      if (finishedBeforeHandoff) {
-        messages.push(answer("Steered answer"));
-      }
-      await chat(runId);
-      if (!finishedBeforeHandoff) {
-        await nextEventLoopTurn();
-        expect(settlement).not.toHaveBeenCalled();
-        messages.push(answer("Steered answer"));
-        consumingStatus = "ok";
-        await chat("run-a", { message: { content: [{ type: "text", text: "ignored" }] } });
-      }
-      await expect(result).resolves.toEqual({ stopReason: "end_turn" });
-      expect(
-        sessionUpdate.mock.calls.flatMap(([{ update }]) =>
-          update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
-            ? [update.content.text]
-            : [],
-        ),
-      ).toEqual(["Steered answer"]);
-    },
-  );
+  const steeredUserRow = (runId: string, steerTargetRunId = "run-a") => ({
+    role: "user",
+    content: "hello",
+    __openclaw: { idempotencyKey: `${runId}:user`, steerTargetRunId },
+  });
+  const consumingAnswer = (text: string, runId = "run-a") => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    __openclaw: { runId },
+  });
+  const textChunks = (sessionUpdate: ReturnType<typeof createPromptScenario>["sessionUpdate"]) =>
+    sessionUpdate.mock.calls.flatMap(([{ sessionId, update }]) =>
+      update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+        ? [`${sessionId}:${update.content.text}`]
+        : [],
+    );
 
-  it("waits briefly for an ended consuming run to publish its reply", async () => {
+  it("settles a steered follow-up only when the consuming run's wait returns", async () => {
+    const messages: Record<string, unknown>[] = [];
+    const consumingWait = createDeferred<Record<string, unknown>>();
+    const { chat, active, sessionUpdate } = createPromptScenario({
+      request: (method, params) =>
+        method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY
+          ? { sessionId: "session-id", messages }
+          : method === "agent.wait" && params?.runId === "run-a"
+            ? consumingWait.promise
+            : {},
+    });
+    const { result, runId, settlement } = await active();
+    messages.push(consumingAnswer("Pre-steer answer"), steeredUserRow(runId));
+    await chat(runId);
+    messages.push(consumingAnswer("Steered answer"));
+    await chat("run-a", { message: { content: [{ type: "text", text: "ignored" }] } });
+    await nextEventLoopTurn();
+    expect(settlement).not.toHaveBeenCalled();
+    consumingWait.resolve({ status: "ok" });
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(sessionUpdate)).toEqual(["session-1:Steered answer"]);
+  });
+
+  it("settles at once when the consuming run already finished", async () => {
+    const messages: Record<string, unknown>[] = [];
+    const { chat, active, sessionUpdate } = createPromptScenario({
+      request: (method, params) =>
+        method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY
+          ? { sessionId: "session-id", messages }
+          : method === "agent.wait"
+            ? { status: "ok" }
+            : {},
+    });
+    const { result, runId } = await active();
+    messages.push(steeredUserRow(runId), consumingAnswer("Steered answer"));
+    await chat(runId);
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(sessionUpdate)).toEqual(["session-1:Steered answer"]);
+  });
+
+  it("waits again when the consuming run's wait times out before it ends", async () => {
     const messages: Record<string, unknown>[] = [];
     let waits = 0;
     const { chat, active, sessionUpdate } = createPromptScenario({
@@ -165,120 +173,104 @@ describe("acp final chat snapshots", () => {
         if (method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY) {
           return { sessionId: "session-id", messages };
         }
-        if (method !== "agent.wait" || params?.runId !== "run-a") {
+        if (method !== "agent.wait") {
           return {};
         }
         if (++waits < 3) {
-          return { status: "timeout", endedAt: 1 };
+          return { status: "timeout" };
         }
-        messages.push({
-          role: "assistant",
-          content: [{ type: "text", text: "Steered answer" }],
-          __openclaw: { runId: "run-a" },
-        });
-        return { status: "timeout", endedAt: 1, terminalReply: { disposition: "visible" } };
+        messages.push(consumingAnswer("Steered answer"));
+        return { status: "ok" };
       },
     });
     const { result, runId } = await active();
-    messages.push({
-      role: "user",
-      content: "hello",
-      __openclaw: { idempotencyKey: `${runId}:user`, steerTargetRunId: "run-a" },
-    });
+    messages.push(steeredUserRow(runId));
     await chat(runId);
     await expect(result).resolves.toEqual({ stopReason: "end_turn" });
-    expect(
-      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
-          ? [update.content.text]
-          : [],
-      ),
-    ).toEqual(["Steered answer"]);
+    expect(waits).toBe(3);
+    expect(textChunks(sessionUpdate)).toEqual(["session-1:Steered answer"]);
   });
 
-  it("keeps a steered follow-up registered when the handoff probe fails", async () => {
+  it("resumes waiting for the consuming run after a Gateway reconnect", async () => {
     const messages: Record<string, unknown>[] = [];
-    const { chat, active, sessionUpdate } = createPromptScenario({
+    const waits: ReturnType<typeof createDeferred<Record<string, unknown>>>[] = [];
+    const h = createPromptScenario({
       request: (method, params) => {
         if (method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY) {
           return { sessionId: "session-id", messages };
         }
         if (method === "agent.wait" && params?.runId === "run-a") {
-          throw new Error("agent.wait failed");
+          if (params.timeoutMs === 0) {
+            return { status: "timeout" };
+          }
+          const wait = createDeferred<Record<string, unknown>>();
+          waits.push(wait);
+          return wait.promise;
         }
         return {};
       },
     });
-    const { result, runId, settlement } = await active();
-    messages.push({
-      role: "user",
-      content: "hello",
-      __openclaw: { idempotencyKey: `${runId}:user`, steerTargetRunId: "run-a" },
-    });
-    await chat(runId);
+    const { result, runId, settlement } = await h.active();
+    messages.push(steeredUserRow(runId));
+    await h.chat(runId);
     await nextEventLoopTurn();
+    h.agent.handleGatewayDisconnect("closed");
+    waits[0]?.reject(new Error("gateway closed (1006): closed"));
+    await nextEventLoopTurn();
+    h.agent.handleGatewayReconnect();
+    await vi.waitFor(() => expect(waits).toHaveLength(2));
     expect(settlement).not.toHaveBeenCalled();
-    messages.push({
-      role: "assistant",
-      content: [{ type: "text", text: "Steered answer" }],
-      __openclaw: { runId: "run-a" },
-    });
-    await chat("run-a", { message: { content: [{ type: "text", text: "Steered answer" }] } });
+    messages.push(consumingAnswer("Steered answer"));
+    waits[1]?.resolve({ status: "ok" });
     await expect(result).resolves.toEqual({ stopReason: "end_turn" });
-    expect(
-      sessionUpdate.mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
-          ? [update.content.text]
-          : [],
-      ),
-    ).toEqual(["Steered answer"]);
+    expect(textChunks(h.sessionUpdate)).toEqual(["session-1:Steered answer"]);
   });
 
-  it("settles a steered follow-up from another ACP session on the consuming run's final", async () => {
+  it("cancels a steered follow-up while the consuming run is still active", async () => {
     const messages: Record<string, unknown>[] = [];
+    const h = createPromptScenario({
+      request: (method, params) =>
+        method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY
+          ? { sessionId: "session-id", messages }
+          : method === "agent.wait"
+            ? new Promise<never>(() => {})
+            : {},
+    });
+    const { result, runId } = await h.active();
+    messages.push(steeredUserRow(runId));
+    await h.chat(runId);
+    await nextEventLoopTurn();
+    await h.agent.cancel({ sessionId: "session-1" });
+    await expect(result).resolves.toEqual({ stopReason: "cancelled" });
+  });
+
+  it("settles a steered follow-up from another ACP session through its own wait", async () => {
+    const messages: Record<string, unknown>[] = [];
+    const consumingWait = createDeferred<Record<string, unknown>>();
     const { chat, active, sessionUpdate } = createPromptScenario({
       sessions: ["session-1", "session-2"],
       request: (method, params) =>
         method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY
           ? { sessionId: "session-id", messages }
           : method === "agent.wait"
-            ? { status: "timeout" }
+            ? consumingWait.promise
             : {},
     });
     const consuming = await active("session-1");
     const followUp = await active("session-2");
-    messages.push({
-      role: "user",
-      content: "hello",
-      __openclaw: {
-        idempotencyKey: `${followUp.runId}:user`,
-        steerTargetRunId: consuming.runId,
-      },
-    });
+    messages.push(steeredUserRow(followUp.runId, consuming.runId));
     await chat(followUp.runId);
-    await nextEventLoopTurn();
-    expect(followUp.settlement).not.toHaveBeenCalled();
-    messages.push({
-      role: "assistant",
-      content: [{ type: "text", text: "Steered answer" }],
-      __openclaw: { runId: consuming.runId },
-    });
+    messages.push(consumingAnswer("Steered answer", consuming.runId));
     await chat(consuming.runId, {
       message: { content: [{ type: "text", text: "Steered answer" }] },
     });
     await expect(consuming.result).resolves.toEqual({ stopReason: "end_turn" });
+    await nextEventLoopTurn();
+    expect(followUp.settlement).not.toHaveBeenCalled();
+    consumingWait.resolve({ status: "ok" });
     await expect(followUp.result).resolves.toEqual({ stopReason: "end_turn" });
-    expect(
-      sessionUpdate.mock.calls.flatMap(([{ sessionId, update }]) =>
-        update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
-          ? [[sessionId, update.content.text]]
-          : [],
-      ),
-    ).toEqual(
-      expect.arrayContaining([
-        ["session-1", "Steered answer"],
-        ["session-2", "Steered answer"],
-      ]),
+    expect(textChunks(sessionUpdate)).toEqual(
+      expect.arrayContaining(["session-1:Steered answer", "session-2:Steered answer"]),
     );
   });
 });
