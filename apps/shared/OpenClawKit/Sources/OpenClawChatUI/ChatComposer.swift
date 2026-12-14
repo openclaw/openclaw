@@ -120,6 +120,7 @@ struct OpenClawChatComposer: View {
     #if os(iOS)
     /// UIKit owns first responder; its bridge needs stored state, not an unbound SwiftUI FocusState.
     @State var isFocused = false
+    @State private var focusedEditor: UITextView?
     @Environment(\.isEnabled) var interactionEnabled
     @Environment(\.openClawChatComposerPanels) var composerPanels
     @State var showsPermissionsSheet = false
@@ -915,8 +916,9 @@ struct OpenClawChatComposer: View {
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.
                 minHeight: self.composerChrome == .clean ? 0 : self.textMinHeight,
                 maxHeight: self.textMaxHeight,
-                onFocusChange: { focused in
-                    self.isFocused = focused
+                onFocusChange: { editor in
+                    self.focusedEditor = editor
+                    self.isFocused = editor != nil
                 },
                 onHistoryUp: {
                     !self.isSlashPopoverPresented && self.inputModel?.recallPreviousInput(caretOnFirstLine: $0) == true
@@ -1697,6 +1699,12 @@ extension OpenClawChatComposer {
     func sendDraftIfEnabled(queueMode: OpenClawChatQueueMode? = nil) {
         guard self.canSendMessage else { return }
         ChatBehaviorProbe.mark("send")
+        #if os(iOS)
+        self.inputModel?.send(queueMode: queueMode) { [weak editor = self.focusedEditor] in
+            editor?.resignFirstResponder()
+        }
+        #else
         self.inputModel?.send(queueMode: queueMode)
+        #endif
     }
 }

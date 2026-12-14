@@ -22,7 +22,6 @@ import { freezeJsonSnapshot } from "../src/shared/immutable-data.js";
 
 type PluginHookBeforeModelRequestEvent = Parameters<ModelRequestHooks["before_model_request"]>[0];
 
-// Keep the real providers, encoding, hook runner and request policies. Only intercept final I/O.
 const { wire } = vi.hoisted(() => ({ wire: vi.fn<typeof fetch>() }));
 vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (original) => ({
   ...(await original<typeof import("openclaw/plugin-sdk/provider-transport-runtime")>()),
