@@ -85,7 +85,7 @@ Search query.
 Results to return (1-100, subject to Exa search-type limits).
 </ParamField>
 
-<ParamField path="type" type="'auto' | 'lite' | 'deep-lite' | 'deep' | 'fast' | 'instant' | 'deep-reasoning'" default="auto">
+<ParamField path="type" type="'auto' | 'lite' | 'deep-lite' | 'deep' | 'neural' | 'fast' | 'instant' | 'deep-reasoning'" default="auto">
 Search mode.
 </ParamField>
 
@@ -143,8 +143,8 @@ response when available.
 | `deep-lite` | Lightweight research with synthesized results                |
 | `deep`      | Multi-step research with synthesis                           |
 
-Existing requests can still use the legacy modes `fast`, `instant`, and
-`deep-reasoning`.
+OpenClaw still forwards explicit requests for the legacy modes `neural`, `fast`,
+`instant`, and `deep-reasoning` to compatible endpoints.
 
 ## Notes
 
