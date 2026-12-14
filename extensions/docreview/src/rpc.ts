@@ -68,16 +68,16 @@ export function registerDocReviewMethods(
         try {
           respond(true, await run(paramsOf(params)));
         } catch (error) {
+          // The review error code travels to trusted consumers (the Workboard
+          // attachment sync), which must tell "not reviewable" from "failed".
+          const opts =
+            error instanceof DocReviewError
+              ? { details: { docReviewCode: error.code } }
+              : undefined;
           respond(
             false,
             undefined,
-            errorShape(ErrorCodes.INVALID_REQUEST, docReviewErrorMessage(error), {
-              // The review error code travels to trusted consumers (the Workboard
-              // attachment sync), which must tell "not reviewable" from "failed".
-              ...(error instanceof DocReviewError
-                ? { details: { docReviewCode: error.code } }
-                : {}),
-            }),
+            errorShape(ErrorCodes.INVALID_REQUEST, docReviewErrorMessage(error), opts),
           );
         }
       },
