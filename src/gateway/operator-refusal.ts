@@ -37,7 +37,8 @@ const refusalCauses = {
   },
   "session-owner-required": {
     why: "Only a trusted agent can do that when its owner asks directly.",
-    nextStep: "Ask for a child session using normal delegation rules.",
+    nextStep:
+      "If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
