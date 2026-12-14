@@ -10,12 +10,16 @@ final class ChatPluginRecommendationUITests: XCTestCase {
         XCTAssertFalse(app.buttons["chat-plugin-install-ch_notes"].exists)
         XCTAssertFalse(app.buttons["chat-plugin-install-ch_slack"].exists)
         let baseline = next.frame.minY
+        let confirm = app.buttons
+            .matching(NSPredicate(format: "label == 'Install' AND identifier != %@", install.identifier)).firstMatch
         install.tap()
-        app.buttons["Cancel"].tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 3))
         XCTAssertTrue(install.exists)
         install.tap()
-        app.buttons.matching(NSPredicate(format: "label == 'Install' AND identifier != %@", install.identifier))
-            .firstMatch.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
         XCTAssertTrue(app.activityIndicators.firstMatch.waitForExistence(timeout: 2))
         XCTAssertEqual(next.frame.minY, baseline, accuracy: 1)
         let result = app.buttons["chat-plugin-detail-ch_github"]
