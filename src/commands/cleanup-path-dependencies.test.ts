@@ -1,8 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { captureCleanupPath, collectCleanupPathDependencies } from "./cleanup-path-dependencies.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import {
+  captureCleanupPath,
+  collectCleanupPathDependencies,
+  isCleanupEntryInside,
+} from "./cleanup-path-dependencies.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -25,6 +31,211 @@ it("captures an existing entry and its resolved parent", async () => {
 
   expect(captured).toMatchObject({ requested: file, parent: state, entry: file });
   expect(captured.stat?.isFile()).toBe(true);
+});
+
+it("keeps literal hardlink names distinct", async () => {
+  const { state } = await fixture();
+  const first = path.join(state, "first");
+  const second = path.join(state, "second");
+  await fs.writeFile(first, "Shared file contents");
+  await fs.link(first, second);
+
+  expect((await captureCleanupPath(first)).entry).toBe(first);
+  expect((await captureCleanupPath(second)).entry).toBe(second);
+});
+
+it.each([
+  ["leaf", "dev", 1],
+  ["parent", "ino", 1],
+  ["leaf", "ino", 2],
+  ["parent", "dev", 2],
+] as const)("refuses an unknown Windows %s %s at observation %i", async (entry, field, sample) => {
+  const { external } = await fixture();
+  const file = path.join(external, "file");
+  await fs.writeFile(file, "Retained contents");
+  const lstat = fs.lstat;
+  let observations = 0;
+  mockProcessPlatform("win32");
+  vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+    const stat = await lstat(target, options);
+    if (String(target) === (entry === "leaf" ? file : external) && ++observations === sample) {
+      Object.defineProperty(stat, field, { value: 0n });
+    }
+    return stat;
+  });
+
+  await expect(captureCleanupPath(file)).rejects.toMatchObject({
+    cause: expect.objectContaining({ message: "Cleanup path identity could not be verified." }),
+  });
+  observations = 0;
+  await expect(collectCleanupPathDependencies([file])).rejects.toMatchObject({
+    cause: expect.objectContaining({ message: "Cleanup path identity could not be verified." }),
+  });
+});
+
+it("keeps missing leaves and resolves computed parent and root entries", async () => {
+  const { state } = await fixture();
+  const missing = path.join(state, "missing");
+  expect(await captureCleanupPath(missing)).toMatchObject({ entry: missing, stat: undefined });
+  expect((await captureCleanupPath(`${state}${path.sep}..`)).entry).toBe(path.dirname(state));
+  const root = path.parse(state).root;
+  expect((await captureCleanupPath(root)).entry).toBe(root);
+});
+
+it("records the actual case-equivalent link entry without following its leaf", async (context) => {
+  const { state, external } = await fixture();
+  const actual = path.join(state, "Config-Link");
+  const alias = path.join(state, "config-link");
+  try {
+    await fs.symlink(external, actual, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (
+      process.platform === "win32" &&
+      ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")
+    ) {
+      context.skip();
+      return;
+    }
+    throw error;
+  }
+  const existing = await fs.lstat(actual, { bigint: true });
+  const folded = await fs.lstat(alias, { bigint: true }).catch((error: unknown) => {
+    if (hasNodeErrorCode(error, "ENOENT")) return undefined;
+    throw error;
+  });
+  if (!folded || existing.dev !== folded.dev || existing.ino !== folded.ino) {
+    context.skip();
+    return;
+  }
+
+  const captured = await captureCleanupPath(alias);
+
+  expect(captured.requested).toBe(alias);
+  expect(captured.entry).toBe(actual);
+  expect(captured.stat?.isSymbolicLink()).toBe(true);
+});
+
+it("refuses ambiguous case-equivalent hardlink identities", async (context) => {
+  const { external } = await fixture();
+  const actual = path.join(external, "Config-File");
+  const alias = path.join(external, "config-file");
+  await fs.writeFile(actual, "Shared file contents");
+  const folded = await fs.lstat(alias, { bigint: true }).catch((error: unknown) => {
+    if (hasNodeErrorCode(error, "ENOENT")) return undefined;
+    throw error;
+  });
+  if (!folded) {
+    context.skip();
+    return;
+  }
+  await fs.link(actual, path.join(external, "other-hardlink"));
+
+  await expect(captureCleanupPath(alias)).rejects.toMatchObject({
+    message: expect.stringContaining("Use the exact on-disk entry spelling"),
+    cause: expect.objectContaining({ message: "Cleanup path has no unambiguous directory entry." }),
+  });
+  await expect(collectCleanupPathDependencies([alias])).rejects.toMatchObject({
+    cause: expect.objectContaining({ message: "Cleanup path has no unambiguous directory entry." }),
+  });
+});
+
+it("keeps distinct literal case names out of the same link cycle", async (context) => {
+  const { state, external } = await fixture();
+  const upper = path.join(state, "Workspace-A");
+  const lower = path.join(state, "workspace-a");
+  await fs.mkdir(path.join(external, "child"));
+  try {
+    await fs.symlink(external, lower, process.platform === "win32" ? "junction" : "dir");
+    const folded = await fs.lstat(upper, { bigint: true }).catch((error: unknown) => {
+      if (hasNodeErrorCode(error, "ENOENT")) return undefined;
+      throw error;
+    });
+    if (folded) {
+      context.skip();
+      return;
+    }
+    await fs.symlink(
+      path.join(lower, "child"),
+      upper,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+  } catch (error) {
+    if (
+      process.platform === "win32" &&
+      ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")
+    ) {
+      context.skip();
+      return;
+    }
+    throw error;
+  }
+
+  const captured = await collectCleanupPathDependencies([upper]);
+
+  expect(captured.inputs[0]?.resolution).toEqual({
+    kind: "resolved",
+    path: path.join(external, "child"),
+  });
+  expect(captured.inputs[0]?.links.map((link) => link.entry)).toEqual(
+    expect.arrayContaining([upper, lower]),
+  );
+  expect(captured.inputs[0]?.links.every((link) => !link.cycle)).toBe(true);
+  expect(isCleanupEntryInside(upper, lower)).toBe(false);
+  expect(isCleanupEntryInside(lower, upper)).toBe(false);
+  expect(isCleanupEntryInside(lower, path.join(lower, "child"))).toBe(true);
+  expect(isCleanupEntryInside(lower, `${lower}-sibling`)).toBe(false);
+});
+
+it("refuses a leaf replacement during directory-entry lookup", async () => {
+  const { state } = await fixture();
+  const file = path.join(state, "file");
+  const retired = path.join(state, "retired");
+  await fs.writeFile(file, "Original contents");
+  const lstat = fs.lstat;
+  let replaced = false;
+  vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+    const result = await lstat(target, options);
+    if (String(target) === file && !replaced) {
+      replaced = true;
+      await fs.rename(file, retired);
+      await fs.writeFile(file, "Replacement contents");
+    }
+    return result;
+  });
+
+  await expect(captureCleanupPath(file)).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: "Cleanup path changed while resolving its directory entry.",
+    }),
+  });
+  await expect(fs.readFile(file, "utf8")).resolves.toBe("Replacement contents");
+  await expect(fs.readFile(retired, "utf8")).resolves.toBe("Original contents");
+});
+
+it("refuses a parent replacement even when a hardlink keeps the leaf identity", async () => {
+  const { state } = await fixture();
+  const file = path.join(state, "file");
+  const retired = `${state}-retired`;
+  await fs.writeFile(file, "Retained leaf contents");
+  const lstat = fs.lstat;
+  let replaced = false;
+  vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+    const result = await lstat(target, options);
+    if (String(target) === state && !replaced) {
+      replaced = true;
+      await fs.rename(state, retired);
+      await fs.mkdir(state);
+      await fs.link(path.join(retired, "file"), file);
+    }
+    return result;
+  });
+
+  await expect(captureCleanupPath(file)).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: "Cleanup path changed while resolving its directory entry.",
+    }),
+  });
+  await expect(fs.readFile(file, "utf8")).resolves.toBe("Retained leaf contents");
 });
 
 it.skipIf(process.platform === "win32")(

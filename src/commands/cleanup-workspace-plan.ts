@@ -1,5 +1,4 @@
 import path from "node:path";
-import { isPathInside } from "@openclaw/fs-safe/path";
 import { listAgentIds, resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { listSqliteTargetCandidatePathsForSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
@@ -15,6 +14,7 @@ import { shortenHomeInString } from "../utils.js";
 import {
   captureCleanupPath,
   collectCleanupPathDependencies,
+  isCleanupEntryInside,
   type CleanupPathEntry,
 } from "./cleanup-path-dependencies.js";
 
@@ -30,7 +30,7 @@ async function resolvePath(target: string): Promise<string> {
   const resolved = await realpathViaExistingPrefix(target);
   if (!resolved) {
     throw new Error(
-      `Cannot verify ${shortenHomeInString(target)} before workspace removal. Restore access or repair its links, then retry.`,
+      `Cannot verify ${shortenHomeInString(target)} before workspace removal. Use the exact on-disk entry spelling, restore access or repair its links, then retry.`,
     );
   }
   return resolved;
@@ -42,7 +42,7 @@ type WorkspaceMetadata = CleanupPathEntry & { removalEntry: string } & (
   );
 
 function sameEntry(left: string, right: string): boolean {
-  return isPathInside(left, right) && isPathInside(right, left);
+  return left === right;
 }
 
 async function assertPathCurrent(previous: CleanupPathEntry, retained = false): Promise<void> {
@@ -129,7 +129,7 @@ export async function prepareWorkspaceRemoval(
   for (const [index, input] of dependencies.inputs.entries()) {
     if (input.unresolved.length || input.resolution.kind !== "resolved") {
       throw new Error(
-        `Cannot verify ${shortenHomeInString(input.requested)} before workspace removal. Restore access or repair its links, then retry.`,
+        `Cannot verify ${shortenHomeInString(input.requested)} before workspace removal. Use the exact on-disk entry spelling, restore access or repair its links, then retry.`,
       );
     }
     const identity = input.entries.find((entry) => entry.requested === input.requested)!;
@@ -157,10 +157,10 @@ export async function prepareWorkspaceRemoval(
   );
   for (const workspace of workspaces) {
     const containsRetained = [...protectedEntries].some((target) =>
-      isPathInside(workspace.entry, target),
+      isCleanupEntryInside(workspace.entry, target),
     );
     const removesRetainedSubtree = [...protectedSubtrees].some((target) =>
-      isPathInside(target, workspace.entry),
+      isCleanupEntryInside(target, workspace.entry),
     );
     if (containsRetained || removesRetainedSubtree) {
       throw new Error(
@@ -181,7 +181,7 @@ export async function prepareWorkspaceRemoval(
           ((sameEntry(other.entry, workspace.entry) && otherIndex < index) ||
             (!sameEntry(other.entry, workspace.entry) &&
               other.stat?.isDirectory() &&
-              isPathInside(other.entry, workspace.entry))),
+              isCleanupEntryInside(other.entry, workspace.entry))),
       ),
   );
   // Alias retirement follows its unlink independently of target removal, which
@@ -194,14 +194,14 @@ export async function prepareWorkspaceRemoval(
         (candidate) =>
           !candidate.stat?.isSymbolicLink() &&
           (candidate.entry === target ||
-            (candidate.stat?.isDirectory() && isPathInside(candidate.entry, target))),
+            (candidate.stat?.isDirectory() && isCleanupEntryInside(candidate.entry, target))),
       );
     const owners: WorkspaceMetadata[] = [];
     if (workspace.stat?.isSymbolicLink()) {
       const aliasRemoval = removals.find(
         (candidate) =>
           sameEntry(candidate.entry, workspace.entry) ||
-          (candidate.stat?.isDirectory() && isPathInside(candidate.entry, workspace.entry)),
+          (candidate.stat?.isDirectory() && isCleanupEntryInside(candidate.entry, workspace.entry)),
       );
       if (!aliasRemoval) {
         throw new Error("Selected workspace alias has no filesystem removal owner.");
@@ -222,7 +222,10 @@ export async function prepareWorkspaceRemoval(
           continue;
         }
         const target = await resolvePath(workspace.requested);
-        if (!isPathInside(target, workspace.target) || !isPathInside(workspace.target, target)) {
+        if (
+          !isCleanupEntryInside(target, workspace.target) ||
+          !isCleanupEntryInside(workspace.target, target)
+        ) {
           throw new Error(
             `Workspace metadata path changed: ${shortenHomeInString(workspace.requested)}. Retry after other filesystem operations finish.`,
           );
@@ -234,7 +237,8 @@ export async function prepareWorkspaceRemoval(
         ? workspaces.filter(
             (candidate) =>
               candidate.entry === workspace.entry ||
-              (workspace.stat?.isDirectory() && isPathInside(workspace.entry, candidate.entry)),
+              (workspace.stat?.isDirectory() &&
+                isCleanupEntryInside(workspace.entry, candidate.entry)),
           )
         : workspaces;
       for (const identity of retainedIdentities.values()) {

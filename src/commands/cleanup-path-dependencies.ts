@@ -1,7 +1,6 @@
 import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
 import { isMissingPathError } from "../infra/errors.js";
 import { canonicalizeForContainment, type ContainmentPath } from "../infra/path-containment.js";
 import { shortenHomeInString } from "../utils.js";
@@ -12,6 +11,15 @@ export type CleanupPathEntry = {
   entry: string;
   stat?: BigIntStats;
 };
+
+// Inputs must be captured directory entries. Folding their spelling would
+// conflate distinct entries on case-sensitive Windows volumes.
+export function isCleanupEntryInside(parent: string, target: string): boolean {
+  return (
+    parent === target ||
+    target.startsWith(parent.endsWith(path.sep) ? parent : `${parent}${path.sep}`)
+  );
+}
 
 type CleanupPathLink = {
   requested: string;
@@ -34,8 +42,73 @@ export type CleanupPathUnresolved = UnresolvedPath & {
   via?: CleanupPathLink;
 };
 
-function linkEntryKey(entry: string): string {
-  return process.platform === "win32" ? normalizeWindowsPathForComparison(entry) : entry;
+class CleanupPathIdentityError extends Error {}
+
+function verificationMessage(target: string): string {
+  return `Cannot verify ${shortenHomeInString(target)} before cleanup. Use the exact on-disk entry spelling, restore access or repair its links, then retry.`;
+}
+
+function assertKnownIdentity(stat: BigIntStats): void {
+  if (
+    typeof stat.dev !== "bigint" ||
+    typeof stat.ino !== "bigint" ||
+    (process.platform === "win32" && (stat.dev === 0n || stat.ino === 0n))
+  ) {
+    throw new CleanupPathIdentityError("Cleanup path identity could not be verified.");
+  }
+}
+
+function sameEntry(left: BigIntStats, right: BigIntStats): boolean {
+  assertKnownIdentity(left);
+  assertKnownIdentity(right);
+  return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode;
+}
+
+async function captureExistingEntry(entry: string, before: BigIntStats) {
+  assertKnownIdentity(before);
+  const parent = path.dirname(entry);
+  if (parent === entry) {
+    return { parent, entry, stat: before };
+  }
+  const parentBefore = await fs.lstat(parent, { bigint: true });
+  assertKnownIdentity(parentBefore);
+  if (!parentBefore.isDirectory()) {
+    throw new CleanupPathIdentityError("Cleanup path parent is no longer a real directory.");
+  }
+  const names = await fs.readdir(parent);
+  const requestedName = path.basename(entry);
+  let selectedName = requestedName;
+  // Literal spelling wins even when another hardlink shares its identity.
+  // A filesystem alias needs one unambiguous directory entry, not case folding.
+  if (!names.includes(requestedName)) {
+    const matches: string[] = [];
+    for (const name of names) {
+      if (sameEntry(before, await fs.lstat(path.join(parent, name), { bigint: true }))) {
+        matches.push(name);
+        if (matches.length > 1) {
+          break;
+        }
+      }
+    }
+    if (matches.length !== 1) {
+      throw new CleanupPathIdentityError("Cleanup path has no unambiguous directory entry.");
+    }
+    selectedName = matches[0]!;
+  }
+  const selected = path.join(parent, selectedName);
+  const [parentAfter, originalAfter, selectedAfter] = await Promise.all([
+    fs.lstat(parent, { bigint: true }),
+    fs.lstat(entry, { bigint: true }),
+    selected === entry ? Promise.resolve(before) : fs.lstat(selected, { bigint: true }),
+  ]);
+  if (
+    !sameEntry(parentBefore, parentAfter) ||
+    !sameEntry(before, originalAfter) ||
+    !sameEntry(before, selectedAfter)
+  ) {
+    throw new CleanupPathIdentityError("Cleanup path changed while resolving its directory entry.");
+  }
+  return { parent, entry: selected, stat: originalAfter };
 }
 
 async function inspectPath(
@@ -56,14 +129,20 @@ async function inspectPath(
       }
       throw error;
     });
-    return { kind: "captured", value: { requested, parent: parent.path, entry, stat } };
+    const captured = stat
+      ? await captureExistingEntry(entry, stat)
+      : { parent: path.dirname(entry), entry, stat };
+    return { kind: "captured", value: { requested, ...captured } };
   } catch (error) {
+    if (error instanceof CleanupPathIdentityError) {
+      throw new CleanupPathIdentityError(verificationMessage(requested), { cause: error });
+    }
     return {
       kind: "unresolved",
       value: {
         requested,
         frontier: { kind: "unresolved", reason: "unreadable", prefix: entry },
-        lastResolvedParent: parent.path,
+        lastResolvedParent: path.dirname(entry),
         error,
       },
     };
@@ -74,10 +153,7 @@ export async function captureCleanupPath(target: string): Promise<CleanupPathEnt
   const requested = path.isAbsolute(target) ? target : `${process.cwd()}${path.sep}${target}`;
   const result = await inspectPath(requested);
   if (result.kind === "unresolved") {
-    throw new Error(
-      `Cannot verify ${shortenHomeInString(target)} before cleanup. Restore access or repair its links, then retry.`,
-      { cause: result.value.error },
-    );
+    throw new Error(verificationMessage(target), { cause: result.value.error });
   }
   return result.value;
 }
@@ -137,7 +213,7 @@ export async function collectCleanupPathDependencies(targets: readonly string[])
           const target = path.isAbsolute(rawTarget)
             ? rawTarget
             : `${identity.parent}${path.sep}${rawTarget}`;
-          const linkKey = linkEntryKey(identity.entry);
+          const linkKey = identity.entry;
           const cycleStart = chain.indexOf(linkKey);
           const cycle = cycleStart >= 0;
           if (cycle) {
@@ -172,7 +248,7 @@ export async function collectCleanupPathDependencies(targets: readonly string[])
       }
     }
     for (const link of links) {
-      link.cycle = cyclicLinks.has(linkEntryKey(link.entry));
+      link.cycle = cyclicLinks.has(link.entry);
     }
     inputs.push({
       requested,
