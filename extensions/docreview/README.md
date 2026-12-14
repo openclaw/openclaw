@@ -28,12 +28,18 @@ First slice (PR #79):
 
 Second slice (this change):
 
-- the Control UI page: manifest `uiCapabilities: ["page", "navigation"]`, a tab descriptor
-  and a plugin-served page (`/plugins/docreview`) with the first tool wave (highlight,
+- the Control UI page is **native**: manifest `uiCapabilities: ["page", "navigation"]`, a tab
+  descriptor without `path` (a `path` would advertise a fallback iframe) and a browser entry
+  (`browser/index.ts`) that registers the page and its navigation item and speaks to the
+  Gateway through `host.request` with the documented `docreview.*` methods; the first tool wave (highlight,
   underline, strikethrough, comment, note, text-box), a selection-driven editor surface,
   per-remark triage of agent pre-annotations (accept / reject / edit), the write-back button,
   verdict recording (an accept over open remarks needs the explicit acknowledgement),
-  Markdown/JSON export and the deep link `#/review/<documentId>` (see below);
+  Markdown/JSON export and the deep link `<basePath>/openreview?p.documentId=<documentId>`
+  (see below);
+- the standalone HTTP page (`/plugins/docreview`, `auth: "gateway"`) stays: it renders the same
+  editor and serves the same JSON endpoints, so existing bookmarks keep working independently
+  of the Control UI tab;
 - the document list carries the open-remark count per row, taken from the same status owner
   that feeds the verdict;
 - the speech toggle: `off` | `dictation` (per-mark) | `session` (record, then align), stored on
@@ -53,17 +59,21 @@ Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, a render
 
 ## Deep links
 
-A review is addressed by its document id, and the page makes that address shareable: opening
-a review rewrites the URL to
+A review is addressed by its document id. The native Control UI page takes its document from
+its page props, so a link hands over the id as `p.*`:
 
 ```text
-/plugins/docreview#/review/<documentId>
+<basePath>/openreview?p.documentId=<documentId>
 ```
 
-so the link can be bookmarked or handed on as-is. The query forms stay valid:
-`?documentId=<documentId>` keeps working (chat ingress and the agent tool link documents this
-way), `?review=<documentId>` is accepted as an alias, and a `#/review/<id>` hash wins over the
-query parameter. Back and forward move between the opened reviews.
+`<basePath>` is the configured Control UI base path (empty by default), so chat ingress, the
+`docreview_ingest` agent tool and the Workboard review request all produce this form. Links a
+caller names explicitly, and links already stored on a Workboard card, are never rewritten.
+
+The standalone page keeps its older addresses, which stay valid: `/plugins/docreview[/]`,
+`?documentId=<documentId>` (chat ingress and the agent tool used this form), `?review=<documentId>`
+as an alias, and a `#/review/<id>` hash, which wins over the query parameter. The standalone page
+still rewrites its own URL to `#/review/<documentId>` while a review is open.
 
 ## Write-back
 
