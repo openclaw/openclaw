@@ -3675,6 +3675,9 @@ CLI
       if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted incompatible launcher"; exit 1; fi
       cp resident.mjs "$prefix/openclaw-launcher.mjs"
       prepare_stopped_git_gateway node "$PWD/linked"
+      ln -sfn "$prefix/releases/prepared/openclaw" "$prefix/openclaw"
+      if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted stale slot"; fi
+      ln -sfn "$release" "$prefix/openclaw"
       mv "$release/src/update/launcher.ts" saved-launcher.ts
       ln -s "$project/src/update/launcher.ts" "$release/launcher-writer.ts"
       cp linked/src/update/launcher.ts "$release/src/update/launcher.ts"
@@ -3697,6 +3700,9 @@ CLI
       OPENCLAW_PROFILE=other OPENCLAW_STATE_DIR="$HOME/.openclaw" bash -c "$diagnostic" > recovered
       grep -Fxq committed recovered
       mv saved/away saved/node
+      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
+      if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted broken selected launcher"; fi
+      cp resident.mjs "$prefix/openclaw-launcher.mjs"
       prepare_stopped_git_gateway node "$PWD/linked"
       printf '{"pending":false,"attempts":1,"previous":"%s","target":"%s","buildId":"selected-build"}' "$HOME/former-package" "$release" > "$prefix/releases/.trial"
       cp "$prefix/releases/.trial" saved-trial
@@ -3765,6 +3771,7 @@ CLI
       test ! -e prepared
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toMatch(/accepted stale slot|accepted broken selected launcher/);
     expect(result.stdout).not.toMatch(/sibling changed saved selection|ambiguous owner accepted/);
     expect(result.stdout).not.toMatch(/accepted inconclusive rebuilt status|unsafe recovery/);
     expect(result.stdout).not.toMatch(/accepted nested-only release|accepted missing entry/);
