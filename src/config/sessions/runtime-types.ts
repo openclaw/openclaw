@@ -10,14 +10,9 @@ export type RecordInboundSessionMetaParams = {
   sessionKey: string;
   storePath: string;
   assertCommitAllowed?: () => void;
-  /** The main DM owner pin kept this session's route; do not project the sender as its origin. */
-  keepDeliveryRoute?: boolean;
 };
 
-export type UpdateSessionLastRouteParams = Omit<
-  RecordInboundSessionMetaParams,
-  "ctx" | "keepDeliveryRoute"
-> & {
+export type UpdateSessionLastRouteParams = Omit<RecordInboundSessionMetaParams, "ctx"> & {
   accountId?: string;
   channel?: string;
   ctx?: MsgContext;

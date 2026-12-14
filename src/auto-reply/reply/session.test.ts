@@ -2669,6 +2669,41 @@ describe("initSessionState main DM owner pin", () => {
       expect(entry?.deliveryContext).toEqual(ownerRoute);
     }
   });
+
+  it("keeps the owner's main route when a non-owner DM rolls the main session over", async () => {
+    const storePath = await makeStorePath("main-dm-owner-pin-rollover-");
+    const sessionKey = "agent:main:main";
+    const ownerRoute = { channel: "slack", to: "user:U1", accountId: "default" };
+    const staleAt = Date.now() - 2 * 60 * 60 * 1000;
+    await writeSessionStoreFast(storePath, {
+      [sessionKey]: {
+        sessionId: "sess-main-dm-owner-pin-old",
+        updatedAt: staleAt,
+        sessionStartedAt: staleAt,
+        lastInteractionAt: staleAt,
+        deliveryContext: ownerRoute,
+      },
+    });
+
+    const result = await initSessionState({
+      cfg: { session: { store: storePath, reset: { mode: "idle", idleMinutes: 1 } } },
+      ctx: {
+        Body: "hello from a paired user",
+        SessionKey: sessionKey,
+        ChatType: "direct",
+        Provider: "slack",
+        OriginatingChannel: "slack",
+        OriginatingTo: "user:U2",
+        To: "user:U2",
+        AccountId: "default",
+      },
+      pinnedMainDmRouteSessionKey: sessionKey,
+    });
+    expect(result.isNewSession).toBe(true);
+    for (const entry of [result.sessionEntry, readSessionStoreFast(storePath)[sessionKey]]) {
+      expect(entry?.deliveryContext).toEqual(ownerRoute);
+    }
+  });
 });
 
 describe("initSessionState dmScope delivery migration", () => {

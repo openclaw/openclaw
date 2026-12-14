@@ -34,15 +34,17 @@ export async function recordInboundSession(
   const update = params.updateLastRoute;
   const pinnedSessionKey = resolvePinnedMainDmRouteSessionKey(update);
   const runtime = await loadInboundSessionRuntime();
-  const write = runtime.recordInboundSessionMeta({
-    storePath,
-    sessionKey: canonicalSessionKey,
-    ctx,
-    groupResolution,
-    createIfMissing,
-    assertCommitAllowed: params.assertAuthority,
-    keepDeliveryRoute: pinnedSessionKey === canonicalSessionKey,
-  });
+  const write = runtime.recordInboundSessionMeta(
+    {
+      storePath,
+      sessionKey: canonicalSessionKey,
+      ctx,
+      groupResolution,
+      createIfMissing,
+      assertCommitAllowed: params.assertAuthority,
+    },
+    { keepDeliveryRoute: pinnedSessionKey === canonicalSessionKey },
+  );
   const metaTask = write.catch(async (err: unknown) => {
     try {
       await Promise.resolve(params.onRecordError(err));

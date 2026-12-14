@@ -532,10 +532,12 @@ async function initSessionStateAttemptLocked(
     : baseEntry?.usageFamilySessionIds;
   const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
-  let deliveryContext = deliveryContextFromSession(baseEntry);
-  const baseDeliveryOrigin = sessionDeliveryOrigin(baseEntry);
   const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
   const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
+  // The pinned owner's route outlives a session rollover; the old transcript does not.
+  const deliverySource = pinnedMainDmRoute ? (baseEntry ?? entry) : baseEntry;
+  let deliveryContext = deliveryContextFromSession(deliverySource);
+  const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
   if (!keepDeliveryRoute) {
     const { channel, to } = resolveSessionDeliveryRoute({
       originatingChannelRaw,
@@ -566,7 +568,7 @@ async function initSessionStateAttemptLocked(
     isSystemEvent && !isThread
       ? withoutThreadDelivery(baseEntry)
       : normalizeSessionDeliveryState({
-          route: keepDeliveryRoute ? sessionDeliveryRoute(baseEntry) : undefined,
+          route: keepDeliveryRoute ? sessionDeliveryRoute(deliverySource) : undefined,
           context: deliveryContext,
           origin: baseDeliveryOrigin,
         });
