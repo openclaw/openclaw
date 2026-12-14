@@ -45,6 +45,12 @@ function formatReplyCaption(body: string, media: WhatsAppReplyContext["media"]) 
   return [body, formatMediaPlaceholderText(media ? [media] : [])].filter(Boolean).join("\n");
 }
 
+const FORWARDED_HISTORY_MARKER = "[Forwarded message, original sender unknown]";
+
+export function renderGroupHistoryBody(entry: GroupHistoryEntry): string {
+  return entry.forwarded ? `${FORWARDED_HISTORY_MARKER}\n${entry.body}` : entry.body;
+}
+
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
@@ -140,7 +146,7 @@ export function groupHistoryScope(
           entry.timestamp = source.timestamp;
           delete entry.media;
         }
-        return source.body;
+        return renderGroupHistoryBody(source);
       };
     },
   };

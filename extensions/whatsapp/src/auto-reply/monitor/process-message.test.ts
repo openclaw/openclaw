@@ -382,7 +382,7 @@ describe("processMessage inbound context", () => {
     expect(groupHistories.get(historyKey)).toEqual([later]);
   });
 
-  it("marks a forwarded note in pending group history without marking the mention", async () => {
+  it("marks a forwarded note in the prompt text and in the history the model receives", async () => {
     const forwardedNote = {
       sender: "Alice (+15550002222)",
       body: "I sell custom jewellery",
@@ -392,13 +392,31 @@ describe("processMessage inbound context", () => {
       senderJid: "15550002222@s.whatsapp.net",
     };
     const groupHistories = new Map([["whatsapp:default:group:123@g.us", [forwardedNote]]]);
-    await callProcessMessage({ groupHistories, msg: makeBaseMsg({ body: "@bot summarize" }) });
+    let inboundHistoryBody: string | undefined;
+    let refreshedBody: string | undefined;
+    await callProcessMessage({
+      groupHistories,
+      msg: makeBaseMsg({ body: "@bot summarize" }),
+      dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+        inboundHistoryBody = ctx.InboundHistory?.[0]?.body;
+        const entry = ctx.InboundHistory?.[0];
+        refreshedBody = entry
+          ? replyOptions?.pendingGroupHistory?.retainQueuedRows?.(
+              () => ctx.InboundHistory ?? [],
+              new AbortController().signal,
+            )(entry)
+          : undefined;
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      },
+    });
 
+    const marked = "[Forwarded message, original sender unknown]\nI sell custom jewellery";
     const combinedBody = prepareContext.mock.calls[0]?.[0].combinedBody as string;
-    expect(combinedBody).toContain(
-      "[Forwarded message, original sender unknown]\nI sell custom jewellery",
-    );
+    expect(combinedBody).toContain(marked);
     expect(combinedBody.split("[Forwarded message").length).toBe(2);
+    expect(inboundHistoryBody).toBe(marked);
+    expect(refreshedBody).toBe(marked);
+    expect(forwardedNote.body).toBe("I sell custom jewellery");
   });
 
   it("keeps a failed turn's history without replaying it to an overlapping mention", async () => {
