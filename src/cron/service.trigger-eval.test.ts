@@ -553,7 +553,7 @@ describe("cron trigger evaluation", () => {
     } as const;
     const pending = await pendingWatcher(
       { schedule: { kind: "every", everyMs: 30_000 } },
-      source === "renew" ? { operatorSource } : undefined,
+      source === "renew" ? { operatorSource, directGatewayCapture: true } : undefined,
     );
     const schedule = { kind: "every", everyMs: 45_000 } as const;
     const labels = { displayName: "Build ready", description: "Notify once" };
@@ -665,9 +665,10 @@ describe("cron trigger evaluation", () => {
     { client: "cli", profile: "other", schedule: editedCron, armed: true },
     { client: "cli", profile: "other", schedule: undefined, armed: true },
     { client: "inherited", profile: "owner", schedule: editedCron, armed: true },
+    { client: "inherited to direct", profile: "owner", schedule: editedCron, armed: true },
     { client: "participant", profile: "owner", schedule: editedCron, armed: true },
   ])("saves across clients %j", async ({ client, profile, schedule, armed }) => {
-    const direct = client === "cli" || client === "browser";
+    const direct = client === "cli" || client === "browser" || client === "inherited to direct";
     const snapshot =
       client === "participant"
         ? createParticipationTestAuthority({
@@ -685,7 +686,10 @@ describe("cron trigger evaluation", () => {
       sourceRunId: "create",
       snapshot,
     } as const;
-    const pending = await pendingWatcher({ schedule: originalCron }, { operatorSource });
+    const pending = await pendingWatcher(
+      { schedule: originalCron },
+      { operatorSource, directGatewayCapture: client === "inherited to direct" ? undefined : true },
+    );
     const { h, jobId } = pending;
     const current = h.cron.getJob(jobId)!;
     await h.cron.update(jobId, schedule ? { schedule } : { enabled: true }, {

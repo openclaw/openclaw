@@ -49,7 +49,6 @@ export async function persistUpdatedJob(params: {
   state: CronServiceState;
   previousJob: CronStoredJob;
   nextJob: CronStoredJob;
-  directGatewayCapture?: true;
   source: ReturnType<typeof captureCronJobMutationSource>;
   mutationMethod: "cron.add" | "cron.update";
   commitGuard?: () => void;
@@ -148,11 +147,12 @@ export async function persistUpdatedJob(params: {
         const oldSource = previousJob.operatorSource?.source;
         const newSource = committedJob.operatorSource?.source;
         const sameDirectOperator =
-          params.directGatewayCapture &&
+          committedJob.operatorSource?.directGatewayCapture &&
           newSource &&
           isIndependentOperator(newSource) &&
           (oldSource
-            ? isIndependentOperator(oldSource) &&
+            ? previousJob.operatorSource?.directGatewayCapture &&
+              isIndependentOperator(oldSource) &&
               oldSource.snapshot.profileId === newSource.snapshot.profileId &&
               oldSource.agentId === newSource.agentId
             : cadenceEdit);

@@ -487,6 +487,16 @@ export function planCronJobMutation(
         }
       }
     }
+    const sealed = nextJob.operatorSource;
+    if (
+      nextJob.trigger?.once &&
+      sealed?.source.kind === "gateway" &&
+      ((options.directGatewayCapture && sealed.source === options.operatorSource) ||
+        (previousJob?.operatorSource?.directGatewayCapture &&
+          isDeepStrictEqual(sealed.source, previousJob.operatorSource.source)))
+    ) {
+      sealed.directGatewayCapture = true;
+    }
     if (
       nextJob.schedule.kind === "stream" &&
       !nextJob.streamSandbox &&
