@@ -112,7 +112,7 @@ export async function readCommandMemoryCheckpointSessionEntry(params: {
     );
   }
   const { sessionKey, storePath } = params;
-  const sourceMoved = Symbol("source-session-moved");
+  const sourceMoved = new Error("Source session moved");
   try {
     return await withSessionEntryReadOnlyInWorker(
       { agentId: params.agentId, storePath, sessionKey, readConsistency: "latest" },
@@ -144,7 +144,7 @@ export async function readCommandMemoryCheckpointSessionEntry(params: {
           authority.assertCurrent();
           return read.value;
         } finally {
-          authority.release?.();
+          await authority.release?.();
         }
       },
     );

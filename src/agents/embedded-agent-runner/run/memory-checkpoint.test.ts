@@ -59,9 +59,10 @@ describe("buildAttemptMemoryCheckpoint", () => {
     const combined = combineMemoryCheckpointSignal(turn.signal, attempt.signal);
     expect(combined).toBeDefined();
     expect(combined?.aborted).toBe(false);
-    attempt.abort(new Error("attempt timed out"));
+    const reason = new Error("attempt timed out");
+    attempt.abort(reason);
     expect(combined?.aborted).toBe(true);
-    expect((combined?.reason as Error).message).toBe("attempt timed out");
+    expect(combined?.reason).toBe(reason);
 
     const turnOnly = new AbortController();
     const combinedTurnOnly = combineMemoryCheckpointSignal(turnOnly.signal, undefined);
