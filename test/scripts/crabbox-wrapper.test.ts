@@ -170,7 +170,7 @@ function writeFakeCrabbox(binDir: string, helpText: string): string {
 import fs from "node:fs";
 let finishing = false;
 for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
-  if (process.env.OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT && signal !== "SIGINT") continue;
+  if (process.env.OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT && !process.env.OPENCLAW_FAKE_CRABBOX_DENY_GROUP && signal !== "SIGINT") continue;
   process.on(signal, () => {
     const artifact = process.env.OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT;
     if (!artifact || finishing) return;
@@ -818,7 +818,7 @@ type WrapperCleanupProof =
       provider?: "blacksmith-testbox" | "aws";
     }
   | { kind: "readiness" }
-  | { kind: "drainInterrupt" }
+  | { kind: "drainInterrupt"; denyGroup?: boolean }
   | { kind: "preparation"; cleanupFails?: boolean }
   | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
@@ -916,6 +916,7 @@ async function runWrapperCleanupProof(
   const failedWriter = outcome === "failed";
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const drainInterrupt = proof.kind === "drainInterrupt";
+  const denyGroup = proof.kind === "drainInterrupt" && proof.denyGroup;
   const cooperative = drainInterrupt || (proof.kind === "signal" && proof.cooperative);
   const scriptRemoval = proof.kind === "removal" && proof.target === "script";
   const preparationCleanupFailure = proof.kind === "preparation" && proof.cleanupFails;
@@ -938,6 +939,20 @@ async function runWrapperCleanupProof(
       // Keep the real TSX entrypoint without transforming the compiled dependency bundle again.
       const compiledWrapperPath = implementationPath.replace(/\.mts$/u, ".compiled.mjs");
       copyBundledScript(compiledWrapperPath);
+      if (denyGroup) {
+        const ownerPath = path.join(
+          path.dirname(compiledWrapperPath),
+          "crabbox-staging-writer-owner.js",
+        );
+        const original = ownerPath + ".mjs";
+        renameSync(ownerPath, original);
+        writeFileSync(
+          ownerPath,
+          `import { installKillGroupSeccompFilter } from ${JSON.stringify(pathToFileURL(require.resolve("@openclaw/proc-safe/test-support")).href)};
+installKillGroupSeccompFilter();
+await import(${JSON.stringify(pathToFileURL(original).href)});`,
+        );
+      }
       writeFileSync(
         implementationPath,
         `import ${JSON.stringify(pathToFileURL(compiledWrapperPath).href)};\n`,
@@ -1095,6 +1110,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
         OPENCLAW_FAKE_CRABBOX_SIGNAL_EXIT: signalExit ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_WRITER_EXIT: failedWriter ? "23" : "0",
         OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT: drainInterrupt ? "1" : "",
+        OPENCLAW_FAKE_CRABBOX_DENY_GROUP: denyGroup ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT: cooperative ? ".crabbox/captures/shutdown.txt" : "",
         OPENCLAW_FAKE_CRABBOX_RUN_STATUS: proof.kind === "removal" ? String(proof.exitCode) : "0",
         ...(proof.kind === "escaped" && (!outcome || interruptedWriter)
@@ -7030,6 +7046,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
           { kind: "escaped" as const, outcome: "late" as const },
           { kind: "escaped" as const, outcome: "late" as const, sameGroup: true },
           { kind: "drainInterrupt" as const },
+          { kind: "drainInterrupt" as const, denyGroup: true },
           { kind: "escaped" as const, outcome: "signalExit" as const },
           { kind: "escaped" as const, outcome: "ownerExit" as const },
           { kind: "escaped" as const, outcome: "failed" as const },
