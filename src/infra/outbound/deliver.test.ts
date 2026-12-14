@@ -1272,7 +1272,21 @@ describe("deliverOutboundPayloads", () => {
     expect(queued.sendPayload).not.toHaveBeenCalled();
     expect(queued.attemptedMedia).toEqual([mediaUrls[0]]);
     expect(queued.sendMedia).toHaveBeenCalledWith(
-      expect.objectContaining({ deliveryQueueId: "mock-queue-id" }),
+      expect.objectContaining({ deliveryQueueId: "mock-queue-id", queuedDelivery: true }),
+    );
+
+    const queuedWithoutReconciliation = install();
+    await expect(
+      deliverMatrix({
+        payloads: [{ text: "caption", mediaUrls }],
+        queuePolicy: "required",
+        requireUnknownSendReconciliation: false,
+      }),
+    ).rejects.toMatchObject({ cause: missing, results: [], sentBeforeError: false });
+    expect(queuedWithoutReconciliation.sendPayload).not.toHaveBeenCalled();
+    expect(queuedWithoutReconciliation.attemptedMedia).toEqual([mediaUrls[0]]);
+    expect(queuedWithoutReconciliation.sendMedia).toHaveBeenCalledWith(
+      expect.objectContaining({ deliveryQueueId: undefined, queuedDelivery: true }),
     );
   });
 

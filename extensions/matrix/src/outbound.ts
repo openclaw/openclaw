@@ -140,6 +140,7 @@ async function sendMatrixOutbound(
     accountId: ctx.accountId ?? undefined,
     audioAsVoice: ctx.audioAsVoice,
     deliveryQueueId: ctx.deliveryQueueId,
+    queuedDelivery: ctx.queuedDelivery,
     deliveryPartIndex: ctx.deliveryPartIndex,
     ...(ctx.deliveryQueueId !== undefined ? { deliveryPartCount: ctx.deliveryPartCount } : {}),
     signal: ctx.signal,
@@ -172,6 +173,7 @@ export const matrixOutbound: ChannelOutboundAdapter = {
     accountId,
     audioAsVoice,
     deliveryQueueId,
+    queuedDelivery,
     signal,
     assertDirectAdapterHandoff,
     onPlatformSendDispatch,
@@ -196,6 +198,7 @@ export const matrixOutbound: ChannelOutboundAdapter = {
       threadId: resolvedThreadId,
       accountId: accountId ?? undefined,
       deliveryQueueId,
+      queuedDelivery,
       signal,
       assertDirectAdapterHandoff,
       onPlatformSendDispatch,
@@ -228,7 +231,7 @@ export const matrixOutbound: ChannelOutboundAdapter = {
       const outcome = await sendMatrixAttachmentSequence({
         text: payloadText,
         mediaUrls: urls,
-        missingAttachmentFallback: deliveryQueueId === undefined,
+        missingAttachmentFallback: deliveryQueueId === undefined && queuedDelivery !== true,
         send: ({ index, text, mediaUrl, missingAttachmentNotice }) =>
           sendPart(text, index, mediaUrl, missingAttachmentNotice),
       });

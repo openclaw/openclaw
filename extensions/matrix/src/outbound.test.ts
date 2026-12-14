@@ -297,6 +297,46 @@ describe("matrixOutbound cfg threading", () => {
     });
   });
 
+  it("keeps queued media without exact reconciliation on raw 404 without a notice", async () => {
+    const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+    mocks.sendMessageMatrix.mockRejectedValueOnce(failure);
+
+    await expect(
+      sendPayload(
+        {
+          text: "caption",
+          mediaUrls: ["https://example.org/missing.pdf", "https://example.org/b.png"],
+        },
+        { accountId: "default", queuedDelivery: true },
+      ),
+    ).rejects.toBe(failure);
+
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledOnce();
+    expect(mockOptions(mocks.sendMessageMatrix, 0)).toMatchObject({
+      mediaUrl: "https://example.org/missing.pdf",
+      deliveryQueueId: undefined,
+      queuedDelivery: true,
+    });
+    expect(mockOptions(mocks.sendMessageMatrix, 0)).not.toHaveProperty("partialDelivery");
+
+    mocks.sendMessageMatrix.mockRejectedValueOnce(failure);
+    await expect(
+      matrixOutbound.sendMedia!({
+        cfg: {},
+        to,
+        text: "caption",
+        mediaUrl: "https://example.org/missing.pdf",
+        accountId: "default",
+        queuedDelivery: true,
+      }),
+    ).rejects.toBe(failure);
+    expect(mockOptions(mocks.sendMessageMatrix, 1)).toMatchObject({
+      mediaUrl: "https://example.org/missing.pdf",
+      deliveryQueueId: undefined,
+      queuedDelivery: true,
+    });
+  });
+
   it("does not notice a deferred missing attachment after an unknown-id result", async () => {
     const failure = new MediaFetchError("http_error", "missing", { status: 404 });
     mocks.sendMessageMatrix.mockRejectedValueOnce(failure).mockResolvedValueOnce({

@@ -110,6 +110,7 @@ export async function sendMessageMatrix(
     partIndex: opts.deliveryPartIndex,
     partCount: opts.deliveryPartCount,
   });
+  const queuedDelivery = opts.queuedDelivery === true || durableIdentity !== null;
   return await withResolvedMatrixSendClient(
     {
       client: opts.client,
@@ -136,7 +137,7 @@ export async function sendMessageMatrix(
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
       let missingAttachment =
-        opts.partialDelivery === "missing-attachment" && !storedPlan && !durableIdentity;
+        opts.partialDelivery === "missing-attachment" && !storedPlan && !queuedDelivery;
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
           cfg,
@@ -177,7 +178,7 @@ export async function sendMessageMatrix(
             mediaReadFile: opts.mediaReadFile,
           }).catch((error: unknown) => {
             if (
-              !durableIdentity &&
+              !queuedDelivery &&
               error instanceof MediaFetchError &&
               error.status === 404 &&
               messageText.trim()
