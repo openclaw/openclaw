@@ -14,6 +14,7 @@ import {
 vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
 vi.mock("node:fs", () => ({ readFileSync: vi.fn(), statfsSync: vi.fn() }));
 vi.mock("node:os", () => ({ freemem: vi.fn() }));
+// mock-isolation: synthetic cgroup fixtures must not read the host memory hierarchy.
 vi.mock("../../scripts/lib/process-memory.mts", () => ({
   hasLinuxMemoryContainment: vi.fn(),
   readProcessCgroupV2Snapshot: vi.fn(),

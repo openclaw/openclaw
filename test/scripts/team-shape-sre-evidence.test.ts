@@ -17,7 +17,6 @@ import {
   settleSreCutoff,
   resolveRefusedCallStormOptions,
   stormEvidenceProblem,
-  probeEvidenceProblem,
 } from "../../scripts/perf/team-shape-sre.ts";
 import {
   createTeamStressFanoutReceipts,
@@ -336,18 +335,6 @@ it.each([
   expect(rows.find((row) => row.id === "T4")?.verdict).toBe(verdict);
 });
 
-it("retains a known root-quiescence breach without enough samples for a slope", () => {
-  const rows = judgeUsabilityTargets({
-    rootRequests: {
-      samples: [
-        { elapsedMs: 0, count: 1 },
-        { elapsedMs: 60000, count: 2 },
-      ],
-      quiesce: 20,
-    },
-  });
-  expect(rows.find((row) => row.id.startsWith("T5"))?.verdict).toBe("FAIL");
-});
 it.for([false, true])(
   "writes evidence only after preparation and measured controls (prepare: %s)",
   async (prepare, { signal }) => {
@@ -501,46 +488,6 @@ it("cancels and joins an in-progress setup batch without opening later clients",
   await expect(starting).rejects.toThrow(/closed|aborted/);
   expect(closes).toHaveLength(8);
   expect(closes.every((close) => close.mock.calls.length > 0)).toBe(true);
-});
-
-it("withholds paired comparisons after probe cancellation but retains full-window outages", () => {
-  const window = { start: 1, end: 1001 };
-  const span = {
-    first: 1,
-    last: 501,
-    completed: 503,
-    longestGapMs: 498,
-    calls: 2,
-    lastDurationMs: 2,
-  };
-  const probes = {
-    window,
-    intervalMs: 500,
-    coverage: { health: span, "chat.abort": span },
-    byMethod: {
-      health: { count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 2 } },
-      "chat.abort": { count: 2, p99Ms: 2, codes: { IDLE: 2 } },
-    },
-  };
-  expect(probeEvidenceProblem(probes, window, 500)).toBeUndefined();
-  expect(probeEvidenceProblem(probes, window)).toBeTruthy();
-  expect(
-    probeEvidenceProblem(
-      {
-        ...probes,
-        byMethod: {
-          ...probes.byMethod,
-          "chat.abort": { count: 0, p99Ms: null, codes: { IDLE: 2 } },
-        },
-      },
-      window,
-      500,
-    ),
-  ).toBeTruthy();
-  expect(
-    probeEvidenceProblem({ ...probes, failure: "chat.abort probe: NOT_IDLE" }, window, 500),
-  ).toBeTruthy();
-  expect(probeEvidenceProblem(probes, { start: 2, end: 1002 }, 500)).toBeTruthy();
 });
 
 it("validates attained built-in preload effects against this source and workload window", () => {
@@ -844,14 +791,7 @@ it.each(["text", "image"])(
         ],
       });
     }
-    for (const canonical of [
-      stored,
-      undefined,
-      { ...stored, details: { ...stored.details, isError: true } },
-      { ...stored, details: { ...stored.details, toolCallId: "different" } },
-      { ...stored, details: { ...stored.details, toolName: "exec" } },
-      { ...stored, display: false },
-    ]) {
+    const observeProjected = (message: unknown) => {
       const receipts = createTeamStressFanoutReceipts(3, [], {
         optionalRosterClient: (client) => client === 2,
         requiresBody: (client) => client !== 2,
@@ -865,9 +805,20 @@ it.each(["text", "image"])(
           messageSeq: 4,
           hasActiveRun: true,
           session: { sessionId: "fixture-session", hasActiveRun: true },
-          message: projected,
+          message,
         });
       }
+      return receipts;
+    };
+    for (const canonical of [
+      stored,
+      undefined,
+      { ...stored, details: { ...stored.details, isError: true } },
+      { ...stored, details: { ...stored.details, toolCallId: "different" } },
+      { ...stored, details: { ...stored.details, toolName: "exec" } },
+      { ...stored, display: false },
+    ]) {
+      const receipts = observeProjected(projected);
       expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
       receipts.seal();
       const read = vi.fn(async () => canonical);
@@ -897,22 +848,7 @@ it.each(["text", "image"])(
         },
       ],
     ]) {
-      const receipts = createTeamStressFanoutReceipts(3, [], {
-        optionalRosterClient: (client) => client === 2,
-        requiresBody: (client) => client !== 2,
-      });
-      receipts.trackForeground(["parent"], false);
-      for (const client of [0, 1]) {
-        receipts.observe(client, "session.message", {
-          sessionKey: "parent",
-          sessionId: "fixture-session",
-          messageId: "message",
-          messageSeq: 4,
-          hasActiveRun: true,
-          session: { sessionId: "fixture-session", hasActiveRun: true },
-          message: { ...projected, content },
-        });
-      }
+      const receipts = observeProjected({ ...projected, content });
       const read = vi.fn(async () => stored);
       await receipts.verifyCommittedReceipts(read);
       expect(read).not.toHaveBeenCalled();

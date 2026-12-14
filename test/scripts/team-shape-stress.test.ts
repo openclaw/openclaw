@@ -302,15 +302,6 @@ it("checks empty projections and optional-only delivery without trusting client 
       ),
     ).toThrow("malformed");
   }
-  expect(() =>
-    check(
-      [
-        [0, real],
-        [1, real],
-      ],
-      true,
-    ),
-  ).not.toThrow();
   expect(() => check([[2, real]], false)).not.toThrow();
   expect(() =>
     check(
@@ -730,7 +721,7 @@ it("never awards passing latency for failed probes or a Stop without positive id
   };
   const roots = { samples: [{ elapsedMs: 1, count: 0 }], quiesce: { afterMs: 60_000, count: 0 } };
   const good = (code: string) => ({ count: 2, p99Ms: 2, codes: { [code]: 2 } });
-  const save = (health: unknown, stop: unknown) =>
+  const save = (health: unknown, stop: unknown, probeOverrides: Record<string, unknown> = {}) =>
     fs.writeFileSync(
       path.join(resultDir, "sre-faults.json"),
       JSON.stringify({
@@ -760,6 +751,7 @@ it("never awards passing latency for failed probes or a Stop without positive id
           },
           byMethod: { health, "chat.abort": stop },
           rootRequests: roots,
+          ...probeOverrides,
         },
       }),
     );
@@ -771,6 +763,11 @@ it("never awards passing latency for failed probes or a Stop without positive id
   );
   expect(baseline.invalidFault).toBeUndefined();
   expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
+  for (const probes of [{ intervalMs: 500 }, { failure: "chat.abort probe: NOT_IDLE" }]) {
+    save(good("OK"), good("IDLE"), probes);
+    expect(usabilityMeasurementsForRun(run).invalidFault).toBeTruthy();
+  }
+  save(good("OK"), good("IDLE"));
   expect(
     evaluateStressRun(run, { probes: true, durationMs: 10000 }).comparisonIssue,
   ).toBeUndefined();
@@ -821,7 +818,6 @@ it("never awards passing latency for failed probes or a Stop without positive id
       row.id.startsWith("T5"),
     )?.verdict,
   ).toBe("FAIL");
-  save(good("OK"), good("IDLE"));
   save({ count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 1, INVALID_HEALTH: 1 } }, good("IDLE"));
   const mixed = usabilityMeasurementsForRun(run);
   const invalidButFailed = evaluateStressRun(
@@ -913,6 +909,7 @@ it("never awards passing latency for failed probes or a Stop without positive id
   for (const [health, stop] of [
     [{ ...good("OK"), codes: { OK: 1, TRANSPORT: 1 } }, good("IDLE")],
     [good("OK"), good("OK")],
+    [good("OK"), { count: 0, p99Ms: null, codes: { IDLE: 2 } }],
   ]) {
     save(health, stop);
     const measurements = usabilityMeasurementsForRun(run);

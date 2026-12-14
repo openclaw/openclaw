@@ -1,40 +1,27 @@
-import { Session } from "node:inspector/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { execNodeEvalSync } from "../../src/test-utils/node-process.js";
 
 const state = vi.hoisted(() => ({
   calls: 0,
   heapLimit: 2 * 1024 ** 3,
-  heapBias: undefined as number | undefined,
-  realHeapUsed: undefined as (() => number) | undefined,
   rejectBoundary: false,
   prepare: undefined as (() => void) | undefined,
   start: undefined as (() => void) | undefined,
   stop: undefined as (() => void) | undefined,
   snapshot: undefined as (() => unknown) | undefined,
 }));
-vi.mock("node:v8", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:v8")>();
-  state.realHeapUsed = () => actual.getHeapStatistics().used_heap_size;
-  return {
-    ...actual,
-    getHeapStatistics: vi.fn(() => {
-      state.calls += 1;
-      return {
-        heap_size_limit: state.heapLimit,
-        used_heap_size:
-          state.heapBias === undefined
-            ? state.calls < 2
-              ? 512 * 1024 ** 2
-              : Math.floor(state.heapLimit * 0.8)
-            : actual.getHeapStatistics().used_heap_size + state.heapBias,
-      };
-    }),
-  };
-});
+vi.mock("node:v8", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:v8")>()),
+  getHeapStatistics: vi.fn(() => ({
+    heap_size_limit: state.heapLimit,
+    used_heap_size: ++state.calls < 2 ? 512 * 1024 ** 2 : Math.floor(state.heapLimit * 0.8),
+  })),
+}));
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
 }));
+// mock-isolation: bounded allocation tests substitute the boundary; native containment has separate integration coverage.
 vi.mock("../../scripts/perf/team-shape-heap-containment.ts", () => ({
   requireDedicatedHeapBoundary: vi.fn(() => {
     expect(state.calls).toBe(0);
@@ -43,6 +30,7 @@ vi.mock("../../scripts/perf/team-shape-heap-containment.ts", () => ({
     }
   }),
 }));
+// mock-isolation: capture preload controls without installing process IPC listeners.
 vi.mock("../../scripts/perf/sre-preload-evidence.mjs", () => ({
   installPreloadEvidence: vi.fn(
     (
@@ -64,7 +52,6 @@ beforeEach(() => {
   vi.resetModules();
   state.calls = 0;
   state.heapLimit = 2 * 1024 ** 3;
-  state.heapBias = undefined;
   state.rejectBoundary = false;
   state.prepare = undefined;
   state.start = undefined;
@@ -96,29 +83,45 @@ it("prepares ballast before measurement and records pressure at both boundaries"
 });
 it.for([32, 48, 64])(
   "retains the requested pressure after GC with %s MiB of real ballast",
-  async (ballastMiB) => {
-    await import("../../scripts/perf/sre-heap-ballast-preload.mjs");
-    const inspector = new Session();
-    inspector.connect();
-    try {
-      await inspector.post("HeapProfiler.enable");
-      await inspector.post("HeapProfiler.collectGarbage");
-      const goal = Math.floor(state.heapLimit * 0.8);
-      state.heapBias = goal - ballastMiB * 1024 ** 2 - state.realHeapUsed!();
-      state.prepare!();
-      await inspector.post("HeapProfiler.collectGarbage");
-      const retained = state.realHeapUsed!() + state.heapBias;
-      expect(retained).toBeGreaterThanOrEqual(goal - 2 * 1024 ** 2);
-      expect(retained).toBeLessThanOrEqual(state.heapLimit - 256 * 1024 ** 2);
-      const chunks = Reflect.get(
-        globalThis,
-        Symbol.for("openclaw.perf.sreHeapBallast"),
-      ) as number[][];
-      expect(chunks.length).toBeGreaterThan(0);
-      expect(chunks.every((chunk) => chunk[0] === 0.5 && chunk.at(-1) === 0.5)).toBe(true);
-    } finally {
-      inspector.disconnect();
-    }
+  { timeout: 20_000 },
+  (ballastMiB) => {
+    execNodeEvalSync(
+      `import assert from "node:assert/strict";
+      import { Session } from "node:inspector/promises";
+      import { mock } from "node:test";
+      import { getHeapStatistics } from "node:v8";
+      assert.equal(process.versions.bun, undefined);
+      const limit = 2 * 1024 ** 3, goal = Math.floor(limit * 0.8);
+      let bias = 0, prepare;
+      mock.module("node:v8", { namedExports: { getHeapStatistics: () => ({
+        heap_size_limit: limit, used_heap_size: getHeapStatistics().used_heap_size + bias,
+      }) }});
+      const boundary = ${JSON.stringify(new URL("../../scripts/perf/team-shape-heap-containment.ts", import.meta.url).href)};
+      mock.module(boundary, { namedExports: { ...await import(boundary), requireDedicatedHeapBoundary() {} }});
+      const evidence = ${JSON.stringify(new URL("../../scripts/perf/sre-preload-evidence.mjs", import.meta.url).href)};
+      mock.module(evidence, { namedExports: { ...await import(evidence), installPreloadEvidence(_mode, _source, _start, _stop, _snapshot, callback) { prepare = callback; } }});
+      await import(${JSON.stringify(new URL("../../scripts/perf/sre-heap-ballast-preload.mjs", import.meta.url).href)});
+      const inspector = new Session();
+      inspector.connect();
+      try {
+        await inspector.post("HeapProfiler.enable");
+        await inspector.post("HeapProfiler.collectGarbage");
+        bias = goal - ${ballastMiB} * 1024 ** 2 - getHeapStatistics().used_heap_size;
+        prepare();
+        await inspector.post("HeapProfiler.collectGarbage");
+        const retained = getHeapStatistics().used_heap_size + bias;
+        assert(retained >= goal - 2 * 1024 ** 2, JSON.stringify({ retained, goal }));
+        assert(retained <= limit - 256 * 1024 ** 2);
+        const chunks = globalThis[Symbol.for("openclaw.perf.sreHeapBallast")];
+        assert(chunks.length > 0);
+        assert(chunks.every(chunk => chunk[0] === 0.5 && chunk.at(-1) === 0.5));
+      } finally { inspector.disconnect(); }`,
+      {
+        execArgv: ["--experimental-test-module-mocks"],
+        imports: [new URL("../../scripts/tsx.mjs", import.meta.url).href],
+        timeout: 15_000,
+      },
+    );
   },
 );
 it("refuses allocation before touching the heap when containment is unverified", async () => {
