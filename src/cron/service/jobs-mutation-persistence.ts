@@ -88,15 +88,15 @@ function resolveWatcherSourceMatch(
     return "replacement";
   }
   const bothDirect = before.directGatewayCapture === true && after.directGatewayCapture === true;
-  const directDelivery = deliveryOnly && after.directGatewayCapture;
+  const directRefresh = !cadenceEdit && after.directGatewayCapture;
   const sameGrant =
-    bothDirect || directDelivery
+    bothDirect || directRefresh
       ? isDeepStrictEqual(watcherGrantSnapshot(before.source), watcherGrantSnapshot(after.source))
       : isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
-  if (sameGrant && (intervalEdit || bothDirect)) {
+  if (sameGrant && (intervalEdit || bothDirect || (directRefresh && !deliveryOnly))) {
     return "same";
   }
-  if (directDelivery && sameGrant && before.source.snapshot.grant) {
+  if (directRefresh && deliveryOnly && sameGrant && before.source.snapshot.grant) {
     return "retry-only";
   }
   return after.directGatewayCapture &&
@@ -266,7 +266,10 @@ export async function persistUpdatedJob(params: {
               ? committedJob.state.runningScheduleChangeId
               : undefined,
           );
-        } else if (deliveryChanged || otherEditor) {
+        } else if (
+          deliveryChanged ||
+          (otherEditor && previousJob.state.runningScheduleChangeId !== undefined)
+        ) {
           noteActiveCronJobNonTimingEdit(nextJob.id, match);
         }
       }

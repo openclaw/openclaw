@@ -622,6 +622,35 @@ describe("cron trigger evaluation", () => {
     return saved;
   }
 
+  it("disarms after an enabled save renews an unmarked watcher", async () => {
+    const pending = await pendingWatcher({}, { operatorSource: gatewaySource });
+    await saveWatcherSource(pending, undefined, {
+      operatorSource: { ...gatewaySource, sourceRunId: "renew" },
+      directGatewayCapture: true,
+    });
+    const saved = await expectWatcherCompletion(pending, false);
+    expect(saved.operatorSource?.source.sourceRunId).toBe("renew");
+  });
+
+  it("disarms after an admin description edit followed by the owner interval edit", async () => {
+    const pending = await pendingWatcher(
+      { schedule: { kind: "every", everyMs: 30_000 } },
+      { operatorSource: gatewaySource, directGatewayCapture: true },
+    );
+    const { h, jobId } = pending;
+    await h.cron.update(jobId, { description: "Updated" }, { editorProfileId: "other" });
+    const schedule = { kind: "every", everyMs: 45_000 } as const;
+    await saveWatcherSource(pending, schedule, {
+      operatorSource: { ...gatewaySource, sourceRunId: "renew" },
+      directGatewayCapture: true,
+      editorProfileId: "owner",
+    });
+    expect(await expectWatcherCompletion(pending, false)).toMatchObject({
+      description: "Updated",
+      schedule,
+    });
+  });
+
   it.each(["direct", "legacy grant", "inherited"])("interval renewal with %s", async (source) => {
     const operatorSource = source === "direct" ? gatewaySource : grantedSource;
     const pending = await pendingWatcher(
