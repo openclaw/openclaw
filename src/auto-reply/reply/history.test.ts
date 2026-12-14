@@ -188,7 +188,8 @@ describe("history media recording", () => {
         entry: original,
         media: () => media.promise,
       });
-      let capturedEntries = captureChannelHistoryEntries(options);
+      let capturedEntries =
+        timing === "after enrichment" ? [] : captureChannelHistoryEntries(options);
       const settleFirstAfterReuse = evict || timing === "before enrichment and reuse";
       if (!settleFirstAfterReuse) {
         media.resolve([{ path: "/tmp/first.png", kind: "image" }]);
@@ -217,4 +218,163 @@ describe("history media recording", () => {
       expect(original).toEqual({ sender: "Alice", body: "fresh" });
     },
   );
+
+  it("preserves pending media and captured recordings across an array replacement", async () => {
+    const removed = { sender: "Bob", body: "removed" };
+    const historyMap = new Map<string, HistoryEntry[]>([["room", [removed]]]);
+    const options = { historyMap, historyKey: "room", limit: 5 };
+    const media = createDeferred<HistoryEntry["media"]>();
+    const pending = recordPendingHistoryEntryWithMedia({
+      ...options,
+      entry: { sender: "Alice", body: "selected" },
+      media: () => media.promise,
+    });
+    const capturedEntries = captureChannelHistoryEntries(options);
+    historyMap.set(
+      "room",
+      historyMap
+        .get("room")!
+        .slice()
+        .filter((row) => row !== removed),
+    );
+    historyMap.get("room")!.push({ sender: "Bob", body: "fresh" });
+    media.resolve([{ path: "/tmp/selected.png", kind: "image" }]);
+    await pending;
+    expect(historyMap.get("room")![0]?.media?.map((item) => item.path)).toEqual([
+      "/tmp/selected.png",
+    ]);
+    clearChannelHistoryIfEnabled({ ...options, capturedEntries });
+    expect(historyMap.get("room")).toEqual([{ sender: "Bob", body: "fresh" }]);
+  });
+
+  it.each(["captured removal", "raw ambiguous removal"])(
+    "does not apply a removed occurrence to a reused row after %s",
+    async (removal) => {
+      const historyMap = new Map<string, HistoryEntry[]>();
+      const options = { historyMap, historyKey: "room", limit: 5 };
+      const original = { sender: "Alice", body: "shared" };
+      const firstMedia = createDeferred<HistoryEntry["media"]>();
+      const secondMedia = createDeferred<HistoryEntry["media"]>();
+      const first = recordPendingHistoryEntryWithMedia({
+        ...options,
+        entry: original,
+        media: () => firstMedia.promise,
+      });
+      const capturedEntries = captureChannelHistoryEntries(options);
+      const second = recordPendingHistoryEntryWithMedia({
+        ...options,
+        entry: original,
+        media: () => secondMedia.promise,
+      });
+      if (removal === "captured removal") {
+        clearChannelHistoryIfEnabled({ ...options, capturedEntries });
+      } else {
+        historyMap.get("room")!.splice(0, 1);
+      }
+      firstMedia.resolve([{ path: "/tmp/removed.png", kind: "image" }]);
+      await first;
+      expect(historyMap.get("room")).toEqual([original]);
+      expect(historyMap.get("room")![0]?.media).toBeUndefined();
+      secondMedia.resolve([{ path: "/tmp/surviving.png", kind: "image" }]);
+      await second;
+      clearChannelHistoryIfEnabled({ ...options, capturedEntries });
+      expect(historyMap.get("room")).toEqual([
+        expect.objectContaining({ sender: "Alice", body: "shared" }),
+      ]);
+      if (removal === "captured removal") {
+        expect(historyMap.get("room")![0]?.media?.map((item) => item.path)).toEqual([
+          "/tmp/surviving.png",
+        ]);
+      }
+    },
+  );
+
+  it("preserves legacy media when an uncaptured array drops a later duplicate", async () => {
+    const historyMap = new Map<string, HistoryEntry[]>();
+    const options = { historyMap, historyKey: "room", limit: 5 };
+    const original = { sender: "Alice", body: "shared" };
+    const firstMedia = createDeferred<HistoryEntry["media"]>();
+    const secondMedia = createDeferred<HistoryEntry["media"]>();
+    const first = recordPendingHistoryEntryWithMedia({
+      ...options,
+      entry: original,
+      media: () => firstMedia.promise,
+    });
+    const second = recordPendingHistoryEntryWithMedia({
+      ...options,
+      entry: original,
+      media: () => secondMedia.promise,
+    });
+    historyMap.get("room")!.pop();
+    firstMedia.resolve([{ path: "/tmp/surviving.png", kind: "image" }]);
+    await first;
+    secondMedia.resolve([{ path: "/tmp/removed.png", kind: "image" }]);
+    await second;
+    expect(historyMap.get("room")).toHaveLength(1);
+    expect(historyMap.get("room")![0]?.media?.map((item) => item.path)).toEqual([
+      "/tmp/surviving.png",
+    ]);
+    expect(original).toEqual({ sender: "Alice", body: "shared" });
+  });
+
+  it.each(["before clear", "after clear"])(
+    "does not apply a retired callback when capture happens %s",
+    async (captureTiming) => {
+      const historyMap = new Map<string, HistoryEntry[]>();
+      const options = { historyMap, historyKey: "room", limit: 5 };
+      const original = { sender: "Alice", body: "selected" };
+      const media = createDeferred<HistoryEntry["media"]>();
+      const pending = recordPendingHistoryEntryWithMedia({
+        ...options,
+        entry: original,
+        media: () => media.promise,
+      });
+      if (captureTiming === "before clear") {
+        captureChannelHistoryEntries(options);
+      }
+      clearChannelHistoryIfEnabled(options);
+      original.body = "fresh";
+      await recordPendingHistoryEntryWithMedia({
+        ...options,
+        entry: original,
+        media: async () => undefined,
+      });
+      if (captureTiming === "after clear") {
+        captureChannelHistoryEntries(options);
+      }
+      media.resolve([{ path: "/tmp/retired.png", kind: "image" }]);
+      await pending;
+      expect(historyMap.get("room")).toEqual([{ sender: "Alice", body: "fresh" }]);
+    },
+  );
+
+  it("protects later pending recordings in a capture-managed window", async () => {
+    const historyMap = new Map<string, HistoryEntry[]>();
+    const options = { historyMap, historyKey: "room", limit: 5 };
+    const original = { sender: "Alice", body: "shared" };
+    const firstMedia = createDeferred<HistoryEntry["media"]>();
+    const secondMedia = createDeferred<HistoryEntry["media"]>();
+    const first = recordPendingHistoryEntryWithMedia({
+      ...options,
+      entry: original,
+      media: () => firstMedia.promise,
+    });
+    captureChannelHistoryEntries(options);
+    const second = recordPendingHistoryEntryWithMedia({
+      ...options,
+      entry: original,
+      media: () => secondMedia.promise,
+    });
+    historyMap.get("room")!.pop();
+    secondMedia.resolve([{ path: "/tmp/removed.png", kind: "image" }]);
+    await second;
+    expect(historyMap.get("room")).toEqual([original]);
+    expect(historyMap.get("room")![0]?.media).toBeUndefined();
+    firstMedia.resolve([{ path: "/tmp/surviving.png", kind: "image" }]);
+    await first;
+    expect(historyMap.get("room")).toHaveLength(1);
+    expect(
+      historyMap.get("room")![0]?.media?.some((item) => item.path === "/tmp/removed.png"),
+    ).not.toBe(true);
+  });
 });

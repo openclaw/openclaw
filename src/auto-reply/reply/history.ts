@@ -12,7 +12,11 @@ export function evictOldHistoryKeys<T>(
   historyMap: Map<string, T[]>,
   maxKeys: number = MAX_HISTORY_KEYS,
 ): void {
+  const previousSize = historyMap.size;
   pruneMapToMaxSize(historyMap, maxKeys);
+  if (historyMap.size < previousSize) {
+    pruneHistoryRecordings(historyMap);
+  }
 }
 
 export type { HistoryEntry } from "./history.types.js";
@@ -44,13 +48,20 @@ export function recordChannelHistoryEntryIfEnabled<T extends HistoryEntry>(param
     return [];
   }
   const history = historyMap.get(historyKey) ?? [];
-  const recordings = historyRecordings.has(history) ? getHistoryRecordings(history) : undefined;
+  const state = historyRecordings.get(historyMap)?.has(historyKey)
+    ? getHistoryRecordings(historyMap, historyKey, history)
+    : undefined;
   history.push(entry);
-  recordings?.push({ entry });
+  if (state) {
+    const recording = { entry };
+    state.recordings.push(recording);
+    state.references.push(referenceHistoryRecording(recording));
+  }
   const overflowCount = history.length - params.limit;
   if (overflowCount > 0) {
     history.splice(0, overflowCount);
-    recordings?.splice(0, overflowCount);
+    state?.recordings.splice(0, overflowCount);
+    state?.references.splice(0, overflowCount);
   }
   historyMap.delete(historyKey);
   historyMap.set(historyKey, history);
@@ -67,26 +78,103 @@ export const recordPendingHistoryEntryIfEnabled = recordChannelHistoryEntryIfEna
 type MaybePromise<T> = T | Promise<T>;
 
 const DEFAULT_HISTORY_MEDIA_LIMIT = 4;
-const historyRecordings = new WeakMap<HistoryEntry[], { entry: HistoryEntry }[]>();
+type MutableHistoryRecording<T extends HistoryEntry = HistoryEntry> = { entry: T };
+type HistoryRecordingReference = {
+  entry: WeakRef<HistoryEntry>;
+  recording: WeakRef<MutableHistoryRecording>;
+};
+type HistoryRecordingWindow = {
+  captureManaged: boolean;
+  references: HistoryRecordingReference[];
+};
+type HistoryRecordingState<T extends HistoryEntry = HistoryEntry> = {
+  window: HistoryRecordingWindow;
+  recordings: MutableHistoryRecording<T>[];
+  references: HistoryRecordingReference[];
+};
 
-function getHistoryRecordings<T extends HistoryEntry>(history: T[]): { entry: T }[] {
-  const previous = historyRecordings.get(history) as { entry: T }[] | undefined;
+const historyRecordings = new WeakMap<object, Map<string, HistoryRecordingWindow>>();
+const historyArrayRecordings = new WeakMap<HistoryEntry[], HistoryRecordingState>();
+
+function referenceHistoryRecording(recording: MutableHistoryRecording): HistoryRecordingReference {
+  return { entry: new WeakRef(recording.entry), recording: new WeakRef(recording) };
+}
+
+function pruneHistoryRecordings(historyMap: Map<string, unknown>): void {
+  const windows = historyRecordings.get(historyMap);
+  for (const key of windows?.keys() ?? []) {
+    if (!historyMap.has(key)) {
+      windows?.delete(key);
+    }
+  }
+}
+
+function getHistoryRecordings<T extends HistoryEntry>(
+  historyMap: Map<string, T[]>,
+  historyKey: string,
+  history: T[],
+): HistoryRecordingState<T> {
+  const windows = historyRecordings.get(historyMap) ?? new Map<string, HistoryRecordingWindow>();
+  if (windows.size > historyMap.size) {
+    pruneHistoryRecordings(historyMap);
+  }
+  const window: HistoryRecordingWindow = windows.get(historyKey) ?? {
+    captureManaged: false,
+    references: [],
+  };
+  const references = window.references;
+  const cached = historyArrayRecordings.get(history) as HistoryRecordingState<T> | undefined;
   if (
-    previous?.length === history.length &&
-    previous.every((recording, index) => recording.entry === history[index])
+    cached &&
+    cached.window === window &&
+    cached.references === references &&
+    cached.recordings.length === history.length &&
+    cached.recordings.every((recording, index) => recording.entry === history[index])
   ) {
-    return previous;
+    return cached;
   }
-  const available = new Map<T, { entry: T }[]>();
-  for (let index = (previous?.length ?? 0) - 1; index >= 0; index--) {
-    const recording = previous![index]!;
-    const matches = available.get(recording.entry) ?? [];
+  const available = new Map<HistoryEntry, MutableHistoryRecording[]>();
+  const retained = new Map<MutableHistoryRecording, HistoryRecordingReference>();
+  for (let index = references.length - 1; index >= 0; index--) {
+    const reference = references[index]!;
+    let recording = reference.recording.deref();
+    const entry = recording?.entry ?? reference.entry.deref();
+    if (!entry) {
+      continue;
+    }
+    if (!recording) {
+      recording = { entry };
+      reference.recording = new WeakRef(recording);
+    }
+    const matches = available.get(entry) ?? [];
     matches.push(recording);
-    available.set(recording.entry, matches);
+    available.set(entry, matches);
+    retained.set(recording, reference);
   }
-  const recordings = history.map((entry) => available.get(entry)?.pop() ?? { entry });
-  historyRecordings.set(history, recordings);
-  return recordings;
+  const counts = new Map<HistoryEntry, number>();
+  for (const entry of history) {
+    counts.set(entry, (counts.get(entry) ?? 0) + 1);
+  }
+  for (const [entry, matches] of available) {
+    if (matches.length > 1 && matches.length > (counts.get(entry) ?? 0)) {
+      available.delete(entry);
+    }
+  }
+  const recordings = history.map(
+    (entry) => (available.get(entry)?.pop() as MutableHistoryRecording<T> | undefined) ?? { entry },
+  );
+  const state = {
+    window,
+    recordings,
+    references: recordings.map(
+      (recording) => retained.get(recording) ?? referenceHistoryRecording(recording),
+    ),
+  };
+  window.references = state.references;
+  windows.set(historyKey, window);
+  historyRecordings.set(historyMap, windows);
+  historyArrayRecordings.set(history, state);
+  return state;
 }
 
 export function captureChannelHistoryEntries<T extends HistoryEntry>(params: {
@@ -97,8 +185,18 @@ export function captureChannelHistoryEntries<T extends HistoryEntry>(params: {
   if (!(params.limit > 0)) {
     return [];
   }
+  const existingWindow = historyRecordings.get(params.historyMap)?.get(params.historyKey);
+  if (existingWindow) {
+    existingWindow.captureManaged = true;
+  }
   const history = params.historyMap.get(params.historyKey);
-  return history ? getHistoryRecordings(history).slice() : [];
+  if (!history?.length) {
+    historyRecordings.get(params.historyMap)?.delete(params.historyKey);
+    return [];
+  }
+  const state = getHistoryRecordings(params.historyMap, params.historyKey, history);
+  state.window.captureManaged = true;
+  return state.recordings.slice();
 }
 
 function isLocalHistoryMediaPath(path: string): boolean {
@@ -168,9 +266,14 @@ export async function recordChannelHistoryEntryWithMedia<T extends HistoryEntry>
   if (params.shouldRecord && !params.shouldRecord()) {
     return [];
   }
+  const recordedEntry = params.entry;
   const history =
     typeof params.media === "function" ? recordChannelHistoryEntryIfEnabled(params) : undefined;
-  const recording = history ? getHistoryRecordings(history).at(-1) : undefined;
+  const recordedState = history
+    ? getHistoryRecordings(params.historyMap, params.historyKey, history)
+    : undefined;
+  const recording = recordedState?.recordings.at(-1);
+  const recordedWindow = recordedState?.window;
   const resolvedMedia = typeof params.media === "function" ? await params.media() : params.media;
   if (params.shouldRecord && !params.shouldRecord()) {
     return history ?? [];
@@ -182,12 +285,23 @@ export async function recordChannelHistoryEntryWithMedia<T extends HistoryEntry>
   });
   if (history) {
     const currentHistory = params.historyMap.get(params.historyKey);
-    const entryIndex =
-      currentHistory && recording ? getHistoryRecordings(currentHistory).indexOf(recording) : -1;
-    if (media.length > 0 && currentHistory && recording && entryIndex >= 0) {
-      const enrichedEntry = { ...recording.entry, media };
-      recording.entry = enrichedEntry;
+    if (!currentHistory?.length) {
+      historyRecordings.get(params.historyMap)?.delete(params.historyKey);
+      return history;
+    }
+    const state = getHistoryRecordings(params.historyMap, params.historyKey, currentHistory);
+    const captureManaged = recordedWindow?.captureManaged || state.window.captureManaged;
+    const entryIndex = captureManaged
+      ? recording
+        ? state.recordings.indexOf(recording)
+        : -1
+      : currentHistory.indexOf(recordedEntry);
+    if (media.length > 0 && entryIndex >= 0) {
+      const sourceEntry = captureManaged && recording ? recording.entry : recordedEntry;
+      const enrichedEntry = { ...sourceEntry, media };
       currentHistory[entryIndex] = enrichedEntry;
+      state.recordings[entryIndex]!.entry = enrichedEntry;
+      state.references[entryIndex]!.entry = new WeakRef(enrichedEntry);
     }
     return history;
   }
@@ -304,16 +418,39 @@ export function clearChannelHistoryIfEnabled(params: {
   }
   if (params.capturedEntries === undefined) {
     params.historyMap.set(params.historyKey, []);
+    historyRecordings.get(params.historyMap)?.delete(params.historyKey);
     return;
   }
   const history = params.historyMap.get(params.historyKey);
-  if (!params.capturedEntries.length || !history?.length) {
+  if (!history?.length) {
+    historyRecordings.get(params.historyMap)?.delete(params.historyKey);
+    return;
+  }
+  if (!params.capturedEntries.length) {
     return;
   }
   const captured = new Set(params.capturedEntries);
-  const remaining = getHistoryRecordings(history).filter((recording) => !captured.has(recording));
-  const remainingHistory = remaining.map((recording) => recording.entry);
-  historyRecordings.set(remainingHistory, remaining);
+  const state = getHistoryRecordings(params.historyMap, params.historyKey, history);
+  const remaining: HistoryRecordingState = {
+    window: state.window,
+    recordings: [],
+    references: [],
+  };
+  for (let index = 0; index < state.recordings.length; index++) {
+    const recording = state.recordings[index]!;
+    if (!captured.has(recording)) {
+      remaining.recordings.push(recording);
+      remaining.references.push(state.references[index]!);
+    }
+  }
+  const remainingHistory = remaining.recordings.map((recording) => recording.entry);
+  if (remaining.recordings.length) {
+    historyArrayRecordings.set(remainingHistory, remaining);
+    remaining.window.references = remaining.references;
+    historyRecordings.get(params.historyMap)?.set(params.historyKey, remaining.window);
+  } else {
+    historyRecordings.get(params.historyMap)?.delete(params.historyKey);
+  }
   params.historyMap.set(params.historyKey, remainingHistory);
 }
 

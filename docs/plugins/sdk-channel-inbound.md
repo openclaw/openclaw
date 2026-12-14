@@ -196,7 +196,15 @@ keeps its recording identity when deferred media replaces its row; recording the
 same caller object again creates a separate identity. Only captured recordings
 are removed, so later messages remain available to the next turn. Do not recreate
 handles from copied `InboundHistory` projections or read the live map again at
-settlement. An empty capture consumes nothing;
+settlement. Calling `capture(...)` enables recording-aware handling for the
+whole current window, including pending media. That handling stays attached to
+its pending callbacks after a full clear or a new window. Callers that never
+capture retain the legacy media-recording behavior. Use captured handles with
+`clear(...)` to remove particular recordings. Within a capture-managed window,
+a raw array edit cannot distinguish occurrences that contain the same caller
+object; if such an edit removes an ambiguous occurrence, old captures and
+deferred media callbacks are not applied to its survivors.
+An empty capture consumes nothing;
 omitting the field retains the legacy whole-window clear for older plugins and
 intentional window replacement. This does not change when success, failure, or
 delivery causes a channel to consume history.
