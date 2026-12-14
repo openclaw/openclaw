@@ -380,15 +380,17 @@ async function memoryReport(
   const isImport = (message: unknown) => turnKey(message)?.startsWith(key);
   const lastPrompt = messages[lastSent(messages)];
   const lastRun = session.activeRunIds?.length ? undefined : session.lastRunId;
-  const isPrompt = (sent: unknown, page = history) =>
+  const inLastRun = (at?: number) =>
+    at !== undefined && session.startedAt !== undefined ? at >= session.startedAt : undefined;
+  const isPrompt = (sent: unknown, at?: number, page = history) =>
     isImport(sent) ??
     (sent !== undefined &&
-      (lastRun && (lastPrompt === undefined || sent === lastPrompt)
+      (lastRun && inLastRun(at) !== false && (lastPrompt === undefined || sent === lastPrompt)
         ? lastRun.startsWith(key)
         : !page.olderCursor && sent === page.messages?.find(isUser)));
   const answer = parseScribeResult(
     messages,
-    (sent, reply) => isImport(reply) ?? (sent === undefined || isPrompt(sent)),
+    (sent, reply) => isImport(reply) ?? (sent === undefined || isPrompt(sent, messageTime(reply))),
   );
   const { index, result } = answer;
   if (!result) {
@@ -405,10 +407,9 @@ async function memoryReport(
       item.acceptedAt > at,
   );
   const current = index > latest && !stoppedRetry ? result : undefined;
-  const inWindow =
-    at !== undefined && session.startedAt !== undefined ? at >= session.startedAt : undefined;
+  const inWindow = inLastRun(at);
   const owner = turnKey(messages[index]);
-  let prompt = isPrompt(answer.prompt) ? answer.prompt : undefined;
+  let prompt = isPrompt(answer.prompt, at) ? answer.prompt : undefined;
   if (answer.prompt === undefined && history.olderCursor) {
     const fallback = memoryImportState(session, history);
     const matched = memoryImportState(session, history, current, inWindow ?? true);
@@ -420,7 +421,7 @@ async function memoryReport(
       : undefined;
     const previous = older?.messages ?? [];
     const candidate = previous[lastSent(previous)];
-    if (older && isPrompt(candidate, older)) {
+    if (older && isPrompt(candidate, at, older)) {
       prompt = candidate;
     } else if (!owner) {
       return { result: undefined, index: -1, prompt: undefined, state: fallback };

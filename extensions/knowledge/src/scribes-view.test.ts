@@ -1038,6 +1038,13 @@ it("keeps the latest import result through later questions until another import 
   const detail = await render();
   expect(detail.querySelector(".scribe-status")?.textContent).toBe("Done");
   expect(detail.textContent).not.toContain("Example only.");
+  messages.pop();
+  Object.assign(example, { timestamp: 1500 });
+  session.lastRunId = "knowledge:scribe:memory:memory:retry";
+  const stopped = await render();
+  expect(stopped.querySelector(".scribe-status")?.textContent).toBe("Stopped");
+  expect(stopped.textContent).toContain("One file read.");
+  session.lastRunId = "question";
   messages.push(start("retry"), question);
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Available");
   expect(calls.some(([, params]) => params?.cursor === "older")).toBe(false);
