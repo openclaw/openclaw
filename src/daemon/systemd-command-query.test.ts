@@ -135,10 +135,15 @@ describe("systemd command query legacy compatibility", () => {
     await fs.mkdir(path.dirname(unit), { recursive: true });
     await fs.writeFile(unit, "[Service]\nExecStart=/usr/bin/openclaw gateway run\n");
     busctl.mockImplementation(async (_env, args: string[]) => {
-      if (args.includes("--json=short")) return unsupported;
-      if (args.includes("Version")) return success('s "247.3-7+deb11u6"');
-      if (args.includes("LoadUnit"))
+      if (args.includes("--json=short")) {
+        return unsupported;
+      }
+      if (args.includes("Version")) {
+        return success('s "247.3-7+deb11u6"');
+      }
+      if (args.includes("LoadUnit")) {
         return success('o "/org/freedesktop/systemd1/unit/openclaw_2dgateway_2eservice"');
+      }
       if (args.includes("PAMName")) {
         expect(args.slice(args.indexOf("PAMName"))).toEqual([
           "PAMName",
@@ -167,10 +172,11 @@ describe("systemd command query legacy compatibility", () => {
           ].join("\n"),
         );
       }
-      if (args.includes("org.freedesktop.systemd1.Unit"))
+      if (args.includes("org.freedesktop.systemd1.Unit")) {
         return success(
           `s ${JSON.stringify(unit)}\nas 0\nb false\ns "loaded"\ns "enabled"\ns "inactive"\nb true\nb false`,
         );
+      }
       return success(
         [
           'a(sasbttttuii) 1 "/usr/bin/openclaw" 3 "/usr/bin/openclaw" "gateway" "run" false 0 0 0 0 0 0 0',

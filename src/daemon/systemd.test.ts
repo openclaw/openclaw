@@ -2242,8 +2242,12 @@ describe("uninstallLegacySystemdUnits", () => {
       const unlink = fs.unlink.bind(fs);
       execFileMock.mockImplementation(async (_command, args) => {
         if (args.includes("stop")) {
-          if (missing !== "backup") await unlink(unitPath);
-          if (missing !== "unit") await unlink(backupPath);
+          if (missing !== "backup") {
+            await unlink(unitPath);
+          }
+          if (missing !== "unit") {
+            await unlink(backupPath);
+          }
         }
         return nativeExit();
       });
@@ -3436,7 +3440,19 @@ describe("uninstallLegacySystemdUnits", () => {
       if (kind.startsWith("missing-")) {
         await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
       } else {
-        await expect(removal).resolves.toHaveLength(kind === "recognized-legacy" ? 1 : 0);
+        await expect(removal).resolves.toEqual(
+          kind === "recognized-legacy"
+            ? [
+                { kind: "unit", name: "clawdbot-gateway", unitPath },
+                {
+                  kind: "backup",
+                  name: "clawdbot-gateway",
+                  unitPath,
+                  backupPath: unitPath + ".bak",
+                },
+              ]
+            : [],
+        );
       }
       await expectFiles({
         [unitPath]: kind === "recognized-legacy" ? null : definition,
