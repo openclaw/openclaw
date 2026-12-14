@@ -11,6 +11,7 @@ import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-sessio
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
+import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, getLocale, t } from "../../lib/reactive/i18n.ts";
 import {
   sharedAgentIdentityProjection,
@@ -38,6 +39,7 @@ import {
   sessionFacts,
   SessionStateSlot,
 } from "../sessions/session-row.tsx";
+import { openActivityChat, presentActivityLink } from "./chat-return.ts";
 import { ActivitySessionGit } from "./session-activity-git.tsx";
 import { ActivitySessionImages } from "./session-activity-images.tsx";
 import { isUnresolvedPerson, UnknownPersonAvatar } from "./session-activity-people.tsx";
@@ -98,6 +100,17 @@ export function SessionLinkView(props: {
         })
       : null,
   );
+  function openSession(origin: Element) {
+    const destination = target();
+    if (!destination) {
+      return;
+    }
+    if (face() === "chat") {
+      openActivityChat(context, activityRowIdentity(props.row), origin, destination.options);
+    } else {
+      context.navigate("dashboard", destination.options);
+    }
+  }
   const SessionLink = dynamic(() => (target() ? "a" : "span"));
   const agents = sharedAgentsProjection(context.agents);
   const agentIdentity = sharedAgentIdentityProjection(context.agentIdentity);
@@ -210,7 +223,9 @@ export function SessionLinkView(props: {
         ) {
           return;
         }
-        context.navigate(face(), destination.options);
+        if (origin) {
+          openSession(origin);
+        }
       }}
     >
       <div class="activity-feed__session" data-activity-session={props.row.key}>
@@ -243,12 +258,21 @@ export function SessionLinkView(props: {
         <span class="activity-feed__session-main">
           <SessionLink
             class="session-row__title activity-feed__session-title"
+            ref={[
+              elementRef((link: HTMLElement) =>
+                presentActivityLink(context, activityRowIdentity(props.row), link),
+              ),
+            ]}
             href={target()?.href ?? undefined}
             onClick={(event: MouseEvent) => {
               const destination = target();
-              if (destination && shouldHandleNavigationClick(event)) {
+              if (
+                destination &&
+                event.currentTarget instanceof Element &&
+                shouldHandleNavigationClick(event)
+              ) {
                 event.preventDefault();
-                context.navigate(face(), destination.options);
+                openSession(event.currentTarget);
               }
             }}
           >

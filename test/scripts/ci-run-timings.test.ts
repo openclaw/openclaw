@@ -314,8 +314,6 @@ if (args[0] === "run" && args[1] === "list") {
     );
     chmodSync(fakeGhPath, 0o755);
     try {
-      // Count reads on decoded API objects, then let the actual CLI consume its
-      // ordinary normalized objects. Cumulative normalization revisits the getters.
       const result = spawnSync(
         process.execPath,
         [

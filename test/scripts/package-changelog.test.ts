@@ -199,7 +199,6 @@ describe("package-changelog", () => {
       const { root, read } = makeChangelog(unreleasedChangelog, "2026.5.29");
 
       await expect(preparePackageChangelog(root, { allowUnreleased: true })).resolves.toBe(true);
-      // Older published packers retained only the source backup.
       rmSync(path.join(root, ".artifacts", "package-changelog", "CHANGELOG.md.packaged"));
       await expect(restorePackageChangelog(root)).resolves.toBe(true);
       expect(read()).toBe(unreleasedChangelog);

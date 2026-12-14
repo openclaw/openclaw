@@ -14,7 +14,6 @@ import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// Match the real npm toolchain probe budget in the package E2E fixture.
 const PACK_TIMEOUT_MS = 30_000;
 
 async function fixture(name = "fixture-bundle") {
@@ -36,7 +35,6 @@ async function fixture(name = "fixture-bundle") {
     path.join(packed, "package.json"),
     JSON.stringify({ bundleDependencies: [name] }),
   );
-  // The final packed manifest owns declarations, even after source restoration.
   await fs.writeFile(path.join(source, "package.json"), "{}");
   await fs.symlink(store, bundle, "junction");
   await fs.symlink(store, path.join(modules, "unbundled"), "junction");
@@ -269,7 +267,6 @@ process.send('staged');`,
     await f.assertSourceUnchanged();
   });
 
-  // pnpm layout: the root links into the store entry, whose node_modules holds the dependency.
   async function pnpmLinkedBundle({ storeLeftovers }: { storeLeftovers: boolean }) {
     const root = tempDirs.make("openclaw-bundle-pnpm-");
     const source = path.join(root, "checkout");
@@ -307,7 +304,6 @@ process.send('staged');`,
       "junction",
     );
     await fs.symlink(bundle, path.join(source, "node_modules/fixture-bundle"), "junction");
-    // What npm pack writes for the link: the bundle, plus its dependency at the store entry.
     const destination = path.join(packed, "node_modules/fixture-bundle");
     await fs.mkdir(destination, { recursive: true });
     await fs.cp(path.join(bundle, "package.json"), path.join(destination, "package.json"));

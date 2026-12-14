@@ -179,7 +179,6 @@ describe("selected boundary setup sharing", () => {
   ])(
     "shares boundary setup only for a short $measurement tooling selection",
     ({ prices, allocations }) => {
-      // Recorded CI run 42235536470 executed these separate one-file processes in 9s.
       const files = [
         "test/scripts/lint-suppressions.test.ts",
         "test/scripts/update-restart-module-outcome.test.ts",
@@ -349,7 +348,6 @@ it.each([
   expect(
     hasImportGraphImpactOnTargets([target], (file) => file !== target, cwd, { tooling: true }),
   ).toBe(!/\/(?:\.cache|\.artifacts|dist|node_modules)\//u.test(consumer));
-  // Boolean owner selection must not load the advisory timing inventory.
   const timings = vi.spyOn(testTimings, "readUiE2eFileTimings");
   try {
     expect(hasUiE2eAffectingChange([target], { cwd })).toBe(expected);
@@ -438,7 +436,6 @@ describe("CI changed Node test plan", () => {
       includeReleaseOnlyRuntimeTests: false,
       selectionMode: "aggressive" as const,
     };
-    // Explicit owner opt-ins remain intact; unselected automatic sweeps defer this tier.
     expect(isRuntimeTestFileIncluded(native, options)).toBe(false);
     expect(isRuntimeTestFileIncluded(native, { ...options, changedPaths: [native] })).toBe(true);
 
@@ -554,7 +551,6 @@ describe("CI changed Node test plan", () => {
     git("init", "--quiet");
     git("add", ".");
     const options = { tooling: true, resolveAliases: true, runtimeOnly: true, forceFull: true };
-    // A wide prefilter miss must not cache unrelated files as having no imports.
     expect(hasImportGraphConsumers(unshared, cwd, options)).toBe(false);
     expect(resolveAffectedTestsFromImportGraph(["src/shared.ts"], cwd, options)).toEqual([
       "src/consumer.test.ts",
@@ -714,7 +710,6 @@ describe("CI changed Node test plan", () => {
         expect(current.group?.minTotalMemoryBytes).toBe(original.group?.minTotalMemoryBytes);
         expect(buildChildEnv(current.entry, current.job.env ?? {}, envScratch, 0)).toEqual({
           ...buildChildEnv(original.entry, original.job.env ?? {}, envScratch, 0),
-          // Repacking changes the label, but every execution policy stays fixed.
           ...(current.group ? { OPENCLAW_VITEST_SHARD_NAME: current.group.shard_name } : {}),
         });
         expectSameFields(current.job, original.job, [
@@ -768,7 +763,6 @@ describe("CI changed Node test plan", () => {
       };
       const watched = resolvePolicyTestTargets(changedPaths);
       const before = createChangedNodeTestShards(targets, { runnerBackend });
-      // Use the real resolver-to-packer handoff; shell fixtures do not import their owner.
       const selected = expectDefined(
         createChangedNodeTestShards(changedPaths, options),
         "shell owner shard plan",
@@ -972,7 +966,6 @@ describe("CI changed Node test plan", () => {
       ]);
       expect(selectedFiles(capped).toSorted()).toEqual(selectedTestTargets.toSorted());
 
-      // A dist descriptor does not consume the Node matrix budget.
       expect(
         createChangedNodeTestShardsWithSmoke(selectedTestTargets, {
           selectedTestTargets,
@@ -1136,7 +1129,6 @@ describe("CI changed Node test plan", () => {
     );
     const selectedTestTargets = cases.map(([target]) => target);
     const planner = await import("../../scripts/lib/ci-node-test-plan.mts");
-    // Isolate admission after canonical selection; broad routing has its own cases.
     const metadata = vi
       .spyOn(planner, "nodeTestConfigRequiresCanonicalMetadata")
       .mockReturnValue(true);
@@ -1202,7 +1194,6 @@ describe("CI changed Node test plan", () => {
         targets[0],
       ]);
 
-      // Without a slower selected target, keep the original 150-second envelope.
       const small = expectDefined(
         createChangedNodeTestShardsWithSmoke(targets.slice(1), {
           selectedTestTargets: targets.slice(1),
@@ -1211,7 +1202,6 @@ describe("CI changed Node test plan", () => {
       );
       expect(small.filter((shard) => shard.targets)).toHaveLength(3);
 
-      // A wider first-fit bin can need more jobs; retain the cheaper original plan.
       const nonMonotoneCosts = [152.5, 110, 60, 60, 55, 52.5, 42.5, 20, 20, 15, 15];
       const nonMonotoneTargets = nonMonotoneCosts.map(
         (_, i) => `src/infra/prepared-non-monotone-${i}.e2e.test.ts`,
@@ -1336,7 +1326,6 @@ describe("CI changed Node test plan", () => {
         original.filter((shard) => !shard.targets),
       );
       const targetRows = packed.filter((shard) => shard.targets);
-      // These three small policy partitions each need just one of the 129 target rows.
       expect(targetRows.filter((shard) => shard.pretestBuildMode)).toHaveLength(2);
       expect(targetRows.filter((shard) => shard.planConcurrency === 1)).toHaveLength(1);
       for (const [index, shard] of targetRows.entries()) {
@@ -1366,7 +1355,6 @@ describe("CI changed Node test plan", () => {
           compactNodeJobCap: 3,
         }),
       ).toThrow("4 execution policies exceed the changed-target row budget of 2");
-      // The boundary row already consumes this cap; leave rejection to the workflow.
       expect(
         createChangedNodeTestShardsWithSmoke(selectedTestTargets, {
           ...options,
@@ -1430,8 +1418,6 @@ describe("CI changed Node test plan", () => {
           }
           expect(group.runner).toBe(owner.runner);
           expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
-          // A job's build mode merges whatever groups packing put beside this one;
-          // ownership is the group's own prerequisite.
           expect(group.pretestBuildMode).toEqual(owner.pretestBuildMode);
           expect(job.timeoutMinutes ?? 60).toBeLessThanOrEqual(ownerJob.timeoutMinutes ?? 60);
           expect(job.predictedSeconds).toBeGreaterThan(0);
@@ -1604,8 +1590,6 @@ describe("CI changed Node test plan", () => {
         includeReleaseOnlyToolingShards: true,
       });
       for (const group of tooling) {
-        // Capacity fitting can repartition hosted children. Their ordinal names
-        // do not replace the canonical parent as the file owner.
         expect(group.shard_name).toMatch(/^core-tooling-\d+(?:-hosted-\d+)?$/u);
         const parentName = group.shard_name.replace(/-hosted-\d+$/u, "");
         const owners = canonical.filter(
@@ -1619,7 +1603,6 @@ describe("CI changed Node test plan", () => {
         expect(group.configs).toEqual(["test/vitest/vitest.tooling.config.ts"]);
         expect(group.env).toEqual({ ...owner?.env, OPENCLAW_VITEST_MAX_WORKERS: "2" });
         expect(group.pretestBuildMode).toBeUndefined();
-        // Capacity for an excluded compiler fixture must not transfer to these files.
         expect(group.runner).toBe("blacksmith-4vcpu-ubuntu-2404");
         expect(group.timing_key).not.toBe(owner.shardName);
         expect(group.timing_key).toContain("#selector-");
@@ -1840,7 +1823,6 @@ function listExecutableExtensionFiles(roots: string[]) {
   );
 }
 
-// Repository-backed routing cases share the planner's existing import graph.
 describe("CI changed Node test plan", () => {
   it.each([
     { name: "helper alone", changedPaths: [githubActivityHelper] },
@@ -1978,7 +1960,6 @@ describe("CI changed Node test plan", () => {
       configs: ["test/vitest/vitest.infra.config.ts"],
       pretestBuildMode: "private-qa",
     });
-    // A single selected config keeps its process policy without the unrelated pair.
     const paired = groups.filter((group) => group.shard_name === "core-tooling-isolated");
     expect(paired).toHaveLength(1);
     expect(paired[0]?.configs).toEqual(["test/vitest/vitest.tooling-isolated.config.ts"]);
