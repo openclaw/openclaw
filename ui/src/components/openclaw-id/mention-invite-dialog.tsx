@@ -92,6 +92,7 @@ export function showMentionInviteDialog(params: {
         () => link()?.invites,
       );
       let peopleCurrent: (() => boolean) | undefined;
+      const canManage = () => ownerBrowser() && !peopleState();
       const ready = () => ownerBrowser() === true && created()?.invite.publication === "ready";
       const shareable = () => ready() && !peopleState() && peopleCurrent?.() && !inviteLink.ended();
       const guardCopy = nativeListener(
@@ -139,21 +140,30 @@ export function showMentionInviteDialog(params: {
         }
         try {
           const { link: next } = await host.request<{ link: Link }>("openclawId.people");
-          const own = await thisOwnerDevice(next).catch(() => undefined);
+          let ownerError: PeopleError | undefined;
+          const own = await thisOwnerDevice(next).catch((failure: unknown) => {
+            ownerError = peopleError(failure, "refresh", host.redact);
+          });
           if (!isCurrent()) {
             return;
           }
           const made = latest(created);
           const invite = made?.invite;
-          if (invite && (!own || !matchesInviteTarget(invite, next, params.client.gatewayUrl))) {
+          if (
+            invite &&
+            ((!own && !ownerError) || !matchesInviteTarget(invite, next, params.client.gatewayUrl))
+          ) {
             modal.finish(undefined);
             return;
           }
           const resume = latest(ownerBrowser) === null;
-          peopleCurrent = isCurrent;
-          setOwnerBrowser(Boolean(own));
           setLink(next);
-          setPeopleState(null);
+          setPeopleState(ownerError ?? null);
+          setOwnerBrowser(ownerError ? null : Boolean(own));
+          if (ownerError) {
+            return;
+          }
+          peopleCurrent = isCurrent;
           if (invite?.publication === "ready" && (resume || made?.lookup)) {
             setCreated({ invite, lookup: "refreshing" });
             await retainInvite(invite, isCurrent);
@@ -220,7 +230,7 @@ export function showMentionInviteDialog(params: {
         });
       };
       const retry = async (invite: CreatedInvite) => {
-        if (busy() || modal.settled || !latest(ownerBrowser) || !inviteLink.canUse()) {
+        if (busy() || modal.settled || !latest(canManage) || !inviteLink.canUse()) {
           return;
         }
         setBusy(true);
@@ -243,7 +253,7 @@ export function showMentionInviteDialog(params: {
       const submit = async (confirmedAdmin: boolean) => {
         const address = email().trim().toLowerCase();
         const chosen = role();
-        if (busy() || !latest(ownerBrowser) || !chosen || !EMAIL.test(address)) {
+        if (busy() || !latest(canManage) || !chosen || !EMAIL.test(address)) {
           return;
         }
         if (existingMember() && !confirmMember()) {
@@ -361,7 +371,7 @@ export function showMentionInviteDialog(params: {
                     <button
                       type="submit"
                       class="btn primary"
-                      disabled={!ownerBrowser() || busy() || !role() || !EMAIL.test(email().trim())}
+                      disabled={!canManage() || busy() || !role() || !EMAIL.test(email().trim())}
                       aria-busy={latest(busy) ? "true" : undefined}
                     >
                       {confirmAdmin()
@@ -377,7 +387,7 @@ export function showMentionInviteDialog(params: {
               {(made) => (
                 <div class="ocid-access__link">
                   <p class="ocid-access__hint" role="status">
-                    {ownerBrowser() && !peopleState()
+                    {canManage()
                       ? t("chat.mentions.inviteCreated", { email: made().invite.email })
                       : readError()
                         ? null
@@ -448,7 +458,7 @@ export function showMentionInviteDialog(params: {
                           elementRef(inviteLink.restoreOnRemoval),
                         ]}
                         aria-label={t("chat.mentions.inviteRetry", { email: made().invite.email })}
-                        disabled={busy()}
+                        disabled={!canManage() || busy()}
                         aria-busy={latest(busy) ? "true" : undefined}
                         onClick={() => void retry(made().invite)}
                       >

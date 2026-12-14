@@ -229,6 +229,42 @@ it("replays a missing unconfirmed invite only with the confirmed role", async ()
   ]);
 });
 
+it("keeps the same invitation after an owner key read fails but closes on verified removal", async () => {
+  const link = await ownerLink();
+  const client = createTestGatewayClient((method) =>
+    method === "openclawId.people" ? { link } : { profileId: "placeholder-dana" },
+  );
+  createInvite.mockImplementation((await realInvites()).createInvite);
+  const { context, publishEvent } = invitation(client);
+  const done = showMentionInviteDialog({
+    context,
+    client,
+    email: "dana@example.test",
+    resolvePerson: async () => undefined,
+  });
+  const changed = () =>
+    publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
+  const url = () => document.querySelector(".ocid-access__url")?.textContent;
+  await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
+  button("Create invite link")!.click();
+  await vi.waitFor(() => expect(url()).toBeTruthy());
+  const original = url();
+  vi.spyOn(indexedDB, "open").mockImplementationOnce(() => {
+    throw new DOMException("Temporary device read failure", "UnknownError");
+  });
+  changed();
+  await vi.waitFor(() => expect(button("Update list")).toBeDefined());
+  expect(url()).toBeUndefined();
+  expect(button("Retry")).toBeUndefined();
+  button("Update list")!.click();
+  await vi.waitFor(() => expect(url()).toBe(original));
+  expect(createInvite).toHaveBeenCalledOnce();
+  link.ownerDevices = [];
+  changed();
+  await expect(done).resolves.toBeUndefined();
+  expect(url()).toBeUndefined();
+});
+
 it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", async (action) => {
   const link = await ownerLink();
   const authority: Record<string, unknown>[] = [];
