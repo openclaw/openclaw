@@ -144,7 +144,7 @@ export function createTelegramDraftStream(params: {
   let finalPagePlan: { pages: TelegramTextDeliveryPage[]; nextPageIndex: number } | undefined;
   let supersededPreviews: Array<{ messageId: number; visibleSinceMs?: number }> = [];
   let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
-  let previewGeneration = 0;
+  let previewTarget = {};
   const previewTurn = new TelegramPreviewTurn();
   const endPreviewWork = () => {
     clearTimeout(previewRetryTimer);
@@ -326,7 +326,7 @@ export function createTelegramDraftStream(params: {
     }
 
     const previousSentPreviewKey = lastSentPreviewKey;
-    const generationAtSend = previewGeneration;
+    const targetAtSend = previewTarget;
     lastSentPreviewKey = renderedPreviewKey;
     const updateAtSend = requestedUpdates;
     const settleAuthorization = () => {
@@ -353,7 +353,7 @@ export function createTelegramDraftStream(params: {
       }
       lastSentPreviewKey = previousSentPreviewKey;
       if (!streamState.final && isTelegramRateLimitError(err)) {
-        if (generationAtSend !== previewGeneration) {
+        if (targetAtSend !== previewTarget) {
           if (!previewRetryTimer) {
             previewTurn.release();
           }
@@ -461,9 +461,9 @@ export function createTelegramDraftStream(params: {
     }
     if (!streamState.final) {
       finalPagePlan = undefined;
-      const generation = previewGeneration;
+      const target = previewTarget;
       const sent = await sendOrEditPlannedPage(firstPage, fullPreview);
-      if (!sent && generation !== previewGeneration) {
+      if (!sent && target !== previewTarget) {
         return true;
       }
       if (sent) {
@@ -613,7 +613,7 @@ export function createTelegramDraftStream(params: {
     streamVisibleSinceMs = undefined;
     lastSentPreviewKey = "";
     if (!continueFinalPagination) {
-      previewGeneration += 1;
+      previewTarget = {};
       endPreviewWork();
       finalPagePlan = undefined;
       lastRequestedText = "";
