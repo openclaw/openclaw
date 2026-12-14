@@ -247,7 +247,7 @@ describe("applyMistralModelCompat", () => {
     });
   });
 
-  it("leaves a published effort list to the transport clamp", () => {
+  it("keeps only bundled efforts a published effort list accepts", () => {
     const normalized = normalizedModel({
       id: "mistral-large-4",
       reasoning: true,
@@ -257,6 +257,14 @@ describe("applyMistralModelCompat", () => {
       ...transportCompat,
       supportsReasoningEffort: true,
       supportedReasoningEfforts: ["low", "medium", "high"],
+      reasoningEffortMap: {
+        minimal: "low",
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: "high",
+        max: "high",
+      },
     });
   });
 
@@ -320,6 +328,17 @@ describe("mistral reasoning_effort request shape", () => {
       "high",
     );
     expect(params).toMatchObject({ model: "mistral-large-4", reasoning_effort: "high" });
+  });
+
+  it("maps a bundled level through its effort map when the row only lists accepted efforts", () => {
+    const model = {
+      id: MISTRAL_SMALL_LATEST_ID,
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["none", "high"] },
+    };
+    expect(mistralRequestParams(model, "minimal")).toMatchObject({ reasoning_effort: "none" });
+    expect(mistralRequestParams(model, "off")).toMatchObject({ reasoning_effort: "none" });
+    expect(mistralRequestParams(model, "low")).toMatchObject({ reasoning_effort: "high" });
   });
 
   it("omits the parameter for off on a hosted row that does not accept none", () => {

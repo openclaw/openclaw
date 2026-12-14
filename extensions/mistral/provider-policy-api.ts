@@ -90,8 +90,14 @@ export function resolveMistralReasoningCompat(
     }
     return { supportsReasoningEffort: true, reasoningEffortMap: levels };
   }
-  if (readSupportedReasoningEfforts(compat)) {
-    return { supportsReasoningEffort: true };
+  const accepted = readSupportedReasoningEfforts(compat);
+  if (accepted) {
+    const levels = Object.entries(bundled ?? {}).filter(
+      ([level, effort]) => accepted.includes(effort) && (level !== "off" || effort === "none"),
+    );
+    return levels.length
+      ? { supportsReasoningEffort: true, reasoningEffortMap: Object.fromEntries(levels) }
+      : { supportsReasoningEffort: true };
   }
   if (bundled) {
     return { supportsReasoningEffort: true, reasoningEffortMap: bundled };
