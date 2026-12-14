@@ -14,6 +14,7 @@ import { appendSessionTranscriptNote } from "../../sessions/session-manager-writ
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import type { AcceptedCompactionSuccessor } from "../compaction-successor.js";
 import { log } from "../logger.js";
+import { buildOutputLimitNoticeText } from "./incomplete-turn-recovery.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
 import {
   buildContextEngineCompactionSessionTarget,
@@ -286,11 +287,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
       const note: CustomMessage = {
         role: "custom",
         customType: "incomplete-tool-call",
-        content:
-          (toolCallId
-            ? `Runtime notice: The tool call ${JSON.stringify(toolCallId.slice(0, 200))} was cut off at the provider's output limit (max_output_tokens) and was not executed. Split the remaining work into smaller tool calls with shorter arguments only if the original request allows continuing that work. `
-            : "Runtime notice: The model response reached the provider's output limit (max_output_tokens) before producing an answer. Continue with a shorter response and smaller tool calls only if the original request allows continuing that work. ") +
-          "Use recorded tool results to determine what completed, and do not repeat completed actions. Inspect state only for actions whose outcomes are unknown.",
+        content: buildOutputLimitNoticeText(toolCallId),
         display: false,
         details: { reason: "max_output_tokens", ...(toolCallId ? { toolCallId } : {}) },
         timestamp: Date.now(),

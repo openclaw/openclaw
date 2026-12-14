@@ -33,6 +33,7 @@ export async function resolvePluginTurnContext(params: {
       })
     | null;
   refreshContinuation?: boolean;
+  beforePromptHooks?: () => Promise<void>;
 }): Promise<PluginAgentTurnPrepareResult> {
   if (params.refreshContinuation) {
     return {};
@@ -53,6 +54,9 @@ export async function resolvePluginTurnContext(params: {
     promptBuildDrainCache.delete(runId);
     pruneMapToMaxSize(promptBuildDrainCache, PROMPT_BUILD_DRAIN_CACHE_MAX - 1);
     promptBuildDrainCache.set(runId, queuedContext.queuedInjections);
+  }
+  if (params.beforePromptHooks) {
+    await params.beforePromptHooks();
   }
   const turnPrepareResult =
     params.hookRunner?.runAgentTurnPrepare && params.hookRunner.hasHooks("agent_turn_prepare")
