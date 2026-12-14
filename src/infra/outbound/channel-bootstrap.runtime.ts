@@ -1,5 +1,3 @@
-// Outbound channel bootstrap lazily loads runtime plugins for selected channels
-// when only setup-shell metadata is active.
 import {
   resolveAgentWorkspaceDir,
   tryResolveAmbientOwnerAgentId,
@@ -71,12 +69,6 @@ function resolveBootstrapPlan(
     return { kind: "resolved", registry: activeSendRegistry };
   }
 
-  // Outbound callers already know the admitted run owner. Preserve it here so
-  // explicit fleets do not fall back to forbidden ambient-agent selection.
-  // Agent-less sends route through the configured ambient owner (systemAgent,
-  // then the legacy default); ownerless fleets never throw — startup
-  // delivery recovery runs this path — and bootstrap with global-scope
-  // plugin discovery only.
   const agentId = tryResolveAmbientOwnerAgentId(cfg, params.agentId);
   return { kind: "cold", cfg, agentId, action: params.action };
 }
@@ -118,13 +110,10 @@ function loadBootstrapPlan(
       },
     });
     sendRegistry = resolveSendCapableRegistry(registry, channel, plan.action);
-  } catch {
-    // Best-effort bootstrap; the caller reports the unavailable channel.
-  }
+  } catch {}
   return sendRegistry;
 }
 
-/** Loads runtime plugins on demand when a selected outbound channel has only a setup shell. */
 export function bootstrapOutboundChannelPlugin(
   params: OutboundChannelBootstrapParams,
 ): PluginRegistry | undefined {
@@ -132,7 +121,6 @@ export function bootstrapOutboundChannelPlugin(
   return plan.kind === "resolved" ? plan.registry : loadBootstrapPlan(params.channel, plan);
 }
 
-/** Prepares cold SQLite metadata before the shared bootstrap decision and loader. */
 export async function bootstrapOutboundChannelPluginAsync(
   params: OutboundChannelBootstrapParams & { assertCurrent?: () => void },
 ): Promise<PluginRegistry | undefined> {
@@ -143,7 +131,6 @@ export async function bootstrapOutboundChannelPluginAsync(
   }
   const cache = getPluginCache();
   const env = cloneEnvWithPlatformSemantics(process.env);
-  // Preparation and synchronous derivation must keep the same physical state root across awaits.
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
   const discovery = {
     env,

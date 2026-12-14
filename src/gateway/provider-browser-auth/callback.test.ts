@@ -111,7 +111,6 @@ it("keeps the sign-in open after a provider denial so the user can go back and a
   const login = await startLogin(60_000, (failure) => refusals.push(failure));
   const response = callback("state=login-state&error=denied&error_description=%3Cscript%3Esecret");
   expect(response.res.statusCode).toBe(400);
-  // The open sign-in learns why it has not finished; the provider's description stays out.
   expect(refusals).toMatchObject([{ reason: "consent_denied" }]);
   expect(response.getBody()).toMatch(/Go back to the sign-in page and allow access/);
   expect(response.getBody()).not.toMatch(/script|secret/);
@@ -121,7 +120,6 @@ it("keeps the sign-in open after a provider denial so the user can go back and a
 
 it.each(["restart", "origin", "timer", "deadline"])("rejects %s callbacks", async (event) => {
   const login = await startLogin(event === "timer" ? 20 : 60_000);
-  // A restart drains with the Gateway's own reason; every other end is a typed timeout.
   const rejected =
     event === "restart"
       ? expect(login.result).rejects.toThrow()

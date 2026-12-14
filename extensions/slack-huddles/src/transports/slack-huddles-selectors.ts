@@ -1,4 +1,3 @@
-// Slack web-client hooks verified 2026-09-26. Text and aria fallbacks assume English.
 export const SLACK_HUDDLE_SELECTORS = {
   preview: ['[data-qa="huddle_join_preview_modal"]'],
   join: ['[data-qa="huddle_join_preview_modal_go"]'],
@@ -26,7 +25,6 @@ export const SLACK_HUDDLE_SELECTORS = {
     '[data-qa="huddle_sidebar_footer"]',
     '[data-qa="huddle_toolbar_buttons_center"]',
   ],
-  // Slack sets this class only while this device is in the viewed channel's huddle.
   channelHeader: [".p-huddle_channel_header_button__container"],
   channelHeaderInHuddle: [".p-huddle_channel_header_button--in_huddle"],
   huddleSurfaces: [
@@ -44,7 +42,6 @@ export const SLACK_HUDDLE_SELECTORS = {
   ],
   deviceSettings: ['[data-qa="huddle-toolbar-mic-popover-button"]'],
   audioDeviceOptions: ['[data-qa^="av-microphone-device-menu-item_"]'],
-  // Slack renders its selected/preferred microphone label here, not the available-device list.
   microphoneDevice: ["#microphone-info"],
   microphoneDeviceMenu: [],
   microphoneDeviceScope: '[role="dialog"]',

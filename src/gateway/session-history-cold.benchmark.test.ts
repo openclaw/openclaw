@@ -92,7 +92,6 @@ it.runIf(process.env.OPENCLAW_HISTORY_COLD_BENCH === "1")(
       const lookup = () => readSessionMessagesMatchingIdAsync(scope, "message-4999");
       const expected = await lookup();
       expect(expected).toHaveLength(1);
-      // The original acquisition composition, sharing the unchanged lookup kernel.
       const localReader = createSessionTranscriptReader({
         resolveTarget: resolveTranscriptReadTarget,
         readSnapshot: async (target, read, options) => {

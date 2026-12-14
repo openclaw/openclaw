@@ -1,4 +1,3 @@
-// Local structural result keeps this package independent of core session types.
 export type SessionsPatchResult = {
   ok: true;
   path: string;

@@ -223,7 +223,6 @@ describe("ClawRouter native xAI Responses replay", () => {
       if (!wrapped) {
         throw new Error("Expected a ClawRouter stream hook");
       }
-      // The host installs this decoder after provider hooks, before tool execution.
       expect(resolveToolCallArgumentsEncoding(model)).toBe("html-entities");
       const hostStream = createHtmlEntityToolCallArgumentDecodingWrapper(wrapped);
       const context: Context = {

@@ -41,8 +41,6 @@ const RESULT_FIELDS = [
   "files",
 ] as const;
 
-// Project known fields and public fixture terms, never arbitrary result text or
-// object keys. Error messages can contain source, paths, headers, or credentials.
 function resultFacts(value: unknown, depth = 0, budget = { nodes: 32 }): unknown {
   if (depth > 6 || budget.nodes-- <= 0) {
     return { omitted: "structure-limit" };
@@ -62,9 +60,7 @@ function resultFacts(value: unknown, depth = 0, budget = { nodes: 32 }): unknown
         if (isRecord(parsed) || Array.isArray(parsed)) {
           return { ...facts, json: resultFacts(parsed, depth + 1, budget) };
         }
-      } catch {
-        /* Plain tool text is a valid output shape. */
-      }
+      } catch {}
     }
     return facts;
   }
@@ -91,7 +87,6 @@ function callId(id: string, ordinal: number): string {
 }
 
 function wireCallId(id: unknown): string | undefined {
-  // Responses replay strips the item ID suffix from persisted call/result IDs.
   return typeof id === "string" ? id.split("|", 1)[0] : undefined;
 }
 
@@ -107,7 +102,6 @@ function contentText(value: unknown): string {
     : "";
 }
 
-/** Select only the fixture's current user turn; old or unrelated calls cannot explain it. */
 export function projectMcpCodeModeDiagnostics(
   records: readonly unknown[],
   transcript: readonly unknown[],
@@ -115,8 +109,6 @@ export function projectMcpCodeModeDiagnostics(
   const turns: unknown[] = [];
   const selectedIds = new Set<string>();
   const responsesRecordBodyTruncated: { seq?: number; byteLength?: number }[] = [];
-  // The newest initial QA request (no calls after its user message) bounds this
-  // attempt. Older attempts can repeat both the prompt and deterministic call ID.
   for (const record of records.slice(-MAX_RECORDS).toReversed()) {
     if (!isRecord(record) || record.method !== "POST" || record.path !== "/v1/responses") {
       continue;
@@ -130,8 +122,6 @@ export function projectMcpCodeModeDiagnostics(
       }
     }
     if (isRecord(body) && body.truncated === true) {
-      // The producer discarded the input, so this record cannot be attributed
-      // to the current QA turn. Never inspect or export its private preview.
       if (responsesRecordBodyTruncated.length < MAX_TURNS) {
         responsesRecordBodyTruncated.push({
           seq:
@@ -232,7 +222,6 @@ export function projectMcpCodeModeDiagnostics(
       };
 }
 
-/** The private request log stays in the container; only the bounded projection is printed. */
 export async function readMcpCodeModeDiagnostics(
   requestLog: string | undefined,
   transcript: readonly unknown[],

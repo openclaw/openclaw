@@ -115,7 +115,6 @@ function resolveKimiThinkingConfig(
 
 function parseKimiTaggedToolCalls(text: string): ToolCall[] | null {
   const trimmed = text.trim();
-  // Kimi emits tagged tool-call sections as standalone text blocks on this path.
   if (!trimmed.startsWith(TOOL_CALLS_SECTION_BEGIN) || !trimmed.endsWith(TOOL_CALLS_SECTION_END)) {
     return null;
   }
@@ -233,7 +232,6 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
     const thinkingConfig = resolveKimiThinkingConfig(configured, thinkingLevel);
     const enabledLevel =
       thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : k3 || openaiK3 ? "high" : "low";
-    // Replay needs scalar effort; legacy adaptive keeps its resolved thinking budget.
     const nativeLevel = enabledLevel === "adaptive" ? "high" : enabledLevel;
     const reasoning =
       thinkingConfig.type === "disabled"
@@ -265,7 +263,6 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
             payloadObj.thinking = { type: "disabled" };
             delete outputConfig.effort;
           } else {
-            // K3 always uses adaptive thinking; the selected level controls its supported effort.
             payloadObj.thinking = { type: "adaptive", display: "summarized" };
             outputConfig.effort = reasoning;
           }
@@ -281,7 +278,6 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
         if (anthropic) {
           ensureKimiAnthropicMaxTokens(payloadObj, thinkingConfig);
         } else {
-          // A generated root effort would outrank explicit vLLM template kwargs.
           if (openaiK3 && reasoning !== "off" && templateKwargs?.reasoning_effort === undefined) {
             const { effort } = resolveOpenAIRequestReasoning(runtimeModel, reasoning);
             if (effort !== undefined) {

@@ -29,7 +29,6 @@ export function createWorkerLeaseInspection(
     providerFor,
     dedicatedLeases,
   } = options;
-  /** Maintenance and fresh turn admission share the existing loss/cleanup owner. */
   const settleLostLease = async (
     record: WorkerEnvironmentRecord,
     provider: WorkerProvider,
@@ -60,8 +59,6 @@ export function createWorkerLeaseInspection(
       return;
     }
     if (status === "unknown") {
-      // Provider loss fences placement authority before remote cleanup, which may remain
-      // unreachable after node revocation. Preserve its exact attachment until stop is proven.
       const requested = teardownExpected
         ? record
         : await store.requestDestroy({
@@ -100,8 +97,6 @@ export function createWorkerLeaseInspection(
       return current;
     };
     const attached = assertCurrent();
-    // Provisioning or reconciliation already confirmed this exact dedicated node lease.
-    // Consume that fact without joining an unrelated maintenance inspection.
     if (dedicatedLeases.signal(attached.environmentId, providerFor(attached.providerId))) {
       return;
     }
@@ -141,7 +136,6 @@ export function createWorkerLeaseInspection(
           dedicatedLeases.note(record, inspection.explicitlyDedicated, provider);
         }
       }
-      // Dormancy retains the same lease; the existing node admission waits for reconnect.
       assertCurrent();
     });
   };

@@ -4,8 +4,6 @@ import { WIDGET_BASE_STYLES } from "../shared/widget-base-styles.js";
 import { WIDGET_MEDIA_SOURCES } from "../shared/widget-media.js";
 import { WIDGET_THEME_MESSAGE_TYPE, WIDGET_THEME_TOKENS } from "../shared/widget-theme.js";
 
-// Serialized into the trusted wrapper before any widget-authored script runs.
-// Geometry and bounded DOM labels only; this channel cannot save a comment.
 const WIDGET_INSPECTOR_SCRIPT = String.raw`(function installWidgetInspector(port             ) {
   if (typeof document.elementFromPoint !== "function") {
     return;
@@ -151,11 +149,8 @@ const WIDGET_INSPECTOR_SCRIPT = String.raw`(function installWidgetInspector(port
   );
 })(c.port1);`;
 
-// Before an iframe gets its viewport width, wrapped text can produce a real but
-// unusable height. ResizeObserver reports again when the document receives layout.
 const WIDGET_BODY_HEIGHT =
   "window.innerWidth>0&&Math.ceil(Math.max(b.scrollHeight,b.offsetHeight,b.getBoundingClientRect().height))";
-// The existing post-render chat-host message confirms geometry in saved documents, too.
 export const WIDGET_SIZE_CONFIRMATION_HTML =
   "<script>(()=>{const parent=window.parent;const post=parent.postMessage.bind(parent);" +
   'addEventListener("message",event=>{if(event.source!==parent||event.data?.type!=="openclaw:widget-chat-host"||event.data.measure!==true)return;' +
@@ -166,7 +161,6 @@ type WidgetDocumentOptions = {
   scriptOrigins?: readonly string[];
 };
 
-/** Wraps agent-authored widget markup in the stable isolated Canvas document shell. */
 export function buildWidgetDocument(
   title: string,
   widgetCode: string,
@@ -174,33 +168,15 @@ export function buildWidgetDocument(
 ): string {
   const isSvg = /^<svg/i.test(widgetCode);
   const bodyClass = isSvg ? ' class="svg-widget"' : "";
-  // CSP admits public CDN assets but keeps data connections separate; preview metadata
-  // prevents the iframe from inheriting same-origin access to the parent application.
-  // The embedding bridge lets a host fit the iframe to its content. Private
-  // scroll authority belongs to the sandbox runtime, which also covers saved
-  // widget documents without rewriting their approved bytes.
   const sizeReporter =
     "<script>(()=>{if(!window.parent||window.parent===window)return;" +
     "const parent=window.parent;const post=parent.postMessage.bind(parent);" +
     "const listen=window.addEventListener.bind(window);" +
-    // documentElement.scrollHeight reports the viewport for short content, so
-    // measure the body box, which tracks the actual widget height.
     "let last=0;const report=()=>{const b=document.body;if(!b)return;" +
     `const h=${WIDGET_BODY_HEIGHT};` +
     'if(h&&h!==last){last=h;post({type:"openclaw:widget-size",height:h},"*");}};' +
     "listen('load',report);new ResizeObserver(report).observe(document.body);" +
     "setTimeout(report,50);setTimeout(report,500);})();</script>";
-  // This bridge precedes widget code and snapshots every authority-bearing
-  // primitive. Inline chat keeps its private prompt port; board hosting adopts
-  // the view ticket and routes every host API over one request channel.
-  // The activation listeners are that channel's navigation half: the frame
-  // sandbox grants no popups, so only a trusted new-tab activation on a
-  // ticketed board widget's http(s) anchor reaches the host. Widening the
-  // trusted/ticketed/http(s) gates hands ungranted widgets an outbound channel
-  // that the `connect-src` CSP in board-sandbox.ts otherwise denies. The
-  // activation predicate mirrors ui/src/app/native-link-routing.ts so widget
-  // links honor the same primary-click and middle-button contract; listening on
-  // bubble rather than capture keeps a widget's own preventDefault effective.
   const widgetBridge =
     '<script>(()=>{if(!window.parent||window.parent===window||Object.prototype.hasOwnProperty.call(window,"openclaw"))return;' +
     "const parent=window.parent;const post=parent.postMessage.bind(parent);" +
@@ -210,8 +186,6 @@ export function buildWidgetDocument(
     "const listen=window.addEventListener.bind(window);const path=Event.prototype.composedPath;" +
     "const prevent=Event.prototype.preventDefault;const test=RegExp.prototype.test;" +
     "const later=setTimeout.bind(window);const cancel=clearTimeout.bind(window);" +
-    // Widget code can replace MessageEvent.prototype.data to receive these
-    // private ports as `this`; reading through the captured getter denies it.
     'const apply=Reflect.apply;const dataOf=Object.getOwnPropertyDescriptor(MessageEvent.prototype,"data").get;' +
     "const c=new MessageChannel();" +
     "const promptPost=c.port1.postMessage.bind(c.port1);" +
@@ -287,13 +261,6 @@ export function buildWidgetDocument(
     "if(integer(event.lineno))data.line=event.lineno;if(integer(event.colno))data.column=event.colno;" +
     'add(message);count++;post(data,"*");}catch{}};' +
     'listen("error",event=>report(event,false),true);listen("unhandledrejection",event=>report(event,true),true);})();</script>';
-  /*
-   * The host may push a new theme after every theme change. Each message is a
-   * full snapshot: omitted or invalid tokens are removed so a theme switch
-   * falls back to the baked palette instead of keeping stale inline values.
-   * Only the fixed widget token allowlist crosses the frame boundary, and the
-   * native style setters are captured before widget code can patch them.
-   */
   const themeBridge =
     "<script>(()=>{if(!window.parent||window.parent===window)return;" +
     "const root=document.documentElement;const set=root.style.setProperty.bind(root.style);" +
@@ -310,11 +277,6 @@ export function buildWidgetDocument(
     "<script>(()=>{if(!window.parent||window.parent===window)return;" +
     'addEventListener("message",event=>{if(event.source===window.parent&&event.data?.type==="openclaw:widget-chat-host")' +
     'document.documentElement.classList.add("openclaw-chat-host");});})();</script>';
-  /*
-   * Snapshot requests come from the embedding parent and replies return only
-   * there. Capture the response channel and rendering primitives before widget
-   * code can patch them; the widget still owns the document being rendered.
-   */
   const snapshotBridge =
     "<script>(()=>{if(!window.parent||window.parent===window)return;" +
     "const parent=window.parent;const post=(message,origin)=>parent.postMessage(message,origin);" +

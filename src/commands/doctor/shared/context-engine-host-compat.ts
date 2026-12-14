@@ -1,5 +1,4 @@
 import { listModelRefsFromConfigValue } from "@openclaw/model-catalog-core/configured-model-refs";
-// Doctor checks for context engine host requirements against configured agent runtimes.
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { normalizeEmbeddedAgentRuntime } from "../../../agents/agent-runtime-id.js";
@@ -35,9 +34,7 @@ import { defaultSlotIdForKey } from "../../../plugins/slots.js";
 import { isRecord, resolveUserPath } from "../../../utils.js";
 
 type HostCandidate = {
-  /** Context-engine host capability descriptor for the runtime. */
   host: ContextEngineHostSupport;
-  /** Config paths that caused doctor to consider this host. */
   paths: string[];
 };
 
@@ -53,7 +50,6 @@ function normalizeRuntimeId(value: unknown): string | undefined {
   return normalized || undefined;
 }
 
-/** Collect effective agent-run host candidates from provider/model runtime policy. */
 function collectConfiguredContextEngineAgentRunHosts(cfg: OpenClawConfig): HostCandidate[] {
   const runtimePaths = new Map<string, string[]>();
   const push = (runtimeId: string | undefined, path: string) => {
@@ -178,7 +174,6 @@ function selectedContextEngineSlotId(cfg: OpenClawConfig): string {
     : defaultSlotIdForKey("contextEngine");
 }
 
-/** The selected engine may be registered by a plugin with a different ID. */
 function resolveInspectionPluginId(
   cfg: OpenClawConfig,
   engineId: string,
@@ -276,7 +271,6 @@ async function resolveSelectedContextEngineInfo(params: {
   } catch (error) {
     outcome = { ok: false, error };
   }
-  // The engine's final work must finish before its inspection can retire.
   for (const cleanup of [() => engine?.dispose?.(), () => inspection?.release()]) {
     try {
       await cleanup();
@@ -360,7 +354,6 @@ async function inspectContextEngineHostCompatibility(params: ContextEngineDoctor
   };
 }
 
-/** Collect doctor warnings for context engines that cannot run under configured hosts. */
 export async function collectContextEngineHostCompatibilityWarnings(
   params: ContextEngineDoctorParams,
 ): Promise<string[]> {
@@ -368,7 +361,6 @@ export async function collectContextEngineHostCompatibilityWarnings(
   return [...resolved.warnings, ...resolved.compatibilityWarnings];
 }
 
-/** Repair a globally incompatible context engine by falling back to legacy. */
 export async function maybeRepairContextEngineHostCompatibility(
   params: ContextEngineDoctorParams,
 ): Promise<{ config: OpenClawConfig; changes: string[]; warnings?: string[] }> {

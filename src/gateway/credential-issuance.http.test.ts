@@ -387,6 +387,9 @@ it.each(["operator.admin", "operator.read"])(
           const initial = await fetch(media({ meta: "1" }), { headers });
           const ticket = ((await initial.json()) as { mediaTicket: string }).mediaTicket;
           expect(ticket).toMatch(/^v1\./);
+          expect(await (await fetch(media({ mediaTicket: ticket }))).text()).toBe(
+            "paired ticket marker",
+          );
           const opened = createDeferred();
           const open = fs.open;
           let held = false;
@@ -411,13 +414,9 @@ it.each(["operator.admin", "operator.read"])(
           const lateTicket = ((await (await pending).json()) as { mediaTicket: string })
             .mediaTicket;
           expect(lateTicket).toMatch(/^v1\./);
-          expect(await (await fetch(media({ mediaTicket: lateTicket }))).text()).toBe(
-            "paired ticket marker",
-          );
+          expect((await fetch(media({ mediaTicket: lateTicket }))).status).toBe(404);
           expect((await fetch(media({ meta: "1" }), { headers })).status).toBe(401);
-          expect(await (await fetch(media({ mediaTicket: ticket }))).text()).toBe(
-            "paired ticket marker",
-          );
+          expect((await fetch(media({ mediaTicket: ticket }))).status).toBe(404);
         } finally {
           gate.resolve();
           await closeHttpServer(server);

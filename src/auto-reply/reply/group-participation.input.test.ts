@@ -84,7 +84,6 @@ it("budgets rendered user evidence while retaining tool receipts and the current
       if (result !== undefined) {
         prepared = { ...batch, state: result };
       }
-      // Stop at the actual Decision input boundary; no primary-model response supplies the proof.
       return { status: "unavailable", reason: "unsupported-input" };
     });
     const operation = createReplyOperation({

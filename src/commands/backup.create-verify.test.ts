@@ -1,4 +1,3 @@
-// Backup create/verify tests cover archive creation, runtime output, and verification failure handling.
 import { existsSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";

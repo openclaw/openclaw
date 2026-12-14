@@ -75,8 +75,6 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
       return;
     }
     const { cfg, agentId } = resolved;
-    // Core catalog rows come from static tool sections so profile chips remain
-    // stable even before any runtime agent session exists.
     const swarmEnabled = resolveSwarmConfig(cfg, agentId).enabled;
     const groups = listCoreToolSections({
       swarmEnabled,
@@ -108,8 +106,6 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
       const runtimeRegistry =
         getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry();
       const loadContext = getPluginRuntimeLoadContext(runtimeRegistry ?? undefined);
-      // Catalog inspection uses the Gateway's admitted inventory, not a new synchronous
-      // workspace/manifest scan. Factories still receive the requested agent's context.
       const preparedRuntime = loadContext?.metadataSnapshot
         ? {
             loadContext: { ...loadContext, workspaceDir },
@@ -142,10 +138,6 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
         const pluginTools = acquisition.resolveTools();
         const catalogRegistry = acquisition.registry;
         const pluginGroups = new Map<string, ToolCatalogGroup>();
-        // Key metadata by plugin ownership and tool name so we only project metadata that
-        // was registered BY the tool's owning plugin. Without this scoping, plugin-X
-        // could override the catalog label/description/risk/tags for another plugin's
-        // tool by registering metadata with the same toolName.
         const metadataFor = createPluginToolMetadataLookup(catalogRegistry?.toolMetadata);
         const policies = resolveConfiguredToolPolicies({
           cfg,
@@ -164,8 +156,6 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
           owner: string,
           optional?: boolean,
         ) {
-          // Discovery includes all plugins. A registration the agent cannot select must not
-          // hide another provider of the same tool that the agent can select.
           if (
             !row.pluginId ||
             (row.pluginId !== owner &&
@@ -232,8 +222,6 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
           for (const name of names) {
             const coreRow = coreRows.get(name);
             if (coreRow) {
-              // Model-dependent factories can return null in the agent-wide catalog. Use their
-              // registered names, never a manifest-wide declaration from an unrelated factory.
               if (isPluginBuiltCoreToolId(name) && entry.names.includes(name)) {
                 recordCoreOwner(coreRow, entry.pluginId, entry.optional);
               }
@@ -242,8 +230,6 @@ export const toolsCatalogHandlers: GatewayRequestHandlers = {
             if (seenToolIds.has(name)) {
               continue;
             }
-            // Declared-but-unresolved plugin tools still appear so operators can see
-            // optional capabilities that may need config before they bind at runtime.
             const ownedMetadata = metadataFor(entry.pluginId, name);
             appendTool(entry.pluginId, entry.pluginName ?? entry.pluginId, {
               id: name,

@@ -111,7 +111,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       if (!discussion) {
         return;
       }
-      // Cached menu actions follow the pane's current desktop/mobile presentation.
       if (
         this.usesMobileHost &&
         this.state &&
@@ -352,7 +351,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         return actions;
       },
     );
-    // Mobile projects panel geometry; shared defaults use the retained owner layout.
     const defaultAction =
       !catalog && this.dashboardDefaultMenuAction(row, this.state?.sidebarLayout);
     const layoutMenuActions: HeaderMenuQuickAction[] = defaultAction
@@ -485,7 +483,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       narrow,
       mergedChrome,
       navDrawerOpen,
-      // Mobile owns notice placement, including suppression while its drawer is open.
       gatewayStatus: mergedChrome
         ? (gatewayStatus ?? null)
         : (gatewayStatus ?? {
@@ -567,15 +564,12 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       onLayoutChange: (layout, options) => this.state?.updateSidebarLayout(layout, options),
       onToggleSidePanel: toggleSidePanel,
       onCloseSidePanel: (slot) => panelControls?.closePanelSlot(slot),
-      // Desktop retains the native Details trigger even when a panel occupies main.
-      // Other main panels retain their separate Show chat action below.
       detailsControl:
         detailsControl && this.sessionPresentation === "desktop"
           ? { ...detailsControl, externalTrigger: false }
           : detailsControl,
       onOpenDetails: detailsControl ? this.onHeaderDetails : undefined,
       conversationVisible: detailsControl?.conversationVisible,
-      // Dashboard reveals its retained conversation through the frame's Panels control.
       onToggleConversation:
         currentLayout &&
         detailsControl?.externalTrigger &&
@@ -616,7 +610,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         onPlacementReclaim: () => row && void this.changeHeaderPlacement(row, "reclaim"),
         onPlacementRecover: () => row && void this.changeHeaderPlacement(row, "recover"),
       },
-      // The trigger needs its label now; the loaded menu derives management state.
       sessionMenuAction:
         row && this.state
           ? {

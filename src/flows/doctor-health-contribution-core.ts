@@ -36,7 +36,6 @@ function createDoctorHealthCheckContext<T extends object>(ctx: DoctorHealthFlowC
   };
 }
 
-/** The bundled and plugin checks `runStructuredHealthRepairs` runs in repair mode. */
 async function resolveStructuredHealthRepairChecks(
   ctx: DoctorHealthFlowContext,
   resolveCoreChecks: () => Promise<readonly DoctorHealthCheck[]>,
@@ -61,11 +60,6 @@ async function resolveStructuredHealthRepairChecks(
   return { availabilityFindings, checks, context };
 }
 
-/**
- * Read-only: whether `runStructuredHealthRepairs` would repair, i.e. a plugin check with a
- * repair reports a finding. It runs those checks' detects, which `doctor --lint` also runs
- * read-only, so each such detect runs twice under `--fix`.
- */
 async function checkStructuredHealthRepairsPending(
   ctx: DoctorHealthFlowContext,
   resolveCoreChecks: () => Promise<readonly DoctorHealthCheck[]>,
@@ -80,7 +74,6 @@ async function checkStructuredHealthRepairsPending(
 export async function checkStructuredHealthRepairsContributionPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
-  // The contribution list owns the core check inventory the plugin checks must not claim.
   const { resolveDoctorContributionHealthChecks } =
     await import("./doctor-health-contributions.js");
   return checkStructuredHealthRepairsPending(ctx, resolveDoctorContributionHealthChecks);
@@ -119,7 +112,6 @@ function createCoreContributionContext(ctx: DoctorHealthFlowContext) {
   });
 }
 
-/** Read-only: whether `runCoreContributionHealth` would repair any of these checks. */
 export async function checkCoreContributionRepairsPending(
   ctx: DoctorHealthFlowContext,
   checkIds: readonly string[],
@@ -174,11 +166,9 @@ export async function prepareCoreHealthFindingNote(
 }
 
 type HealthFindingNoteOptions = {
-  /** Print info findings as a doctor note under this title; the summary only shows fix-now items. */
   infoNoteTitle?: string;
 };
 
-/** Plain `openclaw doctor` note for one bundled plugin check (structured runs cover --lint/--fix). */
 export async function runBundledHealthFindingNote(
   ctx: DoctorHealthFlowContext,
   checkId: string,

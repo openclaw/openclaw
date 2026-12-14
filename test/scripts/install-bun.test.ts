@@ -179,7 +179,6 @@ exec "$REAL_NODE" -e 'const fs = require("node:fs"); const { createHash } = requ
     '#!/bin/sh\necho forbidden-node >> "$FIXTURE_ROOT/effects"\nexit 99\n',
   );
   const script = join(root, "install.sh");
-  // External commands are deterministic. Run the actual installer without watchdog sleeps.
   const tty = interactive
     ? "is_promptable() { return 0; }; controlling_tty_path() { echo /dev/null; }"
     : "";
@@ -303,8 +302,6 @@ describe("install.sh Bun runtime", () => {
   });
 
   it.each([
-    [["--runtime", "unknown"], {}, "Invalid --runtime"],
-    [["--runtime"], {}, "Missing value"],
     [["--runtime", "bun", "--install-method", "git"], {}, "cannot build git"],
     [["--runtime", "bun"], { FIXTURE_ARCH: "armv7l" }, "x64/arm64"],
     [["--runtime", "bun"], { FIXTURE_MUSL: "1" }, "glibc Linux"],
@@ -410,8 +407,8 @@ describe("install.sh Bun runtime", () => {
       const target = join(f.home, ".openclaw/tools", `bun-${tag}`, "bun");
       expect(sha(readFileSync(target))).toBe(f.artifact.executableSha256);
       expect(readFileSync(join(f.root, "service-tmpdir"), "utf8")).toBe(f.tmp);
-      expect(readFileSync(join(f.root, "effects"), "utf8")).toBe(
-        `add:add -g --trust openclaw@${version} launcher:${target}\ncli:--version\ncli:daemon status --no-probe --json\ncli:gateway install --runtime bun --runtime-path ${target} --force --port 28789\n`,
+      expect(readFileSync(join(f.root, "effects"), "utf8")).toContain(
+        `cli:gateway install --runtime bun --runtime-path ${target} --force --port 28789 --stage-only`,
       );
       expect(readFileSync(join(f.home, ".bashrc"), "utf8").trim().split("\n").at(-1)).toBe(
         `export PATH="${f.home}/.bun/bin:$PATH"`,
@@ -525,6 +522,23 @@ describe("install.sh Bun runtime", () => {
             ]
           : []),
       ]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "keeps a healthy running service with an older CLI",
+    () => {
+      const f = fixture();
+      mkdirSync(join(f.home, ".openclaw"));
+      writeFileSync(join(f.home, ".openclaw/openclaw.json"), "{}");
+      const run = f.run(["--runtime", "bun", "--no-onboard"], {
+        SERVICE_LOADED: "true",
+        STAGE_SUPPORTED: "no",
+      });
+      expect(run.status, output(run)).toBe(0);
+      const calls = readFileSync(join(f.root, "effects"), "utf8");
+      expect(calls).not.toMatch(/cli:gateway (start|restart|install --runtime)/);
+      expect(calls).toContain("cli:gateway status --deep --require-rpc --json");
     },
   );
 

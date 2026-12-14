@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   resetBaileysMocks as _resetBaileysMocks,
@@ -25,11 +24,9 @@ import { createAcceptedWhatsAppSendResult as createAcceptedWhatsAppSendResultFor
 import { createTestWebInboundMessage } from "./inbound/test-message.test-helper.js";
 import type { WebInboundCallbackMessage, WebListenerCloseReason } from "./inbound/types.js";
 import { setWhatsAppRuntime } from "./runtime.js";
-// Whatsapp plugin module implements auto reply harness behavior.
 
 export { resetLoadConfigMock, setLoadConfigMock } from "./test-helpers.js";
 
-// Avoid exporting inferred vitest mock types (TS2742 under pnpm + d.ts emit).
 type AnyExport = any;
 type MockWebListener = {
   close: () => Promise<void>;
@@ -150,8 +147,6 @@ async function rmDirWithRetries(
   await closeOpenClawStateDatabaseAsync();
   const attempts = opts?.attempts ?? 10;
   const delayMs = opts?.delayMs ?? 5;
-  // Some tests can leave async session-store writes in-flight; recursive deletion can race and throw ENOTEMPTY.
-  // Let Node handle retries (faster than re-walking the tree in JS on each retry).
   try {
     await fs.rm(dir, {
       recursive: true,
@@ -160,7 +155,6 @@ async function rmDirWithRetries(
       retryDelay: delayMs,
     });
   } catch {
-    // Fall back for older Node implementations (or unexpected retry behavior).
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
         await fs.rm(dir, { recursive: true, force: true });
@@ -241,7 +235,6 @@ export function installWebAutoReplyUnitTestHooks(opts?: { pinDns?: boolean }) {
     resetWebAutoReplySessionSockets();
     _resetBaileysMocks();
     _resetLoadConfigMock();
-    // Scoped test files must seed the plugin slot instead of inheriting another file's runtime.
     setWhatsAppRuntime(createPluginRuntimeMock());
     if (opts?.pinDns) {
       resolvePinnedHostnameSpy = mockPinnedHostnameResolution([TEST_NET_IP]);
@@ -321,7 +314,6 @@ export function createScriptedWebListenerFactory(): AnyExport {
       onMessages.push(opts.onMessage);
       let resolveClose: (reason?: WebListenerCloseReason) => void = () => {};
       const onClose = new Promise<WebListenerCloseReason>((res) => {
-        // Match the socket-session owner: an unspecified close is not a logout.
         resolveClose = (reason) => res(reason ?? { isLoggedOut: false, error: "closed" });
         closeResolvers.push(resolveClose);
       });

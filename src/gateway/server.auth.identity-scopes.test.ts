@@ -21,8 +21,17 @@ import {
   loadOriginDeviceToken,
   storeOriginDeviceToken as seedOriginDeviceToken,
 } from "../infra/device-auth-store.js";
-import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
-import { getPairedDevice, listDevicePairing } from "../infra/device-pairing.js";
+import {
+  loadOrCreateDeviceIdentity,
+  publicKeyRawBase64UrlFromPem,
+} from "../infra/device-identity.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
+import {
+  getPairedDevice,
+  listDevicePairing,
+  requestDevicePairing,
+} from "../infra/device-pairing.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
@@ -35,6 +44,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
+import { resolveIdentityOperatorScopes } from "./operator-identity-scopes.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
@@ -58,6 +68,7 @@ import {
   withGatewayServer,
 } from "./server.auth.test-helpers.js";
 import { onGatewayPolicyClientInvalidated } from "./server/ws-policy-close.js";
+import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 import { getTestPluginRegistry, setTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 
@@ -145,7 +156,6 @@ function identityConnections(port: number, server: GatewayServer) {
 async function withIdentityServer(
   run: (connections: ReturnType<typeof identityConnections>) => Promise<void>,
 ) {
-  // withGatewayServer closes every admitted socket; explicit closes below exercise reconnects.
   await withGatewayServer(({ port, server }) => run(identityConnections(port, server)));
 }
 
@@ -286,8 +296,6 @@ test.each(["config", "profile"] as const)(
         .spyOn(startup, "loadGatewayStartupPluginRuntime")
         .mockImplementation(async (params) => {
           const loaded = await loadStartupPlugins(params);
-          // Full mode keeps its real startup owners; only register the owned proof method
-          // before the existing attachment callback publishes this actual registry.
           loaded.pluginRegistry.gatewayHandlers["timeline-proof.accepted"] = handler;
           loaded.pluginRegistry.gatewayMethodDescriptors.push(descriptor);
           return {
@@ -302,7 +310,6 @@ test.each(["config", "profile"] as const)(
       registry.gatewayMethodDescriptors.push(descriptor);
       setTestPluginRegistry(registry);
     }
-    // Profile publications use minimal fixtures; committed config reloads keep full mode.
     try {
       await withEnvAsync({ OPENCLAW_TEST_MINIMAL_GATEWAY: configPublication ? "0" : "1" }, () =>
         withIdentityServer(async ({ connect }) => {
@@ -386,9 +393,7 @@ test.each(["config", "profile"] as const)(
   },
 );
 
-/** Stubs only api.github.com user lookups; `quotaExhausted` switches to GitHub's real 403. */
 function stubGitHubUserLookups(users: Record<string, { id: number; login: string }>) {
-  // Load the source plugin before opening sockets and starting handshake deadlines.
   vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", undefined);
   vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
   const githubApiOrigin = gitHubPublicApi.GITHUB_API_ORIGIN;
@@ -416,7 +421,6 @@ function stubGitHubUserLookups(users: Record<string, { id: number; login: string
   return github;
 }
 
-/** Connects as `<login>@github` through the managed Tailscale Serve listener. */
 function gitHubTailscalePeople(
   { tailscale }: ReturnType<typeof identityConnections>,
   scopes = ["operator.read"],
@@ -503,7 +507,6 @@ test("denies missing person access, retires grant or alias authority, and preser
       expect(guest.connected.ok).toBe(true);
       expect((await rpcReq(guest.ws, "status")).ok).toBe(true);
       policyUnavailable = true;
-      // An evaluation outage refuses this handshake without revoking the admitted grant.
       expect((await connect("visitor@example.com")).connected).toMatchObject({
         ok: false,
         error: {
@@ -569,7 +572,12 @@ test.each([
   }
 
   await withIdentityServer(async ({ connect }) => {
-    const { ws, connected } = await connect({ scopes: scenario.deviceScopes });
+    const identityPath = deviceIdentityPath("identity-role-ceiling");
+    const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+    const { ws, connected } = await connect({
+      scopes: scenario.deviceScopes,
+      deviceIdentityPath: identityPath,
+    });
     try {
       if (scenario.expectedScopes.length === 0) {
         expect(connected).toMatchObject({
@@ -588,7 +596,23 @@ test.each([
       if (scenario.assignedRole === "read-only") {
         await expectWriteDenied(ws, "agent:main:denied");
       }
-      expect(responseAuth(connected)?.deviceToken).toBe(undefined);
+      const deviceToken = responseAuth(connected)?.deviceToken;
+      expect(deviceToken).toMatch(/^person\./);
+      const paired = await getPairedDevice(identity.deviceId);
+      expect(paired?.tokens?.operator?.person?.profileId).toBe(profile.id);
+      expect(paired?.tokens?.operator?.scopes).toEqual(scenario.expectedScopes.toSorted());
+      const { ws: replay, connected: reconnected } = await connect({
+        prePairDevice: false,
+        deviceIdentityPath: identityPath,
+        deviceToken,
+        scopes: scenario.expectedScopes,
+      });
+      expect(reconnected.ok, JSON.stringify(reconnected.error)).toBe(true);
+      expect(responseAuth(reconnected)?.scopes?.toSorted()).toEqual(
+        scenario.expectedScopes.toSorted(),
+      );
+      await expectProfile(replay, profile.id);
+      expect((await rpcReq(replay, "exec.approvals.get", {})).ok).toBe(false);
       expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(false);
       if (!scenario.assignedRole) {
         const upgrade = await rpcReq(ws, "device.scopes.requestUpgrade", {
@@ -607,7 +631,9 @@ test.each([
           scopes: ["operator.admin"],
         });
         expect(adminConnected.ok).toBe(true);
-        expect(responseAuth(adminConnected)?.deviceToken).toBeUndefined();
+        expect(responseAuth(adminConnected)?.deviceToken).toMatch(/^person\./);
+        await expectProfile(admin, profile.id);
+        expect((await rpcReq(admin, "exec.approvals.get", {})).ok).toBe(true);
         const registration = await rpcReq<{ requestId: string }>(
           ws,
           "device.scopes.requestUpgrade",
@@ -745,17 +771,24 @@ test("adds a case-insensitive trusted-proxy email grant without changing pairing
   await expectUnchangedPairing(identity.deviceId, ["operator.write"]);
 });
 
+test("keeps opaque identity grants case-sensitive", () => {
+  expect(resolveIdentityOperatorScopes("peter", { peter: ["operator.admin"] })).toEqual([
+    "operator.admin",
+  ]);
+  expect(resolveIdentityOperatorScopes("peter", { Peter: ["operator.admin"] })).toEqual([]);
+});
+
 test.each<[string, OperatorScope[]]>([
-  ["peter", ["operator.read", "operator.admin"]],
-  ["Peter", ["operator.read"]],
+  ["peter@passkey", ["operator.read", "operator.admin"]],
+  ["other@passkey", ["operator.read"]],
 ])(
-  "matches verified Tailscale identity peter exactly (%s)",
+  "matches the verified Tailscale provider identity (%s)",
   async (configuredIdentity, expectedScopes) => {
     await configureTailscale({ identityScopes: { [configuredIdentity]: ["operator.admin"] } });
-    testTailscaleWhois.value = { login: "peter", name: "Peter" };
+    testTailscaleWhois.value = { login: "peter@passkey", name: "Peter" };
 
     await withIdentityServer(async ({ tailscale }) => {
-      const { connected } = await tailscale("peter");
+      const { connected } = await tailscale("peter@passkey");
       expectScopes(connected, expectedScopes);
     });
   },
@@ -810,7 +843,141 @@ test.each<[string, string | undefined, boolean]>([
   });
 });
 
-test("keeps the verified Tailscale person on a native device-token reconnect under named roles", async () => {
+test.each(["ambient", "stored", "legacy-token"] as const)(
+  "retires only the superseded legacy socket during personal cutover (%s)",
+  async (authentication) => {
+    await configureTailscale();
+    const login = "cutover@example.test";
+    testTailscaleWhois.value = { login, name: "Cutover Person" };
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const completed = createDeferredCore<boolean>();
+    let sourceRevoked = false;
+    const handler: GatewayRequestHandler = async ({ client, respond }) => {
+      if (!client) {
+        throw new Error("missing admitted client");
+      }
+      const unbind = onGatewayPolicyClientInvalidated(client as GatewayWsClient, () => {
+        sourceRevoked = true;
+      });
+      try {
+        entered.resolve();
+        await release.promise;
+        completed.resolve(!sourceRevoked);
+        respond(true, {});
+      } finally {
+        unbind();
+      }
+    };
+    const registry = createEmptyPluginRegistry();
+    registry.gatewayHandlers["cutover-proof.accepted"] = handler;
+    registry.gatewayMethodDescriptors.push(
+      createPluginGatewayMethodDescriptor({
+        pluginId: "cutover-proof",
+        name: "cutover-proof.accepted",
+        handler,
+        scope: "operator.read",
+      }),
+    );
+    setTestPluginRegistry(registry);
+    const identityPath = deviceIdentityPath("legacy-cutover");
+    const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+    const scopes = ["operator.read"];
+    const pending = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "operator",
+      scopes,
+      clientId: CONTROL_UI_CLIENT.id,
+      clientMode: CONTROL_UI_CLIENT.mode,
+    });
+    await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] });
+    const issue = {
+      deviceId: identity.deviceId,
+      role: "operator",
+      scopes,
+      issuer: {
+        kind: "shared-gateway-auth" as const,
+        generation: resolveSharedGatewaySessionGeneration(
+          { mode: "token", token: "secret", allowTailscale: true },
+          ["127.0.0.1"],
+        )!,
+      },
+    };
+    const legacy = await ensureDeviceToken(issue);
+    if (!legacy) {
+      throw new Error("missing legacy credential");
+    }
+    await withIdentityServer(async ({ connect, tailscale }) => {
+      const options = { deviceIdentityPath: identityPath, prePairDevice: false, scopes };
+      const old = await connect(
+        { ...options, deviceToken: legacy.token },
+        { origin: BROWSER_ORIGIN },
+      );
+      expectScopes(old.connected, scopes);
+      const shared = await connect({ ...options, token: "secret" }, { origin: BROWSER_ORIGIN });
+      expect(shared.connected.ok).toBe(true);
+      expect((await ensureDeviceToken(issue))?.token).toBe(legacy.token);
+      expect((await rpcReq(old.ws, "status")).ok).toBe(true);
+      const accepted = rpcReq(old.ws, "cutover-proof.accepted", {}).catch(() => undefined);
+      await Promise.race([
+        entered.promise,
+        accepted.then(() => {
+          throw new Error("work ended before admission");
+        }),
+      ]);
+      try {
+        const replacementAuth =
+          authentication === "ambient"
+            ? undefined
+            : buildGatewayConnectAuth(
+                selectGatewayConnectAuth({
+                  ...(authentication === "legacy-token" ? { token: legacy.token } : {}),
+                  storedToken: legacy.token,
+                  storedScopes: scopes,
+                }),
+              );
+        if (authentication === "legacy-token") {
+          expect(replacementAuth?.token).toBe(legacy.token);
+        }
+        const replacement = await tailscale(login, { ...options, ...replacementAuth });
+        expectScopes(replacement.connected, scopes);
+        expect(responseAuth(replacement.connected)?.method).toBe("tailscale");
+        expect(responseAuth(replacement.connected)?.deviceToken).toMatch(/^person\./);
+        const issued = (await getPairedDevice(identity.deviceId))?.tokens?.operator;
+        expect(issued?.person?.authPolicy.authMethod).toBe("tailscale");
+        expect(issued?.issuer).toBeUndefined();
+        const personalToken = responseAuth(replacement.connected)?.deviceToken;
+        const replay = await tailscale(login, {
+          ...options,
+          ...buildGatewayConnectAuth(
+            selectGatewayConnectAuth({ storedToken: personalToken, storedScopes: scopes }),
+          ),
+        });
+        expectScopes(replay.connected, scopes);
+        expect(responseAuth(replay.connected)?.deviceToken).toBe(personalToken);
+        expect(
+          (await connect({ ...options, deviceToken: legacy.token }, { origin: BROWSER_ORIGIN }))
+            .connected.ok,
+        ).toBe(false);
+        const closed = await waitForWsClose(old.ws, 1_000);
+        if (!closed) {
+          expect.soft((await rpcReq(old.ws, "status")).ok).toBe(false);
+        }
+        expect.soft(closed).toBe(true);
+        expect((await rpcReq(replacement.ws, "status")).ok).toBe(true);
+        expect((await rpcReq(shared.ws, "status")).ok).toBe(true);
+        release.resolve();
+        expect(await completed.promise).toBe(true);
+        await accepted;
+      } finally {
+        release.resolve();
+      }
+    });
+  },
+);
+
+test("keeps a native device-token reconnect within its device and identity grants", async () => {
   const login = "native-person@example.com";
   testTailscaleWhois.value = { login, name: "Native Person" };
   const options = {
@@ -822,7 +989,7 @@ test("keeps the verified Tailscale person on a native device-token reconnect und
       deviceFamily: "iPhone",
     },
     skipDefaultAuth: true,
-    scopes: READ_WRITE,
+    scopes: ["operator.read"],
     deviceIdentityPath: deviceIdentityPath("identity-tailscale-native"),
   } satisfies ConnectOptions;
   const connectNative = async (server: GatewayServer, extra: ConnectOptions) => {
@@ -841,13 +1008,22 @@ test("keeps the verified Tailscale person on a native device-token reconnect und
   if (!deviceToken) {
     throw new Error("expected a Gateway-issued device token");
   }
+  const identity = loadOrCreateDeviceIdentity({ path: options.deviceIdentityPath });
+  const paired = await getPairedDevice(identity.deviceId);
+  expect(paired?.tokens?.operator).toMatchObject({ token: deviceToken, scopes: ["operator.read"] });
+  expect(paired?.tokens?.operator?.person).toBeUndefined();
 
-  await configureTailscale({}, { default: "member", definitions: { member: role(READ_WRITE) } });
+  await configureTailscale(
+    { identityScopes: { [login]: ["operator.admin"] } },
+    { default: "member", definitions: { member: role(["operator.admin"]) } },
+  );
   await withIdentityServer(async ({ server }) => {
-    // Native Apple clients present their stored device token as `auth.token`.
     const { ws, connected } = await connectNative(server, { token: deviceToken });
     expect(await verifiedProfile(ws, connected)).toBe(profileId);
+    expect(responseAuth(connected)?.scopes).toContain("operator.admin");
+    expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
   });
+  await expectUnchangedPairing(identity.deviceId, ["operator.read"]);
 });
 
 test("keeps a verified GitHub person signed in while anonymous GitHub quota is exhausted", async () => {
@@ -865,11 +1041,8 @@ test("keeps a verified GitHub person signed in while anonymous GitHub quota is e
       expect((await rpcReq(ws, "sessions.list")).ok).toBe(true);
     });
     await withPerson("eve@github", async (ws, connected) => {
-      expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
-      for (const method of ["users.self", "sessions.list"]) {
-        const response = await rpcReq(ws, method);
-        expect(response.error, method).toMatchObject(GITHUB_RATE_LIMITED_ERROR);
-      }
+      expect(connected).toMatchObject({ ok: false, error: GITHUB_RATE_LIMITED_ERROR });
+      expect(await waitForWsClose(ws, 1_000)).toBe(true);
     });
   });
   expect(github.requests).toEqual(["/users/ada", "/users/ada"]);
@@ -918,12 +1091,10 @@ test("refuses a reassigned GitHub login's former profile and role while GitHub i
         expect(responseAuth(connected)?.scopes).toEqual(READ_WRITE);
         await expectProfile(ws, ada);
       });
-      // The renamed-away login is refused at admission, before hello, sessions, or role methods.
       await withPerson("ada@github", async (ws, connected) => {
         expect(connected).toMatchObject({ ok: false, error: GITHUB_RATE_LIMITED_ERROR });
         expect(await waitForWsClose(ws, 1_000)).toBe(true);
       });
-      // The reassigned login reaches only its new account's guest profile, never the former one.
       await withPerson("grace@github", async (ws, connected) => {
         expect(responseAuth(connected)?.scopes).toEqual(["operator.read"]);
         await expectProfile(ws, graceSuccessor);

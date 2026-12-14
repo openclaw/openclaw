@@ -95,7 +95,6 @@ export const sendHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(request, validateMessageActionParams, "message.action", respond)) {
       return;
     }
-    // Hydration replaces the client buffer with a stored path; retain ingress classification.
     const assertClientUploadAllowed = captureGatewayClientUploadCommitGuard({
       method: "message.action",
       requestParams: request,
@@ -216,8 +215,6 @@ export const sendHandlers: GatewayRequestHandlers = {
                 }) &&
                 !resolveImplicitMessageActionTarget(trustedContext.toolContext)
               ) {
-                // Native sends could use account defaults without a target. Resolve that
-                // owner fact before core routing requires it.
                 const target = await resolveOutboundTarget({ channel, plugin, cfg, accountId });
                 if (!target.ok) {
                   throw target.error;
@@ -237,8 +234,6 @@ export const sendHandlers: GatewayRequestHandlers = {
                 requesterSenderUsername: trustedContext.requesterSenderUsername,
                 requesterSenderE164: trustedContext.requesterSenderE164,
               });
-              // Gateway actions receive policy-scoped roots/workspace only; the
-              // originating agent turn never delegates its host reader over RPC.
               const mediaAccess = {
                 localRoots: resolvedMediaAccess.localRoots,
                 ...(resolvedMediaAccess.workspaceDir
@@ -278,7 +273,6 @@ export const sendHandlers: GatewayRequestHandlers = {
                 sourceReplyFinal: trustedContext.sourceReplyFinal,
                 runId,
               };
-              // Attachment preparation may outlive the caller's turn capability.
               if (!authorize()) {
                 return createGatewayInflightAuthorityFailure({ context, dedupeKey, channel });
               }
@@ -293,10 +287,6 @@ export const sendHandlers: GatewayRequestHandlers = {
                 abortSignal: signal,
                 reply: request.reply,
                 accountId,
-                // Only the model's message tool mints an agent-runtime turn context, and
-                // it resends proven-not-sent failures itself, so its gateway-owned plugin
-                // delivery must not also stay replayable. Operator, CLI, and
-                // external RPC clients carry none and keep recovery's replay.
                 deliveryRetryOwner: trustedContext.runtimeAgentId ? ("caller" as const) : undefined,
                 ...selectMessageActionRequesterIdentity(trustedContext),
                 senderIsOwner: gatewayClientScopes.includes(ADMIN_SCOPE)
@@ -315,8 +305,6 @@ export const sendHandlers: GatewayRequestHandlers = {
                 gatewayClientScopes,
                 assertDirectAdapterHandoff,
                 onPlatformSendDispatch,
-                // Model-authored sends own proven-not-sent retries; every scheduled
-                // generic delivery must also stay inside its admitted job lifetime.
                 skipQueue:
                   client?.internal?.agentRuntimeIdentity !== undefined &&
                   (request.action === "send" ||
@@ -371,8 +359,6 @@ export const sendHandlers: GatewayRequestHandlers = {
                 context,
                 mirror: { ...sourceReplyMirror, deliveredPayload: payload },
               });
-              // A downloaded artifact is not cacheable until the enclosing read
-              // has accepted its provider/caller lifetime and resource identity.
               return request.action === "download-file"
                 ? { ok: true, payload, meta: { channel } }
                 : createGatewayInflightSuccess({ context, dedupeKey, payload, channel });
@@ -492,9 +478,6 @@ export const sendHandlers: GatewayRequestHandlers = {
               }),
           );
           const deliveryTarget = idLikeTarget?.to ?? resolvedTarget.to;
-          // Preserve opaque, case-sensitive peer IDs (e.g. Matrix room ids) on an
-          // explicit session key instead of raw-lowercasing it.
-          // Non-enrolled channels still canonicalize to lowercase via the registry.
           const providedSessionKey =
             normalizeSessionKeyPreservingOpaquePeerIds(request.sessionKey) || undefined;
           const explicitAgentId = normalizeOptionalString(request.agentId);
@@ -562,7 +545,6 @@ export const sendHandlers: GatewayRequestHandlers = {
             normalizeOptionalLowercaseString(derivedRoute?.baseSessionKey) ===
               normalizeOptionalLowercaseString(providedSessionBaseKey) &&
             normalizeOptionalLowercaseString(derivedRoute?.sessionKey) !== providedSessionKey;
-          // Explicit session hints retain routing policy; only an admitted runtime is a producer.
           const outboundSessionKey = shouldUseDerivedThreadSessionKey
             ? derivedRoute?.sessionKey
             : (providedSessionKey ?? derivedRoute?.sessionKey);
@@ -595,9 +577,6 @@ export const sendHandlers: GatewayRequestHandlers = {
               };
             }
           }
-          // Durable route/session persistence commits only after platform
-          // evidence: a failed send must not rebind the folded main session's
-          // delivery route. First contacts bind before the canonical delivered row.
           let outboundRoutePersisted = false;
           const commitOutboundSessionRoute = async () => {
             if (outboundRoutePersisted || !derivedRoute) {
@@ -621,7 +600,6 @@ export const sendHandlers: GatewayRequestHandlers = {
             policySessionKey: outboundSessionKey,
             conversationType: derivedRoute?.chatType,
           });
-          // Target, attachment, route, and session preparation may all yield.
           if (!authorize()) {
             return createGatewayInflightAuthorityFailure({ context, dedupeKey, channel });
           }
@@ -660,8 +638,6 @@ export const sendHandlers: GatewayRequestHandlers = {
             undefined,
             sessionGeneration,
           );
-          // Safety net for adapters whose results carry no platform identity:
-          // any partially or fully sent batch still binds the route.
           if (send.status === "sent" || send.status === "partial_failed") {
             await commitOutboundSessionRoute();
           }
@@ -683,7 +659,6 @@ export const sendHandlers: GatewayRequestHandlers = {
             if (!authorize()) {
               return createGatewayInflightAuthorityFailure({ context, dedupeKey, channel });
             }
-            // Older clients treat every successful send response as delivery.
             return createGatewayInflightResult({
               context,
               dedupeKey,

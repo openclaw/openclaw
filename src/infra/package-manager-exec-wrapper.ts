@@ -169,7 +169,6 @@ const PNPM_EXEC_OPTIONS: PackageManagerContextOptions = {
   contextFlagOptions: new Set(["--recursive", "--workspace-root", "-r", "-w"]),
 };
 
-// dlx keeps both -c and -C outside its allowed options, unlike leading pnpm options.
 const PNPM_DLX_OPTIONS: PackageManagerOptions = {
   optionsWithValue: PNPM_EXEC_OPTIONS.optionsWithValue,
   flagOptions: PNPM_FLAG_OPTIONS,
@@ -271,7 +270,6 @@ export function hasKnownPackageManagerExecContextOptions(argv: string[]): boolea
   if (subcommandIdx === null) {
     return false;
   }
-  // npm also consumes context options after the command, up to the first `--`.
   if (executable === "npm") {
     return (
       NPM_EXEC_SUBCOMMANDS.has(argv[subcommandIdx] ?? "") &&

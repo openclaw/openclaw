@@ -74,18 +74,23 @@ it.each(["trigger", "payload"] as const)(
         ]);
         const runtime = createCronScriptRuntime({ config, loadPluginRegistry: () => registry });
         const signal = new AbortController().signal;
-        const invoke = async (accountId: string, channel?: string) => {
+        const invoke = async (accountId: string, channel?: string, runEntry = entry) => {
           const script = `await message({ action: "send", channel: "telegram", accountId: ${JSON.stringify(accountId)}, target: "123", message: "Scheduled report" }); return { fire: false };`;
-          const jobId = `account-${entry}-${accountId}`;
+          const jobId = `account-${runEntry}-${accountId}`;
           const marker = markCronJobActive(jobId);
           const ownerSessionKey = `agent:main:telegram:${accountId}:direct:123`;
           const job: CronStoredJob = makeCronJob({
             id: jobId,
             agentId: "main",
             payload:
-              entry === "trigger"
+              runEntry === "trigger"
                 ? { kind: "agentTurn", message: "Collect the report", toolsAllow: ["message"] }
-                : { kind: "script", script, toolsAllow: ["message"] },
+                : {
+                    kind: "script",
+                    script,
+                    toolsAllow: ["message"],
+                    ...(runEntry !== entry ? { timeoutSeconds: 60 } : {}),
+                  },
             delivery: { mode: "none", channel: "slack", accountId: "delivery" },
             owner: { agentId: "main", sessionKey: ownerSessionKey, accountId },
             scheduledToolPolicy: {
@@ -115,7 +120,7 @@ it.each(["trigger", "payload"] as const)(
             },
           } satisfies Parameters<typeof runtime.evaluateTrigger>[0];
           try {
-            return await (entry === "trigger"
+            return await (runEntry === "trigger"
               ? runtime.evaluateTrigger(params)
               : runtime.executePayload(params));
           } finally {
@@ -132,6 +137,15 @@ it.each(["trigger", "payload"] as const)(
         });
         expect(sendText).not.toHaveBeenCalled();
         plugins.setActivePluginRegistry(registry);
+        if (entry === "trigger") {
+          const warmup = await invoke("work", "telegram", "payload");
+          expect(warmup, `fixture warmup: ${JSON.stringify(warmup)}`).toMatchObject({
+            kind: "completed",
+          });
+          expect(sendText).toHaveBeenCalledOnce();
+          expect(sendText.mock.calls[0]?.[0]).toMatchObject({ accountId: "work" });
+          sendText.mockClear();
+        }
         const expected =
           entry === "trigger" ? { kind: "evaluated", fire: false } : { kind: "completed" };
         for (const [accountId, channel, error, sends] of [
@@ -341,8 +355,6 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
       expect(restored, JSON.stringify(restored)).toMatchObject({ kind: "completed" });
       expect(handleAction).toHaveBeenCalledTimes(2);
 
-      // Start the same script without any account grant. Only a re-admitted operator
-      // reaches the scheduled writer, even if a previous run warmed this job's runtime.
       const cloner = await recoveryFixture(state.stateDir, profile.id, {
         context: gatewayContext,
         config,
@@ -364,7 +376,6 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
       expect(handoff?.requesterSenderId).toBeUndefined();
       expect(() => handoff?.assertDirectAdapterHandoff?.()).toThrow(/invocation ended/);
 
-      // Both forms existed before copies captured their cloner: missing source, or the manager's source.
       for (const saved of [
         { ...copy, snapshot: undefined },
         { ...copy, clonerId: ensureProfileForEmail("other-cloner@example.test").id },

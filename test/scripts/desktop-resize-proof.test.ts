@@ -229,7 +229,6 @@ it("projects bounded gateway owner facts and never publishes raw identity or std
 it("keeps the tap off a port claimed before its listener binds", async () => {
   const upstream = await acquireTestPortBlock({ offsets: [0] });
   const createServer = net.createServer;
-  // Model the kernel choosing another fixture's claimed but unbound port.
   const createServerSpy = vi.spyOn(net, "createServer").mockImplementation((...args) => {
     const server = createServer(...args);
     const listen = server.listen.bind(server);

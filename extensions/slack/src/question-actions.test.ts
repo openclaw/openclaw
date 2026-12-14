@@ -1,4 +1,3 @@
-// Slack question envelope and feedback tests.
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { describe, expect, it, vi } from "vitest";
 import {

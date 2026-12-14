@@ -60,7 +60,6 @@ function waitForSessionControllerEntryIdle(
   });
 }
 
-/** Waits for every active physical owner selected by a logical key to release its slot. */
 export function waitForSessionRunIdle(
   sessionKey: string,
   timeoutMs?: number | null,
@@ -70,7 +69,6 @@ export function waitForSessionRunIdle(
   if (!normalizedSessionKey) {
     return Promise.resolve(true);
   }
-  // A target narrows the wait to its physical owner instead of every store sharing the key.
   const owners = findSessionControllerEntries(normalizedSessionKey, opts?.target).filter(
     (entry) => entry.active,
   );

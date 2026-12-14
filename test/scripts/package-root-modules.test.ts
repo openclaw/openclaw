@@ -45,7 +45,6 @@ function parsedSiblingImports(file: string): string[] {
   return [...found].toSorted();
 }
 
-// Fixtures stage launchers through this scanner; a missed import form would drop a file.
 it("scans the same sibling imports as a module parser for every package-root module", () => {
   const mismatched = rootModules.flatMap((file) => {
     const scanned = readPackageRootImports(file).toSorted();

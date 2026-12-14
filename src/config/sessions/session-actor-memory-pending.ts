@@ -35,7 +35,6 @@ import type {
 
 type PendingIdentity = Pick<PendingInputRead, "sessionKey" | "sessionId" | "idempotencyKey">;
 
-/** The memory owner lends its working state and installs it only after the phase commits. */
 export function createSessionActorMemoryPending(
   state: SessionActorMemoryWindow,
   options: {
@@ -242,7 +241,6 @@ export function createSessionActorMemoryPending(
       }
       const row = pending(input);
       if (input.kind === "stage") {
-        // Compare-and-set: a restage may rebind run_id, so a concurrent reopen must lose.
         if (
           row?.input_id !== input.expected.existing?.input_id ||
           row?.run_id !== input.expected.existing?.run_id ||
@@ -287,7 +285,6 @@ export function createSessionActorMemoryPending(
           ? {
               ...row,
               state: "queued",
-              // Like the SQL kernel: an adopted owed row takes the new bytes.
               message_json: restagePendingInputMessageJson(row.message_json, input.messageJson),
               run_id: input.runId,
               lifecycle_generation: input.lifecycleGeneration,

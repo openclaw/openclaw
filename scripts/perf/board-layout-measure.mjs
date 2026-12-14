@@ -1,13 +1,3 @@
-/**
- * Synthetic board owner benchmark; no Gateway or persisted state.
- * Run on each revision with Node 26:
- * node --expose-gc scripts/perf/board-layout-measure.mjs [owner.ts] [iterations=3000]
- * The optional owner is a pristine copy of src/boards/board-layout.ts.
- * Prepare 4 tabs/47 widgets (one below the board limit) before sampling. Each iteration
- * normalizes, moves a tab/widget, deletes a tab, and inserts a widget through
- * the public owner APIs. CPU and sampled allocation use separate passes.
- * Compare counterbalanced process launches; sampling includes collected objects.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

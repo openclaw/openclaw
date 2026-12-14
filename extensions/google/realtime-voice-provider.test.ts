@@ -623,7 +623,6 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
 
     content(audio(240));
     content({ turnComplete: true });
-    // Live sends the next model turn as plain serverContent; nothing on the wire precedes it.
     content(audio(480));
 
     expect(onResponseDone.mock.calls).toEqual([[{ status: "completed" }]]);

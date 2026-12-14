@@ -22,7 +22,6 @@ export function prepareQueuedOriginDelivery(opts: GetReplyOptions | undefined) {
   };
 }
 
-/** Waits for admitted active work and returns guidance if it still has not settled. */
 export async function waitForPreparedReplyQueue(params: {
   activeSessionId: string;
   queueMode: QueueSettings["mode"];
@@ -32,8 +31,6 @@ export async function waitForPreparedReplyQueue(params: {
   resolveBusyState: () => { isActive: boolean; terminalProducerBlocked?: boolean };
 }): Promise<ReplyPayload | undefined> {
   if (params.queueMode === "interrupt") {
-    // An idle run slot is not evidence that its former writer settled. In
-    // particular a watchdog can release the slot while delivery still owns I/O.
     if (!(await params.interruptActiveRun())) {
       return { text: REPLY_RUN_STILL_SHUTTING_DOWN_TEXT };
     }

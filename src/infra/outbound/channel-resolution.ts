@@ -19,7 +19,6 @@ import {
 } from "./channel-bootstrap.runtime.js";
 import { findChannelPluginInRegistry } from "./runtime-visible-channels.js";
 
-/** Normalizes a raw channel id and rejects non-deliverable/internal channels. */
 export function normalizeDeliverableOutboundChannel(raw?: string | null): string | undefined {
   const normalized = normalizeMessageChannel(raw);
   return normalized && isDeliverableMessageChannel(normalized) ? normalized : undefined;
@@ -104,8 +103,6 @@ function* resolveOutboundChannelPluginSteps(
     if (active) {
       normalized = active.id;
     } else if (params.allowBootstrap === true) {
-      // External channel ids remain normalized before their runtime is registered.
-      // Bootstrap first, then let the runtime candidate lookup confirm sendability.
       bootstrapRegistry = yield {
         channel,
         cfg: params.cfg,
@@ -127,8 +124,6 @@ function* resolveOutboundChannelPluginSteps(
     normalized,
   );
   if (scopedPlugin) {
-    // A selected registration owns absent capabilities too. Only explicit
-    // activation may replace a setup shell; never borrow a same-id sender.
     if (params.allowBootstrap !== true || hasOutboundSurface(scopedPlugin, true, params.action)) {
       return scopedPlugin;
     }
@@ -187,7 +182,6 @@ function* resolveOutboundChannelPluginSteps(
   });
 }
 
-/** Resolves a deliverable outbound channel plugin, optionally bootstrapping it. */
 export function resolveOutboundChannelPlugin(
   params: OutboundChannelResolutionParams,
 ): ChannelPlugin | undefined {
@@ -214,7 +208,6 @@ export async function resolveOutboundChannelPluginAsync(
   return step.value;
 }
 
-/** Resolves the message adapter after any required bootstrap metadata is ready. */
 export async function resolveOutboundChannelMessageAdapter(
   params: OutboundChannelResolutionParams & { assertCurrent?: () => void },
 ): Promise<ChannelMessageAdapterShape | undefined> {

@@ -1,6 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
-// Spreads keep the live post; serializing a tool or run result never publishes its contents.
 export const deliveredMessageTextKey = Symbol.for("openclaw.messageDelivery.deliveredText");
 export const progressPostKey = Symbol.for("openclaw.messageDelivery.progressPost");
 export type ProgressPost = {
@@ -31,7 +30,6 @@ export function getProgressPost(owner?: object & MessagingToolEvidence) {
   return owner?.[progressPostKey];
 }
 
-/** Never publish a destination-only rewrite, or claim its requested text was sent. */
 export function projectMessagingToolText(
   requested?: string,
   delivered?: string,
@@ -68,8 +66,6 @@ export function resolveCurrentSourceMessagingToolPartial(
   const normalized = state.currentSourceMessagingToolSentTexts.length
     ? normalizeTextForComparison(text)
     : "";
-  // A confirmed current-source tool send already made this prefix visible.
-  // Hold it until the assistant either repeats the sent text or diverges with new content.
   const hold =
     Boolean(normalized) &&
     state.currentSourceMessagingToolSentTexts.some(

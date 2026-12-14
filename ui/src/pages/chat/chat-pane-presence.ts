@@ -27,13 +27,10 @@ function chatPresencePresentation(payload: PresencePayload | undefined, scope: C
   return JSON.stringify([
     users.length >= 2,
     personPresentation(self),
-    // Include the owner and self: their watching state also controls header attribution.
-    // Device/activity details belong to the separately subscribed person hovercards.
     users.filter((user) => user.watchedSessions.includes(scope.sessionKey)).map(personPresentation),
   ]);
 }
 
-/** Own raw presence synchronously; only chat-visible changes publish to retained views. */
 export function createChatPanePresence(scope: () => ChatPresenceScope) {
   let payload: PresencePayload | undefined;
   let render: (() => void) | undefined;

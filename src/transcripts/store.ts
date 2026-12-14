@@ -63,7 +63,6 @@ export { safeTranscriptPathSegment, transcriptSessionExportKey, transcriptSessio
 
 type TranscriptSessionMatchEntry = StoreTypes.TranscriptsSessionEntry & { inputRevision: string };
 
-// Retain only the latest bounded page across the short-lived RPC store instances.
 let transcriptListCache:
   | {
       key: string;
@@ -72,7 +71,6 @@ let transcriptListCache:
     }
   | undefined;
 
-/** Canonical meeting-capture transcript store. Files are explicit exports only. */
 export class TranscriptsStore {
   constructor(
     private readonly exportRootDir: string,
@@ -345,7 +343,6 @@ export class TranscriptsStore {
     }
     const page = await operation.read("transcripts.readEntries", { params: options });
     if (writeToken) {
-      // A write during the read invalidates this pre-read token on the next lookup.
       transcriptListCache = { key, writeToken, page: structuredClone(page) };
     }
     return page;
@@ -378,7 +375,6 @@ export class TranscriptsStore {
       stopped_at: session.stoppedAt ?? null,
       metadata_json: session.metadata ? JSON.stringify(session.metadata) : null,
     };
-    // Classify the existing constraint before export checks, then recheck under write admission.
     const owner = await operation.read("transcripts.canonicalSessionRow", { params: { selector } });
     if (
       owner &&
@@ -469,8 +465,6 @@ export class TranscriptsStore {
     return entry;
   }
 
-  // Return bounded evidence, not a selection policy: operators prefer qualified
-  // matches, while legacy tool handles must also account for raw-ID collisions.
   async matchSessionEntries(value: string): Promise<{
     qualified: TranscriptSessionMatchEntry[];
     unqualified: TranscriptSessionMatchEntry[];
@@ -629,7 +623,6 @@ export class TranscriptsStore {
           }),
         });
         await this.assertExportDestinationOwned(session, sessionDir, operation, lease);
-        // Keep the last valid summary.json when its stored copy is unreadable.
         const summaryFiles = includeSummary
           ? (["summary.json", "summary.md"] as const).filter(
               (name) => name === "summary.md" || !storedSummary.unreadableSummaryJson,
@@ -656,8 +649,6 @@ export class TranscriptsStore {
         if (!ensured.ok) {
           throw ensured.error;
         }
-        // Every export starts with identity metadata, so even an interrupted partial
-        // materialization remains inspectable by Doctor without guessing its owner.
         assertOwner();
         exportedHashes["metadata.json"] = await writeTranscriptArtifact(
           sessionDir,

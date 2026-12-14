@@ -20,7 +20,6 @@ import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { MarkdownContent } from "./chat-message-text-view.tsx";
 import type { PositionRailViewParams } from "./chat-position-rail-view.tsx";
 
-/** Keep the source cap, but don't let the excerpt decide whether this message has a palette. */
 function toSanitizedMarkdownPreview(markdown: string, limit: number): string {
   const prefix = truncateUtf16Safe(markdown.trim(), limit);
   const options = { codeBlockChrome: "none" } as const;
@@ -40,7 +39,6 @@ function toSanitizedMarkdownPreview(markdown: string, limit: number): string {
           );
       }
     } catch {
-      // The full message falls back to literal text if parsing fails.
       env.hexPalette = false;
     }
   }
@@ -102,7 +100,7 @@ export default function ChatPositionRailPreview(props: {
           {(sender() ? message().senderLabel : null) ?? props.markerLabel}
         </span>
       </div>
-      {/* Preview links stay inert; the marker owns keyboard navigation. */}
+      {}
       <div ref={(element) => (copy = element)} class="chat-position-rail__preview-copy" inert>
         <Show when={Boolean(html())} fallback={t("chat.attachments.previewUnavailable")}>
           <MarkdownContent content={html()} />

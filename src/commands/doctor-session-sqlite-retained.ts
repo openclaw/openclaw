@@ -70,7 +70,6 @@ import type {
   DoctorSessionSqliteTargetReport,
 } from "./doctor-session-sqlite-types.js";
 
-/** Sidecars settle with archived transcripts or terminally missing trajectory targets. */
 export function collectRetainedTrajectoryPointers(
   sources: ReadonlySet<string>,
   conflicts?: ReadonlyMap<string, string>,
@@ -78,7 +77,6 @@ export function collectRetainedTrajectoryPointers(
   return [...sources].filter((source) => {
     const transcript = source.replace(/\.trajectory-path\.json$/u, ".jsonl");
     if (sources.has(transcript)) {
-      // Receipt-backed pointers follow transcript verification, not a missing runtime target.
       return transcript !== source && !conflicts?.has(transcript) && !fs.existsSync(transcript);
     }
     const target = source.endsWith(".trajectory-path.json") && tryReadJsonSync(source);
@@ -92,7 +90,6 @@ export function collectRetainedTrajectoryPointers(
   });
 }
 
-/** Archival, not plugin completion alone, ends the original index's no-replay obligation. */
 export function retireDeferredPluginSessionImport(
   params: SessionImportSource & {
     completedPluginIds?: readonly string[];
@@ -140,7 +137,6 @@ export function retireDeferredPluginSessionImport(
           if (hasRemainingSources()) {
             return;
           }
-          // Diagnostic callbacks and cached verification cannot authorize retirement.
           const { cfg, env, target, sqlitePath } = params;
           readDeferredPluginSessionImport({ cfg, env, target, sqlitePath, database: db });
           markLegacyMigrationSourceRemovedInDatabase(db, receipt.sourceKey);
@@ -151,7 +147,6 @@ export function retireDeferredPluginSessionImport(
   );
 }
 
-/** Receipt recovery belongs to offline Doctor; canonical session data is never replayed. */
 export async function prepareRetainedSessionImport(
   params: Parameters<typeof archiveConflictingRetainedSessionSources>[0] & {
     mode: DoctorSessionSqliteMode;
@@ -254,7 +249,6 @@ export async function prepareRetainedSessionImport(
       let detail = "";
       try {
         const current = statMigrationPath(source.path);
-        // The importer validates present inputs; a foreign receipt cannot veto their current bytes.
         if (current?.isFile() && current.size > 0) {
           continue;
         }
@@ -306,7 +300,6 @@ export async function prepareRetainedSessionImport(
   return { retainedImport, staleImport, sourceConflicts, sourceVerification, retainedIndexPath };
 }
 
-/** Compare current rows for diagnosis only; changed index values never gain receipt authority. */
 function appendRetainedIndexComparison(
   params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv; target: SessionStoreTarget },
   issues: DoctorSessionSqliteIssue[],
@@ -341,7 +334,6 @@ function appendRetainedIndexComparison(
         const sourceFields = new Map(Object.entries(entry));
         const canonicalFields = new Map(Object.entries(canonical));
         const changedFields = [...new Set([...sourceFields.keys(), ...canonicalFields.keys()])]
-          // Import replaces file locators with SQLite references, independent of metadata drift.
           .filter(
             (field) =>
               field !== "sessionFile" &&
@@ -367,7 +359,6 @@ function appendRetainedIndexComparison(
   }
 }
 
-/** Preserve unverifiable plugin inputs through the existing reversible archive lifecycle. */
 export async function archiveConflictingRetainedSessionSources(
   params: {
     cfg: OpenClawConfig;
@@ -488,7 +479,6 @@ export async function archiveConflictingRetainedSessionSources(
   }
 }
 
-/** Historical discovery yields; verify the receipt again before counting or authorizing archival. */
 export function countRetainedSessionSources(
   retained: NonNullable<Awaited<ReturnType<typeof prepareRetainedSessionImport>>>,
   records: readonly LegacySessionRecord[],
@@ -531,7 +521,6 @@ export function countRetainedSessionSources(
     if (!transcriptPath) {
       throw new Error(`Retained session migration source changed: ${sourcePath}`);
     }
-    // A receipt prevents replay; it does not certify the malformed suffix as imported.
     countLegacyTranscript({ ...record, transcriptPath }, report);
     record.recovery = {
       complete: !report.issues.some(

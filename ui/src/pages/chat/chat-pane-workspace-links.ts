@@ -10,7 +10,6 @@ export function workspaceLinkPresentation(
     onOpenWorkspaceFile: chat.onOpenWorkspaceFile
       ? (target) => {
           const result = chat.onOpenWorkspaceFile?.(target);
-          // The native file owner admits the preview synchronously before its async read.
           if (state.connected && state.client) {
             reveal();
           }

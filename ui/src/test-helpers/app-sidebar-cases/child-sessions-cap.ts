@@ -103,7 +103,6 @@ it("keeps live children visible past the cap", async () => {
 });
 
 it("orders capped children by the selected session sort instead of their keys", async () => {
-  // Real child keys end in random ids, so key order is unrelated to activity.
   const createdAt = [3, 6, 1, 5, 2, 4];
   const updatedAt = [60, 10, 50, 20, 40, 30];
   const { sidebar, find } = await mountChildSessions([], (index) => ({

@@ -53,6 +53,7 @@ describe("google provider plugin hooks", () => {
         modelId: "gemini-3.1-pro-preview",
       } as never),
     ).toEqual({
+      preserveSignedThinkingBeforeCompaction: true,
       sanitizeMode: "full",
       sanitizeToolCallIds: true,
       toolCallIdMode: "strict",
@@ -142,7 +143,6 @@ describe("google provider plugin hooks", () => {
 
   it("resolves Google Vertex ADC auth evidence to the config marker", () => {
     const lifetime = createFixtureLifetime();
-    // Join the whole body before removing ADC inputs, including after a test timeout.
     onTestFinished(() => lifetime.cleanup());
     return lifetime.run(async () => {
       const tempDir = lifetime.createTempDir("openclaw-google-vertex-config-key-");
@@ -187,7 +187,6 @@ describe("google provider plugin hooks", () => {
 
   it("prefers relocated Google Cloud SDK ADC over the home fallback", () => {
     const lifetime = createFixtureLifetime();
-    // Join the whole body before removing ADC inputs, including after a test timeout.
     onTestFinished(() => lifetime.cleanup());
     return lifetime.run(async () => {
       const tempDir = lifetime.createTempDir("openclaw-google-vertex-cloud-sdk-");

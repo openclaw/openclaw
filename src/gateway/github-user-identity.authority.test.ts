@@ -187,7 +187,6 @@ it.each(["tailscale", "onetimepin"])("gates %s privileged dispatch", async (prov
               );
               expect(revoked.ok).toBe(false);
               expect(effects).toBe(1);
-              // Keep the owner's authority active when testing the other email.
               setUserProfileRole(owner.id, "maintainer");
               invalidateOperatorRolePolicy(owner.id);
             } else {

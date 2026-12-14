@@ -31,7 +31,6 @@ export function projectStoredGitHubIdentities(
       id,
       {
         accounts,
-        // Old single-account profiles have an unambiguous primary; never pick one from several.
         primary:
           primaryId === null && accounts.length === 1
             ? accounts[0]

@@ -158,7 +158,6 @@ function fixture(
     : undefined;
   onTestFinished(async () => {
     stopSessionUpdates?.();
-    // Cancellation must also join a selection still loading its recovery dialog.
     const pendingSelections = Object.values(host.chatModelSwitchPromises ?? {});
     retireChatModelSelectionOwnership(host);
     try {
@@ -383,7 +382,6 @@ it("rechecks a confirmed recovery after the shared settings tail, before dispatc
   await waitForFast(() => expect(requestCalls(host.request, "sessions.patch")).toHaveLength(2));
   const previousTail = getPendingChatPickerPatch(host, "global", "selected-agent");
   click(modal, "Continue for this session");
-  // Observe admission behind the held mutation before revoking UI authority.
   await waitForFast(() =>
     expect(getPendingChatPickerPatch(host, "global", "selected-agent")).not.toBe(previousTail),
   );

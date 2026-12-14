@@ -26,7 +26,6 @@ export function clearInlineDirectives(cleaned: string): InlineDirectives {
   return { ...EMPTY_DIRECTIVES, cleaned };
 }
 
-/** Clears only exec-related directive state after execution policy is consumed. */
 export function clearExecInlineDirectives(directives: InlineDirectives): InlineDirectives {
   return {
     ...directives,

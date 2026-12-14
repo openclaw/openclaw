@@ -7,7 +7,6 @@ import {
 } from "../../sessions/session-controller.state.js";
 import type { ReplyTurnAdmissionParams } from "./reply-turn-admission.types.js";
 
-/** Bind admission to one physical controller before waiting or adopting an operation. */
 export function resolveReplyTurnController(
   params: Pick<
     ReplyTurnAdmissionParams,

@@ -25,8 +25,6 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}chat`);
       await page.getByText("Typing performance history 49", { exact: false }).waitFor();
-      // Initial roster publication also renders the pane; exclude that background
-      // startup work from the subsequent native-keystroke measurements.
       await gateway.waitForRequest("sessions.list", { match: { spawnedBy: "agent:main:main" } });
       const textarea = page.locator(".agent-chat__composer-combobox textarea");
       await textarea.fill("Typing ");
