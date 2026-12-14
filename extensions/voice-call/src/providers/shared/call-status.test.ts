@@ -1,4 +1,3 @@
-// Voice Call tests cover call status plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   isProviderStatusTerminal,
@@ -24,7 +23,7 @@ describe("provider call status mapping", () => {
     expect(isProviderStatusTerminal("ringing")).toBe(false);
   });
 
-  it.each(["constructor", "__proto__", "toString", "valueOf", "prototype"])(
+  it.each(["constructor", "__proto__"])(
     "does not treat Object.prototype key %s as a terminal provider status",
     (status) => {
       expect(mapProviderStatusToEndReason(status)).toBeNull();

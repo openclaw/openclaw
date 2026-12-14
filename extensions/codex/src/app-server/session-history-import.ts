@@ -10,7 +10,6 @@ type CreatedCodexImportedSession = Awaited<
   ReturnType<PluginRuntime["agent"]["session"]["createSessionEntry"]>
 >;
 
-/** Creates a session whose transcript is derived from one verified Codex thread snapshot. */
 export async function createImportedCodexSession(params: {
   runtime: PluginRuntime;
   bindingStore: CodexAppServerBindingStore;
@@ -18,7 +17,6 @@ export async function createImportedCodexSession(params: {
   config: OpenClawConfig;
   key: string;
   agentId: string;
-  // Adoption explicitly snapshots a title; native forks must not inherit one.
   displayName?: string;
   thread: CodexThread;
   throughTurnId: string | null;
@@ -34,13 +32,14 @@ export async function createImportedCodexSession(params: {
   ) => Promise<{ pluginExtensions: CreatedCodexImportedSession["entry"]["pluginExtensions"] }>;
 }): Promise<CreatedCodexImportedSession> {
   const spawnedCwd = params.thread.cwd?.trim() || undefined;
-  const createParams = {
+  return await params.runtime.agent.session.createSessionEntry({
     cfg: params.config,
     key: params.key,
     agentId: params.agentId,
     ...(params.displayName !== undefined ? { displayName: params.displayName } : {}),
     ...(spawnedCwd ? { spawnedCwd } : {}),
     initialEntry: params.initialEntry,
+    ...(params.recoverMatchingInitialEntry ? { recoverMatchingInitialEntry: true } : {}),
     afterCreate: async (
       entry: CreatedCodexImportedSession & {
         initialization?: Parameters<typeof prepareCodexSessionInitialization>[0]["initialization"];
@@ -60,8 +59,6 @@ export async function createImportedCodexSession(params: {
         }),
         prepareCleanup: params.prepareCleanup,
       });
-      // Post-flip the mirror targets SQLite rows; resolve the agent's store
-      // path instead of trusting the legacy sessionFile locator marker.
       const storePath = resolveStorePath(params.config.session?.store, {
         agentId: entry.agentId,
       });
@@ -80,11 +77,5 @@ export async function createImportedCodexSession(params: {
       entry.initialization.assertCurrent();
       return await params.afterImport(entry, initialization);
     },
-  };
-  return params.recoverMatchingInitialEntry
-    ? await params.runtime.agent.session.createSessionEntry({
-        ...createParams,
-        recoverMatchingInitialEntry: true,
-      })
-    : await params.runtime.agent.session.createSessionEntry(createParams);
+  });
 }

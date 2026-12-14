@@ -1,0 +1,165 @@
+import { expectDefined } from "@openclaw/normalization-core";
+import { beforeAll, describe, expect, it } from "vitest";
+import type {
+  McpAuthLoginLinkResult,
+  McpAuthStatusResult,
+} from "../../packages/gateway-protocol/src/index.js";
+import {
+  clearMcpOAuthCredentials,
+  readMcpOAuthCredentialsStatus,
+  resolveMcpOAuthAccessToken,
+} from "../agents/mcp-oauth.js";
+import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
+import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.js";
+import { connectOk, rpcReq } from "./test-helpers.server.js";
+
+describe("registered mcp.authLogin shared links", () => {
+  const suite = installMcpAuthLoginSuite();
+  const { identity, store, begin, callback, terminal } = suite;
+  let gateway: typeof suite.gateway;
+  let owner: typeof suite.owner;
+  let readOnly: typeof suite.readOnly;
+  beforeAll(() => {
+    ({ gateway, owner, readOnly } = suite);
+  });
+
+  it("authorizes a shared link without a browser and reports only matching saved sign-ins to readers", async () => {
+    await clearMcpOAuthCredentials(identity());
+    const cli = await gateway.openWs();
+    try {
+      const hello = await connectOk(cli, { scopes: ["operator.admin"] });
+      expect(hello).toMatchObject({
+        features: { methods: expect.arrayContaining(["mcp.authLogin"]) },
+      });
+      expect((await rpcReq(readOnly, "mcp.authLogin", { serverName: "docs" })).ok).toBe(false);
+      const started = await rpcReq<McpAuthLoginLinkResult>(cli, "mcp.authLogin", {
+        serverName: "docs",
+      });
+      expect(started.ok, JSON.stringify(started.error)).toBe(true);
+      const link = expectDefined(started.payload, "sign-in link result");
+      if (link.status !== "redirect") {
+        throw new Error("Expected a sign-in link");
+      }
+      expect(link.redirectUrl).toBe(`http://127.0.0.1:${gateway.port}/oauth/mcp/callback`);
+      const authorization = new URL(link.authorizationUrl);
+      suite.expectedChallenge = expectDefined(
+        authorization.searchParams.get("code_challenge"),
+        "PKCE challenge",
+      );
+      const repeated = await rpcReq<McpAuthLoginLinkResult>(cli, "mcp.authLogin", {
+        serverName: "docs",
+      });
+      expect(repeated.payload).toEqual(link);
+      const redirect = new URL(link.redirectUrl);
+      redirect.searchParams.set(
+        "state",
+        expectDefined(authorization.searchParams.get("state"), "OAuth state"),
+      );
+      redirect.searchParams.set("code", "fixture-code");
+      const response = await fetch(redirect);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain("You can close this tab and return to the chat.");
+      const saved = await store();
+      expect(saved.tokens?.access_token).toBe("fixture-access");
+      expect((await fetch(redirect)).status).toBe(404);
+      const requestCount = suite.requests.length;
+      expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({
+        servers: [{ serverName: "docs", state: "authorized" }],
+      });
+      expect((await rpcReq(readOnly, "mcp.authStatus", { probe: true })).error?.code).toBe(
+        "INVALID_REQUEST",
+      );
+      expect(suite.requests).toHaveLength(requestCount);
+    } finally {
+      cli.close();
+    }
+  });
+
+  it("schedules a relative recheck when requests will stop accepting a nonrenewable grant", async () => {
+    const expiresAt = Date.now() + 600_000;
+    seedMcpOAuthStoreForTest(identity().storeKey, {
+      tokens: { access_token: "fixture-access", token_type: "Bearer" },
+      tokenExpiresAt: expiresAt,
+    });
+    try {
+      const before = Date.now();
+      const result = await rpcReq<McpAuthStatusResult>(readOnly, "mcp.authStatus", {});
+      expect(result.ok, JSON.stringify(result.error)).toBe(true);
+      const delay = result.payload?.recheckAfterMs;
+      expect(delay).toBeGreaterThanOrEqual(expiresAt - 30_000 - Date.now());
+      expect(delay).toBeLessThanOrEqual(expiresAt - 30_000 - before);
+    } finally {
+      await clearMcpOAuthCredentials(identity());
+    }
+  });
+
+  it("can sign in again while a nonrenewable bearer is inside the request safety window", async () => {
+    const tokens = { access_token: "old-access", token_type: "Bearer", expires_in: 3600 };
+    const tokenExpiresAt = Date.now() + 15_000;
+    seedMcpOAuthStoreForTest(identity().storeKey, { tokens, tokenExpiresAt });
+    await expect(resolveMcpOAuthAccessToken({ identity: identity() })).rejects.toThrow(
+      "expired OAuth credentials",
+    );
+    expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({
+      servers: [{ serverName: "docs", state: "requires-authorization" }],
+    });
+    const started = await begin();
+    try {
+      expect((await callback(started.state, "error=access_denied")).status).toBe(400);
+      const pending = await store();
+      expect([pending.tokens, pending.tokenExpiresAt]).toEqual([tokens, tokenExpiresAt]);
+      expect((await callback(started.state)).status).toBe(200);
+      expect(await terminal(started.sessionId)).toMatchObject({ status: "done" });
+      expect((await store()).tokens?.access_token).toBe("fixture-access");
+    } finally {
+      await rpcReq(owner, "wizard.cancel", { sessionId: started.sessionId });
+    }
+  });
+
+  it("completes a shared sign-in from a pasted redirect URL", async () => {
+    await clearMcpOAuthCredentials(identity());
+    const started = await rpcReq<McpAuthLoginLinkResult>(owner, "mcp.authLogin", {
+      serverName: "docs",
+    });
+    const link = expectDefined(started.payload, "sign-in link result");
+    if (link.status !== "redirect") {
+      throw new Error("Expected a sign-in link");
+    }
+    const authorization = new URL(link.authorizationUrl);
+    suite.expectedChallenge = expectDefined(
+      authorization.searchParams.get("code_challenge"),
+      "PKCE challenge",
+    );
+    const redirect = new URL(link.redirectUrl);
+    redirect.searchParams.set(
+      "state",
+      expectDefined(authorization.searchParams.get("state"), "OAuth state"),
+    );
+    redirect.searchParams.set("code", "fixture-code");
+    const completed = await rpcReq<McpAuthLoginLinkResult>(owner, "mcp.authLogin", {
+      serverName: "docs",
+      callbackUrl: redirect.href,
+    });
+    expect(completed).toMatchObject({
+      ok: true,
+      payload: { status: "authorized", serverName: "docs" },
+    });
+    expect(await readMcpOAuthCredentialsStatus(identity())).toMatchObject({ state: "authorized" });
+  });
+
+  it("rejects a browser-bound Settings state at the shared callback", async () => {
+    await clearMcpOAuthCredentials(identity());
+    const started = await begin();
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${gateway.port}/oauth/mcp/callback?state=${encodeURIComponent(started.state)}&code=fixture-code`,
+      );
+      expect(response.status).toBe(404);
+      expect((await store()).tokens).toBeUndefined();
+      expect((await callback(started.state)).status).toBe(200);
+      expect(await terminal(started.sessionId)).toMatchObject({ status: "done" });
+    } finally {
+      await rpcReq(owner, "wizard.cancel", { sessionId: started.sessionId });
+    }
+  });
+});

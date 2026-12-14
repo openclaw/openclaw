@@ -1,24 +1,23 @@
-import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord as readObjectRecord,
+  asOptionalRecord as readRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
+import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
-import { truncateChatHistoryText } from "./chat-display-projection.helpers.js";
+import {
+  MAX_TOOL_APPROVAL_REVIEWS,
+  normalizeToolApprovalReview,
+} from "../shared/tool-approval-reviews.js";
+import {
+  isAssistantInternalReasoningContentType,
+  truncateChatHistoryText,
+} from "./chat-display-projection.helpers.js";
+import { projectPluginInlineView } from "./chat-display-projection.inline-view.js";
 
-const MAX_TOOL_APPROVAL_REVIEWS = 16;
-const TOOL_APPROVAL_REVIEW_STATUSES = new Set([
-  "in_progress",
-  "approved",
-  "denied",
-  "timed_out",
-  "aborted",
-]);
-
-function boundedReviewText(value: unknown, maxChars: number): string | undefined {
-  const text = typeof value === "string" ? value.trim() : "";
-  return text ? truncateUtf16Safe(text, maxChars) : undefined;
-}
-
-function isBrowserRouteIdentifier(value: unknown, maxChars: number): value is string {
+function isDisplayRouteIdentifier(value: unknown, maxChars: number): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
@@ -27,28 +26,6 @@ function isBrowserRouteIdentifier(value: unknown, maxChars: number): value is st
   );
 }
 
-function projectToolApprovalReview(value: unknown): Record<string, unknown> | undefined {
-  const review = readRecord(value);
-  const id = boundedReviewText(review?.id, 256);
-  const label = boundedReviewText(review?.label, 80);
-  const status = boundedReviewText(review?.status, 32);
-  if (!id || !label || !status || !TOOL_APPROVAL_REVIEW_STATUSES.has(status)) {
-    return undefined;
-  }
-  const riskLevel = boundedReviewText(review?.riskLevel, 40);
-  const userAuthorization = boundedReviewText(review?.userAuthorization, 40);
-  const rationale = boundedReviewText(review?.rationale, 2_000);
-  return {
-    id,
-    label,
-    status,
-    ...(riskLevel ? { riskLevel } : {}),
-    ...(userAuthorization ? { userAuthorization } : {}),
-    ...(rationale ? { rationale } : {}),
-  };
-}
-
-/** Return true for known tool-call/tool-result block type spellings in transcripts. */
 export function isToolHistoryBlockType(type: unknown): boolean {
   if (typeof type !== "string") {
     return false;
@@ -64,20 +41,31 @@ export function isToolResultHistoryBlockType(type: unknown): boolean {
 export function projectToolResultDetails(
   details: unknown,
   maxChars: number,
+  invocation: Record<string, unknown> = {},
 ): { details: Record<string, unknown> | undefined; truncated: boolean } {
   const record = readRecord(details);
   if (!record) {
     return { details: undefined, truncated: false };
   }
   const projected: Record<string, unknown> = {};
+  const name = invocation.toolName ?? invocation.name;
+  if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
+    projected.browserDownload = true;
+  }
+  const event = invocation.isError === false ? readAutomationToolCreation(name, record) : undefined;
+  if (event) {
+    projected.automationCreation = event;
+  }
+  const inline = projectPluginInlineView(record, invocation);
+  if (inline) {
+    projected.pluginView = inline;
+  }
   const browserTab = readRecord(record.browserTab);
-  // A partial or shortened address can select a different browser. Only display
-  // text may be truncated; route identifiers must survive projection unchanged.
   if (
-    isBrowserRouteIdentifier(browserTab?.targetId, 128) &&
-    isBrowserRouteIdentifier(browserTab?.profile, 128) &&
+    isDisplayRouteIdentifier(browserTab?.targetId, 128) &&
+    isDisplayRouteIdentifier(browserTab?.profile, 128) &&
     ((browserTab?.target === "host" && browserTab.node === undefined) ||
-      (browserTab?.target === "node" && isBrowserRouteIdentifier(browserTab.node, 256)))
+      (browserTab?.target === "node" && isDisplayRouteIdentifier(browserTab.node, 256)))
   ) {
     projected.browserTab = {
       targetId: browserTab.targetId,
@@ -92,10 +80,22 @@ export function projectToolResultDetails(
         : {}),
     };
   }
-  // The diff is the one display-capped field here; surface the fact so the
-  // message-level marker covers capped tool-result details too.
   let truncated = false;
-  for (const key of ["changed", "created"] as const) {
+  for (const key of ["exitCode", "durationMs"] as const) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      projected[key] = value;
+    }
+  }
+  if (typeof record.cwd === "string") {
+    const cwd = truncateChatHistoryText(record.cwd, maxChars);
+    projected.cwd = cwd.text;
+    truncated ||= cwd.truncated;
+  }
+  if (isDisplayRouteIdentifier(record.sessionKey, maxChars)) {
+    projected.sessionKey = record.sessionKey;
+  }
+  for (const key of ["ok", "changed", "created"] as const) {
     if (typeof record[key] === "boolean") {
       projected[key] = record[key];
     }
@@ -103,15 +103,19 @@ export function projectToolResultDetails(
   if (typeof record.diff === "string" && record.diff.trim()) {
     const diff = truncateChatHistoryText(record.diff, maxChars);
     projected.diff = diff.text;
-    truncated = diff.truncated;
+    truncated ||= diff.truncated;
   }
   if (Array.isArray(record.approvalReviews)) {
     const reviews = record.approvalReviews
       .slice(-MAX_TOOL_APPROVAL_REVIEWS)
-      .flatMap((review) => projectToolApprovalReview(review) ?? []);
+      .flatMap((review) => normalizeToolApprovalReview(review) ?? []);
     if (reviews.length > 0) {
       projected.approvalReviews = reviews;
     }
+  }
+  const connect = readMcpConnectAction({ details: record });
+  if (connect) {
+    projected.mcpConnect = connect;
   }
   const reviewOutcome = record.approvalReviewOutcome;
   if (reviewOutcome === "approved" || reviewOutcome === "denied" || reviewOutcome === "reviewing") {
@@ -138,43 +142,40 @@ export function projectToolResultDetails(
   return { details: Object.keys(projected).length > 0 ? projected : undefined, truncated };
 }
 
-export function messageHasToolResultShape(message: Record<string, unknown>): boolean {
+export function isToolResultEnvelope(message: Record<string, unknown>): boolean {
   const role = typeof message.role === "string" ? message.role.toLowerCase() : "";
   if (role === "toolresult" || role === "tool_result" || role === "tool" || role === "function") {
     return true;
   }
-  const content = Array.isArray(message.content) ? message.content : [];
-  if (
-    content.some(
-      (block) =>
-        block &&
-        typeof block === "object" &&
-        isToolResultHistoryBlockType((block as { type?: unknown }).type),
-    )
-  ) {
-    return true;
-  }
-  const hasToolCallBlock = content.some(
-    (block) =>
-      block &&
-      typeof block === "object" &&
-      isToolHistoryBlockType((block as { type?: unknown }).type) &&
-      !isToolResultHistoryBlockType((block as { type?: unknown }).type),
-  );
   const hasToolId =
     typeof message.toolCallId === "string" ||
     typeof message.tool_call_id === "string" ||
     typeof message.toolUseId === "string" ||
     typeof message.tool_use_id === "string";
   const hasToolName = typeof message.toolName === "string" || typeof message.tool_name === "string";
-  return hasToolId && hasToolName && !hasToolCallBlock;
+  if (!hasToolId || !hasToolName) {
+    return false;
+  }
+  const content = Array.isArray(message.content) ? message.content : [];
+  return !content.some((block) => {
+    const type = readObjectRecord(block)?.type;
+    return typeof type === "string" && isToolCallContentType(type.trim());
+  });
+}
+
+export function messageHasToolResultShape(message: Record<string, unknown>): boolean {
+  return (
+    isToolResultEnvelope(message) ||
+    (Array.isArray(message.content) &&
+      message.content.some((block) => isToolResultHistoryBlockType(readObjectRecord(block)?.type)))
+  );
 }
 
 export function extractChatHistoryBlockText(message: unknown): string | undefined {
-  if (!message || typeof message !== "object") {
+  const entry = readObjectRecord(message);
+  if (!entry) {
     return undefined;
   }
-  const entry = message as Record<string, unknown>;
   if (typeof entry.content === "string") {
     return entry.content;
   }
@@ -185,13 +186,7 @@ export function extractChatHistoryBlockText(message: unknown): string | undefine
     return undefined;
   }
   const textParts = entry.content
-    .map((block) => {
-      if (!block || typeof block !== "object") {
-        return undefined;
-      }
-      const typed = block as { text?: unknown };
-      return typeof typed.text === "string" ? typed.text : undefined;
-    })
+    .map((block) => readObjectRecord(block)?.text)
     .filter((value): value is string => typeof value === "string");
   return textParts.length > 0 ? textParts.join("\n") : undefined;
 }
@@ -223,7 +218,7 @@ export type ChatCanvasBlock = ChatCanvasPreview & { type: "canvas" };
 export function extractChatToolResultCanvasPreview(
   message: unknown,
 ): ChatCanvasPreview | undefined {
-  const entry = readRecord(message);
+  const entry = Array.isArray(message) ? { content: message } : readRecord(message);
   if (!entry) {
     return undefined;
   }
@@ -239,21 +234,13 @@ export function appendChatCanvasBlocks<T>(
 ): Array<T | ChatCanvasBlock> {
   const baseContent: Array<T | ChatCanvasBlock> = [...content];
   for (const { preview, rawText } of previews) {
-    // Only retained blocks participate: rejecting an id collision must not
-    // reserve that preview's different URL for subsequent previews.
     const alreadyPresent = baseContent.some((block) => {
-      if (!block || typeof block !== "object") {
-        return false;
-      }
-      const typed = block as { type?: unknown; preview?: unknown };
-      return (
-        typed.type === "canvas" &&
-        typed.preview &&
-        typeof typed.preview === "object" &&
-        (((typed.preview as { viewId?: unknown }).viewId &&
-          (typed.preview as { viewId?: unknown }).viewId === preview.viewId) ||
-          ((typed.preview as { url?: unknown }).url &&
-            (typed.preview as { url?: unknown }).url === preview.url))
+      const typed = readObjectRecord(block);
+      const existing = typed?.type === "canvas" ? readObjectRecord(typed.preview) : undefined;
+      return Boolean(
+        existing &&
+        ((existing.viewId && existing.viewId === preview.viewId) ||
+          (existing.url && existing.url === preview.url)),
       );
     });
     if (!alreadyPresent) {
@@ -280,11 +267,7 @@ export function appendChatCanvasBlocksToMessage(
   return { ...message, content: appendChatCanvasBlocks(content, previews) };
 }
 
-function messageContainsToolHistoryContent(message: unknown): boolean {
-  if (!message || typeof message !== "object") {
-    return false;
-  }
-  const entry = message as Record<string, unknown>;
+function messageContainsToolHistoryContent(entry: Record<string, unknown>): boolean {
   if (
     typeof entry.toolCallId === "string" ||
     typeof entry.tool_call_id === "string" ||
@@ -296,12 +279,7 @@ function messageContainsToolHistoryContent(message: unknown): boolean {
   if (!Array.isArray(entry.content)) {
     return false;
   }
-  return entry.content.some((block) => {
-    if (!block || typeof block !== "object") {
-      return false;
-    }
-    return isToolHistoryBlockType((block as { type?: unknown }).type);
-  });
+  return entry.content.some((block) => isToolHistoryBlockType(readObjectRecord(block)?.type));
 }
 
 export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown[] {
@@ -312,27 +290,55 @@ export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown
   let changed = false;
   let lastAssistantIndex = -1;
   let lastRenderableAssistantIndex = -1;
+  let thinkingFallbackIndex = -1;
   const pending: ChatCanvasPreview[] = [];
   for (let index = 0; index < next.length; index++) {
-    const message = next[index];
-    if (!message || typeof message !== "object") {
+    const entry = readObjectRecord(next[index]);
+    if (!entry) {
       continue;
     }
-    const entry = message as Record<string, unknown>;
     const role = typeof entry.role === "string" ? entry.role.toLowerCase() : "";
     if (role === "assistant") {
       lastAssistantIndex = index;
-      if (!messageContainsToolHistoryContent(entry)) {
+      if (messageContainsToolHistoryContent(entry)) {
+        for (const block of Array.isArray(entry.content) ? entry.content : []) {
+          const result = readObjectRecord(block);
+          const preview = isToolResultHistoryBlockType(result?.type)
+            ? extractChatToolResultCanvasPreview(result)
+            : undefined;
+          if (preview) {
+            pending.push(preview);
+          }
+        }
+      } else {
         lastRenderableAssistantIndex = index;
-        if (pending.length > 0) {
+        const reasoningOnly =
+          Array.isArray(entry.content) &&
+          entry.content.length > 0 &&
+          entry.content.every((block) =>
+            isAssistantInternalReasoningContentType(readObjectRecord(block)?.type),
+          );
+        if (pending.length > 0 && !reasoningOnly) {
           next[index] = appendChatCanvasBlocksToMessage(entry, pending);
           pending.length = 0;
+          thinkingFallbackIndex = -1;
           changed = true;
+        } else if (pending.length > 0 && thinkingFallbackIndex < 0) {
+          thinkingFallbackIndex = index;
         }
       }
       continue;
     }
     if (!messageContainsToolHistoryContent(entry)) {
+      if (role === "user" && thinkingFallbackIndex >= 0) {
+        next[thinkingFallbackIndex] = appendChatCanvasBlocksToMessage(
+          readRecord(next[thinkingFallbackIndex]),
+          pending,
+        );
+        pending.length = 0;
+        thinkingFallbackIndex = -1;
+        changed = true;
+      }
       continue;
     }
     const preview = extractChatToolResultCanvasPreview(entry);

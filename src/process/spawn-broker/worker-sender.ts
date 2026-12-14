@@ -1,7 +1,6 @@
 import { Socket } from "node:net";
 import { createBrokerSender, type BrokerPublisher } from "./ipc.js";
 
-type Send = Parameters<typeof createBrokerSender>[0];
 type PendingPipe = {
   id: number;
   fd: number;
@@ -10,8 +9,7 @@ type PendingPipe = {
   callback: (error: Error | null) => void;
 };
 
-/** A receipt keeps Node's internal handle queue empty before inspecting the next socket. */
-export function createWorkerSender(send: Send) {
+export function createWorkerSender(send: Parameters<typeof createBrokerSender>[0]) {
   let pending: PendingPipe | undefined;
   let closed: Error | undefined;
   const finish = (pipe: PendingPipe, error: Error | null) => {
@@ -42,7 +40,6 @@ export function createWorkerSender(send: Send) {
     }
     const pipe = { id: message.id, fd: message.fd, written: false, received: false, callback };
     pending = pipe;
-    // Node destroys stdin when its child exits, including while this send waited in the FIFO.
     const stdinClosed = message.fd === 0 && handle.destroyed;
     try {
       send(

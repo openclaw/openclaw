@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import type {
   ProgressCard,
   ProgressCardGetParams,
@@ -5,14 +6,13 @@ import type {
   ProgressCardPutResult,
   ProgressCardRefreshParams,
   ProgressCardRefreshResult,
-  ProgressCardStep,
 } from "@openclaw/gateway-protocol";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { GatewayRequestError } from "../api/gateway.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
-import { createGatewayConnectionLifecycle } from "./gateway-connection-lifecycle.ts";
+import { createGatewayRetryOwner } from "./gateway-retry.ts";
 import { readSessionChangedEvent } from "./sessions/reconcile.ts";
 import {
   normalizeAgentId,
@@ -24,9 +24,6 @@ import {
 } from "./sessions/session-key.ts";
 import { generateUUID } from "./uuid.ts";
 
-const PROGRESS_CARD_GET_METHOD = "progressCard.get";
-const PROGRESS_CARD_PUT_METHOD = "progressCard.put";
-const PROGRESS_CARD_CHANGED_EVENT = "progressCard.changed";
 const CACHE_LIMIT = 100;
 const REFRESH_TIMEOUT_MS = 120_000;
 
@@ -44,18 +41,21 @@ type ProgressCardRefresh = {
 type ProgressCardEntry = {
   target: ProgressCardGetParams;
   wireKey: string;
-  generation: number;
   dirty: boolean;
+  hydratedScope?: object;
+  refreshPending?: "card" | "sharing";
+  loadingAfterSharing?: boolean;
+  clearingRevision?: number;
   card?: ProgressCard | null;
-  error?: SessionProgressCardLoadError;
+  error?: SessionProgressCardLoadError | "rejected-read";
   load?: Promise<ProgressCard | null>;
   refresh?: ProgressCardRefresh;
+  readRetry?: ReturnType<typeof createGatewayRetryOwner>;
 };
 
 type SessionProgressCardLoadError = "access-denied" | "unavailable";
 
 type ProgressCardWatchOptions = {
-  /** Gates automatic reads only; inactive watches still retain and invalidate their cache. */
   admitAutomaticRead?: () => boolean;
 };
 
@@ -66,78 +66,51 @@ export type SessionProgressCardStore = {
     options?: ProgressCardWatchOptions,
   ) => void;
   unwatch: (owner: object) => void;
+  hydrate: (target: ProgressCardGetParams, card: ProgressCard | null) => void;
+  invalidate: (target: ProgressCardGetParams) => void;
   load: (target: ProgressCardGetParams) => Promise<ProgressCard | null>;
   dismiss: (target: ProgressCardGetParams, card: ProgressCard) => Promise<boolean>;
   refresh: (target: ProgressCardGetParams, card: ProgressCard) => void;
   getRefreshState: (target: ProgressCardGetParams) => SessionProgressCardRefreshState | undefined;
-  get: (target: ProgressCardGetParams) => ProgressCard | null | undefined;
+  get: (
+    target: ProgressCardGetParams,
+    view?: "visible" | "saved",
+  ) => ProgressCard | null | undefined;
+  getReadCompletion: (target: ProgressCardGetParams) => Promise<ProgressCard | null> | undefined;
   getLifetime: (target: ProgressCardGetParams) => object | undefined;
   getError: (target: ProgressCardGetParams) => SessionProgressCardLoadError | undefined;
   subscribe: (listener: () => void) => () => void;
 };
 
-const stores = new WeakMap<ApplicationGateway, SessionProgressCardStore>();
-
-function parseProgressCardStep(value: unknown): ProgressCardStep | null {
-  if (!isRecord(value) || typeof value.step !== "string") {
-    return null;
-  }
-  if (
-    value.status !== "pending" &&
-    value.status !== "in_progress" &&
-    value.status !== "completed"
-  ) {
-    return null;
-  }
-  return { status: value.status, step: value.step };
+export function readSessionProgressCard(
+  store: SessionProgressCardStore | undefined,
+  target: ProgressCardGetParams | undefined,
+) {
+  const card = target ? store?.get(target) : undefined;
+  return {
+    card,
+    loading: card === undefined,
+    completion: target ? store?.getReadCompletion(target) : undefined,
+    lifetime: target ? store?.getLifetime(target) : undefined,
+    error: target ? store?.getError(target) : undefined,
+    refreshState: target ? store?.getRefreshState(target) : undefined,
+  };
 }
 
-function parseProgressCard(value: unknown, sessionKey: string): ProgressCard | null {
-  if (!isRecord(value)) {
-    throw new Error("Progress card response was invalid");
-  }
+const stores = new WeakMap<ApplicationGateway, SessionProgressCardStore>();
+
+function parseProgressCard(value: ProgressCardGetResult, sessionKey: string): ProgressCard | null {
   const card = value.card;
   if (card === null) {
     return null;
   }
-  if (!isRecord(card)) {
-    throw new Error("Progress card response was invalid");
-  }
-  const markdown = card.markdown;
-  const revision = card.revision;
   const updatedAt = asDateTimestampMs(card.updatedAt);
-  const rawSteps = card.steps;
-  if (
-    card.sessionKey !== sessionKey ||
-    (markdown !== undefined && typeof markdown !== "string") ||
-    (rawSteps !== undefined && !Array.isArray(rawSteps)) ||
-    typeof revision !== "number" ||
-    !Number.isInteger(revision) ||
-    revision < 1 ||
-    updatedAt === undefined ||
-    !Number.isInteger(updatedAt)
-  ) {
+  if (card.sessionKey !== sessionKey || updatedAt === undefined || !Number.isInteger(updatedAt)) {
     throw new Error("Progress card response did not match the requested session");
   }
-  const steps = Array.isArray(rawSteps) ? rawSteps.map(parseProgressCardStep) : undefined;
-  if (steps?.some((step) => step === null)) {
-    throw new Error("Progress card response contained invalid steps");
-  }
-  const parsedSteps = steps?.filter((step) => step !== null);
-  if (markdown === undefined && (!parsedSteps || parsedSteps.length === 0)) {
-    throw new Error("Progress card response contained no content");
-  }
-  return {
-    sessionKey,
-    revision,
-    updatedAt,
-    ...(markdown !== undefined ? { markdown } : {}),
-    ...(parsedSteps && parsedSteps.length > 0 ? { steps: parsedSteps } : {}),
-  };
+  return card;
 }
 
-// Progress follows store routing: sentinels stay bare; other keys use the captured
-// owner, which generic UI identity otherwise drops for ordinary bare keys.
 export function resolveSessionProgressCardTarget(
   host: UiSessionDefaultsHost,
   target: ProgressCardGetParams,
@@ -158,19 +131,21 @@ export function resolveSessionProgressCardTarget(
 }
 
 function progressCardRequestTarget(target: ProgressCardGetParams): ProgressCardGetParams {
-  // Qualified keys already own their session. Explicit agentId additionally requires
-  // a configured agent, so retain the current key-only request contract for those rows.
   return parseAgentSessionKey(target.sessionKey) ? { sessionKey: target.sessionKey } : target;
 }
 
-function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
+export function sessionProgressCardsForGateway(
+  gateway: ApplicationGateway,
+): SessionProgressCardStore {
+  const existing = stores.get(gateway);
+  if (existing) {
+    return existing;
+  }
   const watchedByOwner = new Map<
     object,
     ProgressCardWatchOptions & { targets: readonly ProgressCardGetParams[] }
   >();
   const entries = new Map<string, ProgressCardEntry>();
-  // Presentation outlives evictable snapshots and idle watches. Only confirmed
-  // absence ends a card; revisions and temporary loss of access do not.
   const lifetimes = new Map<string, { target: ProgressCardGetParams; token: object }>();
   let presentationScope = gatewayPresentationScope(gateway);
   const syncLifetimeScope = () => {
@@ -178,6 +153,8 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
     if (scope !== presentationScope) {
       presentationScope = scope;
       lifetimes.clear();
+      entries.forEach(retireEntry);
+      entries.clear();
     }
   };
   const acceptLifetime = (
@@ -193,7 +170,6 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
     }
   };
   const listeners = new Set<() => void>();
-  const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let knownClient = gateway.snapshot.client;
   let knownAvailable = false;
   let stopGatewaySnapshots: (() => void) | null = null;
@@ -218,14 +194,22 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
           }),
         ),
     );
-  const notify = () => {
-    for (const listener of listeners) {
-      listener();
-    }
-  };
+  const notify = () => listeners.forEach((listener) => listener());
   const retireRefresh = (entry: ProgressCardEntry) => {
     clearTimeout(entry.refresh?.timer);
     delete entry.refresh;
+  };
+  const retireEntry = (entry: ProgressCardEntry) => {
+    retireRefresh(entry);
+    entry.readRetry?.reset();
+  };
+  const cancelInactiveReadRetries = () => {
+    const admitted = watchedTargets(true);
+    for (const [key, entry] of entries) {
+      if (!admitted.has(key)) {
+        entry.readRetry?.cancel();
+      }
+    }
   };
   const reconcileRefresh = (entry: ProgressCardEntry) => {
     const refresh = entry.refresh;
@@ -234,17 +218,24 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
       refresh.state = "updated";
     }
   };
-  const recordRequestError = (entry: ProgressCardEntry, error: unknown) => {
+  const recordRequestError = (entry: ProgressCardEntry, error: unknown, method: "get" | "put") => {
     const accessDenied =
-      error instanceof GatewayRequestError &&
-      isRecord(error.details) &&
-      error.details.code === "SESSION_PARTICIPATION_REQUIRED";
-    entry.error = accessDenied ? "access-denied" : "unavailable";
+      error instanceof GatewayProtocolRequestError &&
+      ((isRecord(error.details) && error.details.code === "SESSION_PARTICIPATION_REQUIRED") ||
+        (method === "get" && error.gatewayCode === "FORBIDDEN"));
+    const rejectedRead =
+      method === "get" &&
+      error instanceof GatewayProtocolRequestError &&
+      error.gatewayCode === "INVALID_REQUEST" &&
+      !error.retryable;
+    entry.error = accessDenied ? "access-denied" : rejectedRead ? "rejected-read" : "unavailable";
     entry.dirty = true;
-    if (accessDenied) {
+    if (accessDenied || rejectedRead) {
+      entry.readRetry?.reset();
       entry.card = null;
     }
     notify();
+    return !accessDenied && !rejectedRead;
   };
   const remember = (key: string, entry: ProgressCardEntry) => {
     entries.delete(key);
@@ -258,14 +249,17 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
       if (!oldest) {
         break;
       }
-      retireRefresh(oldest[1]);
+      retireEntry(oldest[1]);
       entries.delete(oldest[0]);
     }
   };
   const available = () =>
     gateway.snapshot.phase === "connected" && gateway.snapshot.client !== null;
 
-  const load = async (target: ProgressCardGetParams): Promise<ProgressCard | null> => {
+  const load = async (
+    target: ProgressCardGetParams,
+    trigger?: ProgressCardEntry["refreshPending"],
+  ): Promise<ProgressCard | null> => {
     const resolved = resolveTarget(target);
     if (!resolved.target.sessionKey || !available()) {
       return null;
@@ -273,7 +267,6 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
     const entry: ProgressCardEntry = entries.get(resolved.key) ?? {
       target: resolved.target,
       wireKey: resolved.wireKey,
-      generation: 0,
       dirty: true,
     };
     remember(resolved.key, entry);
@@ -283,55 +276,69 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
     if (entry.load) {
       return entry.load;
     }
-    connection.transition(gateway.snapshot);
-    const scope = connection.capture();
-    if (!scope) {
+    const client = gateway.snapshot.client;
+    if (!client) {
       return null;
     }
-    const generation = entry.generation;
-    const current = () =>
-      entries.get(resolved.key) === entry &&
-      entry.generation === generation &&
-      connection.isCurrent(scope) &&
-      gateway.snapshot.client === scope.client;
-    const request = scope.client
-      .request<ProgressCardGetResult>(
-        PROGRESS_CARD_GET_METHOD,
-        progressCardRequestTarget(entry.target),
-      )
+    const current = () => entries.get(resolved.key) === entry && gateway.snapshot.client === client;
+    entry.readRetry?.cancel();
+    let retryFailedRead = false;
+    const request = client
+      .request<ProgressCardGetResult>("progressCard.get", progressCardRequestTarget(entry.target))
       .then((response) => {
         const card = parseProgressCard(response, entry.wireKey);
-        if (!current()) {
+        if (!current() || entry.load !== request) {
           return null;
         }
+        entry.readRetry?.reset();
         entry.card = card;
+        delete entry.hydratedScope;
         acceptLifetime(resolved.key, entry.target, card);
-        entry.dirty = false;
+        entry.dirty = entry.refreshPending === "card";
         delete entry.error;
         reconcileRefresh(entry);
         notify();
         return card;
       })
       .catch((error: unknown) => {
-        if (current()) {
-          recordRequestError(entry, error);
+        if (current() && entry.load === request) {
+          retryFailedRead = recordRequestError(entry, error, "get");
         }
         throw error;
       })
       .finally(() => {
         if (entry.load === request) {
           delete entry.load;
+          delete entry.loadingAfterSharing;
           if (entries.get(resolved.key) === entry) {
             remember(resolved.key, entry);
-            // Invalidations survive a hidden watch that resumes before this read settles.
-            if (entry.generation !== generation && watchedTargets(true).has(resolved.key)) {
-              void load(entry.target).catch(() => undefined);
+            const refresh = entry.refreshPending;
+            const needsRefresh =
+              refresh === "card" || (refresh === "sharing" && entry.error === "rejected-read");
+            delete entry.refreshPending;
+            if (needsRefresh && watchedTargets(true).has(resolved.key)) {
+              void load(entry.target, refresh).catch(() => undefined);
+            } else if (
+              retryFailedRead &&
+              entry.error === "unavailable" &&
+              available() &&
+              watchedTargets(true).has(resolved.key)
+            ) {
+              const retry = (entry.readRetry ??= createGatewayRetryOwner());
+              retry.schedule(() => {
+                if (current() && available() && watchedTargets(true).has(resolved.key)) {
+                  void load(entry.target).catch(() => undefined);
+                }
+              });
             }
+            notify();
           }
         }
       });
     entry.load = request;
+    entry.loadingAfterSharing = trigger === "sharing";
     remember(resolved.key, entry);
+    notify();
     return request;
   };
   const refreshWatched = () => {
@@ -339,21 +346,27 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
       void load(target).catch(() => undefined);
     }
   };
-  const handleGatewaySnapshot = (snapshot: ApplicationGateway["snapshot"]) => {
-    if (connection.transition(snapshot)) {
-      for (const entry of entries.values()) {
-        retireRefresh(entry);
+  const retireClientEntries = () => {
+    const scope = gatewayPresentationScope(gateway);
+    for (const [key, entry] of entries) {
+      if (entry.hydratedScope !== scope) {
+        retireEntry(entry);
+        entries.delete(key);
+        lifetimes.delete(key);
       }
-      notify();
     }
+  };
+  const handleGatewaySnapshot = (snapshot: ApplicationGateway["snapshot"]) => {
+    syncLifetimeScope();
     const clientChanged = snapshot.client !== knownClient;
     const nextAvailable = available();
     const becameAvailable = nextAvailable && !knownAvailable;
     if (!nextAvailable && knownAvailable) {
-      // Automatic reconnect reuses the client. Retire its reads, but retain presentation.
       for (const entry of entries.values()) {
+        entry.readRetry?.cancel();
         entry.dirty = true;
         delete entry.load;
+        delete entry.refreshPending;
       }
     }
     knownAvailable = nextAvailable;
@@ -362,50 +375,61 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
     }
     if (clientChanged) {
       knownClient = snapshot.client;
-      entries.clear();
-      lifetimes.clear();
+      retireClientEntries();
       notify();
     }
     refreshWatched();
   };
   const handleGatewayEvent: Parameters<ApplicationGateway["subscribeEvents"]>[0] = (event) => {
     if (event.event === "sessions.changed" && isRecord(event.payload)) {
-      if (event.payload.reason !== "reset" && event.payload.reason !== "delete") {
+      const reason = event.payload.reason;
+      if (reason !== "reset" && reason !== "delete" && reason !== "sharing") {
         return;
       }
       const changed = readSessionChangedEvent(event.payload);
-      if (!changed) {
+      const keylessSharing =
+        reason === "sharing" &&
+        event.payload.sessionKey === undefined &&
+        event.payload.agentId === undefined;
+      if (!changed && !keylessSharing) {
+        return;
+      }
+      const matchesTarget = (target: ProgressCardGetParams) =>
+        !changed ||
+        uiSessionEventMatches(
+          {
+            hello: gateway.snapshot.hello,
+            assistantAgentId: target.agentId,
+            sessionKey: target.sessionKey,
+          },
+          changed.key,
+          changed.agentId,
+        );
+      if (reason === "sharing") {
+        for (const [key, target] of watchedTargets(true)) {
+          if (!matchesTarget(target)) {
+            continue;
+          }
+          const entry = entries.get(key);
+          if (entry?.load) {
+            if (changed || !entry.loadingAfterSharing) {
+              entry.refreshPending ??= "sharing";
+            }
+          } else if (entry?.error === "rejected-read") {
+            void load(target, "sharing").catch(() => undefined);
+          }
+        }
         return;
       }
       for (const [key, { target }] of lifetimes) {
-        if (
-          uiSessionEventMatches(
-            {
-              hello: gateway.snapshot.hello,
-              assistantAgentId: target.agentId,
-              sessionKey: target.sessionKey,
-            },
-            changed.key,
-            changed.agentId,
-          )
-        ) {
+        if (matchesTarget(target)) {
           lifetimes.delete(key);
         }
       }
       let removed = false;
       for (const [key, entry] of entries) {
-        if (
-          uiSessionEventMatches(
-            {
-              hello: gateway.snapshot.hello,
-              assistantAgentId: entry.target.agentId,
-              sessionKey: entry.target.sessionKey,
-            },
-            changed.key,
-            changed.agentId,
-          )
-        ) {
-          retireRefresh(entry);
+        if (matchesTarget(entry.target)) {
+          retireEntry(entry);
           entries.delete(key);
           removed = true;
         }
@@ -416,7 +440,7 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
       refreshWatched();
       return;
     }
-    if (event.event !== PROGRESS_CARD_CHANGED_EVENT || !isRecord(event.payload)) {
+    if (event.event !== "progressCard.changed" || !isRecord(event.payload)) {
       return;
     }
     const { sessionKey, revision } = event.payload;
@@ -427,15 +451,24 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
       return;
     }
     const watched = watchedTargets(true);
-    // Loading rewrites LRU order, so capture the matching entries before starting requests.
     const matching = [...entries].filter(([, entry]) => entry.wireKey === sessionKey);
     for (const [key, entry] of matching) {
-      // Distinct canonical rows can share a wire key. Even a null revision is
-      // only a refresh hint; the captured owner request alone may clear a card.
-      entry.generation += 1;
+      if (
+        !entry.load &&
+        !entry.dirty &&
+        revision !== null &&
+        entry.card &&
+        entry.card.revision >= revision
+      ) {
+        continue;
+      }
       entry.dirty = true;
       delete entry.error;
-      if (!entry.load && watched.has(key)) {
+      if (entry.load) {
+        entry.refreshPending = "card";
+        continue;
+      }
+      if (watched.has(key)) {
         void load(entry.target).catch(() => undefined);
       }
     }
@@ -444,11 +477,10 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
     if (stopGatewaySnapshots || stopGatewayEvents) {
       return;
     }
-    connection.transition(gateway.snapshot);
+    syncLifetimeScope();
     if (gateway.snapshot.client !== knownClient) {
       knownClient = gateway.snapshot.client;
-      entries.clear();
-      lifetimes.clear();
+      retireClientEntries();
     }
     knownAvailable = available();
     stopGatewaySnapshots = gateway.subscribe(handleGatewaySnapshot);
@@ -462,23 +494,21 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
     stopGatewayEvents?.();
     stopGatewaySnapshots = null;
     stopGatewayEvents = null;
-    // Without event/client subscriptions these snapshots cannot remain fresh.
-    for (const entry of entries.values()) {
-      retireRefresh(entry);
-    }
+    entries.forEach(retireEntry);
     entries.clear();
   };
   const watch: SessionProgressCardStore["watch"] = (owner, targets, options) => {
-    // Retain aliases so a replacement Gateway can resolve its new routing facts.
     const retained = targets
       .filter((target) => target.sessionKey.trim())
       .map(({ sessionKey, agentId }) => ({ sessionKey, agentId }));
     if (retained.length === 0) {
       watchedByOwner.delete(owner);
+      cancelInactiveReadRetries();
       detachIfIdle();
       return;
     }
     watchedByOwner.set(owner, { targets: retained, ...options });
+    cancelInactiveReadRetries();
     attach();
     for (const target of retained) {
       if (options?.admitAutomaticRead?.() !== false) {
@@ -486,31 +516,59 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
       }
     }
   };
-  return {
+  const store: SessionProgressCardStore = {
+    invalidate: (target) => {
+      const { key } = resolveTarget(target);
+      const entry = entries.get(key);
+      if (entry) {
+        retireEntry(entry);
+        entries.delete(key);
+      }
+      lifetimes.delete(key);
+      notify();
+    },
+    hydrate: (target, card) => {
+      syncLifetimeScope();
+      const resolved = resolveTarget(target);
+      if (entries.has(resolved.key)) {
+        return;
+      }
+      const parsed = parseProgressCard({ card }, resolved.wireKey);
+      remember(resolved.key, {
+        target: resolved.target,
+        wireKey: resolved.wireKey,
+        dirty: true,
+        card: parsed,
+        hydratedScope: gatewayPresentationScope(gateway),
+      });
+      acceptLifetime(resolved.key, resolved.target, parsed);
+      notify();
+    },
     watch,
     unwatch: (owner) => watch(owner, []),
     load,
     refresh: (target, card) => {
-      connection.transition(gateway.snapshot);
-      const scope = connection.capture();
+      const client = gateway.snapshot.client;
       const resolved = resolveTarget(target);
       const entry = entries.get(resolved.key);
-      if (!scope || !entry || entry.card !== card || entry.refresh?.state === "pending") {
+      if (
+        !available() ||
+        !client ||
+        !entry ||
+        entry.card !== card ||
+        entry.refresh?.state === "pending"
+      ) {
         return;
       }
       const retry = entry.refresh?.state === "failed" || entry.refresh?.state === "timeout";
-      // A timed-out request may still be running. Retry the same intent rather
-      // than starting duplicate agent work after an uncertain outcome.
+      const retained =
+        entry.refresh && entry.refresh.state !== "updated" && !entry.refresh.retryNewIntent
+          ? entry.refresh
+          : undefined;
       const refresh: ProgressCardRefresh = {
         state: "pending",
-        idempotencyKey:
-          entry.refresh && entry.refresh.state !== "updated" && !entry.refresh.retryNewIntent
-            ? entry.refresh.idempotencyKey
-            : generateUUID(),
-        baseline:
-          entry.refresh && entry.refresh.state !== "updated" && !entry.refresh.retryNewIntent
-            ? entry.refresh.baseline
-            : card.revision,
+        idempotencyKey: retained?.idempotencyKey ?? generateUUID(),
+        baseline: retained?.baseline ?? card.revision,
         accepted: false,
       };
       retireRefresh(entry);
@@ -518,8 +576,7 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
       const current = () =>
         entries.get(resolved.key) === entry &&
         entry.refresh === refresh &&
-        connection.isCurrent(scope) &&
-        gateway.snapshot.client === scope.client;
+        gateway.snapshot.client === client;
       refresh.timer = setTimeout(() => {
         if (current() && refresh.state === "pending") {
           refresh.state = "timeout";
@@ -531,24 +588,14 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
         idempotencyKey: refresh.idempotencyKey,
       };
       notify();
-      void scope.client
+      void client
         .request<ProgressCardRefreshResult>("progressCard.refresh", params)
         .then((result) => {
           if (!current()) {
             return;
           }
-          if (
-            result.status !== "accepted" ||
-            typeof result.runId !== "string" ||
-            !result.runId ||
-            !Number.isInteger(result.revision) ||
-            result.revision < 1
-          ) {
-            throw new Error("Progress refresh response was invalid");
-          }
           refresh.baseline = Math.max(refresh.baseline, result.revision);
           refresh.accepted = true;
-          // The changed event and its authoritative read may beat acceptance.
           reconcileRefresh(entry);
           notify();
         })
@@ -564,62 +611,76 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
           }
         });
       if (retry && current()) {
-        // Replayed admission does not replay a missed event or its failed read.
-        // Use the shared loader to coalesce reads and retain its ownership guards.
         entry.dirty = true;
         void load(entry.target).catch(() => undefined);
       }
     },
     getRefreshState: (target) => entries.get(resolveTarget(target).key)?.refresh?.state,
     dismiss: async (target, card) => {
-      connection.transition(gateway.snapshot);
-      const scope = connection.capture();
-      if (!scope) {
+      const client = gateway.snapshot.client;
+      if (!available() || !client) {
         return false;
       }
       const resolved = resolveTarget(target);
       const entry = entries.get(resolved.key);
-      if (!entry || entry.card !== card) {
+      if (!entry || entry.card !== card || entry.clearingRevision === card.revision) {
         return false;
       }
-      const generation = entry.generation;
       const current = () =>
         entries.get(resolved.key) === entry &&
-        connection.isCurrent(scope) &&
-        gateway.snapshot.client === scope.client;
-      const result = await scope.client
-        .request<ProgressCardPutResult>(PROGRESS_CARD_PUT_METHOD, {
+        gateway.snapshot.client === client &&
+        entry.clearingRevision === card.revision;
+      entry.clearingRevision = card.revision;
+      delete entry.error;
+      notify();
+      try {
+        const result = await client.request<ProgressCardPutResult>("progressCard.put", {
           ...progressCardRequestTarget(entry.target),
           expectedRevision: card.revision,
-        })
-        .catch((error: unknown) => {
-          if (current() && entry.generation === generation) {
-            recordRequestError(entry, error);
-          }
-          throw error;
         });
-      const resultCard = parseProgressCard(result, entry.wireKey);
-      if (!current()) {
-        return false;
+        if (!current()) {
+          return false;
+        }
+        const resultCard = parseProgressCard(result, entry.wireKey);
+        if ((entry.card?.revision ?? 0) <= (resultCard?.revision ?? card.revision)) {
+          entry.readRetry?.reset();
+          entry.card = resultCard;
+          acceptLifetime(resolved.key, entry.target, resultCard);
+          entry.dirty = false;
+          delete entry.error;
+          remember(resolved.key, entry);
+        }
+        return resultCard === null;
+      } catch (error) {
+        if (!current() || entry.card?.revision !== card.revision) {
+          return false;
+        }
+        delete entry.clearingRevision;
+        recordRequestError(entry, error, "put");
+        throw error;
+      } finally {
+        if (current()) {
+          delete entry.clearingRevision;
+          notify();
+        }
       }
-      const dismissed = resultCard === null;
-      // Its own invalidation may precede the reply; a clear still owns the captured revision.
-      if (resultCard ? entry.generation === generation : entry.card?.revision === card.revision) {
-        entry.card = resultCard;
-        acceptLifetime(resolved.key, entry.target, resultCard);
-        entry.dirty = false;
-        delete entry.error;
-        remember(resolved.key, entry);
-        notify();
-      }
-      return dismissed;
     },
-    get: (target) => entries.get(resolveTarget(target).key)?.card,
+    get: (target, view = "visible") => {
+      syncLifetimeScope();
+      const entry = entries.get(resolveTarget(target).key);
+      return view === "visible" && entry?.card && entry.clearingRevision === entry.card.revision
+        ? null
+        : entry?.card;
+    },
     getLifetime: (target) => {
       syncLifetimeScope();
       return lifetimes.get(resolveTarget(target).key)?.token;
     },
-    getError: (target) => entries.get(resolveTarget(target).key)?.error,
+    getReadCompletion: (target) => entries.get(resolveTarget(target).key)?.load,
+    getError: (target) => {
+      const error = entries.get(resolveTarget(target).key)?.error;
+      return error === "rejected-read" ? "unavailable" : error;
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       attach();
@@ -629,16 +690,6 @@ function createStore(gateway: ApplicationGateway): SessionProgressCardStore {
       };
     },
   };
-}
-
-export function sessionProgressCardsForGateway(
-  gateway: ApplicationGateway,
-): SessionProgressCardStore {
-  const existing = stores.get(gateway);
-  if (existing) {
-    return existing;
-  }
-  const store = createStore(gateway);
   stores.set(gateway, store);
   return store;
 }

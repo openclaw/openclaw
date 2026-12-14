@@ -1,5 +1,6 @@
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
 import {
+  agentControlText,
   legacyInteractiveReplyToPresentation,
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
@@ -23,6 +24,7 @@ import {
   escapeFeishuCardMarkdownText,
   escapeFeishuCardPlainText,
   resolveSafeFeishuButtonUrl,
+  resolveFeishuButtonType,
   readNativeFeishuCardJson,
   sanitizeNativeFeishuCard,
   type FeishuNativeCard,
@@ -74,7 +76,6 @@ export function buildFeishuPresentationFallback(params: {
   textFormat?: FeishuPresentationTextFormat;
 }) {
   const fallbackText = renderFeishuPresentationFallbackText(params, params.textFormat);
-  // Only warn when the rendered fallback exposes a command the user can copy.
   const fallbackHasCommand =
     params.fallbackHasCommand === true ||
     params.presentation?.blocks.some((block) =>
@@ -92,25 +93,20 @@ export function buildFeishuPresentationFallback(params: {
   };
 }
 
-function countFeishuCardElements(value: unknown, ancestors = new Set<object>()): number {
+function countFeishuCardElements(value: unknown): number {
   if (Array.isArray(value)) {
-    return value.reduce((count, entry) => count + countFeishuCardElements(entry, ancestors), 0);
+    return value.reduce((count, entry) => count + countFeishuCardElements(entry), 0);
   }
   if (!isRecord(value)) {
     return 0;
   }
-  if (ancestors.has(value)) {
-    return FEISHU_CARD_MAX_ELEMENTS + 1;
-  }
-  ancestors.add(value);
   let count = typeof value.tag === "string" ? 1 : 0;
   for (const entry of Object.values(value)) {
-    count += countFeishuCardElements(entry, ancestors);
+    count += countFeishuCardElements(entry);
     if (count > FEISHU_CARD_MAX_ELEMENTS) {
       break;
     }
   }
-  ancestors.delete(value);
   return count;
 }
 
@@ -125,20 +121,15 @@ export function isFeishuCardWithinEnvelope(card: Record<string, unknown>): boole
   }
 }
 
-export function assertFeishuCardWithinEnvelope(
-  card: Record<string, unknown>,
-  label = "Feishu card",
-): void {
+export function assertFeishuCardWithinEnvelope(card: Record<string, unknown>): void {
   if (!isFeishuCardWithinEnvelope(card)) {
-    throw new Error(`${label} exceeds the 30 KB or 200-element API limit.`);
+    throw new Error("Feishu native card exceeds the 30 KB or 200-element API limit.");
   }
 }
 
-/** Feishu allows at most five table components per static interactive card. */
 const FEISHU_CARD_TABLE_LIMIT = 5;
 
 function countMarkdownTables(text: string): number {
-  // GFM table headers require a literal pipe.
   return text.includes("|") ? markdownToIRWithMeta(text, { tableMode: "block" }).tables.length : 0;
 }
 
@@ -177,6 +168,9 @@ function resolveFeishuCommandButtonValue(button: MessagePresentationButton): str
   if (button.action?.type === "command") {
     return button.action.command;
   }
+  if (button.action?.type === "callback" && agentControlText(button.action.value)) {
+    return button.action.value;
+  }
   if (button.action) {
     return undefined;
   }
@@ -198,7 +192,6 @@ export function renderFeishuPresentationFallbackText(
               type: block.type,
               buttons: block.buttons.map((button) => {
                 const url = resolveFeishuButtonUrl(button);
-                // Reject the same targets everywhere; only Markdown transports escape labels.
                 return {
                   ...button,
                   ...(textFormat === "markdown"
@@ -214,21 +207,10 @@ export function renderFeishuPresentationFallbackText(
   });
 }
 
-function mapFeishuButtonType(style: MessagePresentationButton["style"]) {
-  if (style === "primary" || style === "success") {
-    return "primary";
-  }
-  if (style === "danger") {
-    return "danger";
-  }
-  return "default";
-}
-
 function buildFeishuPayloadButton(button: MessagePresentationButton): Record<string, unknown> {
   const url = resolveSafeFeishuButtonUrl(resolveFeishuButtonUrl(button));
   const value = resolveFeishuCommandButtonValue(button);
   if (button.disabled || (!url && !value)) {
-    // Keep each unavailable control visible without exposing rejected URLs or opaque values.
     return { tag: "markdown", content: `- ${escapeFeishuCardPlainText(button.label)}` };
   }
   const behaviors: Record<string, unknown>[] = [];
@@ -248,7 +230,7 @@ function buildFeishuPayloadButton(button: MessagePresentationButton): Record<str
   return {
     tag: "button",
     text: { tag: "plain_text", content: button.label },
-    type: mapFeishuButtonType(button.style),
+    type: resolveFeishuButtonType(button.style),
     behaviors,
   };
 }
@@ -256,45 +238,32 @@ function buildFeishuPayloadButton(button: MessagePresentationButton): Record<str
 function buildFeishuCardElementsForBlock(
   block: MessagePresentationBlock,
 ): Record<string, unknown>[] {
-  if (block.type === "text") {
-    return [{ tag: "markdown", content: escapeFeishuCardMarkdownText(block.text) }];
-  }
-  if (block.type === "context") {
-    return [
-      {
-        tag: "markdown",
-        content: `<font color='grey'>${escapeFeishuCardMarkdownText(block.text)}</font>`,
-      },
-    ];
-  }
   if (block.type === "divider") {
     return [{ tag: "hr" }];
   }
   if (block.type === "buttons") {
     return block.buttons.map(buildFeishuPayloadButton);
   }
-  if (block.type === "chart") {
-    return [
-      {
-        tag: "markdown",
-        content: escapeFeishuCardMarkdownText(renderMessagePresentationChartFallbackText(block)),
-      },
-    ];
+  let text: string;
+  switch (block.type) {
+    case "text":
+    case "context":
+      text = block.text;
+      break;
+    case "chart":
+      text = renderMessagePresentationChartFallbackText(block);
+      break;
+    case "table":
+      text = renderMessagePresentationTableFallbackText(block);
+      break;
+    default:
+      text = renderMessagePresentationFallbackText({ presentation: { blocks: [block] } });
   }
-  if (block.type === "table") {
-    return [
-      {
-        tag: "markdown",
-        content: escapeFeishuCardMarkdownText(renderMessagePresentationTableFallbackText(block)),
-      },
-    ];
-  }
+  const content = escapeFeishuCardMarkdownText(text);
   return [
     {
       tag: "markdown",
-      content: escapeFeishuCardMarkdownText(
-        renderMessagePresentationFallbackText({ presentation: { blocks: [block] } }),
-      ),
+      content: block.type === "context" ? `<font color='grey'>${content}</font>` : content,
     },
   ];
 }
@@ -325,9 +294,7 @@ function buildFeishuPresentationCardElements(params: {
     });
   }
   for (const block of params.presentation.blocks) {
-    for (const element of buildFeishuCardElementsForBlock(block)) {
-      elements.push(element);
-    }
+    elements.push(...buildFeishuCardElementsForBlock(block));
   }
   if (elements.length > 0) {
     return elements;
@@ -439,8 +406,6 @@ export function buildFeishuPayloadCard(params: {
     return undefined;
   }
   if (params.mentions?.length) {
-    // Ingress owns these recipients. Add their markup after sanitizing model-authored
-    // content, and include it in the final native envelope budget.
     card = {
       ...card,
       body: {
@@ -453,7 +418,7 @@ export function buildFeishuPayloadCard(params: {
     };
   }
   if (isNativeCard) {
-    assertFeishuCardWithinEnvelope(card, "Feishu native card");
+    assertFeishuCardWithinEnvelope(card);
     return markRenderedFeishuCard(card);
   }
   return isFeishuCardWithinEnvelope(card) && feishuCardWithinTableLimit(card)
@@ -485,8 +450,6 @@ export function renderFeishuPresentationPayload({
     mentions: ctx.mentions,
   });
   const isComment = Boolean(parseFeishuCommentTarget(ctx.to));
-  // Native limits may clip labels. A whole-card or comment fallback must retain
-  // the authored labels; an accepted native card keeps its adapted projection.
   const fallbackPresentation =
     !card || isComment ? (sourcePresentation ?? presentation) : presentation;
   const { fallbackText, fallbackHasCommand } = buildFeishuPresentationFallback({
@@ -497,27 +460,6 @@ export function renderFeishuPresentationPayload({
   const existingFeishuData = isRecord(payload.channelData?.feishu)
     ? payload.channelData.feishu
     : undefined;
-  if (!card) {
-    // Core strips presentation from this post-queue transport copy. Preserve its
-    // own visible contribution separately from prose already delivered by streaming.
-    return {
-      ...payload,
-      text: fallbackText,
-      channelData: {
-        ...payload.channelData,
-        feishu: {
-          ...existingFeishuData,
-          [FEISHU_PRESENTATION_FALLBACK_MARKER]: {
-            hasVisibleContent: Boolean(
-              renderFeishuPresentationFallbackText({ presentation: fallbackPresentation }).trim(),
-            ),
-          },
-          ...(fallbackHasCommand ? { fallbackHasCommand: true } : {}),
-        },
-      },
-    };
-  }
-  // Core consumes presentation before sendPayload; carry the fallback fact.
   return {
     ...payload,
     text: fallbackText,
@@ -525,7 +467,17 @@ export function renderFeishuPresentationPayload({
       ...payload.channelData,
       feishu: {
         ...existingFeishuData,
-        card,
+        ...(card
+          ? { card }
+          : {
+              [FEISHU_PRESENTATION_FALLBACK_MARKER]: {
+                hasVisibleContent: Boolean(
+                  renderFeishuPresentationFallbackText({
+                    presentation: fallbackPresentation,
+                  }).trim(),
+                ),
+              },
+            }),
         ...(fallbackHasCommand ? { fallbackHasCommand: true } : {}),
       },
     },
@@ -553,7 +505,6 @@ export async function renderFeishuReplyPayload(
     },
     { ...payload, presentation },
   );
-  // Legacy controls have now been consumed too; a fallback must not render them again.
   const { interactive: _interactive, ...withoutInteractive } = rendered;
   return { payload: withoutInteractive, card: readNativeFeishuCard(withoutInteractive) };
 }

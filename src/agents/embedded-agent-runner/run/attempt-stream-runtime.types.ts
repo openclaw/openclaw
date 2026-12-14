@@ -5,6 +5,9 @@ import type { prepareEmbeddedAttemptTimeout } from "./attempt-timeout-prepare.js
 
 export type PreparedStreamRuntime = {
   abortable: <T>(promise: Promise<T>) => Promise<T>;
+  normalizeToolCallIds?: ReturnType<
+    typeof installEmbeddedAttemptStreamGuards
+  >["normalizeToolCallIds"];
   cache: {
     onModelRequest?: ReturnType<typeof installEmbeddedAttemptStreamGuards>["onModelRequest"];
     getObservation?: ReturnType<
@@ -13,11 +16,15 @@ export type PreparedStreamRuntime = {
   };
   history: Awaited<ReturnType<typeof prepareEmbeddedAttemptHistory>>;
   isProbeSession: boolean;
+  isToolBoundarySafe?: () => boolean;
+  lastReplyScrubbedEndingToolName?: ReturnType<
+    typeof installEmbeddedAttemptStreamGuards
+  >["lastReplyScrubbedEndingToolName"];
   onBlockReplyFlush: Parameters<typeof prepareEmbeddedAttemptStream>[0]["onBlockReplyFlush"];
   promptActiveSession: (
     prompt: string,
     options?: Parameters<
-      Parameters<typeof prepareEmbeddedAttemptStream>[0]["activeSession"]["prompt"]
+      Parameters<typeof prepareEmbeddedAttemptStream>[0]["agentSession"]["activeSession"]["prompt"]
     >[1],
   ) => Promise<void>;
   stream: ReturnType<typeof prepareEmbeddedAttemptStream>;

@@ -1,45 +1,67 @@
 import { isDeepStrictEqual } from "node:util";
 import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
-import { readPreparedGatewayModelCatalogMetadata } from "./server-model-catalog-view.js";
+import { readPreparedGatewaySessionRowPolicy } from "./server-model-catalog-view.js";
 import type { Inputs } from "./session-row-projection-record.js";
 
-function hasSameModelFacts(previous: Inputs["modelCatalog"], next: Inputs["modelCatalog"]) {
-  // Missing policy owners can still resolve rows through active plugin metadata.
-  if (!(previous instanceof Map) || !(next instanceof Map) || previous.size === 0) {
-    return false;
+function changedModelAgents(previous: Inputs["modelCatalog"], next: Inputs["modelCatalog"]) {
+  if (
+    !(previous instanceof Map) ||
+    !(next instanceof Map) ||
+    previous.size === 0 ||
+    previous.size !== next.size
+  ) {
+    return undefined;
   }
-  return (
-    previous.size === next.size &&
-    [...previous].every(([agentId, catalog]) => {
-      const replacement = next.get(agentId);
-      const metadata = readPreparedGatewayModelCatalogMetadata(catalog);
-      return (
-        catalog !== undefined &&
-        replacement !== undefined &&
-        catalog.pluginRegistry !== undefined &&
-        metadata !== undefined &&
-        catalog.pluginRegistry === replacement.pluginRegistry &&
-        metadata === readPreparedGatewayModelCatalogMetadata(replacement) &&
-        isDeepStrictEqual(catalog.entries, replacement.entries) &&
-        isDeepStrictEqual(catalog.routeVariants, replacement.routeVariants)
-      );
-    })
-  );
+  const changed = new Set<string>();
+  for (const [agentId, catalog] of previous) {
+    const replacement = next.get(agentId);
+    if (
+      catalog === undefined ||
+      replacement === undefined ||
+      readPreparedGatewaySessionRowPolicy(catalog) === undefined ||
+      readPreparedGatewaySessionRowPolicy(replacement) === undefined
+    ) {
+      return undefined;
+    }
+    if (
+      !isDeepStrictEqual(
+        readPreparedGatewaySessionRowPolicy(catalog),
+        readPreparedGatewaySessionRowPolicy(replacement),
+      )
+    ) {
+      changed.add(agentId);
+    }
+  }
+  return changed;
 }
 
-/** The projection's one catalog snapshot survives asynchronous renewal. */
 export function createSessionRowProjectionCatalog(params: {
   modelCatalog?: Inputs["modelCatalog"];
   getModelCatalog?: () => Promise<Inputs["modelCatalog"]>;
   onInvalidated: () => void;
-  onRefreshed: (changed: boolean) => void;
+  onRefreshed: (changedAgents: ReadonlySet<string> | undefined) => void;
 }) {
   let modelCatalog = params.modelCatalog;
-  let catalogDirty = params.getModelCatalog ? Symbol("catalog") : undefined;
+  let catalogDirty = Boolean(params.getModelCatalog);
+  let invalidationRevision = 0;
   let pending: Promise<void> | undefined;
-  let disposed = false;
+  let replacement: Promise<void> | undefined;
+  let presentedDuringReplacement = false;
+  const lifecycle = new AbortController();
   const unsubscribe = registerPreparedModelRuntimePublicationListener((event) => {
-    // An incomplete catalog read still needs the next publication to recover its rows.
+    if (event.phase === "catalog-status") {
+      return;
+    }
+    if (event.phase === "invalidated" && event.replacement) {
+      replacement = event.replacement;
+      const settled = () => {
+        if (!lifecycle.signal.aborted && replacement === event.replacement) {
+          replacement = undefined;
+          params.onInvalidated();
+        }
+      };
+      void replacement.then(settled, settled).catch(() => {});
+    }
     if (
       event.phase !== "failed" &&
       event.modelFactsChanged === false &&
@@ -50,57 +72,62 @@ export function createSessionRowProjectionCatalog(params: {
     }
     params.onInvalidated();
   });
-  return {
+  const catalog = {
     get current() {
       return modelCatalog;
     },
+    notePresented() {
+      if (replacement) {
+        presentedDuringReplacement = true;
+      }
+    },
     get isRefreshing() {
-      return !disposed && pending !== undefined;
+      return !lifecycle.signal.aborted && pending !== undefined;
     },
     get needsInitialRead() {
-      return Boolean(catalogDirty) && modelCatalog === undefined;
+      return catalogDirty && modelCatalog === undefined;
     },
     invalidate() {
       if (params.getModelCatalog) {
-        catalogDirty = Symbol("catalog");
+        catalogDirty = true;
+        invalidationRevision++;
       }
     },
     refresh() {
-      if (disposed || !catalogDirty) {
+      if (
+        lifecycle.signal.aborted ||
+        !catalogDirty ||
+        (replacement && modelCatalog !== undefined)
+      ) {
         return Promise.resolve();
       }
       if (pending) {
         return pending;
       }
-      const revision = catalogDirty;
+      const readRevision = invalidationRevision;
       const work = (async () => {
-        try {
-          const next = await params.getModelCatalog?.();
-          pending = undefined;
-          if (disposed || catalogDirty !== revision) {
-            if (!disposed) {
-              params.onRefreshed(false);
-            }
-            return;
-          }
-          // Catalog visibility and row invalidation share one synchronous publication.
-          const changed = !hasSameModelFacts(modelCatalog, next);
-          modelCatalog = next;
-          catalogDirty = undefined;
-          params.onRefreshed(changed);
-        } catch (error) {
-          pending = undefined;
-          // Keep the revision dirty so the next publication or read can retry.
-          throw error;
+        const next = await params.getModelCatalog?.();
+        if (lifecycle.signal.aborted || (replacement && modelCatalog !== undefined)) {
+          return;
         }
-      })();
+        const changed = presentedDuringReplacement
+          ? undefined
+          : changedModelAgents(modelCatalog, next);
+        modelCatalog = next;
+        catalogDirty = invalidationRevision !== readRevision;
+        presentedDuringReplacement = false;
+        params.onRefreshed(changed);
+      })().finally(() => {
+        pending = undefined;
+      });
       pending = work;
       void work.catch(() => {});
       return work;
     },
     dispose() {
-      disposed = true;
+      lifecycle.abort(new Error("Session row projection is no longer active"));
       unsubscribe();
     },
   };
+  return catalog;
 }

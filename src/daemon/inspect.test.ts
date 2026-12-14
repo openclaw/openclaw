@@ -1,24 +1,27 @@
-// Daemon inspect tests cover service inspection and diagnostic output.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resolveLiveManagedGatewayDistFence } from "../../scripts/lib/live-gateway-dist-fence.mts";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { detectGatewayLauncherMarker } from "./inspect-markers.js";
 import {
-  detectMarkerLineWithGateway,
   findExtraGatewayServices,
+  findSystemGatewayServices,
+  listManagedOpenClawGatewayServices,
   renderGatewayServiceCleanupHints,
 } from "./inspect.js";
-
-const { execSchtasksMock } = vi.hoisted(() => ({
-  execSchtasksMock: vi.fn(),
-}));
-
-vi.mock("./schtasks-exec.js", () => ({
-  execSchtasks: (...args: unknown[]) => execSchtasksMock(...args),
-}));
+import * as launchdRuntime from "./launchd-runtime.js";
+import { findInstalledSystemdGatewayScope } from "./systemd-scope.js";
 
 const nativePlistHost = vi.hoisted(() => process.platform === "darwin");
+const loadedSystemdUnits = vi.hoisted(() =>
+  vi.fn<typeof import("./systemd-loaded-unit-inventory.js").listLoadedSystemdUnits>(),
+);
+vi.mock("./systemd-loaded-unit-inventory.js", async (original) => ({
+  ...(await original<typeof import("./systemd-loaded-unit-inventory.js")>()),
+  listLoadedSystemdUnits: loadedSystemdUnits,
+}));
 vi.mock("../process/exec.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../process/exec.js")>();
   const { decodeLaunchAgentPlistFixture } = await import("./launchd-plist.test-support.js");
@@ -38,561 +41,743 @@ vi.mock("../process/exec.js", async (importOriginal) => {
   };
 });
 
-// File-scope cleanup cannot prevent the nested platform-restoration hooks from running.
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Real content from the openclaw-gateway.service unit file (the canonical gateway unit).
-const GATEWAY_SERVICE_CONTENTS = `\
-[Unit]
-Description=OpenClaw Gateway
-After=network-online.target
-Wants=network-online.target
+const CLAWDBOT_GATEWAY_CONTENTS =
+  "[Service]\nExecStart=/usr/bin/node /opt/clawdbot/dist/entry.js gateway --port 18789\n";
+const CUSTOM_OPENCLAW_GATEWAY_CONTENTS =
+  "[Service]\nExecStart=/usr/bin/node /opt/openclaw/dist/entry.js gateway --port 18888\n";
 
-[Service]
-ExecStart=/usr/bin/node /home/openclaw/.npm-global/lib/node_modules/openclaw/dist/entry.js gateway --port 18789
-Restart=always
-Environment=OPENCLAW_SERVICE_MARKER=openclaw
-Environment=OPENCLAW_SERVICE_KIND=gateway
+function plist(
+  label: string,
+  args = ["/usr/bin/openclaw", "gateway"],
+  program = "",
+  metadata = "",
+) {
+  const strings = args.map((arg) => `<string>${arg}</string>`).join("");
+  return `<plist><dict><key>Label</key><string>${label}</string>${program ? `<key>Program</key><string>${program}</string>` : ""}<key>ProgramArguments</key><array>${strings}</array>${metadata}</dict></plist>`;
+}
+const unitLabels = (names: string) => names.split(" ").map((name) => `${name}.service`);
+const scopedLabels = (system: string, user: string) => [
+  ...system.split(" ").map((label) => `system:${label}`),
+  ...user.split(" ").map((label) => `user:${label}`),
+];
 
-[Install]
-WantedBy=default.target
-`;
+const serviceMetadata = (kind: string) =>
+  `<key>EnvironmentVariables</key><dict><key>OPENCLAW_SERVICE_MARKER</key><string>openclaw</string><key>OPENCLAW_SERVICE_KIND</key><string>${kind}</string></dict>`;
 
-// Real content from the openclaw-test.service unit file (a non-gateway openclaw service).
-const TEST_SERVICE_CONTENTS = `\
-[Unit]
-Description=OpenClaw test service
-After=default.target
+it.skipIf(process.platform !== "linux")("reports an orphaned legacy systemd backup", async () => {
+  const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
+  const systemdDir = path.join(tmpHome, ".config", "systemd", "user");
+  const unitPath = path.join(systemdDir, "clawdbot-gateway.service");
+  const backupPath = `${unitPath}.bak`;
+  await fs.mkdir(systemdDir, { recursive: true });
+  await fs.writeFile(backupPath, CLAWDBOT_GATEWAY_CONTENTS);
 
-[Service]
-Type=simple
-ExecStart=/bin/sh -c 'while true; do sleep 60; done'
-Restart=on-failure
+  const result = await findExtraGatewayServices({ HOME: tmpHome });
 
-[Install]
-WantedBy=default.target
-`;
-
-const CLAWDBOT_GATEWAY_CONTENTS = `\
-[Unit]
-Description=Clawdbot Gateway
-[Service]
-ExecStart=/usr/bin/node /opt/clawdbot/dist/entry.js gateway --port 18789
-Environment=HOME=/home/clawdbot
-`;
-
-const COMPANION_SERVICE_CONTENTS = `\
-[Unit]
-Description=OpenClaw companion worker
-After=openclaw-gateway.service
-Requires=openclaw-gateway.service
-
-[Service]
-ExecStart=/usr/bin/node /opt/openclaw-worker/dist/index.js worker
-`;
-
-const CUSTOM_OPENCLAW_GATEWAY_CONTENTS = `\
-[Unit]
-Description=Custom OpenClaw gateway
-
-[Service]
-ExecStart=/usr/bin/node /opt/openclaw/dist/entry.js gateway --port 18888
-`;
-
-describe("detectMarkerLineWithGateway", () => {
-  it("returns null for openclaw-test.service (openclaw only in description, no gateway on same line)", () => {
-    expect(detectMarkerLineWithGateway(TEST_SERVICE_CONTENTS)).toBeNull();
-  });
-
-  it("returns openclaw for the canonical gateway unit (ExecStart has both openclaw and gateway)", () => {
-    expect(detectMarkerLineWithGateway(GATEWAY_SERVICE_CONTENTS)).toBe("openclaw");
-  });
-
-  it("returns clawdbot for a clawdbot gateway unit", () => {
-    expect(detectMarkerLineWithGateway(CLAWDBOT_GATEWAY_CONTENTS)).toBe("clawdbot");
-  });
-
-  it.each([
-    "ExecStart=/usr/bin/openclaw \\\n  gateway",
-    "# comment \\\nExecStart=/usr/bin/openclaw gateway",
-    "; comment \\\nExecStart=/usr/bin/openclaw gateway",
-    "ExecStart=/usr/bin/openclaw \\\n# comment\n  gateway",
-  ])("detects commands through native comments and continuations: %s", (command) => {
-    expect(detectMarkerLineWithGateway(`[Service]\n${command}\n`)).toBe("openclaw");
-  });
-
-  it.each(["After", "Requires", "Description", "Environment"])(
-    "ignores gateway mentions in %s instead of an executable directive",
-    (key) => {
-      expect(detectMarkerLineWithGateway(`${key}=openclaw gateway\n`)).toBeNull();
+  expect(result.services).toEqual([
+    {
+      platform: "linux",
+      label: "clawdbot-gateway.service",
+      detail: `unit backup: ${backupPath}`,
+      sourcePath: backupPath,
+      scope: "user",
+      marker: "clawdbot",
+      legacy: true,
     },
-  );
+  ]);
 
-  it("ignores dependency-only references to the gateway unit", () => {
-    expect(detectMarkerLineWithGateway(COMPANION_SERVICE_CONTENTS)).toBeNull();
-  });
+  await fs.writeFile(unitPath, "[Service]\nExecStart=/usr/bin/true\n");
+  expect(await findExtraGatewayServices({ HOME: tmpHome })).toEqual({ services: [], errors: [] });
 
-  it("ignores non-gateway ExecStart commands that only pass gateway-named options", () => {
-    const contents = `[Service]\nExecStart=/usr/bin/openclaw-helper --gateway-url http://127.0.0.1:18789 sync\n`;
-    expect(detectMarkerLineWithGateway(contents)).toBeNull();
+  vi.spyOn(fs, "lstat").mockRejectedValueOnce(Object.assign(new Error("I/O"), { code: "EIO" }));
+  expect(await findExtraGatewayServices({ HOME: tmpHome })).toMatchObject({
+    services: [],
+    errors: [{ source: unitPath }],
   });
 });
 
-describe("renderGatewayServiceCleanupHints", () => {
-  it("does not suggest removing a gateway when no extra service was detected", () => {
-    expect(renderGatewayServiceCleanupHints([])).toEqual([]);
-  });
+const originalPlatform = process.platform;
 
-  it.each([
-    {
-      title: "targets the detected macOS LaunchAgent instead of the active gateway",
-      platform: "darwin",
-      serviceName: "com.example.openclaw-gateway",
-      source: "plist: /Users/test/Library/LaunchAgents/com.example.openclaw-gateway.plist",
-      scope: "user",
-      firstHint: "launchctl bootout gui/$UID/com.example.openclaw-gateway",
-      secondHint: "rm /Users/test/Library/LaunchAgents/com.example.openclaw-gateway.plist",
-    },
-    {
-      title: "uses the system domain for a detected macOS LaunchDaemon",
-      platform: "darwin",
-      serviceName: "com.example.openclaw-gateway",
-      source: "plist: /Library/LaunchDaemons/com.example.openclaw-gateway.plist",
-      scope: "system",
-      firstHint: "sudo launchctl bootout system/com.example.openclaw-gateway",
-      secondHint: "sudo rm /Library/LaunchDaemons/com.example.openclaw-gateway.plist",
-    },
-    {
-      title: "keeps global macOS LaunchAgents in the GUI domain",
-      platform: "darwin",
-      serviceName: "com.example.openclaw-gateway",
-      source: "plist: /Library/LaunchAgents/com.example.openclaw-gateway.plist",
-      scope: "system",
-      firstHint: "launchctl bootout gui/$UID/com.example.openclaw-gateway",
-      secondHint: "sudo rm /Library/LaunchAgents/com.example.openclaw-gateway.plist",
-    },
-    {
-      title: "inspects the detected user-level systemd unit without removing it",
-      platform: "linux",
-      serviceName: "custom-gateway.service",
-      source: "unit: /home/test/.config/systemd/user/custom-gateway.service",
-      scope: "user",
-      firstHint: "systemctl --user status -- custom-gateway.service",
-      secondHint: "systemctl --user cat -- custom-gateway.service",
-    },
-    {
-      title: "inspects the detected system-level systemd unit without removing it",
-      platform: "linux",
-      serviceName: "custom-gateway.service",
-      source: "unit: /etc/systemd/system/custom-gateway.service",
-      scope: "system",
-      firstHint: "systemctl --system status -- custom-gateway.service",
-      secondHint: "systemctl --system cat -- custom-gateway.service",
-    },
-    {
-      title: "terminates systemctl options before a detected unit that begins with a dash",
-      platform: "linux",
-      serviceName: "-custom-gateway.service",
-      source: "unit: /home/test/.config/systemd/user/-custom-gateway.service",
-      scope: "user",
-      firstHint: "systemctl --user status -- -custom-gateway.service",
-      secondHint: "systemctl --user cat -- -custom-gateway.service",
-    },
-    {
-      title: "shell-quotes detected POSIX service labels and paths",
-      platform: "darwin",
-      serviceName: "com.example.gateway; touch injected",
-      source: "plist: /Users/test/Launch Agents/example's gateway.plist",
-      scope: "user",
-      firstHint: "launchctl bootout gui/$UID/'com.example.gateway; touch injected'",
-      secondHint: "rm '/Users/test/Launch Agents/example'\\''s gateway.plist'",
-    },
-  ] as const)("$title", ({ platform, serviceName, source, scope, firstHint, secondHint }) => {
-    expect(
-      renderGatewayServiceCleanupHints([
-        {
-          platform,
-          label: serviceName,
-          detail: source,
-          scope,
-        },
-      ]),
-    ).toEqual([firstHint, secondHint]);
-  });
-
-  it("targets the detected Windows scheduled task", () => {
-    expect(
-      renderGatewayServiceCleanupHints([
-        {
-          platform: "win32",
-          label: "\\OpenClaw Gateway Backup",
-          detail: "task: \\OpenClaw Gateway Backup",
-          scope: "system",
-        },
-      ]),
-    ).toEqual(['schtasks /Delete /TN "\\OpenClaw Gateway Backup" /F']);
-  });
-
-  it.each(["$(Start-Process calc)", "%OPENCLAW_GATEWAY_TASK%", "unsafe&task", "task`name"])(
-    "does not render a Windows task name expandable by cmd.exe or PowerShell: %s",
-    (label) => {
-      expect(
-        renderGatewayServiceCleanupHints([
-          {
-            platform: "win32",
-            label,
-            detail: `task: ${label}`,
-            scope: "system",
-          },
-        ]),
-      ).toEqual([]);
-    },
-  );
-
-  it("does not invent a removal path when service metadata omits it", () => {
-    expect(
-      renderGatewayServiceCleanupHints([
-        {
-          platform: "darwin",
-          label: "com.example.openclaw-gateway",
-          detail: "loaded",
-          scope: "user",
-        },
-      ]),
-    ).toEqual(["launchctl bootout gui/$UID/com.example.openclaw-gateway"]);
-  });
+beforeEach(() => {
+  loadedSystemdUnits.mockReset().mockResolvedValue([]);
 });
 
-describe("findExtraGatewayServices (linux / scanSystemdDir) — real filesystem", () => {
-  // These tests write real .service files to a temp dir and call findExtraGatewayServices
-  // with that dir as HOME. No platform mocking or fs mocking needed.
-  const isLinux = process.platform === "linux";
+afterEach(() => {
+  vi.restoreAllMocks();
+  Object.defineProperty(process, "platform", { configurable: true, value: originalPlatform });
+});
 
-  it.skipIf(!isLinux)("does not report openclaw-test.service as a gateway service", async () => {
-    const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-    const systemdDir = path.join(tmpHome, ".config", "systemd", "user");
-    await fs.mkdir(systemdDir, { recursive: true });
-    await fs.writeFile(path.join(systemdDir, "openclaw-test.service"), TEST_SERVICE_CONTENTS);
-    const result = await findExtraGatewayServices({ HOME: tmpHome });
-    expect(result).toStrictEqual([]);
+function isolateNativeRoots(home: string) {
+  const roots = [
+    "/etc/systemd",
+    "/etc/xdg/systemd",
+    "/run/systemd",
+    "/run/user",
+    "/usr/local/lib/systemd",
+    "/usr/local/share/systemd",
+    "/usr/lib/systemd",
+    "/usr/share/systemd",
+    "/lib/systemd",
+    "/Library/LaunchAgents",
+    "/Library/LaunchDaemons",
+  ].map((root) => path.normalize(root));
+  const mapPath = (value: string) => {
+    const normalized = path.normalize(value);
+    return roots.some((root) => normalized === root || normalized.startsWith(`${root}${path.sep}`))
+      ? path.join(home, "native", normalized.slice(path.parse(normalized).root.length))
+      : value;
+  };
+  const { readdir, readFile } = fs;
+  vi.spyOn(fs, "readdir").mockImplementation((...args: Parameters<typeof fs.readdir>) => {
+    if (typeof args[0] === "string") {
+      args[0] = mapPath(args[0]);
+    }
+    return readdir(...args);
   });
+  vi.spyOn(fs, "readFile").mockImplementation((...args: Parameters<typeof fs.readFile>) => {
+    if (typeof args[0] === "string") {
+      args[0] = mapPath(args[0]);
+    }
+    return readFile(...args);
+  });
+  return async (file: string, contents: string) => {
+    const target = mapPath(file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, contents);
+  };
+}
 
-  it.skipIf(!isLinux)(
-    "does not report the canonical openclaw-gateway.service as an extra service",
-    async () => {
-      const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-      const systemdDir = path.join(tmpHome, ".config", "systemd", "user");
-      await fs.mkdir(systemdDir, { recursive: true });
-      await fs.writeFile(
-        path.join(systemdDir, "openclaw-gateway.service"),
-        GATEWAY_SERVICE_CONTENTS,
-      );
-      const result = await findExtraGatewayServices({ HOME: tmpHome });
-      expect(result).toStrictEqual([]);
-    },
-  );
+function nativeFixture(platform: "linux" | "darwin", prefix = "openclaw-inventory-") {
+  Object.defineProperty(process, "platform", { configurable: true, value: platform });
+  const home = tempDirs.make(prefix, os.tmpdir());
+  return {
+    home,
+    write: isolateNativeRoots(home),
+    userDir: path.join(
+      home,
+      platform === "linux" ? ".config/systemd/user" : "Library/LaunchAgents",
+    ),
+  };
+}
 
-  it.skipIf(!isLinux)(
-    "reports a legacy clawdbot-gateway service as an extra gateway service",
-    async () => {
-      const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-      const systemdDir = path.join(tmpHome, ".config", "systemd", "user");
-      const unitPath = path.join(systemdDir, "clawdbot-gateway.service");
-      await fs.mkdir(systemdDir, { recursive: true });
-      await fs.writeFile(unitPath, CLAWDBOT_GATEWAY_CONTENTS);
-      const result = await findExtraGatewayServices({ HOME: tmpHome });
-      expect(result).toEqual([
-        {
-          platform: "linux",
-          label: "clawdbot-gateway.service",
-          detail: `unit: ${unitPath}`,
-          scope: "user",
-          marker: "clawdbot",
-          legacy: true,
-        },
-      ]);
-    },
-  );
+async function expectProjections(
+  home: string,
+  expected: {
+    managed: string[];
+    extras: string[];
+    selected: string[];
+    selector: string;
+    omitted: string;
+    errorSource: string;
+    scoped?: boolean;
+  },
+) {
+  const labels = (inventory: Awaited<ReturnType<typeof findExtraGatewayServices>>) =>
+    inventory.services
+      .map(({ scope, label }) => (expected.scoped ? `${scope}:${label}` : label))
+      .toSorted();
+  const managed = await listManagedOpenClawGatewayServices({ HOME: home });
+  const extras = await findExtraGatewayServices({ HOME: home }, { deep: true });
+  expect(labels(managed)).toEqual(expected.managed);
+  expect(labels(extras)).toEqual(expected.extras);
+  for (const selected of expected.selected) {
+    const env = { HOME: home, [expected.selector]: selected };
+    const selectedExtras = await findExtraGatewayServices(env, { deep: true });
+    const omitted =
+      selected === expected.omitted ? `${expected.scoped ? "user:" : ""}${selected}` : undefined;
+    expect(labels(selectedExtras)).toEqual(expected.extras.filter((label) => label !== omitted));
+    expect(selectedExtras.errors).toEqual(extras.errors);
+    expect(await listManagedOpenClawGatewayServices(env)).toEqual(managed);
+  }
+  expect(extras.errors).toEqual([
+    { source: expected.errorSource, message: expect.stringContaining("could not be inspected") },
+  ]);
+  expect(managed.errors).toEqual(extras.errors);
+  for (const service of [...managed.services, ...extras.services]) {
+    expect(service).not.toHaveProperty("extra");
+    expect(service).not.toHaveProperty("managedGateway");
+  }
+  return managed;
+}
 
-  it.skipIf(!isLinux)("reports an orphaned legacy systemd backup", async () => {
-    const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-    const systemdDir = path.join(tmpHome, ".config", "systemd", "user");
-    const backupPath = path.join(systemdDir, "clawdbot-gateway.service.bak");
-    await fs.mkdir(systemdDir, { recursive: true });
-    await fs.writeFile(backupPath, CLAWDBOT_GATEWAY_CONTENTS);
+it.skipIf(originalPlatform === "win32").each(["", ".bak"])(
+  "finds legacy systemd services%s in XDG_CONFIG_HOME",
+  async (suffix) => {
+    const { home, write } = nativeFixture("linux");
+    const configHome = path.join(home, ".xdg-config");
+    const unitPath = path.join(configHome, `systemd/user/clawdbot-gateway.service${suffix}`);
+    await write(unitPath, CLAWDBOT_GATEWAY_CONTENTS);
 
-    const result = await findExtraGatewayServices({ HOME: tmpHome });
+    const result = await findExtraGatewayServices(
+      { HOME: home, XDG_CONFIG_HOME: configHome },
+      { deep: true },
+    );
 
-    expect(result).toEqual([
+    expect(result.errors).toEqual([]);
+    expect(result.services).toMatchObject([
       {
-        platform: "linux",
         label: "clawdbot-gateway.service",
-        detail: `unit backup: ${backupPath}`,
+        detail: `${suffix ? "unit backup" : "unit"}: ${unitPath}`,
         scope: "user",
-        marker: "clawdbot",
         legacy: true,
       },
     ]);
+  },
+);
+
+it("resets inline metadata for an unbranded systemd command", async () => {
+  const { home, write } = nativeFixture("linux", "managed-systemd-metadata-");
+  for (const unitPath of [
+    path.join(home, ".config/systemd/user/custom.service"),
+    "/etc/systemd/system/custom.service",
+  ]) {
+    await write(
+      unitPath,
+      [
+        "[Service]",
+        "ExecStart = /usr/bin/node /srv/worker/dist/entry.js gateway run",
+        "Environment=OPENCLAW_SERVICE_MARKER=openclaw OPENCLAW_SERVICE_KIND=gateway",
+        "Environment = ",
+        "",
+      ].join("\n"),
+    );
+  }
+  expect(await listManagedOpenClawGatewayServices({ HOME: home })).toEqual({
+    services: [],
+    errors: [],
   });
-
-  it.skipIf(!isLinux)("reports a legacy systemd unit and its backup once", async () => {
-    const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-    const systemdDir = path.join(tmpHome, ".config", "systemd", "user");
-    const unitPath = path.join(systemdDir, "clawdbot-gateway.service");
-    await fs.mkdir(systemdDir, { recursive: true });
-    await fs.writeFile(unitPath, CLAWDBOT_GATEWAY_CONTENTS);
-    await fs.writeFile(`${unitPath}.bak`, CLAWDBOT_GATEWAY_CONTENTS);
-
-    const result = await findExtraGatewayServices({ HOME: tmpHome });
-
-    expect(result).toEqual([
-      {
-        platform: "linux",
-        label: "clawdbot-gateway.service",
-        detail: `unit: ${unitPath}`,
-        scope: "user",
-        marker: "clawdbot",
-        legacy: true,
-      },
-    ]);
+  expect(await findSystemGatewayServices()).toEqual([]);
+  expect(await findExtraGatewayServices({ HOME: home }, { deep: true })).toEqual({
+    services: [],
+    errors: [],
   });
+});
 
-  it.skipIf(!isLinux)(
-    "does not report companion units that only depend on the gateway",
-    async () => {
-      const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-      const systemdDir = path.join(tmpHome, ".config", "systemd", "user");
-      await fs.mkdir(systemdDir, { recursive: true });
-      await fs.writeFile(
-        path.join(systemdDir, "openclaw-companion.service"),
-        COMPANION_SERVICE_CONTENTS,
-      );
-      const result = await findExtraGatewayServices({ HOME: tmpHome });
-      expect(result).toStrictEqual([]);
-    },
+it.skipIf(originalPlatform === "win32")(
+  "reads only eligible unit definitions for a scoped systemd installation",
+  async () => {
+    const { home, write } = nativeFixture("linux");
+    const dir = "/etc/systemd/system";
+    const alias = `${dir}/openclaw@gateway.service`;
+    const other = `${dir}/openclaw@other.service`;
+    const vendor = `${dir}/vendor.service`;
+    await write(other, CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
+    await write(vendor, CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
+    await fs.symlink("vendor.service", path.join(home, "native", alias));
+    vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: home });
+    vi.spyOn(fs, "access").mockRejectedValue(
+      Object.assign(new Error("missing"), { code: "ENOENT" }),
+    );
+
+    const reads = vi.mocked(fs.readFile);
+    const unitReads = () =>
+      reads.mock.calls
+        .map(([file]) => file)
+        .filter((file) => typeof file === "string" && file.endsWith(".service"));
+    const expected = { scope: "system", unitPath: alias, unitName: "openclaw@gateway.service" };
+    await expect(
+      findInstalledSystemdGatewayScope({
+        HOME: home,
+        OPENCLAW_STATE_DIR: path.join(home, "alternate-state"),
+      }),
+    ).resolves.toEqual(expected);
+    expect(unitReads()).toEqual([alias]);
+
+    reads.mockClear();
+    await expect(findInstalledSystemdGatewayScope({ HOME: home })).resolves.toEqual(expected);
+    expect(unitReads()).toEqual([alias, other, vendor]);
+  },
+);
+
+it("includes current, sibling, custom, and template systemd Gateways while preserving incomplete inspection", async () => {
+  const { home, write, userDir } = nativeFixture("linux", "managed-systemd-");
+  const writeCommand = (name: string, command: string) =>
+    write(path.join(userDir, `${name}.service`), `[Service]\nExecStart=${command}\n`);
+
+  for (const name of ["openclaw-gateway", "openclaw-gateway-dev", "rescue"]) {
+    await write(path.join(userDir, `${name}.service`), CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
+  }
+  await write("/etc/systemd/system/openclaw@.service", CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
+  await write("/usr/lib/systemd/system/vendor-gateway.service", CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
+  await write(
+    path.join(userDir, "openclaw-node.service"),
+    '[Service]\nExecStart=/usr/bin/openclaw node run\nEnvironment="OPENCLAW_SERVICE_MARKER=openclaw" "OPENCLAW_SERVICE_KIND=node"\n',
   );
+  for (const [name, args] of [
+    ["named-node", 'node run --display-name "Home Gateway"'],
+    ["exact-node", "node run --display-name gateway"],
+    ["profile-node", "--profile gateway node run"],
+    ["install", "gateway install --runtime bun"],
+    ["profile-install", "--profile rescue gateway --profile rescue install"],
+    ["status", "gateway status --json"],
+  ] as const) {
+    await writeCommand(name, `/usr/bin/node /opt/openclaw/openclaw.mjs ${args}`);
+  }
+  await writeCommand(
+    "runtime-options",
+    "/usr/bin/node -C development --import /opt/bootstrap.mjs /opt/clawdbot/dist/entry.js --profile rescue gateway run",
+  );
+  await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
+  await write(path.join(userDir, "clawdbot-upgraded.service"), CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
+  await writeCommand(
+    "shell",
+    "/bin/sh -c 'NODE_ENV=production exec /usr/bin/openclaw --profile rescue gateway run'",
+  );
+  await writeCommand(
+    "shell-node",
+    `/bin/sh -c 'exec /usr/bin/openclaw node run --display-name "Home Gateway"'`,
+  );
+  await writeCommand(
+    "env",
+    "/usr/bin/env NODE_ENV=production node /opt/clawdbot/dist/entry.js gateway run",
+  );
+  await write("/lib/systemd/system", "unreadable service directory");
 
-  it.skipIf(!isLinux).each(["", "# comment \\\n", "; comment \\\n"])(
-    "reports custom-named gateway units after a physical comment: %j",
-    async (comment) => {
-      const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-      const systemdDir = path.join(tmpHome, ".config", "systemd", "user");
-      const unitPath = path.join(systemdDir, "custom-openclaw.service");
-      await fs.mkdir(systemdDir, { recursive: true });
-      await fs.writeFile(
-        unitPath,
-        CUSTOM_OPENCLAW_GATEWAY_CONTENTS.replace("ExecStart=", `${comment}ExecStart=`),
-      );
-      const result = await findExtraGatewayServices({ HOME: tmpHome });
-      expect(result).toEqual([
-        {
-          platform: "linux",
-          label: "custom-openclaw.service",
-          detail: `unit: ${unitPath}`,
-          scope: "user",
-          marker: "openclaw",
-          legacy: false,
-        },
-      ]);
-    },
+  const managed = await expectProjections(home, {
+    managed: unitLabels(
+      "clawdbot-upgraded openclaw-gateway-dev openclaw-gateway openclaw@ rescue shell vendor-gateway",
+    ),
+    extras: unitLabels(
+      "clawdbot-gateway clawdbot-upgraded env openclaw@ rescue runtime-options shell vendor-gateway",
+    ),
+    selected: unitLabels("rescue clawdbot-gateway clawdbot-upgraded vendor-gateway"),
+    selector: "OPENCLAW_SYSTEMD_UNIT",
+    omitted: "rescue.service",
+    errorSource: "/lib/systemd/system",
+  });
+  const sourcePath = path.join("/etc/systemd/system", "openclaw@.service");
+  expect(managed.services).toContainEqual({
+    platform: "linux",
+    label: "openclaw@.service",
+    scope: "system",
+    detail: `unit: ${sourcePath}`,
+    sourcePath,
+    marker: "openclaw",
+    legacy: false,
+  });
+});
+
+const commandCase = (
+  args: string,
+  options: {
+    gateway?: boolean;
+    executable?: string;
+    executionPath?: string;
+    additionalCommands?: string[][];
+    name?: string;
+  } = {},
+) => ({ args: args.split(" "), gateway: true, ...options });
+it.each([
+  commandCase("gateway install --runtime bun", { gateway: false }),
+  commandCase("gateway run"),
+  commandCase("gateway --port 18888"),
+  commandCase("gateway --token install"),
+  commandCase("gateway --unknown install"),
+  commandCase("gateway install", { executable: "/opt/openclaw/bin/custom-service" }),
+  commandCase("/opt/openclaw/custom-service.js gateway install", { executable: "/usr/bin/node" }),
+  commandCase("gateway install", { executable: "/usr/bin/openclaw-gateway" }),
+  commandCase("--eval import('/opt/openclaw/dist/entry.js') gateway", {
+    executable: "/usr/bin/node",
+  }),
+  commandCase("gateway install", {
+    additionalCommands: [["/usr/bin/openclaw", "gateway", "run"]],
+  }),
+  commandCase("gateway install", { additionalCommands: [["/opt/custom-service"]] }),
+  commandCase("gateway install", {
+    additionalCommands: [["/usr/bin/openclaw", "gateway", "status"]],
+    gateway: false,
+  }),
+  commandCase("gateway install", { name: "openclaw-gateway.service" }),
+  commandCase("gateway install", { executionPath: "/opt/custom-service" }),
+])(
+  "uses captured arguments to classify loaded services: $args",
+  async ({
+    args,
+    gateway,
+    executable = "/usr/bin/openclaw",
+    executionPath = executable,
+    additionalCommands = [],
+    name = "custom-maintenance.service",
+  }) => {
+    const { home } = nativeFixture("linux", "managed-systemd-command-");
+    const unitPath = `/run/systemd/transient/${name}`;
+    loadedSystemdUnits.mockImplementation(async (scope) =>
+      scope === "system"
+        ? [
+            {
+              name,
+              fragmentPath: unitPath,
+              commands: [
+                { path: executionPath, programArguments: [executable, ...args] },
+                ...additionalCommands.map((argv) => ({ path: argv[0]!, programArguments: argv })),
+              ],
+            },
+          ]
+        : [],
+    );
+    const result = await listManagedOpenClawGatewayServices({ HOME: home });
+    expect(result.errors).toEqual([]);
+    expect(result.services.map((service) => service.label)).toEqual(gateway ? [name] : []);
+  },
+);
+
+it("keeps discovered native selectors independent of display details", async () => {
+  const { home, write } = nativeFixture("linux", "managed-systemd-load-paths-");
+  const configHome = path.join(home, "xdg-config");
+  const dataHome = path.join(home, "xdg-data");
+  const runtimeDir = path.join(home, "xdg-runtime");
+  const unitPaths = [
+    path.join(configHome, "systemd/user/config-gateway.service"),
+    path.join(dataHome, "systemd/user/data-gateway.service"),
+    "/etc/systemd/system.control/system-gateway.service",
+    path.join(runtimeDir, "systemd/generator/generated-gateway.service"),
+    path.join(runtimeDir, "systemd/transient/transient-gateway.service"),
+    "/run/systemd/user/run-gateway.service",
+    "/run/systemd/generator/system-generated-gateway.service",
+  ];
+  for (const unitPath of unitPaths) {
+    await write(unitPath, CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
+  }
+
+  const result = await listManagedOpenClawGatewayServices({
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_DATA_HOME: dataHome,
+    XDG_RUNTIME_DIR: runtimeDir,
+  });
+
+  expect(result.errors).toEqual([]);
+  expect(result.services.map((service) => service.label).toSorted()).toEqual(
+    unitLabels(
+      "config-gateway data-gateway generated-gateway run-gateway system-gateway system-generated-gateway transient-gateway",
+    ),
+  );
+  const inventory = await import("./inspect.js");
+  for (const service of result.services) {
+    service.detail = "Discovered Gateway";
+  }
+  vi.spyOn(inventory, "listManagedOpenClawGatewayServices").mockResolvedValue(result);
+  const { discoverManagedGatewayBindings } = await import("./managed-gateway-bindings.js");
+  const bindings = await discoverManagedGatewayBindings({ HOME: home });
+  expect(bindings).toHaveLength(7);
+  expect(bindings.map((binding) => binding.systemdReadTarget?.unitPath)).toEqual(
+    expect.arrayContaining(unitPaths),
   );
 });
 
-describe("findExtraGatewayServices (darwin / scanLaunchdDir) — real filesystem", () => {
-  const originalPlatform = process.platform;
+it.each([
+  {
+    label: "ai.openclaw.rescue",
+    env: { OPENCLAW_PROFILE: "rescue" },
+  },
+  {
+    label: "org.example.rescue",
+    env: { OPENCLAW_LAUNCHD_LABEL: "org.example.rescue" },
+    executable: "/usr/bin/worker",
+    metadata: serviceMetadata("gateway"),
+  },
+])(
+  "reports global copies of the $label user LaunchAgent",
+  async ({ label, env, executable = "/usr/bin/openclaw", metadata = "" }) => {
+    const { home, write } = nativeFixture("darwin", "launchd-global-copies-");
+    const contents = plist(label, [executable, "gateway"], "", metadata);
+    const globalPaths = [
+      `/Library/LaunchAgents/${label}.plist`,
+      `/Library/LaunchDaemons/${label}.plist`,
+    ];
+    for (const file of [
+      path.join(home, "Library/LaunchAgents", `${label}.plist`),
+      ...globalPaths,
+    ]) {
+      await write(file, contents);
+    }
 
-  beforeEach(() => {
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      value: "darwin",
-    });
-  });
+    const inventory = await findExtraGatewayServices({ HOME: home, ...env }, { deep: true });
 
-  afterEach(() => {
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      value: originalPlatform,
-    });
-  });
-
-  it("does not report LaunchAgent companions that only mention the gateway label", async () => {
-    const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-    const launchdDir = path.join(tmpHome, "Library", "LaunchAgents");
-    await fs.mkdir(launchdDir, { recursive: true });
-    await fs.writeFile(
-      path.join(launchdDir, "com.example.companion.plist"),
-      `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>Label</key><string>com.example.companion</string>
-<key>KeepAlive</key><dict><key>OtherJobEnabled</key><dict><key>ai.openclaw.gateway</key><true/></dict></dict>
-<key>ProgramArguments</key><array><string>/usr/local/bin/openclaw-helper</string><string>sync</string></array>
-</dict></plist>`,
-    );
-    const result = await findExtraGatewayServices({ HOME: tmpHome });
-    expect(result).toStrictEqual([]);
-  });
-
-  it("does not report LaunchAgent companions that only pass gateway-named options", async () => {
-    const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-    const launchdDir = path.join(tmpHome, "Library", "LaunchAgents");
-    await fs.mkdir(launchdDir, { recursive: true });
-    await fs.writeFile(
-      path.join(launchdDir, "com.example.companion-options.plist"),
-      `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>Label</key><string>com.example.companion-options</string>
-<key>ProgramArguments</key><array><string>/usr/local/bin/openclaw-helper</string><string>--gateway-url</string><string>http://127.0.0.1:18789</string><string>sync</string></array>
-</dict></plist>`,
-    );
-    const result = await findExtraGatewayServices({ HOME: tmpHome });
-    expect(result).toStrictEqual([]);
-  });
-
-  it("does not report non-gateway LaunchAgents that mention clawdbot in environment values", async () => {
-    const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-    const launchdDir = path.join(tmpHome, "Library", "LaunchAgents");
-    await fs.mkdir(launchdDir, { recursive: true });
-    await fs.writeFile(
-      path.join(launchdDir, "com.github.facebook.watchman.plist"),
-      `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>Label</key><string>com.github.facebook.watchman</string>
-<key>EnvironmentVariables</key><dict><key>PATH</key><string>/Users/test/Projects/clawdbot2/node_modules/.bin:/opt/homebrew/bin</string></dict>
-<key>ProgramArguments</key><array><string>/opt/homebrew/bin/watchman</string><string>--foreground</string></array>
-</dict></plist>`,
-    );
-    const result = await findExtraGatewayServices({ HOME: tmpHome });
-    expect(result).toStrictEqual([]);
-  });
-
-  it("reports custom LaunchAgents that execute openclaw gateway", async () => {
-    const tmpHome = tempDirs.make("openclaw-test-", os.tmpdir());
-    const launchdDir = path.join(tmpHome, "Library", "LaunchAgents");
-    const plistPath = path.join(launchdDir, "com.example.openclaw-gateway.plist");
-    await fs.mkdir(launchdDir, { recursive: true });
-    await fs.writeFile(
-      plistPath,
-      `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>Label</key><string>com.example.openclaw-gateway</string>
-<key>ProgramArguments</key><array><string>/usr/local/bin/openclaw</string><string>gateway</string><string>--port</string><string>18888</string></array>
-</dict></plist>`,
-    );
-    const result = await findExtraGatewayServices({ HOME: tmpHome });
-    expect(result).toEqual([
-      {
+    expect(inventory).toEqual({
+      services: globalPaths.map((file) => ({
         platform: "darwin",
-        label: "com.example.openclaw-gateway",
-        detail: `plist: ${plistPath}`,
-        scope: "user",
+        label,
+        detail: `plist: ${file}`,
+        sourcePath: file,
+        scope: "system",
         marker: "openclaw",
         legacy: false,
-      },
-    ]);
-    expect(renderGatewayServiceCleanupHints(result)).toEqual([
-      "launchctl bootout gui/$UID/com.example.openclaw-gateway",
-      `rm ${plistPath}`,
-    ]);
+      })),
+      errors: [],
+    });
+  },
+);
+
+it("does not resolve a wrapped relative launcher against the unit directory", async () => {
+  const { home, write } = nativeFixture("linux", "legacy-cwd-");
+  await write(path.join(home, "package.json"), '{"name":"clawdbot"}');
+  await write(path.join(home, "dist/entry.js"), "");
+  const args = ["node", "dist/entry.js", "gateway"];
+  expect(await detectGatewayLauncherMarker("linux", args, home)).toBe("clawdbot");
+  const worker = path.join(home, "worker");
+  await write(path.join(worker, "package.json"), '{"name":"worker"}');
+  await write(path.join(worker, "dist/entry.js"), "");
+  const bun = ["bun", "--cwd", worker, "./dist/entry.js", "gateway"];
+  expect(await detectGatewayLauncherMarker("linux", bun, home)).not.toBe("clawdbot");
+  expect(
+    await detectGatewayLauncherMarker("linux", ["bun", `--cwd=${home}`, ...args.slice(1)], worker),
+  ).toBe("clawdbot");
+  const wrapped = ["/usr/bin/env", "--chdir=/opt/clawdbot-tools", ...args];
+  expect(await detectGatewayLauncherMarker("linux", wrapped, home)).not.toBe("clawdbot");
+});
+
+it("identifies old LaunchAgents by the Gateway they run, not the label or filename", async () => {
+  const { home, write, userDir } = nativeFixture("darwin", "launcher-identity-");
+  const backup = "com.example.clawdbot.backup";
+  await write(
+    path.join(userDir, `${backup}.plist`),
+    `<plist><dict><key>Label</key><string>${backup}</string><key>Program</key><string>/usr/bin/true</string></dict></plist>`,
+  );
+  await write(path.join(userDir, "clawdbot.plist"), plist("org.example.clawdbot.current"));
+  const checkout = path.join(home, "openclaw", "clawdbot");
+  const entry = path.join(checkout, "dist", "index.js");
+  await write(path.join(checkout, "package.json"), '{"name":"openclaw"}');
+  await write(entry, "");
+  const label = "ai.openclaw.gateway.dev";
+  await write(path.join(userDir, `${label}.plist`), plist(label, ["node", entry, "gateway"]));
+  await write(path.join(checkout, "clawdbot.mjs"), "");
+  await write(
+    path.join(userDir, "current.plist"),
+    plist("ai.openclaw.current", ["node", path.join(checkout, "clawdbot.mjs"), "gateway"]),
+  );
+  await write(path.join(home, "openclaw.mjs"), "");
+  await fs.symlink("openclaw.mjs", path.join(home, "clawdbot.mjs"));
+  const cwd = `<key>WorkingDirectory</key><string>${home}</string>`;
+  await write(
+    path.join(userDir, "alias.plist"),
+    plist("ai.openclaw.alias", ["node", "./clawdbot.mjs", "gateway"], "", cwd),
+  );
+  await write(path.join(home, "clawdbot"), '#!/bin/sh\nexec /usr/bin/openclaw "$@"\n');
+  const alias = path.join(home, "bin", "openclaw");
+  await fs.mkdir(path.dirname(alias));
+  await fs.symlink("../clawdbot", alias);
+  await write(
+    path.join(userDir, "wrapper.plist"),
+    plist("ai.openclaw.wrapper", [alias, "gateway"]),
+  );
+  await write(path.join(userDir, "bare.plist"), plist("bare", ["clawdbot", "gateway"], "", cwd));
+  await write(
+    path.join(userDir, "missing.plist"),
+    plist("missing", ["node", "/opt/clawdbot/dist/entry.js", "gateway"]),
+  );
+  const other = path.join(home, "openclaw", "other");
+  await write(path.join(other, "package.json"), '{"name":"other"}');
+  await write(path.join(other, "dist", "entry.js"), "");
+  const tool = path.join(home, "tool");
+  await fs.symlink(path.join(other, "dist", "entry.js"), tool);
+  await write(path.join(userDir, "tool.plist"), plist("tool", ["node", tool, "gateway"]));
+  const managed = await listManagedOpenClawGatewayServices({ HOME: home });
+  expect(managed.services).toMatchObject([
+    { label, legacy: false },
+    { label: "ai.openclaw.alias", legacy: false },
+    { label: "org.example.clawdbot.current", legacy: false },
+    { label: "ai.openclaw.current", legacy: false },
+    { label: "ai.openclaw.wrapper", legacy: false },
+  ]);
+  const legacy = "/Users/openclaw/lib/node_modules/clawdbot/dist/entry.js";
+  const args = ["/usr/bin/other", "gateway", "run", "--config", "/Users/test/.clawdbot/other.json"];
+  await write(path.join(userDir, "other.plist"), plist("other", args));
+  const plistPath = path.join(userDir, "agent.plist");
+  const programArguments = ["/usr/bin/node", legacy, "gateway"];
+  await write(plistPath, plist("ai.clawdbot.gateway", programArguments));
+  const { services } = await findExtraGatewayServices({ HOME: home });
+  expect(services).toMatchObject([
+    { label: "ai.clawdbot.gateway", sourcePath: plistPath, legacy: true },
+    { label: "bare", legacy: false },
+    { label: "org.example.clawdbot.current", legacy: false },
+    { label: backup, legacy: false },
+    { label: "missing", legacy: false },
+  ]);
+  const loaded = {
+    target: `${launchdRuntime.resolveLaunchAgentGuiDomain()}/ai.clawdbot.gateway`,
+    sourcePath: plistPath,
+    program: "/usr/bin/node",
+    programArguments,
+    environment: {},
+  };
+  const env = { HOME: home, OPENCLAW_LAUNCHD_LABEL: "ai.clawdbot.gateway" };
+  await expect(
+    launchdRuntime.readCorrespondingLaunchAgentCommand(env, loaded, 5000, plistPath),
+  ).resolves.toMatchObject({ sourcePath: plistPath, programArguments });
+  expect(
+    renderGatewayServiceCleanupHints(services.filter((service) => service.label === backup)),
+  ).toEqual([`launchctl print gui/$UID/${backup}`]);
+});
+
+it("includes user and global launchd Gateways without admitting Node or legacy jobs", async () => {
+  const { home, write, userDir } = nativeFixture("darwin", "managed-launchd-");
+  const writePlist = (label: string, args?: string[], program?: string) =>
+    write(path.join(userDir, `${label}.plist`), plist(label, args, program));
+  for (const label of ["ai.openclaw.gateway", "ai.openclaw.gateway.dev", "org.example.rescue"]) {
+    await writePlist(label);
+  }
+  await write("/Library/LaunchAgents/org.example.global.plist", plist("org.example.global"));
+  await write("/Library/LaunchDaemons/ai.openclaw.gateway.plist", plist("ai.openclaw.gateway"));
+  const wrapper = ["/opt/service-env/rescue-env-wrapper.sh", "/opt/service-env/rescue.env"];
+  const node = ["/usr/bin/node", "/opt/openclaw/openclaw.mjs"];
+  const wrapped = (...args: string[]) => [...wrapper, ...args];
+  const cli = "/usr/bin/openclaw";
+  for (const [label, args] of [
+    [
+      "org.example.shell",
+      ["/bin/sh", "-c", "NODE_ENV=production exec /usr/bin/openclaw --profile rescue gateway run"],
+    ],
+    [
+      "org.example.env",
+      ["/usr/bin/env", "NODE_ENV=production", "node", "/opt/openclaw/openclaw.mjs", "gateway"],
+    ],
+    [
+      "org.example.shell-node",
+      ["/bin/sh", "-c", 'exec /usr/bin/openclaw node run --display-name "Home Gateway"'],
+    ],
+    ["org.example.named-node", [...node, "node", "run", "--display-name", "Home Gateway"]],
+    [
+      "org.example.wrapped",
+      [
+        "/bin/sh",
+        ...wrapper,
+        "/usr/bin/node",
+        "--import",
+        "/opt/bootstrap.mjs",
+        "/opt/openclaw/openclaw.mjs",
+        "--profile",
+        "rescue",
+        "gateway",
+      ],
+    ],
+    ["org.example.direct-wrapper", wrapped(cli, "gateway")],
+    [
+      "org.example.wrapped-node",
+      ["/bin/sh", ...wrapped(cli, "node", "run", "--display-name", "gateway")],
+    ],
+    ["org.example.direct-wrapped-node", wrapped(cli, "--profile", "gateway", "node", "run")],
+  ] as const) {
+    await writePlist(label, [...args]);
+  }
+  await writePlist("org.example.program", ["/usr/bin/alias", "gateway"], "/usr/bin/openclaw");
+  const launcher = path.join(home, "openclaw-launcher.mjs");
+  await write(path.join(home, "launcher.mjs"), "");
+  await fs.symlink("launcher.mjs", launcher);
+  await writePlist("ai.openclaw.release", ["node", launcher, "gateway"]);
+  await writePlist("org.example.argv-alias", undefined, "/usr/bin/node");
+  await write(
+    "/Library/LaunchDaemons/ai.openclaw.node.plist",
+    plist("ai.openclaw.node", ["/usr/bin/openclaw", "node"], "", serviceMetadata("node")),
+  );
+  await writePlist("com.clawdbot.gateway", ["/usr/bin/clawdbot", "gateway"]);
+  const unreadable = path.join(userDir, "ai.openclaw.broken.plist");
+  await write(unreadable, "malformed plist");
+
+  await expectProjections(home, {
+    managed: scopedLabels(
+      "ai.openclaw.gateway org.example.global",
+      "ai.openclaw.gateway ai.openclaw.gateway.dev ai.openclaw.release org.example.direct-wrapper org.example.env org.example.program org.example.rescue org.example.shell org.example.wrapped",
+    ),
+    extras: scopedLabels(
+      "ai.openclaw.gateway org.example.global",
+      "com.clawdbot.gateway org.example.direct-wrapper org.example.env org.example.program org.example.rescue org.example.shell org.example.wrapped",
+    ),
+    selected: [
+      "org.example.rescue",
+      "com.clawdbot.gateway",
+      "org.example.global",
+      "ai.openclaw.gateway",
+    ],
+    selector: "OPENCLAW_LAUNCHD_LABEL",
+    omitted: "org.example.rescue",
+    errorSource: unreadable,
+    scoped: true,
   });
 });
 
-describe("findExtraGatewayServices (win32)", () => {
-  const originalPlatform = process.platform;
-
-  beforeEach(() => {
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      value: "win32",
-    });
-    execSchtasksMock.mockReset();
+function isolateDirectoryReads(home: string) {
+  const readdir = fs.readdir;
+  vi.spyOn(fs, "readdir").mockImplementation((...args: Parameters<typeof fs.readdir>) => {
+    const dir = args[0];
+    return typeof dir === "string" && (dir === home || dir.startsWith(`${home}${path.sep}`))
+      ? readdir(...args)
+      : Promise.resolve([]);
   });
+}
 
-  afterEach(() => {
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      value: originalPlatform,
-    });
+it.each([
+  ["linux", ".config/systemd/user/custom-worker.service", false],
+  ["linux", ".config/systemd/user/openclaw-gateway.service", true],
+  ["linux", ".config/systemd/user/clawdbot-gateway.service.bak", true],
+] as const)(
+  "handles unreadable paths in complete %s inventories: %s",
+  async (platform, relative, required) => {
+    Object.defineProperty(process, "platform", { configurable: true, value: platform });
+    const home = tempDirs.make("openclaw-incomplete-inventory-");
+    isolateDirectoryReads(home);
+    const unreadable = path.join(home, relative);
+    await fs.mkdir(unreadable, { recursive: true });
+    const expected = {
+      services: [],
+      errors: required
+        ? [{ source: unreadable, message: "Service path could not be inspected." }]
+        : [],
+    };
+    await expect(listManagedOpenClawGatewayServices({ HOME: home })).resolves.toEqual(expected);
+  },
+);
+
+it("admits an unrelated unreadable launchd plist and still fences a live Gateway", async () => {
+  Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
+  const home = tempDirs.make("openclaw-launchd-fence-");
+  isolateDirectoryReads(home);
+  const checkout = path.join(home, "openclaw-dev");
+  await fs.mkdir(path.join(checkout, "dist"), { recursive: true });
+  await fs.writeFile(path.join(checkout, "package.json"), '{"name":"openclaw"}\n');
+  await fs.writeFile(path.join(checkout, "dist", "index.js"), "gateway\n");
+  const agents = path.join(home, "Library", "LaunchAgents");
+  await fs.mkdir(path.join(agents, "org.example.custom-worker.plist"), { recursive: true });
+  const label = "ai.openclaw.gateway.dev";
+  const target = `gui/501/${label}`;
+  const sourcePath = path.join(agents, `${label}.plist`);
+  const programArguments = [process.execPath, path.join(checkout, "dist", "index.js"), "gateway"];
+  vi.spyOn(launchdRuntime, "readLoadedLaunchAgentState").mockImplementation(async (env) => {
+    const live = env.OPENCLAW_LAUNCHD_LABEL === label;
+    return {
+      installed: live,
+      loadState: { status: live ? "loaded" : "not-loaded" },
+      running: live,
+      env,
+      command: live ? { programArguments, sourcePath } : null,
+      runtime: { status: live ? "running" : "stopped" },
+      ...(live
+        ? {
+            launchAgent: {
+              target,
+              sourcePath,
+              program: process.execPath,
+              programArguments,
+              environment: {},
+            },
+          }
+        : {}),
+    };
   });
+  const env = { HOME: home };
+  await expect(
+    resolveLiveManagedGatewayDistFence(checkout, { env, requireVerified: true }),
+  ).resolves.toEqual({ refuse: false });
 
-  it("skips schtasks queries unless deep mode is enabled", async () => {
-    const result = await findExtraGatewayServices({});
-    expect(result).toStrictEqual([]);
-    expect(execSchtasksMock).not.toHaveBeenCalled();
-  });
-
-  it("returns empty results when schtasks query fails", async () => {
-    execSchtasksMock.mockResolvedValueOnce({
-      code: 1,
-      stdout: "",
-      stderr: "error",
-    });
-
-    const result = await findExtraGatewayServices({}, { deep: true });
-    expect(result).toStrictEqual([]);
-  });
-
-  it("collects only non-openclaw marker tasks from schtasks output", async () => {
-    // Real schtasks /Query /FO LIST /V output prefixes root-folder task
-    // names with a backslash (e.g. TaskName:\OpenClaw Gateway).
-    execSchtasksMock.mockResolvedValueOnce({
-      code: 0,
-      stdout: [
-        "TaskName:\\OpenClaw Gateway",
-        "Task To Run: C:\\Program Files\\OpenClaw\\openclaw.exe gateway run",
-        "",
-        "TaskName: Clawdbot Legacy",
-        "Task To Run: C:\\clawdbot\\clawdbot.exe run",
-        "",
-        "TaskName: Other Task",
-        "Task To Run: C:\\tools\\helper.exe",
-        "",
-      ].join("\n"),
-      stderr: "",
-    });
-
-    const result = await findExtraGatewayServices({}, { deep: true });
-    // The \OpenClaw Gateway task is the live launcher — it must be skipped.
-    // Only the unrelated clawdbot task should be flagged.
-    expect(result).toEqual([
-      {
-        platform: "win32",
-        label: "Clawdbot Legacy",
-        detail: "task: Clawdbot Legacy, run: C:\\clawdbot\\clawdbot.exe run",
-        scope: "system",
-        marker: "clawdbot",
-        legacy: true,
-      },
-    ]);
-  });
-
-  it("reports duplicate root tasks that only share the gateway task prefix", async () => {
-    execSchtasksMock.mockResolvedValueOnce({
-      code: 0,
-      stdout: [
-        "TaskName:\\OpenClaw Gateway",
-        "Task To Run: C:\\Program Files\\OpenClaw\\openclaw.exe gateway run",
-        "",
-        "TaskName:\\OpenClaw Gateway (dev)",
-        "Task To Run: C:\\Program Files\\OpenClaw\\openclaw.exe gateway run --profile dev",
-        "",
-        "TaskName:\\OpenClaw Gateway Backup",
-        "Task To Run: C:\\Program Files\\OpenClaw\\openclaw.exe gateway run",
-        "",
-      ].join("\n"),
-      stderr: "",
-    });
-
-    const result = await findExtraGatewayServices({}, { deep: true });
-    expect(result).toEqual([
-      {
-        platform: "win32",
-        label: "\\OpenClaw Gateway Backup",
-        detail:
-          "task: \\OpenClaw Gateway Backup, run: C:\\Program Files\\OpenClaw\\openclaw.exe gateway run",
-        scope: "system",
-        marker: "openclaw",
-        legacy: false,
-      },
-    ]);
+  await fs.writeFile(sourcePath, plist(label, programArguments));
+  await expect(
+    resolveLiveManagedGatewayDistFence(checkout, { env, requireVerified: true }),
+  ).resolves.toMatchObject({
+    refuse: true,
+    message: expect.stringContaining(
+      `launchd job ${JSON.stringify(target)} loaded from ${JSON.stringify(sourcePath)}`,
+    ),
   });
 });

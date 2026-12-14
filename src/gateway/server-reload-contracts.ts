@@ -1,20 +1,20 @@
 import type { CliDeps } from "../cli/deps.types.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import type { HeartbeatRunner } from "../infra/heartbeat-runner.js";
+import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import type { GatewayRestartEmitter } from "../infra/restart.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import type { ChannelKind, GatewayReloadPlan } from "./config-reload-plan.js";
+import type { ChannelManager } from "./server-channels.js";
+import type { GatewayCronState } from "./server-cron-contract.js";
 import type { GatewayCronReconciliation } from "./server-cron-reconciled.js";
-import type { GatewayCronState } from "./server-cron.js";
 import type { GatewayConfigReloaderHandle } from "./server-runtime-handles.js";
-import type { GatewayChannelManager } from "./server-runtime-services.js";
 import type {
   SharedGatewayAuthClient,
   SharedGatewaySessionGenerationState,
 } from "./server-shared-auth-generation.js";
-import type { ActivateRuntimeSecrets } from "./server-startup-config.js";
+import type { ActivateRuntimeSecrets } from "./server-startup-config.types.js";
 import type { HookClientIpConfig } from "./server/hooks-request-handler.js";
 
 export type RuntimeSecretsPreflightParams = Omit<
@@ -30,7 +30,6 @@ export type CurrentRuntimeSecretsPreparation = {
 type GatewayHotReloadState = {
   hooksConfig: ReturnType<typeof import("./hooks.js").resolveHooksConfig>;
   hookClientIpConfig: HookClientIpConfig;
-  heartbeatRunner: HeartbeatRunner;
   cronState: GatewayCronState;
 };
 
@@ -40,14 +39,10 @@ type GatewayReloadLog = {
   error?: (msg: string) => void;
 };
 
-export type GatewayGmailRestartAbortController = {
-  abort: () => void;
-  signal: AbortSignal;
-};
-
 export type GatewayHotReloadPublication = {
   publish: (commit: () => Promise<void>, isCommitted: () => boolean) => Promise<void>;
   isCurrent: () => boolean;
+  hasNewerSourceObservation?: () => boolean;
   checkpoint?: () => Promise<void>;
   assertInvokerOwned?: () => void;
   sourceConfig: OpenClawConfig;
@@ -63,19 +58,7 @@ export type GatewayRestartTransactionResult = {
 };
 
 export type GatewayRestartRequestOptions = {
-  retainDebtAcrossConfigChanges?: boolean;
   prepareRuntimeConfig?: () => Promise<OpenClawConfig>;
-  debtConfig?: OpenClawConfig;
-};
-
-export type AcceptedRestartTarget = {
-  runtimeConfig: OpenClawConfig;
-  sourceConfig: OpenClawConfig;
-  prepareRuntimeConfig: () => Promise<OpenClawConfig>;
-};
-
-export type AcceptedRestartTargetOwnership = {
-  reject: () => void;
 };
 
 class GatewayHotReloadCancelledError extends Error {
@@ -113,6 +96,12 @@ export class GatewayConfigReloadSupersededError extends Error {
   }
 }
 
+export function assertConfigReloadWriteSnapshot(snapshot: ConfigFileSnapshot): void {
+  if (!snapshot.exists || !snapshot.valid) {
+    throw new Error("Config write snapshot is missing or invalid; runtime application refused.");
+  }
+}
+
 export function createReloadCancellationError(superseded: boolean) {
   return superseded
     ? new GatewayConfigReloadSupersededError()
@@ -134,16 +123,14 @@ export type GatewayPluginReloadResult = {
 };
 
 export type GatewayRuntimePublication = {
-  /** Synchronous selection; a throw must leave the previous runtime authoritative. */
   publish: () => void;
-  /** Runs after config and plugin selection have committed; failures cannot restore old state. */
   afterCommit?: () => void;
 };
 
 export type GatewayReloadHandlerParams = {
+  scheduler: GatewayScheduler;
   deps: CliDeps;
   broadcast: (event: string, payload: unknown, opts?: { dropIfSlow?: boolean }) => void;
-  /** Kept across cron rebuilds so a hot reload does not drop scheduler gateway context. */
   resolveGatewayContext?: () =>
     | import("./server-methods/types.js").GatewayRequestContext
     | undefined;
@@ -151,11 +138,11 @@ export type GatewayReloadHandlerParams = {
   setState: (state: GatewayHotReloadState) => void;
   getPluginMetadataSnapshot?: () => PluginMetadataSnapshot | undefined;
   getPluginRegistry: () => PluginRegistry;
-  startChannel: GatewayChannelManager["startChannel"];
-  stopChannel: GatewayChannelManager["stopChannel"];
-  releaseChannelRouteHandoffs: GatewayChannelManager["releaseChannelRouteHandoffs"];
+  startChannel: ChannelManager["startChannel"];
+  stopChannel: ChannelManager["stopChannel"];
+  releaseChannelRouteHandoffs: ChannelManager["releaseChannelRouteHandoffs"];
   pruneInactiveChannelAccountState: (activeChannelIds: ReadonlySet<ChannelKind>) => void;
-  getChannelAutostartSuppression?: GatewayChannelManager["getAutostartSuppression"];
+  getChannelAutostartSuppression?: ChannelManager["getAutostartSuppression"];
   stopPostReadySidecars?: () => Promise<void> | void;
   reloadPluginServices?: (config: OpenClawConfig, serviceIds: ReadonlySet<string>) => Promise<void>;
   reloadPlugins: (params: {
@@ -163,12 +150,12 @@ export type GatewayReloadHandlerParams = {
     sourceConfig: OpenClawConfig;
     changedPaths: readonly string[];
     reloadPluginIds?: ReadonlySet<string>;
+    restartServiceIds?: ReadonlySet<string>;
     pluginLifecycle?: GatewayReloadPlan["pluginLifecycle"];
-    /** Fence config consumers before drain; return their publication after successful rollback. */
     prepareConfigEffects: (replacement: {
       pluginIds: ReadonlySet<string>;
       channels: ReadonlySet<ChannelKind>;
-    }) => () => Promise<void>;
+    }) => { retire: () => void; rollback: () => Promise<void> };
     commitRuntime: (publication?: GatewayRuntimePublication) => Promise<void>;
     env: NodeJS.ProcessEnv;
     isAborted?: () => boolean;
@@ -184,12 +171,11 @@ export type GatewayReloadHandlerParams = {
   logCron: { error: (msg: string) => void };
   logReload: GatewayReloadLog;
   cronReconciliation: GatewayCronReconciliation;
-  createGmailRestartAbortController?: () => GatewayGmailRestartAbortController;
-  clearGmailRestartAbortController?: (controller: GatewayGmailRestartAbortController) => void;
+  createGmailRestartAbortController?: () => AbortController;
+  clearGmailRestartAbortController?: (controller: AbortController) => void;
   onCronRestart?: () => void;
   requestRecoveryRestart?: GatewayRestartEmitter;
   restartRecoveryAvailable?: boolean;
-  /** Revalidate successor-owned startup state before the current listener is closed. */
   assertRestartReady?: (config: OpenClawConfig) => Promise<void> | void;
 };
 
@@ -216,11 +202,10 @@ export type ManagedGatewayConfigReloaderParams = Omit<
   promoteSnapshot: typeof import("../config/config.js").promoteConfigSnapshotToLastKnownGood;
   subscribeToWrites: typeof import("../config/config.js").registerConfigWriteListener;
   logReload: GatewayReloadLog & { error: (msg: string) => void };
-  channelManager: GatewayChannelManager & {
+  channelManager: ChannelManager & {
     pruneInactiveChannelAccountState: GatewayReloadHandlerParams["pruneInactiveChannelAccountState"];
   };
   activateRuntimeSecrets: ActivateRuntimeSecrets;
-  /** Applies one immutable effective config/compare snapshot before reload planning. */
   prepareConfigCandidate?: (params: {
     runtimeConfig: OpenClawConfig;
     sourceConfig: OpenClawConfig;
@@ -230,7 +215,6 @@ export type ManagedGatewayConfigReloaderParams = Omit<
     reapplyRuntimeOverlays?: (config: OpenClawConfig) => OpenClawConfig;
     reapplyCompareOverlays?: (config: OpenClawConfig) => OpenClawConfig;
   }>;
-  /** Reapplies fixed process-lifetime overlays before secrets preparation. */
   applyRuntimeConfigOverrides?: (config: OpenClawConfig) => OpenClawConfig;
   resolveSharedGatewaySessionGenerationForConfig: (config: OpenClawConfig) => string | undefined;
   sharedGatewaySessionGenerationState: SharedGatewaySessionGenerationState;

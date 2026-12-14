@@ -1,32 +1,28 @@
-/**
- * Prepares stream subscription, tool execution, and the active run queue.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
+import { MessageInjectionClosedError } from "../../../auto-reply/reply/message-injection-authority.js";
 import { captureAgentRunLifecycleGeneration } from "../../../infra/agent-events.js";
-import { validateAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import {
-  freezeDiagnosticTraceContext,
-  type DiagnosticTraceContext,
-} from "../../../infra/diagnostic-trace-context.js";
-import type { AssistantMessage } from "../../../llm/types.js";
-import {
-  closeDiagnosticEmbeddedRunOwner,
-  type DiagnosticEmbeddedRunOwner,
-} from "../../../logging/diagnostic-run-activity.js";
-import {
-  buildAgentHookContextChannelFields,
-  buildAgentHookContextIdentityFields,
-} from "../../../plugins/hook-agent-context.js";
+  getAgentRunContext,
+  validateAgentRunDelegatedAuthority,
+} from "../../../infra/agent-run-registry.js";
+import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
+import type { MessagePresentation } from "../../../interactive/payload.js";
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
+import { closeDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { getModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
-import {
-  projectNestedToolActivityForHooks,
-  type NestedToolActivity,
-} from "../../../sessions/nested-tool-activity.js";
+import { projectNestedToolActivityForHooks } from "../../../sessions/nested-tool-activity.js";
+import { markReplyOperationUserReplyAccepted } from "../../../sessions/reply-operation-accepted-reply.js";
+import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-controller.contracts.js";
+import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
+import { readRunOperatorAuthority } from "../../admitted-run-context.js";
+import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
+import { countActiveToolExecutions } from "../../embedded-agent-subscribe.handlers.tools.start.js";
 import { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { cancelPendingAgentQuestionForSession } from "../../harness/gateway-question.js";
+import type { QuestionInputAuthority as InputAuthority } from "../../harness/host-private-capabilities.js";
 import { runAgentHarnessBeforeAgentFinalizeHook } from "../../harness/lifecycle-hook-helpers.js";
+import { bindAgentHarnessHookMessages } from "../../harness/lifecycle-hook-messages.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
@@ -34,34 +30,34 @@ import {
   createAgentRunSupersededAbortError,
   isAgentRunRestartAbortReason,
 } from "../../run-termination.js";
-import type { AgentMessage } from "../../runtime/index.js";
-import type { AgentSession } from "../../sessions/index.js";
-import type { ToolSearchCatalogToolExecutor } from "../../tool-search.js";
 import { log } from "../logger.js";
+import { readSessionForkContext } from "../provider-prompt-state.js";
 import {
-  ACTIVE_EMBEDDED_RUN_REGISTRATIONS,
-  ACTIVE_EMBEDDED_RUNS,
+  getEmbeddedRunAttachment,
+  isCurrentEmbeddedRunAttachment,
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
-  setActiveEmbeddedRunLifecycleGeneration,
 } from "../run-state.js";
 import {
-  clearActiveEmbeddedRun,
-  type EmbeddedAgentQueueHandle,
+  detachActiveEmbeddedRun,
   type EmbeddedAgentQueueMessageOptions,
-  setActiveEmbeddedRun,
+  attachActiveEmbeddedRun,
 } from "../runs.js";
-import {
-  requiresCompletionRequiredAsyncTaskWait,
-  type AsyncStartedToolMeta,
-} from "./attempt-async-tasks.js";
+import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
+import { prepareAttemptCompletionCheck } from "./attempt-completion-check.js";
+import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js";
 import {
   claimEmbeddedPendingUserInputAnswer,
+  createPendingSteerToolControl,
   steerActiveSessionWithOptionalDeliveryWait,
 } from "./attempt-queue-message.js";
 import {
   withEmbeddedAttemptSteeringAdmission,
   type EmbeddedAttemptSteeringAdmission,
 } from "./attempt-steering-admission.js";
+import type {
+  PrepareEmbeddedAttemptStreamInput,
+  AttemptStreamQueueHandle,
+} from "./attempt-stream-prepare.types.js";
 import { createSubscribedToolSearchExecutor } from "./attempt-tool-search-executor.js";
 import {
   createEmbeddedAttemptDeferredLifecycleOwner,
@@ -72,59 +68,11 @@ import {
   resolveFinalAssistantVisibleText,
   resolveReportedModelRef,
 } from "./helpers.js";
-import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import type {
-  EmbeddedAttemptClientToolCallSlot,
-  EmbeddedRunAttemptParams,
-  StreamRunState,
-} from "./types.js";
-
-type HookRunner = ReturnType<typeof getGlobalHookRunner>;
-
-type AttemptStreamQueueHandle = EmbeddedAgentQueueHandle & {
-  kind: "embedded";
-  cancel: (reason?: "user_abort" | "restart" | "superseded") => void;
-};
-
-type PrepareEmbeddedAttemptStreamInput = {
-  attempt: EmbeddedRunAttemptInternalParams;
-  applyPermissionMode?: (
-    mode: NonNullable<EmbeddedRunAttemptParams["permissionMode"]> | null,
-    revokeApprovals: () => void,
-  ) => void;
-  activeSession: AgentSession;
-  onModelUsage?: Parameters<typeof subscribeEmbeddedAgentSession>[0]["onModelUsage"];
-  runtimeChannel?: string;
-  hookRunner: HookRunner;
-  hookAgentId: string;
-  diagnosticTrace: DiagnosticTraceContext;
-  clientToolCallSlots: readonly EmbeddedAttemptClientToolCallSlot[];
-  nestedToolActivities: NestedToolActivity[];
-  isReplaySafeTool: (tool: Parameters<ToolSearchCatalogToolExecutor>[0]["tool"]) => boolean;
-  runAbortController: AbortController;
-  abortRun: (isTimeout?: boolean, reason?: unknown) => void;
-  markExternalAbort: () => void;
-  getRunState: () => StreamRunState;
-  hasDeliveredSourceReply: () => boolean;
-  markSourceReplyDelivered: () => void;
-  onBlockReply: EmbeddedRunAttemptParams["onBlockReply"];
-  onBlockReplyFlush: EmbeddedRunAttemptParams["onBlockReplyFlush"];
-  sandboxSessionKey: string;
-  builtinToolNames: ReadonlySet<string>;
-  coreBuiltinToolNames?: ReadonlySet<string>;
-  replaySafeToolNames: ReadonlySet<string>;
-  codeModeExecToolNames?: ReadonlySet<string>;
-  sideEffectToolOwners?: ReadonlyMap<string, string>;
-  trustedLocalMediaToolNames: ReadonlySet<string>;
-  diagnosticOwner: DiagnosticEmbeddedRunOwner;
-  trajectoryRecorder?: Parameters<
-    typeof createEmbeddedAttemptDeferredLifecycleOwner
-  >[0]["trajectoryRecorder"];
-};
+import { resolveProviderRefusal } from "./provider-refusal.js";
 
 export function prepareEmbeddedAttemptStream(input: PrepareEmbeddedAttemptStreamInput) {
   return withEmbeddedAttemptSteeringAdmission(
-    input.activeSession,
+    input.agentSession.activeSession,
     input.runAbortController.signal,
     (admission) => prepareStream(input, admission),
   );
@@ -134,265 +82,354 @@ function prepareStream(
   input: PrepareEmbeddedAttemptStreamInput,
   admission: EmbeddedAttemptSteeringAdmission,
 ) {
-  const { attempt, hookRunner } = input;
+  const { attempt, agentSession, recoverStalledModelCall, applyPermissionMode } = input;
+  const { activeSession, hookRunner } = agentSession;
+  let stalledModelRecoveryAccepted = false;
   let beforeAgentFinalizeRevisionReason: string | undefined;
   let beforeAgentFinalizeRevisionEntryId: string | undefined;
+  let finalPresentationCandidate:
+    | { assistant: AssistantHistoryMessage; presentation: MessagePresentation }
+    | undefined;
   let activeQueueAdmissions = 0;
-  const isSteeringAdmissionOpen = () =>
-    admission.accepting && !input.getRunState().aborted && !input.runAbortController.signal.aborted;
-  const shouldRunBeforeAgentFinalize =
-    attempt.operation !== "settled-tool-finalization" &&
-    hookRunner?.hasHooks("before_agent_finalize");
-  const onBeforeTerminalDelivery = shouldRunBeforeAgentFinalize
-    ? async (event: {
-        messages: AgentMessage[];
-        willRetry: boolean;
-        assistantEntryId?: string;
-        lastAssistant?: AgentMessage;
-        assistantTexts: readonly string[];
-        hasAssistantVisibleText: boolean;
-        isError: boolean;
-        incompleteTerminalAssistant: boolean;
-        hadDeterministicSideEffect: boolean;
-      }): Promise<void | { suppressTerminalDelivery: true }> => {
-        if (
-          beforeAgentFinalizeRevisionReason ||
-          event.willRetry ||
-          event.isError ||
-          event.incompleteTerminalAssistant ||
-          !event.hasAssistantVisibleText
-        ) {
-          return;
-        }
-        const lastAssistant = event.lastAssistant as AssistantMessage | undefined;
-        const lastAssistantMessage =
-          normalizeOptionalString(resolveFinalAssistantVisibleText(lastAssistant)) ??
-          normalizeOptionalString(resolveFinalAssistantRawText(lastAssistant)) ??
-          normalizeOptionalString(event.assistantTexts.join("\n\n"));
-        if (!lastAssistantMessage) {
-          return;
-        }
-        const state = input.getRunState();
-        const hasCompletedClientToolCall = input.clientToolCallSlots.some((slot) => slot.completed);
-        if (
-          state.aborted ||
-          state.promptError ||
-          state.timedOut ||
-          hasCompletedClientToolCall ||
-          state.yieldDetected ||
-          (attempt.silentExpected && isSilentReplyText(lastAssistantMessage, SILENT_REPLY_TOKEN))
-        ) {
-          return;
-        }
-        const hookMessages = projectNestedToolActivityForHooks(
-          input.activeSession.messages,
-          input.nestedToolActivities,
-        );
-        const reportedModelRef = resolveReportedModelRef({
-          provider: attempt.provider,
-          model: attempt.modelId,
-          assistant: lastAssistant,
-        });
-        const maxRevisionAttempts = attempt.maxBeforeAgentFinalizeRevisions ?? 0;
-        if (
-          maxRevisionAttempts > 0 &&
-          (attempt.beforeAgentFinalizeRevisionAttempts ?? 0) >= maxRevisionAttempts
-        ) {
-          log.warn(
-            `before_agent_finalize revision limit reached; finalizing ` +
-              `runId=${attempt.runId} sessionId=${attempt.sessionId} ` +
-              `attempts=${attempt.beforeAgentFinalizeRevisionAttempts ?? 0}/${maxRevisionAttempts}`,
+  const isRunStoppedState = (state: ReturnType<typeof input.getRunState>) =>
+    !admission.accepting || state.aborted || input.runAbortController.signal.aborted;
+  const isRunStopped = () => isRunStoppedState(input.getRunState());
+  const isSteeringAdmissionOpen = () => {
+    const state = input.getRunState();
+    return !isRunStoppedState(state) && !state.yieldDetected;
+  };
+  const canRevise = attempt.operation !== "settled-tool-finalization";
+  const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
+  const completionCheck = prepareAttemptCompletionCheck(attempt, canRevise);
+  const onBeforeTerminalDelivery: Parameters<
+    typeof subscribeEmbeddedAgentSession
+  >[0]["onBeforeTerminalDelivery"] =
+    shouldRunBeforeAgentFinalize || completionCheck
+      ? async (
+          event,
+        ): Promise<void | { continueCurrentTurn: true } | { suppressTerminalDelivery: true }> => {
+          finalPresentationCandidate = undefined;
+          if (
+            beforeAgentFinalizeRevisionReason ||
+            event.willRetry ||
+            event.isError ||
+            event.incompleteTerminalAssistant ||
+            !event.hasAssistantVisibleText
+          ) {
+            return;
+          }
+          const lastAssistant =
+            event.lastAssistant?.role === "assistant" ? event.lastAssistant : undefined;
+          const lastAssistantMessage =
+            normalizeOptionalString(resolveFinalAssistantVisibleText(lastAssistant)) ??
+            normalizeOptionalString(resolveFinalAssistantRawText(lastAssistant)) ??
+            normalizeOptionalString(event.assistantTexts.join("\n\n"));
+          if (!lastAssistantMessage) {
+            return;
+          }
+          const state = input.getRunState();
+          const hasCompletedClientToolCall = agentSession.clientToolCallSlots.some(
+            (slot) => slot.completed,
           );
-          return;
-        }
-        // A queued user message wins over finalization. Close admission before
-        // awaiting the hook so no later steer can become a child of the draft.
-        admission.accepting = false;
-        if (
-          activeQueueAdmissions > 0 ||
-          input.activeSession.pendingMessageCount > 0 ||
-          input.activeSession.agent.hasQueuedMessages()
-        ) {
-          admission.accepting = true;
-          return;
-        }
-        let keepAdmissionClosed = false;
-        try {
-          const outcome = await runAgentHarnessBeforeAgentFinalizeHook({
-            event: {
-              runId: attempt.runId,
-              sessionId: attempt.sessionId,
-              ...(attempt.sessionKey ? { sessionKey: attempt.sessionKey } : {}),
-              provider: reportedModelRef.provider,
-              model: reportedModelRef.model,
-              ...((attempt.cwd ?? attempt.workspaceDir)
-                ? { cwd: attempt.cwd ?? attempt.workspaceDir }
-                : {}),
-              ...(attempt.sessionFile ? { transcriptPath: attempt.sessionFile } : {}),
-              stopHookActive: false,
-              lastAssistantMessage,
-              messages: hookMessages,
-            },
-            ctx: {
-              runId: attempt.runId,
-              trace: freezeDiagnosticTraceContext(input.diagnosticTrace),
-              agentId: input.hookAgentId,
-              sessionKey: attempt.sessionKey,
-              sessionId: attempt.sessionId,
-              workspaceDir: attempt.workspaceDir,
-              modelProviderId: reportedModelRef.provider,
-              modelId: reportedModelRef.model,
-              trigger: attempt.trigger,
-              ...buildAgentHookContextChannelFields(attempt),
-              ...buildAgentHookContextIdentityFields({
-                trigger: attempt.trigger,
-                senderId: attempt.senderId,
-                chatId: attempt.chatId,
-                channelContext: attempt.channelContext,
-              }),
-            },
-            hookRunner,
-          });
-          if (outcome.action !== "revise") {
+          if (
+            state.aborted ||
+            input.runAbortController.signal.aborted ||
+            state.promptError ||
+            state.timedOut ||
+            hasCompletedClientToolCall ||
+            state.yieldDetected ||
+            (resolveReplyExpectation(attempt) !== "result-required" &&
+              prepareAgentRunTerminalReply({ rawText: lastAssistantMessage }).terminalReply
+                .disposition === "silent")
+          ) {
             return;
           }
-          if (event.hadDeterministicSideEffect) {
+          const maxRevisionAttempts = attempt.maxBeforeAgentFinalizeRevisions ?? 0;
+          const hookRevisionLimitReached =
+            maxRevisionAttempts > 0 &&
+            (attempt.beforeAgentFinalizeRevisionAttempts ?? 0) >= maxRevisionAttempts;
+          if (shouldRunBeforeAgentFinalize && hookRevisionLimitReached) {
             log.warn(
-              `before_agent_finalize requested revision after potential side effects; finalizing ` +
-                `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
+              `before_agent_finalize revision limit reached; skipping further finalize hooks ` +
+                `runId=${attempt.runId} sessionId=${attempt.sessionId} ` +
+                `attempts=${attempt.beforeAgentFinalizeRevisionAttempts ?? 0}/${maxRevisionAttempts}`,
             );
-            return;
           }
-          if (!event.assistantEntryId) {
-            log.warn(
-              `before_agent_finalize revision lacks a persisted assistant entry; finalizing ` +
-                `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
-            );
-            return;
-          }
-          keepAdmissionClosed = true;
-          beforeAgentFinalizeRevisionEntryId = event.assistantEntryId;
-          beforeAgentFinalizeRevisionReason = outcome.reason;
-          return { suppressTerminalDelivery: true };
-        } finally {
-          if (!keepAdmissionClosed) {
+          admission.accepting = false;
+          if (
+            activeQueueAdmissions > 0 ||
+            activeSession.pendingMessageCount > 0 ||
+            activeSession.agent.hasQueuedMessages()
+          ) {
             admission.accepting = true;
+            return;
+          }
+          let keepAdmissionClosed = false;
+          try {
+            let outcome: Awaited<ReturnType<typeof runAgentHarnessBeforeAgentFinalizeHook>> = {
+              action: "continue",
+            };
+            if (shouldRunBeforeAgentFinalize && !hookRevisionLimitReached) {
+              const reportedModelRef = resolveReportedModelRef({
+                provider: attempt.provider,
+                model: attempt.modelId,
+                assistant: lastAssistant,
+              });
+              outcome = await runAgentHarnessBeforeAgentFinalizeHook({
+                event: bindAgentHarnessHookMessages(
+                  {
+                    runId: attempt.runId,
+                    supportsFinalPresentation: true,
+                    sessionId: attempt.sessionId,
+                    ...(attempt.sessionKey ? { sessionKey: attempt.sessionKey } : {}),
+                    provider: reportedModelRef.provider,
+                    model: reportedModelRef.model,
+                    ...((attempt.cwd ?? attempt.workspaceDir)
+                      ? { cwd: attempt.cwd ?? attempt.workspaceDir }
+                      : {}),
+                    ...(attempt.sessionFile ? { transcriptPath: attempt.sessionFile } : {}),
+                    stopHookActive: false,
+                    lastAssistantMessage,
+                    messages: activeSession.messages,
+                  },
+                  async () => {
+                    const activities = await readAttemptNestedToolActivity(
+                      activeSession.sessionManager,
+                      input.nestedToolActivityState,
+                    );
+                    if (
+                      input.runAbortController.signal.aborted ||
+                      input.getRunState().aborted ||
+                      admission.closed ||
+                      !isCurrentRegistration()
+                    ) {
+                      throw new Error("Nested tool finalization is no longer current");
+                    }
+                    return projectNestedToolActivityForHooks(activeSession.messages, activities);
+                  },
+                ),
+                ctx: {
+                  ...buildEmbeddedAgentHookContext(
+                    attempt,
+                    input.hookAgentId,
+                    freezeDiagnosticTraceContext(input.diagnosticTrace),
+                  ),
+                  modelProviderId: reportedModelRef.provider,
+                  modelId: reportedModelRef.model,
+                },
+                hookRunner,
+              });
+            }
+            const acceptFinalPresentation = () => {
+              const current = input.getRunState();
+              if (
+                outcome.action !== "revise" &&
+                outcome.finalPresentation &&
+                lastAssistant &&
+                !event.hasPendingContinuation &&
+                !agentSession.hasDeliveredSourceReply() &&
+                !input.runAbortController.signal.aborted &&
+                !current.aborted &&
+                !current.timedOut &&
+                !current.promptError &&
+                !current.yieldDetected &&
+                !admission.closed &&
+                isCurrentRegistration()
+              ) {
+                finalPresentationCandidate = {
+                  assistant: lastAssistant,
+                  presentation: outcome.finalPresentation,
+                };
+              }
+            };
+            if (outcome.action === "finalize") {
+              if (attempt.completionCheck) {
+                attempt.completionCheck.unfinishedPlan = false;
+              }
+              acceptFinalPresentation();
+              return;
+            }
+            if (outcome.action === "revise") {
+              if (event.hadDeterministicSideEffect) {
+                log.warn(
+                  `before_agent_finalize requested revision after potential side effects; not rewinding ` +
+                    `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
+                );
+              } else if (!event.assistantEntryId) {
+                log.warn(
+                  `before_agent_finalize revision lacks a persisted assistant entry; not rewinding ` +
+                    `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
+                );
+              } else {
+                keepAdmissionClosed = true;
+                beforeAgentFinalizeRevisionEntryId = event.assistantEntryId;
+                beforeAgentFinalizeRevisionReason = outcome.reason;
+                return { suppressTerminalDelivery: true };
+              }
+            }
+            const currentState = input.getRunState();
+            if (
+              !completionCheck ||
+              lastAssistant?.stopReason !== "stop" ||
+              resolveProviderRefusal(lastAssistant) ||
+              event.hasPendingContinuation ||
+              agentSession.hasDeliveredSourceReply() ||
+              input.runAbortController.signal.aborted ||
+              currentState.aborted ||
+              currentState.timedOut ||
+              currentState.promptError ||
+              currentState.yieldDetected ||
+              admission.closed ||
+              activeSession.pendingMessageCount > 0 ||
+              activeSession.agent.hasQueuedMessages() ||
+              !hasCurrentRegistration()
+            ) {
+              acceptFinalPresentation();
+              return;
+            }
+            const action = completionCheck.next(lastAssistantMessage);
+            if (!action) {
+              acceptFinalPresentation();
+              return;
+            }
+            if ("failure" in action) {
+              keepAdmissionClosed = true;
+              beforeAgentFinalizeRevisionEntryId = event.assistantEntryId;
+              beforeAgentFinalizeRevisionReason = action.failure;
+              return { suppressTerminalDelivery: true };
+            }
+            await activeSession.sendCustomMessage(action.message, { deliverAs: "followUp" });
+            return { continueCurrentTurn: true };
+          } finally {
+            if (!keepAdmissionClosed) {
+              admission.accepting = true;
+            }
           }
         }
-      }
-    : undefined;
+      : undefined;
 
-  let toolMetasForTerminal: readonly AsyncStartedToolMeta[] = [];
-  // Terminal callbacks run after queue construction; keep the queue in this
-  // phase so active-run clearing and subscription teardown share one owner.
+  const clearActiveRun = () =>
+    detachActiveEmbeddedRun(
+      attempt.sessionId,
+      queueHandle,
+      attempt.sessionKey,
+      attempt.sessionFile,
+      undefined,
+      registration,
+    );
   let deferredLifecycleOwner: EmbeddedAttemptDeferredLifecycleOwner | undefined;
   const streamSubscription = subscribeEmbeddedAgentSession({
-    session: input.activeSession,
-    onModelUsage: input.onModelUsage,
     runId: attempt.runId,
+    sessionId: attempt.sessionId,
+    sessionKey: attempt.sessionKey,
     lifecycleGeneration: attempt.lifecycleGeneration,
-    messageChannel: input.runtimeChannel,
     initialReplayState: attempt.initialReplayState,
     assistantErrorTranscript: attempt.assistantErrorTranscript,
-    hookRunner: getGlobalHookRunner() ?? undefined,
     verboseLevel: attempt.verboseLevel,
-    reasoningMode: attempt.reasoningLevel ?? "off",
-    thinkingLevel: attempt.thinkLevel,
     toolResultFormat: attempt.toolResultFormat,
     toolProgressDetail: attempt.toolProgressDetail,
     shouldEmitToolResult: attempt.shouldEmitToolResult,
     shouldEmitToolOutput: attempt.shouldEmitToolOutput,
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
-    hasDeliveredMessageToolOnlySourceReply: input.hasDeliveredSourceReply,
-    onDeliveredMessageToolOnlySourceReply: input.markSourceReplyDelivered,
-    onAgentToolResult: attempt.onAgentToolResult,
-    observeToolTerminal: attempt.observeToolTerminal,
-    trajectoryRecorder: input.trajectoryRecorder,
+    messageToolFinalByDefault: attempt.messageToolFinalByDefault,
     onToolResult: attempt.onToolResult,
+    onAgentToolResult: completionCheck?.onAgentToolResult ?? attempt.onAgentToolResult,
+    observeToolTerminal: attempt.observeToolTerminal,
     onReasoningStream: attempt.onReasoningStream,
     streamReasoningInNonStreamModes: attempt.streamReasoningInNonStreamModes,
     onReasoningEnd: attempt.onReasoningEnd,
-    onBlockReply: input.onBlockReply,
-    onBlockReplyFlush: input.onBlockReplyFlush,
-    onBeforeTerminalDelivery,
     blockReplyBreak: attempt.blockReplyBreak,
     blockReplyChunking: attempt.blockReplyChunking,
     onPartialReply: attempt.onPartialReply,
     onAssistantMessageStart: attempt.onAssistantMessageStart,
-    onExecutionPhase: attempt.onExecutionPhase,
+    onCommentaryText: attempt.onCommentaryText,
     onAgentEvent: attempt.onAgentEvent,
-    terminalLifecyclePhase: attempt.deferTerminalLifecycle ? "finishing" : "end",
+    onExecutionPhase: attempt.onExecutionPhase,
     onToolStreamBoundary: attempt.onToolStreamBoundary,
+    enforceFinalTag: attempt.enforceFinalTag,
+    silentExpected: attempt.silentExpected,
+    suppressLiveStreamOutput:
+      attempt.suppressLiveStreamOutput || Boolean(attempt.completionCheck?.memoryScribe),
+    config: attempt.config,
+    clientCaps: attempt.clientCaps,
+    sessionPersistence: attempt.sessionPersistence,
+    currentChannelId: attempt.currentChannelId,
+    currentMessagingTarget: attempt.currentMessagingTarget,
+    currentMessageId: attempt.currentMessageId,
+    replyToMode: attempt.replyToMode,
+    hasRepliedRef: attempt.hasRepliedRef,
+    internalEvents: attempt.internalEvents,
+    compactionCountOwner: attempt.compactionCountOwner,
+    onContextAccountingEvent: attempt.onContextAccountingEvent,
+    builtinToolNames: agentSession.builtinToolNames,
+    coreBuiltinToolNames: agentSession.coreBuiltinToolNames,
+    replaySafeToolNames: agentSession.replaySafeToolNames,
+    codeModeExecToolNames: agentSession.codeModeExecToolNames,
+    sourceReplyCapableToolNames: agentSession.sourceReplyCapableToolNames,
+    sideEffectToolOwners: agentSession.sideEffectToolOwners,
+    toolUsageRecorder: attempt.toolUsageRecorder,
+    toolUsageIdsByName: agentSession.toolUsageIdsByName,
+    trustedLocalMediaToolNames: agentSession.trustedLocalMediaToolNames,
+    session: activeSession,
+    toolSearchCatalogRef: input.toolSearchCatalogRef,
+    getUserTranscriptContexts: input.getUserTranscriptContexts,
+    onModelUsage: input.onModelUsage,
+    messageChannel: input.runtimeChannel,
+    hookRunner: getGlobalHookRunner() ?? undefined,
+    reasoningMode: attempt.reasoningLevel ?? "off",
+    thinkingLevel: attempt.thinkLevel,
+    hasDeliveredMessageToolOnlySourceReply: agentSession.hasDeliveredSourceReply,
+    onDeliveredMessageToolOnlySourceReply: agentSession.markSourceReplyDelivered,
+    trajectoryRecorder: input.trajectoryRecorder,
+    onBlockReply: input.onBlockReply,
+    onBlockReplyFlush: input.onBlockReplyFlush,
+    onBeforeTerminalDelivery,
+    deferTerminalDelivery:
+      shouldRunBeforeAgentFinalize === true || completionCheck?.deferTerminalDelivery === true,
+    terminalLifecyclePhase: attempt.deferTerminalLifecycle ? "finishing" : "end",
     isTerminalAborted: () => input.getRunState().aborted,
     resolveTerminalStopReason: () =>
       isAgentRunRestartAbortReason(input.runAbortController.signal.reason)
         ? AGENT_RUN_RESTART_ABORT_STOP_REASON
         : undefined,
-    onBeforeLifecycleTerminal: () => {
-      if (
-        deferredLifecycleOwner ||
-        requiresCompletionRequiredAsyncTaskWait({
-          sessionKey: attempt.sessionKey,
-          toolMetas: toolMetasForTerminal,
-        })
-      ) {
-        return;
+    onBeforeLifecycleTerminal: async () => {
+      if (!deferredLifecycleOwner) {
+        clearActiveRun();
       }
-      // Clear active-run state before terminal events and post-completion cleanup.
-      clearActiveEmbeddedRun(
-        attempt.sessionId,
-        queueHandle,
-        attempt.sessionKey,
-        attempt.sessionFile,
-      );
     },
-    enforceFinalTag: attempt.enforceFinalTag,
-    silentExpected: attempt.silentExpected,
-    suppressLiveStreamOutput: attempt.suppressLiveStreamOutput,
-    config: attempt.config,
     providerOwner: getModelProviderRuntimePluginHandle(attempt.model)?.plugin,
-    compactionCountOwner: attempt.compactionCountOwner,
-    onContextAccountingEvent: attempt.onContextAccountingEvent,
-    sessionPersistence: attempt.sessionPersistence,
-    // Live events belong to the transcript session. The sandbox key is only
-    // authority context and may intentionally point at a visible parent.
-    sessionKey: attempt.sessionKey,
-    currentChannelId: attempt.currentChannelId,
-    currentMessagingTarget: attempt.currentMessagingTarget,
     currentAccountId: attempt.agentAccountId,
     currentThreadId: attempt.currentThreadTs,
-    currentMessageId: attempt.currentMessageId,
-    replyToMode: attempt.replyToMode,
-    hasRepliedRef: attempt.hasRepliedRef,
-    sessionId: attempt.sessionId,
     agentId: input.hookAgentId,
-    builtinToolNames: input.builtinToolNames,
-    coreBuiltinToolNames: input.coreBuiltinToolNames,
-    replaySafeToolNames: input.replaySafeToolNames,
-    ...(input.codeModeExecToolNames ? { codeModeExecToolNames: input.codeModeExecToolNames } : {}),
-    ...(input.sideEffectToolOwners ? { sideEffectToolOwners: input.sideEffectToolOwners } : {}),
-    trustedLocalMediaToolNames: input.trustedLocalMediaToolNames,
-    internalEvents: attempt.internalEvents,
   });
-  const unsubscribe = admission.bindStreamUnsubscribe(streamSubscription.unsubscribe);
+  const unsubscribeToolInterruption = activeSession.agent.subscribeToolInterruptionStatus(() => {
+    if (attempt.sessionKey && activeSession.agent.hasPendingSteeringMessage(() => true)) {
+      emitSessionLifecycleEvent({
+        sessionKey: attempt.sessionKey,
+        agentId: input.hookAgentId,
+        reason: "agent.input.steering",
+        scope: "runtime",
+      });
+    }
+  });
+  const unsubscribe = admission.bindStreamUnsubscribe(() => {
+    unsubscribeToolInterruption();
+    return streamSubscription.unsubscribe();
+  });
   const subscription = { ...streamSubscription, unsubscribe };
-  toolMetasForTerminal = subscription.toolMetas;
 
   const toolSearchCatalogExecutor = createSubscribedToolSearchExecutor({
     attempt,
     runSignal: input.runAbortController.signal,
-    sessionManager: input.activeSession.sessionManager,
+    sessionManager: activeSession.sessionManager,
     subscription,
-    isCurrent: () =>
-      ACTIVE_EMBEDDED_RUNS.get(attempt.sessionId) === queueHandle && !input.getRunState().aborted,
+    isCurrent: () => isCurrentRegistration() && !input.getRunState().aborted,
     isReplaySafeTool: input.isReplaySafeTool,
-    nestedToolActivities: input.nestedToolActivities,
+    nestedToolActivityState: input.nestedToolActivityState,
   });
 
   let externalAbortAccepted = false;
   const abortActiveRunExternally = (reason?: "user_abort" | "restart" | "superseded") => {
-    // Reply cancellation can synchronously re-enter through this same backend.
-    // Latch before callbacks so the first reason owns every abort side effect.
     if (externalAbortAccepted) {
       return;
     }
@@ -408,21 +445,42 @@ function prepareStream(
           : undefined;
     input.abortRun(false, abortReason);
   };
-  const canInject = () => {
-    // The session awaits transcript/question preparation after the global queue
-    // check. Revalidate this exact publication and its live scope at the effect.
+  const isCurrentRegistration = () =>
+    registration !== undefined &&
+    isCurrentEmbeddedRunAttachment(registration) &&
+    ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(attempt.runId) === registration;
+  const hasCurrentRegistration = () => {
     registration?.toolAuthority?.assertActive();
-    return (
-      isSteeringAdmissionOpen() &&
-      registration !== undefined &&
-      ACTIVE_EMBEDDED_RUN_REGISTRATIONS.get(queueHandle) === registration &&
-      ACTIVE_EMBEDDED_RUNS.get(attempt.sessionId) === queueHandle &&
-      ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(attempt.runId) === queueHandle
+    return isCurrentRegistration();
+  };
+  const ceiling = readRunOperatorAuthority(attempt)?.participationCeiling;
+  const canInject = () => !ceiling && isSteeringAdmissionOpen() && hasCurrentRegistration();
+  const instance = attempt.admittedRunContext?.operationalRunInstance;
+  const runContext = getAgentRunContext(attempt.runId);
+  const supportsUserReplyPromotion =
+    instance !== undefined &&
+    runContext?.delegatedAuthority?.operationalRunInstance === instance &&
+    !(runContext.isControlUiVisible === false && runContext.projectSessionMessages === false);
+  const recordUserReply = (options: EmbeddedAgentQueueMessageOptions | undefined) => {
+    const isUserReply = options?.isInboundUserReply ?? options?.isInboundUserMessage;
+    if (!options || !isUserReply || options.terminalReplyExpectation === "optional") {
+      return;
+    }
+    if (
+      !supportsUserReplyPromotion ||
+      !attempt.replyOperation ||
+      getAgentRunContext(attempt.runId) !== runContext
+    ) {
+      throw new Error("Accepted user input lost its reply owner");
+    }
+    markReplyOperationUserReplyAccepted(
+      attempt.replyOperation,
+      options.terminalReplyExpectation === "result-required" ||
+        attempt.inputProvenance?.kind === "internal_system"
+        ? "result-required"
+        : "required",
     );
   };
-  type InputAuthority = NonNullable<
-    Parameters<typeof cancelPendingAgentQuestionForSession>[0]["authority"]
-  >;
   const composeInjectionGuard = (assertCurrent?: () => void) => () => {
     assertCurrent?.();
     return canInject();
@@ -430,37 +488,43 @@ function prepareStream(
   const questionAuthority = (
     assertCurrent: (() => void) | undefined,
     kind: InputAuthority["kind"],
+    toolAuthorityPreparation?: ReplyToolAuthorityPreparation,
   ): InputAuthority => ({
     kind,
+    toolAuthorityPreparation,
     assertCurrent: () => {
       if (!composeInjectionGuard(assertCurrent)()) {
-        throw new Error("active session is finalizing");
+        throw new MessageInjectionClosedError();
       }
     },
   });
-  // The shipped V1 entry retains backend-only authority; V2 requires the host assertion.
   const queueMessage = async (
     text: string,
     options?: EmbeddedAgentQueueMessageOptions,
     assertCurrent?: () => void,
     authorityKind: InputAuthority["kind"] = assertCurrent ? "source-bound" : "run",
+    prepareCurrent?: () => Promise<void>,
+    toolAuthorityPreparation?: ReplyToolAuthorityPreparation,
   ) => {
     const canInjectMessage = composeInjectionGuard(assertCurrent);
     if (!canInjectMessage()) {
-      throw new Error("active session is finalizing");
+      throw new MessageInjectionClosedError();
     }
     activeQueueAdmissions++;
     try {
       if (options?.steeringMode) {
-        input.activeSession.agent.steeringMode = options.steeringMode;
+        activeSession.agent.steeringMode = options.steeringMode;
       }
       return await steerActiveSessionWithOptionalDeliveryWait(
-        input.activeSession,
+        activeSession,
         text,
         options,
         attempt.sessionKey,
         canInjectMessage,
-        questionAuthority(assertCurrent, authorityKind),
+        questionAuthority(assertCurrent, authorityKind, toolAuthorityPreparation),
+        prepareCurrent,
+        supportsUserReplyPromotion ? () => recordUserReply(options) : undefined,
+        admission,
       );
     } finally {
       activeQueueAdmissions--;
@@ -471,34 +535,55 @@ function prepareStream(
     options?: EmbeddedAgentQueueMessageOptions,
     assertCurrent?: () => void,
     authorityKind: InputAuthority["kind"] = assertCurrent ? "source-bound" : "run",
+    preparation?: ReplyToolAuthorityPreparation,
   ) =>
     claimEmbeddedPendingUserInputAnswer(
       text,
       options,
       attempt.sessionKey,
       composeInjectionGuard(assertCurrent),
-      questionAuthority(assertCurrent, authorityKind),
-    );
+      questionAuthority(assertCurrent, authorityKind, preparation),
+    ).then((accepted) => {
+      if (accepted && supportsUserReplyPromotion) {
+        recordUserReply(options);
+      }
+      return accepted;
+    });
   const cancelPendingUserInput = (
     resolvedBy: string,
     assertCurrent?: () => void,
     authorityKind: InputAuthority["kind"] = assertCurrent ? "source-bound" : "run",
+    preparation?: ReplyToolAuthorityPreparation,
   ) =>
     cancelPendingAgentQuestionForSession({
       sessionKey: attempt.sessionKey,
       resolvedBy,
-      authority: questionAuthority(assertCurrent, authorityKind),
+      authority: questionAuthority(assertCurrent, authorityKind, preparation),
     });
   const messageInjection = {
     version: 2 as const,
-    isAvailable: isSteeringAdmissionOpen,
+    supportsDeferredContext: true,
+    isAvailable: canInject,
+    steerNow: createPendingSteerToolControl(activeSession, canInject),
     queueMessage,
     claimPendingUserInputAnswer,
     cancelPendingUserInput,
-  };
-  const heartbeatReplyOperation =
-    attempt.replyOperation?.turnKind === "heartbeat" ? attempt.replyOperation : undefined;
-  const applyPermissionMode = input.applyPermissionMode;
+    queueMessageAsync: (text, options, preparation, kind) =>
+      queueMessage(
+        text,
+        options,
+        preparation.assertCurrent,
+        kind,
+        preparation.prepareCurrent,
+        preparation,
+      ),
+    claimPendingUserInputAnswerAsync: (text, options, preparation, kind) =>
+      claimPendingUserInputAnswer(text, options, preparation.assertCurrent, kind, preparation),
+    cancelPendingUserInputAsync: (resolvedBy, preparation, kind) =>
+      cancelPendingUserInput(resolvedBy, preparation.assertCurrent, kind, preparation),
+  } satisfies NonNullable<AttemptStreamQueueHandle["messageInjectionV2"]>;
+  const canApplyPermissionMode = () =>
+    admission.accepting && !input.runAbortController.signal.aborted && isCurrentRegistration();
   const queueHandle: AttemptStreamQueueHandle = {
     kind: "embedded",
     runId: attempt.runId,
@@ -511,21 +596,16 @@ function prepareStream(
     },
     applyPermissionMode: applyPermissionMode
       ? async (mode, revokeApprovals) => {
-          if (
-            !admission.accepting ||
-            input.runAbortController.signal.aborted ||
-            ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(attempt.runId) !== queueHandle
-          ) {
+          if (!canApplyPermissionMode()) {
             return false;
           }
           if ((attempt.permissionMode ?? null) === mode) {
             return true;
           }
           try {
-            applyPermissionMode(mode, revokeApprovals);
-            return true;
+            await applyPermissionMode(mode, revokeApprovals);
+            return canApplyPermissionMode();
           } catch (error) {
-            // A partially rebuilt surface must never resume its revoked tools.
             input.abortRun(false, error);
             throw error;
           }
@@ -533,37 +613,55 @@ function prepareStream(
       : undefined,
     claimPendingUserInputAnswer,
     cancelPendingUserInput,
-    preemptByVisibleTurn: heartbeatReplyOperation
-      ? () => heartbeatReplyOperation.supersede()
-      : undefined,
     queueMessage,
     messageInjection,
     messageInjectionV2: messageInjection,
-    isStreaming: () => input.activeSession.isStreaming,
+    isStreaming: () => activeSession.isStreaming,
+    readSessionForkContext: () =>
+      isCurrentRegistration() ? readSessionForkContext(attempt) : undefined,
     isAborted: () => input.getRunState().aborted,
-    isStopped: () => !isSteeringAdmissionOpen(),
+    isStopped: isRunStopped,
     isCompacting: () => subscription.isCompacting(),
     supportsTranscriptCommitWait: true,
     supportsQueueMessageImages: true,
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
-    terminalReplyExpectation: resolveReplyExpectation(attempt),
+    get terminalReplyExpectation() {
+      return resolveReplyExpectation(attempt);
+    },
+    supportsUserReplyPromotion,
     taskSuggestionDeliveryMode: attempt.taskSuggestionDeliveryMode,
+    recoverStalledModelCall: recoverStalledModelCall
+      ? () => {
+          if (stalledModelRecoveryAccepted) {
+            return (
+              !externalAbortAccepted && !attempt.abortSignal?.aborted && isCurrentRegistration()
+            );
+          }
+          stalledModelRecoveryAccepted =
+            isSteeringAdmissionOpen() &&
+            !subscription.isCompacting() &&
+            countActiveToolExecutions(attempt.runId) === 0 &&
+            hasCurrentRegistration() &&
+            recoverStalledModelCall();
+          return stalledModelRecoveryAccepted;
+        }
+      : undefined,
     cancel: abortActiveRunExternally,
-    abort: (reason) => abortActiveRunExternally(reason),
+    abort: abortActiveRunExternally,
   };
-  attempt.replyOperation?.attachBackend(queueHandle);
-  setActiveEmbeddedRunLifecycleGeneration(
-    queueHandle,
-    attempt.lifecycleGeneration ?? captureAgentRunLifecycleGeneration(attempt.runId),
-  );
-  setActiveEmbeddedRun(
+  attachActiveEmbeddedRun(
     attempt.sessionId,
     queueHandle,
     attempt.sessionKey,
     attempt.sessionFile,
     input.hookAgentId,
+    attempt.replyOperation,
+    attempt.lifecycleGeneration ?? captureAgentRunLifecycleGeneration(attempt.runId),
   );
-  const registration = ACTIVE_EMBEDDED_RUN_REGISTRATIONS.get(queueHandle);
+  const registration = getEmbeddedRunAttachment(queueHandle);
+  if (registration) {
+    registration.runCleanupSettlement = attempt.runCleanupSettlement;
+  }
   if (attempt.deferTerminalLifecycle && attempt.onDeferredLifecycleOwner) {
     deferredLifecycleOwner = createEmbeddedAttemptDeferredLifecycleOwner({
       runId: attempt.runId,
@@ -573,26 +671,20 @@ function prepareStream(
       isCurrent: () =>
         registration?.delegatedAuthority !== undefined &&
         validateAgentRunDelegatedAuthority(registration.delegatedAuthority) &&
-        ACTIVE_EMBEDDED_RUN_REGISTRATIONS.get(queueHandle) === registration &&
-        ACTIVE_EMBEDDED_RUNS.get(attempt.sessionId) === queueHandle,
+        isCurrentRegistration(),
       trajectoryRecorder: input.trajectoryRecorder ?? null,
       clearActiveRun: () => {
         try {
           unsubscribe();
         } finally {
-          clearActiveEmbeddedRun(
-            attempt.sessionId,
-            queueHandle,
-            attempt.sessionKey,
-            attempt.sessionFile,
-          );
+          clearActiveRun();
         }
       },
     });
     try {
       attempt.onDeferredLifecycleOwner(deferredLifecycleOwner);
     } catch (error) {
-      deferredLifecycleOwner.discard();
+      void deferredLifecycleOwner.discard();
       throw error;
     }
   }
@@ -600,10 +692,16 @@ function prepareStream(
   return {
     subscription,
     queueHandle,
+    registration,
     deferredLifecycleOwner,
     toolSearchCatalogExecutor,
     getBeforeAgentFinalizeRevisionReason: () => beforeAgentFinalizeRevisionReason,
     getBeforeAgentFinalizeRevisionEntryId: () => beforeAgentFinalizeRevisionEntryId,
+    getFinalPresentation: (assistant: AssistantHistoryMessage | undefined) =>
+      assistant && finalPresentationCandidate?.assistant === assistant
+        ? finalPresentationCandidate.presentation
+        : undefined,
     stopAcceptingSteerMessages: admission.stop,
+    withdrawnYieldMail: admission.withdrawnYieldMail,
   };
 }

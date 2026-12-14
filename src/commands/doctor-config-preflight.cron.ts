@@ -2,7 +2,6 @@ import type { ConfigSnapshotReadMeasure } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MigrationMessages } from "../infra/state-migrations.types.js";
 
-/** Preserve a retired partition selector even when other config cannot drive core migrations. */
 export async function migrateRetainedStore(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -27,7 +26,6 @@ export async function migrateRetainedStore(params: {
   params.report(migrateLegacyConfigMachineState({ config: params.config, env: params.env }));
 }
 
-/** Restores retired cron migration inputs that canonical config migration intentionally strips. */
 export function withLegacyConfig(
   config: OpenClawConfig,
   legacyConfig: OpenClawConfig | undefined,
@@ -49,8 +47,7 @@ export function withLegacyConfig(
   } as OpenClawConfig;
 }
 
-/** Isolates the trusted partition selector from a partially valid legacy config. */
-export function retainStoreConfig(config: OpenClawConfig | undefined): OpenClawConfig | undefined {
+function retainStoreConfig(config: OpenClawConfig | undefined): OpenClawConfig | undefined {
   const cron = config?.cron as { store?: unknown; webhook?: unknown } | undefined;
   if (typeof cron?.store !== "string" || !cron.store.trim()) {
     return undefined;

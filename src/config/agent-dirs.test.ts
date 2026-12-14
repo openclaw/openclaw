@@ -1,4 +1,3 @@
-// Covers agent directory resolution across config and environment overrides.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { findDuplicateAgentDirs } from "./agent-dirs.js";
@@ -8,8 +7,9 @@ describe("findDuplicateAgentDirs", () => {
   it("finds duplicate explicit dirs in keyed agent entries", () => {
     const cfg: OpenClawConfig = {
       agents: {
+        ownership: "explicit",
         entries: {
-          alpha: { default: true, agentDir: "/srv/shared-agent" },
+          alpha: { agentDir: "/srv/shared-agent" },
           beta: { agentDir: "/srv/shared-agent" },
         },
       },

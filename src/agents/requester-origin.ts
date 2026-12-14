@@ -1,0 +1,182 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
+import { normalizeAccountId, normalizeOptionalAccountId } from "../routing/account-id.js";
+import { normalizeMessageChannel } from "../utils/message-channel-core.js";
+
+export type RequesterOrigin = Readonly<{
+  sessionKey: string;
+  operatorProfileId?: string;
+  delegatedCreatorProfileId?: string | null;
+  messageProvider?: string | null;
+  accountId?: string | null;
+  chatType?: ChatType;
+  conversationId?: string | null;
+  messageThreadId?: string | number | null;
+  groupId?: string | null;
+  groupChannel?: string | null;
+  groupSpace?: string | null;
+  senderId?: string | null;
+  senderName?: string | null;
+  senderUsername?: string | null;
+  senderE164?: string | null;
+}>;
+
+type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | "chatType"> & {
+  requesterOrigin?: RequesterOrigin;
+  agentAccountId?: string | null;
+  messageChannel?: string | null;
+  chatType?: string;
+};
+
+type RequesterPrincipalFacts = {
+  requesterOrigin?: RequesterOrigin;
+  operatorAuthority?: { readonly profileId: string };
+  operatorProfileId?: string;
+  messageProvider?: string | null;
+  messageChannel?: string | null;
+  accountId?: string | null;
+  agentAccountId?: string | null;
+  senderId?: string | null;
+  senderE164?: string | null;
+};
+
+export function resolveRequesterPrincipalKey(params: RequesterPrincipalFacts): string | undefined {
+  const origin = params.requesterOrigin;
+  const profileId = origin
+    ? origin.operatorProfileId
+    : (params.operatorAuthority?.profileId ?? params.operatorProfileId);
+  if (profileId?.trim()) {
+    return JSON.stringify(["operator", profileId.trim()]);
+  }
+  const channel = normalizeMessageChannel(
+    origin ? origin.messageProvider : (params.messageProvider ?? params.messageChannel),
+  );
+  const facts = origin ?? params;
+  const senderId =
+    facts.senderId?.trim() ||
+    (channel && ["whatsapp", "signal", "imessage"].includes(channel)
+      ? facts.senderE164?.trim()
+      : undefined);
+  if (!channel || !senderId) {
+    return undefined;
+  }
+  return JSON.stringify([
+    channel,
+    normalizeAccountId(origin ? origin.accountId : (params.accountId ?? params.agentAccountId)),
+    senderId,
+  ]);
+}
+
+export function captureRequesterOrigin(
+  params: RequesterOriginCaptureInput,
+): RequesterOrigin | undefined {
+  const source = params.requesterOrigin;
+  const sessionKey = source?.sessionKey ?? params.sessionKey?.trim();
+  if (!sessionKey) {
+    return undefined;
+  }
+  const facts = source ?? params;
+  const origin: RequesterOrigin = {
+    sessionKey,
+    operatorProfileId: facts.operatorProfileId,
+    delegatedCreatorProfileId: facts.delegatedCreatorProfileId,
+    messageProvider: normalizeMessageChannel(
+      source ? source.messageProvider : (params.messageProvider ?? params.messageChannel),
+    ),
+    accountId: normalizeOptionalAccountId(source ? source.accountId : params.agentAccountId),
+    chatType: normalizeChatType(facts.chatType),
+    conversationId: facts.conversationId?.trim() || undefined,
+    messageThreadId: facts.messageThreadId,
+    groupId: facts.groupId,
+    groupChannel: facts.groupChannel,
+    groupSpace: facts.groupSpace,
+    senderId: facts.senderId,
+    senderName: facts.senderName,
+    senderUsername: facts.senderUsername,
+    senderE164: facts.senderE164,
+  };
+  for (const [key, value] of Object.entries(origin)) {
+    if (value === undefined) {
+      Reflect.deleteProperty(origin, key);
+    }
+  }
+  return Object.freeze(origin);
+}
+
+export function requesterCreatorProfileId(origin: RequesterOrigin | undefined): string | undefined {
+  return origin?.delegatedCreatorProfileId !== undefined
+    ? (origin.delegatedCreatorProfileId ?? undefined)
+    : origin?.operatorProfileId;
+}
+
+export function hasSameRequesterOrigin(left: RequesterOrigin, right: RequesterOrigin): boolean {
+  const principal = resolveRequesterPrincipalKey({ requesterOrigin: left });
+  return (
+    principal !== undefined &&
+    principal === resolveRequesterPrincipalKey({ requesterOrigin: right })
+  );
+}
+
+export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const record = value;
+  if (typeof record.sessionKey !== "string" || !record.sessionKey.trim()) {
+    return undefined;
+  }
+  const facts: { -readonly [K in keyof RequesterOrigin]: RequesterOrigin[K] } = {
+    sessionKey: record.sessionKey,
+  };
+  if (record.operatorProfileId !== undefined && typeof record.operatorProfileId !== "string") {
+    return undefined;
+  }
+  facts.operatorProfileId = record.operatorProfileId;
+  if (
+    record.delegatedCreatorProfileId !== undefined &&
+    record.delegatedCreatorProfileId !== null &&
+    typeof record.delegatedCreatorProfileId !== "string"
+  ) {
+    return undefined;
+  }
+  facts.delegatedCreatorProfileId = record.delegatedCreatorProfileId;
+  if (record.chatType !== undefined) {
+    if (typeof record.chatType !== "string") {
+      return undefined;
+    }
+    const chatType = normalizeChatType(record.chatType);
+    if (!chatType) {
+      return undefined;
+    }
+    facts.chatType = chatType;
+  }
+  for (const key of [
+    "messageProvider",
+    "accountId",
+    "conversationId",
+    "groupId",
+    "groupChannel",
+    "groupSpace",
+    "senderId",
+    "senderName",
+    "senderUsername",
+    "senderE164",
+  ] as const) {
+    const entry = record[key];
+    if (entry !== undefined && entry !== null && typeof entry !== "string") {
+      return undefined;
+    }
+    facts[key] = entry;
+  }
+  const thread = record.messageThreadId;
+  if (
+    thread !== undefined &&
+    thread !== null &&
+    typeof thread !== "string" &&
+    !(typeof thread === "number" && Number.isSafeInteger(thread))
+  ) {
+    return undefined;
+  }
+  facts.messageThreadId = thread;
+  return captureRequesterOrigin({ requesterOrigin: facts });
+}

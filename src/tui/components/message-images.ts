@@ -47,8 +47,6 @@ function createPreviewImage(image: TuiImageData): Component {
         return [];
       }
       const { columns, rows } = rendered;
-      // Pi 0.85.1 uses height=auto here. Rounded-up cell widths can make tall
-      // portraits exceed the reserved rows; constrain both protocol dimensions.
       const sequence = encodeITerm2(image.data, { width: columns, height: rows });
       cachedLines = [
         ...Array<string>(rows - 1).fill(""),
@@ -60,7 +58,6 @@ function createPreviewImage(image: TuiImageData): Component {
   };
 }
 
-/** Owns bounded preview work for the current transcript, independent of model context. */
 export class TuiImageRenderer {
   private readonly limit = pLimit(2);
   private readonly previews = new Set<ImagePreview>();
@@ -112,26 +109,20 @@ class ImagePreview extends Container {
       this.started = true;
       this.addChild(new Text(theme.dim("Loading image…"), 0, 0));
       void this.load(this.controller.signal).then(
-        (image) => {
-          if (this.controller.signal.aborted) {
-            return;
-          }
-          this.clear();
-          this.addChild(createPreviewImage(image));
-          this.requestRender();
-        },
-        () => {
-          if (this.controller.signal.aborted) {
-            return;
-          }
-          this.clear();
-          // Source paths, URLs, and transport errors can contain private data.
-          this.addChild(new Text(theme.dim("Image preview unavailable."), 0, 0));
-          this.requestRender();
-        },
+        (image) => this.showPreview(() => createPreviewImage(image)),
+        () => this.showPreview(() => new Text(theme.dim("Image preview unavailable."), 0, 0)),
       );
     }
     return super.render(width);
+  }
+
+  private showPreview(create: () => Component): void {
+    if (this.controller.signal.aborted) {
+      return;
+    }
+    this.clear();
+    this.addChild(create());
+    this.requestRender();
   }
 
   dispose(message?: string): void {
@@ -144,7 +135,6 @@ class ImagePreview extends Container {
   }
 }
 
-/** Retains loaded images across text updates and releases them with their message row. */
 export class MessageImages extends Container {
   private sources: readonly TuiImageSource[] = [];
   private previews: ImagePreview[] = [];

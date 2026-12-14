@@ -5,7 +5,6 @@ import type {
 import { emitTrustedDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveCodexToolAbortTerminalReason } from "./dynamic-tool-execution.js";
 import {
   auditNativeToolName,
   auditNativeToolTerminalStatus,
@@ -21,15 +20,14 @@ import {
   emitCodexNativePreToolUseFailureDiagnostic,
   type CodexNativePreToolUseFailure,
 } from "./native-hook-relay.js";
-import { isCodexNotificationForTurn } from "./notification-correlation.js";
-import { readCodexTurnCompletedNotification } from "./protocol-validators.js";
 import {
   isJsonObject,
-  type CodexServerNotification,
+  type CodexPreparedServerNotification,
   type CodexThreadItem,
   type JsonObject,
   type JsonValue,
 } from "./protocol.js";
+import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
 
 type CodexNativeToolLifecycleContext = Pick<
   EmbeddedRunAttemptParams,
@@ -60,17 +58,17 @@ function isMcpToolCallItemNotification(method: string, params: JsonObject): bool
   );
 }
 
-/** Owns native item lifetimes, outcome order, presentation, and approval correlation. */
 export class CodexNativeToolLifecycleProjector {
   private readonly terminalPresentationClearedItemIds = new Set<string>();
   private readonly nativeToolOutcomeOrdinals = new Map<string, number>();
-  private readonly startedAtByItem = new Map<string, number>();
   private readonly activeItems = new Map<
     string,
     {
       toolName: string;
+      startedAt: number;
       unfinishedStatus: CodexNativeToolUnfinishedStatus;
       mcpToolCall?: CodexThreadItem;
+      commandProcessId?: string | null;
     }
   >();
   private readonly webSearchCompletionByItem = new Map<
@@ -120,8 +118,6 @@ export class CodexNativeToolLifecycleProjector {
     this.terminalPresentationClearedItemIds.add(item.id);
     this.context.onToolOutcome?.({
       toolName: itemName(item) ?? item.type,
-      argsHash: "",
-      resultHash: "",
       ...(toolCallOrdinal !== undefined ? { toolCallOrdinal } : {}),
       terminalPresentation: undefined,
       presentationOnly: true,
@@ -142,8 +138,6 @@ export class CodexNativeToolLifecycleProjector {
       if (mcpToolCall?.server !== serverName) {
         continue;
       }
-      // Count before validating: excluding an app/plugin or malformed item first
-      // could falsely make another call on the same server look unambiguous.
       if (candidate) {
         return undefined;
       }
@@ -152,8 +146,7 @@ export class CodexNativeToolLifecycleProjector {
     if (
       !candidate ||
       candidate.status !== "inProgress" ||
-      typeof candidate.server !== "string" ||
-      !candidate.server.trim() ||
+      !serverName.trim() ||
       typeof candidate.tool !== "string" ||
       !candidate.tool.trim() ||
       candidate.arguments === undefined ||
@@ -164,32 +157,30 @@ export class CodexNativeToolLifecycleProjector {
     }
     return {
       id: candidate.id,
-      server: candidate.server,
+      server: serverName,
       tool: candidate.tool,
       arguments: candidate.arguments,
     };
   }
 
-  recordMcpToolCallReceipt(notification: CodexServerNotification): void {
+  recordMcpToolCallReceipt(notification: CodexPreparedServerNotification): void {
     const params = isJsonObject(notification.params) ? notification.params : undefined;
-    if (!params || !isCodexNotificationForTurn(params, this.threadId, this.turnId)) {
+    if (!params || notification.threadId !== this.threadId || notification.turnId !== this.turnId) {
       return;
     }
-    // The route's receipt hook precedes its FIFO projection queue. Refuse stale
-    // correlation while queued MCP events wait behind asynchronous presentation.
     if (isMcpToolCallItemNotification(notification.method, params)) {
       this.pendingMcpNotifications += 1;
     } else if (
       notification.method === "turn/completed" &&
-      readCodexTurnCompletedNotification(params)?.turn.id === this.turnId
+      notification.completedTurn?.id === this.turnId
     ) {
       this.turnCompleted = true;
     }
   }
 
-  handleNotification(notification: CodexServerNotification): void {
+  handleNotification(notification: CodexPreparedServerNotification): void {
     const params = isJsonObject(notification.params) ? notification.params : undefined;
-    if (!params || !isCodexNotificationForTurn(params, this.threadId, this.turnId)) {
+    if (!params || notification.threadId !== this.threadId || notification.turnId !== this.turnId) {
       return;
     }
     if (
@@ -199,7 +190,7 @@ export class CodexNativeToolLifecycleProjector {
       this.pendingMcpNotifications -= 1;
     }
     if (notification.method === "turn/completed") {
-      const turn = readCodexTurnCompletedNotification(params)?.turn;
+      const turn = notification.completedTurn;
       if (!turn || turn.id !== this.turnId) {
         return;
       }
@@ -237,7 +228,6 @@ export class CodexNativeToolLifecycleProjector {
     item: CodexThreadItem;
     sourceTimestampMs?: number;
   }): void {
-    // Malformed MCP starts must still block ambiguous approval correlation.
     const toolName =
       auditNativeToolName(params.item) ??
       (params.item.type === "mcpToolCall" ? params.item.type : undefined);
@@ -251,12 +241,13 @@ export class CodexNativeToolLifecycleProjector {
         auditNativeToolUnfinishedStatus(params.item),
         params.sourceTimestampMs,
         params.item.type === "mcpToolCall" ? params.item : undefined,
+        params.item.type === "commandExecution"
+          ? (readString(params.item, "processId") ?? null)
+          : undefined,
       );
       return;
     }
     if (params.item.type === "webSearch") {
-      // Warm resumes retain raw-event delivery, while cold resumes expose no
-      // capability bit. Wait through the drain; finalization closes misses unknown.
       this.webSearchCompletionByItem.set(params.item.id, {
         runWasAborted: this.options.runAbortSignal?.aborted === true,
         sourceTimestampMs: params.sourceTimestampMs,
@@ -296,8 +287,6 @@ export class CodexNativeToolLifecycleProjector {
           : failure.disposition,
     };
     if (this.finalized) {
-      // Relay subprocesses can settle after result construction. Emit the
-      // item-less fallback here because no later notification drain remains.
       this.completedItemIds.add(failure.toolCallId);
       this.emitPreToolUseFailure(record, failure.toolName, failure.durationMs);
       return;
@@ -348,10 +337,9 @@ export class CodexNativeToolLifecycleProjector {
     const approvalFailureDisposition = this.approvalFailureDispositionByItem.get(toolCallId);
     this.approvalFailureDispositionByItem.delete(toolCallId);
     this.completedItemIds.add(toolCallId);
+    const startedAt = this.activeItems.get(toolCallId)?.startedAt;
     this.activeItems.delete(toolCallId);
     this.webSearchCompletionByItem.delete(toolCallId);
-    const startedAt = this.startedAtByItem.get(toolCallId);
-    this.startedAtByItem.delete(toolCallId);
     const endedAt = options.sourceTimestampMs ?? Date.now();
     const durationMs =
       options.itemDurationMs ?? (startedAt === undefined ? 0 : Math.max(0, endedAt - startedAt));
@@ -389,8 +377,6 @@ export class CodexNativeToolLifecycleProjector {
                     : "codex_native_tool_error",
               ...(status === "unknown" ? { errorCode: "tool_outcome_unknown" } : {}),
               terminalReason:
-                // An enclosing abort explains unfinished work, but cannot classify
-                // a native terminal whose status is absent or unrecognized.
                 status === "unknown"
                   ? ("failed" as const)
                   : runWasAborted && this.options.runAbortSignal
@@ -412,14 +398,32 @@ export class CodexNativeToolLifecycleProjector {
     });
   }
 
-  finalizeActive(runWasAborted = this.options.runAbortSignal?.aborted === true): void {
+  pendingCommands(): ReadonlyMap<string, string | null> {
+    const commands = new Map<string, string | null>();
+    for (const [id, item] of this.activeItems) {
+      if (item.commandProcessId !== undefined) {
+        commands.set(id, item.commandProcessId);
+      }
+    }
+    return commands;
+  }
+
+  finalizeActive(
+    runWasAborted = this.options.runAbortSignal?.aborted === true,
+    retainedCommands: ReadonlyMap<string, string> = new Map(),
+  ): void {
     this.finalized = true;
-    for (const [toolCallId, { toolName, unfinishedStatus }] of this.activeItems) {
+    for (const [toolCallId, { toolName, unfinishedStatus, commandProcessId }] of this.activeItems) {
       const webSearchCompletion = this.webSearchCompletionByItem.get(toolCallId);
       const itemRunWasAborted = webSearchCompletion
         ? webSearchCompletion.runWasAborted
         : runWasAborted;
-      this.recordTerminal(toolCallId, toolName, unfinishedStatus, {
+      const retained =
+        !itemRunWasAborted &&
+        commandProcessId !== undefined &&
+        retainedCommands.has(toolCallId) &&
+        (commandProcessId === null || retainedCommands.get(toolCallId) === commandProcessId);
+      this.recordTerminal(toolCallId, toolName, retained ? "unknown" : unfinishedStatus, {
         runWasAborted: itemRunWasAborted,
         sourceTimestampMs: webSearchCompletion?.sourceTimestampMs,
       });
@@ -455,15 +459,8 @@ export class CodexNativeToolLifecycleProjector {
   }
 
   private recordSnapshotItem(item: CodexThreadItem): void {
-    if (
-      !auditNativeToolName(item) ||
-      this.completedItemIds.has(item.id) ||
-      itemStatus(item) === "running"
-    ) {
-      return;
-    }
     const toolName = auditNativeToolName(item);
-    if (!toolName) {
+    if (!toolName || this.completedItemIds.has(item.id) || itemStatus(item) === "running") {
       return;
     }
     this.recordStarted(item.id, toolName, auditNativeToolUnfinishedStatus(item));
@@ -476,12 +473,18 @@ export class CodexNativeToolLifecycleProjector {
     unfinishedStatus: CodexNativeToolUnfinishedStatus,
     sourceTimestampMs?: number,
     mcpToolCall?: CodexThreadItem,
+    commandProcessId?: string | null,
   ): void {
     if (this.activeItems.has(toolCallId)) {
       return;
     }
-    this.startedAtByItem.set(toolCallId, sourceTimestampMs ?? Date.now());
-    this.activeItems.set(toolCallId, { toolName, unfinishedStatus, mcpToolCall });
+    this.activeItems.set(toolCallId, {
+      toolName,
+      startedAt: sourceTimestampMs ?? Date.now(),
+      unfinishedStatus,
+      mcpToolCall,
+      commandProcessId,
+    });
     emitTrustedDiagnosticEvent({
       type: "tool.execution.started",
       ...this.buildBase(toolCallId, toolName),

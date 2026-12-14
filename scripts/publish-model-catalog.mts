@@ -2,9 +2,15 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  canonicalModelFamily,
+  canonicalModelKey,
+  compareModelRecency,
+} from "@openclaw/model-catalog-core";
 import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import {
   MODEL_PRICING_SOURCES,
+  MODELS_DEV_CATALOG_URL,
   normalizeModelPricingCatalog,
   normalizeModelPricingProvider,
   normalizeOpenRouterModelPricing,
@@ -13,20 +19,33 @@ import {
   type ModelPricingSource,
 } from "@openclaw/model-catalog-core/model-catalog-pricing";
 import { normalizeModelCatalogProviderId } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { ModelInferenceCapabilitiesSchema } from "@openclaw/model-catalog-core/model-inference-capabilities";
 import { parseStrictFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ModelCatalogModel } from "../packages/model-catalog-core/src/model-catalog-types.js";
 import type {
   RemoteModelCatalogBundle,
+  RemoteModelCatalogBundleV2,
+  RemoteModelCatalogBundleV3,
   RemoteModelCatalogPricing,
+  RemoteModelCatalogPricingV2,
 } from "../packages/model-catalog-core/src/remote-catalog-bundle.js";
+import { projectModelProfileDefaultValue } from "../src/plugins/provider-manifest-defaults-values.js";
+import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "../src/plugins/provider-manifest-defaults.generated.js";
+import type { ProfileDefaultSource } from "../src/plugins/provider-manifest-defaults.types.js";
+import { readObjectPath } from "../src/shared/dot-path.js";
+import { sortJsonValueKeys } from "./lib/canonical-json.mjs";
+import { catalogRowCount, catalogSchemaVersion } from "./lib/catalog-compare-released-gate.mts";
 import { importToolingTypeScript } from "./lib/import-tooling-typescript.mts";
+import { publishModelCatalogPair } from "./lib/publish-model-catalog-files.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
 type ModelCatalogManifestInput = {
   pluginId: string;
   manifestPath: string;
   manifest: {
+    id?: string;
+    providerCatalogEntry?: string;
     providers?: string[];
     modelCatalog?: {
       providers?: Record<string, unknown>;
@@ -34,6 +53,7 @@ type ModelCatalogManifestInput = {
       suppressions?: Array<{ provider?: string; model?: string; when?: unknown }>;
     };
     modelPricing?: { providers?: Record<string, unknown> };
+    providerAuthChoices?: Array<{ provider?: unknown; onboardingScopes?: unknown }>;
   };
 };
 
@@ -55,15 +75,31 @@ type ModelsDevModel = Record<string, unknown> & {
 type ModelCatalogHydrationCounts = { added: number; filled: number; skipped: number };
 type ModelCatalogHydrationResult = Record<string, ModelCatalogHydrationCounts>;
 type ModelCatalogSourceLoader = (url: string, label: string) => Promise<unknown>;
+type PricingSelection = Pick<RemoteModelCatalogPricingV2, "status" | "source">;
+type SourcedPricing = {
+  source: string;
+  pricing: PublishedModelPricing;
+  passthroughOnly?: true;
+  alternatives?: SourcedPricing[];
+};
+type StandalonePricing = {
+  upstream: Map<string, SourcedPricing>;
+  provider: Map<string, SourcedPricing>;
+};
 const MODEL_CATALOG_MIN_VERSION = "2026.7.0";
-export const MODEL_CATALOG_MIN_MODELS = 200;
+const MODEL_CATALOG_MIN_MODELS = 200;
 
 const SCRIPT_LABEL = "publish-model-catalog";
-const MODELS_DEV_CATALOG_URL = "https://models.opencode.ai/api.json";
 const PRICING_FETCH_TIMEOUT_MS = 60_000;
 const MAX_PRICING_CATALOG_BYTES = 5 * 1024 * 1024;
-const BUNDLE_SIZE_WARNING_BYTES = 2 * 1024 * 1024;
+const MODELS_DEV_CONDITIONS_URL = "https://models.opencode.ai/experimental/v2.0/api.json";
+const MAX_MODELS_DEV_CATALOG_BYTES = 32 * 1024 * 1024;
 const CLIENT_BUNDLE_LIMIT_BYTES = 4 * 1024 * 1024;
+const CLIENT_BUNDLE_WARNING_RATIO = 0.9;
+const MAX_SHRINK_RATIO = 0.05;
+const RECOMMENDED_MODELS_FILE = "scripts/lib/recommended-models.json";
+const MAX_RECOMMENDED_MODELS = 200;
+const NO_RELEASE_DATES: ReadonlyMap<string, number> = new Map();
 const defaultRootDir = resolveRepoRoot(import.meta.url);
 const NATIVE_CATALOG_PARSER_EXPORTS = {
   cerebras: "parseCerebrasPricingCatalog",
@@ -87,10 +123,37 @@ export function parsePublishModelCatalogArgs(args: string[]) {
   let dryRun = false;
   let pricing = false;
   let out: string | undefined;
+  let outV2: string | undefined;
+  let outV3: string | undefined;
+  let skipOversizedV1 = false;
+  let allowShrink = false;
+  const previous: { v1?: string; v2?: string; v3?: string } = {};
+  const previousFlags = {
+    "--previous": "v1",
+    "--previous-v2": "v2",
+    "--previous-v3": "v3",
+  } as const;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--dry-run") {
       dryRun = true;
+      continue;
+    }
+    if (arg === "--skip-oversized-v1") {
+      skipOversizedV1 = true;
+      continue;
+    }
+    if (arg === "--allow-shrink") {
+      allowShrink = true;
+      continue;
+    }
+    if (arg && Object.hasOwn(previousFlags, arg)) {
+      previous[previousFlags[arg as keyof typeof previousFlags]] = requireOptionValue(
+        args,
+        index,
+        arg,
+      );
+      index += 1;
       continue;
     }
     if (arg === "--pricing") {
@@ -102,12 +165,31 @@ export function parsePublishModelCatalogArgs(args: string[]) {
       index += 1;
       continue;
     }
+    if (arg === "--out-v2") {
+      outV2 = requireOptionValue(args, index, arg);
+      index += 1;
+      continue;
+    }
+    if (arg === "--out-v3") {
+      outV3 = requireOptionValue(args, index, arg);
+      index += 1;
+      continue;
+    }
     throw new Error(`unknown argument: ${arg}`);
   }
   if (!dryRun && !out) {
     throw new Error("provide --out <file> or --dry-run");
   }
-  return { dryRun, pricing, ...(out ? { out } : {}) };
+  return {
+    dryRun,
+    pricing,
+    skipOversizedV1,
+    allowShrink,
+    previous,
+    ...(out ? { out } : {}),
+    ...(outV2 ? { outV2 } : {}),
+    ...(outV3 ? { outV3 } : {}),
+  };
 }
 
 export function readModelCatalogManifests(
@@ -131,16 +213,60 @@ export function readModelCatalogManifests(
     .toSorted((left, right) => left.pluginId.localeCompare(right.pluginId));
 }
 
-async function loadClientBundleValidator() {
+async function loadClientBundleValidator(version: 1 | 2 | 3 = 1) {
   const modulePath = path.join(
     defaultRootDir,
     "packages/model-catalog-core/src/remote-catalog-bundle.ts",
   );
   const module = await importToolingTypeScript(pathToFileURL(modulePath).href, import.meta.url);
-  if (typeof module.validateAndSanitizeRemoteModelCatalogBundle !== "function") {
+  const name =
+    version === 1 ? "parseRemoteModelCatalogBundle" : `parseRemoteModelCatalogBundleV${version}`;
+  const parse = module[name];
+  const sanitize = module.sanitizeRemoteModelCatalogBundle;
+  if (typeof parse !== "function" || typeof sanitize !== "function") {
     throw new Error("remote catalog bundle validator export is unavailable");
   }
-  return module.validateAndSanitizeRemoteModelCatalogBundle;
+  return (bundle: unknown) => sanitize(parse(bundle));
+}
+
+function strippedKeys(input: unknown, parsed: unknown, at: string): string[] {
+  if (Array.isArray(input)) {
+    return Array.isArray(parsed)
+      ? input.flatMap((value, index) => strippedKeys(value, parsed[index], `${at}[${index}]`))
+      : [];
+  }
+  if (!isRecord(input) || !isRecord(parsed)) {
+    return [];
+  }
+  return Object.entries(input).flatMap(([key, value]) =>
+    Object.hasOwn(parsed, key)
+      ? strippedKeys(value, parsed[key], `${at}.${key}`)
+      : value === undefined
+        ? []
+        : [`${at}.${key}`],
+  );
+}
+
+function nonChatProviders(manifest: ModelCatalogManifestInput["manifest"]): Map<string, string[]> {
+  const scopes = new Map<string, Set<string>>();
+  for (const choice of manifest.providerAuthChoices ?? []) {
+    if (typeof choice?.provider !== "string") {
+      continue;
+    }
+    const declared = Array.isArray(choice.onboardingScopes)
+      ? choice.onboardingScopes.filter((scope): scope is string => typeof scope === "string")
+      : [];
+    const providerScopes = scopes.get(choice.provider) ?? new Set<string>();
+    for (const scope of declared.length > 0 ? declared : ["text-inference"]) {
+      providerScopes.add(scope);
+    }
+    scopes.set(choice.provider, providerScopes);
+  }
+  return new Map(
+    [...scopes]
+      .filter(([, providerScopes]) => !providerScopes.has("text-inference"))
+      .map(([provider, providerScopes]) => [provider, [...providerScopes]]),
+  );
 }
 
 export async function assembleModelCatalogBundle(options: {
@@ -156,16 +282,55 @@ export async function assembleModelCatalogBundle(options: {
     if (!isRecord(declaredProviders)) {
       continue;
     }
+    const nonChat = nonChatProviders(entry.manifest);
     for (const [providerId, provider] of Object.entries(declaredProviders)) {
       if (Object.hasOwn(providers, providerId)) {
         throw new Error(`provider ${providerId} is declared by more than one plugin manifest`);
       }
-      providers[providerId] = provider;
+      const surfaces = nonChat.get(providerId);
+      const chatRow =
+        surfaces && isRecord(provider) && Array.isArray(provider.models)
+          ? provider.models.find(
+              (model: unknown) =>
+                !isRecord(model) || !isRecord(model.inference) || model.inference.chat !== false,
+            )
+          : undefined;
+      if (surfaces && chatRow !== undefined) {
+        const id = isRecord(chatRow) ? String(chatRow.id) : "(invalid row)";
+        throw new Error(
+          `${entry.pluginId}: provider ${providerId} is offered only for ${surfaces.join(", ")}; model ${providerId}/${id} must declare inference.chat: false`,
+        );
+      }
+      if (isRecord(provider)) {
+        const {
+          authScope: _authScope,
+          recommendedModels: _retired,
+          family: _family,
+          defaultUtilityModels: _routedUtilityDefaults,
+          ...v1Provider
+        } = provider;
+        providers[providerId] = Array.isArray(v1Provider.models)
+          ? {
+              ...v1Provider,
+              models: v1Provider.models.map((model: unknown) => {
+                if (!isRecord(model)) {
+                  return model;
+                }
+                const { family: _modelFamily, ...hosted } = model;
+                return hosted;
+              }),
+            }
+          : v1Provider;
+      } else {
+        providers[providerId] = provider;
+      }
     }
   }
 
-  if (!Object.hasOwn(providers, "anthropic") || !Object.hasOwn(providers, "openai")) {
-    throw new Error("catalog must include anthropic and openai providers");
+  for (const [providerId, provider] of Object.entries(providers)) {
+    if (isRecord(provider) && Array.isArray(provider.models) && provider.models.length === 0) {
+      delete providers[providerId];
+    }
   }
   const bundle = {
     schemaVersion: 1,
@@ -174,15 +339,75 @@ export async function assembleModelCatalogBundle(options: {
     sourceCommit: options.sourceCommit,
     providers,
   };
-  const validateBundle = options.validateBundle ?? (await loadClientBundleValidator());
+  const validateBundle: BundleValidator =
+    options.validateBundle ?? (await loadClientBundleValidator());
   const validated = validateBundle(bundle);
-  const summary = summarizeModelCatalogBundle(validated);
+  for (const [id, provider] of Object.entries(validated.providers)) {
+    const source = providers[id];
+    if (!isRecord(source) || !Array.isArray(source.models)) {
+      continue;
+    }
+    const declarations = new Map(
+      source.models.flatMap((model) =>
+        isRecord(model) && typeof model.id === "string" && model.inference !== undefined
+          ? [[model.id.trim(), parseInferenceDeclaration(id, model.id, model.inference)] as const]
+          : [],
+      ),
+    );
+    for (const model of provider.models) {
+      const inference = declarations.get(model.id);
+      if (inference) {
+        model.inference = inference;
+      }
+    }
+  }
+  assertModelCatalogCompleteness(validated);
+  const defaults: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
+  if (defaults.length === 0) {
+    return validated;
+  }
+  for (const { manifest } of options.manifests) {
+    for (const providerId of Object.keys(manifest.modelCatalog?.providers ?? {})) {
+      const provider = validated.providers[providerId];
+      if (provider) {
+        provider.models = provider.models.map((model) => {
+          const source = defaults.find(
+            (entry) =>
+              entry.pluginId === manifest.id &&
+              entry.providerCatalogEntry === manifest.providerCatalogEntry &&
+              entry.provider === providerId &&
+              entry.model === model.id,
+          );
+          return source
+            ? projectModelProfileDefaultValue(model, source.defaultThinkingLevel)
+            : model;
+        });
+      }
+    }
+  }
+  return validated;
+}
+
+function parseInferenceDeclaration(provider: string, modelId: string, inference: unknown) {
+  const parsed = ModelInferenceCapabilitiesSchema.parse(inference);
+  const unknown = strippedKeys(inference, parsed, "inference");
+  if (unknown.length > 0) {
+    throw new Error(`model ${provider}/${modelId.trim()}: unknown field ${unknown.join(", ")}`);
+  }
+  return parsed;
+}
+
+function assertModelCatalogCompleteness(bundle: PublishedModelCatalogBundle) {
+  if (!Object.hasOwn(bundle.providers, "anthropic") || !Object.hasOwn(bundle.providers, "openai")) {
+    throw new Error("catalog must include anthropic and openai providers");
+  }
+  const summary = summarizeModelCatalogBundle(bundle);
   if (summary.models < MODEL_CATALOG_MIN_MODELS) {
     throw new Error(
       `catalog model count ${summary.models} is below required floor ${MODEL_CATALOG_MIN_MODELS}`,
     );
   }
-  return validated;
+  return summary;
 }
 
 export function summarizeModelCatalogBundle(bundle: PublishedModelCatalogBundle) {
@@ -323,8 +548,9 @@ function buildPricingCandidates(
   if (seen.has(ref) || !policy) {
     return [];
   }
+  const namespace = source.id === "modelsDev" ? providerId : (policy.provider ?? providerId);
   const candidates = modelIdVariants(modelId, policy.modelIdTransforms).map(
-    (id) => `${policy.provider ?? providerId}/${id}`,
+    (id) => `${namespace}/${id}`,
   );
   const slash = modelId.indexOf("/");
   if (policy.passthroughProviderModel && slash > 0) {
@@ -356,13 +582,32 @@ function readPricingPolicies(manifests: ModelCatalogManifestInput[]): PricingPol
   return policies;
 }
 
-async function readJsonResponse(response: Response, source: string) {
+function readModelsDevPricingProviders(
+  manifests: ModelCatalogManifestInput[],
+  policies: PricingPolicies,
+): Map<string, string> {
+  const providers = new Map<string, string>();
+  for (const { manifest } of manifests) {
+    const ownedProviders = new Set((manifest.providers ?? []).map(normalizeModelCatalogProviderId));
+    const mapped = normalizeModelCatalog(manifest.modelCatalog, { ownedProviders })?.modelsDev;
+    for (const providerId of ownedProviders) {
+      const policy = policies.get(providerId)?.modelsDev;
+      const named = (policy && policy.provider) || mapped?.[providerId];
+      if (named || !(policy && policy.passthroughProviderModel)) {
+        providers.set(providerId, named || providerId);
+      }
+    }
+  }
+  return providers;
+}
+
+async function readJsonResponse(response: Response, source: string, maxBytes: number) {
   if (!response.ok) {
     throw new Error(`${source} request failed: HTTP ${response.status}`);
   }
   const contentLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(contentLength) && contentLength > MAX_PRICING_CATALOG_BYTES) {
-    throw new Error(`${source} response exceeds ${MAX_PRICING_CATALOG_BYTES} bytes`);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error(`${source} response exceeds ${maxBytes} bytes`);
   }
   const reader = response.body?.getReader();
   if (!reader) {
@@ -376,9 +621,9 @@ async function readJsonResponse(response: Response, source: string) {
       break;
     }
     total += value.byteLength;
-    if (total > MAX_PRICING_CATALOG_BYTES) {
+    if (total > maxBytes) {
       await reader.cancel();
-      throw new Error(`${source} response exceeds ${MAX_PRICING_CATALOG_BYTES} bytes`);
+      throw new Error(`${source} response exceeds ${maxBytes} bytes`);
     }
     chunks.push(value);
   }
@@ -398,8 +643,6 @@ async function readJsonResponse(response: Response, source: string) {
 }
 
 function createModelCatalogSourceLoader(fetchImpl: typeof fetch = fetch): ModelCatalogSourceLoader {
-  // Metadata and pricing consume the same response within one publication. A failed
-  // metadata request must not be retried as pricing and publish a smaller catalog.
   const sources = new Map<string, Promise<unknown>>();
   return (url, label) => {
     let source = sources.get(url);
@@ -408,7 +651,15 @@ function createModelCatalogSourceLoader(fetchImpl: typeof fetch = fetch): ModelC
         headers: { Accept: "application/json" },
         signal: AbortSignal.timeout(PRICING_FETCH_TIMEOUT_MS),
       })
-        .then((response) => readJsonResponse(response, label))
+        .then((response) =>
+          readJsonResponse(
+            response,
+            label,
+            url === MODELS_DEV_CATALOG_URL || url === MODELS_DEV_CONDITIONS_URL
+              ? MAX_MODELS_DEV_CATALOG_BYTES
+              : MAX_PRICING_CATALOG_BYTES,
+          ),
+        )
         .catch((cause: unknown) => {
           throw new Error(`${label} catalog unavailable: ${String(cause)}`, { cause });
         });
@@ -429,7 +680,6 @@ function isModelsDevModel(value: unknown, modelId: string): value is ModelsDevMo
   );
 }
 
-// Metadata only: cost stays with the provider pricing policy in enrichModelCatalogPricing.
 function translateModelsDevModel(model: ModelsDevModel): ModelCatalogModel {
   const contextWindow = parseStrictFiniteNumber(model.limit.context);
   const maxTokens = parseStrictFiniteNumber(model.limit.output);
@@ -470,12 +720,19 @@ export async function hydrateModelCatalogFromModelsDev(options: {
     const ownedProviders = new Set((manifest.providers ?? []).map(normalizeModelCatalogProviderId));
     const catalog = normalizeModelCatalog(manifest.modelCatalog, { ownedProviders });
     for (const [provider, source] of Object.entries(catalog?.modelsDev ?? {})) {
-      if (catalog?.providers?.[provider] && options.bundle.providers[provider]) {
-        mappings.set(provider, source);
+      const declared =
+        catalog?.providers?.[provider] ?? manifest.modelCatalog?.providers?.[provider];
+      if (!isRecord(declared)) {
+        continue;
       }
+      const {
+        family: _family,
+        defaultUtilityModels: _routedUtilityDefaults,
+        ...hostedProvider
+      } = declared;
+      options.bundle.providers[provider] ??= { ...hostedProvider, models: [] };
+      mappings.set(provider, source);
     }
-    // Endpoint-specific rules remain runtime-owned. Another plugin cannot veto
-    // an owner's imports through an unowned shared-catalog suppression.
     for (const { provider, model, when } of catalog?.suppressions ?? []) {
       if (ownedProviders.has(provider) && when === undefined) {
         suppressions.add(`${provider}/${model.toLowerCase()}`);
@@ -501,7 +758,10 @@ export async function hydrateModelCatalogFromModelsDev(options: {
       upstreamProvider.id !== upstreamProviderId ||
       !isRecord(upstreamProvider.models)
     ) {
-      throw new Error(`models.dev catalog missing or malformed for provider ${upstreamProviderId}`);
+      process.stderr.write(
+        `[${SCRIPT_LABEL}] warning: models.dev catalog missing or malformed for provider ${upstreamProviderId}; publishing ${providerId} without models.dev hydration\n`,
+      );
+      continue;
     }
     if (provider.models.some((model) => model.api !== undefined)) {
       process.stderr.write(
@@ -513,8 +773,6 @@ export async function hydrateModelCatalogFromModelsDev(options: {
     let filled = 0;
     let skipped = 0;
     const additions = Object.entries(upstreamProvider.models).flatMap(([modelId, rawModel]) => {
-      // Agents need tool calling; models.dev rows without it are embeddings, image, guard, and
-      // safety models that would only clutter the picker.
       if (
         !isModelsDevModel(rawModel, modelId) ||
         rawModel.tool_call !== true ||
@@ -549,10 +807,175 @@ export async function hydrateModelCatalogFromModelsDev(options: {
   return result;
 }
 
+const PROVIDER_MODEL_INVENTORIES: Readonly<
+  Record<string, { url: string; caseInsensitive?: true }>
+> = {
+  chutes: { url: "https://llm.chutes.ai/v1/models" },
+  deepinfra: { url: "https://api.deepinfra.com/v1/openai/models" },
+  huggingface: { url: "https://router.huggingface.co/v1/models" },
+  kilocode: { url: "https://api.kilo.ai/api/gateway/models" },
+  novita: { url: "https://api.novita.ai/openai/v1/models", caseInsensitive: true },
+  nvidia: { url: "https://integrate.api.nvidia.com/v1/models" },
+  opencode: { url: "https://opencode.ai/zen/v1/models" },
+  "opencode-go": { url: "https://opencode.ai/inference/go/v1/models" },
+  venice: { url: "https://api.venice.ai/api/v1/models" },
+  "vercel-ai-gateway": { url: "https://ai-gateway.vercel.sh/v1/models" },
+};
+
+export async function retireUnservedModels(options: {
+  bundle: PublishedModelCatalogBundle;
+  fetchImpl?: typeof fetch;
+  loadSource?: ModelCatalogSourceLoader;
+}): Promise<Record<string, string[]>> {
+  const loadSource = options.loadSource ?? createModelCatalogSourceLoader(options.fetchImpl);
+  const result: Record<string, string[]> = {};
+  for (const [providerId, { url, caseInsensitive }] of Object.entries(PROVIDER_MODEL_INVENTORIES)) {
+    const provider = options.bundle.providers[providerId];
+    if (!provider) {
+      continue;
+    }
+    let payload: unknown;
+    try {
+      payload = await loadSource(url, `${providerId} model inventory`);
+    } catch (error) {
+      process.stderr.write(
+        `[${SCRIPT_LABEL}] warning: ${error instanceof Error ? error.message : String(error)}; publishing ${providerId} without inventory retirement\n`,
+      );
+      continue;
+    }
+    const rows = isRecord(payload) && Array.isArray(payload.data) ? payload.data : [];
+    const ids = rows.flatMap((row) =>
+      isRecord(row) && typeof row.id === "string" && row.id ? [row.id] : [],
+    );
+    if (ids.length === 0 || ids.length !== rows.length) {
+      process.stderr.write(
+        `[${SCRIPT_LABEL}] warning: ${providerId} model inventory is empty or malformed; publishing ${providerId} without inventory retirement\n`,
+      );
+      continue;
+    }
+    const fold = (id: string) => (caseInsensitive ? id.toLowerCase() : id);
+    const served = new Set(ids.map(fold));
+    const retired: string[] = [];
+    for (const model of provider.models) {
+      if (
+        model.status === "deprecated" ||
+        model.status === "disabled" ||
+        served.has(fold(model.id))
+      ) {
+        continue;
+      }
+      model.status = "deprecated";
+      model.statusReason = `${providerId} no longer lists this model in its public model inventory.`;
+      retired.push(model.id);
+    }
+    result[providerId] = retired;
+  }
+  return result;
+}
+
+const PROVIDER_FEATURED_MODELS: Readonly<Record<string, string>> = {
+  nvidia: "https://assets.ngc.nvidia.com/products/api-catalog/featured-models.json",
+};
+
+export async function resolveProviderFeaturedModels(options: {
+  bundle: PublishedModelCatalogBundle;
+  fetchImpl?: typeof fetch;
+  loadSource?: ModelCatalogSourceLoader;
+}): Promise<Record<string, { ids: string[]; skipped: string[] }>> {
+  const loadSource = options.loadSource ?? createModelCatalogSourceLoader(options.fetchImpl);
+  const result: Record<string, { ids: string[]; skipped: string[] }> = {};
+  for (const [providerId, url] of Object.entries(PROVIDER_FEATURED_MODELS)) {
+    const provider = options.bundle.providers[providerId];
+    if (!provider) {
+      continue;
+    }
+    const fallback = `publishing ${providerId} with global recommendations only`;
+    let payload: unknown;
+    try {
+      payload = await loadSource(url, `${providerId} featured models`);
+    } catch (error) {
+      process.stderr.write(
+        `[${SCRIPT_LABEL}] warning: ${error instanceof Error ? error.message : String(error)}; ${fallback}\n`,
+      );
+      continue;
+    }
+    const rows = isRecord(payload) ? payload["featured-models"] : undefined;
+    const featured = Array.isArray(rows)
+      ? rows.flatMap((row) =>
+          isRecord(row) && typeof row.model === "string" && row.model ? [row.model] : [],
+        )
+      : [];
+    if (!Array.isArray(rows) || featured.length !== rows.length) {
+      process.stderr.write(
+        `[${SCRIPT_LABEL}] warning: ${providerId} featured models are malformed; ${fallback}\n`,
+      );
+      continue;
+    }
+    const servedIds = servedModelIdsByKey(provider.models);
+    const ids: string[] = [];
+    const skipped: string[] = [];
+    for (const featuredId of featured) {
+      const id = servedIds.get(canonicalModelKey(featuredId));
+      if (!id) {
+        skipped.push(featuredId);
+      } else if (!ids.includes(id)) {
+        ids.push(id);
+      }
+    }
+    if (featured.length > 0 && ids.length === 0) {
+      process.stderr.write(
+        `[${SCRIPT_LABEL}] warning: ${providerId} featured models match no served model; ${fallback}\n`,
+      );
+    }
+    result[providerId] = { ids, skipped };
+  }
+  return result;
+}
+
+function readModelsDevPricing(model: Record<string, unknown>, models: unknown) {
+  const cost = model.cost;
+  if (!isRecord(cost) || !Array.isArray(cost.tiers) || typeof model.id !== "string") {
+    return cost;
+  }
+  const text = readObjectPath(models, [model.id, "cost", "text"]);
+  const strict = new Set<number>();
+  const inclusive = new Set<number>();
+  for (const side of ["input", "output"]) {
+    const overrides = readObjectPath(text, [side, "overrides"]);
+    for (const override of Array.isArray(overrides) ? overrides : []) {
+      const when = readObjectPath(override, ["when"]);
+      if (!isRecord(when) || Object.keys(when).length !== 1 || !isRecord(when.context)) {
+        continue;
+      }
+      const { gt, gte } = when.context;
+      if (typeof gt === "number") {
+        strict.add(gt);
+      }
+      if (typeof gte === "number") {
+        inclusive.add(gte);
+      }
+    }
+  }
+  const tiers = [];
+  for (const price of cost.tiers) {
+    if (!isRecord(price) || !isRecord(price.tier) || price.tier.type !== "context") {
+      continue;
+    }
+    const { size } = price.tier;
+    if (typeof size !== "number" || inclusive.has(size) === strict.has(size)) {
+      return undefined;
+    }
+    tiers.push({ ...price, tier: { ...price.tier, inclusive: inclusive.has(size) } });
+  }
+  return { ...cost, tiers };
+}
+
 async function parsePricingCatalog(
   source: PricingSource,
   body: unknown,
   policies: PricingPolicies,
+  modelsDevProviders: ReadonlyMap<string, string>,
+  loadSource: ModelCatalogSourceLoader,
 ): Promise<LoadedPricingSource> {
   const catalog: PricingCatalog = new Map();
   const aliases: string[][] = [];
@@ -599,6 +1022,50 @@ async function parsePricingCatalog(
         catalog.set(`${upstreamId}/${id}`, pricing);
       }
     }
+  } else if (source.id === "modelsDev") {
+    const gateways = readPassthroughProviders(policies);
+    let conditions: unknown;
+    for (const [providerId, upstreamId] of modelsDevProviders) {
+      if (!sourcePolicy(policies, providerId, source)) {
+        continue;
+      }
+      const provider = body[upstreamId];
+      if (!isRecord(provider) || provider.id !== upstreamId || !isRecord(provider.models)) {
+        continue;
+      }
+      const rows = Object.entries(provider.models).map(([id, model]) =>
+        isRecord(model) && model.id === id ? model : undefined,
+      );
+      if (
+        !conditions &&
+        rows.some((model) => Array.isArray(readObjectPath(model, ["cost", "tiers"])))
+      ) {
+        conditions = await loadSource(MODELS_DEV_CONDITIONS_URL, "models.dev conditions").catch(
+          (error: unknown) => {
+            process.stderr.write(
+              `[${SCRIPT_LABEL}] warning: skipping unverified context prices: ${String(error)}\n`,
+            );
+            return {};
+          },
+        );
+      }
+      const models = readObjectPath(conditions, [upstreamId, "models"]);
+      const prices = normalizeModelPricingCatalog(rows, normalizeUpstreamModelPricing, {
+        readPricing: (model) => readModelsDevPricing(model, models),
+      });
+      if (!prices) {
+        process.stderr.write(
+          `[${SCRIPT_LABEL}] warning: models.dev pricing malformed for provider ${upstreamId}; skipping it\n`,
+        );
+        continue;
+      }
+      for (const [id, pricing] of prices) {
+        catalog.set(`${providerId}/${id}`, pricing);
+        if (upstreamId !== providerId && !gateways.has(providerId)) {
+          catalog.set(`${upstreamId}/${id}`, pricing);
+        }
+      }
+    }
   } else if (source.id === "openRouter") {
     for (const row of Array.isArray(body.data) ? body.data : []) {
       if (!isRecord(row)) {
@@ -606,7 +1073,7 @@ async function parsePricingCatalog(
       }
       const pricing = normalizeOpenRouterModelPricing(row.pricing);
       if (typeof row.id === "string" && pricing) {
-        catalog.set(row.id, pricing);
+        catalog.set(`openrouter/${row.id}`, pricing);
       }
     }
   } else {
@@ -631,6 +1098,7 @@ async function parsePricingCatalog(
 async function fetchPricingSources(
   loadSource: ModelCatalogSourceLoader,
   policies: PricingPolicies,
+  modelsDevProviders: ReadonlyMap<string, string>,
 ) {
   const sources = MODEL_PRICING_SOURCES.filter(
     (source) =>
@@ -641,7 +1109,7 @@ async function fetchPricingSources(
     sources.map(async (source) => {
       try {
         const body = await loadSource(source.url, source.label);
-        return await parsePricingCatalog(source, body, policies);
+        return await parsePricingCatalog(source, body, policies, modelsDevProviders, loadSource);
       } catch (cause) {
         return {
           source,
@@ -650,7 +1118,6 @@ async function fetchPricingSources(
       }
     }),
   );
-  // Join all fetches before the final failure marker, and never re-stamp stale owner prices.
   const failure = loaded.find((entry) => "error" in entry && entry.source.authoritative);
   if (failure && "error" in failure) {
     throw failure.error;
@@ -673,9 +1140,21 @@ function selectProviderPricingSources(
   policies: PricingPolicies,
 ): LoadedPricingSource[] {
   const eligible = sources.filter((source) => sourcePolicy(policies, providerId, source));
-  // A native feed owns unavailable prices too; other vendors cannot fill its gaps.
   const native = eligible.find((source) => source.authoritative);
   return native ? [native] : eligible;
+}
+
+function readPassthroughProviders(policies: PricingPolicies): Set<string> {
+  return new Set(
+    [...policies].flatMap(([id, policy]) =>
+      MODEL_PRICING_SOURCES.some(({ id: source }) => {
+        const selected = policy[source];
+        return selected && selected.passthroughProviderModel;
+      })
+        ? [id]
+        : [],
+    ),
+  );
 }
 
 function materializePolicyRuntimePricing(
@@ -683,6 +1162,8 @@ function materializePolicyRuntimePricing(
   policies: PricingPolicies,
   sources: LoadedPricingSource[],
   metadataOwnedKeys: Set<string>,
+  gateways: ReadonlySet<string>,
+  providerPrices?: StandalonePricing["provider"],
 ): void {
   for (const [providerId] of policies) {
     for (const key of hosted.keys()) {
@@ -690,31 +1171,38 @@ function materializePolicyRuntimePricing(
         hosted.delete(key);
       }
     }
-    for (const source of selectProviderPricingSources(providerId, sources, policies)) {
-      const policy = sourcePolicy(policies, providerId, source);
-      if (!policy) {
-        continue;
-      }
-      for (const [key, pricing] of source.catalog) {
-        if (!source.authoritative && !hasKnownPricing(pricing)) {
+    const providerSources = selectProviderPricingSources(providerId, sources, policies);
+    for (const passthrough of [false, true]) {
+      for (const source of providerSources) {
+        const policy = sourcePolicy(policies, providerId, source);
+        if (!policy || (passthrough && !policy.passthroughProviderModel)) {
           continue;
         }
-        const slash = key.indexOf("/");
-        if (slash <= 0 || slash === key.length - 1) {
-          continue;
-        }
-        const runtimeKeys =
-          key.slice(0, slash) === (policy.provider ?? providerId)
-            ? modelIdVariants(key.slice(slash + 1), policy.modelIdTransforms, true).map(
-                (id) => `${providerId}/${id}`,
-              )
-            : [];
-        if (policy.passthroughProviderModel) {
-          runtimeKeys.push(`${providerId}/${key}`);
-        }
-        for (const runtimeKey of runtimeKeys) {
-          if (!metadataOwnedKeys.has(runtimeKey) && !hosted.has(runtimeKey)) {
-            hosted.set(runtimeKey, pricing);
+        const namespace = source.id === "modelsDev" ? providerId : (policy.provider ?? providerId);
+        for (const [key, pricing] of source.catalog) {
+          if (!source.authoritative && !hasKnownPricing(pricing)) {
+            continue;
+          }
+          const slash = key.indexOf("/");
+          if (slash <= 0 || slash === key.length - 1) {
+            continue;
+          }
+          const runtimeKeys = passthrough
+            ? gateways.has(key.slice(0, slash))
+              ? []
+              : [`${providerId}/${key}`]
+            : key.slice(0, slash) === namespace
+              ? modelIdVariants(key.slice(slash + 1), policy.modelIdTransforms, true).map(
+                  (id) => `${providerId}/${id}`,
+                )
+              : [];
+          for (const runtimeKey of runtimeKeys) {
+            if (!metadataOwnedKeys.has(runtimeKey) && !hosted.has(runtimeKey)) {
+              hosted.set(runtimeKey, pricing);
+              if (!passthrough) {
+                providerPrices?.set(runtimeKey, { source: source.id, pricing });
+              }
+            }
           }
         }
       }
@@ -727,11 +1215,14 @@ export async function enrichModelCatalogPricing(options: {
   manifests: ModelCatalogManifestInput[];
   fetchImpl?: typeof fetch;
   loadSource?: ModelCatalogSourceLoader;
+  pricingSelections?: WeakMap<ModelCatalogModel, PricingSelection>;
+  standalonePricing?: StandalonePricing;
 }): Promise<{ modelsEnriched: number; pricingEntries: number }> {
   const policies = readPricingPolicies(options.manifests);
   const sources = await fetchPricingSources(
     options.loadSource ?? createModelCatalogSourceLoader(options.fetchImpl),
     policies,
+    readModelsDevPricingProviders(options.manifests, policies),
   );
   let enriched = 0;
   const coveredKeys = new Set<string>();
@@ -747,8 +1238,6 @@ export async function enrichModelCatalogPricing(options: {
           pricing: candidates.map((key) => source.catalog.get(key)).find(Boolean),
         };
       });
-      // Flat third-party estimates cannot replace a declared context-price schedule.
-      // Native feeds remain authoritative, including removal of old tiers or prices.
       const chosen = matches.find(
         ({ source, pricing }) =>
           source.authoritative ||
@@ -758,15 +1247,15 @@ export async function enrichModelCatalogPricing(options: {
       );
       if (chosen?.pricing) {
         model.cost = chosen.pricing;
+        options.pricingSelections?.set(model, { status: "known", source: chosen.source.id });
         enriched += 1;
       } else if (chosen) {
-        // Keep the metadata row: removing it would revive the bundled seed's stale price.
         delete model.cost;
+        options.pricingSelections?.set(model, { status: "unavailable", source: chosen.source.id });
         process.stderr.write(
           `[${SCRIPT_LABEL}] warning: ${chosen.source.label} pricing unavailable for ${providerId}/${model.id}; preserving metadata without cost\n`,
         );
       }
-      // Native zero prices keep standalone entries as evidence of free, not unknown, usage.
       if ((model.cost && hasKnownPricing(model.cost)) || (chosen && !chosen.pricing)) {
         const key = `${providerId}/${model.id}`;
         coveredKeys.add(key);
@@ -780,14 +1269,31 @@ export async function enrichModelCatalogPricing(options: {
     }
   }
 
+  const gateways = readPassthroughProviders(policies);
   const hosted: PricingCatalog = new Map();
   for (const source of sources) {
-    // Opted-in feeds only enter the owner's mapped namespace, never the global fallback map.
     if (!source.authoritative) {
       for (const [key, pricing] of source.catalog) {
         const existing = hosted.get(key);
         if (!existing || !hasKnownPricing(existing)) {
           hosted.set(key, pricing);
+        }
+        const slash = key.indexOf("/");
+        if (
+          options.standalonePricing &&
+          slash > 0 &&
+          !gateways.has(key.slice(0, slash)) &&
+          hasKnownPricing(pricing)
+        ) {
+          const upstream = options.standalonePricing.upstream.get(key);
+          if (!upstream) {
+            options.standalonePricing.upstream.set(key, { source: source.id, pricing });
+          } else if (upstream.source !== source.id) {
+            upstream.alternatives = [
+              ...(upstream.alternatives ?? []),
+              { source: source.id, pricing },
+            ];
+          }
         }
       }
     }
@@ -801,8 +1307,19 @@ export async function enrichModelCatalogPricing(options: {
   }
   for (const key of coveredKeys) {
     hosted.delete(key);
+    const upstream = options.standalonePricing?.upstream.get(key);
+    if (upstream) {
+      upstream.passthroughOnly = true;
+    }
   }
-  materializePolicyRuntimePricing(hosted, policies, sources, metadataOwnedKeys);
+  materializePolicyRuntimePricing(
+    hosted,
+    policies,
+    sources,
+    metadataOwnedKeys,
+    gateways,
+    options.standalonePricing?.provider,
+  );
   options.bundle.pricing = Object.fromEntries(
     [...hosted.entries()]
       .toSorted(([left], [right]) => left.localeCompare(right))
@@ -811,18 +1328,36 @@ export async function enrichModelCatalogPricing(options: {
   return { modelsEnriched: enriched, pricingEntries: hosted.size };
 }
 
-function sortCatalogValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(sortCatalogValue);
+function projectReleasedModelInputs(bundle: PublishedModelCatalogBundle): void {
+  for (const [id, provider] of Object.entries(bundle.providers)) {
+    const omitted = new Set<string>();
+    provider.models = provider.models.filter((model) => {
+      if (model.inference?.chat === false) {
+        omitted.add(model.id);
+        return false;
+      }
+      delete model.inference;
+      const input = model.input?.filter(
+        (value) => value === "text" || value === "image" || value === "document",
+      );
+      if (input?.length === 0) {
+        omitted.add(model.id);
+        return false;
+      }
+      if (input) {
+        model.input = input;
+      }
+      return true;
+    });
+    for (const field of ["defaultModel", "defaultUtilityModel"] as const) {
+      if (provider[field] && omitted.has(provider[field])) {
+        delete provider[field];
+      }
+    }
+    if (provider.models.length === 0) {
+      delete bundle.providers[id];
+    }
   }
-  if (!value || typeof value !== "object") {
-    return value;
-  }
-  return Object.fromEntries(
-    Object.entries(value)
-      .toSorted(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) => [key, sortCatalogValue(entry)]),
-  );
 }
 
 export function serializeModelCatalogBundle(bundle: PublishedModelCatalogBundle): string {
@@ -837,7 +1372,242 @@ export function serializeModelCatalogBundle(bundle: PublishedModelCatalogBundle)
         },
       ]),
   );
-  return `${JSON.stringify(sortCatalogValue({ ...bundle, providers }), null, 2)}\n`;
+  return `${JSON.stringify(sortJsonValueKeys({ ...bundle, providers }), null, 2)}\n`;
+}
+
+function serializeStandalonePricing(prices: Map<string, SourcedPricing> | undefined) {
+  if (!prices?.size) {
+    return undefined;
+  }
+  const serialize = ({ source, pricing }: SourcedPricing) => ({
+    ...compactPricing(pricing),
+    source,
+  });
+  return Object.fromEntries(
+    [...prices.entries()]
+      .toSorted(([left], [right]) => left.localeCompare(right))
+      .map(([key, entry]) => [
+        key,
+        {
+          ...serialize(entry),
+          ...(entry.passthroughOnly ? { passthroughOnly: entry.passthroughOnly } : {}),
+          ...(entry.alternatives ? { alternatives: entry.alternatives.map(serialize) } : {}),
+        },
+      ]),
+  );
+}
+
+function readRecommendedModels(rootDir: string): string[] {
+  const ids: unknown = JSON.parse(
+    fs.readFileSync(path.join(rootDir, RECOMMENDED_MODELS_FILE), "utf8"),
+  );
+  if (!Array.isArray(ids) || ids.length > MAX_RECOMMENDED_MODELS) {
+    throw new Error(
+      `${RECOMMENDED_MODELS_FILE} must be an array of at most ${MAX_RECOMMENDED_MODELS} model ids`,
+    );
+  }
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (typeof id !== "string" || !id || canonicalModelKey(id) !== id) {
+      throw new Error(
+        `${RECOMMENDED_MODELS_FILE}: ${JSON.stringify(id)} is not a canonical model id`,
+      );
+    }
+    if (seen.has(id)) {
+      throw new Error(`${RECOMMENDED_MODELS_FILE}: duplicate model id ${id}`);
+    }
+    seen.add(id);
+  }
+  return ids;
+}
+
+function servedModelIdsByKey(
+  models: readonly Pick<ModelCatalogModel, "id" | "name" | "status" | "replacedBy">[],
+): Map<string, string> {
+  const idByKey = new Map<string, string>();
+  for (const { id, name, status, replacedBy } of models) {
+    if (replacedBy || status === "deprecated" || status === "disabled") {
+      continue;
+    }
+    const key = canonicalModelKey(id, name);
+    const current = idByKey.get(key);
+    if (!current || id.length < current.length || (id.length === current.length && id < current)) {
+      idByKey.set(key, id);
+    }
+  }
+  return idByKey;
+}
+
+export function projectRecommendedModels(
+  recommendedModels: readonly string[],
+  models: readonly Pick<ModelCatalogModel, "id" | "name" | "status" | "replacedBy">[],
+): string[] {
+  const idByKey = servedModelIdsByKey(models);
+  const served = recommendedModels.flatMap((key) => {
+    const id = idByKey.get(key);
+    return id ? [{ key, id, family: canonicalModelFamily(key).name }] : [];
+  });
+  return served
+    .filter(
+      ({ key, family }) =>
+        !served.some(
+          (other) =>
+            other.family === family && compareModelRecency(other.key, key, NO_RELEASE_DATES) > 0,
+        ),
+    )
+    .map(({ id }) => id);
+}
+
+export async function assembleVersionedModelCatalogBundle(
+  bundle: PublishedModelCatalogBundle,
+  pricingSelections: WeakMap<ModelCatalogModel, PricingSelection>,
+  standalonePricing?: StandalonePricing,
+  recommendedModels: readonly string[] = [],
+  featuredModels: Readonly<Record<string, { ids: readonly string[] }>> = {},
+  version: 2 | 3 = 2,
+): Promise<RemoteModelCatalogBundleV2 | RemoteModelCatalogBundleV3> {
+  const providers: RemoteModelCatalogBundleV2["providers"] = {};
+  const models: RemoteModelCatalogBundleV3["models"] = [];
+  for (const [providerId, provider] of Object.entries(bundle.providers)) {
+    const chatModels = provider.models.filter((model) => model.inference?.chat !== false);
+    const featured = (featuredModels[providerId]?.ids ?? []).filter((id) =>
+      chatModels.some((model) => model.id === id),
+    );
+    const recommended = [
+      ...featured,
+      ...projectRecommendedModels(recommendedModels, chatModels).filter(
+        (id) => !featured.includes(id),
+      ),
+    ];
+    providers[providerId] = {
+      api: provider.api,
+      defaultModel:
+        provider.models.find((model) => model.id === provider.defaultModel)?.inference?.chat ===
+        false
+          ? undefined
+          : provider.defaultModel,
+      defaultUtilityModel:
+        provider.models.find((model) => model.id === provider.defaultUtilityModel)?.inference
+          ?.chat === false
+          ? undefined
+          : provider.defaultUtilityModel,
+      ...(recommended.length > 0 ? { recommendedModels: recommended } : {}),
+    };
+    if (version === 3) {
+      if (!chatModels.some((model) => model.id === provider.defaultModel)) {
+        delete providers[providerId].defaultModel;
+      }
+      if (!chatModels.some((model) => model.id === provider.defaultUtilityModel)) {
+        delete providers[providerId].defaultUtilityModel;
+      }
+    }
+    for (const model of provider.models) {
+      if (version === 2 && model.inference?.chat === false) {
+        continue;
+      }
+      const { cost, ...metadata } = model;
+      if (version === 2) {
+        delete metadata.inference;
+      }
+      delete metadata.baseUrl;
+      delete metadata.headers;
+      delete metadata.upstreamModel;
+      const selection = pricingSelections.get(model);
+      const pricing: RemoteModelCatalogPricingV2 =
+        cost && (selection?.status === "known" || hasKnownPricing(cost))
+          ? {
+              status: "known",
+              currency: "USD",
+              unit: "million_tokens",
+              ...cost,
+              ...(selection?.source ? { source: selection.source } : {}),
+            }
+          : {
+              status: selection?.status === "unavailable" ? "unavailable" : "unknown",
+              ...(selection?.source ? { source: selection.source } : {}),
+            };
+      models.push({ ...metadata, provider: providerId, pricing });
+    }
+  }
+  const validateBundle = await loadClientBundleValidator(version);
+  const upstreamPricing = serializeStandalonePricing(standalonePricing?.upstream);
+  const providerPricing = serializeStandalonePricing(standalonePricing?.provider);
+  return validateBundle({
+    schemaVersion: version,
+    generatedAt: bundle.generatedAt,
+    sourceCommit: bundle.sourceCommit,
+    providers,
+    models,
+    ...(upstreamPricing ? { upstreamPricing } : {}),
+    ...(providerPricing ? { providerPricing } : {}),
+  });
+}
+
+export function serializeVersionedModelCatalogBundle(
+  bundle: RemoteModelCatalogBundleV2 | RemoteModelCatalogBundleV3,
+): string {
+  const models = bundle.models
+    .toSorted(
+      (left, right) =>
+        left.provider.localeCompare(right.provider) || left.id.localeCompare(right.id),
+    )
+    .map(({ id, provider, ...metadata }) =>
+      Object.assign(
+        { id, provider },
+        Object.fromEntries(
+          Object.entries(metadata)
+            .toSorted(([left], [right]) => left.localeCompare(right))
+            .map(([key, value]) => [key, sortJsonValueKeys(value)]),
+        ),
+      ),
+    );
+  return `${JSON.stringify(
+    Object.fromEntries(
+      Object.entries(bundle)
+        .toSorted(([left], [right]) => left.localeCompare(right))
+        .map(([key, value]) => [key, key === "models" ? models : sortJsonValueKeys(value)]),
+    ),
+    null,
+    2,
+  )}\n`;
+}
+
+function catalogProviders(bundle: unknown): string[] {
+  const providers = (bundle as { providers?: unknown } | null)?.providers;
+  return isRecord(providers) ? Object.keys(providers) : [];
+}
+
+function checkCatalogShrink(params: {
+  feed: "v1" | "v2" | "v3";
+  next: unknown;
+  previousFile: string | undefined;
+  allowShrink: boolean;
+}): string | undefined {
+  const { feed, next, previousFile, allowShrink } = params;
+  if (!previousFile) {
+    return undefined;
+  }
+  if (!fs.existsSync(previousFile)) {
+    return `shrink guard ${feed}: no previous file ${previousFile}; not compared`;
+  }
+  const previous: unknown = JSON.parse(fs.readFileSync(previousFile, "utf8"));
+  if (`v${catalogSchemaVersion(previous)}` !== feed) {
+    throw new Error(`--previous ${feed} file ${previousFile} is not a ${feed} catalog`);
+  }
+  const [before, after] = [catalogRowCount(previous), catalogRowCount(next)];
+  const kept = new Set(catalogProviders(next));
+  const lostProviders = catalogProviders(previous).filter((provider) => !kept.has(provider));
+  const change = before > 0 ? ((after - before) / before) * 100 : 0;
+  const line = `shrink guard ${feed}: ${before} -> ${after} rows (${change.toFixed(1)}%)${lostProviders.length > 0 ? `, lost providers ${lostProviders.join(",")}` : ""}`;
+  if (after >= before * (1 - MAX_SHRINK_RATIO) && lostProviders.length === 0) {
+    return line;
+  }
+  if (allowShrink) {
+    return `${line}; allowed by --allow-shrink`;
+  }
+  throw new Error(
+    `${line}; refusing to publish a shrink above ${MAX_SHRINK_RATIO * 100}% or a lost provider. Rerun with --allow-shrink if the removal is intended`,
+  );
 }
 
 function resolveSourceCommit(rootDir: string): string {
@@ -848,7 +1618,7 @@ function resolveSourceCommit(rootDir: string): string {
   }).trim();
 }
 
-async function runPublishModelCatalog(
+export async function runPublishModelCatalog(
   options: {
     args?: string[];
     fetchImpl?: typeof fetch;
@@ -859,30 +1629,107 @@ async function runPublishModelCatalog(
 ) {
   const rootDir = options.rootDir ?? defaultRootDir;
   const args = parsePublishModelCatalogArgs(options.args ?? process.argv.slice(2));
+  const outputPaths = [args.out, args.outV2, args.outV3]
+    .filter((file): file is string => Boolean(file))
+    .map((file) => path.resolve(rootDir, file));
+  if (new Set(outputPaths).size !== outputPaths.length) {
+    throw new Error("--out, --out-v2 and --out-v3 must name different files");
+  }
   const generatedAt = (options.now ?? Date.now)();
   const sourceCommit = options.sourceCommit ?? resolveSourceCommit(rootDir);
   const manifests = readModelCatalogManifests({ rootDir });
+  const recommendedModels = readRecommendedModels(rootDir);
   let bundle = await assembleModelCatalogBundle({ manifests, generatedAt, sourceCommit });
+  const pricingSelections = new WeakMap<ModelCatalogModel, PricingSelection>();
+  for (const provider of Object.values(bundle.providers)) {
+    for (const model of provider.models) {
+      if (model.cost && hasKnownPricing(model.cost)) {
+        pricingSelections.set(model, { status: "known", source: "manifest" });
+      }
+    }
+  }
   const loadSource = createModelCatalogSourceLoader(options.fetchImpl);
   const hydrationResult = await hydrateModelCatalogFromModelsDev({ bundle, manifests, loadSource });
+  for (const [providerId, provider] of Object.entries(bundle.providers)) {
+    if (provider.models.length === 0) {
+      delete bundle.providers[providerId];
+    }
+  }
+  const retirementResult = await retireUnservedModels({ bundle, loadSource });
+  const featuredResult =
+    args.outV2 || args.outV3 ? await resolveProviderFeaturedModels({ bundle, loadSource }) : {};
+  const standalonePricing: StandalonePricing = { upstream: new Map(), provider: new Map() };
   const pricingResult = args.pricing
-    ? await enrichModelCatalogPricing({ bundle, manifests, loadSource })
+    ? await enrichModelCatalogPricing({
+        bundle,
+        manifests,
+        loadSource,
+        pricingSelections,
+        standalonePricing,
+      })
     : { modelsEnriched: 0, pricingEntries: 0 };
-  // Validate after all enrichment so metadata-only and dry-run output obey the
-  // same client contract as priced catalogs.
+  const bundleV3 = args.outV3
+    ? await assembleVersionedModelCatalogBundle(
+        bundle,
+        pricingSelections,
+        standalonePricing,
+        recommendedModels,
+        featuredResult,
+        3,
+      )
+    : undefined;
+  projectReleasedModelInputs(bundle);
   const validateBundle = await loadClientBundleValidator();
+  const bundleV2 = args.outV2
+    ? await assembleVersionedModelCatalogBundle(
+        bundle,
+        pricingSelections,
+        standalonePricing,
+        recommendedModels,
+        featuredResult,
+      )
+    : undefined;
   bundle = validateBundle(bundle);
-  const summary = summarizeModelCatalogBundle(bundle);
+  const summary = assertModelCatalogCompleteness(bundle);
   const serialized = serializeModelCatalogBundle(bundle);
   const bundleBytes = Buffer.byteLength(serialized);
-  if (bundleBytes > BUNDLE_SIZE_WARNING_BYTES) {
-    process.stderr.write(
-      `[${SCRIPT_LABEL}] warning: bundle size ${bundleBytes} bytes exceeds ${BUNDLE_SIZE_WARNING_BYTES} bytes\n`,
-    );
+  const serializedV2 = bundleV2 ? serializeVersionedModelCatalogBundle(bundleV2) : undefined;
+  const bundleV2Bytes = serializedV2 ? Buffer.byteLength(serializedV2) : 0;
+  const serializedV3 = bundleV3 ? serializeVersionedModelCatalogBundle(bundleV3) : undefined;
+  const bundleV3Bytes = serializedV3 ? Buffer.byteLength(serializedV3) : 0;
+  for (const [feed, bytes] of [
+    ["v1", bundleBytes],
+    ["v2", bundleV2Bytes],
+    ["v3", bundleV3Bytes],
+  ] as const) {
+    if (bytes > CLIENT_BUNDLE_LIMIT_BYTES * CLIENT_BUNDLE_WARNING_RATIO) {
+      process.stderr.write(
+        `[${SCRIPT_LABEL}] warning: ${feed} bundle ${bytes} bytes is ${((bytes / CLIENT_BUNDLE_LIMIT_BYTES) * 100).toFixed(1)}% of the ${CLIENT_BUNDLE_LIMIT_BYTES}-byte client limit (warns above ${CLIENT_BUNDLE_WARNING_RATIO * 100}%)\n`,
+      );
+    }
   }
-  if (bundleBytes > CLIENT_BUNDLE_LIMIT_BYTES) {
+  const skipV1 =
+    bundleBytes > CLIENT_BUNDLE_LIMIT_BYTES &&
+    args.skipOversizedV1 &&
+    Boolean(serializedV2 || serializedV3);
+  if (bundleBytes > CLIENT_BUNDLE_LIMIT_BYTES && !skipV1) {
     throw new Error(
       `catalog bundle ${bundleBytes} bytes exceeds client limit ${CLIENT_BUNDLE_LIMIT_BYTES} bytes`,
+    );
+  }
+  if (skipV1) {
+    process.stderr.write(
+      `[${SCRIPT_LABEL}] warning: v1 bundle ${bundleBytes} bytes exceeds client limit ${CLIENT_BUNDLE_LIMIT_BYTES} bytes; v1 not written, the previous v1 stays served\n`,
+    );
+  }
+  if (bundleV2Bytes > CLIENT_BUNDLE_LIMIT_BYTES) {
+    throw new Error(
+      `catalog v2 bundle ${bundleV2Bytes} bytes exceeds client limit ${CLIENT_BUNDLE_LIMIT_BYTES} bytes`,
+    );
+  }
+  if (bundleV3Bytes > CLIENT_BUNDLE_LIMIT_BYTES) {
+    throw new Error(
+      `catalog v3 bundle ${bundleV3Bytes} bytes exceeds client limit ${CLIENT_BUNDLE_LIMIT_BYTES} bytes`,
     );
   }
   const hydrationSummary = Object.entries(hydrationResult)
@@ -892,19 +1739,91 @@ async function runPublishModelCatalog(
         `[${SCRIPT_LABEL}] models.dev provider=${providerId} added=${added} filled=${filled} skipped=${skipped}\n`,
     )
     .join("");
+  const retirementSummary = Object.entries(retirementResult)
+    .map(
+      ([providerId, ids]) =>
+        `[${SCRIPT_LABEL}] inventory provider=${providerId} retired=${ids.length}${ids.length > 0 ? ` ids=${ids.join(",")}` : ""}\n`,
+    )
+    .join("");
+  const featuredSummary = Object.entries(featuredResult)
+    .map(
+      ([providerId, { ids, skipped }]) =>
+        `[${SCRIPT_LABEL}] featured provider=${providerId} matched=${ids.length}${skipped.length > 0 ? ` skipped=${skipped.join(",")}` : ""}\n`,
+    )
+    .join("");
+  const shrinkSummary = (
+    [
+      ["v1", bundle],
+      ["v2", bundleV2],
+      ["v3", bundleV3],
+    ] as const
+  )
+    .flatMap(([feed, next]) => {
+      const line =
+        next &&
+        checkCatalogShrink({
+          feed,
+          next,
+          previousFile: args.previous[feed],
+          allowShrink: args.allowShrink,
+        });
+      return line ? [`[${SCRIPT_LABEL}] ${line}\n`] : [];
+    })
+    .join("");
   const stats = `schemaVersion=1 providers=${summary.providers} models=${summary.models} costModels=${summary.costModels} pricingEnriched=${pricingResult.modelsEnriched} pricingEntries=${pricingResult.pricingEntries} bundleBytes=${bundleBytes} generatedAt=${bundle.generatedAt} minVersion=${bundle.minVersion} sourceCommit=${bundle.sourceCommit}`;
   if (args.dryRun) {
-    process.stdout.write(`[${SCRIPT_LABEL}] dry-run ${stats}\n${hydrationSummary}`);
-    return { bundle, summary, pricingEnriched: pricingResult.modelsEnriched, wrote: false };
+    process.stdout.write(
+      `[${SCRIPT_LABEL}] dry-run ${stats}\n${shrinkSummary}${hydrationSummary}${retirementSummary}${featuredSummary}`,
+    );
+    return {
+      bundle,
+      summary,
+      pricingEnriched: pricingResult.modelsEnriched,
+      wrote: false,
+      v1Skipped: skipV1,
+    };
   }
   if (!args.out) {
     throw new Error("output path is required outside dry-run mode");
   }
   const outputFile = path.resolve(rootDir, args.out);
-  fs.mkdirSync(path.dirname(outputFile), { recursive: true });
-  fs.writeFileSync(outputFile, serialized);
-  process.stdout.write(`[${SCRIPT_LABEL}] published ${stats} out=${args.out}\n${hydrationSummary}`);
-  return { bundle, summary, pricingEnriched: pricingResult.modelsEnriched, wrote: true };
+  const outputs = [
+    ...(skipV1 ? [] : [{ file: outputFile, content: serialized }]),
+    ...(args.outV2 && serializedV2
+      ? [{ file: path.resolve(rootDir, args.outV2), content: serializedV2 }]
+      : []),
+    ...(args.outV3 && serializedV3
+      ? [{ file: path.resolve(rootDir, args.outV3), content: serializedV3 }]
+      : []),
+  ];
+  if (outputs.length > 1 || skipV1) {
+    await publishModelCatalogPair(outputs, (message) =>
+      process.stderr.write(`[${SCRIPT_LABEL}] warning: ${message}\n`),
+    );
+  } else {
+    fs.mkdirSync(path.dirname(outputFile), { recursive: true });
+    fs.writeFileSync(outputFile, serialized);
+  }
+  if (bundleV2) {
+    process.stdout.write(
+      `[${SCRIPT_LABEL}] published schemaVersion=2 models=${bundleV2.models.length} recommendedProviders=${Object.values(bundleV2.providers).filter((provider) => provider.recommendedModels).length} bundleBytes=${bundleV2Bytes} out=${args.outV2}\n`,
+    );
+  }
+  if (bundleV3) {
+    process.stdout.write(
+      `[${SCRIPT_LABEL}] published schemaVersion=3 models=${bundleV3.models.length} bundleBytes=${bundleV3Bytes} out=${args.outV3}\n`,
+    );
+  }
+  process.stdout.write(
+    `[${SCRIPT_LABEL}] ${skipV1 ? "skipped oversized" : "published"} ${stats} out=${args.out}\n${shrinkSummary}${hydrationSummary}${retirementSummary}${featuredSummary}`,
+  );
+  return {
+    bundle,
+    summary,
+    pricingEnriched: pricingResult.modelsEnriched,
+    wrote: true,
+    v1Skipped: skipV1,
+  };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

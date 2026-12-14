@@ -2,7 +2,15 @@ import type { ErrorShape } from "@openclaw/gateway-protocol";
 
 const gatewayResponseErrors = new WeakSet<Error>();
 
-/** Distinguishes correlated Gateway responses from locally constructed transport errors. */
+export class GatewayPayloadLimitError extends Error {
+  constructor(bytes: number, limit: number) {
+    super(
+      `Request exceeds the Gateway payload limit (${bytes} > ${limit} bytes). Shorten the message or remove one or more attachments and retry.`,
+    );
+    this.name = "GatewayPayloadLimitError";
+  }
+}
+
 export function isGatewayProtocolResponseError(
   error: unknown,
 ): error is GatewayProtocolRequestError {
@@ -11,10 +19,12 @@ export function isGatewayProtocolResponseError(
 
 export type GatewayProtocolRequestOptions = {
   timeoutMs?: number | null;
+  initialHistoryResponseWindow?: true;
   expectFinal?: boolean;
   onSent?: (requestId: string) => void;
   onAccepted?: (payload: unknown) => void;
   signal?: AbortSignal;
+  retainSentResultOnAbort?: boolean;
 };
 
 export class GatewayProtocolRequestError extends Error {
@@ -36,7 +46,6 @@ export class GatewayProtocolRequestError extends Error {
   }
 }
 
-/** Preserve response metadata after custom factories without adding it to error JSON. */
 export function retainGatewayResponsePayload(
   error: GatewayProtocolRequestError,
   payload: unknown,
@@ -49,7 +58,6 @@ export function retainGatewayResponsePayload(
   });
 }
 
-/** A local transport deadline, distinct from a Gateway's authoritative rejection. */
 export class GatewayProtocolRequestTimeoutError extends Error {
   readonly code = "CLIENT_TIMEOUT";
   readonly method: string;

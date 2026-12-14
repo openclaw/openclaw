@@ -1,14 +1,5 @@
-// Gateway node registry.
-// Tracks connected node clients, invoke requests, broadcasts, and system.run approvals.
 import { expectDefined } from "@openclaw/normalization-core";
-import {
-  addTimerTimeoutGraceMs,
-  isFutureDateTimestampMs,
-  resolveExpiresAtMsFromDurationMs,
-} from "@openclaw/normalization-core/number-coercion";
-// NodeSession is plugin-SDK-reachable; importing these types from the
-// gateway-protocol index would retain the whole ProtocolSchemas registry in
-// the public plugin-sdk dts (check-plugin-sdk-exports guards this).
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { DesktopAvailability } from "../../packages/gateway-protocol/src/schema/environments.js";
 import type {
   NodeHostStatsPayload,
@@ -16,15 +7,19 @@ import type {
   NodeSkillDescriptor,
 } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { setActiveNodeContext } from "../infra/active-node-context.js";
+import { setActiveNodeContexts } from "../infra/active-node-context.js";
 import type { PairedDeviceNodeBinding } from "../infra/device-pairing-node-state.js";
-import { isPrivateNodeInvokeCommand, NODE_MCP_TOOLS_CALL_COMMAND } from "../infra/node-commands.js";
+import {
+  isPrivateNodeInvokeCommand,
+  NODE_MCP_TOOLS_CALL_COMMAND,
+  NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+} from "../infra/node-commands.js";
 import {
   intersectNodePermissionSurface,
   type NodeApprovalSurface,
 } from "../infra/node-pairing-surface.js";
-import { logRejectedLargePayload } from "../logging/diagnostic-payload.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { parseComputerUseCapabilityDescriptor } from "../plugins/computer-use-contract.js";
 import type { NodeHostStats } from "../shared/node-host-stats.js";
 import {
@@ -38,26 +33,25 @@ import {
 } from "./node-command-policy.js";
 import { resolveEffectiveComputerUseDescriptor } from "./node-computer-use-descriptor.js";
 import { isSerializedEventPayload, type SerializedEventPayload } from "./node-event-payload.js";
-import {
-  buildNodeInvokeCancel,
-  buildNodeInvokeInput,
-  serializeNodeEvent,
-} from "./node-invoke-request.js";
+import { sendNodeWebSocketEvent } from "./node-event-send.js";
+import { serializeNodeEvent } from "./node-invoke-request.js";
 import type { NodeInvokeParams, NodeInvokeResult } from "./node-invoke.types.js";
+import { NodeMcpPolicy } from "./node-mcp-policy.js";
 import {
-  createRegisteredNodePluginToolDescriptorMap,
-  normalizeNodePluginToolDescriptors,
+  publishNodeSessionPluginTools,
   removeConnectedNodePluginTools,
-  replaceConnectedNodePluginTools,
   type RegisteredNodePluginToolCommand,
 } from "./node-plugin-tool-snapshot.js";
 import {
   pairingBindingForSession,
   pairingStateMatchesBinding,
   isPublishedPairingCurrent,
+  type NodePairingLease,
+  type NodePairingLeaseResolution,
 } from "./node-registry-pairing.js";
 import {
   forgetNodeRunnerInventory,
+  invalidateNodeCatalog,
   invokeLifecycleNodeRegistry,
   invokePublicNodeRegistry,
   isNodeRegistryPendingInvokeConnectionActive,
@@ -65,48 +59,47 @@ import {
   registerNodeRegistryPrivateRuntime,
   settleNodeRegistryPairingGenerationChange,
 } from "./node-registry-private.js";
+import { NodeHostStatsCheckpoints, type PersistNodeHostStats } from "./node-registry.host-stats.js";
 import {
   NodeInvokeStreamController,
   type NodeInvokeProgressParams,
   type NodeInvokeResultParams,
   type PendingInvoke,
-  type PendingSystemRunEvent,
 } from "./node-registry.invoke-stream.js";
 import {
   updateNodePresenceActivity,
   clearNodePresenceActivity,
+  selectActiveNode,
+  selectActiveNodesByProfile,
   type NodePresenceActivityUpdate,
 } from "./node-registry.presence.js";
+import { NodeSystemRunEvents } from "./node-registry.system-run.js";
 import { isNodeWorkerHostClientId } from "./node-runner-inventory-runtime.js";
-import type { NodeSession } from "./node-session.types.js";
+import type {
+  NodeConnectivityResult,
+  NodeEventPayloadPreparation,
+  NodeEventTransport,
+  NodeSession,
+  NodeSessionConnectParams,
+} from "./node-session.types.js";
 import { normalizeNodeSkillDescriptors } from "./node-skill-descriptors.js";
-import { MAX_BUFFERED_BYTES, WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
-import { closeGatewayTransportWithGrace } from "./server/connection-transport-close.js";
+import { WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
+import { createWorkerFrameWriteObserver } from "./server/worker-frame-write.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
 export type { NodeInvokeResult } from "./node-invoke.types.js";
 export { serializeEventPayload } from "./node-event-payload.js";
 export type { SerializedEventPayload } from "./node-event-payload.js";
 
-export type { NodeSession } from "./node-session.types.js";
+export type {
+  NodeConnectivityResult,
+  NodeEventPayloadPreparation,
+  NodeEventTransport,
+  NodeSession,
+  NodeSessionConnectParams,
+} from "./node-session.types.js";
 
 type PairingBoundNodeSession = NodeSession & { pairingIdentity: string };
-export type NodeSessionConnectParams = GatewayWsClient["connect"] &
-  Partial<
-    Pick<
-      NodeSession,
-      | "declaredCaps"
-      | "declaredCommands"
-      | "declaredComputerUse"
-      | "declaredPermissions"
-      | "sessionCapsCeiling"
-      | "sessionCommandsCeiling"
-      | "coreVersion"
-      | "uiVersion"
-    >
-  > & {
-    withheldCommands?: string[];
-  };
 
 type NodeSessionPolicy = {
   approvedCaps: string[];
@@ -116,48 +109,13 @@ type NodeSessionPolicy = {
 };
 const NODE_SESSION_POLICIES = new WeakMap<object, NodeSessionPolicy>();
 
-/** Reads commands withheld by current policy from the live session's declaration. */
 export function readNodeSessionWithheldCommands(node: object): readonly string[] {
   return NODE_SESSION_POLICIES.get(node)?.withheldCommands ?? [];
 }
 
-type PairingBoundNodeSessionLease = {
-  session: PairingBoundNodeSession;
-  nodeId: string;
-  connId: string;
-  binding: PairedDeviceNodeBinding;
-};
-
-type PairingLeaseResolution =
-  | { status: "current"; session: PairingBoundNodeSession }
-  | { status: "stale"; presenceInvalidated: boolean }
-  | { status: "unavailable" };
-
-/** Authorized system.run event window bound to one node connection. */
-type AuthorizedSystemRunEvent = PendingSystemRunEvent & {
-  nodeId: string;
-  connId: string;
-  expiresAtMs: number | null;
-};
-
-/** Connectivity probe result for a registered node. */
-export type NodeConnectivityResult =
-  | { ok: true }
-  | { ok: false; error: { code: string; message: string } };
-
-const AUTHORIZED_SYSTEM_RUN_EVENT_GRACE_MS = 5 * 60 * 1000;
-const SLOW_CONSUMER_CLOSE_CODE = 1008;
 const FAILED_EVENT_LOG_INTERVAL_MS = 30_000;
 const log = createSubsystemLogger("gateway/nodes");
 const failedEventLogAtByNode = new WeakMap<NodeSession, number>();
-/** Event transport for nodes that cannot keep a WebSocket open, such as watchOS. */
-export type NodeEventTransport = {
-  send: (event: string, payload: unknown) => boolean;
-  sendRaw: (event: string, payloadJSON?: SerializedEventPayload | null) => boolean;
-  checkConnectivity?: (timeoutMs: number) => Promise<NodeConnectivityResult>;
-};
-
-type PairedDeviceNodeBindingSnapshot = PairedDeviceNodeBinding;
 
 type NodeSessionRegistrationOptions = {
   remoteIp?: string | undefined;
@@ -171,9 +129,7 @@ export type NodeRegistryOptions = {
     | (() => readonly RegisteredNodePluginToolCommand[] | undefined)
     | undefined;
   getConfig?: () => OpenClawConfig;
-  resolveCurrentPairingState?: (
-    nodeId: string,
-  ) => Promise<PairedDeviceNodeBindingSnapshot | undefined>;
+  resolveCurrentPairingState?: (nodeId: string) => Promise<PairedDeviceNodeBinding | undefined>;
   isPairingStateCurrent?: (nodeId: string, expected: PairedDeviceNodeBinding) => boolean;
   onPairingGenerationChanged?: (params: {
     nodeId: string;
@@ -183,10 +139,16 @@ export type NodeRegistryOptions = {
   }) => void;
   onPairingInvalidated?: (params: { nodeId: string; connId: string }) => void;
   onDesktopAvailabilityChanged?: (nodeId: string) => void;
+  persistHostStats?: PersistNodeHostStats;
 };
 
-/** Registry of currently connected Gateway nodes. */
+export type CompletionPushConsent = {
+  readonly destinationHash: string;
+  version: number;
+};
+
 export class NodeRegistry {
+  readonly agentFinishedPushVersions = new Map<string, CompletionPushConsent>();
   private nodesById = new Map<string, PairingBoundNodeSession>();
   private nodesByConn = new Map<string, string>();
   private eventTransportsByConn = new Map<string, NodeEventTransport>();
@@ -195,8 +157,6 @@ export class NodeRegistry {
     pendingInvokes: this.pendingInvokes,
     sendCancel: (requestId, pending) => {
       const node = this.nodesById.get(pending.nodeId);
-      // Older nodes only negotiated streamed cancellation. The authenticated
-      // first-party host also aborts ordinary shell, MCP, and inference calls.
       if (
         !node ||
         node.connId !== pending.connId ||
@@ -205,11 +165,10 @@ export class NodeRegistry {
       ) {
         return;
       }
-      this.sendEventToSession(
-        node,
-        "node.invoke.cancel",
-        buildNodeInvokeCancel({ invokeId: requestId, nodeId: pending.nodeId }),
-      );
+      this.sendEventToSession(node, "node.invoke.cancel", {
+        invokeId: requestId,
+        nodeId: pending.nodeId,
+      });
     },
     isConnectionActive: (pending) => {
       const node = this.nodesById.get(pending.nodeId);
@@ -223,21 +182,17 @@ export class NodeRegistry {
     sendInput: (invokeId, pending, seq, payloadJSON) => {
       const node = this.nodesById.get(pending.nodeId);
       return node
-        ? this.sendEventToSession(
-            node,
-            "node.invoke.input",
-            buildNodeInvokeInput({
-              invokeId,
-              nodeId: pending.nodeId,
-              seq,
-              payloadJSON,
-            }),
-          )
+        ? this.sendEventToSession(node, "node.invoke.input", {
+            id: invokeId,
+            nodeId: pending.nodeId,
+            seq,
+            payloadJSON,
+          })
         : false;
     },
-    onFailedResult: (pending) => {
+    onSettledResult: (pending, delivered) => {
       if (pending.systemRunEvent) {
-        this.forgetAuthorizedSystemRunEvent({
+        this.systemRunEvents.settle(delivered, {
           nodeId: pending.nodeId,
           connId: pending.connId,
           ...pending.systemRunEvent,
@@ -245,30 +200,32 @@ export class NodeRegistry {
       }
     },
     disconnectPending: (pending) => {
-      if (pending.command === NODE_MCP_TOOLS_CALL_COMMAND) {
-        pending.resolve({
-          ok: false,
-          error: {
-            code: "MCP_SERVER_UNAVAILABLE",
-            message: "node host disconnected during MCP tool call",
-          },
-        });
-      } else {
-        pending.resolve({
-          ok: false,
-          error: {
-            code: "DISCONNECTED",
-            message: `node disconnected (${pending.command})`,
-          },
-        });
-      }
+      pending.resolve({
+        ok: false,
+        error:
+          pending.command === NODE_MCP_TOOLS_CALL_COMMAND
+            ? {
+                code: "MCP_SERVER_UNAVAILABLE",
+                message: "node host disconnected during MCP tool call",
+              }
+            : { code: "DISCONNECTED", message: `node disconnected (${pending.command})` },
+      });
     },
   });
-  private authorizedSystemRunEvents = new Map<string, AuthorizedSystemRunEvent>();
+  private systemRunEvents = new NodeSystemRunEvents(this.pendingInvokes, (nodeId) =>
+    this.nodesById.get(nodeId),
+  );
   private pairingGenerationEventChains = new Map<string, Promise<void>>();
+  private readonly mcpPolicy = new NodeMcpPolicy(
+    this.nodesById,
+    this.sendEventToSession.bind(this),
+  );
+  readonly mcpElicitation = this.mcpPolicy.elicitation;
   private committedConfig: OpenClawConfig | undefined;
+  private hostStatsCheckpoints: NodeHostStatsCheckpoints;
 
   constructor(private readonly options: NodeRegistryOptions = {}) {
+    this.hostStatsCheckpoints = new NodeHostStatsCheckpoints(options);
     this.committedConfig = options.getConfig?.();
     registerNodeRegistryPrivateRuntime(this, {
       getNode: (nodeId) => this.nodesById.get(nodeId),
@@ -299,8 +256,10 @@ export class NodeRegistry {
           ? this.sendEventToSession(current, event, payload)
           : false;
       },
-      rememberAuthorizedSystemRunEvent: (event) => this.rememberAuthorizedSystemRunEvent(event),
+      setLocalMcpAvailable: this.mcpPolicy.setAvailableForConnection,
+      rememberAuthorizedSystemRunEvent: (event) => this.systemRunEvents.remember(event),
       publishActiveNodeContext: () => this.publishActiveNodeContext(),
+      closeHostStats: () => this.hostStatsCheckpoints.close(),
     });
   }
 
@@ -308,7 +267,7 @@ export class NodeRegistry {
     return [...this.nodesById.values()].filter((node) => node.client.invalidated !== true);
   }
 
-  private capturePairingLease(node: PairingBoundNodeSession): PairingBoundNodeSessionLease {
+  private capturePairingLease(node: PairingBoundNodeSession): NodePairingLease {
     return {
       session: node,
       nodeId: node.nodeId,
@@ -317,9 +276,7 @@ export class NodeRegistry {
     };
   }
 
-  private currentSessionForLease(
-    lease: PairingBoundNodeSessionLease,
-  ): PairingBoundNodeSession | undefined {
+  private currentSessionForLease(lease: NodePairingLease): PairingBoundNodeSession | undefined {
     const current = this.nodesById.get(lease.nodeId);
     return current === lease.session &&
       current.connId === lease.connId &&
@@ -331,10 +288,10 @@ export class NodeRegistry {
   }
 
   private settlePairingLease(params: {
-    lease: PairingBoundNodeSessionLease;
+    lease: NodePairingLease;
     isCurrent: boolean;
     invalidateStale: boolean;
-  }): PairingLeaseResolution {
+  }): NodePairingLeaseResolution {
     const current = this.currentSessionForLease(params.lease);
     if (!current) {
       return { status: "stale", presenceInvalidated: false };
@@ -349,9 +306,9 @@ export class NodeRegistry {
   }
 
   private async resolvePairingLease(
-    lease: PairingBoundNodeSessionLease,
+    lease: NodePairingLease,
     options: { invalidateStale: boolean },
-  ): Promise<PairingLeaseResolution> {
+  ): Promise<NodePairingLeaseResolution> {
     const resolveCurrentPairingState = this.options.resolveCurrentPairingState;
     if (!resolveCurrentPairingState) {
       const current = this.currentSessionForLease(lease);
@@ -359,7 +316,7 @@ export class NodeRegistry {
         ? { status: "current", session: current }
         : { status: "stale", presenceInvalidated: false };
     }
-    let currentPairingState: PairedDeviceNodeBindingSnapshot | undefined;
+    let currentPairingState: PairedDeviceNodeBinding | undefined;
     try {
       currentPairingState = await resolveCurrentPairingState(lease.nodeId);
     } catch {
@@ -377,11 +334,10 @@ export class NodeRegistry {
   }
 
   private refreshSessionPolicy(node: NodeSession): void {
+    invalidateNodeCatalog(this);
     const policy = expectDefined(NODE_SESSION_POLICIES.get(node), "registered node policy missing");
     const cfg = this.committedConfig;
     const declaredCommands = node.sessionCommandsCeiling ?? node.declaredCommands;
-    // Withholding describes Gateway policy, not missing pairing approval.
-    // Actual admission below still intersects the independently approved surface.
     const allowlist = cfg
       ? resolveNodeCommandAllowlist(cfg, {
           ...node,
@@ -396,7 +352,6 @@ export class NodeRegistry {
     if (allowlist) {
       policy.withheldCommands = declaredCommands.filter((command) => !allowlist.has(command));
     }
-    // Capability visibility follows every admission gate, not policy diagnostics alone.
     node.caps = retainFulfilledNodeCapabilities({
       caps: policy.approvedCaps,
       admittedCommands: node.commands,
@@ -411,23 +366,11 @@ export class NodeRegistry {
       caps: node.caps,
       computerUse: node.computerUse,
     });
-    const normalized = normalizeNodePluginToolDescriptors({
-      nodeId: node.nodeId,
-      tools: node.declaredNodePluginTools,
-      allowedCommands: node.commands,
-      enabled: cfg?.gateway?.nodes?.pluginTools?.enabled,
-      registeredDescriptors: createRegisteredNodePluginToolDescriptorMap(
-        this.options.listRegisteredNodePluginToolCommands?.(),
-      ),
-    });
-    node.nodePluginTools = normalized.map((entry) => entry.descriptor);
-    replaceConnectedNodePluginTools({
-      nodeId: node.nodeId,
-      displayName: node.displayName,
-      platform: node.platform,
-      remoteIp: node.remoteIp,
-      tools: normalized,
-    });
+    publishNodeSessionPluginTools(
+      node,
+      cfg?.gateway?.nodes?.pluginTools?.enabled,
+      this.options.listRegisteredNodePluginToolCommands?.(),
+    );
     node.nodeSkills = cfg?.gateway?.nodes?.allowSkills === false ? [] : policy.skills;
     recordRemoteSkillNodeInfo(node);
     replaceRemoteNodeSkills({
@@ -435,12 +378,10 @@ export class NodeRegistry {
       displayName: node.displayName,
       skills: node.nodeSkills,
     });
+    this.mcpPolicy.refresh(node, cfg?.mcp?.apps?.enabled === true);
   }
 
   private isCommandAllowed(nodeId: string, command: string, liveConfig?: OpenClawConfig): boolean {
-    // Pending work uses the committed surface; only new dispatches check liveConfig.
-    // A speculative candidate must not revoke an existing stream. Worker commands
-    // retain their private operational owner outside this public command surface.
     if (!this.committedConfig || isPrivateNodeInvokeCommand(command)) {
       return true;
     }
@@ -452,8 +393,6 @@ export class NodeRegistry {
   }
 
   refreshRuntimePolicy(config = this.committedConfig): NodeSession[] {
-    // Plugin attachment can overlap speculative config publication. Only the
-    // committed reload owner supplies a new config; other refreshes reuse it.
     this.committedConfig = config;
     const nodes = this.listConnected();
     for (const node of nodes) {
@@ -463,12 +402,10 @@ export class NodeRegistry {
     return nodes;
   }
 
-  /** Register a websocket client as the current connection for its node id. */
   register(client: GatewayWsClient, opts: NodeSessionRegistrationOptions) {
     return this.registerSession(client, opts);
   }
 
-  /** Register a node whose events are delivered by an HTTP polling transport. */
   registerTransport(
     client: GatewayWsClient,
     opts: NodeSessionRegistrationOptions,
@@ -502,8 +439,6 @@ export class NodeRegistry {
       declaredComputerUseValue === undefined
         ? computerUse
         : parseComputerUseCapabilityDescriptor(declaredComputerUseValue);
-    // Session ceilings preserve protocol compatibility across later pairing
-    // approvals while declared* retains the durable approval surface.
     const sessionCapsCeiling = connect.sessionCapsCeiling ?? declaredCaps;
     const sessionCommandsCeiling = connect.sessionCommandsCeiling ?? declaredCommands;
     const declaredPermissions = connect.declaredPermissions ?? connect.permissions;
@@ -514,10 +449,6 @@ export class NodeRegistry {
         })
       : connect.permissions;
     connect.permissions = permissions;
-    const pathEnv = connect.pathEnv;
-    const declaredNodePluginTools: NodePluginToolDescriptor[] = [];
-    const nodePluginTools: NodePluginToolDescriptor[] = [];
-    const nodeSkills: NodeSkillDescriptor[] = [];
     const session: PairingBoundNodeSession = {
       nodeId,
       connId: client.connId,
@@ -542,16 +473,14 @@ export class NodeRegistry {
       commands,
       ...(declaredComputerUse ? { declaredComputerUse } : {}),
       ...(computerUse ? { computerUse } : {}),
-      declaredNodePluginTools,
-      nodePluginTools,
-      nodeSkills,
+      declaredNodePluginTools: [],
+      nodePluginTools: [],
+      nodeSkills: [],
       declaredPermissions,
       permissions,
-      pathEnv,
+      pathEnv: connect.pathEnv,
       connectedAtMs: Date.now(),
     };
-    // Preserve the approved declaration independently of policy, so re-enabling
-    // a command cannot invent approval or require this connection to republish.
     NODE_SESSION_POLICIES.set(session, {
       approvedCaps: (opts.approvedSurface?.caps ?? caps).filter((cap) =>
         sessionCapsCeiling.includes(cap),
@@ -562,13 +491,12 @@ export class NodeRegistry {
       skills: [],
       withheldCommands: connect.withheldCommands ?? [],
     });
+    this.mcpPolicy.retire(previousSession);
     const replacesPresence = previousSession?.lastActiveAtMs !== undefined;
     forgetNodeRunnerInventory(this, client.connId);
     this.nodesById.set(nodeId, session);
     this.nodesByConn.set(client.connId, nodeId);
     if (previousSession && previousSession.connId !== client.connId) {
-      // Install the replacement first so retiring its old invokes cannot
-      // remove the new session or publish a false offline transition.
       this.unregister(previousSession.connId);
     }
     if (
@@ -590,6 +518,7 @@ export class NodeRegistry {
     }
     this.refreshSessionPolicy(session);
     if (previousSession) {
+      this.hostStatsCheckpoints.forget(previousSession);
       this.clearDesktopAvailability(previousSession);
     }
     if (replacesPresence) {
@@ -599,18 +528,20 @@ export class NodeRegistry {
     return session;
   }
 
-  /** Unregister one connection and reject invokes tied to that connection. */
   unregister(connId: string): string | null {
     const nodeId = this.nodesByConn.get(connId);
     if (!nodeId) {
       return null;
     }
+    const node = this.nodesById.get(nodeId);
+    const unregistersCurrentNode = node?.connId === connId;
+    this.mcpPolicy.retire(unregistersCurrentNode ? node : undefined);
     this.nodesByConn.delete(connId);
     this.eventTransportsByConn.delete(connId);
     forgetNodeRunnerInventory(this, connId);
-    const node = this.nodesById.get(nodeId);
-    const unregistersCurrentNode = node?.connId === connId;
     if (unregistersCurrentNode) {
+      this.hostStatsCheckpoints.forget(node);
+      invalidateNodeCatalog(this);
       const hadPresence = node.lastActiveAtMs !== undefined;
       this.nodesById.delete(nodeId);
       this.clearDesktopAvailability(node);
@@ -620,24 +551,17 @@ export class NodeRegistry {
         this.publishActiveNodeContext();
       }
     }
-    this.invokeStreams.handleDisconnect(connId);
-    for (const [key, event] of this.authorizedSystemRunEvents) {
-      if (event.connId === connId) {
-        this.authorizedSystemRunEvents.delete(key);
-      }
-    }
+    this.disconnectSessionInvokes(connId);
     reconcileNodeRunnerAvailability(this, nodeId);
     return unregistersCurrentNode ? nodeId : null;
   }
 
-  /** List connected node sessions. */
   listConnected(): NodeSession[] {
     return this.listConnectedSessions();
   }
 
-  /** Filter connected sessions against an already-loaded pairing-state snapshot. */
   listConnectedForPairingStates(
-    currentPairingStates: ReadonlyMap<string, PairedDeviceNodeBindingSnapshot>,
+    currentPairingStates: ReadonlyMap<string, PairedDeviceNodeBinding>,
   ): NodeSession[] {
     return this.listConnectedSessions().filter((node) => {
       const current = currentPairingStates.get(node.nodeId);
@@ -645,14 +569,12 @@ export class NodeRegistry {
     });
   }
 
-  /** Reconcile connected sessions against the pairing owner's committed publication. */
   listCurrentConnectedSync(): NodeSession[] {
     const isPairingStateCurrent = this.options.isPairingStateCurrent;
     if (!isPairingStateCurrent) {
       return this.listConnected();
     }
-    const connected: NodeSession[] = [];
-    let invalidatedPresence = false;
+    const resolved: NodePairingLeaseResolution[] = [];
     for (const candidate of this.listConnectedSessions()) {
       const lease = this.capturePairingLease(candidate);
       let isCurrent: boolean;
@@ -661,24 +583,11 @@ export class NodeRegistry {
       } catch {
         continue;
       }
-      const resolution = this.settlePairingLease({
-        lease,
-        isCurrent,
-        invalidateStale: true,
-      });
-      if (resolution.status === "current") {
-        connected.push(resolution.session);
-      } else if (resolution.status === "stale") {
-        invalidatedPresence ||= resolution.presenceInvalidated;
-      }
+      resolved.push(this.settlePairingLease({ lease, isCurrent, invalidateStale: true }));
     }
-    if (invalidatedPresence) {
-      this.publishActiveNodeContext();
-    }
-    return connected;
+    return this.projectNodePairingLeaseResolutions(resolved);
   }
 
-  /** Resolve persistent pairing state before projecting connected sessions. */
   async listCurrentConnected(): Promise<NodeSession[]> {
     return await this.resolveCurrentConnectedSessions(this.listConnectedSessions());
   }
@@ -698,7 +607,13 @@ export class NodeRegistry {
         this.resolvePairingLease(this.capturePairingLease(node), { invalidateStale: true }),
       ),
     );
-    const connected: NodeSession[] = [];
+    return this.projectNodePairingLeaseResolutions(resolved);
+  }
+
+  private projectNodePairingLeaseResolutions(
+    resolved: readonly NodePairingLeaseResolution[],
+  ): PairingBoundNodeSession[] {
+    const connected: PairingBoundNodeSession[] = [];
     let invalidatedPresence = false;
     for (const result of resolved) {
       if (result.status === "current") {
@@ -720,24 +635,21 @@ export class NodeRegistry {
     if (this.nodesById.get(node.nodeId) !== node || node.client.invalidated === true) {
       return false;
     }
+    this.mcpPolicy.retire(node);
     node.client.invalidated = true;
+    this.hostStatsCheckpoints.forget(node);
+    invalidateNodeCatalog(this);
     node.client.invalidatedReason ??= reason;
     this.clearDesktopAvailability(node);
     forgetNodeRunnerInventory(this, node.connId);
     removeConnectedNodePluginTools(node.nodeId);
     removeRemoteNodeSkills(node.nodeId);
-    this.invokeStreams.handleDisconnect(node.connId);
-    for (const [key, event] of this.authorizedSystemRunEvents) {
-      if (event.connId === node.connId) {
-        this.authorizedSystemRunEvents.delete(key);
-      }
-    }
+    this.disconnectSessionInvokes(node.connId);
     reconcileNodeRunnerAvailability(this, node.nodeId);
     this.options.onPairingInvalidated?.({ nodeId: node.nodeId, connId: node.connId });
     return node.lastActiveAtMs !== undefined;
   }
 
-  /** Immediately retires one exact transport after its persisted pairing authority changes. */
   invalidateConnectionForPairingChange(connId: string, reason = "device-pairing-changed"): boolean {
     const nodeId = this.nodesByConn.get(connId);
     const node = nodeId ? this.nodesById.get(nodeId) : undefined;
@@ -751,7 +663,6 @@ export class NodeRegistry {
     return node.client.invalidated === true;
   }
 
-  /** Return a connected node session by node id. */
   get(nodeId: string): NodeSession | undefined {
     return this.getRegisteredSession(nodeId);
   }
@@ -761,7 +672,6 @@ export class NodeRegistry {
     return node?.client.invalidated === true ? undefined : node;
   }
 
-  /** Return only the session authenticated for the requested persistent pairing generation. */
   getForPairingGeneration(nodeId: string, pairingGeneration: string): NodeSession | undefined {
     return this.getRegisteredSessionForPairingGeneration(nodeId, pairingGeneration);
   }
@@ -771,12 +681,9 @@ export class NodeRegistry {
     pairingGeneration: string,
   ): PairingBoundNodeSession | undefined {
     const node = this.getRegisteredSession(nodeId);
-    // A mismatch alone does not reveal whether the session or the requesting
-    // operation is stale, so lookup must not revoke either generation.
     return node?.pairingGeneration === pairingGeneration ? node : undefined;
   }
 
-  /** Revalidates that one inbound node connection still owns its persisted pairing state. */
   async isConnectionCurrentPairingState(connId: string): Promise<boolean> {
     const nodeId = this.nodesByConn.get(connId);
     const initial = nodeId ? this.nodesById.get(nodeId) : undefined;
@@ -792,10 +699,7 @@ export class NodeRegistry {
     const resolution = await this.resolvePairingLease(this.capturePairingLease(initial), {
       invalidateStale: true,
     });
-    if (resolution.status === "stale" && resolution.presenceInvalidated) {
-      this.publishActiveNodeContext();
-    }
-    return resolution.status === "current";
+    return this.projectNodePairingLeaseResolutions([resolution]).length > 0;
   }
 
   private clearDesktopAvailability(node: NodeSession): void {
@@ -806,7 +710,6 @@ export class NodeRegistry {
     this.options.onDesktopAvailabilityChanged?.(node.nodeId);
   }
 
-  /** Records operational state without publishing activity or retaining it across connections. */
   updateDesktopAvailability(params: {
     nodeId: string;
     connId?: string;
@@ -828,7 +731,6 @@ export class NodeRegistry {
     return true;
   }
 
-  /** Stores the latest resource snapshot for the exact authenticated node connection. */
   updateHostStats(params: {
     nodeId: string;
     connId?: string;
@@ -839,12 +741,12 @@ export class NodeRegistry {
     if (!node || node.connId !== params.connId) {
       return null;
     }
-    // Resource snapshots are operator-facing; publishing active-node context would churn prompts.
     node.hostStats = { ...params.stats, updatedAtMs: params.observedAtMs ?? Date.now() };
+    invalidateNodeCatalog(this);
+    this.hostStatsCheckpoints.record(node);
     return node.hostStats;
   }
 
-  /** Updates recent input activity for the exact authenticated node connection. */
   updatePresenceActivity(params: NodePresenceActivityUpdate): NodeSession | null {
     const node = updateNodePresenceActivity(this.getRegisteredSession(params.nodeId), params);
     if (node) {
@@ -853,7 +755,6 @@ export class NodeRegistry {
     return node;
   }
 
-  /** Clears recent input activity for the exact authenticated node connection. */
   clearPresenceActivity(params: { nodeId: string; connId?: string }): boolean | null {
     const cleared = clearNodePresenceActivity(
       this.getRegisteredSession(params.nodeId),
@@ -865,56 +766,40 @@ export class NodeRegistry {
     return cleared;
   }
 
-  /** Returns the connected node with the freshest reported local input. */
   getActiveNode(
     connectedNodes: readonly NodeSession[] = this.listConnected(),
   ): NodeSession | undefined {
-    let active: NodeSession | undefined;
-    for (const node of connectedNodes) {
-      if (node.lastActiveAtMs === undefined) {
-        continue;
-      }
-      if (
-        !active ||
-        node.lastActiveAtMs > (active.lastActiveAtMs ?? 0) ||
-        (node.lastActiveAtMs === active.lastActiveAtMs &&
-          (node.presenceUpdatedAtMs ?? 0) > (active.presenceUpdatedAtMs ?? 0))
-      ) {
-        active = node;
-      }
-    }
-    return active;
+    return selectActiveNode(connectedNodes);
   }
 
   private publishActiveNodeContext(): void {
-    const active = this.getActiveNode(this.listConnectedSessions()) as
-      | PairingBoundNodeSession
-      | undefined;
-    const lease = active ? this.capturePairingLease(active) : undefined;
-    setActiveNodeContext(
-      active
-        ? {
-            nodeId: active.nodeId,
-            ...(active.pairingGeneration ? { pairingGeneration: active.pairingGeneration } : {}),
-          }
-        : null,
-      lease
-        ? {
-            prepare: () => this.getCurrentConnected(lease.nodeId),
-            isCurrent: () => {
-              if (!this.currentSessionForLease(lease)) {
-                return false;
-              }
-              return this.options.isPairingStateCurrent
-                ? this.options.isPairingStateCurrent(lease.nodeId, lease.binding)
-                : true;
-            },
-          }
-        : undefined,
+    invalidateNodeCatalog(this);
+    const selected = selectActiveNodesByProfile(this.listConnectedSessions());
+    setActiveNodeContexts(
+      [...selected].map(([profileId, active]) => {
+        const lease = this.capturePairingLease(active);
+        const authenticatedProfileId = active.client.authenticatedUserProfile?.profileId;
+        return {
+          nodeId: active.nodeId,
+          profileId,
+          pairingGeneration: active.pairingGeneration,
+          prepare: () => this.getCurrentConnected(lease.nodeId),
+          isCurrent: () => {
+            if (
+              !this.currentSessionForLease(lease) ||
+              active.client.authenticatedUserProfile?.profileId !== authenticatedProfileId
+            ) {
+              return false;
+            }
+            return this.options.isPairingStateCurrent
+              ? this.options.isPairingStateCurrent(lease.nodeId, lease.binding)
+              : true;
+          },
+        };
+      }),
     );
   }
 
-  /** Probe websocket liveness with ping/pong when the socket supports it. */
   async checkConnectivity(nodeId: string, timeoutMs = 2_000): Promise<NodeConnectivityResult> {
     const node = this.getRegisteredSession(nodeId);
     if (!node) {
@@ -923,7 +808,6 @@ export class NodeRegistry {
         error: { code: "NOT_CONNECTED", message: "node not connected" },
       };
     }
-    // A successful old transport must never certify a replacement node.
     const currentConnectionResult = (result: NodeConnectivityResult): NodeConnectivityResult =>
       this.nodesById.get(nodeId) === node && node.client.invalidated !== true
         ? result
@@ -931,7 +815,7 @@ export class NodeRegistry {
             ok: false,
             error: {
               code: "NOT_CONNECTED",
-              message: "node connection changed during connectivity probe",
+              message: "node connection changed during connectivity check",
             },
           };
     const eventTransport = this.eventTransportsByConn.get(node.connId);
@@ -942,7 +826,7 @@ export class NodeRegistry {
       return currentConnectionResult(result);
     }
     const socket = node.client.webSocket;
-    if (!this.isNodeWebSocketOpen(node)) {
+    if (node.client.socket.readyState !== WEBSOCKET_OPEN_READY_STATE) {
       return {
         ok: false,
         error: { code: "NOT_CONNECTED", message: "node socket not open" },
@@ -970,28 +854,15 @@ export class NodeRegistry {
         resolve(currentConnectionResult(result));
       };
       const onPong = () => finish({ ok: true });
-      const onClose = () =>
-        finish({
-          ok: false,
-          error: { code: "NOT_CONNECTED", message: "node socket closed during connectivity probe" },
-        });
+      const fail = (code: string, message: string) =>
+        finish({ ok: false, error: { code, message } });
+      const onClose = () => fail("NOT_CONNECTED", "node socket closed during connectivity check");
       const onError = (err: unknown) =>
-        finish({
-          ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            message:
-              err instanceof Error ? err.message : "node socket error during connectivity probe",
-          },
-        });
-      const timer = setTimeout(
-        () =>
-          finish({
-            ok: false,
-            error: { code: "TIMEOUT", message: "node connectivity probe timed out" },
-          }),
-        timeout,
-      );
+        fail(
+          "UNAVAILABLE",
+          err instanceof Error ? err.message : "node socket error during connectivity check",
+        );
+      const timer = setTimeout(() => fail("TIMEOUT", "node connectivity check timed out"), timeout);
 
       socket.once("pong", onPong);
       socket.once("close", onClose);
@@ -999,20 +870,11 @@ export class NodeRegistry {
       try {
         socket.ping(undefined, false, (err?: Error) => {
           if (err) {
-            finish({
-              ok: false,
-              error: { code: "UNAVAILABLE", message: err.message },
-            });
+            fail("UNAVAILABLE", err.message);
           }
         });
       } catch (err) {
-        finish({
-          ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            message: err instanceof Error ? err.message : "node ping failed",
-          },
-        });
+        fail("UNAVAILABLE", err instanceof Error ? err.message : "node ping failed");
       }
     });
   }
@@ -1022,8 +884,8 @@ export class NodeRegistry {
     connId: string | undefined,
     tools: readonly NodePluginToolDescriptor[],
   ): NodeSession | null {
-    const node = this.nodesById.get(nodeId);
-    if (!node || node.connId !== connId || node.client.invalidated === true) {
+    const node = this.getRegisteredSession(nodeId);
+    if (!node || node.connId !== connId) {
       return null;
     }
     node.declaredNodePluginTools = [...tools];
@@ -1036,8 +898,8 @@ export class NodeRegistry {
     connId: string | undefined,
     skills: readonly NodeSkillDescriptor[],
   ): NodeSession | null {
-    const node = this.nodesById.get(nodeId);
-    if (!node || node.connId !== connId || node.client.invalidated === true) {
+    const node = this.getRegisteredSession(nodeId);
+    if (!node || node.connId !== connId) {
       return null;
     }
     expectDefined(NODE_SESSION_POLICIES.get(node), "registered node policy missing").skills =
@@ -1062,10 +924,9 @@ export class NodeRegistry {
       nextPairingGeneration: string;
     },
   ): NodeSession | null {
-    const node = this.nodesById.get(nodeId);
+    const node = this.getRegisteredSession(nodeId);
     if (
       !node ||
-      node.client.invalidated === true ||
       (generationTransition !== undefined &&
         (node.connId !== generationTransition.expectedConnId ||
           node.pairingIdentity !== generationTransition.expectedPairingIdentity ||
@@ -1074,7 +935,6 @@ export class NodeRegistry {
       return null;
     }
 
-    // Runtime approvals can only narrow capabilities/commands/permissions declared at connect.
     const policy = expectDefined(NODE_SESSION_POLICIES.get(node), "registered node policy missing");
     const sessionCommandsCeiling = new Set(node.sessionCommandsCeiling ?? node.declaredCommands);
     policy.approvedCommands = surface.commands.filter((command) =>
@@ -1087,8 +947,6 @@ export class NodeRegistry {
         sessionCapsCeiling.has(capability),
       );
     }
-    this.refreshSessionPolicy(node);
-
     if ("permissions" in surface) {
       node.permissions =
         surface.permissions === undefined
@@ -1106,11 +964,16 @@ export class NodeRegistry {
       }
     }
 
+    const previousPairingGeneration = node.pairingGeneration;
     if (generationTransition) {
-      const previousPairingGeneration = node.pairingGeneration;
+      this.hostStatsCheckpoints.forget(node);
+      node.hostStats = undefined;
       node.pairingGeneration = generationTransition.nextPairingGeneration;
-      // Runner declarations are pairing-generation facts. Retire the old
-      // declaration so the live process must publish for its promoted generation.
+      this.mcpPolicy.retire(node);
+    }
+    this.refreshSessionPolicy(node);
+
+    if (generationTransition) {
       settleNodeRegistryPairingGenerationChange({
         registry: this,
         nodeId,
@@ -1126,8 +989,6 @@ export class NodeRegistry {
           preserveSessionState: true,
         });
       }
-      // Active-node leases capture the pairing generation, so a promoted live
-      // session must republish its lease even when its presence is unchanged.
       this.publishActiveNodeContext();
     }
 
@@ -1138,19 +999,16 @@ export class NodeRegistry {
     return await invokePublicNodeRegistry(this, params);
   }
 
-  /** Internal cleanup retains its owner through replies without admitting new root work. */
   invokeLifecycle(
     params: NodeInvokeParams & { isDispatchAuthorized: () => boolean },
   ): Promise<NodeInvokeResult> {
     return invokeLifecycleNodeRegistry(this, params);
   }
 
-  /** Send one ordered input frame to a pending streaming invoke. */
   sendInvokeInput(invokeId: string, payload: unknown): void {
     this.invokeStreams.sendInput(invokeId, payload);
   }
 
-  /** Synchronous effect fence for callbacks retained across awaited host work. */
   isInvokeCurrent(invokeId: string, nodeId: string, connId: string): boolean {
     return this.invokeStreams.isPending(invokeId, nodeId, connId);
   }
@@ -1159,7 +1017,6 @@ export class NodeRegistry {
     return this.invokeStreams.handleProgress(params);
   }
 
-  /** Continues only the exact live owner of a pending node invocation. */
   runPendingInvokeContinuation<T>(params: {
     invokeId: string;
     nodeId: string;
@@ -1169,7 +1026,6 @@ export class NodeRegistry {
     return this.invokeStreams.runPendingContinuation(params);
   }
 
-  /** Authorize an inbound system.run event against a recently issued node invoke. */
   authorizeSystemRunEvent(params: {
     nodeId: string;
     connId?: string;
@@ -1177,145 +1033,18 @@ export class NodeRegistry {
     sessionKey: string;
     terminal: boolean;
   }): boolean {
-    if (!params.connId || !params.sessionKey) {
-      return false;
-    }
-    const connId = params.connId;
-    this.pruneAuthorizedSystemRunEvents();
-    let match: { key: string; event: AuthorizedSystemRunEvent } | null;
-    if (params.runId) {
-      match = this.matchAuthorizedSystemRunEvent({
-        nodeId: params.nodeId,
-        connId,
-        runId: params.runId,
-        sessionKey: params.sessionKey,
-      });
-      if (!match && this.allowsLegacyMacRunIdFallback({ nodeId: params.nodeId, connId })) {
-        match = this.matchSingleAuthorizedSystemRunEvent({
-          nodeId: params.nodeId,
-          connId,
-          sessionKey: params.sessionKey,
-        });
-      }
-    } else {
-      if (!this.allowsLegacyMacRunIdFallback({ nodeId: params.nodeId, connId })) {
-        return false;
-      }
-      match = this.matchSingleAuthorizedSystemRunEvent({
-        nodeId: params.nodeId,
-        connId,
-        sessionKey: params.sessionKey,
-      });
-    }
-    if (!match) {
-      return false;
-    }
-    if (params.terminal) {
-      this.authorizedSystemRunEvents.delete(match.key);
-    }
-    return true;
+    const authorized = this.authorizeSystemRunEventWithState(params);
+    authorized?.release?.();
+    return authorized !== null;
   }
 
-  private rememberAuthorizedSystemRunEvent(
-    event: Omit<AuthorizedSystemRunEvent, "expiresAtMs">,
-  ): void {
-    this.pruneAuthorizedSystemRunEvents();
-    const authorized: AuthorizedSystemRunEvent = {
-      ...event,
-      expiresAtMs: this.authorizedSystemRunEventExpiresAt(event.timeoutMs),
-    };
-    this.authorizedSystemRunEvents.set(this.authorizedSystemRunEventKey(authorized), authorized);
+  authorizeSystemRunEventWithState(params: Parameters<NodeSystemRunEvents["authorize"]>[0]) {
+    return this.systemRunEvents.authorize(params);
   }
 
-  private forgetAuthorizedSystemRunEvent(
-    event: Omit<AuthorizedSystemRunEvent, "expiresAtMs">,
-  ): void {
-    this.authorizedSystemRunEvents.delete(this.authorizedSystemRunEventKey(event));
-  }
-
-  private authorizedSystemRunEventExpiresAt(timeoutMs: number | null | undefined): number | null {
-    if (typeof timeoutMs !== "number") {
-      return null;
-    }
-    const durationMs = addTimerTimeoutGraceMs(timeoutMs, AUTHORIZED_SYSTEM_RUN_EVENT_GRACE_MS);
-    return resolveExpiresAtMsFromDurationMs(durationMs) ?? 0;
-  }
-
-  private matchAuthorizedSystemRunEvent(params: {
-    nodeId: string;
-    connId: string;
-    runId: string;
-    sessionKey: string;
-  }): { key: string; event: AuthorizedSystemRunEvent } | null {
-    for (const [key, event] of this.authorizedSystemRunEvents) {
-      if (
-        event.nodeId === params.nodeId &&
-        event.connId === params.connId &&
-        event.runId === params.runId &&
-        this.authorizedSystemRunSessionMatches(event, params.sessionKey)
-      ) {
-        return { key, event };
-      }
-    }
-    return null;
-  }
-
-  private matchSingleAuthorizedSystemRunEvent(params: {
-    nodeId: string;
-    connId: string;
-    sessionKey: string;
-  }): { key: string; event: AuthorizedSystemRunEvent } | null {
-    let match: { key: string; event: AuthorizedSystemRunEvent } | null = null;
-    for (const [key, event] of this.authorizedSystemRunEvents) {
-      if (
-        event.nodeId !== params.nodeId ||
-        event.connId !== params.connId ||
-        !this.authorizedSystemRunSessionMatches(event, params.sessionKey)
-      ) {
-        continue;
-      }
-      if (match) {
-        return null;
-      }
-      match = { key, event };
-    }
-    return match;
-  }
-
-  private authorizedSystemRunSessionMatches(
-    event: AuthorizedSystemRunEvent,
-    sessionKey: string,
-  ): boolean {
-    return !event.sessionKey || event.sessionKey === sessionKey;
-  }
-
-  private allowsLegacyMacRunIdFallback(params: { nodeId: string; connId: string }): boolean {
-    const node = this.nodesById.get(params.nodeId);
-    return (
-      node?.connId === params.connId &&
-      node.clientId === "openclaw-macos" &&
-      node.platform === "darwin"
-    );
-  }
-
-  private pruneAuthorizedSystemRunEvents(now = Date.now()): void {
-    for (const [key, event] of this.authorizedSystemRunEvents) {
-      if (
-        event.expiresAtMs !== null &&
-        !isFutureDateTimestampMs(event.expiresAtMs, { nowMs: now })
-      ) {
-        this.authorizedSystemRunEvents.delete(key);
-      }
-    }
-  }
-
-  private authorizedSystemRunEventKey(params: {
-    nodeId: string;
-    connId: string;
-    runId: string;
-    sessionKey?: string;
-  }): string {
-    return `${params.nodeId}\0${params.connId}\0${params.sessionKey ?? ""}\0${params.runId}`;
+  private disconnectSessionInvokes(connId: string): void {
+    this.invokeStreams.handleDisconnect(connId);
+    this.systemRunEvents.disconnect(connId);
   }
 
   handleInvokeResult(params: NodeInvokeResultParams): boolean {
@@ -1342,7 +1071,6 @@ export class NodeRegistry {
     return this.observeEventSend(node, event, this.sendEventRawInternal(node, event, payloadJSON));
   }
 
-  /** Sends command-free events only to the exact authenticated pairing connection. */
   async sendEventForPairingIdentity(params: {
     nodeId: string;
     connId: string;
@@ -1363,63 +1091,49 @@ export class NodeRegistry {
     const resolution = await this.resolvePairingLease(this.capturePairingLease(initial), {
       invalidateStale: true,
     });
-    if (resolution.status !== "current") {
-      if (resolution.status === "stale" && resolution.presenceInvalidated) {
-        this.publishActiveNodeContext();
-      }
-      return false;
-    }
-    return this.sendEventToSession(resolution.session, params.event, params.payload);
+    const [node] = this.projectNodePairingLeaseResolutions([resolution]);
+    return node ? this.sendEventToSession(node, params.event, params.payload) : false;
   }
 
-  /** Sends only to a session that still owns the requested persistent pairing generation. */
   async sendEventRawForPairingGeneration(
     nodeId: string,
     pairingGeneration: string,
     event: string,
     payloadJSON?: SerializedEventPayload | null,
+    preparePayload?: NodeEventPayloadPreparation,
   ): Promise<boolean> {
-    const previous = this.pairingGenerationEventChains.get(nodeId) ?? Promise.resolve();
-    const send = previous.then(() =>
-      this.sendEventRawForPairingGenerationNow(nodeId, pairingGeneration, event, payloadJSON),
-    );
-    const tail = send.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.pairingGenerationEventChains.set(nodeId, tail);
-    try {
-      return await send;
-    } finally {
-      if (this.pairingGenerationEventChains.get(nodeId) === tail) {
-        this.pairingGenerationEventChains.delete(nodeId);
-      }
-    }
-  }
-
-  private async sendEventRawForPairingGenerationNow(
-    nodeId: string,
-    pairingGeneration: string,
-    event: string,
-    payloadJSON?: SerializedEventPayload | null,
-  ): Promise<boolean> {
-    let node = this.getRegisteredSessionForPairingGeneration(nodeId, pairingGeneration);
-    if (!node) {
-      return false;
-    }
-    if (this.options.resolveCurrentPairingState) {
-      const resolution = await this.resolvePairingLease(this.capturePairingLease(node), {
-        invalidateStale: true,
-      });
-      if (resolution.status !== "current") {
-        if (resolution.status === "stale" && resolution.presenceInvalidated) {
-          this.publishActiveNodeContext();
+    return await enqueueKeyedTask({
+      tails: this.pairingGenerationEventChains,
+      key: nodeId,
+      task: async () => {
+        let node = this.getRegisteredSessionForPairingGeneration(nodeId, pairingGeneration);
+        if (!node) {
+          return false;
         }
-        return false;
-      }
-      node = resolution.session;
-    }
-    return this.observeEventSend(node, event, this.sendEventRawInternal(node, event, payloadJSON));
+        if (this.options.resolveCurrentPairingState) {
+          const resolution = await this.resolvePairingLease(this.capturePairingLease(node), {
+            invalidateStale: true,
+          });
+          node = this.projectNodePairingLeaseResolutions([resolution])[0];
+          if (!node) {
+            return false;
+          }
+        }
+        const prepared = preparePayload?.(node.connId);
+        if (preparePayload && !prepared) {
+          return false;
+        }
+        const sent = this.observeEventSend(
+          node,
+          event,
+          this.sendEventRawInternal(node, event, prepared ? prepared.payloadJSON : payloadJSON),
+        );
+        if (sent && this.nodesById.get(nodeId) === node) {
+          prepared?.onSent?.();
+        }
+        return sent;
+      },
+    });
   }
 
   private sendEventInternal(node: NodeSession, event: string, payload: unknown): boolean {
@@ -1433,18 +1147,35 @@ export class NodeRegistry {
     if (eventTransport) {
       return eventTransport.send(event, payload);
     }
-    if (!this.isNodeWebSocketOpen(node)) {
-      return false;
-    }
-    if (this.rejectSlowNodeSocket(node)) {
-      return false;
-    }
-    try {
-      node.client.socket.send(serializeNodeEvent(event, payload));
-      return true;
-    } catch {
-      return false;
-    }
+    const launch =
+      event === "node.invoke.request" &&
+      isRecord(payload) &&
+      payload.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND
+        ? payload
+        : undefined;
+    const observeWrite = launch
+      ? createWorkerFrameWriteObserver(node.client.socket, log, "Worker launch phase", {
+          invokeId: launch.id,
+          launchId: launch.idempotencyKey,
+        })
+      : undefined;
+    return sendNodeWebSocketEvent(
+      node.client.socket,
+      event,
+      () => {
+        const frame = serializeNodeEvent(event, payload);
+        if (launch && log.isEnabled("debug")) {
+          log.debug("Worker launch phase", {
+            phase: "frame-send",
+            invokeId: launch.id,
+            launchId: launch.idempotencyKey,
+            frameBytes: Buffer.byteLength(frame, "utf8"),
+          });
+        }
+        return frame;
+      },
+      observeWrite,
+    );
   }
 
   private sendEventRawInternal(
@@ -1469,21 +1200,10 @@ export class NodeRegistry {
     if (eventTransport) {
       return eventTransport.sendRaw(event, payloadJSON);
     }
-    if (!this.isNodeWebSocketOpen(node)) {
-      return false;
-    }
-    if (this.rejectSlowNodeSocket(node)) {
-      return false;
-    }
-    try {
+    return sendNodeWebSocketEvent(node.client.socket, event, () => {
       const payloadFragment = payloadJSON ? `,"payload":${payloadJSON.json}` : "";
-      node.client.socket.send(
-        `{"type":"event","event":${JSON.stringify(event)}${payloadFragment}}`,
-      );
-      return true;
-    } catch {
-      return false;
-    }
+      return `{"type":"event","event":${JSON.stringify(event)}${payloadFragment}}`;
+    });
   }
 
   private sendEventToSession(node: NodeSession, event: string, payload: unknown): boolean {
@@ -1502,27 +1222,4 @@ export class NodeRegistry {
     }
     return sent;
   }
-
-  private isNodeWebSocketOpen(node: NodeSession): boolean {
-    // ws.send() does not throw after entering CLOSING; it only accounts the
-    // unsent bytes. Keep the synchronous send-admission result truthful.
-    return node.client.socket.readyState === WEBSOCKET_OPEN_READY_STATE;
-  }
-
-  private rejectSlowNodeSocket(node: NodeSession): boolean {
-    const socket = node.client.socket;
-    if (!(socket.bufferedAmount > MAX_BUFFERED_BYTES)) {
-      return false;
-    }
-    logRejectedLargePayload({
-      surface: "gateway.ws.outbound_buffer",
-      bytes: socket.bufferedAmount,
-      limitBytes: MAX_BUFFERED_BYTES,
-      reason: "ws_send_buffer_close",
-    });
-    closeGatewayTransportWithGrace(socket, SLOW_CONSUMER_CLOSE_CODE, "slow consumer");
-    return true;
-  }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,4 +1,5 @@
-import type { ReactiveController, ReactiveControllerHost } from "lit";
+import { composerInputElement } from "../lib/composer-input.ts";
+import type { LobsterComposerElements } from "./lobster-pet-contract.ts";
 
 export type LobsterSceneLane = { start: number; end: number; y: number };
 export type LobsterSceneTravel = {
@@ -22,12 +23,11 @@ export type LobsterSceneMove = {
 export type LobsterComposerScene = {
   top: LobsterSceneLane | null;
   floor: LobsterSceneLane | null;
-  // A clear column through the empty editor, to the right of its placeholder.
   passage: readonly [number, number] | null;
 };
 type Box = Pick<DOMRectReadOnly, "left" | "right" | "top" | "bottom" | "width" | "height">;
-const CLEARANCE = 38; // Elder/mighty claws, body sway, and a small safety margin.
-const HEADROOM = 88; // Includes top-lane hops and balloon entrances.
+const CLEARANCE = 38;
+const HEADROOM = 88;
 
 function widestGap(start: number, end: number, obstacles: readonly Box[], padding: number) {
   let cursor = start;
@@ -45,8 +45,6 @@ function widestGap(start: number, end: number, obstacles: readonly Box[], paddin
   return best;
 }
 
-// Coordinates are relative to the input's padding edge. A narrow/mobile footer
-// gets no floor rather than a guessed strip across its controls.
 function resolveLobsterComposerScene(args: {
   composer: Box;
   footer: Box | null;
@@ -77,7 +75,6 @@ function resolveLobsterComposerScene(args: {
     return { ...empty, top };
   }
   const floorY = Math.min(composer.bottom - 8, footer.bottom - 5);
-  // Protect actual input text, including multiline placeholder/editor layouts.
   if (floorY - 48 < (editor?.bottom ?? composer.top)) {
     return { ...empty, top };
   }
@@ -114,22 +111,20 @@ export function lobsterLanePoint(lane: LobsterSceneLane | null, pct: number) {
   return { x: lane ? lane.start + ((lane.end - lane.start) * pct) / 100 : 0, y: lane?.y ?? 0 };
 }
 
-// Geometry has one lifecycle owner. Observers never watch pet mutations, and
-// queued measurements cannot revive a detached host or reroll a visit.
-export class LobsterComposerGeometry implements ReactiveController {
+export class LobsterComposerGeometry {
   scene: LobsterComposerScene = { top: null, floor: null, passage: null };
   private resize: ResizeObserver | null = null;
   private mutation: MutationObserver | null = null;
   private active = false;
-  private queued = false;
+  private frame: number | null = null;
   private observed: Element[] = [];
 
   constructor(
-    private readonly host: ReactiveControllerHost & HTMLElement,
+    private readonly host: HTMLElement,
+    private readonly elements: () => LobsterComposerElements | null,
     private readonly twins: () => boolean,
-  ) {
-    host.addController(this);
-  }
+    private readonly notify: () => void,
+  ) {}
 
   planWalk(anchor: "top" | "floor", spotPct: number, roll: number): LobsterSceneMove | null {
     const lane = this.scene[anchor];
@@ -137,7 +132,6 @@ export class LobsterComposerGeometry implements ReactiveController {
       return null;
     }
     let target = Math.round(roll * 100);
-    // A same-spot walk reads as a glitch; use the farther edge instead.
     if (Math.abs(target - spotPct) < 4) {
       target = spotPct > 50 ? 0 : 100;
     }
@@ -161,7 +155,6 @@ export class LobsterComposerGeometry implements ReactiveController {
     }
     const from = lobsterLanePoint(lane, spotPct);
     const middle = (passage[0] + passage[1]) / 2;
-    // Walk to the clear column before hopping, rather than cutting through text.
     if (from.x < passage[0] || from.x > passage[1]) {
       return {
         anchor,
@@ -184,20 +177,21 @@ export class LobsterComposerGeometry implements ReactiveController {
     };
   }
 
-  hostConnected() {
+  connect() {
     this.active = true;
-    if (typeof ResizeObserver !== "undefined") {
-      this.resize = new ResizeObserver(this.scheduleMeasure);
-    } else {
-      window.addEventListener("resize", this.scheduleMeasure);
-    }
-    const composer = this.host.parentElement;
-    const root = composer?.closest(".new-session-page__draft") ?? composer;
+    this.resize = new ResizeObserver(() => this.measure());
+    const root = this.elements()?.root;
     if (root) {
       this.mutation = new MutationObserver((records) => {
         if (
           records.some(
-            (record) => record.target !== this.host && !this.host.contains(record.target),
+            (record) =>
+              record.target.isConnected &&
+              record.target !== this.host &&
+              !this.host.contains(record.target) &&
+              !(
+                record.target instanceof Element ? record.target : record.target.parentElement
+              )?.closest("[popover]"),
           )
         ) {
           this.scheduleMeasure();
@@ -213,54 +207,40 @@ export class LobsterComposerGeometry implements ReactiveController {
     this.scheduleMeasure();
   }
 
-  hostDisconnected() {
+  dispose() {
     this.active = false;
+    if (this.frame !== null) {
+      cancelAnimationFrame(this.frame);
+      this.frame = null;
+    }
     this.resize?.disconnect();
     this.resize = null;
     this.mutation?.disconnect();
     this.mutation = null;
     this.observed = [];
-    window.removeEventListener("resize", this.scheduleMeasure);
   }
 
   readonly scheduleMeasure = () => {
-    if (!this.active || this.queued) {
+    if (!this.active || this.frame !== null) {
       return;
     }
-    this.queued = true;
-    queueMicrotask(() => {
-      this.queued = false;
-      if (this.active && this.host.isConnected) {
-        this.measure();
-      }
-    });
+    this.frame = requestAnimationFrame(() => this.measure());
   };
 
   private measure() {
-    const composer = this.host.parentElement;
-    if (!composer?.matches(".agent-chat__input")) {
+    if (this.frame !== null) {
+      cancelAnimationFrame(this.frame);
+      this.frame = null;
+    }
+    if (!this.active || !this.host.isConnected) {
       return;
     }
-    const footer = composer.querySelector(".agent-chat__composer-footer");
-    const editor = composer.querySelector("textarea");
-    const controls = Array.from(
-      footer?.querySelectorAll(
-        ".agent-chat__composer-lead, .chat-composer-model-control, .agent-chat__composer-actions, button, wa-button, [role=button]",
-      ) ?? [],
-    );
-    const root = composer.closest(".new-session-page__draft");
-    const obstacles = Array.from(
-      root?.querySelectorAll(
-        ".new-session-page__triggers > *, .new-session-page__incognito-notice--visible",
-      ) ?? [],
-    );
-    const observed = [
-      composer,
-      ...controls,
-      ...obstacles,
-      ...(footer ? [footer] : []),
-      ...(editor ? [editor] : []),
-    ];
+    const elements = this.elements();
+    if (!elements) {
+      return;
+    }
+    const { composer, footer, editor, controls, obstacles } = elements;
+    const observed = [composer, ...controls, ...obstacles, footer, editor];
     if (
       observed.length !== this.observed.length ||
       observed.some((node, index) => node !== this.observed[index])
@@ -271,30 +251,27 @@ export class LobsterComposerGeometry implements ReactiveController {
       }
       this.observed = observed;
     }
-    const editorBox = editor?.getBoundingClientRect() ?? null;
-    let placeholderRight = editorBox?.left ?? 0;
-    if (editor && editorBox) {
-      const style = getComputedStyle(editor);
-      // The aria-label holds the complete placeholder while its visible text
-      // types in. Measure that full string so a route cannot overtake it.
-      const label = editor.getAttribute("aria-label") ?? editor.placeholder;
-      const fontSize = Number.parseFloat(style.fontSize) || 16;
-      let textWidth = label.length * fontSize * 0.65;
-      if (typeof CanvasRenderingContext2D !== "undefined") {
-        const context = document.createElement("canvas").getContext("2d");
-        if (context) {
-          context.font = style.font;
-          textWidth = context.measureText(label).width;
-        }
+    const editorSurface = composerInputElement(editor);
+    const editorBox = editorSurface.getBoundingClientRect();
+    let placeholderRight = editorBox.left;
+    const style = getComputedStyle(editorSurface);
+    const label = editor.getAttribute("aria-label") ?? editor.placeholder;
+    const fontSize = Number.parseFloat(style.fontSize) || 16;
+    let textWidth = label.length * fontSize * 0.65;
+    if (typeof CanvasRenderingContext2D !== "undefined") {
+      const context = document.createElement("canvas").getContext("2d");
+      if (context) {
+        context.font = style.font;
+        textWidth = context.measureText(label).width;
       }
-      placeholderRight += Math.min(
-        editorBox.width,
-        textWidth + (Number.parseFloat(style.paddingLeft) || 0),
-      );
     }
+    placeholderRight += Math.min(
+      editorBox.width,
+      textWidth + (Number.parseFloat(style.paddingLeft) || 0),
+    );
     const next = resolveLobsterComposerScene({
       composer: composer.getBoundingClientRect(),
-      footer: footer?.getBoundingClientRect() ?? null,
+      footer: footer.getBoundingClientRect(),
       controls: controls.map((node) => node.getBoundingClientRect()),
       topObstacles: obstacles.map((node) => node.getBoundingClientRect()),
       editor: editorBox,
@@ -304,7 +281,7 @@ export class LobsterComposerGeometry implements ReactiveController {
     this.host.toggleAttribute("data-scene-ready", next.top !== null);
     if (JSON.stringify(next) !== JSON.stringify(this.scene)) {
       this.scene = next;
-      this.host.requestUpdate();
+      this.notify();
     }
   }
 }

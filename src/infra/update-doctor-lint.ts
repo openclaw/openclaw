@@ -7,7 +7,6 @@ import {
   type UpdateDoctorLintFinding,
 } from "./update-doctor-lint-schema.js";
 import { normalizeUpdateFailureFacts } from "./update-failure-facts.js";
-import type { UpdateStepResult } from "./update-runner-types.js";
 
 export const UPDATE_DOCTOR_DISPOSAL_WARNING_PREFIX = "[warning] Doctor disposal";
 
@@ -34,6 +33,7 @@ function normalizeFinding(
     ["fixHint", 500],
     ["severity", 16],
     ["path", 128],
+    ["target", 160],
     ["requirement", 200],
   ] as const) {
     const value = safe[key];
@@ -75,7 +75,6 @@ export function parseUpdateDoctorLintReport(stdout: string, env: NodeJS.ProcessE
   if (result.ok && result.findings.length) {
     throw new Error("Updated Doctor returned findings with a successful readiness result.");
   }
-  // Published 2026.9.5 candidates predate update-specific policy classification.
   const policy = result.findings.filter(
     (finding) => finding.checkId === "core/doctor/security" && finding.severity === "error",
   );
@@ -106,46 +105,4 @@ export function parseUpdateDoctorLintReport(stdout: string, env: NodeJS.ProcessE
       env,
     ),
   };
-}
-
-export function applyUpdateDoctorLintReport(
-  step: UpdateStepResult,
-  stdout: string,
-  code: number | null,
-  env: NodeJS.ProcessEnv,
-) {
-  if (code === 0 && step.outputLimitExceeded) {
-    throw new Error("Update health check output exceeded the inspection limit");
-  }
-  let report: ReturnType<typeof parseUpdateDoctorLintReport> | undefined;
-  if (!step.outputLimitExceeded) {
-    try {
-      report = parseUpdateDoctorLintReport(stdout, env);
-    } catch (error) {
-      if (code === 0) {
-        throw error;
-      }
-      // Failed children can exit before emitting JSON; the caller retains stderr.
-    }
-  }
-  if (
-    code === 1 &&
-    step.termination === "exit" &&
-    !step.signal &&
-    !step.killed &&
-    report?.advisoryOnly
-  ) {
-    step.advisory = {
-      kind: "recoverable-maintenance",
-      message: "Doctor security policy findings are advisory during updates.",
-    };
-  }
-  step.doctorLintFindings = report?.doctorLintFindings ?? [];
-  const warnings = step.doctorLintFindings
-    .filter((finding) => finding.severity === "warning")
-    .map((finding) => formatUpdateDoctorLintFinding(finding, env));
-  if (warnings.length) {
-    step.warnings = warnings;
-  }
-  return report;
 }

@@ -5,6 +5,7 @@ import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
 import type { ExternalizedBundledPluginBridge } from "./externalized-bundled-plugins.js";
 import {
   attachPluginInstallOwnerMigrations,
+  copyPluginInstallTransactionRequest,
   resolvePluginInstallOwnerMigrations,
 } from "./install-transaction.js";
 import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
@@ -22,6 +23,7 @@ import {
 import { resolveOfficialPluginCohortNpmSpecs } from "./plugin-version-drift.js";
 import type { PluginChannelSyncResult } from "./update-channel.js";
 import {
+  createOperatorManagedPluginUpdateOutcome,
   isPluginInstallRecordUpdateSource,
   type PluginUpdateIntegrityDriftParams,
   type PluginUpdateLogger,
@@ -41,7 +43,6 @@ export type PluginCohortConvergenceResult = {
   remainingMissingPayloads: MissingPluginInstallPayload[];
 };
 
-/** Aligns managed plugin install sources and official packages with one core release cohort. */
 export async function convergePluginReleaseCohort(params: {
   config: OpenClawConfig;
   channel: UpdateChannel;
@@ -68,16 +69,17 @@ async function convergePluginReleaseCohortWithLease(
 ): Promise<PluginCohortConvergenceResult> {
   const operatorManaged: PluginUpdateOutcome[] = [];
   const operatorManagedIds = new Set<string>();
-  // Resolve explicit source selection before channel sync can replace its shadowed record.
-  if (params.config.plugins?.load?.paths?.length) {
-    const index = withPluginCache(createPluginCache(), () =>
+  const loadFreshIndex = (config: OpenClawConfig) =>
+    withPluginCache(createPluginCache(), () =>
       loadInstalledPluginIndex({
-        config: params.config,
-        installRecords: params.config.plugins?.installs ?? {},
+        config,
+        installRecords: config.plugins?.installs ?? {},
         workspaceDir: params.workspaceDir,
         env: params.env,
       }),
     );
+  if (params.config.plugins?.load?.paths?.length) {
+    const index = loadFreshIndex(params.config);
     const resolver = createInstalledPluginOwnershipResolver(index, params.env);
     for (const plugin of index.plugins) {
       if (plugin.origin !== "config") {
@@ -90,44 +92,32 @@ async function convergePluginReleaseCohortWithLease(
       if (resolved.value.kind !== "operator-managed") {
         continue;
       }
-      const { source, rootDir, shadowedInstallOwner, shadowedInstallRecord } = resolved.value;
+      const { shadowedInstallOwner } = resolved.value;
       operatorManagedIds.add(plugin.pluginId);
       if (shadowedInstallOwner) {
         operatorManagedIds.add(shadowedInstallOwner);
       }
-      const shadowed = shadowedInstallRecord
-        ? ` It shadows the ${shadowedInstallRecord.source} install ${shadowedInstallRecord.spec ?? plugin.pluginId}${shadowedInstallRecord.installPath ? ` at ${shadowedInstallRecord.installPath}` : ""}.`
-        : "";
-      const guidance = `This copy was not updated; verify it against ${params.coreVersion ?? "the updated OpenClaw version"} or remove it from plugins.load.paths.`;
-      const message = `Plugin "${plugin.pluginId}" is operator-managed by plugins.load.paths. ${guidance} Source: ${rootDir}.${shadowed}`;
-      operatorManaged.push({
-        pluginId: plugin.pluginId,
-        status: "skipped",
-        code: "plugin-operator-managed",
-        source,
-        rootDir,
-        shadowedInstallOwner,
-        shadowedInstallRecord,
-        message,
-        guidance: [guidance],
-      });
-      params.logger?.warn?.(message);
+      const outcome = createOperatorManagedPluginUpdateOutcome(resolved.value, params.coreVersion);
+      operatorManaged.push(outcome);
+      params.logger?.warn?.(outcome.message);
     }
   }
-  const sync = await syncPluginsForUpdateChannel({
-    config: params.config,
-    channel: params.channel,
-    timeoutMs: params.timeoutMs,
-    workTimeoutMs: params.workTimeoutMs,
-    coreVersion: params.coreVersion,
-    skipIds: operatorManagedIds,
-    workspaceDir: params.workspaceDir,
-    env: params.env,
-    externalizedBundledPluginBridges: params.externalizedBundledPluginBridges,
-    logger: params.logger,
-    onCapabilityConsent: params.onCapabilityConsent,
-    beforePersistentEffect: params.beforePersistentEffect,
-  });
+  const sync = await syncPluginsForUpdateChannel(
+    copyPluginInstallTransactionRequest(params, {
+      config: params.config,
+      channel: params.channel,
+      timeoutMs: params.timeoutMs,
+      workTimeoutMs: params.workTimeoutMs,
+      coreVersion: params.coreVersion,
+      skipIds: operatorManagedIds,
+      workspaceDir: params.workspaceDir,
+      env: params.env,
+      externalizedBundledPluginBridges: params.externalizedBundledPluginBridges,
+      logger: params.logger,
+      onCapabilityConsent: params.onCapabilityConsent,
+      beforePersistentEffect: params.beforePersistentEffect,
+    }),
+  );
   params.beforePersistentEffect?.();
   let config = sync.config;
   const npmInstallSpecOverrides = params.coreVersion
@@ -152,17 +142,7 @@ async function convergePluginReleaseCohortWithLease(
     });
     installOwners = installOwners.filter((id) => !sourceBundledIds.has(id));
   }
-  // Without prior package owners there is no retired child policy to reconcile.
-  const beforeIndex = installOwners.length
-    ? withPluginCache(createPluginCache(), () =>
-        loadInstalledPluginIndex({
-          config,
-          installRecords: config.plugins?.installs ?? {},
-          workspaceDir: params.workspaceDir,
-          env: params.env,
-        }),
-      )
-    : undefined;
+  const beforeIndex = installOwners.length ? loadFreshIndex(config) : undefined;
   const packageUpdateSnapshot = beforeIndex
     ? capturePluginPackageUpdateSnapshot({
         index: beforeIndex,
@@ -176,49 +156,46 @@ async function convergePluginReleaseCohortWithLease(
   const installOwnerMigrations: Record<string, string> = {};
   const missingPayloads = (
     await collectMissingPluginInstallPayloads({
-      // Channel synchronization can replace npm paths with bundled sources.
       records: config.plugins?.installs ?? {},
       config,
-      skipDisabledPlugins: true,
-      syncOfficialPluginInstalls: true,
       env: params.env,
     })
   ).filter((entry) => !operatorManagedIds.has(entry.pluginId));
   const repairedMissingPayloadIds = new Set(missingPayloads.map((entry) => entry.pluginId));
-  let repairOutcomes: PluginUpdateOutcome[] = [];
-  if (repairedMissingPayloadIds.size > 0) {
-    const repair = await updateNpmInstalledPlugins({
-      config,
-      npmInstallSpecOverrides,
-      pluginIds: [...repairedMissingPayloadIds],
-      timeoutMs: params.timeoutMs,
-      workTimeoutMs: params.workTimeoutMs,
-      updateChannel: params.channel,
-      coreVersion: params.coreVersion,
-      versionBoundPluginIds: params.versionBoundPluginIds,
-      skipDisabledPlugins: true,
-      syncOfficialPluginInstalls: true,
-      retainOnUnavailable: true,
-      logger: params.logger,
-      onIntegrityDrift: params.onIntegrityDrift,
-      onCapabilityConsent: params.onCapabilityConsent,
-      beforePersistentEffect: params.beforePersistentEffect,
-    });
+  const updateInstalled = async (
+    selection: Pick<Parameters<typeof updateNpmInstalledPlugins>[0], "pluginIds" | "skipIds">,
+  ) => {
+    const result = await updateNpmInstalledPlugins(
+      copyPluginInstallTransactionRequest(params, {
+        config,
+        npmInstallSpecOverrides,
+        ...selection,
+        timeoutMs: params.timeoutMs,
+        workTimeoutMs: params.workTimeoutMs,
+        updateChannel: params.channel,
+        coreVersion: params.coreVersion,
+        versionBoundPluginIds: params.versionBoundPluginIds,
+        skipDisabledPlugins: true,
+        syncOfficialPluginInstalls: true,
+        retainOnUnavailable: true,
+        onIntegrityDrift: params.onIntegrityDrift,
+        logger: params.logger,
+        onCapabilityConsent: params.onCapabilityConsent,
+        beforePersistentEffect: params.beforePersistentEffect,
+      }),
+    );
     params.beforePersistentEffect?.();
-    config = repair.config;
-    changed ||= repair.changed;
-    npmChanged ||= repair.changed;
-    repairOutcomes = repair.outcomes;
-    Object.assign(installOwnerMigrations, resolvePluginInstallOwnerMigrations(repair));
-  }
+    config = result.config;
+    changed ||= result.changed;
+    npmChanged ||= result.changed;
+    Object.assign(installOwnerMigrations, resolvePluginInstallOwnerMigrations(result));
+    return result.outcomes;
+  };
+  const repairOutcomes = repairedMissingPayloadIds.size
+    ? await updateInstalled({ pluginIds: [...repairedMissingPayloadIds] })
+    : [];
 
-  const update = await updateNpmInstalledPlugins({
-    config,
-    npmInstallSpecOverrides,
-    timeoutMs: params.timeoutMs,
-    workTimeoutMs: params.workTimeoutMs,
-    updateChannel: params.channel,
-    coreVersion: params.coreVersion,
+  const updateOutcomes = await updateInstalled({
     skipIds: new Set([
       ...operatorManagedIds,
       ...sync.summary.switchedToClawHub,
@@ -226,32 +203,10 @@ async function convergePluginReleaseCohortWithLease(
       ...repairedMissingPayloadIds,
       ...Object.values(installOwnerMigrations),
     ]),
-    versionBoundPluginIds: params.versionBoundPluginIds,
-    skipDisabledPlugins: true,
-    syncOfficialPluginInstalls: true,
-    retainOnUnavailable: true,
-    logger: params.logger,
-    onIntegrityDrift: params.onIntegrityDrift,
-    onCapabilityConsent: params.onCapabilityConsent,
-    beforePersistentEffect: params.beforePersistentEffect,
   });
-  params.beforePersistentEffect?.();
-  config = update.config;
-  changed ||= update.changed;
-  npmChanged ||= update.changed;
-  Object.assign(installOwnerMigrations, resolvePluginInstallOwnerMigrations(update));
 
   if (beforeIndex && packageUpdateSnapshot) {
-    // Reinstall can restore the same path. Reconciliation needs new filesystem facts,
-    // including formerly missing files, without retiring a retained runtime generation.
-    const afterIndex = withPluginCache(createPluginCache(), () =>
-      loadInstalledPluginIndex({
-        config,
-        installRecords: config.plugins?.installs ?? {},
-        workspaceDir: params.workspaceDir,
-        env: params.env,
-      }),
-    );
+    const afterIndex = loadFreshIndex(config);
     const reconciled = reconcilePluginPackageUpdateConfig({
       config,
       beforeIndex,
@@ -277,7 +232,7 @@ async function convergePluginReleaseCohortWithLease(
     repairOutcomes,
     updateOutcomes: [
       ...operatorManaged,
-      ...update.outcomes.filter(
+      ...updateOutcomes.filter(
         (outcome) =>
           !operatorManagedIds.has(outcome.pluginId) &&
           (outcome.status !== "skipped" || !repairedMissingPayloadIds.has(outcome.pluginId)),
@@ -287,8 +242,6 @@ async function convergePluginReleaseCohortWithLease(
       await collectMissingPluginInstallPayloads({
         records: config.plugins?.installs ?? {},
         config,
-        skipDisabledPlugins: true,
-        syncOfficialPluginInstalls: true,
         env: params.env,
       })
     ).filter((entry) => !operatorManagedIds.has(entry.pluginId)),

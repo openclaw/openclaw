@@ -103,7 +103,8 @@ async function startAuthInspectingProxy(targetBaseUrl: string) {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
       }
       const body = Buffer.concat(chunks);
-      if (request.method === "POST") {
+      const upstreamUrl = new URL(request.url ?? "/", targetBaseUrl);
+      if (request.method === "POST" && upstreamUrl.pathname === "/v1/responses") {
         authGenerations.push(classifyAuthorization(request.headers.authorization));
       }
       const headers = new Headers();
@@ -113,7 +114,7 @@ async function startAuthInspectingProxy(targetBaseUrl: string) {
         }
         headers.set(name, Array.isArray(value) ? value.join(", ") : value);
       }
-      const upstream = await fetch(new URL(request.url ?? "/", targetBaseUrl), {
+      const upstream = await fetch(upstreamUrl, {
         method: request.method,
         headers,
         ...(body.length > 0 ? { body } : {}),
@@ -149,6 +150,25 @@ async function startAuthInspectingProxy(targetBaseUrl: string) {
       });
     },
   };
+}
+
+function generationCredentialRef(generation: Generation) {
+  return { source: "env" as const, provider: "default", id: `QA_WORKER_SOURCE_${generation}` };
+}
+
+async function waitForConfigPublication(gateway: WireGateway, previousHash: string | undefined) {
+  await waitFor("worker generation config publication", async () => {
+    const current = (await gateway.call("config.get", {})) as {
+      hash?: string;
+      appliedConfigHash?: string;
+      configRevisionHash?: string;
+    };
+    return current.hash !== previousHash &&
+      current.appliedConfigHash !== undefined &&
+      current.appliedConfigHash === current.configRevisionHash
+      ? current
+      : undefined;
+  });
 }
 
 function buildGenerationConfig(params: {
@@ -192,7 +212,7 @@ function buildGenerationConfig(params: {
         [PROVIDER_ID]: {
           ...providerConfig,
           api: "openai-responses",
-          apiKey: `${SOURCE_CREDENTIAL_PREFIX}-${generation}`,
+          apiKey: generationCredentialRef(generation),
           baseUrl: mockProviderBaseUrl,
           request: { ...providerConfig?.request, allowPrivateNetwork: true },
           models: [
@@ -236,6 +256,7 @@ async function hotPublishGeneration(params: {
   generation: Exclude<Generation, "A">;
 }): Promise<{ pidBefore: number; pidAfter: number }> {
   const before = (await params.gateway.call("system.info", {})) as { pid?: number };
+  const previous = (await params.gateway.call("config.get", {})) as { hash?: string };
   const config = JSON.parse(await fs.readFile(params.gateway.configPath, "utf8")) as OpenClawConfig;
   const pluginEntry = config.plugins?.entries?.[PLUGIN_ID];
   const providerConfig = config.models?.providers?.[PROVIDER_ID];
@@ -260,12 +281,13 @@ async function hotPublishGeneration(params: {
         ...config.models?.providers,
         [PROVIDER_ID]: {
           ...providerConfig,
-          apiKey: `${SOURCE_CREDENTIAL_PREFIX}-${params.generation}`,
+          apiKey: generationCredentialRef(params.generation),
         },
       },
     },
   };
   await fs.writeFile(params.gateway.configPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  await waitForConfigPublication(params.gateway, previous.hash);
   await waitFor(`generation ${params.generation} provider registration`, async () => {
     const registrations = (await readTrace(params.tracePath)).filter(
       (event) => event.event === "registered" && event.generation === params.generation,
@@ -300,23 +322,13 @@ async function hotPublishChannelCredential(params: {
         ...config.models?.providers,
         [PROVIDER_ID]: {
           ...providerConfig,
-          apiKey: `${SOURCE_CREDENTIAL_PREFIX}-${params.generation}`,
+          apiKey: generationCredentialRef(params.generation),
         },
       },
     },
   };
   await fs.writeFile(params.gateway.configPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-  await waitFor(`generation ${params.generation} credential publication`, async () => {
-    const current = (await params.gateway.call("config.get", {})) as {
-      hash?: string;
-      appliedConfigHash?: string;
-      configRevisionHash?: string;
-    };
-    return current.hash !== previous.hash &&
-      current.appliedConfigHash === current.configRevisionHash
-      ? current
-      : undefined;
-  });
+  await waitForConfigPublication(params.gateway, previous.hash);
   const after = (await params.gateway.call("system.info", {})) as { pid?: number };
   if (!Number.isSafeInteger(before.pid) || after.pid !== before.pid) {
     throw new Error(`credential hot publish replaced the Gateway: ${before.pid} -> ${after.pid}`);
@@ -468,7 +480,14 @@ async function runProof(options: ProducerOptions) {
         cwd: options.repoRoot,
         usePackagedPlugins: true,
       },
+      runtimeEnvPatch: Object.fromEntries(
+        (["A", "B", "C", "D"] as const).map((generation) => [
+          generationCredentialRef(generation).id,
+          `${SOURCE_CREDENTIAL_PREFIX}-${generation}`,
+        ]),
+      ),
       providerBaseUrl: `${authProxy.baseUrl}/v1`,
+      mockSessionObserverUrl: mock.sessionObserverUrl,
       providerMode: "mock-openai",
       primaryModel: MODEL_REF,
       alternateModel: DEFAULT_MOCK_MODEL_REF,
@@ -528,8 +547,8 @@ async function runProof(options: ProducerOptions) {
 
     const traceCursorA = (await readTrace(tracePath)).length;
     const runA = await startTurn(operator, GENERATION_A_REPLY);
-    await waitForTurn(operator, runA);
     await waitForHistoryReply(operator, GENERATION_A_REPLY);
+    await waitForTurn(operator, runA);
     const eventsA = (await readTrace(tracePath)).slice(traceCursorA);
     const stagesA = requireGenerationOwnership({ events: eventsA, generation: "A", waited: false });
 
@@ -545,8 +564,8 @@ async function runProof(options: ProducerOptions) {
     });
     const hotPublishC = await hotPublishGeneration({ gateway, tracePath, generation: "C" });
     await fs.writeFile(barrierPath, "released\n", "utf8");
-    await waitForTurn(operator, runB);
     await waitForHistoryReply(operator, GENERATION_B_REPLY);
+    await waitForTurn(operator, runB);
     const eventsB = (await readTrace(tracePath)).slice(traceCursorB);
     const stagesB = requireGenerationOwnership({ events: eventsB, generation: "B", waited: true });
     if (
@@ -557,8 +576,8 @@ async function runProof(options: ProducerOptions) {
 
     const traceCursorC = (await readTrace(tracePath)).length;
     const runC = await startTurn(operator, GENERATION_C_REPLY);
-    await waitForTurn(operator, runC);
     await waitForHistoryReply(operator, GENERATION_C_REPLY);
+    await waitForTurn(operator, runC);
     const eventsC = (await readTrace(tracePath)).slice(traceCursorC);
     const stagesC = requireGenerationOwnership({ events: eventsC, generation: "C", waited: false });
 
@@ -638,8 +657,6 @@ async function runProof(options: ProducerOptions) {
             event.event === "auth-prepare" && event.generation === "C" && event.waited === true,
         ),
     );
-    // Each QA account serializes its own inbound stream, so use a second account
-    // to admit the victim while the first account's turn still holds the main lane.
     sendChannelTurn("generation-admitted", channelReplies.admitted, "parallel");
     const activeGateway = gateway;
     const queuedMainLane = await waitFor(
@@ -653,8 +670,6 @@ async function runProof(options: ProducerOptions) {
         );
       },
     );
-    // A provider-only config reload replaces prepared owners without stopping
-    // the active channel accounts, unlike a whole plugin-generation reload.
     const hotPublishD = await hotPublishChannelCredential({ gateway, generation: "D" });
     await fs.writeFile(barrierPath, "released\n", "utf8");
     await waitForChannelReply("generation-blocker", channelReplies.blocker);
@@ -713,8 +728,6 @@ async function runProof(options: ProducerOptions) {
   const cleanupFailures = cleanup.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
-  // The worker and published workspace still use this namespace during stop.
-  // A failed shutdown retains it for independent cleanup after confirmed joins.
   if (cleanupFailures.length === 0) {
     try {
       await fs.rm(root, { recursive: true, force: true });

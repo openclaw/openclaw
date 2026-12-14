@@ -1,9 +1,11 @@
 package ai.openclaw.app.chat
 
-import ai.openclaw.app.ui.chat.formatContextUsageTokens
-import ai.openclaw.app.ui.chat.latestChatMessageUsage
+import ai.openclaw.app.ui.chat.ChatTimelineItem
+import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.prepareChatHistory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -18,7 +20,7 @@ class ChatControllerMessageIdentityTest {
   @Test
   fun reconcileMessageIdsKeepsCanonicalEntryIdentityFromReload() {
     val previous =
-      textMessage(id = "stable-compose-id", role = "user", text = "hello", timestampMs = 10, entryId = "old-entry")
+      textMessage(id = "stable-compose-id", role = "user", text = "hello", timestampMs = 10)
     val incoming = previous.copy(id = "temporary-id", entryId = "canonical-entry")
 
     val reconciled = reconcileMessageIds(listOf(previous), listOf(incoming)).single()
@@ -27,7 +29,47 @@ class ChatControllerMessageIdentityTest {
     assertEquals("canonical-entry", reconciled.entryId)
   }
 
+  @Test
+  fun distinctCanonicalEntriesCannotCollapseOnIdenticalTextAndTimestamp() {
+    val first = textMessage("first-ui", "assistant", "same", 10, entryId = "first")
+    val second = first.copy(id = "second-ui", entryId = "second")
+    assertEquals(listOf("first-ui", "second-ui"), reconcileMessageIds(listOf(first), listOf(first, second)).map { it.id })
+    assertEquals("first-ui", reconcileMessageIds(listOf(first), listOf(first.copy(id = "new", content = listOf(ChatMessageContent(text = "changed"))))).single().id)
+  }
+
   private val json = Json { ignoreUnknownKeys = true }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun completedRecapAnchorSurvivesReturningToTheSameEntry() =
+    runTest {
+      val key = "agent:main:conversation-a"
+
+      fun completedHistory(entryId: String) =
+        """{"sessionInfo":{"key":"$key","status":"done","endedAt":1000},
+           "messages":[{"role":"assistant","content":"Done","timestamp":1000,"__openclaw":{"id":"$entryId"}}]}"""
+      var history = """{"messages":[],"inFlightRun":{"runId":"run-1"}}"""
+      val controller = createScriptedChatController { respond("chat.history") { history } }
+      controller.switchSession(key)
+      runCurrent()
+      history = completedHistory("entry-1")
+      controller.handleGatewayEvent("chat", chatTerminalPayload(key, "run-1", seq = 1, assistantText = "Done"))
+      runCurrent()
+      val settled = requireNotNull(controller.transcriptAnchor.value?.completedNewestItemId)
+
+      history = """{"messages":[]}"""
+      controller.switchSession("agent:main:conversation-b")
+      runCurrent()
+      history = completedHistory("entry-1")
+      controller.switchSession(key)
+      runCurrent()
+      assertEquals(settled, controller.transcriptAnchor.value?.newestItemId)
+
+      history = completedHistory("entry-2")
+      controller.refresh()
+      runCurrent()
+      assertNotEquals(settled, requireNotNull(controller.transcriptAnchor.value?.newestItemId))
+    }
 
   @Test
   fun parseChatMessageContentsReadsGatewayStringContent() {
@@ -124,11 +166,6 @@ class ChatControllerMessageIdentityTest {
       advanceUntilIdle()
 
       assertEquals(cases.map { it.second }, controller.messages.value.map { it.usage })
-      controller.messages.value.forEachIndexed { index, message ->
-        val expected = cases[index].second
-        assertEquals(expected, latestChatMessageUsage(listOf(message)))
-        if (expected.input == null) assertEquals("\u2014", formatContextUsageTokens(expected.input))
-      }
     }
 
   @Test
@@ -276,6 +313,37 @@ class ChatControllerMessageIdentityTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun historyPreservesBrowserSelectionFromTopLevelToolResults() =
+    runTest {
+      val controller =
+        ChatController(
+          scope = this,
+          commandOutbox = this.createChatCommandOutbox(),
+          cacheScope = { ChatCacheScope("gateway-test", 1L) },
+          json = json,
+          requestGateway = { method, _ ->
+            if (method == "chat.history") {
+              """{"messages":[{"role":"toolResult","toolName":"browser","toolCallId":"browser-1","content":"Opened travel page","details":{"browserTab":{"target":"host","profile":"openclaw","targetId":"t1","url":"https://example.test/travel"}}}]}"""
+            } else {
+              emptyChatGatewayResponse(method)
+            }
+          },
+        )
+      controller.load("main")
+      advanceUntilIdle()
+      assertEquals(
+        ChatBrowserTab("host", null, "openclaw", "t1", "https://example.test/travel", null),
+        controller.messages.value
+          .single()
+          .content
+          .single()
+          .toolActivity
+          ?.browserTab,
+      )
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun liveHistoryDecodesSystemNoticeMetadataWithoutChangingRoles() =
     runTest {
       val controller =
@@ -341,7 +409,49 @@ class ChatControllerMessageIdentityTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
-  fun markerOnlyDeliveryMirrorDoesNotReplaceLatestRunUsage() =
+  fun projectMoveNoteDrawsAsDividerInsteadOfReply() =
+    runTest {
+      val controller =
+        ChatController(
+          scope = this,
+          commandOutbox = this.createChatCommandOutbox(),
+          cacheScope = { ChatCacheScope("gateway-test", 1L) },
+          json = json,
+          requestGateway = { method, _ ->
+            if (method == "chat.history") {
+              """
+              {
+                "messages": [
+                  {
+                    "role": "custom",
+                    "customType": "openclaw.project-move",
+                    "display": true,
+                    "content": "Moved to the Billing project",
+                    "details": { "projectName": "Billing" },
+                    "__openclaw": { "id": "move-1" }
+                  }
+                ]
+              }
+              """.trimIndent()
+            } else {
+              emptyChatGatewayResponse(method)
+            }
+          },
+        )
+
+      controller.load("main")
+      advanceUntilIdle()
+
+      val items =
+        prepareChatHistory(controller.messages.value, "main", mainSessionKey = "main")
+          .buildTimeline(0, emptyList(), null)
+          .items
+      assertEquals(listOf("Moved to the Billing project"), items.map { (it as? ChatTimelineItem.SystemDivider)?.label })
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun liveHistoryKeepsDeliveryMirrorAndUsageMetadataSeparate() =
     runTest {
       val controller =
         ChatController(
@@ -383,7 +493,10 @@ class ChatControllerMessageIdentityTest {
           .last()
           .deliveryMirror,
       )
-      assertEquals(ChatMessageUsage(input = 12_000, output = 300), latestChatMessageUsage(controller.messages.value))
+      assertEquals(
+        listOf(ChatMessageUsage(input = 12_000, output = 300), ChatMessageUsage(input = 0, output = 0)),
+        controller.messages.value.map { it.usage },
+      )
     }
 
   @Test
@@ -480,6 +593,19 @@ class ChatControllerMessageIdentityTest {
     val reconciled = reconcileMessageIds(previous = listOf(previous), incoming = listOf(incoming)).single()
 
     assertEquals(listOf(1_000L, 2_000L), reconciled.content.drop(1).map { it.durationMs })
+  }
+
+  @Test
+  fun pendingSendPreservesCanonicalActivityOrder() {
+    val anchor = textMessage("anchor", "assistant", "Started", 1000L)
+    val activity =
+      textMessage("activity", "assistant", "Finished", 4000L).copy(
+        displayPosition = ChatHistoryPosition("source", 4, ChatHistoryActivityPosition(1, "task", 0)),
+      )
+    val later = textMessage("later", "assistant", "Another reply", 2000L)
+    val pending = textMessage("pending", "user", "Sending", 3000L)
+    val merged = mergeOptimisticMessages(listOf(anchor, activity, later), listOf(pending))
+    assertEquals(listOf("anchor", "activity", "later", "pending"), merged.map { it.id })
   }
 
   @Test

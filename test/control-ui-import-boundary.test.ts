@@ -11,14 +11,12 @@ it("keeps Control UI runtime imports off the state database", () => {
   if (!files) {
     throw new Error("Cannot list Control UI import boundary sources");
   }
-  // Node/E2E harnesses may exercise real Gateway owners outside the browser.
   const entries = files.filter(
     (file) =>
       file.startsWith("ui/src/") &&
-      file.endsWith(".ts") &&
+      /\.tsx?$/u.test(file) &&
       !file.startsWith("ui/src/e2e/") &&
-      !file.endsWith(".e2e.test.ts") &&
-      !file.endsWith(".node.test.ts") &&
+      !/\.(?:e2e|node)\.test\.tsx?$/u.test(file) &&
       !uiNodeDrivenBrowserTestFiles.includes(file),
   );
   const forbidden = files.filter((file) =>

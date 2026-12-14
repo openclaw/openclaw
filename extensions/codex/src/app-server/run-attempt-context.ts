@@ -11,28 +11,27 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   buildCodexOpenClawPromptContext,
-  buildCodexWatchedSessionsContext,
+  prepareCodexWatchedSessionsContext,
   readMirroredSessionHistoryMessages,
-  renderCodexSkillsCollaborationInstructions,
+  renderCodexSkillsInstructions,
 } from "./attempt-context.js";
-import {
-  buildCodexWorkspaceBootstrapContext,
-  getCodexWorkspaceMemoryToolNames,
-} from "./attempt-workspace-context.js";
+import { buildCodexWorkspaceBootstrapContext } from "./attempt-workspace-context.js";
 import {
   resolveCodexContextEngineProjectionMaxChars,
-  resolveCodexContextEngineProjectionReserveTokens,
   resolveCodexContinuityProjectionMaxChars,
   type CodexProjectedContextRange,
 } from "./context-engine-projection.js";
+import { joinPresentSections } from "./developer-instruction-sections.js";
 import { isSystemAgentOnlyCodexDynamicToolAllowlist } from "./dynamic-tool-profile.js";
+import type { JsonValue } from "./protocol.js";
 import type { CodexAttemptRuntime } from "./run-attempt-runtime.js";
-import { joinPresentSections } from "./run-attempt-state.js";
 import type { CodexAttemptTools } from "./run-attempt-tool-setup.js";
+import type { CodexContextEngineThreadBootstrapProjection } from "./thread-context-engine.js";
 import {
   buildDeveloperInstructions,
-  type CodexContextEngineThreadBootstrapProjection,
-} from "./thread-lifecycle.js";
+  resolveCodexOpenClawBaseInstructions,
+} from "./thread-prompt.js";
+import { CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG } from "./thread-requests.js";
 
 export async function prepareCodexAttemptContext(
   runtime: CodexAttemptRuntime,
@@ -41,9 +40,7 @@ export async function prepareCodexAttemptContext(
   const {
     connection,
     runtimeParams,
-    activeSessionId,
-    activeSessionFile,
-    buildActiveRunAttemptParams,
+    preparedRuntimePrompt,
     effectiveContextWindowInfo,
     effectiveContextTokenBudget,
     effectiveRuntimeProviderId,
@@ -61,14 +58,13 @@ export async function prepareCodexAttemptContext(
     agentDir,
     usesSupervisionConnection,
     resolvedWorkspace,
-    initialInactiveThreadBootstrapBindingForcedFreshStart,
     sandbox,
   } = connection;
   const { toolBridge } = attemptTools;
   const activeTranscriptTarget = {
     agentId: sessionAgentId,
-    sessionFile: activeSessionFile,
-    sessionId: activeSessionId,
+    sessionFile: runtimeParams.sessionFile,
+    sessionId: runtimeParams.sessionId,
     sessionKey: contextSessionKey,
     sessionTarget: params.sessionTarget,
   };
@@ -77,12 +73,13 @@ export async function prepareCodexAttemptContext(
     const messages = await readMirroredSessionHistoryMessages({
       ...activeTranscriptTarget,
       signal: connection.runAbortController.signal,
-      contextTokenBudget: effectiveContextTokenBudget,
       ...(transcriptReadFence ? { admission: transcriptReadFence } : {}),
     });
     connection.runAbortController.signal.throwIfAborted();
-    connection.assertCurrent();
-    return messages;
+    return await connection.withCurrent(() => {
+      connection.assertCurrent();
+      return messages;
+    });
   };
   const historyState = {
     messages:
@@ -106,18 +103,18 @@ export async function prepareCodexAttemptContext(
   };
   const hookContext = {
     runId: params.runId,
+    config: params.config,
     agentId: sessionAgentId,
     sessionKey: contextSessionKey,
     sessionId: params.sessionId,
     workspaceDir: params.workspaceDir,
-    // Native-owned models are confirmed after startup; hooks must not publish
-    // stale bindings or private transport overrides as the selected model.
     ...(!usesSupervisionConnection &&
     connection.mutable.startupBinding?.preserveNativeModel !== true
       ? { modelProviderId: params.provider, modelId: params.modelId }
       : {}),
     trigger: params.trigger,
     inputProvenance: params.inputProvenance,
+    requesterDeviceId: params.approvalReviewerDeviceId,
     ...buildAgentHookContextChannelFields({
       sessionKey: contextSessionKey,
       messageChannel: params.messageChannel,
@@ -128,12 +125,14 @@ export async function prepareCodexAttemptContext(
       agentAccountId: params.agentAccountId,
     }),
     channelContext: params.channelContext,
+    ...(params.memoryAudience ? { memoryAudience: params.memoryAudience } : {}),
+    sandboxed: sandbox?.enabled === true,
     ...hookContextWindowFields,
   };
   const hookRunner = getAgentHarnessHookRunner();
   const buildActiveContextEngineRuntimeContext = () =>
     buildHarnessContextEngineRuntimeContext({
-      attempt: buildActiveRunAttemptParams(),
+      attempt: { ...runtimeParams },
       workspaceDir: effectiveWorkspace,
       cwd: effectiveCwd,
       agentDir,
@@ -145,9 +144,12 @@ export async function prepareCodexAttemptContext(
     await bootstrapHarnessContextEngine({
       hadSessionFile: hadSessionTranscriptState,
       contextEngine: activeContextEngine,
-      sessionId: activeSessionId,
+      ...(runtimeParams.authoredContextTokenCap && effectiveContextTokenBudget
+        ? { tokenBudget: effectiveContextTokenBudget }
+        : {}),
+      sessionId: runtimeParams.sessionId,
       sessionKey: contextSessionKey,
-      sessionFile: activeSessionFile,
+      sessionFile: runtimeParams.sessionFile,
       sessionTarget: params.sessionTarget,
       runtimeContext: buildActiveContextEngineRuntimeContext(),
       transcriptReadFence: params.userTurnTranscriptRecorder?.getAdmissionReceipt(),
@@ -163,9 +165,7 @@ export async function prepareCodexAttemptContext(
     });
     historyState.messages = (await readFencedHistory()) ?? historyState.messages;
   }
-  // The admission fence intentionally excludes this logical turn's committed results.
   historyState.messages.push(...(params.pluginRuntimeRefreshMessages ?? []));
-  const memoryToolNames = getCodexWorkspaceMemoryToolNames(toolBridge.availableSpecs);
   const workspaceBootstrapContext = await buildCodexWorkspaceBootstrapContext({
     params: runtimeParams,
     agentWorkspaceDeveloperInstructions:
@@ -175,24 +175,54 @@ export async function prepareCodexAttemptContext(
     effectiveWorkspace,
     sessionKey: contextSessionKey,
     sessionAgentId,
-    memoryToolNames,
+    tools: toolBridge.availableSpecs,
     ringZeroActive:
       isHostScopedAgentToolActive("openclaw") &&
       isSystemAgentOnlyCodexDynamicToolAllowlist(runtimeParams.toolsAllow),
     sandboxed: sandbox?.enabled === true,
   });
   const agentWorkspaceDeveloperInstructions = workspaceBootstrapContext.threadDeveloperInstructions;
+  const skillsInstructions = renderCodexSkillsInstructions({
+    attempt: runtimeParams,
+    skillsPrompt: params.skillsSnapshot?.prompt,
+    dynamicTools: toolBridge.availableSpecs,
+    remoteWorkspaceRoot: connection.appServer.remoteWorkspaceRoot,
+  });
+  const refreshableInstructions =
+    joinPresentSections(
+      skillsInstructions,
+      workspaceBootstrapContext.sharedPersonaInstructions,
+      workspaceBootstrapContext.memoryInstructions,
+      workspaceBootstrapContext.sessionProjectGuidance,
+    ) || undefined;
   const baseDeveloperInstructions = joinPresentSections(
     buildDeveloperInstructions(runtimeParams, {
-      dynamicTools: toolBridge.availableSpecs,
+      omitConversationTurnContext: true,
+      dynamicTools: toolBridge.specs,
+      nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled && !attemptTools.directToolEndpoint,
+      nativeCodeModeOnlyEnabled:
+        runtime.nativeToolSurfaceEnabled && connection.appServer.codeModeOnly,
     }),
     agentWorkspaceDeveloperInstructions,
   );
-  const watchedSessionsContext = buildCodexWatchedSessionsContext({
+  const startupBinding = connection.mutable.startupBinding;
+  const openClawBaseInstructions = resolveCodexOpenClawBaseInstructions(runtimeParams, {
+    preparedRuntimePrompt,
+    config: attemptTools.directToolEndpoint ? CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG : undefined,
+    dynamicTools: toolBridge.specs,
+    nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled,
+    nativeModelProvider:
+      startupBinding?.connectionScope === "supervision" ? startupBinding.modelProvider : undefined,
+  });
+  const watchedSessionsContext = await prepareCodexWatchedSessionsContext({
     attempt: runtimeParams,
     dynamicTools: toolBridge.availableSpecs,
     sessionKey: contextSessionKey,
     sandboxed: sandbox?.enabled === true,
+    assertCurrent: () => {
+      connection.runAbortController.signal.throwIfAborted();
+      connection.assertCurrent();
+    },
   });
   const buildOpenClawPromptContext = (includeWorkspaceReferences: boolean) =>
     buildCodexOpenClawPromptContext({
@@ -202,28 +232,28 @@ export async function prepareCodexAttemptContext(
         : undefined,
       watchedSessionsContext,
     });
-  const skillsCollaborationInstructions = renderCodexSkillsCollaborationInstructions({
-    attempt: runtimeParams,
-    skillsPrompt: params.skillsSnapshot?.prompt,
-  });
-  const promptState = {
+  const promptState: {
+    promptText: string;
+    promptContextRange: CodexProjectedContextRange | undefined;
+    developerInstructions: string;
+    contextEngineProjection: CodexContextEngineThreadBootstrapProjection | undefined;
+    historyBootstrapItems:
+      | JsonValue[]
+      | ((assertCurrent: () => void) => Promise<JsonValue[]>)
+      | undefined;
+    historyDeltaItems: JsonValue[] | undefined;
+    noEngineContinuityProjectionApplied: boolean;
+  } = {
     promptText: params.prompt,
-    promptContextRange: undefined as CodexProjectedContextRange | undefined,
+    promptContextRange: undefined,
     developerInstructions: baseDeveloperInstructions,
-    prePromptMessageCount: historyState.messages.length,
-    contextEngineProjection: undefined as CodexContextEngineThreadBootstrapProjection | undefined,
-    precomputedStaleBindingContinuityProjectionApplied: false,
-    staleBindingContinuityForcedFreshStart: false,
-    // Set by the no-engine continuity appliers; gates calibration recording so a
-    // dense direct or active-engine prompt can never persist a density sample
-    // that later shrinks continuity history it did not measure.
+    contextEngineProjection: undefined,
+    historyBootstrapItems: undefined,
+    historyDeltaItems: undefined,
     noEngineContinuityProjectionApplied: false,
-    inactiveThreadBootstrapBindingForcedFreshStart:
-      initialInactiveThreadBootstrapBindingForcedFreshStart,
   };
   const codexContextProjectionMaxChars = resolveCodexContextEngineProjectionMaxChars({
     contextTokenBudget: effectiveContextTokenBudget,
-    reserveTokens: resolveCodexContextEngineProjectionReserveTokens(),
   });
   const codexContinuityProjectionMaxChars = resolveCodexContinuityProjectionMaxChars({
     contextTokenBudget: effectiveContextTokenBudget,
@@ -241,8 +271,10 @@ export async function prepareCodexAttemptContext(
     workspaceBootstrapContext,
     agentWorkspaceDeveloperInstructions,
     baseDeveloperInstructions,
+    openClawBaseInstructions,
     buildOpenClawPromptContext,
-    skillsCollaborationInstructions,
+    skillsInstructions,
+    refreshableInstructions,
     promptState,
     codexContextProjectionMaxChars,
     codexContinuityProjectionMaxChars,

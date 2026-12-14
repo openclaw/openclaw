@@ -1,34 +1,30 @@
 import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import {
+  listAgentEntries,
   resolveDefaultAgentWorkspaceDir,
   resolveStateDir,
   resolveUserPath,
   tryResolveLegacyDataOwner,
+  tryResolveRawLegacyDefaultAgentId,
 } from "./openclaw-runtime-paths.js";
 import type { MemoryExtraPath } from "./types.js";
 export { normalizeAgentId };
 
-// Shared OpenClaw config helpers used by memory host and agent context code.
-
 type DmScope = "main" | "per-peer" | "per-channel-peer" | "per-account-channel-peer";
-/** Citation injection behavior for memory search results. */
 export type MemoryCitationsMode = "auto" | "on" | "off";
 
-/** Top-level memory config shared by host and runtime callers. */
 type MemoryConfig = {
   citations?: MemoryCitationsMode;
   search?: MemorySearchConfig;
 };
 
-/** Per-agent memory search enablement and extra collection paths. */
 type MemorySearchConfig = {
   enabled?: boolean;
   rememberAcrossConversations?: boolean;
   extraPaths?: MemoryExtraPath[];
 };
 
-/** Trim and deduplicate configured extra-memory roots without losing pattern identity. */
 export function normalizeConfiguredMemoryExtraPaths(
   extraPaths?: MemoryExtraPath[],
 ): MemoryExtraPath[] {
@@ -36,22 +32,27 @@ export function normalizeConfiguredMemoryExtraPaths(
   for (const entry of extraPaths ?? []) {
     const configuredPath = (typeof entry === "string" ? entry : entry.path).trim();
     const pattern = typeof entry === "string" ? "" : entry.pattern?.trim() || "";
+    const evergreen = typeof entry === "string" ? false : entry.evergreen === true;
     if (configuredPath) {
       normalized.set(
         `${configuredPath}\0${pattern}`,
-        pattern ? { path: configuredPath, pattern } : configuredPath,
+        pattern || evergreen
+          ? {
+              path: configuredPath,
+              ...(pattern ? { pattern } : {}),
+              ...(evergreen ? { evergreen: true } : {}),
+            }
+          : configuredPath,
       );
     }
   }
   return Array.from(normalized.values());
 }
 
-/** Agent context limits that bound memory file reads. */
 type AgentContextLimitsConfig = {
   memoryGetMaxChars?: number;
 };
 
-/** Secret reference accepted by provider header config. */
 type SecretInput =
   | string
   | {
@@ -60,10 +61,7 @@ type SecretInput =
       id: string;
     };
 
-/** Agent-level config fields consumed by memory host helpers. */
 type AgentConfig = {
-  id?: string;
-  default?: boolean;
   workspace?: string;
   memory?: {
     search?: MemorySearchConfig;
@@ -71,7 +69,6 @@ type AgentConfig = {
   contextLimits?: AgentContextLimitsConfig;
 };
 
-/** Narrow OpenClaw config shape consumed by memory host utilities. */
 export type OpenClawConfig = {
   agents?: {
     ownership?: "explicit";
@@ -79,8 +76,7 @@ export type OpenClawConfig = {
       workspace?: string;
       contextLimits?: AgentContextLimitsConfig;
     };
-    entries?: Record<string, Omit<AgentConfig, "id">>;
-    list?: AgentConfig[];
+    entries?: Record<string, AgentConfig>;
   };
   session?: {
     dmScope?: DmScope;
@@ -106,8 +102,6 @@ export function resolveRememberAcrossConversations(cfg: OpenClawConfig, agentId:
   if (explicit !== undefined) {
     return explicit;
   }
-  // Recall is per-agent/private-shaped, not per-sender. Any DM isolation signals a
-  // multi-user install, where silently recalling across senders would leak context.
   return (
     (cfg.session?.dmScope === undefined || cfg.session.dmScope === "main") &&
     !cfg.bindings?.some((binding) => {
@@ -124,43 +118,25 @@ export function resolveRememberAcrossConversations(cfg: OpenClawConfig, agentId:
   );
 }
 
-/** Root memory filename used in agent workspaces. */
 export const MEMORY_HOST_ROOT_FILENAME = "MEMORY.md";
 
 const DEFAULT_AGENT_ID = "main";
 
-/** Return configured agent entries after dropping nullish placeholders. */
-function listAgentEntries(cfg: OpenClawConfig): AgentConfig[] {
-  if (cfg.agents?.entries) {
-    return Object.entries(cfg.agents.entries).map(([id, entry]) => Object.assign({ id }, entry));
-  }
-  return Array.isArray(cfg.agents?.list)
-    ? cfg.agents.list.filter((entry): entry is AgentConfig => Boolean(entry))
-    : [];
-}
-
-/** Resolve the default agent id from explicit default marker or first agent entry. */
 function resolveDefaultAgentId(cfg: OpenClawConfig): string {
-  const agents = listAgentEntries(cfg);
-  if (agents.length === 0) {
-    return DEFAULT_AGENT_ID;
-  }
-  const chosen = (agents.find((agent) => agent.default) ?? agents[0])?.id;
-  return normalizeAgentId(chosen || DEFAULT_AGENT_ID);
+  return normalizeAgentId(
+    tryResolveRawLegacyDefaultAgentId(cfg) ?? listAgentEntries(cfg)[0]?.id ?? DEFAULT_AGENT_ID,
+  );
 }
 
-/** Find one agent config by canonical id. */
 function resolveAgentConfig(cfg: OpenClawConfig, agentId: string): AgentConfig | undefined {
   const id = normalizeAgentId(agentId);
   return listAgentEntries(cfg).find((entry) => normalizeAgentId(entry.id) === id);
 }
 
-/** Remove null bytes before paths are handed to filesystem APIs. */
 function stripNullBytes(value: string): string {
   return value.replaceAll("\0", "");
 }
 
-/** Resolve the workspace directory for an agent id and config defaults. */
 export function resolveMemoryHostAgentWorkspaceDir(
   cfg: OpenClawConfig,
   agentId: string,
@@ -172,8 +148,6 @@ export function resolveMemoryHostAgentWorkspaceDir(
     return stripNullBytes(resolveUserPath(configured, env));
   }
   const fallback = cfg.agents?.defaults?.workspace?.trim();
-  // Legacy reader inputs keep first-agent inheritance. Explicit ownership uses
-  // the same legacy data owner as search, independently of the runtime default.
   const inheritedWorkspaceAgentId =
     cfg.agents?.ownership === "explicit"
       ? tryResolveLegacyDataOwner(cfg)
@@ -189,7 +163,6 @@ export function resolveMemoryHostAgentWorkspaceDir(
   return stripNullBytes(path.join(resolveStateDir(env), `workspace-${id}`));
 }
 
-/** Resolve context limits for an agent with defaults fallback. */
 export function resolveMemoryHostAgentContextLimits(
   cfg: OpenClawConfig | undefined,
   agentId?: string | null,
@@ -198,10 +171,10 @@ export function resolveMemoryHostAgentContextLimits(
   if (!cfg || !agentId) {
     return defaults;
   }
-  return resolveAgentConfig(cfg, agentId)?.contextLimits ?? defaults;
+  const overrides = resolveAgentConfig(cfg, agentId)?.contextLimits;
+  return overrides ? { ...defaults, ...overrides } : defaults;
 }
 
-/** Resolve enabled memory search config plus deduplicated extra paths for an agent. */
 export function resolveMemoryHostSearchPathConfig(
   cfg: OpenClawConfig,
   agentId: string,

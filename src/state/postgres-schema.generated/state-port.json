@@ -1,0 +1,1971 @@
+{
+  "tables": [
+    {
+      "name": "acp_replay_events",
+      "identities": []
+    },
+    {
+      "name": "acp_replay_sessions",
+      "identities": []
+    },
+    {
+      "name": "acp_sessions",
+      "identities": []
+    },
+    {
+      "name": "agent_database_leases",
+      "identities": []
+    },
+    {
+      "name": "agent_databases",
+      "identities": []
+    },
+    {
+      "name": "apns_registration_tombstones",
+      "identities": []
+    },
+    {
+      "name": "apns_registrations",
+      "identities": []
+    },
+    {
+      "name": "audit_events",
+      "identities": [
+        {
+          "column": "sequence",
+          "autoIncrement": true
+        }
+      ]
+    },
+    {
+      "name": "audit_identity_keys",
+      "identities": [
+        {
+          "column": "id",
+          "autoIncrement": false
+        }
+      ]
+    },
+    {
+      "name": "backup_runs",
+      "identities": []
+    },
+    {
+      "name": "capture_blobs",
+      "identities": []
+    },
+    {
+      "name": "capture_events",
+      "identities": [
+        {
+          "column": "id",
+          "autoIncrement": false
+        }
+      ]
+    },
+    {
+      "name": "capture_sessions",
+      "identities": []
+    },
+    {
+      "name": "channel_ingress_events",
+      "identities": []
+    },
+    {
+      "name": "channel_pairing_allow_entries",
+      "identities": []
+    },
+    {
+      "name": "channel_pairing_requests",
+      "identities": []
+    },
+    {
+      "name": "clawhub_promotion_claims",
+      "identities": []
+    },
+    {
+      "name": "config_health_entries",
+      "identities": []
+    },
+    {
+      "name": "config_machine_state",
+      "identities": []
+    },
+    {
+      "name": "cron_job_scratch",
+      "identities": []
+    },
+    {
+      "name": "cron_jobs",
+      "identities": []
+    },
+    {
+      "name": "current_conversation_bindings",
+      "identities": []
+    },
+    {
+      "name": "delivery_queue_entries",
+      "identities": []
+    },
+    {
+      "name": "device_bootstrap_tokens",
+      "identities": []
+    },
+    {
+      "name": "device_pairing_paired",
+      "identities": []
+    },
+    {
+      "name": "device_pairing_pending",
+      "identities": []
+    },
+    {
+      "name": "diagnostic_events",
+      "identities": []
+    },
+    {
+      "name": "exec_approvals_config",
+      "identities": []
+    },
+    {
+      "name": "flow_runs",
+      "identities": []
+    },
+    {
+      "name": "gateway_boot_lifecycle",
+      "identities": []
+    },
+    {
+      "name": "gateway_restart_handoff",
+      "identities": []
+    },
+    {
+      "name": "gateway_restart_intent",
+      "identities": []
+    },
+    {
+      "name": "gateway_restart_sentinel",
+      "identities": []
+    },
+    {
+      "name": "macos_port_guardian_records",
+      "identities": [
+        {
+          "column": "pid",
+          "autoIncrement": false
+        }
+      ]
+    },
+    {
+      "name": "managed_outgoing_image_records",
+      "identities": []
+    },
+    {
+      "name": "mcp_oauth_stores",
+      "identities": []
+    },
+    {
+      "name": "meeting_transcript_sessions",
+      "identities": []
+    },
+    {
+      "name": "meeting_transcript_summaries",
+      "identities": []
+    },
+    {
+      "name": "meeting_transcript_utterances",
+      "identities": []
+    },
+    {
+      "name": "migration_runs",
+      "identities": []
+    },
+    {
+      "name": "migration_sources",
+      "identities": []
+    },
+    {
+      "name": "native_hook_relay_bridges",
+      "identities": []
+    },
+    {
+      "name": "official_external_plugin_catalog_snapshots",
+      "identities": []
+    },
+    {
+      "name": "operator_approvals",
+      "identities": []
+    },
+    {
+      "name": "outbound_media_provenance",
+      "identities": []
+    },
+    {
+      "name": "plugin_binding_approvals",
+      "identities": []
+    },
+    {
+      "name": "plugin_blob_entries",
+      "identities": []
+    },
+    {
+      "name": "plugin_state_entries",
+      "identities": []
+    },
+    {
+      "name": "sandbox_registry_entries",
+      "identities": []
+    },
+    {
+      "name": "schema_meta",
+      "identities": []
+    },
+    {
+      "name": "session_groups",
+      "identities": []
+    },
+    {
+      "name": "session_state_events",
+      "identities": [
+        {
+          "column": "sequence",
+          "autoIncrement": true
+        }
+      ]
+    },
+    {
+      "name": "session_state_heads",
+      "identities": []
+    },
+    {
+      "name": "session_upstream_links",
+      "identities": []
+    },
+    {
+      "name": "session_watch_cursors",
+      "identities": []
+    },
+    {
+      "name": "skill_upload_chunks",
+      "identities": []
+    },
+    {
+      "name": "skill_uploads",
+      "identities": []
+    },
+    {
+      "name": "skill_usage",
+      "identities": []
+    },
+    {
+      "name": "state_leases",
+      "identities": []
+    },
+    {
+      "name": "subagent_runs",
+      "identities": []
+    },
+    {
+      "name": "task_delivery_state",
+      "identities": []
+    },
+    {
+      "name": "task_runs",
+      "identities": []
+    },
+    {
+      "name": "template_cron_refs",
+      "identities": []
+    },
+    {
+      "name": "template_installs",
+      "identities": []
+    },
+    {
+      "name": "template_mcp_server_refs",
+      "identities": []
+    },
+    {
+      "name": "template_package_refs",
+      "identities": []
+    },
+    {
+      "name": "template_workspace_files",
+      "identities": []
+    },
+    {
+      "name": "web_push_subscriptions",
+      "identities": []
+    },
+    {
+      "name": "worker_environment_credentials",
+      "identities": []
+    },
+    {
+      "name": "worker_environments",
+      "identities": []
+    },
+    {
+      "name": "worker_inference_turns",
+      "identities": []
+    },
+    {
+      "name": "worker_session_placements",
+      "identities": []
+    },
+    {
+      "name": "worker_session_tool_operations",
+      "identities": []
+    },
+    {
+      "name": "worker_transcript_commit_heads",
+      "identities": []
+    },
+    {
+      "name": "worker_transcript_commits",
+      "identities": []
+    },
+    {
+      "name": "worker_turn_tool_authorities",
+      "identities": []
+    },
+    {
+      "name": "worker_workspace_pending_results",
+      "identities": []
+    },
+    {
+      "name": "worker_workspace_reconciliations",
+      "identities": []
+    },
+    {
+      "name": "workspace_generated_bootstrap_hashes",
+      "identities": []
+    },
+    {
+      "name": "workspace_path_aliases",
+      "identities": []
+    },
+    {
+      "name": "workspace_setup_state",
+      "identities": []
+    },
+    {
+      "name": "worktree_provisioned_file_chunks",
+      "identities": []
+    },
+    {
+      "name": "worktrees",
+      "identities": []
+    }
+  ],
+  "preData": [
+    0,
+    51082
+  ],
+  "postData": [
+    51082,
+    68223
+  ],
+  "sqliteRanges": [
+    [
+      40466,
+      40837
+    ],
+    [
+      39894,
+      40207
+    ],
+    [
+      38992,
+      39446
+    ],
+    [
+      41749,
+      41992
+    ],
+    [
+      40839,
+      41062
+    ],
+    [
+      28194,
+      28331
+    ],
+    [
+      27726,
+      28079
+    ],
+    [
+      3768,
+      4576
+    ],
+    [
+      7572,
+      7755
+    ],
+    [
+      62155,
+      62352
+    ],
+    [
+      45333,
+      45576
+    ],
+    [
+      45578,
+      46258
+    ],
+    [
+      45092,
+      45331
+    ],
+    [
+      42524,
+      43134
+    ],
+    [
+      26305,
+      26562
+    ],
+    [
+      25760,
+      26058
+    ],
+    [
+      34873,
+      35084
+    ],
+    [
+      34633,
+      34871
+    ],
+    [
+      19851,
+      20010
+    ],
+    [
+      51319,
+      51655
+    ],
+    [
+      48671,
+      49278
+    ],
+    [
+      55442,
+      55952
+    ],
+    [
+      51782,
+      52387
+    ],
+    [
+      21276,
+      21616
+    ],
+    [
+      20560,
+      21151
+    ],
+    [
+      20012,
+      20447
+    ],
+    [
+      384,
+      623
+    ],
+    [
+      13104,
+      13491
+    ],
+    [
+      57038,
+      57595
+    ],
+    [
+      38647,
+      38883
+    ],
+    [
+      38037,
+      38535
+    ],
+    [
+      37773,
+      38035
+    ],
+    [
+      37200,
+      37657
+    ],
+    [
+      22630,
+      22830
+    ],
+    [
+      24453,
+      25090
+    ],
+    [
+      2,
+      216
+    ],
+    [
+      57822,
+      58693
+    ],
+    [
+      60615,
+      61131
+    ],
+    [
+      59873,
+      60433
+    ],
+    [
+      61133,
+      61324
+    ],
+    [
+      61423,
+      61927
+    ],
+    [
+      24061,
+      24328
+    ],
+    [
+      35088,
+      35502
+    ],
+    [
+      13493,
+      16925
+    ],
+    [
+      96590,
+      96830
+    ],
+    [
+      56406,
+      56679
+    ],
+    [
+      43492,
+      43785
+    ],
+    [
+      41994,
+      42263
+    ],
+    [
+      46441,
+      46888
+    ],
+    [
+      19606,
+      19849
+    ],
+    [
+      64685,
+      64863
+    ],
+    [
+      10599,
+      10963
+    ],
+    [
+      11208,
+      11489
+    ],
+    [
+      12093,
+      12498
+    ],
+    [
+      11491,
+      11982
+    ],
+    [
+      44703,
+      45090
+    ],
+    [
+      44030,
+      44475
+    ],
+    [
+      742,
+      1041
+    ],
+    [
+      12607,
+      12893
+    ],
+    [
+      54507,
+      54865
+    ],
+    [
+      56805,
+      57036
+    ],
+    [
+      53259,
+      54127
+    ],
+    [
+      95093,
+      95479
+    ],
+    [
+      92990,
+      93808
+    ],
+    [
+      95481,
+      96038
+    ],
+    [
+      94180,
+      95091
+    ],
+    [
+      93810,
+      94178
+    ],
+    [
+      26706,
+      27056
+    ],
+    [
+      90504,
+      91040
+    ],
+    [
+      64865,
+      67206
+    ],
+    [
+      92092,
+      92828
+    ],
+    [
+      73532,
+      78213
+    ],
+    [
+      80122,
+      80847
+    ],
+    [
+      91042,
+      91374
+    ],
+    [
+      91376,
+      92090
+    ],
+    [
+      79638,
+      80120
+    ],
+    [
+      83114,
+      83773
+    ],
+    [
+      82543,
+      83112
+    ],
+    [
+      23766,
+      24059
+    ],
+    [
+      23429,
+      23653
+    ],
+    [
+      22953,
+      23324
+    ],
+    [
+      63131,
+      63379
+    ],
+    [
+      62445,
+      62955
+    ],
+    [
+      625,
+      740
+    ],
+    [
+      4578,
+      4678
+    ],
+    [
+      4680,
+      4782
+    ],
+    [
+      4784,
+      4891
+    ],
+    [
+      4893,
+      4991
+    ],
+    [
+      4993,
+      5090
+    ],
+    [
+      5092,
+      5193
+    ],
+    [
+      5195,
+      5298
+    ],
+    [
+      5300,
+      5407
+    ],
+    [
+      10965,
+      11088
+    ],
+    [
+      11090,
+      11206
+    ],
+    [
+      11984,
+      12091
+    ],
+    [
+      12500,
+      12605
+    ],
+    [
+      12895,
+      13025
+    ],
+    [
+      13027,
+      13102
+    ],
+    [
+      16927,
+      17029
+    ],
+    [
+      17031,
+      17155
+    ],
+    [
+      17157,
+      17269
+    ],
+    [
+      17271,
+      17421
+    ],
+    [
+      17423,
+      17626
+    ],
+    [
+      17628,
+      17775
+    ],
+    [
+      17777,
+      17922
+    ],
+    [
+      20449,
+      20558
+    ],
+    [
+      21153,
+      21274
+    ],
+    [
+      21618,
+      21709
+    ],
+    [
+      22832,
+      22951
+    ],
+    [
+      23326,
+      23427
+    ],
+    [
+      23655,
+      23762
+    ],
+    [
+      24330,
+      24451
+    ],
+    [
+      25092,
+      25236
+    ],
+    [
+      25238,
+      25408
+    ],
+    [
+      25410,
+      25570
+    ],
+    [
+      25572,
+      25758
+    ],
+    [
+      26060,
+      26170
+    ],
+    [
+      26172,
+      26303
+    ],
+    [
+      26564,
+      26704
+    ],
+    [
+      27058,
+      27185
+    ],
+    [
+      28081,
+      28192
+    ],
+    [
+      35504,
+      35664
+    ],
+    [
+      37659,
+      37771
+    ],
+    [
+      38537,
+      38645
+    ],
+    [
+      38885,
+      38990
+    ],
+    [
+      39448,
+      39568
+    ],
+    [
+      39570,
+      39690
+    ],
+    [
+      39692,
+      39792
+    ],
+    [
+      39794,
+      39892
+    ],
+    [
+      40209,
+      40349
+    ],
+    [
+      40351,
+      40464
+    ],
+    [
+      42265,
+      42385
+    ],
+    [
+      42387,
+      42522
+    ],
+    [
+      43136,
+      43262
+    ],
+    [
+      43264,
+      43378
+    ],
+    [
+      43380,
+      43490
+    ],
+    [
+      43787,
+      43905
+    ],
+    [
+      43907,
+      44028
+    ],
+    [
+      44477,
+      44560
+    ],
+    [
+      44562,
+      44701
+    ],
+    [
+      46260,
+      46353
+    ],
+    [
+      46355,
+      46439
+    ],
+    [
+      46890,
+      47024
+    ],
+    [
+      47026,
+      47210
+    ],
+    [
+      47212,
+      47389
+    ],
+    [
+      49280,
+      49399
+    ],
+    [
+      51657,
+      51780
+    ],
+    [
+      52389,
+      52508
+    ],
+    [
+      52510,
+      52626
+    ],
+    [
+      52628,
+      52792
+    ],
+    [
+      52794,
+      52980
+    ],
+    [
+      52982,
+      53257
+    ],
+    [
+      54129,
+      54246
+    ],
+    [
+      54247,
+      54375
+    ],
+    [
+      54376,
+      54505
+    ],
+    [
+      54867,
+      54993
+    ],
+    [
+      54994,
+      55128
+    ],
+    [
+      55129,
+      55265
+    ],
+    [
+      55266,
+      55440
+    ],
+    [
+      55954,
+      56107
+    ],
+    [
+      56108,
+      56274
+    ],
+    [
+      56275,
+      56404
+    ],
+    [
+      56681,
+      56803
+    ],
+    [
+      57597,
+      57666
+    ],
+    [
+      57667,
+      57742
+    ],
+    [
+      57743,
+      57820
+    ],
+    [
+      58695,
+      58824
+    ],
+    [
+      58826,
+      58981
+    ],
+    [
+      58983,
+      59107
+    ],
+    [
+      59109,
+      59237
+    ],
+    [
+      59239,
+      59354
+    ],
+    [
+      59356,
+      59631
+    ],
+    [
+      59633,
+      59752
+    ],
+    [
+      59754,
+      59871
+    ],
+    [
+      60435,
+      60613
+    ],
+    [
+      61326,
+      61421
+    ],
+    [
+      61929,
+      62049
+    ],
+    [
+      62051,
+      62153
+    ],
+    [
+      62354,
+      62443
+    ],
+    [
+      62957,
+      63048
+    ],
+    [
+      63050,
+      63129
+    ],
+    [
+      67208,
+      67358
+    ],
+    [
+      67360,
+      67490
+    ],
+    [
+      78215,
+      78338
+    ],
+    [
+      78340,
+      78465
+    ],
+    [
+      78467,
+      78618
+    ],
+    [
+      92830,
+      92988
+    ]
+  ],
+  "fragments": [
+    {
+      "id": "local_workspace_projections",
+      "tables": [
+        {
+          "name": "local_workspace_manifest_nodes",
+          "identities": []
+        },
+        {
+          "name": "local_workspace_projections",
+          "identities": []
+        },
+        {
+          "name": "local_workspace_source_path_sets",
+          "identities": []
+        },
+        {
+          "name": "local_workspace_tree_packs",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        2036
+      ],
+      "postData": [
+        2036,
+        2224
+      ]
+    },
+    {
+      "id": "user_profiles",
+      "tables": [
+        {
+          "name": "user_profile_emails",
+          "identities": []
+        },
+        {
+          "name": "user_profile_identities",
+          "identities": []
+        },
+        {
+          "name": "user_profiles",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        1066
+      ],
+      "postData": [
+        1066,
+        1403
+      ]
+    },
+    {
+      "id": "skill_library_entries",
+      "tables": [
+        {
+          "name": "skill_library_entries",
+          "identities": []
+        },
+        {
+          "name": "skill_library_events",
+          "identities": []
+        },
+        {
+          "name": "skill_library_revisions",
+          "identities": []
+        },
+        {
+          "name": "skill_library_uploads",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        1470
+      ],
+      "postData": [
+        1470,
+        1470
+      ]
+    },
+    {
+      "id": "operator_approval_standing_grants",
+      "tables": [
+        {
+          "name": "operator_approval_standing_grant_generations",
+          "identities": []
+        },
+        {
+          "name": "operator_approval_standing_grants",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        1155
+      ],
+      "postData": [
+        1155,
+        1743
+      ]
+    },
+    {
+      "id": "worker_environment_session_attachments",
+      "tables": [
+        {
+          "name": "worker_environment_session_attachments",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        577
+      ],
+      "postData": [
+        577,
+        923
+      ]
+    },
+    {
+      "id": "durable_background_processes",
+      "tables": [
+        {
+          "name": "durable_background_processes",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        226
+      ],
+      "postData": [
+        226,
+        226
+      ]
+    },
+    {
+      "id": "sandbox_persistent_execs",
+      "tables": [
+        {
+          "name": "sandbox_persistent_execs",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        1082
+      ],
+      "postData": [
+        1082,
+        1472
+      ]
+    },
+    {
+      "id": "user_background_images",
+      "tables": [
+        {
+          "name": "user_background_images",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        476
+      ],
+      "postData": [
+        476,
+        632
+      ]
+    },
+    {
+      "id": "update_runs",
+      "tables": [
+        {
+          "name": "update_runs",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        1749
+      ],
+      "postData": [
+        1749,
+        1961
+      ]
+    },
+    {
+      "id": "session_repository_workspaces",
+      "tables": [
+        {
+          "name": "session_repository_workspaces",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        1510
+      ],
+      "postData": [
+        1510,
+        1510
+      ]
+    },
+    {
+      "id": "github_repository_publication_requests",
+      "tables": [
+        {
+          "name": "github_repository_publication_requests",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        2704
+      ],
+      "postData": [
+        2704,
+        3127
+      ]
+    },
+    {
+      "id": "github_publication_session_lifecycles",
+      "tables": [
+        {
+          "name": "github_publication_session_lifecycles",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        422
+      ],
+      "postData": [
+        422,
+        422
+      ]
+    },
+    {
+      "id": "github_personal_publication_requests",
+      "tables": [
+        {
+          "name": "github_personal_publication_requests",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        4464
+      ],
+      "postData": [
+        4464,
+        4797
+      ]
+    },
+    {
+      "id": "cron_job_runtime_authorities",
+      "tables": [
+        {
+          "name": "cron_job_runtime_authorities",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        635
+      ],
+      "postData": [
+        635,
+        819
+      ]
+    },
+    {
+      "id": "cron_run_trigger_state_retirements",
+      "tables": [
+        {
+          "name": "cron_run_trigger_state_retirements",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        206
+      ],
+      "postData": [
+        206,
+        386
+      ]
+    },
+    {
+      "id": "execution_identity_contexts",
+      "tables": [
+        {
+          "name": "execution_identity_contexts",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        894
+      ],
+      "postData": [
+        894,
+        1046
+      ]
+    },
+    {
+      "id": "mcp_oauth_pending_authorizations",
+      "tables": [
+        {
+          "name": "mcp_oauth_pending_authorizations",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        267
+      ],
+      "postData": [
+        267,
+        267
+      ]
+    },
+    {
+      "id": "node_worker_launch_containers",
+      "tables": [
+        {
+          "name": "node_worker_launch_containers",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        235
+      ],
+      "postData": [
+        235,
+        235
+      ]
+    },
+    {
+      "id": "node_worker_launch_boots",
+      "tables": [
+        {
+          "name": "node_worker_launch_boots",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        299
+      ],
+      "postData": [
+        299,
+        470
+      ]
+    },
+    {
+      "id": "node_worker_launch_cleanup",
+      "tables": [
+        {
+          "name": "node_worker_launch_cleanup",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        397
+      ],
+      "postData": [
+        397,
+        570
+      ]
+    },
+    {
+      "id": "node_worker_launch_process_scopes",
+      "tables": [
+        {
+          "name": "node_worker_launch_process_scopes",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        392
+      ],
+      "postData": [
+        392,
+        572
+      ]
+    },
+    {
+      "id": "node_worker_launches",
+      "tables": [
+        {
+          "name": "node_worker_launches",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        3295
+      ],
+      "postData": [
+        3295,
+        3462
+      ]
+    },
+    {
+      "id": "node_worker_prepared_workspaces",
+      "tables": [
+        {
+          "name": "node_worker_prepared_workspaces",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        2487
+      ],
+      "postData": [
+        2487,
+        2487
+      ]
+    },
+    {
+      "id": "node_worker_turns",
+      "tables": [
+        {
+          "name": "node_worker_turns",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        1937
+      ],
+      "postData": [
+        1937,
+        2403
+      ]
+    },
+    {
+      "id": "operator_approval_execution_identities",
+      "tables": [
+        {
+          "name": "operator_approval_execution_identities",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        556
+      ],
+      "postData": [
+        556,
+        743
+      ]
+    },
+    {
+      "id": "web_push_approval_deliveries",
+      "tables": [
+        {
+          "name": "web_push_approval_deliveries",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        383
+      ],
+      "postData": [
+        383,
+        894
+      ]
+    },
+    {
+      "id": "execution_decision_facts",
+      "tables": [
+        {
+          "name": "execution_decision_facts",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        1648
+      ],
+      "postData": [
+        1648,
+        2062
+      ]
+    },
+    {
+      "id": "execution_owner_lifecycle_bindings",
+      "tables": [
+        {
+          "name": "execution_owner_lifecycle_bindings",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        343
+      ],
+      "postData": [
+        343,
+        343
+      ]
+    },
+    {
+      "id": "outbound_message_execution_bindings",
+      "tables": [
+        {
+          "name": "outbound_message_execution_bindings",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        496
+      ],
+      "postData": [
+        496,
+        859
+      ]
+    },
+    {
+      "id": "outbound_message_progress",
+      "tables": [
+        {
+          "name": "outbound_message_progress",
+          "identities": [
+            {
+              "column": "sequence",
+              "autoIncrement": true
+            }
+          ]
+        }
+      ],
+      "preData": [
+        0,
+        1808
+      ],
+      "postData": [
+        1808,
+        2093
+      ]
+    },
+    {
+      "id": "agent_provenance",
+      "tables": [
+        {
+          "name": "agent_provenance",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        364
+      ],
+      "postData": [
+        364,
+        364
+      ]
+    },
+    {
+      "id": "cron_run_receipts",
+      "tables": [
+        {
+          "name": "cron_run_receipts",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        986
+      ],
+      "postData": [
+        986,
+        1384
+      ]
+    },
+    {
+      "id": "config_revision_keys",
+      "tables": [
+        {
+          "name": "config_revision_keys",
+          "identities": [
+            {
+              "column": "id",
+              "autoIncrement": false
+            }
+          ]
+        }
+      ],
+      "preData": [
+        0,
+        292
+      ],
+      "postData": [
+        292,
+        292
+      ]
+    },
+    {
+      "id": "secret_store_entries",
+      "tables": [
+        {
+          "name": "secret_store_entries",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        811
+      ],
+      "postData": [
+        811,
+        966
+      ]
+    },
+    {
+      "id": "projects",
+      "tables": [
+        {
+          "name": "projects",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        439
+      ],
+      "postData": [
+        439,
+        439
+      ]
+    },
+    {
+      "id": "worktree_templates",
+      "tables": [
+        {
+          "name": "worktree_templates",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        681
+      ],
+      "postData": [
+        681,
+        681
+      ]
+    },
+    {
+      "id": "user_preferences",
+      "tables": [
+        {
+          "name": "user_preferences",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        316
+      ],
+      "postData": [
+        316,
+        316
+      ]
+    },
+    {
+      "id": "device_pair_setup_completions",
+      "tables": [
+        {
+          "name": "device_pair_setup_completions",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        489
+      ],
+      "postData": [
+        489,
+        489
+      ]
+    },
+    {
+      "id": "github_publication_requests",
+      "tables": [
+        {
+          "name": "github_publication_requests",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        2988
+      ],
+      "postData": [
+        2988,
+        3137
+      ]
+    },
+    {
+      "id": "device_pairing_join_codes",
+      "tables": [
+        {
+          "name": "device_pairing_join_codes",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        243
+      ],
+      "postData": [
+        243,
+        243
+      ]
+    },
+    {
+      "id": "device_pairing_browser_requests",
+      "tables": [
+        {
+          "name": "device_pairing_browser_requests",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        671
+      ],
+      "postData": [
+        671,
+        671
+      ]
+    },
+    {
+      "id": "skill_workshop_changes",
+      "tables": [
+        {
+          "name": "skill_workshop_changes",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        709
+      ],
+      "postData": [
+        709,
+        942
+      ]
+    },
+    {
+      "id": "skill_workshop_activity",
+      "tables": [
+        {
+          "name": "skill_workshop_activity",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        281
+      ],
+      "postData": [
+        281,
+        281
+      ]
+    },
+    {
+      "id": "session_inbox",
+      "tables": [
+        {
+          "name": "session_inbox",
+          "identities": [
+            {
+              "column": "id",
+              "autoIncrement": true
+            }
+          ]
+        }
+      ],
+      "preData": [
+        0,
+        833
+      ],
+      "postData": [
+        833,
+        963
+      ]
+    },
+    {
+      "id": "worker_environment_ssh_fallback_ports",
+      "tables": [
+        {
+          "name": "worker_environment_ssh_fallback_ports",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        420
+      ],
+      "postData": [
+        420,
+        613
+      ]
+    },
+    {
+      "id": "worker_session_placement_moves",
+      "tables": [
+        {
+          "name": "worker_session_placement_moves",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        1200
+      ],
+      "postData": [
+        1200,
+        1384
+      ]
+    },
+    {
+      "id": "agent_deletion_journal",
+      "tables": [
+        {
+          "name": "agent_deletion_journal",
+          "identities": []
+        }
+      ],
+      "preData": [
+        0,
+        654
+      ],
+      "postData": [
+        654,
+        654
+      ]
+    }
+  ]
+}

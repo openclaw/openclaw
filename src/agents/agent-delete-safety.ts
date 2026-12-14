@@ -1,17 +1,13 @@
-/** Safety checks for deleting agents whose workspaces may overlap other agents. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db-registry.js";
+import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { listAgentEntries, resolveAgentWorkspaceDir } from "./agent-scope.js";
-import {
-  resolveSharedAuthStoreOwnership,
-  type SharedAuthStoreOwnership,
-} from "./auth-profiles/path-resolve.js";
+import { resolveSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import type { SharedAuthStoreOwnership } from "./auth-profiles/types.js";
 import { resolveLegacyInheritedAuthAgentId } from "./legacy-inherited-auth-dir.js";
 import { resolveCanonicalWorkspacePath } from "./workspace-state-identity.js";
 
-/** True when deleting this agent database would remove the legacy shared auth store. */
 export function isSharedAuthStoreOwner(params: {
   ownership: SharedAuthStoreOwnership;
   agentAuthDbPath: string;
@@ -28,7 +24,6 @@ export function formatSharedAuthStoreOwnerDeleteError(agentId: string): string {
 }
 
 export function isInheritedAuthStoreOwner(cfg: OpenClawConfig, agentId: string): boolean {
-  // Relocation retires the implicit agent owner, but explicit bindings must be re-pointed.
   const explicitOwner = cfg.agents?.defaults?.authInheritance?.agentId?.trim();
   if (!explicitOwner && resolveSharedAuthStoreOwnership().location !== "legacy-main") {
     return false;
@@ -43,7 +38,6 @@ function workspacePathsOverlap(left: string, right: string): boolean {
   );
 }
 
-/** Lists other agents whose workspaces overlap a candidate delete target. */
 export function findOverlappingWorkspaceAgentIds(
   cfg: OpenClawConfig,
   agentId: string,

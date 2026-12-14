@@ -1,6 +1,3 @@
-/**
- * Runtime boundary checks for bundled plugin public-surface facade imports.
- */
 import fs from "node:fs";
 import path from "node:path";
 import { resolveConfigPath } from "../config/paths.js";
@@ -93,11 +90,10 @@ function getFacadeManifestRegistry(params: {
   }).manifestRegistry.plugins;
 }
 
-/** Resolves the concrete plugin module location recorded in the manifest registry. */
 export function resolveRegistryPluginModuleLocation(
   params: BundledPluginPublicSurfaceParams,
 ): FacadeModuleLocationLike | null {
-  const registry = getFacadeManifestRegistry(params.env ? { env: params.env } : {});
+  const registry = getFacadeManifestRegistry(params);
   return resolveRegistryPluginModuleLocationFromRecords({
     registry,
     dirName: params.dirName,
@@ -113,7 +109,7 @@ function resolveBundledPluginManifestRecord(
     return metadataRecord;
   }
 
-  const registry = getFacadeManifestRegistry(params.env ? { env: params.env } : {});
+  const registry = getFacadeManifestRegistry(params);
   return (
     (params.location
       ? registry.find((plugin) => {
@@ -132,15 +128,15 @@ function resolveBundledPluginManifestRecord(
   );
 }
 
-/** Resolves the stable plugin id used for telemetry and error reporting. */
 export function resolveTrackedFacadePluginId(params: FacadeActivationCheckParams): string {
   return resolveBundledPluginManifestRecord(params)?.id ?? params.dirName;
 }
 
-/** Evaluates whether a bundled plugin's api/runtime-api facade is currently enabled. */
-export function resolveBundledPluginPublicSurfaceAccess(
-  params: FacadeActivationCheckParams,
-): ReturnType<typeof evaluateBundledPluginPublicSurfaceAccess> {
+export function resolveBundledPluginPublicSurfaceAccess(params: FacadeActivationCheckParams): {
+  allowed: boolean;
+  pluginId?: string;
+  reason?: string;
+} {
   if (
     params.artifactBasename === "runtime-api.js" &&
     ALWAYS_ALLOWED_RUNTIME_DIR_NAME_SET.has(params.dirName)
@@ -172,70 +168,39 @@ export function resolveBundledPluginPublicSurfaceAccess(
   }
   const { config, normalizedPluginsConfig, activationSource, autoEnabledReasons } =
     getFacadeBoundaryResolvedConfig();
-  return evaluateBundledPluginPublicSurfaceAccess({
-    params,
-    manifestRecord,
-    config,
-    normalizedPluginsConfig,
-    activationSource,
-    autoEnabledReasons,
-  });
-}
-
-/** Applies normalized config and default enablement rules to one bundled manifest. */
-export function evaluateBundledPluginPublicSurfaceAccess(params: {
-  params: { dirName: string; artifactBasename: string };
-  manifestRecord: FacadePluginManifestLike;
-  config: OpenClawConfig;
-  normalizedPluginsConfig: ReturnType<typeof normalizePluginsConfig>;
-  activationSource: ReturnType<typeof createPluginActivationSource>;
-  autoEnabledReasons: Record<string, string[]>;
-}): { allowed: boolean; pluginId?: string; reason?: string } {
   const activationState = resolveEffectivePluginActivationState({
-    id: params.manifestRecord.id,
-    origin: params.manifestRecord.origin,
-    channelIds: params.manifestRecord.channels,
-    config: params.normalizedPluginsConfig,
-    rootConfig: params.config,
-    enabledByDefault: isPluginEnabledByDefaultForPlatform(params.manifestRecord),
-    activationSource: params.activationSource,
-    autoEnabledReason: params.autoEnabledReasons[params.manifestRecord.id]?.[0],
+    id: manifestRecord.id,
+    origin: manifestRecord.origin,
+    channelIds: manifestRecord.channels,
+    config: normalizedPluginsConfig,
+    rootConfig: config,
+    enabledByDefault: isPluginEnabledByDefaultForPlatform(manifestRecord),
+    activationSource,
+    autoEnabledReason: autoEnabledReasons[manifestRecord.id]?.[0],
   });
   if (activationState.enabled) {
     return {
       allowed: true,
-      pluginId: params.manifestRecord.id,
+      pluginId: manifestRecord.id,
     };
   }
 
   return {
     allowed: false,
-    pluginId: params.manifestRecord.id,
+    pluginId: manifestRecord.id,
     reason: activationState.reason ?? "plugin runtime is not activated",
   };
 }
 
-/** Throws the public error used when a disabled bundled plugin facade is imported. */
-export function throwForBundledPluginPublicSurfaceAccess(params: {
-  access: { allowed: boolean; pluginId?: string; reason?: string };
-  request: { dirName: string; artifactBasename: string };
-}): never {
-  const pluginLabel = params.access.pluginId ?? params.request.dirName;
-  throw new Error(
-    `Bundled plugin public surface access blocked for "${pluginLabel}" via ${params.request.dirName}/${params.request.artifactBasename}: ${params.access.reason ?? "plugin runtime is not activated"}`,
-  );
-}
-
-/** Resolves bundled facade access and throws unless the facade is allowed to load. */
 export function resolveActivatedBundledPluginPublicSurfaceAccessOrThrow(
   params: FacadeActivationCheckParams,
 ) {
   const access = resolveBundledPluginPublicSurfaceAccess(params);
   if (!access.allowed) {
-    throwForBundledPluginPublicSurfaceAccess({
-      access,
-      request: params,
-    });
+    const pluginLabel = access.pluginId ?? params.dirName;
+    throw new Error(
+      `Bundled plugin public surface access blocked for "${pluginLabel}" via ${params.dirName}/${params.artifactBasename}: ${access.reason ?? "plugin runtime is not activated"}`,
+    );
   }
   return access;
 }

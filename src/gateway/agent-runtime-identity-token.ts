@@ -1,8 +1,10 @@
-// Purpose-scoped local agent runtime identity token for Gateway clients.
 import { createHmac } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
-import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
+import {
+  getAdmittedRunOperatorProfileId,
+  type OperationalRunInstanceRef,
+} from "../agents/admitted-run-context.js";
 import {
   parseExecutionIdentityAdmissionToken,
   type ExecutionIdentityAdmissionToken,
@@ -15,7 +17,10 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
-import { ensureExecApprovalsSnapshot, loadExecApprovalsAsync } from "../infra/exec-approvals.js";
+import {
+  ensureExecApprovalsSocket,
+  readExecApprovalsSocket,
+} from "../infra/exec-approvals-socket.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
@@ -26,10 +31,7 @@ import {
 import type { AgentRuntimeSessionSpawnContext } from "./agent-runtime-session-spawn-context.js";
 import { hasCronCreatorGrantProvenance } from "./cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityGrant } from "./cron-creator-authority-grant.types.js";
-import {
-  resolveMessageActionTurnCapability,
-  type AgentRuntimeMessageActionContext,
-} from "./message-action-turn-capability.js";
+import type { AgentRuntimeMessageActionContext } from "./message-action-turn-capability.js";
 import type { GatewayUiCommandTarget } from "./ui-command-target.types.js";
 import type { WorkerSessionTurnClaim } from "./worker-environments/placement-record.js";
 
@@ -43,6 +45,8 @@ type AgentRuntimeCronSelfManagementContext = {
   expiresAtMs: number;
 };
 
+type AgentRuntimeMessageActionBearer = AgentRuntimeMessageActionContext & { expiresAtMs: number };
+
 export type AgentRuntimeIdentity = {
   kind: "agentRuntime";
   agentId: string;
@@ -50,15 +54,16 @@ export type AgentRuntimeIdentity = {
   operationalRunInstance: OperationalRunInstanceRef;
   delegatedAuthority: AgentRuntimeDelegatedAuthority;
   approvalOwnerPluginId?: string;
+  nodeInvokeToolCallId?: string;
+  approvalRequesterProfileId?: string;
   executionIdentity?: ExecutionIdentityAdmissionToken;
   turnSourceChannel?: string;
-  /** Explicit admission fact; omission is unknown, never inferred from session routing. */
   turnSourceLocal?: true;
   turnSourceTo?: string;
   turnSourceAccountId?: string;
   turnSourceThreadId?: string | number;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
-  messageActionContext?: AgentRuntimeMessageActionContext;
+  messageActionContext?: AgentRuntimeMessageActionBearer;
   cronSelfManagementContext?: AgentRuntimeCronSelfManagementContext;
   cronToolsAllowCapture?: "final-executable-surface";
   cronExecToolTarget?: { host: "gateway"; ask?: "always" };
@@ -100,25 +105,17 @@ const gatewayUiCommandTargetSchema = z.object({
   connId: normalizedRequiredStringSchema,
   profileId: normalizedRequiredStringSchema.optional(),
 });
-const workerTurnClaimSchema = z
-  .object({
-    sessionId: normalizedRequiredStringSchema,
-    claimId: normalizedRequiredStringSchema,
-    runId: normalizedRequiredStringSchema,
-    placementGeneration: safeNonNegativeIntegerSchema,
-    owner: z.object({
-      kind: z.literal("worker"),
-      environmentId: normalizedRequiredStringSchema,
-      ownerEpoch: safeNonNegativeIntegerSchema,
-    }),
-  })
-  .transform((claim): WorkerSessionTurnClaim => ({
-    sessionId: claim.sessionId,
-    claimId: claim.claimId,
-    runId: claim.runId,
-    placementGeneration: claim.placementGeneration,
-    owner: claim.owner,
-  }));
+const workerTurnClaimSchema = z.object({
+  sessionId: normalizedRequiredStringSchema,
+  claimId: normalizedRequiredStringSchema,
+  runId: normalizedRequiredStringSchema,
+  placementGeneration: safeNonNegativeIntegerSchema,
+  owner: z.object({
+    kind: z.literal("worker"),
+    environmentId: normalizedRequiredStringSchema,
+    ownerEpoch: safeNonNegativeIntegerSchema,
+  }),
+});
 const delegatedAuthoritySchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("local"),
@@ -144,7 +141,11 @@ const spawnModelAutoSelectionSchema = z.object({
 const sessionSpawnContextSchema = z
   .object({
     requesterProfileId: normalizedRequiredStringSchema.optional(),
+    gitContributorProfileId: normalizedRequiredStringSchema.optional(),
+    requesterSenderIsOwner: z.boolean().optional(),
     completionOwnerSessionKey: normalizedRequiredStringSchema.optional(),
+    createdIndependently: z.literal(true).optional(),
+    inheritedPermissionMode: z.enum(["read-only", "guarded", "workspace", "full"]).optional(),
     resolvedModel: z
       .object({
         provider: normalizedRequiredStringSchema,
@@ -153,28 +154,55 @@ const sessionSpawnContextSchema = z
       .optional(),
     inheritedToolPolicy: z.object({
       version: z.literal(1),
+      telegramPostingRestrictions: z
+        .array(
+          z.object({
+            accountId: normalizedRequiredStringSchema,
+            conversations: z.record(z.string(), z.boolean()).optional(),
+          }),
+        )
+        .optional(),
       allow: stringListSchema,
       deny: stringListSchema,
+      delegatedToolPolicy: z
+        .object({
+          requesterSessionKey: normalizedRequiredStringSchema,
+          targetAgentId: normalizedRequiredStringSchema,
+          allow: z.array(stringListSchema).optional(),
+          requesterAllow: stringListSchema.optional(),
+          deny: stringListSchema,
+          requesterDeny: stringListSchema,
+        })
+        .strict()
+        .optional(),
     }),
     spawnModelAutoSelection: spawnModelAutoSelectionSchema.optional(),
   })
   .transform((context): AgentRuntimeSessionSpawnContext => ({
     ...(context.requesterProfileId ? { requesterProfileId: context.requesterProfileId } : {}),
+    ...(context.gitContributorProfileId
+      ? { gitContributorProfileId: context.gitContributorProfileId }
+      : {}),
     ...(context.completionOwnerSessionKey
       ? { completionOwnerSessionKey: context.completionOwnerSessionKey }
       : {}),
+    ...(context.requesterSenderIsOwner !== undefined
+      ? { requesterSenderIsOwner: context.requesterSenderIsOwner }
+      : {}),
+    ...(context.createdIndependently ? { createdIndependently: true } : {}),
     inheritedToolPolicy: context.inheritedToolPolicy,
+    ...(context.inheritedPermissionMode
+      ? { inheritedPermissionMode: context.inheritedPermissionMode }
+      : {}),
     ...(context.resolvedModel ? { resolvedModel: context.resolvedModel } : {}),
     ...(context.spawnModelAutoSelection
       ? { spawnModelAutoSelection: context.spawnModelAutoSelection }
       : {}),
   }));
-const cronCreatorAuthorityGrantSchema = z
-  .object({
-    runId: normalizedRequiredStringSchema,
-    token: normalizedRequiredStringSchema,
-  })
-  .transform((grant): CronCreatorAuthorityGrant => grant);
+const cronCreatorAuthorityGrantSchema = z.object({
+  runId: normalizedRequiredStringSchema,
+  token: normalizedRequiredStringSchema,
+});
 const messageActionToolContextSchema = z
   .object({
     currentChannelId: ignoredOptionalStringSchema,
@@ -222,6 +250,7 @@ const agentRuntimeIdentityTokenPayloadSchema = z.object({
   operationalRunInstance: operationalRunInstanceSchema,
   delegatedAuthority: delegatedAuthoritySchema,
   approvalOwnerPluginId: z.string().optional().catch(undefined),
+  nodeInvokeToolCallId: normalizedRequiredStringSchema.optional().catch(undefined),
   executionIdentity: z.unknown().optional(),
   turnSourceChannel: z.string().optional().catch(undefined),
   turnSourceLocal: z.literal(true).optional(),
@@ -229,6 +258,7 @@ const agentRuntimeIdentityTokenPayloadSchema = z.object({
   turnSourceAccountId: z.string().optional().catch(undefined),
   turnSourceThreadId: z.union([z.string(), z.number()]).optional().catch(undefined),
   gatewayUiCommandTarget: gatewayUiCommandTargetSchema.optional(),
+  approvalRequesterProfileId: normalizedRequiredStringSchema.optional(),
   messageActionContext: messageActionContextSchema.optional(),
   cronSelfManagementContext: cronSelfManagementContextSchema.optional(),
   cronToolsAllowCapture: z.literal("final-executable-surface").optional(),
@@ -247,12 +277,7 @@ function decodeDelegatedAuthority(
 ): AgentRuntimeDelegatedAuthority | undefined {
   const { lifecycleGeneration, claimId } = value;
   const { instanceId, runId } = value.operationalRunInstance;
-  if (
-    !lifecycleGeneration ||
-    !claimId ||
-    instanceId !== operationalRunInstance.instanceId ||
-    runId !== operationalRunInstance.runId
-  ) {
+  if (instanceId !== operationalRunInstance.instanceId || runId !== operationalRunInstance.runId) {
     return undefined;
   }
   const owner = {
@@ -269,11 +294,11 @@ function decodeDelegatedAuthority(
 }
 
 async function readSharedAgentRuntimeIdentitySecret(): Promise<string | null> {
-  return (await loadExecApprovalsAsync()).socket?.token?.trim() || null;
+  return (await readExecApprovalsSocket())?.socket_token?.trim() || null;
 }
 
 async function requireSharedAgentRuntimeIdentitySecret(): Promise<string> {
-  const token = (await ensureExecApprovalsSnapshot()).file.socket?.token?.trim();
+  const token = (await ensureExecApprovalsSocket()).socket_token?.trim();
   if (!token) {
     throw new Error(
       "Unable to mint agent runtime identity token without local socket credentials.",
@@ -297,7 +322,7 @@ function encodePayload(payload: AgentRuntimeIdentityTokenPayload): string {
 function decodeMessageActionContext(
   value: z.infer<typeof messageActionContextSchema>,
   nowMs: number,
-): AgentRuntimeMessageActionContext | undefined {
+): AgentRuntimeMessageActionBearer | undefined {
   if (nowMs >= value.expiresAtMs) {
     return undefined;
   }
@@ -358,7 +383,7 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
     }
     const turnSourceTo = normalizeOptionalString(raw.turnSourceTo);
     const turnSourceThreadId = raw.turnSourceThreadId;
-    if (!agentId || !sessionKey || !operationalInstanceId || !operationalRunId) {
+    if (!agentId || !sessionKey) {
       return undefined;
     }
     const operationalRunInstance = Object.freeze({
@@ -395,11 +420,7 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
     }
     let executionIdentity: ExecutionIdentityAdmissionToken | undefined;
     if (raw.executionIdentity !== undefined) {
-      try {
-        executionIdentity = parseExecutionIdentityAdmissionToken(raw.executionIdentity);
-      } catch {
-        return undefined;
-      }
+      executionIdentity = parseExecutionIdentityAdmissionToken(raw.executionIdentity);
     }
     if (executionIdentity?.runId !== operationalRunId) {
       executionIdentity = undefined;
@@ -411,11 +432,15 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
       operationalRunInstance,
       delegatedAuthority,
       ...(approvalOwnerPluginId ? { approvalOwnerPluginId } : {}),
+      ...(raw.nodeInvokeToolCallId ? { nodeInvokeToolCallId: raw.nodeInvokeToolCallId } : {}),
       ...(turnSourceChannel ? { turnSourceChannel } : {}),
       ...(turnSourceLocal ? { turnSourceLocal } : {}),
       ...(turnSourceTo ? { turnSourceTo } : {}),
       ...(turnSourceAccountId ? { turnSourceAccountId } : {}),
       ...(turnSourceThreadId !== undefined ? { turnSourceThreadId } : {}),
+      ...(raw.approvalRequesterProfileId
+        ? { approvalRequesterProfileId: raw.approvalRequesterProfileId }
+        : {}),
       ...(raw.gatewayUiCommandTarget
         ? { gatewayUiCommandTarget: Object.freeze(raw.gatewayUiCommandTarget) }
         : {}),
@@ -434,25 +459,18 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
   }
 }
 
-export type AgentRuntimeIdentityTokenParams = {
-  agentId: string;
-  sessionKey: string;
-  operationalRunInstance: OperationalRunInstanceRef;
-  approvalOwnerPluginId?: string;
-  executionIdentityToken?: ExecutionIdentityAdmissionToken;
-  turnSourceChannel?: string;
-  turnSourceLocal?: true;
-  turnSourceTo?: string;
-  turnSourceAccountId?: string;
-  turnSourceThreadId?: string | number;
-  gatewayUiCommandTarget?: GatewayUiCommandTarget;
+export type AgentRuntimeIdentityTokenParams = Omit<
+  AgentRuntimeIdentity,
+  | "kind"
+  | "delegatedAuthority"
+  | "executionIdentity"
+  | "cronSelfManagementContext"
+  | "approvalRequesterProfileId"
+  | "messageActionContext"
+> & {
   messageActionContext?: AgentRuntimeMessageActionContext;
+  executionIdentityToken?: ExecutionIdentityAdmissionToken;
   cronSelfManagementJobId?: string;
-  cronToolsAllowCapture?: "final-executable-surface";
-  cronExecToolTarget?: { host: "gateway"; ask?: "always" };
-  cronCreatorAuthorityGrant?: CronCreatorAuthorityGrant;
-  cronManagementGrant?: CronCreatorAuthorityGrant;
-  sessionSpawnContext?: AgentRuntimeSessionSpawnContext;
   executionLineageHandoffId?: string;
   workerTurnClaim?: WorkerSessionTurnClaim;
   approvalAuthority?: AgentRunDelegatedAuthority;
@@ -491,13 +509,17 @@ function prepareAgentRuntimeIdentityTokenPayload(
   ) {
     throw new Error("worker delegated authority disagrees with the operational run");
   }
+  const approvalRequesterProfileId = getAdmittedRunOperatorProfileId(activeAuthority);
   const approvalAuthority = params.approvalAuthority ?? activeAuthority;
+  if (params.workerTurnClaim && approvalAuthority.claimId === activeAuthority.claimId) {
+    throw new Error("worker runtime identity requires its original claim approval authority");
+  }
   if (
     approvalAuthority.operationalRunInstance.instanceId !== operationalInstanceId ||
     approvalAuthority.operationalRunInstance.runId !== operationalRunId ||
     !validateAgentRunDelegatedAuthority(approvalAuthority)
   ) {
-    throw new Error("agent runtime approval authority is no longer active");
+    throw new Error("Agent runtime approval scope ended. Start a new turn to retry.");
   }
   const delegatedAuthority: AgentRuntimeDelegatedAuthority = params.workerTurnClaim
     ? { kind: "worker", ...approvalAuthority, turnClaim: params.workerTurnClaim }
@@ -516,12 +538,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
   const messageActionContext = params.messageActionContext
     ? {
         ...params.messageActionContext,
-        // The process-local turn capability may live for the whole run, but a
-        // copied bearer must expire shortly after its individual tool action.
-        expiresAtMs: Math.min(
-          params.messageActionContext.expiresAtMs,
-          Date.now() + MESSAGE_ACTION_TOKEN_TTL_MS,
-        ),
+        expiresAtMs: Date.now() + MESSAGE_ACTION_TOKEN_TTL_MS,
       }
     : undefined;
   const turnSourceAccountId = normalizeOptionalAccountId(params.turnSourceAccountId);
@@ -541,6 +558,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
         expiresAtMs: Date.now() + CRON_SELF_MANAGEMENT_TOKEN_TTL_MS,
       }
     : undefined;
+  const nodeInvokeToolCallId = normalizeOptionalString(params.nodeInvokeToolCallId);
   return {
     kind: AGENT_RUNTIME_IDENTITY_TOKEN_KIND,
     agentId: normalizeAgentId(params.agentId),
@@ -550,6 +568,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
       runId: operationalRunId,
     },
     delegatedAuthority,
+    ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
     ...(normalizeOptionalString(params.approvalOwnerPluginId)
       ? { approvalOwnerPluginId: normalizeOptionalString(params.approvalOwnerPluginId) }
       : {}),
@@ -558,6 +577,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
     ...(turnSourceTo ? { turnSourceTo } : {}),
     ...(turnSourceAccountId ? { turnSourceAccountId } : {}),
     ...(turnSourceThreadId !== undefined ? { turnSourceThreadId } : {}),
+    ...(approvalRequesterProfileId ? { approvalRequesterProfileId } : {}),
     ...(params.gatewayUiCommandTarget
       ? {
           gatewayUiCommandTarget: gatewayUiCommandTargetSchema.parse(params.gatewayUiCommandTarget),
@@ -584,7 +604,6 @@ function prepareAgentRuntimeIdentityTokenPayload(
   };
 }
 
-/** Measure the exact ASCII token size without reading signing credentials or minting a bearer. */
 export function measureAgentRuntimeIdentityTokenBytes(
   params: AgentRuntimeIdentityTokenParams,
 ): number {
@@ -592,16 +611,22 @@ export function measureAgentRuntimeIdentityTokenBytes(
   return Buffer.byteLength(`${payload}.${signPayload("", payload)}`, "utf8");
 }
 
-/** Mint an opaque token that lets trusted local agent-tool clients identify their agent. */
 export async function mintAgentRuntimeIdentityToken(
   params: AgentRuntimeIdentityTokenParams,
 ): Promise<string> {
-  const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
-  const signature = signPayload(await requireSharedAgentRuntimeIdentitySecret(), payload);
-  return `${payload}.${signature}`;
+  return (await prepareAgentRuntimeIdentityTokenSigner())(params);
 }
 
-/** Validate a presented agent runtime token and return the internal caller identity. */
+export async function prepareAgentRuntimeIdentityTokenSigner(): Promise<
+  (params: AgentRuntimeIdentityTokenParams) => string
+> {
+  const secret = await requireSharedAgentRuntimeIdentitySecret();
+  return (params) => {
+    const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
+    return `${payload}.${signPayload(secret, payload)}`;
+  };
+}
+
 export async function verifyAgentRuntimeIdentityToken(
   value: string | null | undefined,
   nowMs?: number,
@@ -625,7 +650,6 @@ export async function verifyAgentRuntimeIdentityToken(
   return resolveAgentRuntimeIdentityPayload(payload);
 }
 
-/** Build a host-owned caller identity without minting or reading transport credentials. */
 export async function createAgentRuntimeIdentity(
   params: AgentRuntimeIdentityTokenParams,
 ): Promise<AgentRuntimeIdentity | undefined> {
@@ -650,86 +674,20 @@ function resolveAgentRuntimeIdentityPayload(
   }
   const executionIdentity = handoff?.executionIdentity ?? payload.executionIdentity;
   const sessionSpawnContext = handoff?.sessionSpawnContext ?? payload.sessionSpawnContext;
+  const {
+    kind: _kind,
+    executionLineageHandoffId: _handoffId,
+    executionIdentity: _executionIdentity,
+    sessionSpawnContext: _sessionSpawnContext,
+    ...admitted
+  } = payload;
   const identity: AgentRuntimeIdentity = {
+    ...admitted,
     kind: "agentRuntime",
-    agentId: payload.agentId,
-    sessionKey: payload.sessionKey,
-    operationalRunInstance: payload.operationalRunInstance,
-    delegatedAuthority: payload.delegatedAuthority,
-    ...(payload.approvalOwnerPluginId
-      ? { approvalOwnerPluginId: payload.approvalOwnerPluginId }
-      : {}),
     ...(executionIdentity ? { executionIdentity } : {}),
-    ...(payload.turnSourceChannel ? { turnSourceChannel: payload.turnSourceChannel } : {}),
-    ...(payload.turnSourceLocal === true ? { turnSourceLocal: true } : {}),
-    ...(payload.turnSourceTo ? { turnSourceTo: payload.turnSourceTo } : {}),
-    ...(payload.turnSourceAccountId ? { turnSourceAccountId: payload.turnSourceAccountId } : {}),
-    ...(payload.turnSourceThreadId !== undefined
-      ? { turnSourceThreadId: payload.turnSourceThreadId }
-      : {}),
-    ...(payload.gatewayUiCommandTarget
-      ? { gatewayUiCommandTarget: payload.gatewayUiCommandTarget }
-      : {}),
-    ...(payload.messageActionContext ? { messageActionContext: payload.messageActionContext } : {}),
-    ...(payload.cronSelfManagementContext
-      ? { cronSelfManagementContext: payload.cronSelfManagementContext }
-      : {}),
-    ...(payload.cronToolsAllowCapture
-      ? { cronToolsAllowCapture: payload.cronToolsAllowCapture }
-      : {}),
-    ...(payload.cronExecToolTarget ? { cronExecToolTarget: payload.cronExecToolTarget } : {}),
-    ...(payload.cronManagementGrant ? { cronManagementGrant: payload.cronManagementGrant } : {}),
-    ...(payload.cronCreatorAuthorityGrant
-      ? { cronCreatorAuthorityGrant: payload.cronCreatorAuthorityGrant }
-      : {}),
     ...(sessionSpawnContext ? { sessionSpawnContext } : {}),
   };
   return handoff
     ? withAgentRuntimeExecutionLineageRedemption(identity, handoff.redemption)
     : identity;
-}
-
-export type AgentRuntimeApprovalAuthorityValidator = (identity: AgentRuntimeIdentity) => boolean;
-
-type WorkerTurnClaimValidator = {
-  validateTurnClaim(claim: WorkerSessionTurnClaim): boolean;
-};
-
-function validateAgentRuntimeDelegatedAuthority(
-  authority: AgentRuntimeDelegatedAuthority,
-  placements?: WorkerTurnClaimValidator,
-): boolean {
-  if (!validateAgentRunDelegatedAuthority(authority)) {
-    return false;
-  }
-  return authority.kind === "local"
-    ? true
-    : placements?.validateTurnClaim?.(authority.turnClaim) === true;
-}
-
-/** Builds the use-time approval gate from the run owner and canonical worker store. */
-export function createAgentRuntimeApprovalAuthorityValidator(
-  placements?: WorkerTurnClaimValidator,
-): AgentRuntimeApprovalAuthorityValidator {
-  return (identity) => {
-    if (!validateAgentRuntimeDelegatedAuthority(identity.delegatedAuthority, placements)) {
-      return false;
-    }
-    const messageActionContext = identity.messageActionContext;
-    if (!messageActionContext) {
-      return true;
-    }
-    if (!messageActionContext.turnCapability) {
-      return false;
-    }
-    return Boolean(
-      resolveMessageActionTurnCapability({
-        token: messageActionContext.turnCapability,
-        agentId: identity.agentId,
-        runId: identity.operationalRunInstance.runId,
-        sessionKey: identity.sessionKey,
-        sessionId: messageActionContext.sessionId,
-      }),
-    );
-  };
 }

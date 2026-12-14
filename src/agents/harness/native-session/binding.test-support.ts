@@ -17,13 +17,33 @@ export function createBindingTestState() {
       values.set(key, value);
       return true;
     },
-    update(key, updateValue) {
-      const next = updateValue(values.get(key));
-      if (next === undefined) {
-        return false;
-      }
-      values.set(key, next);
-      return true;
+    withCurrent({ assertCurrent }) {
+      const observe = (key: string) => ({
+        value: structuredClone(values.get(key)),
+        comparison: JSON.stringify(values.get(key) ?? null),
+      });
+      return {
+        async observe(key) {
+          assertCurrent();
+          return observe(key);
+        },
+        async compareAndApply(key, comparison, intent) {
+          assertCurrent();
+          const current = observe(key);
+          if (current.comparison !== comparison) {
+            return { status: "conflict", current };
+          }
+          if (intent.action === "set") {
+            values.set(key, structuredClone(intent.value));
+            return { status: "applied" };
+          }
+          if (intent.action === "delete") {
+            values.delete(key);
+            return { status: "applied" };
+          }
+          return { status: "unchanged" };
+        },
+      };
     },
     deleteIf(key, predicate) {
       const value = values.get(key);
@@ -34,7 +54,6 @@ export function createBindingTestState() {
 }
 
 export const bindingTestOptions = {
-  // The fixture owns these opaque records, without a backend codec or retention policy.
   readRecord: (raw: unknown) => raw as TestBindingRecord | undefined,
   lease: { staleMs: 65_000, waitMs: 70_000, retryIntervalMs: 1_000, renewIntervalMs: 21_666 },
   releaseTtlMs: () => undefined,

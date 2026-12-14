@@ -1,14 +1,6 @@
-/**
- * Finalizable draft stream controls.
- *
- * Coordinates preview updates, final flushes, clears, and deletion callbacks for channel drafts.
- */
 import { formatErrorMessage } from "../infra/errors.js";
 import { createDraftStreamLoop } from "./draft-stream-loop.js";
 
-/**
- * Mutable finalization flags shared by draft stream controls and channel adapters.
- */
 export type FinalizableDraftStreamState = {
   stopped: boolean;
   final: boolean;
@@ -34,32 +26,27 @@ type DeleteFinalizableDraftMessageParams<T> = Omit<
   "isValidMessageId" | "onDeleteFailure" | "stopForClear"
 >;
 
+type DraftStreamOptions<T> = Omit<
+  Parameters<typeof createDraftStreamLoop<T>>[0],
+  "isStopped" | "onBackgroundFlushError"
+>;
+
 type FinalizableDraftLifecycleParams<TMessageId, TUpdate = string> = Omit<
   ClearFinalizableDraftMessageParams<TMessageId>,
   "onDeleteFailure" | "stopForClear"
-> & {
-  throttleMs: number;
-  coalesceInFlight?: boolean;
-  state: FinalizableDraftStreamState;
-  sendOrEditStreamMessage: (value: TUpdate) => Promise<void | boolean>;
-  emptyValue?: TUpdate;
-  isEmpty?: (value: TUpdate) => boolean;
-};
+> &
+  DraftStreamOptions<TUpdate> & {
+    state: FinalizableDraftStreamState;
+  };
 
-/**
- * Creates controls for streaming preview messages that can be finalized, sealed, or cleared.
- */
-export function createFinalizableDraftStreamControls<T = string>(params: {
-  throttleMs: number;
-  coalesceInFlight?: boolean;
-  isStopped: () => boolean;
-  isFinal: () => boolean;
-  markStopped: () => void;
-  markFinal: () => void;
-  sendOrEditStreamMessage: (value: T) => Promise<void | boolean>;
-  emptyValue?: T;
-  isEmpty?: (value: T) => boolean;
-}) {
+export function createFinalizableDraftStreamControls<T = string>(
+  params: DraftStreamOptions<T> & {
+    isStopped: () => boolean;
+    isFinal: () => boolean;
+    markStopped: () => void;
+    markFinal: () => void;
+  },
+) {
   const loop = createDraftStreamLoop<T>({
     throttleMs: params.throttleMs,
     coalesceInFlight: params.coalesceInFlight,
@@ -70,8 +57,6 @@ export function createFinalizableDraftStreamControls<T = string>(params: {
   });
 
   const update = (value: T) => {
-    // Finalized or stopped streams must ignore late model deltas so a deleted/posted draft is
-    // not recreated by an in-flight throttle tick.
     if (params.isStopped() || params.isFinal()) {
       return;
     }
@@ -79,24 +64,17 @@ export function createFinalizableDraftStreamControls<T = string>(params: {
   };
 
   const stop = async (): Promise<void> => {
-    // stop finalizes by flushing the latest pending text into the preview message.
     params.markFinal();
     await loop.flush();
   };
 
-  const stopForClear = async (): Promise<void> => {
-    // Clearing deletes the preview, so stop the loop without flushing another edit first.
-    params.markStopped();
+  const stopPending = async (mark: () => void): Promise<void> => {
+    mark();
     loop.stop();
     await loop.waitForInFlight();
   };
-
-  const seal = async (): Promise<void> => {
-    // Sealing keeps the preview id for callers that already own final delivery/deletion.
-    params.markFinal();
-    loop.stop();
-    await loop.waitForInFlight();
-  };
+  const stopForClear = () => stopPending(() => params.markStopped());
+  const seal = () => stopPending(() => params.markFinal());
 
   return {
     loop,
@@ -108,20 +86,13 @@ export function createFinalizableDraftStreamControls<T = string>(params: {
   };
 }
 
-/**
- * Creates finalizable draft controls backed by a shared mutable state object.
- */
-export function createFinalizableDraftStreamControlsForState<T = string>(params: {
-  throttleMs: number;
-  coalesceInFlight?: boolean;
-  state: FinalizableDraftStreamState;
-  sendOrEditStreamMessage: (value: T) => Promise<void | boolean>;
-  emptyValue?: T;
-  isEmpty?: (value: T) => boolean;
-}) {
+export function createFinalizableDraftStreamControlsForState<T = string>(
+  params: DraftStreamOptions<T> & {
+    state: FinalizableDraftStreamState;
+  },
+) {
   return createFinalizableDraftStreamControls<T>({
-    throttleMs: params.throttleMs,
-    coalesceInFlight: params.coalesceInFlight,
+    ...params,
     isStopped: () => params.state.stopped,
     isFinal: () => params.state.final,
     markStopped: () => {
@@ -130,15 +101,9 @@ export function createFinalizableDraftStreamControlsForState<T = string>(params:
     markFinal: () => {
       params.state.final = true;
     },
-    sendOrEditStreamMessage: params.sendOrEditStreamMessage,
-    ...(params.emptyValue !== undefined ? { emptyValue: params.emptyValue } : {}),
-    ...(params.isEmpty ? { isEmpty: params.isEmpty } : {}),
   });
 }
 
-/**
- * Stops a draft stream, reads the current preview message id, then clears the stored id.
- */
 export async function takeMessageIdAfterStop<T>(
   params: StopAndClearMessageIdParams<T>,
 ): Promise<T | undefined> {
@@ -161,7 +126,6 @@ async function deleteFinalizableDraftMessage<T>(
     return false;
   }
   try {
-    // A replacement preview may become current while deletion is in flight; never clear its ID.
     if (Object.is(params.readMessageId(), messageId)) {
       params.clearMessageId();
     }
@@ -172,17 +136,10 @@ async function deleteFinalizableDraftMessage<T>(
   return true;
 }
 
-/**
- * Stops a draft stream and deletes its preview message when the stored id is valid.
- * Claims the current id before deletion; stateful callers can retain failures through
- * onDeleteFailure without making overlapping clears delete the same message twice.
- */
 export async function clearFinalizableDraftMessage<T>(
   params: ClearFinalizableDraftMessageParams<T>,
 ): Promise<void> {
-  await params.stopForClear();
-  const messageId = params.readMessageId();
-  params.clearMessageId();
+  const messageId = await takeMessageIdAfterStop(params);
   if (!params.isValidMessageId(messageId)) {
     return;
   }
@@ -192,26 +149,18 @@ export async function clearFinalizableDraftMessage<T>(
   }
 }
 
-/**
- * Builds the standard draft lifecycle used by channel streaming preview implementations.
- */
 export function createFinalizableDraftLifecycle<TMessageId, TUpdate = string>(
   params: FinalizableDraftLifecycleParams<TMessageId, TUpdate>,
 ) {
-  const controls = createFinalizableDraftStreamControlsForState<TUpdate>({
-    throttleMs: params.throttleMs,
-    coalesceInFlight: params.coalesceInFlight,
-    state: params.state,
-    sendOrEditStreamMessage: params.sendOrEditStreamMessage,
-    ...(params.emptyValue !== undefined ? { emptyValue: params.emptyValue } : {}),
-    ...(params.isEmpty ? { isEmpty: params.isEmpty } : {}),
-  });
+  const controls = createFinalizableDraftStreamControlsForState<TUpdate>(params);
   type Retirement = {
     owner: DeleteFinalizableDraftMessageParams<TMessageId>;
     attempt?: Promise<boolean>;
   };
   const pending = new Map<TMessageId, Retirement>();
   let clearTail = Promise.resolve();
+  let generation = 0;
+  let discardThroughGeneration = -1;
 
   const claim = (
     messageId: TMessageId,
@@ -228,7 +177,7 @@ export function createFinalizableDraftLifecycle<TMessageId, TUpdate = string>(
     retirement.attempt ??= Promise.resolve().then(async () => {
       try {
         const deleted = await deleteFinalizableDraftMessage(retirement.owner, messageId);
-        if (deleted && pending.get(messageId) === retirement) {
+        if (deleted) {
           pending.delete(messageId);
         }
         return deleted;
@@ -240,8 +189,6 @@ export function createFinalizableDraftLifecycle<TMessageId, TUpdate = string>(
   };
   const drainDeletes = async (retainedId?: TMessageId): Promise<boolean> => {
     const visited = new Set<TMessageId>();
-    // Map iteration includes IDs retired while awaiting a DELETE. A failed ID
-    // is visited only once; a later drain owns its retry.
     for (const [messageId, retirement] of pending) {
       if (visited.has(messageId) || Object.is(messageId, retainedId)) {
         continue;
@@ -254,8 +201,6 @@ export function createFinalizableDraftLifecycle<TMessageId, TUpdate = string>(
   const retire = async (messageId: TMessageId, options?: { defer?: boolean }): Promise<void> => {
     const retirement = claim(messageId, params);
     if (!options?.defer) {
-      // A stale create can retire itself inside the send loop. Waiting for
-      // clearTail here would deadlock a clear that is joining that send.
       await attemptDelete(messageId, retirement);
     }
   };
@@ -294,15 +239,67 @@ export function createFinalizableDraftLifecycle<TMessageId, TUpdate = string>(
     clearTail = stopRun;
     return stopRun;
   };
+  const resetMessage = (throttle: "reset" | "keep" = "reset") => {
+    params.clearMessageId();
+    controls.loop.resetPending();
+    if (throttle === "reset") {
+      controls.loop.resetThrottleWindow();
+    }
+  };
+  const reset = (
+    mode: "preserve" | "discard" = "preserve",
+    throttle: "reset" | "keep" = "reset",
+  ) => {
+    if (mode === "discard") {
+      discardThroughGeneration = generation;
+    }
+    generation += 1;
+    params.state.stopped = false;
+    params.state.final = false;
+    resetMessage(throttle);
+  };
+  const createMessage = async (
+    send: () => Promise<TMessageId | undefined>,
+    publish: (messageId: TMessageId | undefined) => boolean,
+    retirementOptions?: { defer?: boolean },
+  ): Promise<boolean> => {
+    const startedGeneration = generation;
+    const messageId = await send();
+    if (startedGeneration === generation) {
+      return publish(messageId);
+    }
+    if (startedGeneration <= discardThroughGeneration && params.isValidMessageId(messageId)) {
+      await retire(messageId, retirementOptions);
+    }
+    return true;
+  };
+  const retireCurrent = async (stopForClear: () => Promise<void>): Promise<void> => {
+    const startedGeneration = generation;
+    await stopForClear();
+    if (startedGeneration !== generation) {
+      return;
+    }
+    const messageId = params.readMessageId();
+    params.clearMessageId();
+    if (params.isValidMessageId(messageId)) {
+      await retire(messageId);
+    }
+  };
   return {
     ...controls,
+    get generation() {
+      return generation;
+    },
+    reset,
+    resetMessage,
+    createMessage,
+    retireCurrent,
     stop,
     clear: () => clearWithStop(controls.stopForClear),
     clearWithStop,
     retire,
     cleanupPending: (prepareCleanup?: () => void) =>
       serializeCleanup(async () => {
-        // Transport disposition must change inside the same order as deletion.
         prepareCleanup?.();
         await drainDeletes(params.readMessageId());
       }),

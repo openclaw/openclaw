@@ -1,9 +1,6 @@
-// Nostr plugin module implements nostr profile url safety behavior.
 import { isBlockedHostnameOrIp } from "openclaw/plugin-sdk/ssrf-runtime";
 
 export function normalizeNostrProfileUrlForRuntime(urlStr: string): string {
-  // oxlint-disable-next-line no-warning-comments -- Keep the upstream removal condition beside the workaround.
-  // TODO(oven-sh/WebKit#648): Remove after Bun accepts compressed IPv4-in-IPv6 URLs.
   return urlStr.replace(
     /^([a-z][a-z\d+.-]*:\/\/\[[\da-f:]*:)(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(\].*)$/iu,
     (original, prefix: string, a: string, b: string, c: string, d: string, suffix: string) => {
@@ -18,13 +15,9 @@ export function normalizeNostrProfileUrlForRuntime(urlStr: string): string {
   );
 }
 
-function parseNostrProfileUrl(urlStr: string): URL {
-  return new URL(normalizeNostrProfileUrlForRuntime(urlStr));
-}
-
 export function validateUrlSafety(urlStr: string): { ok: true } | { ok: false; error: string } {
   try {
-    const url = parseNostrProfileUrl(urlStr);
+    const url = new URL(normalizeNostrProfileUrlForRuntime(urlStr));
 
     if (url.protocol !== "https:") {
       return { ok: false, error: "URL must use https:// protocol" };

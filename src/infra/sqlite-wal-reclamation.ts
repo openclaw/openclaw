@@ -9,7 +9,6 @@ import type {
 } from "./sqlite-wal-checkpoint.js";
 
 const VACUUM_UNIT_TARGET_MS = 25;
-// Scheduling estimates belong to the native connection lifetime, never persisted store facts.
 const vacuumPageBudgets = new WeakMap<DatabaseSync, number>();
 
 export type SqliteWalReclamationOptions = {
@@ -51,7 +50,23 @@ export function createSqliteWalReclamationResult(): SqliteWalReclamationResult {
   };
 }
 
-/** One online unit never waits for readers or adds vacuum frames behind a blocked checkpoint. */
+export function readSqliteFreePageCount(
+  database: DatabaseSync,
+  diagnostics?: Pick<SqliteWalReclamationResult, "queryMs">,
+): number {
+  const startedAt = diagnostics ? performance.now() : 0;
+  try {
+    return Number(
+      // sqlite-allow-raw -- Physical page accounting belongs to the WAL owner.
+      database.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0,
+    );
+  } finally {
+    if (diagnostics) {
+      diagnostics.queryMs += performance.now() - startedAt;
+    }
+  }
+}
+
 export function reclaimSqliteWalFreePages(
   database: DatabaseSync,
   runCheckpoint: (mode: SqliteWalCheckpointMode) => boolean,
@@ -62,9 +77,15 @@ export function reclaimSqliteWalFreePages(
     options.beforeMutation?.();
     const startedAt = performance.now();
     try {
-      const completed = runCheckpoint(options.checkpointMode ?? "TRUNCATE");
-      result.checkpointCompleted = completed;
+      const mode = options.checkpointMode ?? "TRUNCATE";
+      let completed = runCheckpoint(mode);
       result.checkpointCalls++;
+      if (!completed && mode === "TRUNCATE") {
+        options.beforeMutation?.();
+        completed = runCheckpoint("PASSIVE");
+        result.checkpointCalls++;
+      }
+      result.checkpointCompleted = completed;
       result.checkpointIncomplete += Number(!completed);
       return completed;
     } finally {
@@ -73,22 +94,15 @@ export function reclaimSqliteWalFreePages(
       result.checkpointMaxMs = Math.max(result.checkpointMaxMs, elapsed);
     }
   };
-  const freePages = () => {
-    const startedAt = performance.now();
-    try {
-      return Number(
-        // sqlite-allow-raw -- Physical page accounting belongs to the WAL owner.
-        database.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0,
-      );
-    } finally {
-      result.queryMs += performance.now() - startedAt;
-    }
-  };
+  if (options.maxPages === 0 && options.checkpointMode === "PASSIVE") {
+    checkpoint();
+    return result;
+  }
   return runWithSqliteBusyTimeout(database, 0, () => {
-    if (!checkpoint()) {
+    if (!checkpoint() || options.maxPages === 0) {
       return result;
     }
-    const before = freePages();
+    const before = readSqliteFreePageCount(database, result);
     result.freePagesBefore = before;
     result.remainingFreePages = before;
     if (!Number.isSafeInteger(before) || before <= 0) {
@@ -113,7 +127,11 @@ export function reclaimSqliteWalFreePages(
           database.exec(`PRAGMA incremental_vacuum(${pages});`);
           options.onCommit?.();
         },
-        { busyTimeoutMs: 0, operationLabel: "incremental-vacuum" },
+        {
+          beginLockFailureReporting: "suppress",
+          busyTimeoutMs: 0,
+          operationLabel: "incremental-vacuum",
+        },
       );
       completed = true;
     } catch (error) {
@@ -140,7 +158,7 @@ export function reclaimSqliteWalFreePages(
     }
     options.afterCommit?.();
     if (checkpoint()) {
-      result.remainingFreePages = freePages();
+      result.remainingFreePages = readSqliteFreePageCount(database, result);
     }
     return result;
   });

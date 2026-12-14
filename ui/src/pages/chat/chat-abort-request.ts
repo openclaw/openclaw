@@ -1,41 +1,117 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { SessionsListResult } from "../../api/types.ts";
+import { invitedSessionAccess } from "../../app/operator-access.ts";
+import {
+  scopedAgentParamsForSession,
+  type SessionScopeHost,
+} from "../../lib/sessions/navigation.ts";
+import {
+  resolveUiConversationIdentity,
+  uiConversationMatches,
+} from "../../lib/sessions/session-key.ts";
 
-type ChatAbortRequestTarget = { sessionKey: string; agentId?: string } & (
-  | { runId: string; sessionAbortable?: boolean }
-  | { runId: null; clearQueued?: true }
-);
+export type ChatAbortTargetState = SessionScopeHost & {
+  sessionKey: string;
+  chatRunId?: string | null;
+  sessionsResult?: SessionsListResult | null;
+  sessionsResultAgentId?: string | null;
+};
+
+type ChatAbortIntentBase = {
+  sourceClient: GatewayBrowserClient;
+  recoveryScope: string;
+  sessionKey: string;
+  agentId?: string;
+  sessionId?: string;
+  readonly conversation: Readonly<ReturnType<typeof resolveUiConversationIdentity>>;
+};
+
+export type PendingChatAbort = ChatAbortIntentBase & {
+  runId: string;
+  invitedSend?: true;
+};
+
+export type ChatAbortIntent = PendingChatAbort | (ChatAbortIntentBase & { runId: null });
 
 export type ChatAbortRequestResult =
-  | { ok: true; noActiveRun: boolean; warning?: string }
-  | { ok: false; error: unknown };
+  | { ok: true; noActiveRun: boolean }
+  | { ok: false; error: unknown; errorKind?: "state_contention" };
 
 export async function requestChatAbort(
   client: GatewayBrowserClient,
-  intent: ChatAbortRequestTarget,
+  intent: { sessionKey: string; agentId?: string; userInitiated?: true } & (
+    | { runId: string; sessionAbortable?: boolean; discardPendingInput?: true }
+    | { runId: null }
+  ),
 ): Promise<ChatAbortRequestResult> {
   try {
-    // Recovered embedded runs retain their exact identity on the session-owned route.
     const sessionAbort = intent.runId === null || intent.sessionAbortable === true;
     const response = asOptionalRecord(
       await client.request(sessionAbort ? "sessions.abort" : "chat.abort", {
-        ...(sessionAbort ? { key: intent.sessionKey } : { sessionKey: intent.sessionKey }),
+        [sessionAbort ? "key" : "sessionKey"]: intent.sessionKey,
         ...(intent.agentId ? { agentId: intent.agentId } : {}),
+        ...(intent.userInitiated ? { userInitiated: true } : {}),
         ...(intent.runId !== null
-          ? { runId: intent.runId }
-          : intent.clearQueued
-            ? { clearQueued: true }
-            : {}),
+          ? {
+              runId: intent.runId,
+              ...(intent.discardPendingInput ? { discardPendingInput: true } : {}),
+            }
+          : {}),
       }),
     );
     return {
       ok: true,
-      // Other response shapes still leave settlement to live events.
       noActiveRun: response?.aborted === false || response?.status === "no-active-run",
-      warning: normalizeOptionalString(response?.warning),
     };
   } catch (err) {
-    return { ok: false, error: err };
+    return {
+      ok: false,
+      error: err,
+      ...(err instanceof GatewayRequestError &&
+      asOptionalRecord(err.details)?.errorKind === "state_contention"
+        ? { errorKind: "state_contention" as const }
+        : {}),
+    };
   }
+}
+
+export function chatAbortTargetSession(
+  host: ChatAbortTargetState,
+  target: Pick<ChatAbortIntentBase, "sessionKey" | "agentId">,
+) {
+  return host.sessionsResult?.sessions.find((row) =>
+    uiConversationMatches(
+      host,
+      target.sessionKey,
+      row.key,
+      row.agentId ?? host.sessionsResultAgentId ?? undefined,
+      target.agentId,
+    ),
+  );
+}
+
+export function currentChatAbortIntent(
+  state: ChatAbortTargetState,
+  sourceClient: GatewayBrowserClient,
+): ChatAbortIntent {
+  const runId = state.chatRunId;
+  const target = {
+    sourceClient,
+    recoveryScope: state.hello?.auth?.recoveryScope ?? sourceClient.recoveryScope,
+    sessionKey: state.sessionKey,
+    conversation: resolveUiConversationIdentity(state, state.sessionKey),
+    ...scopedAgentParamsForSession(state, state.sessionKey),
+  };
+  const session = chatAbortTargetSession(state, target);
+  const sessionId = session?.sessionId;
+  const base = { ...target, ...(sessionId ? { sessionId } : {}) };
+  return runId
+    ? {
+        ...base,
+        runId,
+        ...(invitedSessionAccess(session) === "send" ? { invitedSend: true } : {}),
+      }
+    : { ...base, runId: null };
 }

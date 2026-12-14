@@ -1,5 +1,8 @@
 #!/bin/bash
 
+
+source "$(dirname "${BASH_SOURCE[0]}")/mac-disk-image.sh"
+
 build_path_for_arch() {
   echo "$BUILD_ROOT/$1"
 }
@@ -27,7 +30,7 @@ helper_bin_for_arch() {
 build_mlx_tts_helper() {
   local arch="$1"
   shift
-  # Swift 6.3 needs Swift Build for Metal and --show-bin-path for its output directory.
+
   swift build --build-system swiftbuild \
     --package-path "$MLX_TTS_HELPER_ROOT" \
     -c "$BUILD_CONFIG" \
@@ -39,7 +42,14 @@ build_mlx_tts_helper() {
 }
 
 sparkle_framework_for_arch() {
-  echo "$(build_path_for_arch "$1")/$BUILD_CONFIG/Sparkle.framework"
+
+
+  local framework="$(build_path_for_arch "$1")/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+  if [[ ! -f "$framework/Sparkle" ]]; then
+    echo "ERROR: Required Sparkle.framework not found at $framework" >&2
+    return 1
+  fi
+  printf '%s\n' "$framework"
 }
 
 run_with_locked_swift_packages() {
@@ -241,6 +251,10 @@ prepare_swift_package_root() {
   ln -s "$ROOT_DIR/apps/macos/Tests" "$SWIFT_PACKAGE_ROOT/Tests"
   ln -s "$ROOT_DIR/apps/shared" "$SWIFT_PACKAGE_CONTAINER/apps/shared"
   ln -s "$ROOT_DIR/apps/swabble" "$SWIFT_PACKAGE_CONTAINER/apps/swabble"
+  if [[ "${OPENCLAW_IROH_NATIVE:-0}" == "1" ]]; then
+    mkdir -p "$SWIFT_PACKAGE_CONTAINER/crates"
+    ln -s "$ROOT_DIR/crates/openclaw-iroh-ffi" "$SWIFT_PACKAGE_CONTAINER/crates/openclaw-iroh-ffi"
+  fi
   MLX_TTS_HELPER_ROOT="$SWIFT_PACKAGE_CONTAINER/apps/macos-mlx-tts"
   mkdir -p "$MLX_TTS_HELPER_ROOT"
   cp "$ROOT_DIR/apps/macos-mlx-tts/Package.swift" "$MLX_TTS_HELPER_ROOT/Package.swift"
@@ -271,31 +285,77 @@ committed_path, snapshot_path = map(Path, sys.argv[1:])
 committed = json.loads(committed_path.read_text())
 snapshot = json.loads(snapshot_path.read_text())
 
-def pins(document):
+def fail(reason):
+    raise SystemExit(f"ERROR: Peekaboo snapshot resolution does not match the committed Package.resolved: {reason}")
+
+def pins(document, label):
     values = document.get("pins")
     if not isinstance(values, list):
-        raise SystemExit(1)
+        fail(f"{label} has no pins list")
     result = {}
     for pin in values:
         if not isinstance(pin, dict):
-            raise SystemExit(1)
+            fail(f"{label} has a malformed pin")
         identity = pin.get("identity")
         if not isinstance(identity, str) or not identity or identity in result:
-            raise SystemExit(1)
+            fail(f"{label} has a missing or duplicate pin identity {identity!r}")
         result[identity] = pin
     return result
 
-if committed.get("version") != snapshot.get("version"):
-    raise SystemExit(1)
+def describe(pin):
+    state = pin.get("state")
+    if not isinstance(state, dict):
+        return json.dumps(pin, sort_keys=True)
+    parts = [str(state[key]) for key in ("version", "branch", "revision") if key in state]
+    location = pin.get("location")
+    return " ".join(parts + ([f"from {location}"] if location else []))
 
-committed_pins = pins(committed)
-snapshot_pins = pins(snapshot)
-if "peekaboo" not in committed_pins or "peekaboo" in snapshot_pins:
-    raise SystemExit(1)
+if committed.get("version") != snapshot.get("version"):
+    fail(f"format version {committed.get('version')!r} became {snapshot.get('version')!r}")
+
+committed_pins = pins(committed, "committed lock")
+snapshot_pins = pins(snapshot, "snapshot lock")
+if "peekaboo" not in committed_pins:
+    fail("committed lock has no peekaboo pin")
+if "peekaboo" in snapshot_pins:
+    fail("snapshot lock still pins peekaboo instead of the edited snapshot")
 del committed_pins["peekaboo"]
 if committed_pins != snapshot_pins:
-    raise SystemExit(1)
+    changes = []
+    for identity in sorted(committed_pins.keys() | snapshot_pins.keys()):
+        before, after = committed_pins.get(identity), snapshot_pins.get(identity)
+        if before == after:
+            continue
+        if after is None:
+            changes.append(f"{identity}: {describe(before)} -> removed")
+        elif before is None:
+            changes.append(f"{identity}: added {describe(after)}")
+        else:
+            old, new = describe(before), describe(after)
+            if old == new:
+                old, new = (json.dumps(pin, sort_keys=True) for pin in (before, after))
+            changes.append(f"{identity}: {old} -> {new}")
+    fail("; ".join(changes))
 PY
+}
+
+attach_peekaboo_snapshot() {
+  local attempt=1 errors attach_status
+
+  while [[ "$attempt" -le 3 ]]; do
+    errors="$(hdiutil attach -readonly -nobrowse -mountpoint "$PEEKABOO_SNAPSHOT_MOUNT" "$PEEKABOO_SNAPSHOT_IMAGE" 2>&1 >/dev/null)" && attach_status=0 || attach_status=$?
+    if [[ -n "$errors" ]]; then
+      printf '%s\n' "$errors" >&2
+    fi
+    [[ "$attach_status" == 0 ]] && return 0
+    if [[ "$errors" == *"Resource temporarily unavailable"* && "$attempt" -lt 3 ]]; then
+      detach_disk_image "$PEEKABOO_SNAPSHOT_IMAGE" || return 1
+      sleep $((attempt * 2))
+      attempt=$((attempt + 1))
+    else
+      return "$attach_status"
+    fi
+  done
 }
 
 create_verified_peekaboo_snapshot() {
@@ -306,14 +366,12 @@ create_verified_peekaboo_snapshot() {
   mkdir -p "$PEEKABOO_SNAPSHOT_ROOT"
   PEEKABOO_SNAPSHOT_IMAGE="$PEEKABOO_SNAPSHOT_ROOT/Peekaboo.dmg"
   mkdir "$PEEKABOO_SNAPSHOT_MOUNT"
-  # -quiet suppresses failure stderr too; discard only routine stdout.
+
   hdiutil create -fs APFS -format UDRO \
     -srcfolder "$source_checkout" \
     -volname OpenClawPeekabooSnapshot \
     "$PEEKABOO_SNAPSHOT_IMAGE" >/dev/null
-  hdiutil attach -readonly -nobrowse \
-    -mountpoint "$PEEKABOO_SNAPSHOT_MOUNT" \
-    "$PEEKABOO_SNAPSHOT_IMAGE" >/dev/null
+  attach_peekaboo_snapshot
   snapshot_commit="$(compiled_peekaboo_commit "$PEEKABOO_SNAPSHOT_MOUNT" "$expected")" || return 1
   [[ "$snapshot_commit" == "$source_commit" ]] || return 1
 }
@@ -443,12 +501,16 @@ cleanup_swift_architecture() {
   fi
   if [[ -d "$PEEKABOO_SNAPSHOT_MOUNT" ]]; then
     hdiutil detach -quiet "$PEEKABOO_SNAPSHOT_MOUNT" >/dev/null 2>&1 || {
-      # An unattached directory is safe to remove; a live mount must be retained.
+
       local mounts
       if ! mounts="$(mount)"; then
         cleanup_status=1
       elif printf '%s\n' "$mounts" | grep -F " on $PEEKABOO_SNAPSHOT_MOUNT (" >/dev/null; then
         cleanup_status=1
+      fi
+
+      if [[ -e "$PEEKABOO_SNAPSHOT_IMAGE" ]]; then
+        detach_disk_image "$PEEKABOO_SNAPSHOT_IMAGE" || cleanup_status=1
       fi
     }
   fi
@@ -463,21 +525,32 @@ build_swift_architecture() {
   prepare_swift_package_root
   cd "$SWIFT_PACKAGE_ROOT"
   BUILD_PATH="$(build_path_for_arch "$arch")"
-  clear_peekaboo_edit "$BUILD_PATH"
   echo "📦 Resolving Swift packages [$arch]"
-  run_with_locked_swift_packages swift package --scratch-path "$BUILD_PATH" resolve
+
+
+
+
+
+  run_with_locked_swift_packages swift package --scratch-path "$BUILD_PATH" resolve --force-resolved-versions
   echo "🔒 Freezing authenticated Peekaboo sources in a read-only snapshot [$arch]"
   create_verified_peekaboo_snapshot "$BUILD_PATH" "$PEEKABOO_LOCKED_SOURCE_COMMIT"
   edit_peekaboo_from_snapshot "$BUILD_PATH"
   swift package --scratch-path "$BUILD_PATH" resolve
   verify_snapshot_swift_lock
   patch_swiftpm_resource_lookups "$BUILD_PATH"
+
+
+
+
+  local deployment_target
+  deployment_target="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$ROOT_DIR/apps/macos/Sources/OpenClaw/Resources/Info.plist")"
+  local target_flags=(-Xswiftc -target -Xswiftc "$arch-apple-macosx$deployment_target")
   echo "🔨 Building $PRODUCT ($BUILD_CONFIG) [$arch]"
   verify_snapshot_swift_lock
-  swift build -c "$BUILD_CONFIG" --jobs "$SWIFT_BUILD_JOBS" --product "$PRODUCT" --build-path "$BUILD_PATH" --arch "$arch" -Xlinker -rpath -Xlinker @executable_path/../Frameworks
+  swift build -c "$BUILD_CONFIG" --jobs "$SWIFT_BUILD_JOBS" --product "$PRODUCT" --build-path "$BUILD_PATH" --arch "$arch" "${target_flags[@]}" -Xlinker -rpath -Xlinker @executable_path/../Frameworks
   verify_snapshot_swift_lock
   echo "🔨 Building openclaw-mac ($BUILD_CONFIG) [$arch]"
-  swift build -c "$BUILD_CONFIG" --jobs "$SWIFT_BUILD_JOBS" --product openclaw-mac --build-path "$BUILD_PATH" --arch "$arch" -Xlinker -rpath -Xlinker @executable_path/../Frameworks
+  swift build -c "$BUILD_CONFIG" --jobs "$SWIFT_BUILD_JOBS" --product openclaw-mac --build-path "$BUILD_PATH" --arch "$arch" "${target_flags[@]}" -Xlinker -rpath -Xlinker @executable_path/../Frameworks
   verify_snapshot_swift_lock
   arch_peekaboo_commit="$(compiled_peekaboo_commit "$PEEKABOO_SNAPSHOT_MOUNT" "$PEEKABOO_LOCKED_SOURCE_COMMIT")"
   printf '%s\n' "$arch_peekaboo_commit" > "$SWIFT_WORK_ROOT/peekaboo-commit"
@@ -517,6 +590,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   SWIFT_PACKAGE_CONTAINER="$SWIFT_WORK_ROOT/package"
   SWIFT_PACKAGE_ROOT="$SWIFT_PACKAGE_CONTAINER/apps/macos"
   PEEKABOO_SNAPSHOT_ROOT="$SWIFT_WORK_ROOT/snapshot"
+  PEEKABOO_SNAPSHOT_IMAGE="$PEEKABOO_SNAPSHOT_ROOT/Peekaboo.dmg"
   PEEKABOO_SNAPSHOT_MOUNT="$9"
   case "$operation" in
     build) build_swift_architecture "$arch" ;;

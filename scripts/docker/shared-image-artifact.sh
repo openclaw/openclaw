@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -70,6 +70,7 @@ is_transient_gh_api_get_error() {
   fi
 
   [[ "$error_text" == *"i/o timeout"* ||
+    "$error_text" == *"request deadline"* ||
     "$error_text" =~ [Cc]ontext[[:space:]]+deadline[[:space:]]+exceeded ||
     "$error_text" =~ [Cc]onnection[[:space:]]+(refused|reset) ||
     "$error_text" =~ [Nn]etwork[[:space:]]+is[[:space:]]+unreachable ||
@@ -86,12 +87,12 @@ gh_api_get_with_retry() {
   local label="$1"
   local endpoint="$2"
   local not_found_policy="$3"
-  local attempt error_file response_file retry_delay retry_dir
+  local attempt error_file response_file retry_delay retry_dir request_status
   case "$not_found_policy" in
     fail-fast) ;;
     retry-fresh-artifact)
-      # Artifact metadata can briefly lag upload completion. Keep 404 retries confined
-      # to that fresh-object read so producer tuple and authentication failures stay immediate.
+
+
       if [[ ! "$endpoint" =~ ^repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/artifacts/[1-9][0-9]*$ ]]; then
         fail "$label cannot retry 404 responses for this GitHub API endpoint."
       fi
@@ -107,17 +108,25 @@ gh_api_get_with_retry() {
   for attempt in 1 2 3; do
     : > "$response_file"
     : > "$error_file"
-    if gh api --method GET "$endpoint" > "$response_file" 2> "$error_file"; then
+
+    if timeout --signal=TERM --kill-after=10s 30s \
+      gh api --method GET "$endpoint" > "$response_file" 2> "$error_file"; then
       cat "$response_file"
       rm -rf -- "$retry_dir"
       return 0
+    else
+      request_status=$?
+    fi
+
+    if [[ "$request_status" -eq 124 || "$request_status" -eq 137 ]]; then
+      printf 'gh: GitHub API GET exceeded the 30s request deadline.\n' >> "$error_file"
     fi
 
     if [[ "$attempt" -lt 3 ]] &&
       is_transient_gh_api_get_error "$(cat "$error_file")" "$not_found_policy"; then
       retry_delay=$((attempt * 2))
       printf \
-        'warning: %s GitHub API GET failed transiently on attempt %d/3; retrying in %ss.\n' \
+        '::warning::%s GitHub API GET failed transiently on attempt %d/3; retrying in %ss.\n' \
         "$label" "$attempt" "$retry_delay" >&2
       cat "$error_file" >&2
       sleep "$retry_delay"
@@ -131,8 +140,8 @@ gh_api_get_with_retry() {
 }
 
 verify_uploaded_artifact() {
-  if [[ "$#" -ne 6 ]]; then
-    fail "usage: $0 verify-upload <label> <artifact-id> <artifact-name> <artifact-digest> <run-id> <run-attempt>"
+  if [[ "$#" -ne 6 && ( "$#" -ne 7 || "${7:-}" != "--json" ) ]]; then
+    fail "usage: $0 verify-upload <label> <artifact-id> <artifact-name> <artifact-digest> <run-id> <run-attempt> [--json]"
   fi
 
   local artifact_label="$1"
@@ -161,6 +170,7 @@ verify_uploaded_artifact() {
   fi
   command -v gh >/dev/null
   command -v jq >/dev/null
+  command -v timeout >/dev/null
 
   local artifact_json attempt_json
   artifact_json="$(
@@ -195,6 +205,11 @@ verify_uploaded_artifact() {
     '(.id | tostring) == $run_id and (.run_attempt | tostring) == $attempt' \
     <<< "$attempt_json" >/dev/null ||
     fail "$artifact_label producer run attempt does not match the immutable tuple."
+
+
+  if [[ "${7:-}" == "--json" ]]; then
+    printf '%s\n' "$artifact_json"
+  fi
 }
 
 require_common_inputs() {
@@ -349,19 +364,11 @@ load_artifact() {
   }
   trap cleanup_load EXIT
 
-  EXPECTED_IMAGES_JSON="$(
-    printf '%s\0' "${image_refs[@]}" |
-      node -e '
-        const fs = require("node:fs");
-        const refs = fs.readFileSync(0).toString("utf8").split("\0").filter(Boolean);
-        process.stdout.write(JSON.stringify(refs));
-      '
-  )" node - "$manifest_path" > "$validated_path" <<'NODE'
+  node - "$manifest_path" "${image_refs[@]}" > "$validated_path" <<'NODE'
 const fs = require("node:fs");
 
-const [manifestPath] = process.argv.slice(2);
+const [manifestPath, ...expectedRefs] = process.argv.slice(2);
 const value = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-const expectedRefs = JSON.parse(process.env.EXPECTED_IMAGES_JSON);
 const fail = (message) => {
   throw new Error(`invalid shared Docker image artifact: ${message}`);
 };

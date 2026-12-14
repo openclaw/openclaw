@@ -6,35 +6,39 @@ import {
   summarizeMapping,
 } from "openclaw/plugin-sdk/allow-from";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import { normalizeMainKey } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { warn, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import {
+  resolveDefaultGroupPolicy,
+  resolveOpenProviderRuntimeGroupPolicy,
+  warnMissingProviderGroupPolicyFallbackOnce,
+} from "openclaw/plugin-sdk/runtime-group-policy";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   resolveSlackAccountAllowFrom,
   resolveSlackAccountDmPolicy,
   mergeSlackAccountConfig,
 } from "../accounts.js";
+import {
+  mergeSlackBoundChannelEntries,
+  setSlackChannelPolicyBindings,
+} from "../channel-policy-state.js";
+import { formatSlackError } from "../errors.js";
 import { SLACK_TEXT_LIMIT } from "../limits.js";
 import { resolveSlackChannelAllowlist } from "../resolve-channels.js";
 import { resolveSlackUserAllowlist, type SlackUserResolution } from "../resolve-users.js";
 import type { SlackMessageEvent } from "../types.js";
-import { normalizeAllowList } from "./allow-list.js";
-import {
-  isDangerousNameMatchingEnabled,
-  resolveDefaultGroupPolicy,
-  resolveOpenProviderRuntimeGroupPolicy,
-  warnMissingProviderGroupPolicyFallbackOnce,
-} from "./config.runtime.js";
 import {
   assertEnterpriseSlackPolicyConfig,
   type SlackInstallationIdentity,
 } from "./enterprise-install.js";
 import type { SlackEventScope } from "./event-scope.js";
 import { formatSlackChannelResolved, formatSlackUserResolved } from "./provider-support.js";
-import { formatUnknownError } from "./reconnect-policy.js";
 import { createSlackSystemEventRouteResolver } from "./system-event-session.js";
 
 type SlackRuntimePolicyContext = ReturnType<typeof resolveSlackMonitorPolicy> & {
@@ -78,10 +82,10 @@ export function resolveSlackMonitorPolicy(
     mainKey: normalizeMainKey(cfg.session?.mainKey),
     dmEnabled: slack.dm?.enabled ?? true,
     dmPolicy: resolveSlackAccountDmPolicy({ cfg, accountId }) ?? "pairing",
-    allowFrom: normalizeAllowList(resolveSlackAccountAllowFrom({ cfg, accountId })),
+    allowFrom: normalizeStringEntries(resolveSlackAccountAllowFrom({ cfg, accountId })),
     allowNameMatching: isDangerousNameMatchingEnabled(slack),
     groupDmEnabled: slack.dm?.groupEnabled ?? false,
-    groupDmChannels: normalizeAllowList(slack.dm?.groupChannels),
+    groupDmChannels: normalizeStringEntries(slack.dm?.groupChannels),
     defaultRequireMention: slack.requireMention ?? true,
     channelsConfig: slack.channels,
     channelsConfigKeys: Object.keys(slack.channels ?? {}),
@@ -94,6 +98,8 @@ export function resolveSlackMonitorPolicy(
     threadInheritParent: slack.thread?.inheritParent ?? false,
     textLimit: resolveTextChunkLimit(cfg, "slack", accountId, { fallbackLimit: SLACK_TEXT_LIMIT }),
     typingReaction: slack.typingReaction?.trim() ?? "",
+    mediaMaxBytes: (slack.mediaMaxMb ?? 20) * 1024 * 1024,
+    mediaLimit: resolveChannelMediaLimit({ cfg, channel: "slack", accountId }),
   };
 }
 
@@ -114,8 +120,6 @@ export function createSlackRuntimeContextReader<T extends SlackRuntimePolicyCont
       const cfg = readConfig();
       const identity = ctx.installationIdentity;
       if (!current || current.cfg !== cfg || current.identity !== identity) {
-        // Identity and transport caches stay monitor-owned; policy and name resolution
-        // finish on an unpublished snapshot so later reloads cannot rewrite admitted work.
         // SAFETY: The prototype supplies the complete typed monitor; only policy fields are replaced.
         const next = Object.create(ctx) as T;
         const mutableNext: SlackRuntimePolicyContext = next;
@@ -147,7 +151,6 @@ export function createSlackRuntimeContextReader<T extends SlackRuntimePolicyCont
           throw error;
         }
       }
-      // A lookup does not admit work; resolve again if its policy changed while waiting.
     }
   };
 }
@@ -168,18 +171,11 @@ function resolveStableSlackUserIdEntry(raw: string): string | undefined {
   return /^[UW][A-Z0-9]+$/i.test(trimmed) ? trimmed.toUpperCase() : undefined;
 }
 
-function resolveStableSlackUserAllowlistEntries(entries: string[]): SlackUserResolution[] {
-  const resolved: SlackUserResolution[] = [];
-  for (const input of entries) {
-    const id = resolveStableSlackUserIdEntry(input);
-    if (id) {
-      resolved.push({ input, resolved: true, id });
-    }
-  }
-  return resolved;
-}
-
 async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveToken: string) {
+  const channelBindings = new Map<string, string>();
+  if (ctx.installationIdentity.kind !== "workspace") {
+    setSlackChannelPolicyBindings(ctx.accountId, channelBindings);
+  }
   if (ctx.installationIdentity.kind === "enterprise") {
     assertEnterpriseSlackPolicyConfig({
       config: mergeSlackAccountConfig(ctx.cfg, ctx.accountId),
@@ -199,7 +195,6 @@ async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveTok
       const entries = Object.keys(channelsConfig).filter((key) => key !== "*");
       if (entries.length > 0) {
         const resolved = await resolveSlackChannelAllowlist({ token: resolveToken, entries });
-        const nextChannels = { ...channelsConfig };
         const mapping: string[] = [];
         const unresolved: string[] = [];
         for (const entry of resolved) {
@@ -215,39 +210,43 @@ async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveTok
           if (resolvedLabel) {
             mapping.push(resolvedLabel);
           }
-          const existing = nextChannels[entry.id] ?? {};
-          nextChannels[entry.id] = { ...source, ...existing };
+          channelBindings.set(entry.input, entry.id);
         }
-        channelsConfig = nextChannels;
-        ctx.channelsConfig = nextChannels;
+        channelsConfig = mergeSlackBoundChannelEntries(channelsConfig, channelBindings);
+        ctx.channelsConfig = channelsConfig;
         summarizeMapping("slack channels", mapping, unresolved, runtime);
       }
     } catch (err) {
-      runtime.log?.(
-        `slack channel resolve failed; using config entries. ${formatUnknownError(err)}`,
-      );
+      runtime.log?.(`slack channel resolve failed; using config entries. ${formatSlackError(err)}`);
     }
   }
 
-  const dmEntries = new Set(normalizeStringEntries(allowFrom).filter((entry) => entry !== "*"));
+  if (ctx.isRuntimePolicyCurrent()) {
+    setSlackChannelPolicyBindings(ctx.accountId, channelBindings);
+  }
+
+  const dmEntries = new Set(allowFrom.filter((entry) => entry !== "*"));
   const userEntries = new Set(dmEntries);
   for (const channel of Object.values(channelsConfig ?? {})) {
     addAllowlistUserEntriesFromConfigEntry(userEntries, channel);
   }
   const entries = [...userEntries];
-  const resolved = resolveStableSlackUserAllowlistEntries(entries);
+  const resolved: SlackUserResolution[] = entries.flatMap((input) => {
+    const id = resolveStableSlackUserIdEntry(input);
+    return id ? [{ input, resolved: true, id }] : [];
+  });
   if (allowNameMatching && entries.length > 0) {
     try {
       resolved.push(...(await resolveSlackUserAllowlist({ token: resolveToken, entries })));
     } catch (err) {
-      runtime.log?.(`slack user resolve failed; using config entries. ${formatUnknownError(err)}`);
+      runtime.log?.(`slack user resolve failed; using config entries. ${formatSlackError(err)}`);
     }
   }
   const { additions } = buildAllowlistResolutionSummary(
     resolved.filter((entry) => dmEntries.has(entry.input)),
     { formatResolved: formatSlackUserResolved },
   );
-  ctx.allowFrom = normalizeAllowList(mergeAllowlist({ existing: allowFrom, additions }));
+  ctx.allowFrom = mergeAllowlist({ existing: allowFrom, additions });
   const { resolvedMap, mapping, unresolved } = buildAllowlistResolutionSummary(resolved, {
     formatResolved: formatSlackUserResolved,
   });

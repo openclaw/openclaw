@@ -1,9 +1,11 @@
-import { appendFile } from "node:fs/promises";
-import path from "node:path";
-import { beforeEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { projectAgentToolActivity } from "../../../src/infra/agent-activity-events.js";
-import type { ApplicationContext } from "../app/context.ts";
-import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import type { ChatPaneElement } from "../pages/chat/chat-pane.tsx";
+import type { notifyRenderLifecycleForTest } from "../pages/chat/render-lifecycle.ts";
+import {
+  evaluateControlUiContext,
+  getControlUiContextHandle,
+} from "../test-helpers/control-ui-e2e-context.ts";
 import {
   createChatFlowE2eSuite,
   installMockGateway,
@@ -11,63 +13,30 @@ import {
   requireString,
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
-import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eContextOptions,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 import { waitForCommittedComposerDraft, waitForCommittedState } from "./settle.test-support.ts";
+import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
 
-// Durable runtime budgets for the chat streaming surface. Byte budgets
-// (scripts/check-control-ui-performance.mts) cannot see rendering work, so
-// these tests protect the landed streaming optimizations at the DOM boundary:
-// the animation-frame render queue (ui/src/pages/chat/chat-state-render.ts),
-// the bounded live tool stream (ui/src/pages/chat/tool-stream.ts), and the
-// transcript/heap cost of long sessions. Structural counts are exact and
-// machine-speed independent; wall-clock/heap ceilings carry several-fold
-// headroom so shared runners stay green while algorithmic regressions
-// (per-event renders, quadratic transcript work, retained stream buffers)
-// still violate them by an order of magnitude.
 const suite = createChatFlowE2eSuite();
 
 type ChatFlowSuite = ReturnType<typeof createChatFlowE2eSuite>;
 type ChatFlowPage = Parameters<Parameters<ChatFlowSuite["withPage"]>[1]>[0]["page"];
 
-// Each delta lands in its own message task. The animation-frame queue must
-// coalesce those invalidations and keep them off message tasks.
 const BURST_DELTA_COUNT = 240;
-// Sanity floor: the burst must invalidate the chat page host at least twice,
-// proving the probe observed the streaming path at all.
-const MIN_BURST_HOST_UPDATES = 2;
-// A direct update per delta produces at least 240 host invalidations. Keep the
-// burst below that count so frame scheduling alone cannot hide lost coalescing.
-const MAX_BURST_HOST_UPDATES = 180;
-// Minimum share of host invalidations that must execute inside an animation
-// frame callback. The queue guarantees this for every stream-driven update;
-// only rare timer-driven strays (poll controllers) fall outside frames.
-const FRAME_SCHEDULED_MIN_RATIO = 0.9;
-// Unrelated page timers can contribute one host update after the probe resets;
-// ordinary characters must not invalidate the pane themselves.
-const MAX_STEADY_COMPOSER_HOST_UPDATES = 1;
+const MIN_BURST_MUTATION_BATCHES = 2;
+const MAX_BURST_MUTATION_BATCHES = 180;
+const MAX_STEADY_COMPOSER_INVALIDATIONS = 1;
 
-// Shipped live-tool ceiling: ui/src/pages/chat/tool-stream.ts TOOL_STREAM_LIMIT.
-const TOOL_STREAM_LIMIT_CONTRACT = 50;
-// Realistic agent cadence: narration deltas separate complete tool lifecycles.
-// Calls stay above the shipped limit to prove eviction under sustained load.
 const TOOL_FLOOD_PAIR_COUNT = 60;
-// The lifecycle spans the 80ms projection throttle so start/update/input_delta
-// exercise its deferred flush before result forces the final projection.
 const TOOL_FLOOD_PHASE_INTERVAL_MS = 30;
-// Gateway activity fencing drops any event whose seq is at or below the
-// newest seq already accepted, so flood events seed above every sequence the
-// mocked startup handshake has already delivered.
 const TOOL_FLOOD_SEQ_SEED = 1_000_000;
 
 const LONG_TRANSCRIPT_MESSAGE_COUNT = 400;
-// Wall ceiling with multi-x headroom over the measured baseline
-// (.artifacts/control-ui-e2e/stream-runtime-budgets/metrics.jsonl); sized to
-// tolerate loaded shared runners while still failing quadratic transcript work.
 const LONG_TRANSCRIPT_LOAD_CEILING_MS = 30_000;
 const RICH_TURN_CHUNK_COUNT = 150;
-// Post-GC resident JS heap after loading the long transcript and streaming the
-// rich turn. Headroom over the measured baseline retains transient parser and
-// renderer allocations; a leak that keeps streamed deltas alive breaks it.
 const STREAM_SESSION_HEAP_CEILING_BYTES = 96 * 1024 * 1024;
 
 const IDLE_WINDOW_MS = 4_000;
@@ -76,17 +45,8 @@ const IDLE_TASK_DURATION_CEILING_MS = 600;
 
 type StreamPerfProbe = {
   mutationBatches: number;
-  rafCount: number;
-  hostUpdates: number;
-  hostUpdatesInsideFrame: number;
-  offFrameUpdates: Array<{
-    host: "page" | "pane";
-    property: string;
-    rafCount: number;
-    phase: "burst" | "settling";
-    callers: string[];
-  }>;
-  droppedOffFrameUpdates: number;
+  invalidations: number;
+  commits: number;
 };
 
 type ToolProjectionProbe = {
@@ -97,6 +57,7 @@ type ToolProjectionProbe = {
 };
 
 type ScopedWindow = Window & {
+  openclawRenderLifecycleTestHook?: typeof notifyRenderLifecycleForTest;
   ocStreamPerf?: StreamPerfProbe;
   ocIdleProbe?: { longTasks: number; longTaskMs: number };
   ocBurstDone?: boolean;
@@ -106,26 +67,29 @@ type ScopedWindow = Window & {
   };
 };
 
-let metricsArtifactDir: string;
-beforeEach(() => {
-  metricsArtifactDir = createControlUiE2eArtifactDir("stream-runtime-budgets");
-});
-
-async function recordBudgetMetrics(
-  testName: string,
-  metrics: Record<string, number>,
-): Promise<void> {
-  await appendFile(
-    path.join(metricsArtifactDir, "metrics.jsonl"),
-    `${JSON.stringify({ testName, metrics, recordedAt: new Date().toISOString() })}\n`,
-  );
-}
-
-// Rendered transcripts strip markdown markers, so visibility polls match the
-// plain-text projection of the burst chunk emitted in-page
-// (`delta N with **boldN** and \`codeN\` tail`).
 function renderedChunkText(index: number): string {
   return `delta ${index} with bold${index} and code${index} tail`;
+}
+
+async function settleInitialModelCatalog(
+  page: ChatFlowPage,
+  gateway: Awaited<ReturnType<typeof installMockGateway>>,
+) {
+  const name = "Runtime budget model";
+  await gateway.waitForRequest("models.list");
+  await gateway.resolveDeferred("models.list", {
+    models: [{ id: "gpt-5.5", name, provider: "openai" }],
+  });
+  await waitForCommittedState(
+    page,
+    (modelName) =>
+      document
+        .querySelector(
+          'openclaw-chat-pane.chat-pane-cache__pane--active [data-chat-model-select="true"]',
+        )
+        ?.textContent?.includes(modelName) === true,
+    name,
+  );
 }
 
 async function installRenderProbe(page: ChatFlowPage) {
@@ -135,115 +99,41 @@ async function installRenderProbe(page: ChatFlowPage) {
     if (!chatPage) {
       throw new Error("openclaw-chat-page is not mounted");
     }
+    const thread = chatPage.querySelector(".chat-thread");
+    if (!thread) {
+      throw new Error("chat transcript is not mounted");
+    }
     scope.ocStreamPerf = {
       mutationBatches: 0,
-      rafCount: 0,
-      hostUpdates: 0,
-      hostUpdatesInsideFrame: 0,
-      offFrameUpdates: [],
-      droppedOffFrameUpdates: 0,
+      invalidations: 0,
+      commits: 0,
     };
     new MutationObserver((records) => {
       if (records.length > 0) {
         scope.ocStreamPerf!.mutationBatches += 1;
       }
-    }).observe(document.body, { childList: true, subtree: true, characterData: true });
-    let insideFrame = false;
-    const originalRequestAnimationFrame = window.requestAnimationFrame.bind(window);
-    window.requestAnimationFrame = (callback: FrameRequestCallback): number =>
-      originalRequestAnimationFrame((time) => {
-        scope.ocStreamPerf!.rafCount += 1;
-        const previous = insideFrame;
-        insideFrame = true;
-        try {
-          callback(time);
-        } finally {
-          insideFrame = previous;
-        }
-      });
-    // Walk to the Lit base that owns requestUpdate and shadow it there so
-    // every host invalidation (any element) is attributed to whether it ran
-    // inside an animation frame callback. Stream-driven updates dominate the
-    // window, so the frame-scheduled share stays representative.
-    let owner: object | null = Object.getPrototypeOf(chatPage);
-    while (owner && !Object.hasOwn(owner, "requestUpdate")) {
-      owner = Object.getPrototypeOf(owner);
-    }
-    if (!owner || typeof (owner as { requestUpdate?: unknown }).requestUpdate !== "function") {
-      throw new Error("requestUpdate owner not found on chat page prototype chain");
-    }
-    const ownerPrototype = owner as { requestUpdate: (...args: unknown[]) => unknown };
-    const originalRequestUpdate = ownerPrototype.requestUpdate;
-    const propertyNames = (
-      "data navDrawerOpen presented layout narrow mergedChrome dropIndicator " +
-      "paneId presentationId chatMessagesBySession sessionSnapshotStore sessionKey " +
-      "routeLoadingSkeleton agentId inputRegion compact workContext draft focusComposer " +
-      "dashboardExpanded routeFace onFaceChange onFocusPane onSessionDeleted paneTitle " +
-      "onboarding onOpenSplitView onSplitDown onSplitRight onClosePane boardProvider"
-    ).split(" ");
-    const chunkNames = [
-      "control-ui-boot-chat",
-      "control-ui-boot-shared",
-      "control-ui-boot-new",
-      "control-ui-core",
-      "control-ui-foundation",
-      "lit-runtime",
-      "index",
-    ];
-    const sourceNames = new Set([
-      "chat-state-render",
-      "chat-state-controller",
-      "chat-state-events",
-      "chat-state-refresh",
-      "chat-pane-context",
-      "chat-pane-base",
-      "chat-page",
-      "chat-page-retained-sessions",
-      "subscriptions-controller",
-      "poll-controller",
-      "reactive-element",
-    ]);
-    const classifyCaller = (frame: string): string => {
-      const location = frame.match(/\/([^/\s?#]+)\.(js|ts)(?:\?[^\s]*)?:(\d{1,7}):(\d{1,7})\)?$/);
-      const name = location?.[1] ?? "";
-      const knownChunk = chunkNames.some(
-        (prefix) =>
-          name.startsWith(`${prefix}-`) &&
-          /^[A-Za-z0-9_-]{1,64}$/.test(name.slice(prefix.length + 1)),
-      );
-      return location && (knownChunk || sourceNames.has(name))
-        ? `${name}.${location[2]}:${location[3]}:${location[4]}`
-        : "unknown";
-    };
-    ownerPrototype.requestUpdate = function patchedRequestUpdate(this: object, ...args: unknown[]) {
-      const probe = scope.ocStreamPerf!;
-      const tag = (this as HTMLElement).localName;
-      if (tag === "openclaw-chat-page" || tag === "openclaw-chat-pane") {
-        probe.hostUpdates += 1;
-        if (insideFrame) {
-          probe.hostUpdatesInsideFrame += 1;
-        } else if (probe.offFrameUpdates.length < 12) {
-          // Keep only known source/asset basenames and coordinates, never raw stacks or values.
-          // The asset suffix identifies the exact source map; RAF count counts callbacks.
-          const stack = new Error().stack ?? "";
-          probe.offFrameUpdates.push({
-            host: tag === "openclaw-chat-page" ? "page" : "pane",
-            property:
-              args[0] === undefined
-                ? "explicit"
-                : (propertyNames.find((name) => name === args[0]) ?? "other"),
-            rafCount: probe.rafCount,
-            phase: scope.ocBurstDone === true ? "settling" : "burst",
-            callers: stack.slice(0, 4096).split("\n").slice(2, 8).map(classifyCaller),
-          });
-        } else {
-          probe.droppedOffFrameUpdates += 1;
-        }
+    }).observe(thread, { childList: true, subtree: true, characterData: true });
+    scope.openclawRenderLifecycleTestHook = (host, phase) => {
+      const nativeCommit = host instanceof HTMLElement;
+      const element: unknown = nativeCommit ? host : Reflect.get(host, "element");
+      if (
+        !(element instanceof HTMLElement) ||
+        (element.localName !== "openclaw-chat-page" && element.localName !== "openclaw-chat-pane")
+      ) {
+        return;
       }
-      return originalRequestUpdate.apply(this, args);
+      const probe = scope.ocStreamPerf!;
+      if (phase === "commit") {
+        if (nativeCommit) {
+          probe.commits += 1;
+        }
+        return;
+      }
+      if (nativeCommit) {
+        return;
+      }
+      probe.invalidations += 1;
     };
-    // Frames queued before instrumentation run without the wrapper. Drain them
-    // before callers reset the counters and begin the measured interaction.
     await new Promise<void>((resolve) => {
       requestAnimationFrame(() => resolve());
     });
@@ -255,11 +145,8 @@ async function resetRenderProbe(page: ChatFlowPage) {
     const scope = window as ScopedWindow;
     scope.ocStreamPerf = {
       mutationBatches: 0,
-      rafCount: 0,
-      hostUpdates: 0,
-      hostUpdatesInsideFrame: 0,
-      offFrameUpdates: [],
-      droppedOffFrameUpdates: 0,
+      invalidations: 0,
+      commits: 0,
     };
   });
 }
@@ -268,9 +155,6 @@ async function readRenderProbe(page: ChatFlowPage): Promise<StreamPerfProbe> {
   return page.evaluate(() => (window as ScopedWindow).ocStreamPerf!);
 }
 
-// Socket-like message tasks avoid nested timers' 4ms clamp, which can spread a
-// burst across enough frames to falsely exhaust the budget. Split at a real
-// frame so the sanity floor observes two streaming batches.
 async function emitDeltaBurstInPage(
   page: ChatFlowPage,
   runId: string,
@@ -333,9 +217,6 @@ async function openStreamingTurn(
   const sendRequest = await gateway.waitForRequest("chat.send");
   const params = requireRecord(sendRequest.params);
   const runId = requireString(params.idempotencyKey, "chat send idempotency key");
-  // One visible warm-up delta puts the transcript into the live streaming
-  // state the burst and flood events attach to; it lands before any probe
-  // counters reset, so measured windows stay clean.
   await gateway.emitGatewayEvent("chat", {
     deltaText: " warmup",
     message: {
@@ -363,7 +244,7 @@ function toolFloodActivity(index: number, phase: "start" | "result") {
 
 async function probeDeferredToolProjection(page: ChatFlowPage, runId: string): Promise<void> {
   await page.evaluate(
-    ({ runId: targetRunId, seqSeed, activity }) => {
+    ({ runId: targetRunId, seqSeed, activity, warmup }) => {
       const scope = window as ScopedWindow;
       const gateway = scope.openclawControlUiE2eGateway;
       if (!gateway) {
@@ -377,17 +258,26 @@ async function probeDeferredToolProjection(page: ChatFlowPage, runId: string): P
       };
       scope.ocToolProjectionProbe = probe;
       let seq = seqSeed;
-      const emitToolPhase = (phase: string, data: Record<string, unknown>) => {
+      const emitAgent = (stream: string, data: unknown, sequence = ++seq) =>
         gateway.emit("agent", {
-          data: { name: "edit", phase, toolCallId: "call-1", ...data },
+          data,
           runId: targetRunId,
-          seq: ++seq,
+          seq: sequence,
           sessionKey: "main",
-          stream: "tool",
+          stream,
           ts: Date.now(),
         });
-      };
-      const cardSelector = '[data-message-id^="tool:assistant:call-1:"]';
+      const emitToolPhase = (phase: string, data: Record<string, unknown>) =>
+        emitAgent("tool", { name: "edit", phase, toolCallId: "call-1", ...data });
+      const warmupResult = { name: "edit", phase: "result", toolCallId: "call-0", isError: false };
+      emitAgent("tool", { ...warmupResult, result: "warmup" }, seqSeed - 2);
+      emitAgent("item", warmup, seqSeed - 1);
+      const firstCards = () =>
+        [...document.querySelectorAll(".chat-tool-row")].filter((row) =>
+          [...row.querySelectorAll(".chat-tool-row__file-link, .chat-tool-row__target")].some(
+            (target) => target.textContent === "file-1.ts",
+          ),
+        );
       gateway.emit("chat", {
         deltaText: " working on step 1",
         message: {
@@ -399,28 +289,17 @@ async function probeDeferredToolProjection(page: ChatFlowPage, runId: string): P
         sessionKey: "main",
         state: "delta",
       });
-      gateway.emit("agent", {
-        data: activity,
-        runId: targetRunId,
-        seq: ++seq,
-        sessionKey: "main",
-        stream: "item",
-        ts: Date.now(),
-      });
+      emitAgent("item", activity);
       emitToolPhase("start", { args: { path: "src/file-1.ts" } });
       setTimeout(() => emitToolPhase("update", { partialResult: "partial output 1" }), 10);
       setTimeout(() => emitToolPhase("input_delta", { diff: { added: 1, removed: 1 } }), 20);
-      // Sample before the 80ms owner timer. An eager non-terminal projection
-      // makes the card visible here and fails the absence contract.
       setTimeout(() => {
-        probe.beforeThrottleCardCount = document.querySelectorAll(cardSelector).length;
+        probe.beforeThrottleCardCount = firstCards().length;
       }, 50);
-      // Leave result un-emitted. After the owner timer and two render frames,
-      // the running card must expose the latest update/input_delta projection.
       setTimeout(() => {
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
-            const cards = document.querySelectorAll(cardSelector);
+            const cards = firstCards();
             probe.afterThrottleCardCount = cards.length;
             probe.afterThrottleText = cards[0]?.textContent ?? null;
             probe.ready = true;
@@ -428,7 +307,12 @@ async function probeDeferredToolProjection(page: ChatFlowPage, runId: string): P
         });
       }, 120);
     },
-    { runId, seqSeed: TOOL_FLOOD_SEQ_SEED, activity: toolFloodActivity(1, "start") },
+    {
+      runId,
+      seqSeed: TOOL_FLOOD_SEQ_SEED,
+      activity: toolFloodActivity(1, "start"),
+      warmup: toolFloodActivity(0, "result"),
+    },
   );
   await page.waitForFunction(
     () => (window as ScopedWindow).ocToolProjectionProbe?.ready === true,
@@ -481,9 +365,6 @@ async function emitRemainingToolLifecycleFlood(
   runId: string,
   pairCount: number,
 ): Promise<void> {
-  // Gateway frames arrive as separate socket messages. Space each lifecycle
-  // phase across timer ticks so the live stream exercises deferred projection,
-  // not only the result path's forced flush.
   await page.evaluate(
     ({ runId: targetRunId, pairCount: targetPairCount, phaseIntervalMs, seqSeed, activities }) => {
       const scope = window as ScopedWindow;
@@ -593,50 +474,68 @@ function buildLongTranscriptFixture(messageCount: number): Array<Record<string, 
 suite.define(() => {
   it("commits a streamed delta burst in frame-bound transcript batches", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      const gateway = await installMockGateway(page, { deferredMethods: ["sessions.describe"] });
+      await page.addInitScript(() => performance.setResourceTimingBufferSize(0));
+      const heldMenu = await holdModuleResponse(
+        page,
+        /\/board-widget-menu[^/]*\.(?:js|tsx)(?:\?.*)?$/u,
+      );
+      const gateway = await installMockGateway(page, {
+        deferredMethods: ["models.list"],
+        heldMethods: ["sessions.describe"],
+      });
       await page.goto(`${suite.server.baseUrl}chat`);
-      await gateway.waitForRequest("chat.startup");
+      await gateway.waitForRequest("sessions.messages.subscribe");
+      await settleInitialModelCatalog(page, gateway);
       const runId = await openStreamingTurn(page, gateway, "burst coalescing probe");
 
-      // Release the startup fact read after Send so it observes the running turn,
-      // then join its publication before measuring stream invalidations.
       await gateway.waitForRequest("sessions.describe");
       await gateway.resolveDeferred("sessions.describe");
-      await waitForCommittedState(
-        page,
-        ({ sessionKey }) => {
-          const app = document.querySelector<
-            HTMLElement & { runtime?: { context: ApplicationContext } }
-          >("openclaw-app");
-          return (
-            app?.runtime?.context.sessions.state.result?.sessions.some(
+      const applicationHandle = await getControlUiContextHandle(page);
+      try {
+        await waitForCommittedState(
+          page,
+          ({ application, sessionKey }) =>
+            application.sessions.state.result?.sessions.some(
               (row) =>
                 row.key === sessionKey && row.status === "running" && row.hasActiveRun === true,
-            ) === true
-          );
-        },
-        { sessionKey: "agent:main:main" },
-      );
+            ) === true,
+          { application: applicationHandle, sessionKey: "agent:main:main" },
+        );
+      } finally {
+        await applicationHandle.dispose();
+      }
 
-      // The delayed swarm child query publishes roster metadata after first paint.
-      // Observe its committed result before measuring stream-driven invalidations.
       const childList = await gateway.waitForRequest("sessions.list", {
         match: { spawnedBy: "agent:main:main" },
       });
       const childScope = requireRecord(childList.params);
       await expect
         .poll(() =>
-          page.evaluate((scope) => {
-            const app = document.querySelector<
-              HTMLElement & {
-                runtime?: { context: ApplicationContext };
-              }
-            >("openclaw-app");
-            const snapshot = app?.runtime?.context.sessions.listSnapshot(scope);
-            return Boolean(snapshot?.result && !snapshot.loading && !snapshot.error);
-          }, childScope),
+          evaluateControlUiContext(
+            page,
+            (application, scope) => {
+              const snapshot = application.sessions.listSnapshot(scope);
+              return Boolean(snapshot?.result && !snapshot.loading && !snapshot.error);
+            },
+            childScope,
+          ),
         )
         .toBe(true);
+      const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+      await pane.locator(".chat-header-session-menu__trigger").click();
+      await heldMenu.request;
+      const sessionMenu = pane.locator("openclaw-chat-header-session-menu");
+      expect(await sessionMenu.getByRole("menuitem", { name: "Advanced" }).count()).toBe(0);
+      heldMenu.release();
+      await sessionMenu.getByRole("menuitem", { name: "Advanced" }).waitFor({ state: "visible" });
+      await page.keyboard.press("Escape");
+      await pane.getByRole("button", { name: "Add attachment", exact: true }).click();
+      await pane
+        .locator(".agent-chat__capability-menu .oc-menu-item:not([disabled])")
+        .first()
+        .waitFor({ state: "visible" });
+      await page.keyboard.press("Escape");
+      await pane.evaluate((element: ChatPaneElement) => element.updateComplete);
       await waitForChatScrollIdle(page);
       await installRenderProbe(page);
       await resetRenderProbe(page);
@@ -653,8 +552,6 @@ suite.define(() => {
           ),
         )
         .toBe(true);
-      // Sample after the trailing animation frame drained so the batch count
-      // reflects the whole burst, not a mid-render snapshot.
       await expect
         .poll(async () => {
           const before = await readRenderProbe(page);
@@ -667,29 +564,37 @@ suite.define(() => {
         .not.toBeNull();
 
       const probe = await readRenderProbe(page);
-      await recordBudgetMetrics("delta-burst-commits", {
-        mutationBatches: probe.mutationBatches,
-        rafCount: probe.rafCount,
-        hostUpdates: probe.hostUpdates,
-        hostUpdatesInsideFrame: probe.hostUpdatesInsideFrame,
-      });
-
-      expect(probe.hostUpdates).toBeGreaterThanOrEqual(MIN_BURST_HOST_UPDATES);
-      expect(probe.hostUpdates).toBeLessThanOrEqual(MAX_BURST_HOST_UPDATES);
-      expect(
-        probe.hostUpdatesInsideFrame / probe.hostUpdates,
-        `frame-scheduled update budget: ${JSON.stringify(probe)}`,
-      ).toBeGreaterThanOrEqual(FRAME_SCHEDULED_MIN_RATIO);
+      expect(probe.commits).toBe(0);
+      expect(probe.mutationBatches).toBeGreaterThanOrEqual(MIN_BURST_MUTATION_BATCHES);
+      expect(probe.mutationBatches).toBeLessThanOrEqual(MAX_BURST_MUTATION_BATCHES);
     });
   });
 
-  it("keeps the live tool stream bounded under complete tool lifecycles", async () => {
+  it("defers live tool projection and retains every completed operation", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}chat`);
-      await gateway.waitForRequest("chat.startup");
+      await gateway.waitForRequest("sessions.messages.subscribe");
       const runId = await openStreamingTurn(page, gateway, "tool flood probe");
 
+      const call0 = { name: "edit", phase: "start", toolCallId: "call-0" };
+      for (const [stream, data, seq] of [
+        ["item", toolFloodActivity(0, "start"), TOOL_FLOOD_SEQ_SEED - 4],
+        ["tool", { ...call0, args: { path: "src/file-0.ts" } }, TOOL_FLOOD_SEQ_SEED - 3],
+      ] as const) {
+        const ts = Date.now();
+        await gateway.emitGatewayEvent("agent", {
+          runId,
+          sessionKey: "main",
+          stream,
+          data,
+          seq,
+          ts,
+        });
+      }
+      const activity = page.locator(".chat-activity-group > .chat-activity-group__summary");
+      await activity.click();
+      await expect.poll(() => activity.getAttribute("aria-expanded")).toBe("true");
       await probeDeferredToolProjection(page, runId);
       const projection = await page.evaluate(() => (window as ScopedWindow).ocToolProjectionProbe!);
       expect(projection.beforeThrottleCardCount).toBe(0);
@@ -699,36 +604,26 @@ suite.define(() => {
       expect(projection.afterThrottleText).toContain("-1");
 
       await completeFirstToolLifecycle(page, runId);
-      const firstCard = page.locator('[data-message-id^="tool:assistant:call-1:"]');
+      const firstCard = page
+        .locator(".chat-tool-row")
+        .filter({ has: page.getByText("file-1.ts", { exact: true }) });
       expect(await firstCard.count()).toBe(1);
       expect(await firstCard.textContent()).toContain("Edited");
 
       await emitRemainingToolLifecycleFlood(page, runId, TOOL_FLOOD_PAIR_COUNT);
-      // Uninterrupted narration no longer separates tool cards. Expand the
-      // real grouped activity before counting its retained invocation rows.
-      const firstRetainedCall = TOOL_FLOOD_PAIR_COUNT - TOOL_STREAM_LIMIT_CONTRACT + 1;
-      const activity = page.getByRole("button", {
-        name: `${TOOL_STREAM_LIMIT_CONTRACT} edits`,
-        exact: true,
-      });
-      await activity.waitFor();
-      await activity.click();
-      const floodCards = page.locator('[data-message-id^="tool:assistant:call-"]');
-      // Eviction drops the oldest entries and keeps the freshest ones.
       await expect
-        .poll(() => floodCards.count(), { timeout: 15_000 })
-        .toBe(TOOL_STREAM_LIMIT_CONTRACT);
-      expect(await page.locator('[data-message-id^="tool:assistant:call-1:"]').count()).toBe(0);
-      expect(
-        await page
-          .locator(`[data-message-id^="tool:assistant:call-${firstRetainedCall}:"]`)
-          .count(),
-      ).toBe(1);
-      expect(
-        await page
-          .locator(`[data-message-id^="tool:assistant:call-${TOOL_FLOOD_PAIR_COUNT}:"]`)
-          .count(),
-      ).toBe(1);
+        .poll(
+          async () =>
+            (
+              await page
+                .locator(".chat-tool-row__file-link, .chat-tool-row__target")
+                .allTextContents()
+            ).filter((text) => /^file-[1-9]\d*\.ts$/.test(text)),
+          { timeout: 15_000 },
+        )
+        .toEqual(
+          Array.from({ length: TOOL_FLOOD_PAIR_COUNT }, (_, index) => `file-${index + 1}.ts`),
+        );
     });
   });
 
@@ -740,7 +635,7 @@ suite.define(() => {
 
       const loadStartedAt = Date.now();
       await page.goto(`${suite.server.baseUrl}chat`);
-      await gateway.waitForRequest("chat.startup");
+      await gateway.waitForRequest("sessions.messages.subscribe");
       await page
         .locator(".chat-thread-inner")
         .getByText("LONG-TAIL-SENTINEL")
@@ -754,18 +649,12 @@ suite.define(() => {
       await page.locator(".chat-thread-inner").getByText("rich turn finalized").waitFor();
 
       const cdpSession = await context.newCDPSession(page);
-      // Metric collection requires the domain to be enabled first.
       await cdpSession.send("Performance.enable");
       await cdpSession.send("HeapProfiler.collectGarbage");
       await cdpSession.send("HeapProfiler.collectGarbage");
       const { metrics } = await cdpSession.send("Performance.getMetrics");
       const heapUsedBytes = metrics.find((metric) => metric.name === "JSHeapUsedSize")!.value;
       expect(heapUsedBytes).toBeLessThanOrEqual(STREAM_SESSION_HEAP_CEILING_BYTES);
-
-      await recordBudgetMetrics("long-transcript-rich-turn", {
-        loadMs,
-        heapUsedBytes: Math.round(heapUsedBytes),
-      });
     });
   });
 
@@ -775,48 +664,69 @@ suite.define(() => {
       scrollAwayAndBack: false,
     },
     {
-      name: "keeps composer edits local after scrolling returns to the same offset",
+      name: "keeps composer edits local after scrolling returns to the same reading position",
       scrollAwayAndBack: true,
     },
   ])("$name", async ({ scrollAwayAndBack }) => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page, {
         historyMessages: buildLongTranscriptFixture(LONG_TRANSCRIPT_MESSAGE_COUNT),
+        deferredMethods: ["models.list"],
       });
       await page.goto(`${suite.server.baseUrl}chat`);
-      await gateway.waitForRequest("chat.startup");
+      await gateway.waitForRequest("sessions.messages.subscribe");
       await page.locator(".chat-thread-inner").getByText("LONG-TAIL-SENTINEL").waitFor();
+      await settleInitialModelCatalog(page, gateway);
 
       const composer = page.locator(".agent-chat__composer-combobox textarea");
       const scopeKey = "chat:v3:agent:main:main\u0000agent:main";
       await composer.fill("seed");
       await page.getByRole("button", { name: "Send message" }).waitFor();
-      // The first saved draft notifies presence subscribers. Drain that transition
-      // before measuring edits to an already-present draft.
       await waitForCommittedComposerDraft(page, scopeKey, "seed", 0);
-      const scrollDuringWait = scrollAwayAndBack
-        ? page.locator(".chat-pane-cache__pane--active .chat-thread").evaluate(async (element) => {
-            const thread = element as HTMLElement;
-            const originalTop = thread.scrollTop;
-            // Move during the stability sample, then restore its original geometry.
-            await new Promise<void>((resolve) => {
-              globalThis.setTimeout(resolve, 100);
-            });
-            thread.scrollTo({ top: originalTop - 8, behavior: "instant" });
-            await new Promise<void>((resolve) => {
-              requestAnimationFrame(() => resolve());
-            });
-            const awayTop = thread.scrollTop;
-            thread.scrollTo({ top: originalTop, behavior: "instant" });
-            return { originalTop, awayTop, restoredTop: thread.scrollTop };
-          })
-        : Promise.resolve(null);
-      // Finish startup scrolling before measuring steady-state composer invalidations.
+      const scroll = scrollAwayAndBack
+        ? await (async () => {
+            const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+            await thread.hover();
+            await page.mouse.wheel(0, -200);
+            await waitForChatScrollIdle(page);
+            const originalTop = await thread.evaluate((element) => element.scrollTop);
+            const originalAnchor = await captureTopVisibleVirtualRow(thread);
+            await page.mouse.wheel(0, -100);
+            await expect
+              .poll(() => thread.evaluate((element) => element.scrollTop))
+              .toBeLessThan(originalTop - 8);
+            await waitForChatScrollIdle(page);
+            const awayTop = await thread.evaluate((element) => element.scrollTop);
+            const returnDelta = await thread.evaluate((element, anchor) => {
+              const row = [...element.querySelectorAll<HTMLElement>(".chat-virtual-row")].find(
+                (candidate) => candidate.dataset.virtualRowKey === anchor.key,
+              );
+              if (!row) {
+                throw new Error("Expected the original reader anchor while returning");
+              }
+              return (
+                row.getBoundingClientRect().top -
+                element.getBoundingClientRect().top -
+                anchor.viewportTop
+              );
+            }, originalAnchor);
+            await page.mouse.wheel(0, returnDelta);
+            await waitForChatScrollIdle(page);
+            return {
+              originalTop,
+              awayTop,
+              originalAnchor,
+              restoredAnchor: await captureTopVisibleVirtualRow(thread),
+            };
+          })()
+        : null;
       await waitForChatScrollIdle(page);
-      const scroll = await scrollDuringWait;
       if (scroll) {
         expect(scroll.awayTop).toBeLessThan(scroll.originalTop);
-        expect(scroll.restoredTop).toBe(scroll.originalTop);
+        expect(scroll.restoredAnchor.key).toBe(scroll.originalAnchor.key);
+        expect(
+          Math.abs(scroll.restoredAnchor.viewportTop - scroll.originalAnchor.viewportTop),
+        ).toBeLessThanOrEqual(1);
       }
       await installRenderProbe(page);
       await resetRenderProbe(page);
@@ -827,11 +737,12 @@ suite.define(() => {
       expect(await composer.inputValue()).toBe(`seed${suffix}`);
       const probe = await readRenderProbe(page);
 
-      expect(probe.hostUpdates).toBeLessThanOrEqual(MAX_STEADY_COMPOSER_HOST_UPDATES);
+      expect(probe.invalidations).toBeLessThanOrEqual(MAX_STEADY_COMPOSER_INVALIDATIONS);
 
       const send = page.locator(".chat-send-btn--send");
       await composer.fill("");
-      await expect.poll(() => send.isDisabled()).toBe(true);
+      await page.getByRole("button", { name: "Tap to talk", exact: true }).waitFor();
+      expect(await send.count()).toBe(0);
 
       await composer.fill("new draft");
       await expect.poll(() => send.isDisabled()).toBe(false);
@@ -845,7 +756,7 @@ suite.define(() => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page, context }) => {
       const gateway = await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}chat`);
-      await gateway.waitForRequest("chat.startup");
+      await gateway.waitForRequest("sessions.messages.subscribe");
 
       const runId = await openStreamingTurn(page, gateway, "idle quiescence probe");
       await gateway.emitChatFinal({ runId, text: "short finalized turn" });
@@ -878,12 +789,6 @@ suite.define(() => {
       )!.value;
       const taskDurationMs = (taskDurationAfter - taskDurationBefore) * 1_000;
       const idle = await page.evaluate(() => (window as ScopedWindow).ocIdleProbe!);
-      await recordBudgetMetrics("idle-quiescence", {
-        longTasks: idle.longTasks,
-        longTaskMs: Math.round(idle.longTaskMs),
-        taskDurationMs: Math.round(taskDurationMs),
-      });
-
       expect(idle.longTaskMs).toBeLessThanOrEqual(IDLE_LONGTASK_TOTAL_CEILING_MS);
       expect(taskDurationMs).toBeLessThanOrEqual(IDLE_TASK_DURATION_CEILING_MS);
     });

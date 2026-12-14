@@ -15,8 +15,6 @@ type BindingRow = ReturnType<
   NonNullable<PluginDoctorStateMigrationContext["readPluginStateEntriesInKeyRange"]>
 >[number];
 
-// Destructive repair recognizes only ordinary session ownership. Runtime parsing tolerates
-// optional-field damage; that must not erase supervision or lease uncertainty during repair.
 function readBindingCandidate(row: BindingRow, prefix: (typeof KEY_PREFIXES)[number]) {
   const identity = /^([a-z0-9][a-z0-9_-]{0,63}):(.+)$/u.exec(row.key.slice(prefix.length));
   if (!identity) {
@@ -132,7 +130,6 @@ async function* iterateOrphanBindingPages({
       if (rows.length < PAGE_SIZE) {
         break;
       }
-      // SQLite work is synchronous; yield so the host's maintenance leases can renew between pages.
       await setImmediate();
     }
   }
@@ -143,6 +140,7 @@ export const codexOrphanedSessionBindingMigration: PluginDoctorStateMigration = 
   label: "Codex app-server orphaned session bindings",
   doctorOnly: true,
   phase: "after-session-repair",
+  collectBackupResources: () => [],
   async detectLegacyState(params) {
     for await (const _ of iterateOrphanBindingPages(params)) {
       return { preview: ["- Codex app-server bindings: remove orphaned session ownership"] };

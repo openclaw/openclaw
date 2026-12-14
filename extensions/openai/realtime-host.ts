@@ -1,9 +1,9 @@
-// Full registration composes the same host operations supplied to a cold capability catalog.
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import type { PluginCapabilityCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
+import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   isProviderAuthProfileConfigured,
+  isProviderAuthProfileConfiguredAsync,
   resolveProviderAuthProfileApiKey,
 } from "openclaw/plugin-sdk/provider-auth";
 import {
@@ -13,7 +13,7 @@ import {
   resolveProviderRequestHeaders,
 } from "openclaw/plugin-sdk/provider-http";
 import {
-  captureWsEvent,
+  captureWsEventAsync,
   createDebugProxyWebSocketAgent,
   resolveDebugProxySettings,
 } from "openclaw/plugin-sdk/proxy-capture";
@@ -25,10 +25,11 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 export const openAIRealtimeHost = {
   resolveAgentDir,
   isProviderAuthProfileConfigured,
+  isProviderAuthProfileConfiguredAsync,
   resolveProviderAuthProfileApiKey,
   resolveProviderRequestHeaders,
   createRealtimeTranscriptionWebSocketSession,
-  captureWsEvent,
+  captureWsEventAsync,
   createDebugProxyWebSocketAgent,
   resolveDebugProxySettings,
   fetchWithSsrFGuard,
@@ -39,8 +40,11 @@ export const openAIRealtimeHost = {
   warn,
   redactSensitiveText,
 } satisfies Omit<
-  PluginCapabilityCatalogContext,
-  "isProviderApiKeyConfigured" | "resolveApiKeyForProvider"
+  PluginCapabilityCatalogHostContext,
+  | "isProviderApiKeyConfigured"
+  | "isProviderApiKeyConfiguredAsync"
+  | "resolveApiKeyForProvider"
+  | "captureWsEvent"
 >;
 
 export type OpenAIRealtimeHost = typeof openAIRealtimeHost;

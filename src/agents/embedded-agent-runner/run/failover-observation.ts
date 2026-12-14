@@ -1,17 +1,10 @@
-/**
- * Logs redacted failover decisions for embedded-agent attempts.
- */
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { AuthProfileFailureReason } from "../../auth-profiles.js";
 import { sanitizeForConsole } from "../../console-sanitize.js";
-import {
-  buildApiErrorObservationFields,
-  shouldSuppressRawErrorConsoleSuffix,
-} from "../../embedded-agent-error-observation.js";
-import type { FailoverReason } from "../../embedded-agent-helpers.js";
+import { buildApiErrorObservationFields } from "../../embedded-agent-error-observation.js";
+import type { FailoverReason } from "../../failover/signal.js";
 import { log } from "../logger.js";
 
-/** Structured fields emitted whenever embedded run failover chooses an action. */
 type FailoverDecisionLoggerInput = {
   stage: "prompt" | "assistant";
   decision:
@@ -23,6 +16,7 @@ type FailoverDecisionLoggerInput = {
     | "continue_normal";
   runId?: string;
   rawError?: string;
+  errorCode?: string;
   failoverReason: FailoverReason | null;
   profileFailureReason?: AuthProfileFailureReason | null;
   provider: string;
@@ -39,14 +33,8 @@ type FailoverDecisionLoggerInput = {
   attemptCount?: number;
 };
 
-/** Stable context captured before a concrete failover decision is known. */
 type FailoverDecisionLoggerBase = Omit<FailoverDecisionLoggerInput, "decision" | "status">;
 
-/**
- * Captures sanitized failover context and returns a decision logger. The closure
- * keeps prompt/assistant failover branches consistent while still allowing the
- * final decision and HTTP status to be supplied at the action point.
- */
 export function createFailoverDecisionLogger(
   base: FailoverDecisionLoggerBase,
 ): (
@@ -71,21 +59,12 @@ export function createFailoverDecisionLogger(
   const sourceChanged = safeSourceProvider !== safeProvider || safeSourceModel !== safeModel;
   return (decision, extra) => {
     const level = decision === "continue_normal" ? "debug" : "warn";
-    // Keep normal continuation in diagnostics; avoid per-decision formatting
-    // and log transport when neither sink requests those diagnostics.
     if (level === "debug" && !log.isEnabled(level)) {
       return;
     }
-    const observedError = buildApiErrorObservationFields(normalizedBase.rawError);
-    const safeRawErrorPreview = sanitizeForConsole(observedError.rawErrorPreview);
-    // Some provider/runtime failure kinds already have normalized detail fields.
-    // Repeating the raw suffix there makes the console line noisier without
-    // adding actionable failover evidence.
-    const rawErrorConsoleSuffix =
-      safeRawErrorPreview &&
-      !shouldSuppressRawErrorConsoleSuffix(observedError.providerRuntimeFailureKind)
-        ? ` rawError=${safeRawErrorPreview}`
-        : "";
+    const observedError = buildApiErrorObservationFields(normalizedBase.rawError, {
+      code: normalizedBase.errorCode,
+    });
     const retryCount = extra?.retryCount ?? normalizedBase.retryCount;
     const profileRotationCount = extra?.profileRotationCount ?? normalizedBase.profileRotationCount;
     log[level]("embedded run failover decision", {
@@ -108,13 +87,18 @@ export function createFailoverDecisionLogger(
       retryCount,
       profileRotationCount,
       attemptCount: normalizedBase.attemptCount,
-      ...observedError,
+      rawErrorHash: observedError.rawErrorHash,
+      rawErrorFingerprint: observedError.rawErrorFingerprint,
+      httpCode: observedError.httpCode,
+      providerRuntimeFailureKind: observedError.providerRuntimeFailureKind,
+      providerErrorType: observedError.providerErrorType,
+      requestIdHash: observedError.requestIdHash,
       consoleMessage:
         `embedded run failover decision: runId=${safeRunId} stage=${normalizedBase.stage} decision=${decision} ` +
         `reason=${reasonText} attempt=${normalizedBase.attemptCount ?? "-"} ` +
         `retry=${retryCount ?? "-"} rotations=${profileRotationCount ?? "-"} ` +
         `from=${safeSourceProvider}/${safeSourceModel}` +
-        `${sourceChanged ? ` to=${safeProvider}/${safeModel}` : ""} profile=${profileText}${rawErrorConsoleSuffix}`,
+        `${sourceChanged ? ` to=${safeProvider}/${safeModel}` : ""} profile=${profileText}`,
     });
   };
 }

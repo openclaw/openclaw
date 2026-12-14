@@ -3,27 +3,23 @@ import type {
   ModelChoice,
   SessionCreatedActor,
   SessionPerson,
+  SessionOwnerSessionCount,
   SessionsAssignOwnerParams,
 } from "../../packages/gateway-protocol/src/index.js";
 
-/** Runtime selection metadata for an agent row. */
 export type GatewayAgentRuntime = NonNullable<AgentSummary["agentRuntime"]>;
 
-/** Thinking-level option exposed to UI clients. */
 export type GatewayThinkingLevelOption = NonNullable<AgentSummary["thinkingLevels"]>[number];
 
 export type GatewayContextWindowOption = NonNullable<ModelChoice["contextWindows"]>[number];
 
 export type GatewayAgentKind = NonNullable<AgentSummary["kind"]>;
 
-/** Assignable identity returned by the complete session-owner facet. */
 export type SessionOwnerFacetIdentity = SessionsAssignOwnerParams["owner"] &
   Pick<SessionCreatedActor, "label" | "avatarUrl" | "identity">;
 
-/** Per-session Control UI face preference carried by session list rows. */
 export type SessionBoardFace = "chat" | "dashboard";
 
-/** Common agent row shape used by session list responses. */
 export type GatewayAgentRow = Pick<
   AgentSummary,
   | "id"
@@ -31,6 +27,8 @@ export type GatewayAgentRow = Pick<
   | "admissionRefusal"
   | "kind"
   | "name"
+  | "description"
+  | "recommendedPrompts"
   | "identity"
   | "workspace"
   | "workspaceGit"
@@ -41,9 +39,19 @@ export type GatewayAgentRow = Pick<
   | "thinkingOptions"
   | "thinkingDefault"
   | "defaultPermissionMode"
+  | "newSessionPermissionMode"
 >;
 
-/** Generic base for paged session-list responses. */
+export type SessionActivityPulse = {
+  since: number;
+  until: number;
+  buckets: number[];
+  sessions: number;
+  started?: number;
+  running: number;
+  people?: number;
+};
+
 export type SessionsListResultBase<TDefaults, TRow> = {
   ts: number;
   path: string;
@@ -53,18 +61,22 @@ export type SessionsListResultBase<TDefaults, TRow> = {
   offset?: number;
   nextOffset?: number | null;
   hasMore?: boolean;
-  /** Complete owner facet for the filtered result, independent of pagination. */
   owners?: SessionOwnerFacetIdentity[];
+  ownerSessionCounts?: SessionOwnerSessionCount[];
   people?: SessionPerson[];
   peopleIncomplete?: boolean;
   peopleSessionCount?: number;
-  /** Canonical profile selected by the person-association filter. */
+  activityExpiresAt?: number;
+  activityPulse?: SessionActivityPulse;
   involvingProfileId?: string;
   defaults: TDefaults;
+  sharedFacts?: Partial<TRow>[];
+  rowsRevision?: string;
+  rowsUnchanged?: true;
+  rowsDelta?: { baseRevision: string; order: number[] };
   sessions: TRow[];
 };
 
-/** Generic base for successful session patch responses. */
 export type SessionsPatchResultBase<TEntry> = {
   ok: true;
   path: string;

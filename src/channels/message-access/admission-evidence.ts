@@ -6,24 +6,19 @@ import {
 } from "./admission-decision-receipt.js";
 import {
   finalizedContextScopeKey,
-  INVALID_SCOPE_VALUE,
   ownDataValue,
   publicResultScopeKey,
   scopedParticipantRef,
   snapshotContextBinding,
-  normalizeScopeId,
-  contextHandoffMatches,
   type ChannelIngressResolutionScope,
 } from "./admission-evidence-scope-key.js";
+import type { ChannelAdmissionEvidence } from "./admission-evidence.types.js";
 import type { ChannelIngressHostOwner, ChannelParticipantInput } from "./ingress-host-owner.js";
 import type {
   ChannelIngressContextBinding,
   ResolvedChannelMessageIngress,
 } from "./runtime-types.js";
-
-export type ChannelAdmissionEvidence = Readonly<{
-  kind: "channel-admission-evidence";
-}>;
+export type { ChannelAdmissionEvidence } from "./admission-evidence.types.js";
 
 type ChannelAdmissionContribution = Readonly<{
   participant:
@@ -194,7 +189,7 @@ class ContextAdmission {
   #value: Readonly<ContextAdmissionValue>;
   constructor(context: object, value: ContextAdmissionValue) {
     this.#context = context;
-    this.#value = Object.freeze(value);
+    this.#value = value;
     Object.setPrototypeOf(this, null);
     Object.freeze(this);
   }
@@ -254,19 +249,18 @@ function mintChannelAdmissionEvidence(
   if (!audit?.enabled) {
     return undefined;
   }
-  return new AdmissionEvidence(Object.freeze({ ...payload, createdAt: Date.now() }), audit);
+  return new AdmissionEvidence({ ...payload, createdAt: Date.now() }, audit);
 }
 function unsupportedChannelAdmissionEvidence(
   audit: ChannelAdmissionAudit | undefined,
 ): ChannelAdmissionEvidence | undefined {
   const payload = {
     kind: "leaf" as const,
-    contribution: Object.freeze({ participant: { state: "unsupported" as const } }),
+    contribution: { participant: { state: "unsupported" as const } },
   };
-  // A capability-absence marker carries no participant facts and needs no ambient collector.
   return audit
     ? mintChannelAdmissionEvidence(audit, payload)
-    : new AdmissionEvidence(Object.freeze({ ...payload, createdAt: Date.now() }), undefined);
+    : new AdmissionEvidence({ ...payload, createdAt: Date.now() }, undefined);
 }
 
 function participantContribution(params: {
@@ -275,11 +269,9 @@ function participantContribution(params: {
   rawPrincipalRef: string | number | null | undefined;
 }): ChannelAdmissionContribution {
   const rawPrincipalRef = scopedParticipantRef(params);
-  return Object.freeze(
-    rawPrincipalRef
-      ? { participant: Object.freeze({ state: "present" as const, rawPrincipalRef }) }
-      : { participant: Object.freeze({ state: "unknown" as const }) },
-  );
+  return rawPrincipalRef
+    ? { participant: { state: "present", rawPrincipalRef } }
+    : { participant: { state: "unknown" } };
 }
 
 export function recordChannelIngressResolution(params: {
@@ -297,20 +289,19 @@ export function recordChannelIngressResolution(params: {
   if (!owner || owner.channelId !== params.channelId || !owner.isLive()) {
     return params.result;
   }
-  const activeOwner = owner;
-  const binding = Object.freeze({
+  const binding: ChannelIngressResolutionBinding = {
     channelId: params.channelId,
     accountId: params.accountId,
     rawPrincipalRef: params.rawPrincipalRef,
     participantOutcomeAffecting: params.participantOutcomeAffecting,
     identifierAuthentication: params.identifierAuthentication,
-    owner: activeOwner,
-    gatewayContext: activeOwner.resolveGatewayContext?.(),
-    scope: Object.freeze({ conversation: Object.freeze({ ...params.scope.conversation }) }),
+    owner,
+    gatewayContext: owner.resolveGatewayContext?.(),
+    scope: { conversation: { ...params.scope.conversation } },
     contextBinding: snapshotContextBinding(params.scope.contextBinding),
     publicScopeKey: publicResultScopeKey(params.result),
     handoff: { consumed: false },
-  });
+  };
   return Object.assign(new HostIngressResolution(binding, params.participantInput), params.result);
 }
 
@@ -319,29 +310,34 @@ function unknownChannelAdmissionEvidence(
 ): ChannelAdmissionEvidence | undefined {
   return mintChannelAdmissionEvidence(audit, {
     kind: "leaf",
-    contribution: Object.freeze({ participant: { state: "unknown" as const } }),
+    contribution: { participant: { state: "unknown" } },
   });
 }
 
-/** Consume and validate the exact resolver-to-context handoff before context construction. */
+export type AdmittedChannelIngressScope = Readonly<{
+  accountId?: string;
+  rawPrincipalRef: string | number | null | undefined;
+  conversation: ChannelIngressResolutionScope["conversation"];
+  contextBinding: Readonly<ChannelIngressContextBinding>;
+}>;
+
 export function prepareHostChannelContextAdmissionEvidence(params: {
   owner?: ChannelIngressHostOwner;
   channelId: string;
-  accountId?: string;
   ingress?:
     | ResolvedChannelMessageIngress
     | readonly ResolvedChannelMessageIngress[]
     | "unsupported";
-  rawPrincipalRef: string | number | null | undefined;
-  contextParams: object;
-}): PreparedChannelAdmissionEvidence {
+}): { preparation: PreparedChannelAdmissionEvidence; admitted?: AdmittedChannelIngressScope } {
   const audit = params.owner?.resolveGatewayContext?.()?.channelAdmissionAudit;
   if (params.ingress === "unsupported") {
-    return new PreparedChannelAdmissionEvidence(
-      unsupportedChannelAdmissionEvidence(audit),
-      undefined,
-      params.owner,
-    );
+    return {
+      preparation: new PreparedChannelAdmissionEvidence(
+        unsupportedChannelAdmissionEvidence(audit),
+        undefined,
+        params.owner,
+      ),
+    };
   }
   const results =
     params.ingress === undefined
@@ -351,18 +347,18 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
         : [params.ingress as ResolvedChannelMessageIngress];
   const seen = new Set<object>();
   const validBindings: ChannelIngressResolutionBinding[] = [];
-  let valid = results.length > 0 && results.length <= CHANNEL_ADMISSION_EVIDENCE_MAX_CONTRIBUTIONS;
-  for (const [index, result] of results.entries()) {
+  let valid = results.length > 0;
+  for (const result of results) {
     const binding = HostIngressResolution.read(result);
     const firstUse = binding !== undefined && !binding.handoff.consumed && !seen.has(result);
     if (binding && !binding.handoff.consumed) {
-      // Consume before validation and before the ordinary context builder runs.
       binding.handoff.consumed = true;
     }
     seen.add(result);
     const ownerMatches =
       params.owner !== undefined &&
       binding?.owner === params.owner &&
+      binding.channelId === params.channelId &&
       binding.gatewayContext === params.owner.resolveGatewayContext?.() &&
       params.owner.isLive();
     const resultIngress = ownDataValue(result, "ingress");
@@ -372,26 +368,30 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
       resultIngress !== null &&
       typeof resultIngress === "object" &&
       ownDataValue(resultIngress, "admission") === "dispatch";
-    const contextMatches =
-      binding !== undefined &&
-      contextHandoffMatches({
-        ...params,
-        binding,
-        // A batch exposes the final sender; earlier sources retain their own exact identities.
-        rawPrincipalRef:
-          index === results.length - 1 ? params.rawPrincipalRef : binding.rawPrincipalRef,
-      });
-    if (!firstUse || !ownerMatches || !resultMatches || !contextMatches || !binding) {
+    if (
+      !firstUse ||
+      !ownerMatches ||
+      !resultMatches ||
+      !binding?.scope ||
+      !binding.contextBinding
+    ) {
       valid = false;
     } else {
       validBindings.push(binding);
     }
   }
-  const contextMessageId = normalizeScopeId(ownDataValue(params.contextParams, "messageId"));
-  const finalMessageId = validBindings.at(-1)?.contextBinding?.messageId;
+  const conversationKey = (binding: ChannelIngressResolutionBinding) => {
+    const { agentId, sessionKey, nativeChannelId, inboundEventKind } = binding.contextBinding ?? {};
+    return JSON.stringify([
+      binding.accountId || "default",
+      binding.scope?.conversation,
+      [agentId, sessionKey, nativeChannelId, inboundEventKind],
+    ]);
+  };
+  const final = validBindings.at(-1);
   if (
-    contextMessageId === INVALID_SCOPE_VALUE ||
-    (finalMessageId !== undefined && contextMessageId !== finalMessageId)
+    final &&
+    validBindings.some((binding) => conversationKey(binding) !== conversationKey(final))
   ) {
     valid = false;
   }
@@ -405,25 +405,35 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
         const contribution = participantContribution(binding);
         return mintChannelAdmissionEvidence(audit, {
           kind: "leaf",
-          contribution: Object.freeze({
+          contribution: {
             ...contribution,
-            decision: Object.freeze({
+            decision: {
               participantAware: contribution.participant.state === "present",
               outcomeAffecting: binding.participantOutcomeAffecting,
               identifierAuthentication: binding.identifierAuthentication,
-            }),
-          }),
+            },
+          },
         });
       })
     : [];
-  return new PreparedChannelAdmissionEvidence(
-    valid ? combineChannelAdmissionEvidence(sources) : unknownChannelAdmissionEvidence(audit),
-    valid ? params.owner?.resolveGatewayContext : undefined,
-    params.owner,
-  );
+  return {
+    preparation: new PreparedChannelAdmissionEvidence(
+      valid ? combineChannelAdmissionEvidence(sources) : unknownChannelAdmissionEvidence(audit),
+      valid ? params.owner?.resolveGatewayContext : undefined,
+      params.owner,
+    ),
+    admitted:
+      valid && final?.scope && final.contextBinding
+        ? {
+            accountId: final.accountId,
+            rawPrincipalRef: final.rawPrincipalRef,
+            conversation: final.scope.conversation,
+            contextBinding: final.contextBinding,
+          }
+        : undefined,
+  };
 }
 
-/** Attach one prepared private carrier to the exact finalized context scope. */
 export function bindHostChannelContextAdmissionEvidence(params: {
   context: object;
   preparation: PreparedChannelAdmissionEvidence;
@@ -448,7 +458,6 @@ export function readChannelContextGatewayContextResolver(
   return readContextAdmission(context)?.resolver;
 }
 
-/** Preserve private evidence only when its owner explicitly replaces an unchanged context. */
 export function copyChannelParticipantAdmissionEvidence(source: object, target: object): void {
   const original = readContextAdmission(source);
   if (!original) {
@@ -480,14 +489,10 @@ function activePayload(
   if (!stored || stored.consumed) {
     return undefined;
   }
-  const { payload, audit } = stored;
-  return (!audit || audit.enabled) &&
-    now - payload.createdAt <= CHANNEL_ADMISSION_EVIDENCE_MAX_AGE_MS
-    ? payload
-    : undefined;
+  const { payload } = stored;
+  return now - payload.createdAt <= CHANNEL_ADMISSION_EVIDENCE_MAX_AGE_MS ? payload : undefined;
 }
 
-/** Preserve one source exactly; collected sources get one new bounded opaque aggregate. */
 export function combineChannelAdmissionEvidence(
   evidence: readonly (ChannelAdmissionEvidence | undefined)[],
 ): ChannelAdmissionEvidence | undefined {
@@ -508,31 +513,51 @@ export function combineChannelAdmissionEvidence(
   }
   return mintChannelAdmissionEvidence(audit, {
     kind: "aggregate",
-    sources: Object.freeze([...evidence]),
+    sources: [...evidence],
   });
 }
 
-function inspectContributions(params: {
+function readContributions(params: {
   evidence: ChannelAdmissionEvidence | undefined;
   now: number;
   seen: Set<object>;
+  consume: boolean;
 }): ChannelAdmissionContribution[] {
   const payload = activePayload(params.evidence, params.now);
   if (!payload || !params.evidence || params.seen.has(params.evidence)) {
     return [{ participant: { state: "unknown" } }];
   }
   params.seen.add(params.evidence);
-  return payload.kind === "leaf"
-    ? [payload.contribution]
-    : payload.sources.flatMap((source) => inspectContributions({ ...params, evidence: source }));
+  if (params.consume) {
+    AdmissionEvidence.consume(params.evidence);
+  }
+  if (payload.kind === "leaf") {
+    return [payload.contribution];
+  }
+  const contributions = payload.sources.flatMap((source) =>
+    readContributions({ ...params, evidence: source }),
+  );
+  return !params.consume || contributions.length <= CHANNEL_ADMISSION_EVIDENCE_MAX_CONTRIBUTIONS
+    ? contributions
+    : [{ participant: { state: "unknown" } }];
 }
 
-/** Compare opaque participants without exposing or consuming their raw references. */
+function sharedParticipantRef(contributions: readonly ChannelAdmissionContribution[]) {
+  const first = contributions[0]?.participant;
+  return first?.state === "present" &&
+    contributions.every(
+      ({ participant }) =>
+        participant.state === "present" && participant.rawPrincipalRef === first.rawPrincipalRef,
+    )
+    ? first.rawPrincipalRef
+    : undefined;
+}
+
 export function compareChannelAdmissionParticipants(
   evidence: readonly (ChannelAdmissionEvidence | undefined)[],
 ): "same" | "mixed-or-unknown" {
   const contributions = evidence.flatMap((candidate) =>
-    inspectContributions({ evidence: candidate, now: Date.now(), seen: new Set() }),
+    readContributions({ evidence: candidate, now: Date.now(), seen: new Set(), consume: false }),
   );
   if (
     contributions.length === 0 ||
@@ -540,78 +565,35 @@ export function compareChannelAdmissionParticipants(
   ) {
     return "mixed-or-unknown";
   }
-  const participants = contributions.map((item) => item.participant);
-  const first = participants[0];
-  return first?.state === "present" &&
-    participants.every(
-      (item) => item.state === "present" && item.rawPrincipalRef === first.rawPrincipalRef,
-    )
-    ? "same"
-    : "mixed-or-unknown";
+  return sharedParticipantRef(contributions) !== undefined ? "same" : "mixed-or-unknown";
 }
 
-function consumeContributions(params: {
-  evidence: ChannelAdmissionEvidence | undefined;
-  now: number;
-  seen: Set<object>;
-}): ChannelAdmissionContribution[] {
-  const payload = activePayload(params.evidence, params.now);
-  if (!payload || !params.evidence || params.seen.has(params.evidence)) {
-    return [{ participant: { state: "unknown" } }];
-  }
-  params.seen.add(params.evidence);
-  AdmissionEvidence.consume(params.evidence);
-  if (payload.kind === "leaf") {
-    return [payload.contribution];
-  }
-  const contributions = payload.sources.flatMap((source) =>
-    consumeContributions({ ...params, evidence: source }),
-  );
-  return contributions.length <= CHANNEL_ADMISSION_EVIDENCE_MAX_CONTRIBUTIONS
-    ? contributions
-    : [{ participant: { state: "unknown" } }];
-}
-
-function freezeConsumed(
-  value: Omit<ConsumedChannelAdmissionEvidence, "invoker"> & {
-    invoker: ConsumedChannelAdmissionEvidence["invoker"];
-  },
-): ConsumedChannelAdmissionEvidence {
+function freezeConsumed(value: ConsumedChannelAdmissionEvidence): ConsumedChannelAdmissionEvidence {
   return Object.freeze({
     ...value,
     invoker: Object.freeze(value.invoker),
   });
 }
 
-/** Consume one aggregate at run admission. Missing, forged, stale, or reused carriers are unknown. */
 export function consumeChannelAdmissionEvidence(
   evidence: ChannelAdmissionEvidence | undefined,
 ): ConsumedChannelAdmissionEvidence {
-  const contributions = consumeContributions({ evidence, now: Date.now(), seen: new Set() });
-  const participants = contributions.map((item) => item.participant);
+  const contributions = readContributions({
+    evidence,
+    now: Date.now(),
+    seen: new Set(),
+    consume: true,
+  });
   const allUnsupported =
-    participants.length > 0 && participants.every((item) => item.state === "unsupported");
-  if (allUnsupported) {
+    contributions.length > 0 &&
+    contributions.every(({ participant }) => participant.state === "unsupported");
+  const rawPrincipalRef = allUnsupported ? undefined : sharedParticipantRef(contributions);
+  if (rawPrincipalRef === undefined) {
+    const ingressState = allUnsupported ? "unsupported" : "unknown";
     return freezeConsumed({
-      ingressState: "unsupported",
+      ingressState,
       invoker: { state: "unknown" },
-      decisionCoverage: "unsupported",
-      identifierAuthentication: "unknown",
-    });
-  }
-
-  const present = participants.filter(
-    (item): item is Extract<(typeof participants)[number], { state: "present" }> =>
-      item.state === "present",
-  );
-  const sameParticipant =
-    present.length === participants.length &&
-    present.every((item) => item.rawPrincipalRef === present[0]?.rawPrincipalRef);
-  if (!sameParticipant || !present[0]) {
-    return freezeConsumed({
-      ingressState: "unknown",
-      invoker: { state: "unknown" },
-      decisionCoverage: "unknown",
+      decisionCoverage: ingressState,
       identifierAuthentication: "unknown",
     });
   }
@@ -633,7 +615,7 @@ export function consumeChannelAdmissionEvidence(
     invoker: {
       state: "present",
       kind: "person",
-      rawPrincipalRef: present[0].rawPrincipalRef,
+      rawPrincipalRef,
     },
     assuranceRef: "channel-admission",
     decisionCoverage: everyDecisionEnforced ? "enforced" : "attribution-only",
@@ -641,17 +623,9 @@ export function consumeChannelAdmissionEvidence(
   });
 }
 
-/** Queue the channel decision after its exact identity tuple on the shared audit FIFO. */
 export function recordChannelAdmissionDecision(
   evidence: ChannelAdmissionEvidence | undefined,
-  params: {
-    contextId: ChannelAdmissionDecisionReceiptInput["contextId"];
-    executionId: ChannelAdmissionDecisionReceiptInput["executionId"];
-    runId: ChannelAdmissionDecisionReceiptInput["runId"];
-    occurredAt: ChannelAdmissionDecisionReceiptInput["occurredAt"];
-    coverageState: ChannelAdmissionDecisionReceiptInput["coverageState"];
-    identifierAuthentication: ChannelAdmissionDecisionReceiptInput["identifierAuthentication"];
-  },
+  params: ChannelAdmissionDecisionReceiptInput,
 ): boolean {
   const stored = AdmissionEvidence.read(evidence);
   return stored?.audit

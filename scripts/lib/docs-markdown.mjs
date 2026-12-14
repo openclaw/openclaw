@@ -55,15 +55,12 @@ const components = new Map([
 ]);
 const inlineComponents = new Set(["Badge", "Tooltip"]);
 const gridComponents = new Set(["CardGroup", "Columns"]);
-// Quoted values can contain placeholders such as <section>; only unquoted > closes a tag.
 const componentAttrsPattern = String.raw`(?:"[^"]*"|'[^']*'|[^'">])*`;
 const componentTag = new RegExp(
   String.raw`<(\/)?([A-Z][A-Za-z0-9_.-]*)\b(${componentAttrsPattern})>`,
   "g",
 );
 
-// Track source lines through the existing rewrites; inserted snippet content has
-// no location in the including file. This metadata never enters rendered tokens.
 class DocsSource {
   constructor(text, firstLine) {
     this.text = text;
@@ -88,20 +85,26 @@ class DocsSource {
     }
     const origins = [];
     let end = 0;
+    let changed = false;
     this.text = this.text.replace(pattern, (...args) => {
       const offset = args.at(-2);
       const value = typeof replacement === "function" ? replacement(...args) : replacement;
+      if (value === args[0]) {
+        return value;
+      }
+      changed = true;
       for (let i = end; i < offset; i++) {
         origins.push(this.origins[i]);
       }
-      for (let i = 0; i < value.length; i++) {
-        origins.push(
-          value === args[0] ? this.origins[offset + i] : mapped ? this.origins[offset] : undefined,
-        );
+      for (let codeUnits = value.length; codeUnits > 0; codeUnits--) {
+        origins.push(mapped ? this.origins[offset] : undefined);
       }
       end = offset + args[0].length;
       return value;
     });
+    if (!changed) {
+      return this;
+    }
     for (let i = end; i < this.origins.length; i++) {
       origins.push(this.origins[i]);
     }
@@ -142,7 +145,6 @@ function preprocess(input, restore) {
   out = out.replace(/<br\s*\/?>/gi, "\n");
   return out.replace(componentTag, (tag, closing, name, attrs) => {
     let kind;
-    // Restore literal attributes before encoding hides their placeholders.
     let value = closing ? "" : restore(attrs);
     if (gridComponents.has(name) || knownBlocks.has(name)) {
       kind = closing ? "blockClose" : "blockOpen";
@@ -161,7 +163,6 @@ function preprocess(input, restore) {
           ? definition[2]
           : definition[0];
     }
-    // Block boundaries stay separate even for adjacent components on one line.
     return inlineComponents.has(name)
       ? inlineMarker(kind, value)
       : `\n\n${marker(kind, value)}\n\n`;
@@ -208,8 +209,6 @@ function escapeAttr(value) {
   return escapeHtml(value).replaceAll("'", "&#39;");
 }
 
-// Inline tokens lack block maps. Capture the parser cursor before link rules
-// normalize hrefs or replace reference metadata, only for diagnostic projections.
 const inlineLines = new WeakMap();
 
 /** @public Consumed by openclaw/docs mdx-ish.mjs through the docs-sync support contract. */
@@ -231,8 +230,6 @@ export function createDocsMarkdown(options = {}) {
 
 const codeParser = new MarkdownIt({ html: false });
 
-// Normalize the renderer's component indentation before CommonMark identifies code.
-// Literal regions are restored only after preprocessing, so examples cannot become components.
 function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLine) {
   const saved = [];
   let prefix = "OPENCLAWVERBATIM";
@@ -257,21 +254,22 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
   let literalLine = 0;
   let depth = 0;
   let fenceEndLine = 0;
+  let fenceIndent = 0;
   const projectionLines = [];
   const recordLine = (line, projection = line) => {
     projectionLines.push(projection);
     return line;
   };
-  // Keep split("\n") semantics: CRLF must not create extra code-line entries.
   let text = new DocsSource(input, firstLine).replace(
     /(?<=^|\n)[^\n]*/g,
     (line, offset, source) => {
-      const insideLiteral = offset < literalEnd;
-      let normalized =
-        depth && (!insideLiteral || inlineCode)
-          ? line.replace(new RegExp(`^ {1,${depth * 2}}`), "")
-          : line;
       const lineIndex = projectionLines.length;
+      const insideLiteral = offset < literalEnd;
+      const indent = lineIndex < fenceEndLine ? fenceIndent : depth * 2;
+      let normalized =
+        indent && (!insideLiteral || inlineCode)
+          ? line.replace(new RegExp(`^ {1,${indent}}`), "")
+          : line;
       if (insideLiteral && !inlineCode) {
         literalContinuationLines.add(lineIndex);
       }
@@ -280,23 +278,23 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
       }
       if (!insideLiteral && /`{3,}|~{3,}/.test(normalized)) {
         const suffix = source.slice(offset + line.length);
-        // Keep the processed prefix for list/quote context. Component depth is
-        // fixed inside this fence; CommonMark owns its closing/container boundary.
+        const openingIndent = line.length - normalized.length;
         const projection = [
           ...projectionLines,
           normalized +
-            (depth ? suffix.replace(new RegExp(`^ {1,${depth * 2}}`, "gm"), "") : suffix),
+            (openingIndent
+              ? suffix.replace(new RegExp(`^ {1,${openingIndent}}`, "gm"), "")
+              : suffix),
         ].join("\n");
         const token = codeParser
           .parse(projection, {})
           .find((entry) => entry.type === "fence" && entry.map[0] === lineIndex);
         if (token) {
           fenceEndLine = token.map[1];
+          fenceIndent = openingIndent;
           return recordLine(normalized);
         }
       }
-      // The first opener owns its span: fenced examples cannot open raw HTML,
-      // and raw HTML cannot open fences. Keep each held piece on its source line.
       let cursor = offset + line.length - normalized.length;
       const end = offset + line.length;
       const pieces = [];
@@ -363,7 +361,6 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
   const codeLines = new Set();
   const quoteRanges = [];
   for (const token of codeParser.parse(projectionLines.join("\n"), {})) {
-    // Quote markers inside raw literals cannot establish a later comment's container.
     if (token.type === "blockquote_open" && !literalContinuationLines.has(token.map[0])) {
       quoteRanges.push(token.map);
     }
@@ -373,8 +370,6 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
       }
     }
   }
-  // A comment's opener owns whether its bytes are code. Remove ordinary JSX
-  // comments before code holding can preserve their indented continuation lines.
   text = text.replace(placeholder, (key, index) => {
     const comment = jsxComments.get(Number(index));
     if (!comment || codeLines.has(comment.openerLine)) {
@@ -420,24 +415,50 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
   return text.replace(placeholder, (_, index) => saved[Number(index)], false);
 }
 
-// mint@4.2.808/common@1.0.1096 published these suffixes before counting.
-// Keep apostrophes as separators so slugify 2.2.1 cannot join them early
-// and change existing heading or component links.
-function mintBaseSlug(title, options) {
-  return slugify(title, { ...options, customReplacements: [["'", "-"]] }).replace(
-    /([a-zA-Z\d]+)-([ts])(-|$)/g,
-    "$1$2$3",
-  );
+const publishedSlugReplacements = [
+  ["'", "-"],
+  ["إ", "i"],
+  ["Ə", "-"],
+  ["ə", "-"],
+  ["Œ", "-"],
+  ["œ", "-"],
+  ["ẞ", "SS"],
+  ["ու", "vo-"],
+  ["ՈՒ", "Vo-"],
+  ["Ու", "Vo-"],
+  ["𝓀", "h"],
+  ["𝕆", "N"],
+  ["ⓒ", "(b)"],
+  ["ⓓ", "(c)"],
+];
+
+function publishedBaseSlug(title, options) {
+  let value = slugify(title, {
+    ...options,
+    lowercase: false,
+    decamelize: false,
+    customReplacements: publishedSlugReplacements,
+  });
+  if (options.decamelize) {
+    value = value
+      .replace(/([A-Z]{2})(\d)/g, "$1-$2")
+      .replace(/([a-z\d])([A-Z])/g, "$1-$2")
+      .replace(/([A-Z])([A-Z][a-rt-z\d]+)/g, "$1-$2");
+  }
+  if (options.lowercase !== false) {
+    value = value.toLowerCase();
+  }
+  return value.replace(/([a-zA-Z\d]+)-([ts])(-|$)/g, "$1$2$3");
 }
-function mintSlug(title, counter = slugifyWithCounter()) {
+function publishedSlug(title, counter = slugifyWithCounter()) {
   const encoded = anchor.defaults.slugify(title);
   const options = /%[0-9A-F]{2}/.test(encoded)
     ? { decamelize: false, preserveCharacters: ["%", "_"], lowercase: false }
     : { decamelize: false, preserveCharacters: ["_"] };
-  const base = mintBaseSlug(encoded, options);
+  const base = publishedBaseSlug(encoded, options);
   return counter(base, options);
 }
-function cleanMintId(id) {
+function cleanPublishedId(id) {
   return decodeURIComponent(id.replace(/%(?![0-9A-Fa-f]{2})/g, "%25"))
     .replace(/[?,;:!'"()[\]{}]/g, "")
     .replace(
@@ -445,7 +466,7 @@ function cleanMintId(id) {
       "",
     );
 }
-function deduplicateMintId(id, seen) {
+function deduplicatePublishedId(id, seen) {
   const count = seen.get(id) ?? 0;
   seen.set(id, count + 1);
   if (!count) {
@@ -561,7 +582,7 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
         Number(token.tag.slice(1)) <= 4 &&
         !/\{[^}]*\}/.test(tokens[i + 1].content)
       ) {
-        let alias = mintSlug(
+        let alias = publishedSlug(
           tokens[i + 1].children
             .map((child) =>
               child.type === "softbreak"
@@ -578,7 +599,7 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
             ["accordionOpen", "accordion-group", "Update", "promptOpen"].includes(kind),
           )
         ) {
-          alias = deduplicateMintId(cleanMintId(alias), toc);
+          alias = deduplicatePublishedId(cleanPublishedId(alias), toc);
         }
         candidates.push({ token, id, alias });
       }
@@ -615,21 +636,21 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
         if (!attrs.id) {
           const title = attrs.title;
           if (kind === "tabOpen" && title) {
-            component.alias = mintSlug(title, tabs);
+            component.alias = publishedSlug(title, tabs);
           } else if (kind === "stepOpen" && title && !["", "true"].includes(attrs.noAnchor)) {
             const parent = stack.at(-2);
             const size =
               attrs.titleSize ??
               (parent?.kind === "stepsOpen" ? parent.attrs.titleSize : undefined);
             component.alias = ["h2", "h3"].includes(size)
-              ? deduplicateMintId(mintSlug(title), toc)
-              : mintSlug(title);
+              ? deduplicatePublishedId(publishedSlug(title), toc)
+              : publishedSlug(title);
           } else if (kind === "accordionOpen" && title) {
-            component.alias = mintBaseSlug(title.replace(":", "-"), { decamelize: false });
+            component.alias = publishedBaseSlug(title.replace(":", "-"), { decamelize: false });
           } else if (kind === "paramOpen") {
             const name = attrs.query ?? attrs.path ?? attrs.body ?? attrs.header ?? attrs.name;
             if (name) {
-              component.alias = mintBaseSlug(`param-${name}`, { decamelize: true });
+              component.alias = publishedBaseSlug(`param-${name}`, { decamelize: true });
             }
           }
         }
@@ -655,8 +676,6 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
       })),
     );
   }
-  // Published headings and authored HTML/component IDs win regardless of order.
-  // Aliases never steal them; ambiguous aliases are omitted and reported.
   const aliasOwners = new Map();
   for (const candidate of candidates) {
     if (candidate.alias === candidate.id || !candidate.alias) {
@@ -693,12 +712,41 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
       component.token.children[0].content = component.token.content;
     }
   }
+  const outline = parsed.data["x-i18n"]?.source_headings;
+  if (
+    Array.isArray(outline) &&
+    outline.length &&
+    outline.every((line) => typeof line === "string" && /^#{1,6} [^\r\n]*$/.test(line))
+  ) {
+    const sourceHeadings = parseDocsDocument(outline.join("\n\n"), md).tokens.filter(
+      (t) => t.type === "heading_open",
+    );
+    const translated = tokens.flatMap((t, i) =>
+      t.type === "heading_open" ? [{ tag: t.tag, inline: tokens[i + 1] }] : [],
+    );
+    if (
+      sourceHeadings.length === translated.length &&
+      sourceHeadings.every((t, i) => t.tag === translated[i].tag)
+    ) {
+      for (const [i, heading] of sourceHeadings.entries()) {
+        for (const alias of [heading.attrGet("id"), heading.meta?.anchorAlias]) {
+          if (!alias || reserved.has(alias)) {
+            continue;
+          }
+          reserve(alias);
+          const span = md.parseInline(
+            `<span id="${escapeAttr(alias)}" class="anchor-alias" aria-hidden="true"></span>`,
+            {},
+          )[0];
+          translated[i].inline.children.unshift(...span.children);
+        }
+      }
+    }
+  }
   return {
     tokens,
     env,
     ids,
-    // The publisher consumes href strings. Audits project each occurrence here,
-    // before its source location is discarded, without a parallel return field.
     links: links.map(({ href, line }) => {
       const target = relativeDocsHref(href, options);
       return options.mapLink ? options.mapLink(target, line) : target;
@@ -720,7 +768,7 @@ export function parseFrontmatter(source) {
 
   const frontmatterStart = opening[0].length;
   const closing = closingDelimiter.exec(input.slice(frontmatterStart));
-  if (!closing || closing.index === undefined) {
+  if (!closing) {
     return { data: {}, content: input };
   }
 

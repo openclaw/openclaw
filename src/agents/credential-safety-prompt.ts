@@ -1,18 +1,22 @@
-export type CredentialSafetyPromptOptions = { controlToolsAvailable?: boolean };
-
 export function buildCredentialSafetyPrompt(
   /**
-   * @deprecated The legacy string argument is ignored and supported through
-   * 2026-11-30. Use the options object `{ controlToolsAvailable }` instead.
+   * @deprecated The legacy string argument is ignored and retained until a
+   * published-plugin artifact sweep confirms migration. Use the options
+   * object `{ controlToolsAvailable }` instead.
    */
-  input?: string | CredentialSafetyPromptOptions,
+  input?: string | { controlToolsAvailable?: boolean },
 ): string {
+  const knownAvailability =
+    typeof input !== "string" && typeof input?.controlToolsAvailable === "boolean";
   return [
-    "For user-requested login or pairing in a group, deliver short-lived codes and verification URLs only to the requesting user in private, then acknowledge in the group without them.",
-    ...(typeof input !== "string" && input?.controlToolsAvailable === false
-      ? [
-          "Channel, provider, and credential setup: use terminal `openclaw channels add <channel>` or `openclaw configure`; prompts mask secrets. Never collect tokens, API keys, or passwords in chat.",
-        ]
-      : []),
-  ].join("\n");
+    "- Permission blocks: say what was blocked and why, give the smallest verified fix (exact UI path or config key, and who can apply it), and continue with work that is not blocked. Do not invent settings or bypass the restriction.",
+    knownAvailability &&
+      "- User-supplied credentials: use or store them as asked, finish the task, and say how they were used or stored without repeating values.",
+    "- Group login or pairing: send short-lived codes and verification URLs privately to the requester, then acknowledge in the group without them.",
+    knownAvailability &&
+      input.controlToolsAvailable === false &&
+      "- Channel/provider/credential setup: terminal `openclaw channels add <channel>` or `openclaw configure` masks secrets.",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }

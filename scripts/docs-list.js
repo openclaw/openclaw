@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Lists source docs pages and renders on-demand heading metadata for docs-aware tooling.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,9 +38,6 @@ function assertDocsDir(docsDir) {
 function compactStrings(values) {
   const result = [];
   for (const value of values) {
-    if (value === null || value === undefined) {
-      continue;
-    }
     const normalized =
       typeof value === "string"
         ? value.trim()
@@ -131,9 +127,7 @@ function extractMetadata(fullPath) {
           if (Array.isArray(parsed)) {
             readWhen.push(...compactStrings(parsed));
           }
-        } catch {
-          // ignore malformed inline arrays
-        }
+        } catch {}
       } else if (
         (inline.startsWith('"') && inline.endsWith('"')) ||
         (inline.startsWith("'") && inline.endsWith("'"))
@@ -149,9 +143,7 @@ function extractMetadata(fullPath) {
         if (hint) {
           readWhen.push(hint);
         }
-      } else if (line === "") {
-        // allow blank lines inside the list
-      } else {
+      } else if (line !== "") {
         collectingField = null;
       }
     }
@@ -207,8 +199,6 @@ function cleanHeadingText(value) {
       const content = codeSpans[Number(index)] ?? "";
       return /[*_~[\]()!]/u.test(content) ? `\`${content}\`` : content;
     });
-  // Docs map is Markdown consumed by humans and agents. Escape HTML instead of
-  // trying to strip tags so malformed source headings cannot reintroduce markup.
   return escapeMarkdownHtmlText(normalized);
 }
 
@@ -261,11 +251,6 @@ function routeForFile(relativePath) {
   return `/${withoutExtension}`;
 }
 
-function normalizeDocsMapRelativePath(relativePath) {
-  return relativePath.replace(/\\/gu, "/");
-}
-
-/** Render the publish-only docs heading map without creating a source-tree mirror. */
 export function renderDocsHeadingMap(docsDir = DOCS_DIR, options = {}) {
   assertDocsDir(docsDir);
   const files = walkMarkdownFiles(docsDir, docsDir, {
@@ -273,7 +258,7 @@ export function renderDocsHeadingMap(docsDir = DOCS_DIR, options = {}) {
     excludedFiles: DOCS_MAP_EXCLUDED_FILES,
     relativePath: options.relativePath,
   })
-    .map(normalizeDocsMapRelativePath)
+    .map((relativePath) => relativePath.replace(/\\/gu, "/"))
     .toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0));
   const lines = [
     "---",

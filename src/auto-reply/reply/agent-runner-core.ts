@@ -12,16 +12,19 @@ import {
   type ReplyExpectation,
 } from "../../agents/reply-completion.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import {
-  resolveSessionPluginStatusLines,
-  resolveSessionPluginTraceLines,
-  type SessionEntry,
-} from "../../config/sessions.js";
-import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../../config/sessions.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import type { TypingMode } from "../../config/types.js";
 import { logVerbose } from "../../globals.js";
-import { CommandLaneClearedError, GatewayDrainingError } from "../../process/command-queue.js";
+import { GatewayDrainingError } from "../../process/command-queue.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
+import {
+  type ReplyOperation,
+  runAfterReplyOperationClear,
+} from "../../sessions/session-controller.js";
+import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   type DeliveryContext,
@@ -36,9 +39,12 @@ import {
 } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
-import { SILENT_REPLY_TOKEN } from "../tokens.js";
-import type { GetReplyOptions, ReplyPayload } from "../types.js";
-import type { RuntimeFallbackAttempt } from "./agent-runner-execution.types.js";
+import type { ReplyPayload } from "../types.js";
+import type {
+  ReplyAgentTurnContext,
+  RuntimeFallbackAttempt,
+} from "./agent-runner-execution.types.js";
+import type { ReplyFailureAudience } from "./agent-runner-failure-audience.js";
 import {
   buildKnownAgentRunFailureReplyPayload,
   buildTerminalAgentRunFailureReplyPayload,
@@ -50,15 +56,16 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { sanitizePendingFinalDeliveryText } from "./pending-final-delivery-state.js";
 import { type FollowupRun, type QueueSettings, scheduleFollowupDrain } from "./queue.js";
 import { normalizeReplyPayloadDirectives, type DirectBlockDelivery } from "./reply-delivery.js";
-import { isReplyOperationSuperseded } from "./reply-operation-abort.js";
-import { type ReplyOperation, runAfterReplyOperationClear } from "./reply-run-registry.js";
+import {
+  buildRestartLifecycleReplyText,
+  isReplyOperationSuperseded,
+  resolveReplyOperationAbortReason,
+} from "./reply-operation-abort.js";
+import type { ReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
 import { resolveSourceReplyVisibilityPolicy } from "./source-reply-delivery-mode.js";
 import type { TypingController } from "./typing.js";
 export const BLOCK_REPLY_SEND_TIMEOUT_MS = 15_000;
-
-const RESTART_LIFECYCLE_REPLY_TEXT =
-  "⚠️ Gateway is restarting. Please wait a few seconds and try again.";
 
 export function scheduleFollowupDrainAfterReplyOperationClear(params: {
   operation: ReplyOperation;
@@ -67,16 +74,14 @@ export function scheduleFollowupDrainAfterReplyOperationClear(params: {
 }): void {
   runAfterReplyOperationClear(params.operation, (admissionSessionId) => {
     const completedSessionId = params.operation.sessionId;
-    const runFollowupAfterClear =
+    scheduleFollowupDrain(
+      params.queueKey,
+      params.runFollowup,
+      getSessionControllerEntryForOperation(params.operation),
       admissionSessionId === completedSessionId
-        ? params.runFollowup
-        : (queued: FollowupRun) =>
-            params.runFollowup(
-              queued.run.sessionId === completedSessionId
-                ? { ...queued, admissionSessionId }
-                : queued,
-            );
-    scheduleFollowupDrain(params.queueKey, runFollowupAfterClear);
+        ? undefined
+        : { from: completedSessionId, to: admissionSessionId },
+    );
   });
 }
 
@@ -109,7 +114,6 @@ export function buildSilentFallbackFailurePayload(params: {
     }),
   );
   let primary = `⚠️ The configured model backend ${selected} produced no usable reply. `;
-  // Local skips retain old failure reasons, not evidence of a new backend attempt.
   if (
     selectedAttempts.length > 0 &&
     selectedAttempts.every((attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE) &&
@@ -139,7 +143,7 @@ export function resolveSourceReplyPolicy(params: {
   sessionEntry?: SessionEntry;
   sessionKey: string;
   runtimePolicySessionKey?: string;
-  opts?: GetReplyOptions;
+  opts?: InternalGetReplyOptions;
 }): ReturnType<typeof resolveSourceReplyVisibilityPolicy> {
   const sendPolicy = resolveSendPolicy({
     cfg: params.cfg,
@@ -155,19 +159,15 @@ export function resolveSourceReplyPolicy(params: {
   return resolveSourceReplyVisibilityPolicy({
     cfg: params.cfg,
     ctx: params.sessionCtx,
+    scheduledAutomation: params.opts?.scheduledAutomation !== undefined,
     requested: params.opts?.sourceReplyDeliveryMode,
     sendPolicy,
   });
 }
 
-export function resolveReplyRunDeliveryContext(params: {
-  cfg: OpenClawConfig;
-  sessionCtx: TemplateContext;
-  sessionEntry?: SessionEntry;
-  sessionKey: string;
-  runtimePolicySessionKey?: string;
-  opts?: GetReplyOptions;
-}): DeliveryContext | undefined {
+export function resolveReplyRunDeliveryContext(
+  params: Parameters<typeof resolveSourceReplyPolicy>[0],
+): DeliveryContext | undefined {
   const sourceReplyPolicy = resolveSourceReplyPolicy(params);
   if (
     params.sessionCtx.InboundEventKind === "room_event" ||
@@ -225,7 +225,7 @@ export async function resolveTerminalReplyDelivery(params: {
     minimumAssistantMessageIndex,
     (error) => logVerbose(`reply delivery observation failed; retaining custody: ${String(error)}`),
   );
-  if (sourceDelivery === "delivered" || params.sourceReplyDeliveryState !== undefined) {
+  if (sourceDelivery === "delivered") {
     return sourceDelivery;
   }
   let pending =
@@ -256,7 +256,6 @@ export function resolveFallbackOriginModel(params: {
   fallbackStateEntry?: SessionEntry;
   runtimeModelSelection?: ModelRef;
 }): { provider: string; model: string; persistedAutoFallback: boolean } {
-  // Runtime-owned selection is not a fallback from the caller's nominal model.
   if (params.runtimeModelSelection) {
     return { ...params.runtimeModelSelection, persistedAutoFallback: false };
   }
@@ -280,22 +279,6 @@ export function resolveFallbackOriginModel(params: {
   };
 }
 
-export function buildInlinePluginStatusPayload(params: {
-  entry: SessionEntry | undefined;
-  includeStatusLines: boolean;
-  includeTraceLines: boolean;
-}): ReplyPayload | undefined {
-  const statusLines = params.includeStatusLines
-    ? resolveSessionPluginStatusLines(params.entry)
-    : [];
-  const traceLines = params.includeTraceLines ? resolveSessionPluginTraceLines(params.entry) : [];
-  const lines = [...statusLines, ...traceLines];
-  if (lines.length === 0) {
-    return undefined;
-  }
-  return { text: lines.join("\n") };
-}
-
 export function normalizeAssistantFinalDeliveryText(text: string): string {
   const parsed = normalizeReplyPayloadDirectives({
     payload: { text },
@@ -305,30 +288,32 @@ export function normalizeAssistantFinalDeliveryText(text: string): string {
   return sanitizePendingFinalDeliveryText(parsed.payload.text ?? "");
 }
 
-export function refreshSessionEntryFromStore(params: {
+export async function refreshSessionEntryFromStore(params: {
   storePath?: string;
   sessionKey?: string;
   fallbackEntry?: SessionEntry;
   activeSessionStore?: Record<string, SessionEntry>;
   expectedGeneration?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
-}): SessionEntry | undefined {
+  reader?: SessionEntryCohortReader;
+}): Promise<SessionEntry | undefined> {
   const { storePath, sessionKey, fallbackEntry, activeSessionStore } = params;
   if (!storePath || !sessionKey) {
     return fallbackEntry;
   }
   try {
-    const latestEntry = loadSessionEntryReadOnly({
-      storePath,
-      sessionKey,
-    });
-    if (!latestEntry) {
-      return fallbackEntry;
-    }
-    // Completion may refresh facts, but only admission can adopt a replacement generation.
+    const latestEntry = await readSessionEntryReadOnlyInWorker(
+      {
+        storePath,
+        sessionKey,
+      },
+      undefined,
+      params.reader,
+    );
     if (
-      params.expectedGeneration &&
-      (latestEntry.sessionId !== params.expectedGeneration.sessionId ||
-        latestEntry.lifecycleRevision !== params.expectedGeneration.lifecycleRevision)
+      !latestEntry ||
+      (params.expectedGeneration &&
+        (latestEntry.sessionId !== params.expectedGeneration.sessionId ||
+          latestEntry.lifecycleRevision !== params.expectedGeneration.lifecycleRevision))
     ) {
       return fallbackEntry;
     }
@@ -336,42 +321,31 @@ export function refreshSessionEntryFromStore(params: {
       activeSessionStore[sessionKey] = latestEntry;
     }
     return latestEntry;
-  } catch {
+  } catch (error) {
+    if (params.reader) {
+      throw error;
+    }
     return fallbackEntry;
   }
-}
-
-export function resolveAdmittedRunSessionFile(params: {
-  agentId: string;
-  sessionId: string;
-  sessionFile?: string;
-  sessionKey?: string;
-  storePath?: string;
-}): string | undefined {
-  if (params.sessionKey?.trim()) {
-    return params.sessionKey.trim();
-  }
-  return params.sessionFile;
 }
 
 export async function handleReplyAgentRunError(
   error: unknown,
   context: {
     resolveVisibleReplyDelivery: () => Promise<boolean>;
-    isHeartbeat: boolean;
     replyExpectation: ReplyExpectation;
-    isRestartRecoveryArmed: () => boolean;
+    userTurnAccepted?: boolean;
     replyOperation: ReplyOperation;
     resolvedVerboseLevel: VerboseLevel;
     returnWithQueuedFollowupDrain: <T>(value: T) => T;
     sessionCtx: TemplateContext;
+    config?: OpenClawConfig;
+    audience?: ReplyFailureAudience;
   },
 ): Promise<ReplyPayload | undefined> {
   const {
     resolveVisibleReplyDelivery,
-    isHeartbeat,
     replyExpectation,
-    isRestartRecoveryArmed,
     replyOperation,
     resolvedVerboseLevel,
     returnWithQueuedFollowupDrain,
@@ -379,69 +353,51 @@ export async function handleReplyAgentRunError(
   } = context;
 
   if (isReplyOperationSuperseded(replyOperation)) {
-    return { text: SILENT_REPLY_TOKEN };
+    return {};
   }
   if (
     replyOperation.result?.kind === "aborted" &&
     replyOperation.result.code === "aborted_by_user"
   ) {
-    return returnWithQueuedFollowupDrain({ text: SILENT_REPLY_TOKEN });
+    return returnWithQueuedFollowupDrain({});
   }
-  if (
-    replyOperation.result?.kind === "aborted" &&
-    replyOperation.result.code === "aborted_for_restart"
-  ) {
-    if (isRestartRecoveryArmed()) {
-      return returnWithQueuedFollowupDrain({ text: SILENT_REPLY_TOKEN });
-    }
-    return returnWithQueuedFollowupDrain(
-      markReplyPayloadForSourceSuppressionDelivery({
-        text: RESTART_LIFECYCLE_REPLY_TEXT,
-      }),
-    );
+  if (resolveReplyOperationAbortReason(replyOperation, error) === "restart") {
+    replyOperation.abortForRestart();
+    return returnWithQueuedFollowupDrain({});
   }
   if (error instanceof GatewayDrainingError) {
-    replyOperation.fail("gateway_draining", error);
-    return returnWithQueuedFollowupDrain(
-      markReplyPayloadForSourceSuppressionDelivery({
-        text: RESTART_LIFECYCLE_REPLY_TEXT,
-      }),
-    );
-  }
-  if (error instanceof CommandLaneClearedError) {
-    replyOperation.fail("command_lane_cleared", error);
-    return returnWithQueuedFollowupDrain(
-      markReplyPayloadForSourceSuppressionDelivery({
-        text: RESTART_LIFECYCLE_REPLY_TEXT,
-      }),
-    );
+    replyOperation.fail("run_failed", error);
+    return returnWithQueuedFollowupDrain({
+      text: buildRestartLifecycleReplyText(),
+      isError: true,
+    });
   }
   const knownFailurePayload = buildKnownAgentRunFailureReplyPayload({
     err: error,
+    config: context.config,
     sessionCtx,
     resolvedVerboseLevel,
+    audience: context.audience,
   });
   if (knownFailurePayload) {
     replyOperation.fail("run_failed", error);
     return returnWithQueuedFollowupDrain(knownFailurePayload);
   }
   const visibleReplyDelivered = await resolveVisibleReplyDelivery();
-  if (!isHeartbeat && visibleReplyDelivered && !replyOperation.abortSignal.aborted) {
+  if ((visibleReplyDelivered || context.userTurnAccepted) && !replyOperation.abortSignal.aborted) {
     replyOperation.fail("run_failed", error);
     return returnWithQueuedFollowupDrain(
       buildTerminalAgentRunFailureReplyPayload({ replyExpectation, visibleReplyDelivered }),
     );
   }
   replyOperation.fail("run_failed", error);
-  // Keep the followup queue moving even when an unexpected exception escapes
-  // the run path; the caller still receives the original error.
   returnWithQueuedFollowupDrain(undefined);
   throw error;
 }
 
 export async function cleanupReplyAgentRun(context: {
   blockReplyPipeline: BlockReplyPipeline | null;
-  clearRestartRecoveryDeliveryClaim: () => Promise<void>;
+  releaseSourceAdmission?: () => Promise<void>;
   providedReplyOperation: ReplyOperation | undefined;
   queueKey: string;
   replyOperation: ReplyOperation;
@@ -452,7 +408,7 @@ export async function cleanupReplyAgentRun(context: {
 }): Promise<void> {
   const {
     blockReplyPipeline,
-    clearRestartRecoveryDeliveryClaim,
+    releaseSourceAdmission,
     providedReplyOperation,
     queueKey,
     replyOperation,
@@ -462,72 +418,46 @@ export async function cleanupReplyAgentRun(context: {
     typing,
   } = context;
 
+  markReplyRunStep(replyOperation, "source-admission-release");
   try {
-    await clearRestartRecoveryDeliveryClaim();
+    await releaseSourceAdmission?.();
   } catch (error) {
     logVerbose(
-      `failed to clear restart recovery delivery context for ${sessionKey ?? "unknown"}: ${String(
-        error,
-      )}`,
+      `failed to release reply admission for ${sessionKey ?? "unknown"}: ${String(error)}`,
     );
   }
+  markReplyRunStep(replyOperation, "reply-operation-completion");
   if (shouldDrainQueuedFollowupsAfterClear) {
     scheduleFollowupDrainAfterReplyOperationClear({
       operation: replyOperation,
       queueKey,
       runFollowup: runFollowupTurn,
     });
-    if (!providedReplyOperation) {
-      replyOperation.complete();
-    }
-  } else if (!providedReplyOperation) {
+  }
+  if (!providedReplyOperation) {
     replyOperation.complete();
   }
   blockReplyPipeline?.stop();
   typing.markRunComplete();
-  // Safety net: the dispatcher's onIdle callback normally fires
-  // markDispatchIdle(), but if the dispatcher exits early, errors,
-  // or the reply path doesn't go through it cleanly, the second
-  // signal never fires and the typing keepalive loop runs forever.
-  // Repeated completion signals are harmless: cleanup() is guarded by
-  // the typing controller's sealed flag.
   typing.markDispatchIdle();
 }
 
-export type RunReplyAgentParams = {
-  commandBody: string;
-  transcriptCommandBody?: string;
-  followupRun: FollowupRun;
+export type RunReplyAgentParams = ReplyAgentTurnContext & {
+  steeringIntent?: ReplySteeringIntent;
   queueKey: string;
   resolvedQueue: QueueSettings;
   shouldSteer: boolean;
   shouldFollowup: boolean;
-  queueAdmissionState?: "empty" | "steering" | "ready";
+  hasQueuedFollowups?: boolean;
   isActive: boolean;
-  isRunActive?: () => boolean;
-  opts?: InternalGetReplyOptions;
+  isRunActive?: () => boolean | Promise<boolean>;
   typing: TypingController;
   sessionEntry?: SessionEntry;
   sessionStore?: Record<string, SessionEntry>;
-  sessionKey?: string;
-  runtimePolicySessionKey?: string;
-  storePath?: string;
   defaultModel: string;
-  resolvedVerboseLevel: VerboseLevel;
-  toolProgressDetail?: "explain" | "raw";
   isNewSession: boolean;
-  blockStreamingEnabled: boolean;
-  blockReplyChunking?: {
-    minChars: number;
-    maxChars: number;
-    breakPreference: "paragraph" | "newline" | "sentence";
-    flushOnParagraph?: boolean;
-  };
-  resolvedBlockStreamingBreak: "text_end" | "message_end";
-  sessionCtx: TemplateContext;
   shouldInjectGroupIntro: boolean;
   typingMode: TypingMode;
   resetTriggered?: boolean;
   replyThreadingOverride?: TemplateContext["ReplyThreading"];
-  replyOperation?: ReplyOperation;
 };

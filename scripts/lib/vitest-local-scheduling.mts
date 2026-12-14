@@ -18,7 +18,7 @@ const MAX_LOCAL_FULL_SUITE_PARALLELISM = 10;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
-function parsePositiveInt(value: string | undefined, label: string) {
+export function parseOptionalPositiveInt(value: string | undefined, label: string) {
   const text = value?.trim();
   if (!text) {
     return null;
@@ -44,6 +44,13 @@ export function isCiLikeEnv(env: Record<string, string | undefined> = process.en
     parsePermissiveBooleanToken(env.CI) === true ||
     parsePermissiveBooleanToken(env.GITHUB_ACTIONS) === true
   );
+}
+
+/** @internal Shared repository-script contract. */
+export function shouldContinueVitestFailures(
+  env: Record<string, string | undefined> = process.env,
+) {
+  return isCiLikeEnv(env) || env.OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE === "1";
 }
 
 /** @internal Shared repository-script contract. */
@@ -74,17 +81,8 @@ export function detectVitestHostInfo() {
   };
 }
 
-// Vite bundles each project config on its own, so a module-level cache would be
-// per-project. The snapshot must live on globalThis to span every bundle in a process.
 const SCHEDULING_HOST_INFO = Symbol.for("openclaw.vitestSchedulingHostInfo");
 
-/**
- * Worker sizing reads the 1m load average, so re-detecting per Vitest project lets two
- * projects resolve different maxWorkers. Vitest rejects a run whose projects share
- * sequence.groupOrder but disagree on maxWorkers, and the selection then collects zero
- * tests. Size every project in a process against one snapshot; live readings stay on
- * detectVitestHostInfo for the resource reporter.
- */
 function schedulingHostInfo(): ReturnType<typeof detectVitestHostInfo> {
   const store = globalThis as Record<PropertyKey, unknown>;
   if (!Object.hasOwn(store, SCHEDULING_HOST_INFO)) {
@@ -99,7 +97,6 @@ function resolveMemoryPressureWorkerLimit(system: VitestHostInfo) {
     freeMemoryBytes = Infinity;
   }
   const availableMemoryBytes = system.availableMemoryBytes;
-  // Zero host free memory is unknown; zero process headroom is exhausted.
   if (
     availableMemoryBytes !== undefined &&
     Number.isFinite(availableMemoryBytes) &&
@@ -128,7 +125,7 @@ export function resolveLocalVitestScheduling(
   system: VitestHostInfo = schedulingHostInfo(),
   pool: "forks" | "threads" = "threads",
 ): LocalVitestScheduling {
-  const override = parsePositiveInt(
+  const override = parseOptionalPositiveInt(
     env.OPENCLAW_VITEST_MAX_WORKERS ?? env.OPENCLAW_TEST_WORKERS,
     env.OPENCLAW_VITEST_MAX_WORKERS === undefined
       ? "OPENCLAW_TEST_WORKERS"
@@ -174,10 +171,8 @@ export function resolveLocalVitestScheduling(
   if (totalMemoryGb <= 16) {
     inferred = Math.min(inferred, 2);
   } else if (ci && totalMemoryGb >= 28 && totalMemoryGb <= 128) {
-    // Two measured 8-worker Gateway envelopes need 20.16 GiB; reserve 25%.
     inferred = Math.min(inferred, 8);
   } else if (ci && totalMemoryGb >= 24 && totalMemoryGb < 28) {
-    // Two measured 6-worker envelopes need 16.97 GiB, fitting 75% of 24 GiB.
     inferred = Math.min(inferred, 6);
   } else if (totalMemoryGb <= 32) {
     inferred = Math.min(inferred, 4);
@@ -258,8 +253,6 @@ export function resolveLocalFullSuiteProfile(
 ) {
   const scheduling = resolveLocalVitestScheduling(env, system, "threads");
   return {
-    // Each shard is a separate Vitest process with its own module graph. Spend the
-    // host worker budget once across shards instead of multiplying it inside them.
     shardParallelism: Math.min(scheduling.maxWorkers, MAX_LOCAL_FULL_SUITE_PARALLELISM),
     vitestMaxWorkers: 1,
   };

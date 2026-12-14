@@ -1,14 +1,8 @@
-// LINE event fixtures shared by handler, durable spool, and upgrade-migration suites.
-import fs from "node:fs/promises";
-import path from "node:path";
 import type { webhook } from "@line/bot-sdk";
 import type { ChannelIngressQueue } from "openclaw/plugin-sdk/channel-outbound";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests as createChannelIngressQueue,
-} from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createChannelIngressQueueForTests as createChannelIngressQueue } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, vi } from "vitest";
 
 export type SpoolPayload = {
@@ -17,7 +11,6 @@ export type SpoolPayload = {
   destination: string;
 };
 
-/** Row shape written by the pre-drain (#109655) spool worker; only seeded by upgrade tests. */
 type LegacySpoolPayload = {
   version: number;
   destination: string;
@@ -52,7 +45,6 @@ export function createEvent(params: {
   messageId?: string;
   userId?: string;
   text?: string;
-  /** Marks the event as one part of a LINE multi-image send. */
   imageSet?: { id: string; index: number; total: number };
   mode?: webhook.EventMode;
 }): webhook.Event {
@@ -93,28 +85,14 @@ export async function withQueue<T>(
     legacySeed: ChannelIngressQueue<LegacySpoolPayload>,
   ) => Promise<T>,
 ): Promise<T> {
-  const createdDir = await fs.mkdtemp(
-    path.join(resolvePreferredOpenClawTmpDir(), "openclaw-line-spool-"),
+  return await withOpenClawTestState(
+    { layout: "state-only", prefix: "openclaw-line-spool-", applyEnv: false },
+    async ({ stateDir }) => {
+      const queueOptions = { channelId: "line", accountId: "default", stateDir };
+      const queue = createChannelIngressQueue<SpoolPayload>(queueOptions);
+      return await fn(queue, createChannelIngressQueue<LegacySpoolPayload>(queueOptions));
+    },
   );
-  const stateDir = await fs.realpath(createdDir);
-  const queue = createChannelIngressQueue<SpoolPayload>({
-    channelId: "line",
-    accountId: "default",
-    stateDir,
-  });
-  // A second wrapper over the same store, typed as the pre-drain row shape, so
-  // upgrade tests can seed legacy rows without casting the canonical queue.
-  const legacySeed = createChannelIngressQueue<LegacySpoolPayload>({
-    channelId: "line",
-    accountId: "default",
-    stateDir,
-  });
-  try {
-    return await fn(queue, legacySeed);
-  } finally {
-    closeOpenClawStateDatabaseForTest();
-    await fs.rm(stateDir, { recursive: true, force: true });
-  }
 }
 
 export async function waitForVerdict(
@@ -124,11 +102,7 @@ export async function waitForVerdict(
 ): Promise<void> {
   await vi.waitFor(
     async () => {
-      const verdict = await queue.enqueue(eventId, {
-        version: 1,
-        rawEvent: "{}",
-        destination: "",
-      });
+      const verdict = await queue.enqueue(eventId, { version: 1, rawEvent: "{}", destination: "" });
       expect(verdict.kind).toBe(expected);
     },
     { timeout: 4_000 },

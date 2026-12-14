@@ -1,17 +1,12 @@
-// Deepgram plugin module implements audio behavior.
 import type {
   AudioTranscriptionRequest,
   AudioTranscriptionResult,
 } from "openclaw/plugin-sdk/media-understanding";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { setDeepgramQueryParam } from "./audio-query.js";
 
 export const DEFAULT_DEEPGRAM_AUDIO_BASE_URL = "https://api.deepgram.com/v1";
 export const DEFAULT_DEEPGRAM_AUDIO_MODEL = "nova-3";
-
-function resolveModel(model?: string): string {
-  const trimmed = model?.trim();
-  return trimmed || DEFAULT_DEEPGRAM_AUDIO_MODEL;
-}
 
 function readDeepgramTranscript(payload: Record<string, unknown>): string | undefined {
   const results = asOptionalRecord(payload.results);
@@ -31,20 +26,15 @@ function readDeepgramTranscript(payload: Record<string, unknown>): string | unde
       throw new Error("Audio transcription failed: malformed JSON response");
     }
     const alternative = asOptionalRecord(channel.alternatives[0]);
-    if (!alternative) {
+    if (!alternative || alternative.transcript === undefined) {
       return undefined;
     }
-    if (alternative.transcript !== undefined && typeof alternative.transcript !== "string") {
+    if (typeof alternative.transcript !== "string") {
       throw new Error("Audio transcription failed: malformed JSON response");
     }
-    const text = alternative.transcript?.trim();
-    if (text) {
-      transcripts.push(text);
-    }
+    transcripts.push(alternative.transcript.trim());
   }
-  // Multichannel results contain independent tracks, not alternative hypotheses.
-  // Retain the best transcript per track in provider order, including repeats.
-  return transcripts.join("\n\n");
+  return transcripts.length ? transcripts.filter(Boolean).join("\n\n") : undefined;
 }
 
 export async function transcribeDeepgramAudio(
@@ -58,7 +48,7 @@ export async function transcribeDeepgramAudio(
     requireTranscriptionText,
   } = await import("openclaw/plugin-sdk/provider-http");
   const { isDeepgramFluxModel, transcribeDeepgramFluxAudio } = await import("./audio-flux.js");
-  const model = resolveModel(params.model);
+  const model = params.model?.trim() || DEFAULT_DEEPGRAM_AUDIO_MODEL;
   const flux = isDeepgramFluxModel(model);
   const requestConfig = resolveProviderHttpRequestConfigWithOriginTrust({
     baseUrl: params.baseUrl,
@@ -89,7 +79,7 @@ export async function transcribeDeepgramAudio(
       if (value === undefined) {
         continue;
       }
-      url.searchParams.set(key, String(value));
+      setDeepgramQueryParam(url.searchParams, key, value);
     }
   }
 
@@ -106,9 +96,11 @@ export async function transcribeDeepgramAudio(
   });
 
   try {
-    await assertOkOrThrowHttpError(res, "Audio transcription failed");
+    await assertOkOrThrowHttpError(res, "Audio transcription failed", { requestHeaders: headers });
 
-    const payload = await readProviderJsonObjectResponse(res, "Audio transcription failed");
+    const payload = await readProviderJsonObjectResponse(res, "Audio transcription failed", {
+      requestHeaders: headers,
+    });
     const transcript = requireTranscriptionText(
       readDeepgramTranscript(payload),
       "Audio transcription response missing transcript",

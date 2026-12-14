@@ -3,17 +3,17 @@ import {
   createCodeModeNamespaceRuntime,
   describeCodeModeNamespacesForPrompt,
 } from "./code-mode-namespaces.js";
+import { consumeMcpCodeModeGuestResult, projectMcpCallToolResult } from "./mcp-content.js";
+import { snapshotToolSearchTargetTranscriptResult } from "./tool-search-transcript.js";
 
 type McpCatalogEntry = NonNullable<Parameters<typeof createCodeModeNamespaceRuntime>[0]>[number];
 
 function mcpCatalogEntry(params: {
   id: string;
   serverName?: string;
-  safeServerName?: string;
   toolName?: string;
   description?: string;
   parameters?: unknown;
-  operation?: NonNullable<McpCatalogEntry["mcp"]>["operation"];
   node?: NonNullable<McpCatalogEntry["mcp"]>["node"];
 }): McpCatalogEntry {
   const serverName = params.serverName ?? "github";
@@ -26,15 +26,47 @@ function mcpCatalogEntry(params: {
     parameters: params.parameters ?? { type: "object", properties: {} },
     mcp: {
       serverName,
-      safeServerName: params.safeServerName ?? serverName,
+      safeServerName: serverName,
       toolName,
-      operation: params.operation ?? "tool",
+      operation: "tool",
       ...(params.node ? { node: params.node } : {}),
     },
   };
 }
 
 describe("Code Mode MCP namespace model", () => {
+  it("passes the bridge-owned MCP snapshot through without copying it again", async () => {
+    const runtime = createCodeModeNamespaceRuntime([mcpCatalogEntry({ id: "github__read_file" })]);
+    const source = {
+      content: [{ type: "text", text: "Repository 名称" }],
+      structuredContent: { path: "README.md", lines: [1, 2] },
+    };
+    const projected = projectMcpCallToolResult(source);
+    const values = vi.spyOn(Object, "values");
+    const transcript = snapshotToolSearchTargetTranscriptResult(projected);
+    const copiedResultArrays = values.mock.calls.filter(
+      ([value]) => Array.isArray(value) && value[0] === 1,
+    );
+    values.mockRestore();
+    expect(copiedResultArrays).toHaveLength(0);
+    const transcriptBytes = JSON.stringify(transcript);
+    const guest = consumeMcpCodeModeGuestResult(transcript);
+    const result = await runtime.invoke("mcp", ["github", "readFile"], [{}], async () => guest);
+
+    expect(result).toBe(guest);
+    expect(JSON.stringify(result)).toBe(
+      '{"content":[{"type":"text","text":"Repository 名称"}],"structuredContent":{"path":"README.md","lines":[1,2]}}',
+    );
+    source.content[0]!.text = "later producer edit";
+    source.structuredContent.lines.push(3);
+    expect(JSON.stringify(transcript)).toBe(transcriptBytes);
+    expect(result).toEqual({
+      content: [{ type: "text", text: "Repository 名称" }],
+      structuredContent: { path: "README.md", lines: [1, 2] },
+    });
+    expect(consumeMcpCodeModeGuestResult(transcript)).toBeUndefined();
+  });
+
   it("describes server names without inspecting tool parameter schemas", () => {
     const readProperties = vi.fn(() => ({ query: { type: "string" } }));
     const catalog = [
@@ -84,6 +116,8 @@ describe("Code Mode MCP namespace model", () => {
     }
 
     catalog[0] = mcpCatalogEntry({ id: "replacement__tool", serverName: "replacement" });
+    runtime.descriptors[0]!.id = "replacement";
+    runtime.descriptors[0]!.scope = { kind: "object", entries: [] };
     const executeTool = vi.fn(async ({ input }: { input: unknown }) => input);
     await expect(
       runtime.invoke("mcp", ["github", "readFile"], [{ path: "README.md" }], executeTool),
@@ -210,6 +244,80 @@ describe("Code Mode MCP namespace model", () => {
       expect(Object.getPrototypeOf(input)).toBe(Object.prototype);
     },
   );
+
+  it("reports a missing required MCP argument instead of injecting its null default", async () => {
+    const runtime = createCodeModeNamespaceRuntime([
+      mcpCatalogEntry({
+        id: "github__list_calendars",
+        toolName: "list_calendars",
+        parameters: {
+          type: "object",
+          properties: { page_token: { type: "string", default: null } },
+          required: ["page_token"],
+        },
+      }),
+    ]);
+    const executeTool = vi.fn(async () => "unexpected");
+
+    await expect(
+      runtime.invoke("mcp", ["github", "listCalendars"], [{}], executeTool),
+    ).rejects.toThrow("Missing required MCP namespace argument: page_token");
+    expect(executeTool).not.toHaveBeenCalled();
+  });
+
+  it("omits a null schema default instead of injecting a value the schema rejects", async () => {
+    const runtime = createCodeModeNamespaceRuntime([
+      mcpCatalogEntry({
+        id: "github__list_calendars",
+        toolName: "list_calendars",
+        parameters: {
+          type: "object",
+          properties: {
+            user_google_email: { type: "string" },
+            page_token: { type: "string", default: null },
+            max_results: { type: "integer", default: null },
+          },
+          required: ["user_google_email"],
+        },
+      }),
+    ]);
+    const executeTool = vi.fn(async ({ input }: { input: unknown }) => input);
+
+    await expect(
+      runtime.invoke(
+        "mcp",
+        ["github", "listCalendars"],
+        [{ user_google_email: "user@example.com", max_results: 10 }],
+        executeTool,
+      ),
+    ).resolves.toEqual({ user_google_email: "user@example.com", max_results: 10 });
+    const input = executeTool.mock.calls[0]?.[0]?.input as Record<string, unknown>;
+    expect(Object.hasOwn(input, "page_token")).toBe(false);
+  });
+
+  it("still injects a null default when the property schema accepts null", async () => {
+    const runtime = createCodeModeNamespaceRuntime([
+      mcpCatalogEntry({
+        id: "github__list_calendars",
+        toolName: "list_calendars",
+        parameters: {
+          type: "object",
+          properties: {
+            union_value: { type: ["string", "null"], default: null },
+            keyword_value: { type: "string", nullable: true, default: null },
+            enum_value: { enum: ["keep", null], default: null },
+          },
+          required: ["union_value"],
+        },
+      }),
+    ]);
+    const executeTool = vi.fn(async ({ input }: { input: unknown }) => input);
+
+    await expect(
+      runtime.invoke("mcp", ["github", "listCalendars"], [{}], executeTool),
+    ).resolves.toEqual({ union_value: null, keyword_value: null, enum_value: null });
+    expect(executeTool).toHaveBeenCalledTimes(1);
+  });
 
   it("keeps forbidden and JavaScript-keyword namespace identifiers callable and escaped", async () => {
     const catalog = [

@@ -1,4 +1,3 @@
-// Zalouser plugin module implements qr temp file behavior.
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
@@ -14,7 +13,6 @@ export async function writeQrDataUrlToTempFile(
     return null;
   }
   const safeProfile = profile.replace(/[^a-zA-Z0-9_-]+/g, "-") || "default";
-  // The stable private-root name lets QR refreshes overwrite instead of accumulating temp files.
   const filePath = path.join(
     resolvePreferredOpenClawTmpDir(),
     `openclaw-zalouser-qr-${safeProfile}.png`,

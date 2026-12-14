@@ -1,16 +1,26 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import { root } from "openclaw/plugin-sdk/file-access-runtime";
+import type { MessagePort } from "node:worker_threads";
+import { createFileWatchNotifier, root } from "openclaw/plugin-sdk/file-access-runtime";
 import {
   buildFileEntry,
   buildMultimodalChunkForIndexing,
+  captureMemoryReadSource,
   listMemoryFiles,
   readMemoryFile,
-  type MemoryWorkspaceFiles,
-  type MemoryWorkspaceWatchRequest,
+} from "openclaw/plugin-sdk/memory-core-host-engine-fs";
+import type {
+  MemoryWorkspaceFiles,
+  MemoryWorkspaceWatchRequest,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+
+export async function serveLocalMemoryWatches(port: MessagePort): Promise<void> {
+  const worker = await import("./memory-watch.worker.js");
+  await worker.serveLocalMemoryWatches(port);
+}
 
 type MemoryWorkspaceMaintenance = NonNullable<MemoryWorkspaceFiles["maintenance"]>;
 
@@ -18,7 +28,11 @@ type MaintenanceCommand = {
   [K in keyof MemoryWorkspaceMaintenance]: {
     operation: "maintenance";
     method: K;
-    args: Parameters<MemoryWorkspaceMaintenance[K]>;
+    args: K extends "writeDreams"
+      ? Parameters<MemoryWorkspaceMaintenance["replaceReport"]>
+      : K extends "appendCorpus"
+        ? [filePath: string, content: string]
+        : Parameters<MemoryWorkspaceMaintenance[K]>;
   };
 }[keyof MemoryWorkspaceMaintenance];
 
@@ -28,20 +42,23 @@ type FileCommand =
       operation: "list";
       extraPaths?: Parameters<MemoryWorkspaceFiles["listFiles"]>[1];
       multimodal?: Parameters<MemoryWorkspaceFiles["listFiles"]>[2];
+      excludePaths?: Parameters<MemoryWorkspaceFiles["listFiles"]>[4];
     }
   | {
       operation: "inspect";
       filePath: string;
       multimodal?: Parameters<MemoryWorkspaceFiles["inspectFile"]>[2];
     }
-  | { operation: "read"; params: Omit<Parameters<typeof readMemoryFile>[0], "workspaceDir"> }
+  | {
+      operation: "read" | "readForRecall";
+      params: Omit<Parameters<typeof readMemoryFile>[0], "workspaceDir">;
+    }
   | { operation: "readForIndexing"; filePath: string }
   | {
       operation: "multimodal";
       entry: Parameters<MemoryWorkspaceFiles["buildMultimodalChunk"]>[0];
     };
 
-/** Same-version file IPC; the provisioned adapter owns admission and configured roots. */
 export async function serveMemoryFiles(options: {
   workspace: string;
   input: Readable;
@@ -49,31 +66,66 @@ export async function serveMemoryFiles(options: {
   watch?: boolean;
 }): Promise<void> {
   if (options.watch) {
+    const runInBackgroundContext = AsyncLocalStorage.snapshot();
     const { MemoryFileWatcher } = await import("../memory/file-watcher.js");
     const lines = createInterface({ input: options.input, crlfDelay: Infinity });
     let watcher: InstanceType<typeof MemoryFileWatcher> | undefined;
+    let closing: Promise<void> | undefined;
+    let outputClosing: Promise<void> | undefined;
+    let notifier: ReturnType<typeof createFileWatchNotifier> | undefined;
+    let stopped = false;
+    const close = () => {
+      stopped = true;
+      closing ??= watcher?.close();
+      outputClosing ??= notifier?.close();
+      void outputClosing?.catch(() => undefined);
+      void closing?.catch(() => undefined);
+    };
+    notifier = createFileWatchNotifier(options.output, () => {
+      close();
+      lines.close();
+    });
+    options.input.on("end", close).on("close", close);
+    const errors: unknown[] = [];
     try {
       for await (const line of lines) {
+        if (stopped) {
+          break;
+        }
         if (watcher) {
           throw new Error("Unexpected message on the Memory watch subscription");
         }
         // SAFETY: The provisioned adapter sends this same-version file-watch contract on stdin.
         const request = JSON.parse(line) as MemoryWorkspaceWatchRequest;
-        const notify = (event: "change" | "unavailable") => {
-          options.output.write(`${JSON.stringify(event)}\n`);
-        };
+        const notify = (event: "change" | "unavailable") => notifier?.send(event);
         watcher = new MemoryFileWatcher({
+          runInBackgroundContext,
           workspaceDir: path.resolve(options.workspace),
           agentId: request.agentId,
           settings: request.settings,
           onChange: () => notify("change"),
           onUnavailable: () => notify("unavailable"),
         });
-        watcher.start();
+        if (options.input.readableEnded || options.input.destroyed) {
+          close();
+          break;
+        }
+        await watcher.start();
       }
+    } catch (error) {
+      errors.push(error);
     } finally {
+      options.input.off("end", close).off("close", close);
       lines.close();
-      await watcher?.close();
+      close();
+      const results = await Promise.allSettled([closing, outputClosing]);
+      errors.push(
+        ...results.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+      );
+      notifier = undefined;
+    }
+    if (errors.length) {
+      throw new AggregateError(errors, "Memory watch retirement failed");
     }
     return;
   }
@@ -108,6 +160,7 @@ export async function serveMemoryFiles(options: {
           request.extraPaths,
           request.multimodal,
           (p) => skipped.push(p),
+          request.excludePaths,
         );
         result = { files, skipped };
         break;
@@ -118,8 +171,17 @@ export async function serveMemoryFiles(options: {
       case "read":
         result = await readMemoryFile({ ...request.params, workspaceDir: workspace });
         break;
+      case "readForRecall": {
+        const { result: excerpt, source } = await captureMemoryReadSource(() =>
+          readMemoryFile({ ...request.params, workspaceDir: workspace }),
+        );
+        result = {
+          result: excerpt,
+          source: source && { relativePath: source.relativePath, fileHash: source.fileHash },
+        };
+        break;
+      }
       case "readForIndexing": {
-        // Keep source identity attached to the opened file, including parent aliases.
         const parent = await root(path.dirname(request.filePath), {
           hardlinks: "allow",
           symlinks: "reject",
@@ -208,11 +270,13 @@ async function runMaintenance(request: MaintenanceCommand, workspace: string): P
     }
     case "writeDreams": {
       const { writeDreamsFileAtomic } = await import("../dreaming-dreams-file.js");
-      return await writeDreamsFileAtomic(...request.args);
+      const [filePath, content, workspaceFileMode] = request.args;
+      return await writeDreamsFileAtomic(filePath, content, undefined, workspaceFileMode);
     }
     case "replaceReport": {
       const { replaceDreamingMarkdownFile } = await import("../dreaming-markdown.js");
-      return await replaceDreamingMarkdownFile(...request.args);
+      const [filePath, content, workspaceFileMode] = request.args;
+      return await replaceDreamingMarkdownFile(filePath, content, undefined, workspaceFileMode);
     }
     case "appendCorpus": {
       const { appendSessionCorpusText } = await import("../session-ingestion.js");

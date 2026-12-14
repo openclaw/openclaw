@@ -24,7 +24,6 @@ describe("fresh shared-auth snapshot ownership", () => {
     const stateDir = tempDirs.make("openclaw-fresh-shared-auth-");
     const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_AGENT_DIR: undefined };
     const mainDir = resolveSharedMainAuthAgentDir(env);
-    // The view belongs to this root through its owner receipt, not its directory location.
     const customDir = tempDirs.make("openclaw-fresh-shared-auth-custom-");
     const mainPath = resolveAuthProfileDatabasePath(mainDir);
     const customPath = resolveAuthProfileDatabasePath(customDir);
@@ -38,7 +37,6 @@ describe("fresh shared-auth snapshot ownership", () => {
           ...loadAuthProfileStoreWithoutExternalProfiles(customDir),
           profiles: { external: apiKey("runtime-only") },
           runtimeExternalProfileIds: ["external"],
-          runtimeExternalCliProfileIds: ["external"],
         },
         customDir,
       );

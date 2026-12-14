@@ -1,30 +1,38 @@
 import {
   captureDeliveryQueueStateContext,
+  resolveDeliveryQueueStateEnv,
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-state-context.js";
 import type { RestartSentinelPayload } from "../infra/restart-sentinel.js";
-import { isPendingControlPlaneUpdateRestartSentinel } from "../infra/update-control-plane-sentinel.js";
 import {
-  finishUpdateRun,
-  getUpdateRun,
-  recordUpdateRunPhase,
-  recordUpdateRunVerification,
-} from "../infra/update-run-ledger.js";
+  automaticRecoveryCleanupWarning,
+  canAutomaticallyCleanUpdateRecovery,
+  hasSettledAutomaticRecoveryCleanup,
+} from "../infra/update-automatic-cleanup-result.js";
+import { isPendingControlPlaneUpdateRestartSentinel } from "../infra/update-control-plane-sentinel.js";
+import { getUpdateRunAsync as getUpdateRun } from "../infra/update-run-reader.js";
+import { projectUpdateRunResultSteps } from "../infra/update-run-step.js";
+import {
+  finishUpdateRunAsync as finishUpdateRun,
+  recordUpdateRunPhaseAsync as recordUpdateRunPhase,
+  recordUpdateRunVerificationAsync as recordUpdateRunVerification,
+} from "../infra/update-run-write.async.js";
+import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceVersion } from "../version.js";
 
-/** The booting Gateway records only its own observations; the CLI owns pending handoffs. */
 export async function finalizeRestartUpdateRun(
   payload: RestartSentinelPayload,
   pendingExpired = false,
   context: DeliveryQueueStateContext = captureDeliveryQueueStateContext(),
+  continuation: { signal?: AbortSignal; assertCurrent?: () => void } = {},
 ) {
   const options = { env: context.workerContext.environment };
   const updateRunId = payload.stats?.runId;
-  let updateRun = updateRunId ? getUpdateRun(updateRunId, options) : undefined;
+  let updateRun = updateRunId ? await getUpdateRun(updateRunId, options) : undefined;
   if (updateRun?.status === "running") {
     if (!updateRun.origin.sessionKey && payload.sessionKey) {
-      updateRun = recordUpdateRunPhase(
+      updateRun = await recordUpdateRunPhase(
         updateRun.runId,
         updateRun.phase,
         {
@@ -47,19 +55,10 @@ export async function finalizeRestartUpdateRun(
       updateRun.status === "running" &&
       (updateRun.phase === "restarting" || updateRun.phase === "verifying")
     ) {
-      updateRun = recordUpdateRunPhase(updateRun.runId, "verifying", {}, options);
+      updateRun = await recordUpdateRunPhase(updateRun.runId, "verifying", {}, options);
     }
     const runningVersion = resolveRuntimeServiceVersion();
     const runningBuildId = resolveRuntimeServiceBuildId();
-    // A failed update's restored boot serves the previous version. The restore
-    // owner already verified that identity against the restored disk state and
-    // recorded it; regrading this boot against the update target would
-    // overwrite the verified fact with a version mismatch. An empty
-    // after.version marks that path: target verification never succeeded, so
-    // the recorded versionMatch could only have come from the restore. Reuse
-    // it only for the exact binary the recorder verified — a boot serving the
-    // recorded version under a different (or unverifiable) build is another
-    // binary and must be regraded against the update target.
     const recordedBuildId =
       typeof updateRun.verification.runningBuildId === "string"
         ? updateRun.verification.runningBuildId
@@ -77,7 +76,7 @@ export async function finalizeRestartUpdateRun(
     const pluginErrors = getActivePluginRegistry()
       ?.diagnostics.filter((entry) => entry.level === "error")
       .map((entry) => entry.message);
-    updateRun = recordUpdateRunVerification(
+    updateRun = await recordUpdateRunVerification(
       updateRun.runId,
       {
         booted: true,
@@ -108,8 +107,6 @@ export async function finalizeRestartUpdateRun(
       );
       await notify(updateRun, "verifying");
     }
-    // A managed handoff preserves its original trigger, while an unmanaged RPC
-    // also reaches restarting. Only the recorded owner can finish CLI verification.
     const orchestratorOwnsVerification =
       updateRun.status === "running" &&
       (updateRun.trigger === "cli" || Boolean(payload.stats?.handoffId));
@@ -117,7 +114,23 @@ export async function finalizeRestartUpdateRun(
       !orchestratorOwnsVerification &&
       (pendingExpired || !isPendingControlPlaneUpdateRestartSentinel(payload))
     ) {
-      updateRun = finishUpdateRun(
+      if (
+        !pendingExpired &&
+        payload.status === "ok" &&
+        updateRun.verification.versionMatch !== false
+      ) {
+        const { commitRestartPluginCohort } = await import("./server-restart-plugin-cohort.js");
+        await commitRestartPluginCohort(updateRun.runId, {
+          env: resolveDeliveryQueueStateEnv(undefined, context),
+          signal: continuation.signal,
+          assertCurrent: () => {
+            continuation.signal?.throwIfAborted();
+            continuation.assertCurrent?.();
+            context.workerContext.admission.assertCurrent();
+          },
+        });
+      }
+      updateRun = await finishUpdateRun(
         updateRun.runId,
         {
           status:
@@ -139,6 +152,23 @@ export async function finalizeRestartUpdateRun(
         },
         options,
       );
+    }
+  }
+  if (
+    !pendingExpired &&
+    updateRun &&
+    canAutomaticallyCleanUpdateRecovery(updateRun) &&
+    !hasSettledAutomaticRecoveryCleanup(updateRun)
+  ) {
+    let cleanup: UpdateStepResult | undefined;
+    try {
+      const { cleanupGatewayUpdateRecovery } = await import("./update-automatic-cleanup.js");
+      cleanup = await cleanupGatewayUpdateRecovery(updateRun.runId, options.env);
+    } catch (error) {
+      cleanup = automaticRecoveryCleanupWarning(error);
+    }
+    if (cleanup) {
+      updateRun = projectUpdateRunResultSteps(updateRun, [cleanup]);
     }
   }
   return updateRun;

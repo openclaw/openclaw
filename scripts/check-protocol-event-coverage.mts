@@ -1,37 +1,13 @@
 #!/usr/bin/env node
 
-// Guards gateway -> mobile-client event coverage drift.
-//
-// Source of truth for server->client event names is GATEWAY_EVENTS in
-// src/gateway/server-methods-list.ts (the catalog advertised to clients in
-// hello-ok `features.events`). packages/gateway-protocol only types the event
-// frame envelope (`event: NonEmptyString`), so the gateway catalog is the most
-// canonical single list of wire event names.
-//
-// Client "handled" sets are extracted with deliberately simple parsing over
-// the mobile app sources: Swift `switch <x>.event { case "..." }` blocks plus
-// `.event == "..."` comparisons, and Kotlin `when (event) { "..." -> }` blocks
-// plus `event == "..."` comparisons scoped to `fun handle*Event(...)` bodies.
-// Swift case labels may use qualified static string constants; those are
-// resolved across the scanned source tree. Kotlin labels and comparisons may
-// likewise use generated enum `rawValue` constants. Events a client
-// intentionally does not consume live in scripts/protocol-event-coverage.allowlist.json.
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-// Dependency-light seam by design: preflight runs this script without
-// installed dependencies (the dependency-free manifest contract), so the
-// canonical @openclaw/normalization-core import cannot resolve here.
+import { upperCamel } from "./lib/protocol-codegen-names.mts";
 import { isRecord } from "./lib/record-shared.mjs";
 
-const GATEWAY_EVENTS_FILE = "src/gateway/server-methods-list.ts";
-const GATEWAY_EVENT_CONSTANTS_FILE = "src/gateway/events.ts";
+const GATEWAY_EVENTS_FILE = "src/gateway/events.ts";
 const ALLOWLIST_FILE = "scripts/protocol-event-coverage.allowlist.json";
 
-// Scan roots per client. The sentinel files are the primary event dispatch
-// surfaces; if one moves, the check must fail loudly instead of silently
-// passing with an empty handled set. Apple event mapping is shared by iOS and
-// macOS, so the iOS coverage owner lives in OpenClawChatUI.
 const IOS_SCAN_ROOTS = ["apps/ios/Sources", "apps/shared/OpenClawKit/Sources"];
 const IOS_SENTINEL_FILE =
   "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatGatewayPayloadCodec.swift";
@@ -41,22 +17,23 @@ const ANDROID_SENTINEL_FILES = [
   "apps/android/app/src/main/java/ai/openclaw/app/chat/ChatController.kt",
 ];
 
-// Minimum plausible catalog size; a partial parse below this means the
-// GATEWAY_EVENTS array changed shape and the extractor needs updating.
 const MIN_EXPECTED_GATEWAY_EVENTS = 10;
 
 const GATEWAY_EVENTS_BLOCK_RE = /export const GATEWAY_EVENTS = \[([\s\S]*?)\];/u;
 const SWIFT_EVENT_SWITCH_RE = /\bswitch\s+\w+(?:\.\w+)*\.event\s*\{/u;
 const SWIFT_CASE_LABEL_RE = /^\s*case\s+(.+?):/u;
+const SWIFT_STRING_ENUM_RE =
+  /^\s*(?:(?:private|fileprivate|internal|public)\s+)?enum\s+([A-Za-z_]\w*)\s*:\s*String\b[^\n{]*\{/gmu;
+const SWIFT_ENUM_MEMBER_RE = /^\s*case\s+([A-Za-z_]\w*)(?:\s*=\s*"([^"]+)")?\s*,?\s*(?:\/\/.*)?$/u;
+const SWIFT_EVENT_ENUM_BINDING_RE =
+  /^\s*guard\s+let\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\(\s*rawValue:\s*\w+(?:\.\w+)*\.event\s*\)\s+else\b/u;
+const SWIFT_BOUND_SWITCH_RE = /^\s*switch\s+([A-Za-z_]\w*)\s*\{/u;
+
 const SWIFT_TYPE_DECLARATION_RE =
   /^\s*(?:(?:private|fileprivate|internal|public)\s+)?(?:enum|struct|class|actor|extension)\s+([A-Za-z_]\w*)[^{]*\x7b/u;
 const SWIFT_STATIC_STRING_CONSTANT_RE = /^\s*static\s+let\s+([A-Za-z_]\w*)\s*=\s*"([^"]+)"/u;
 const SWIFT_QUALIFIED_CONSTANT_RE = /\b([A-Za-z_]\w*\.[A-Za-z_]\w*)\b/gu;
 const KOTLIN_EVENT_WHEN_RE = /\bwhen\s*\(\s*event\s*\)\s*\{/u;
-// Kotlin gateway handlers follow the `handle*Event` naming convention
-// (handleEvent, handleGatewayEvent, handleExecApprovalGatewayEvent, ...).
-// Handlers named differently surface as loud "unhandled" failures, which is
-// the safe direction for a coverage gate.
 const KOTLIN_HANDLER_FUN_RE = /\bfun\s+handle\w*Event\s*\(/u;
 const KOTLIN_CASE_SEGMENT_RE = /^\s*(.+?)\s*->/u;
 const KOTLIN_ENUM_DECLARATION_RE = /^\s*enum\s+class\s+([A-Za-z_]\w*)\s*\(/u;
@@ -70,7 +47,6 @@ const KOTLIN_EVENT_CONSTANT_COMPARISON_RE =
 const STRING_LITERAL_RE = /"([^"]+)"/gu;
 
 type StringConstants = ReadonlyMap<string, string>;
-type FsImpl = Pick<typeof fs, "existsSync" | "readFileSync" | "readdirSync">;
 type CoverageParams = {
   client: string;
   serverEvents: string[];
@@ -82,9 +58,8 @@ type ClientCollectionParams = {
   roots: string[];
   extension: string;
   extract: (source: string, context?: StringConstants) => Set<string>;
-  buildExtractContext?: (sources: Iterable<string>) => StringConstants;
+  buildExtractContext: (sources: Iterable<string>) => StringConstants;
   sentinels: string[];
-  fsImpl: FsImpl;
 };
 type KotlinLexicalContext =
   | { type: "code"; templateDepth: number | null }
@@ -100,17 +75,8 @@ function requiredCapture(match: RegExpMatchArray, index: number): string {
   return value;
 }
 
-function isMainModule(): boolean {
-  return process.argv[1] ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) : false;
-}
-
-/**
- * Extracts the gateway event name list from server-methods-list.ts source.
- * Bare identifiers in the array (e.g. GATEWAY_EVENT_UPDATE_AVAILABLE) are
- * resolved against constantsSource (src/gateway/events.ts).
- */
-export function extractGatewayEventNames(listSource: string, constantsSource: string): string[] {
-  const block = GATEWAY_EVENTS_BLOCK_RE.exec(listSource);
+export function extractGatewayEventNames(source: string): string[] {
+  const block = GATEWAY_EVENTS_BLOCK_RE.exec(source);
   if (!block) {
     throw new Error(
       `Could not find the GATEWAY_EVENTS array in ${GATEWAY_EVENTS_FILE}. ` +
@@ -127,12 +93,10 @@ export function extractGatewayEventNames(listSource: string, constantsSource: st
       continue;
     }
     const identifier = requiredCapture(token, 2);
-    const constant = new RegExp(`export const ${identifier} = "([^"]+)"`, "u").exec(
-      constantsSource,
-    );
+    const constant = new RegExp(`export const ${identifier} = "([^"]+)"`, "u").exec(source);
     if (!constant) {
       throw new Error(
-        `Could not resolve GATEWAY_EVENTS identifier "${identifier}" from ${GATEWAY_EVENT_CONSTANTS_FILE}.`,
+        `Could not resolve GATEWAY_EVENTS identifier "${identifier}" from ${GATEWAY_EVENTS_FILE}.`,
       );
     }
     names.push(requiredCapture(constant, 1));
@@ -146,8 +110,6 @@ export function extractGatewayEventNames(listSource: string, constantsSource: st
   return names;
 }
 
-// Neutralizes string literals and line comments so brace counting cannot be
-// confused by braces inside strings or comments.
 function sanitizeLineForBraces(line: string): string {
   return line
     .replace(/\\"/gu, "")
@@ -155,9 +117,6 @@ function sanitizeLineForBraces(line: string): string {
     .replace(/\/\/.*$/u, "");
 }
 
-// Collects case-label lines at depth 1 of blocks whose header matches
-// headerRe, feeding each into extractLabels. Line-based on purpose: this is a
-// drift check, not a parser; sources keep one case label per line.
 function collectBlockCaseLabels(
   source: string,
   headerRe: RegExp,
@@ -329,11 +288,6 @@ function stripKotlinComments(source: string): string {
   return output;
 }
 
-/**
- * Extracts qualified static string constants declared at Swift type scope.
- * Type qualification avoids resolving unrelated constants that share a short
- * member name elsewhere in the app.
- */
 export function extractSwiftStaticStringConstants(source: string): Map<string, string> {
   const constants = new Map<string, string>();
   const lines = source.split("\n");
@@ -378,7 +332,6 @@ export function extractSwiftStaticStringConstants(source: string): Map<string, s
   return constants;
 }
 
-/** Extracts generated Kotlin enum entries whose constructor stores a wire string. */
 export function extractKotlinEnumStringConstants(source: string): Map<string, string> {
   const constants = new Map<string, string>();
   const lines = stripKotlinComments(source).split("\n");
@@ -422,7 +375,75 @@ export function extractKotlinEnumStringConstants(source: string): Map<string, st
   return constants;
 }
 
-/** Extracts Swift gateway-event case labels, including qualified constants. */
+function extractSwiftStringEnums(source: string): Map<string, StringConstants | undefined> {
+  const enums = new Map<string, StringConstants | undefined>();
+  for (const declaration of source.matchAll(SWIFT_STRING_ENUM_RE)) {
+    const name = requiredCapture(declaration, 1);
+    if (enums.has(name)) {
+      enums.set(name, undefined);
+      continue;
+    }
+    const members = new Map<string, string>();
+    const header = new RegExp(
+      "^\\s*(?:(?:private|fileprivate|internal|public)\\s+)?enum\\s+" +
+        name +
+        "\\s*:\\s*String\\b[^\\n{]*\\{",
+      "u",
+    );
+    collectBlockCaseLabels(source, header, (line) => {
+      const member = SWIFT_ENUM_MEMBER_RE.exec(line);
+      if (member) {
+        members.set(requiredCapture(member, 1), member[2] ?? requiredCapture(member, 1));
+      }
+    });
+    enums.set(name, members);
+  }
+  return enums;
+}
+
+function extractSwiftEnumHandledEvents(source: string): string[] {
+  const enums = extractSwiftStringEnums(source);
+  const names: string[] = [];
+  const scopes: Array<{
+    bindings: Map<string, StringConstants>;
+    cases?: StringConstants;
+  }> = [{ bindings: new Map() }];
+  for (const line of source.split("\n")) {
+    const scope = scopes.at(-1);
+    if (!scope) {
+      break;
+    }
+    const binding = SWIFT_EVENT_ENUM_BINDING_RE.exec(line);
+    if (binding) {
+      const members = enums.get(requiredCapture(binding, 2));
+      if (members) {
+        scope.bindings.set(requiredCapture(binding, 1), members);
+      }
+    }
+    const dispatch = SWIFT_BOUND_SWITCH_RE.exec(line);
+    let cases = dispatch ? scope.bindings.get(requiredCapture(dispatch, 1)) : undefined;
+    const label = scope.cases ? SWIFT_CASE_LABEL_RE.exec(line) : null;
+    if (label) {
+      for (const expression of requiredCapture(label, 1).split(",")) {
+        const member = /^\s*\.([A-Za-z_]\w*)\s*$/u.exec(expression);
+        const value = member ? scope.cases?.get(requiredCapture(member, 1)) : undefined;
+        if (value) {
+          names.push(value);
+        }
+      }
+    }
+    for (const char of sanitizeLineForBraces(line)) {
+      if (char === "{") {
+        scopes.push({ bindings: new Map(), cases });
+        cases = undefined;
+      } else if (char === "}") {
+        scopes.pop();
+      }
+    }
+  }
+  return names;
+}
+
 export function extractSwiftHandledEvents(
   source: string,
   constants: StringConstants = new Map(),
@@ -441,15 +462,13 @@ export function extractSwiftHandledEvents(
       }
     }
   });
+  names.push(...extractSwiftEnumHandledEvents(source));
   for (const comparison of source.matchAll(SWIFT_EVENT_COMPARISON_RE)) {
     names.push(requiredCapture(comparison, 1));
   }
   return new Set(names);
 }
 
-// Collects the bodies of Kotlin gateway event handler functions
-// (`fun handle*Event(...)`). Signatures may span multiple lines, so scan
-// forward from the declaration to the first `{` before brace counting.
 function extractKotlinHandlerBodies(source: string): string[] {
   const bodies: string[] = [];
   const lines = source.split("\n");
@@ -491,16 +510,6 @@ function extractKotlinHandlerBodies(source: string): string[] {
   return bodies;
 }
 
-/**
- * Extracts event names a Kotlin source handles: string-literal case labels of
- * `when (event)` blocks plus `event == "..."` comparisons, both scoped to
- * `fun handle*Event(...)` bodies. Scoping matters: bare `event == "..."`
- * literals also appear in predicate helpers that are not called from the
- * dispatch path (e.g. gatewayEventInvalidatesNodesDevices in NodeRuntime.kt),
- * and counting those would silently mark events as covered. Swift extraction
- * stays tree-wide because Swift consumption always reads `.event` off a
- * received EventFrame, which does not have that false-positive shape.
- */
 export function extractKotlinHandledEvents(
   source: string,
   constants: StringConstants = new Map(),
@@ -541,12 +550,6 @@ export function extractKotlinHandledEvents(
   return new Set(names);
 }
 
-/**
- * Compares a client's handled events against the gateway catalog and its
- * allowlist. Returns human-readable error strings. Client-only names (e.g. the
- * client-synthesized "seqGap" pseudo-event) are intentionally ignored; this
- * check only guards the server->client direction.
- */
 export function compareEventCoverage(params: CoverageParams): string[] {
   const { client, serverEvents, handledEvents, allowlist } = params;
   const errors: string[] = [];
@@ -577,7 +580,7 @@ export function compareEventCoverage(params: CoverageParams): string[] {
   return errors;
 }
 
-function listFilesRecursive(rootDir: string, extension: string, fsImpl: FsImpl): string[] {
+function listFilesRecursive(rootDir: string, extension: string): string[] {
   const files: string[] = [];
   const queue = [rootDir];
   while (queue.length > 0) {
@@ -587,15 +590,13 @@ function listFilesRecursive(rootDir: string, extension: string, fsImpl: FsImpl):
     }
     let entries;
     try {
-      entries = fsImpl.readdirSync(current, { withFileTypes: true });
+      entries = fs.readdirSync(current, { withFileTypes: true });
     } catch {
       continue;
     }
     for (const entry of entries) {
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
-        // Test sources match the same event literals but are not product
-        // handlers; including them would mask real coverage gaps.
         if (entry.name === "Tests" || entry.name === ".build" || entry.name === "build") {
           continue;
         }
@@ -610,10 +611,10 @@ function listFilesRecursive(rootDir: string, extension: string, fsImpl: FsImpl):
   return files.toSorted((left, right) => left.localeCompare(right));
 }
 
-function readRequiredFile(rootDir: string, relativePath: string, fsImpl: FsImpl): string {
+function readRequiredFile(rootDir: string, relativePath: string): string {
   const fullPath = path.resolve(rootDir, relativePath);
   try {
-    return fsImpl.readFileSync(fullPath, "utf8");
+    return fs.readFileSync(fullPath, "utf8");
   } catch {
     throw new Error(
       `Required file ${relativePath} is missing. If it moved, update scripts/check-protocol-event-coverage.mjs.`,
@@ -621,8 +622,8 @@ function readRequiredFile(rootDir: string, relativePath: string, fsImpl: FsImpl)
   }
 }
 
-function loadAllowlist(rootDir: string, fsImpl: FsImpl) {
-  const raw = readRequiredFile(rootDir, ALLOWLIST_FILE, fsImpl);
+function loadAllowlist(rootDir: string) {
+  const raw = readRequiredFile(rootDir, ALLOWLIST_FILE);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -643,28 +644,28 @@ function loadAllowlist(rootDir: string, fsImpl: FsImpl) {
 }
 
 function collectClientHandledEvents(params: ClientCollectionParams): Set<string> {
-  const { rootDir, roots, extension, extract, buildExtractContext, sentinels, fsImpl } = params;
+  const { rootDir, roots, extension, extract, buildExtractContext, sentinels } = params;
   const handled = new Set<string>();
   const sources = new Map<string, string>();
   for (const root of roots) {
     const rootPath = path.resolve(rootDir, root);
-    if (!fsImpl.existsSync(rootPath)) {
+    if (!fs.existsSync(rootPath)) {
       throw new Error(
         `Scan root ${root} is missing. If it moved, update scripts/check-protocol-event-coverage.mjs.`,
       );
     }
-    for (const filePath of listFilesRecursive(rootPath, extension, fsImpl)) {
-      sources.set(filePath, fsImpl.readFileSync(filePath, "utf8"));
+    for (const filePath of listFilesRecursive(rootPath, extension)) {
+      sources.set(filePath, fs.readFileSync(filePath, "utf8"));
     }
   }
-  const extractContext = buildExtractContext?.(sources.values());
+  const extractContext = buildExtractContext(sources.values());
   for (const source of sources.values()) {
     for (const event of extract(source, extractContext)) {
       handled.add(event);
     }
   }
   for (const sentinel of sentinels) {
-    const source = readRequiredFile(rootDir, sentinel, fsImpl);
+    const source = readRequiredFile(rootDir, sentinel);
     if (extract(source, extractContext).size === 0) {
       throw new Error(
         `Sentinel dispatch file ${sentinel} no longer matches any event names; ` +
@@ -692,19 +693,11 @@ function collectStringConstants(sources: Iterable<string>, language: "Swift" | "
   return constants;
 }
 
-/**
- * Runs the full coverage check against a repo checkout and returns error
- * strings plus a summary for logging.
- */
-function collectProtocolEventCoverageErrors(params: { rootDir?: string; fs?: FsImpl } = {}) {
-  const rootDir = params.rootDir ?? process.cwd();
-  const fsImpl = params.fs ?? fs;
+function collectProtocolEventCoverageErrors() {
+  const rootDir = process.cwd();
 
-  const serverEvents = extractGatewayEventNames(
-    readRequiredFile(rootDir, GATEWAY_EVENTS_FILE, fsImpl),
-    readRequiredFile(rootDir, GATEWAY_EVENT_CONSTANTS_FILE, fsImpl),
-  );
-  const allowlist = loadAllowlist(rootDir, fsImpl);
+  const serverEvents = extractGatewayEventNames(readRequiredFile(rootDir, GATEWAY_EVENTS_FILE));
+  const allowlist = loadAllowlist(rootDir);
   const clients = [
     {
       client: "ios" satisfies keyof typeof allowlist,
@@ -715,7 +708,6 @@ function collectProtocolEventCoverageErrors(params: { rootDir?: string; fs?: FsI
         extract: extractSwiftHandledEvents,
         buildExtractContext: (sources) => collectStringConstants(sources, "Swift"),
         sentinels: [IOS_SENTINEL_FILE],
-        fsImpl,
       }),
     },
     {
@@ -725,9 +717,15 @@ function collectProtocolEventCoverageErrors(params: { rootDir?: string; fs?: FsI
         roots: [ANDROID_SCAN_ROOT],
         extension: ".kt",
         extract: extractKotlinHandledEvents,
-        buildExtractContext: (sources) => collectStringConstants(sources, "Kotlin"),
+        buildExtractContext: (sources) =>
+          new Map([
+            ...collectStringConstants(sources, "Kotlin"),
+            ...serverEvents.map((event): [string, string] => [
+              `GatewayEvent.${upperCamel(event)}`,
+              event,
+            ]),
+          ]),
         sentinels: ANDROID_SENTINEL_FILES,
-        fsImpl,
       }),
     },
   ] as const;
@@ -754,7 +752,7 @@ function collectProtocolEventCoverageErrors(params: { rootDir?: string; fs?: FsI
   };
 }
 
-if (isMainModule()) {
+if (import.meta.main) {
   let result;
   try {
     result = collectProtocolEventCoverageErrors();

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { hasEncodedFileUrlSeparator } from "../infra/local-file-access.js";
+import { hasEncodedFileUrlSeparator } from "@openclaw/fs-safe/advanced";
 
 const PATH_PARENT_SEGMENT_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/u;
 const FORWARD_NETWORK_PATH_PREFIX_RE = /^\/\//u;
@@ -44,7 +44,6 @@ function normalizeMalformedLocalFileUrl(value: string): string | undefined {
   return normalizeFileUrlLocalPath(localPath);
 }
 
-/** Canonicalizes equivalent local media references without resolving the filesystem. */
 export function normalizeMediaReferenceForComparison(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -56,7 +55,6 @@ export function normalizeMediaReferenceForComparison(value: string): string {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === "file:") {
-      // Unsafe encoded separators must retain their original key instead of colliding with a path.
       if (hasEncodedFileUrlSeparator(parsed.pathname)) {
         return trimmed;
       }
@@ -65,8 +63,6 @@ export function normalizeMediaReferenceForComparison(value: string): string {
         (parsed.hostname !== "" || /^\/[a-z]:[\\/]/iu.test(parsed.pathname));
       return normalizeFileUrlLocalPath(fileURLToPath(parsed, { windows }));
     }
-  } catch {
-    // Preserve the historical fallback for malformed local URLs without conflating remote hosts.
-  }
+  } catch {}
   return normalizeMalformedLocalFileUrl(trimmed) ?? trimmed;
 }

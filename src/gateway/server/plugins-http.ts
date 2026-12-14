@@ -1,4 +1,3 @@
-// Plugin HTTP routing dispatches registered plugin routes, upgrades, auth policy, and runtime request scope.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import {
@@ -6,18 +5,40 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/index.js";
+import { GatewayRequestAuthorityExpiredError } from "../../infra/operator-authority-error.js";
 import type { createSubsystemLogger } from "../../logging/subsystem.js";
-import { runPluginHttpRoute } from "../../plugins/http-route-owner.js";
+import {
+  getWebhookLegacyListener,
+  isLegacyPluginRouteHandoff,
+  markPluginHttpRequestClientIp,
+  permitsLegacyPluginRoute,
+} from "../../plugins/http-legacy-listener.js";
+import {
+  respondPluginHttpRouteHandoff,
+  runPluginHttpRoute,
+} from "../../plugins/http-route-owner.js";
 import type { PluginHttpRouteRegistration, PluginRegistry } from "../../plugins/registry.js";
-import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { withPluginGatewayRequestAuthority } from "../../plugins/runtime/gateway-request-authority.js";
+import type { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
 import { onUserProfilesChanged } from "../../state/user-profile-events.js";
 import { respondControlUiPluginAuthCookieProbe } from "../control-ui-plugin-auth-cookie.js";
+import { listControlUiPluginTabAuthGrants } from "../control-ui-plugin-tabs.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
-import { finishFailedGatewayHttpResponse } from "../http-common.js";
+import {
+  finishFailedGatewayHttpResponse,
+  finishGatewayHttpDatabaseAdmissionError,
+} from "../http-common.js";
+import { finishGatewayHttpAuthorityError } from "../http-request-authority.js";
 import type { AuthorizedGatewayHttpRequest } from "../http-utils.js";
+import {
+  getRemoteControlUiIngressContext,
+  assertRemoteControlUiIngressCurrent,
+  hasCurrentRemoteControlUiIngress,
+} from "../ingress-attribution.js";
 import { hasCurrentGatewayOperatorAccess } from "../operator-access-policy.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "../server-methods/types.js";
+import type { RemoteControlUiIngressContext } from "./client-identity-types.js";
 import {
   runWithGatewayHttpWorkAdmission,
   runWithGatewayUpgradeWorkAdmission,
@@ -35,10 +56,7 @@ export {
   resolvePluginRoutePathContext,
   type PluginRoutePathContext,
 } from "./plugins-http/path-context.js";
-export {
-  findRegisteredPluginHttpRoute,
-  isRegisteredPluginHttpRoutePath,
-} from "./plugins-http/route-match.js";
+export { findRegisteredPluginHttpRoute } from "./plugins-http/route-match.js";
 export {
   isPluginAuthenticatedRoutePath,
   shouldEnforceGatewayAuthForPluginPath,
@@ -62,19 +80,37 @@ function createPluginRouteRuntimeClient(
   scopes: readonly string[],
   clientIp: string | undefined,
   requestAuth?: AuthorizedGatewayHttpRequest,
+  ingress?: RemoteControlUiIngressContext,
 ): GatewayRequestOptions["client"] {
+  const principal = ingress?.resolvePrincipal();
   const authenticatedUserProfile = requestAuth?.authenticatedUserProfile;
   const operatorRoleActor = requestAuth?.operatorRoleActor;
   const operatorAccessAuthority = requestAuth?.operatorAccessAuthority;
+  const openclawIdPrincipal = requestAuth?.openclawIdPrincipal;
+  const operatorDeviceTokenIdentity = requestAuth?.operatorDeviceTokenIdentity;
   const client: NonNullable<GatewayRequestOptions["client"]> = {
     connId: `plugin-http:${clientIp ?? "unknown"}`,
     ...(clientIp ? { clientIp } : {}),
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
-    ...(operatorRoleActor || operatorAccessAuthority !== undefined
+    ...(operatorDeviceTokenIdentity ? { isDeviceTokenAuth: true } : {}),
+    ...(ingress && principal
+      ? {
+          remoteControlUiIngress: ingress,
+          preparedSessionProfile: principal.preparedSessionProfile,
+        }
+      : {}),
+    ...(operatorRoleActor ||
+    operatorAccessAuthority !== undefined ||
+    principal ||
+    openclawIdPrincipal ||
+    operatorDeviceTokenIdentity
       ? {
           internal: {
             ...(operatorRoleActor ? { operatorRoleActor } : {}),
             ...(operatorAccessAuthority !== undefined ? { operatorAccessAuthority } : {}),
+            ...(principal ? { remoteIngressPrincipal: principal } : {}),
+            ...(openclawIdPrincipal ? { openclawIdPrincipal } : {}),
+            ...(operatorDeviceTokenIdentity ? { operatorDeviceTokenIdentity } : {}),
           },
         }
       : {}),
@@ -91,39 +127,47 @@ function createPluginRouteRuntimeClient(
       scopes: [...scopes],
     },
   };
-  prepareGatewayRecipientProfile(client);
+  if (!principal) {
+    prepareGatewayRecipientProfile(client);
+  }
   return client;
 }
 
 async function withPluginRouteRuntimeScope<T>(
   scope: PluginRouteRuntimeScope,
   run: () => Promise<T>,
+  auth: AuthorizedGatewayHttpRequest | undefined,
+  isOpen: () => boolean,
 ): Promise<T> {
-  if (scope.hasCurrentClientAuthority?.() === false) {
-    throw new Error("HTTP request authority expired");
-  }
-  // HTTP clients are not in the connected-client set. Keep their prepared role/aliases
-  // current across handler and projection awaits, using the same publication owner.
   const client = scope.client;
-  const stop = client?.authenticatedUserProfile
-    ? onUserProfilesChanged(() => prepareGatewayRecipientProfile(client))
-    : undefined;
+  const stop =
+    client?.authenticatedUserProfile && !client.remoteControlUiIngress
+      ? onUserProfilesChanged(() => prepareGatewayRecipientProfile(client))
+      : undefined;
   try {
-    return await withPluginRuntimeGatewayRequestScope(scope, run);
+    return await withPluginGatewayRequestAuthority(
+      scope,
+      run,
+      auth
+        ? {
+            personProfileId: auth.personProfileId,
+            assertCurrent() {
+              if (!isOpen()) {
+                throw new GatewayRequestAuthorityExpiredError();
+              }
+              assertRemoteControlUiIngressCurrent(client?.remoteControlUiIngress);
+            },
+          }
+        : undefined,
+    );
   } finally {
     stop?.();
   }
 }
 
-type PluginRouteRuntimeDispatchContext = {
-  gatewayRequestAuth?: AuthorizedGatewayHttpRequest;
-  gatewayRequestOperatorScopes?: readonly string[];
-  gatewayRequestClientIp?: string;
-};
-
 function getMissingPluginRouteRuntimeContext(
   route: PluginHttpRouteRegistration,
-  context: PluginRouteRuntimeDispatchContext,
+  context: PluginRouteDispatchContext,
 ): "caller auth context" | "caller scope context" | undefined {
   if (route.auth !== "gateway") {
     return undefined;
@@ -135,8 +179,6 @@ function getMissingPluginRouteRuntimeContext(
 }
 
 function canRunPluginHttpRouteWithoutAdmission(route: PluginHttpRouteRegistration): boolean {
-  // The manifest entitlement is plugin-wide; require the route-specific trusted operator
-  // surface so an ordinary sibling cannot start work after suspension reports ready.
   return (
     route.auth === "gateway" &&
     route.gatewayRuntimeScopeSurface === "trusted-operator" &&
@@ -153,44 +195,48 @@ function createPluginRouteRuntimeScope(params: {
   gatewayRequestOperatorScopes?: readonly string[];
   gatewayRequestClientIp?: string;
 }): PluginRouteRuntimeScope {
-  const runtimeScopes =
-    params.route.auth !== "gateway"
-      ? []
-      : params.gatewayRequestAuth?.controlUiPluginGrant
-        ? params.gatewayRequestOperatorScopes!
-        : params.route.gatewayRuntimeScopeSurface === "trusted-operator"
-          ? resolvePluginRouteRuntimeOperatorScopes(
-              params.req,
-              params.gatewayRequestAuth!,
-              "trusted-operator",
-            )
-          : params.gatewayRequestOperatorScopes!;
-  const runtimeClient = createPluginRouteRuntimeClient(
-    runtimeScopes,
-    params.gatewayRequestClientIp,
-    params.route.auth === "gateway" ? params.gatewayRequestAuth : undefined,
-  );
-  const operatorAccessAuthority = runtimeClient?.internal?.operatorAccessAuthority;
-  operatorAccessAuthority?.assertCurrent();
-  const hasCurrentClientAuthority =
+  const ingress = getRemoteControlUiIngressContext(params.req);
+  assertRemoteControlUiIngressCurrent(ingress);
+  if (params.gatewayRequestClientIp) {
+    markPluginHttpRequestClientIp(params.req, params.gatewayRequestClientIp);
+  }
+  const requestAuth = params.route.auth === "gateway" ? params.gatewayRequestAuth : undefined;
+  const runtimeClient =
     params.route.auth === "gateway"
-      ? params.gatewayRequestAuth?.hasCurrentClientAuthority
+      ? createPluginRouteRuntimeClient(
+          requestAuth?.controlUiPluginGrant
+            ? params.gatewayRequestOperatorScopes!
+            : params.route.gatewayRuntimeScopeSurface === "trusted-operator"
+              ? resolvePluginRouteRuntimeOperatorScopes(
+                  params.req,
+                  requestAuth!,
+                  "trusted-operator",
+                )
+              : params.gatewayRequestOperatorScopes!,
+          params.gatewayRequestClientIp,
+          requestAuth,
+          ingress,
+        )
       : undefined;
+  const operatorAccessAuthority = runtimeClient?.internal?.operatorAccessAuthority;
+  const hasCurrentClientAuthority = () =>
+    hasCurrentRemoteControlUiIngress(ingress) &&
+    requestAuth?.hasCurrentClientAuthority?.() !== false &&
+    hasCurrentGatewayOperatorAccess(operatorAccessAuthority);
   return {
     pluginRegistry: params.registry,
-    ...(params.route.auth === "gateway" && params.gatewayRequestAuth?.revalidate
-      ? { revalidate: params.gatewayRequestAuth.revalidate }
-      : {}),
-    ...(hasCurrentClientAuthority || operatorAccessAuthority
-      ? {
-          hasCurrentClientAuthority: () =>
-            hasCurrentClientAuthority?.() !== false &&
-            hasCurrentGatewayOperatorAccess(operatorAccessAuthority),
-        }
-      : {}),
+    ...(ingress ? { revalidate: async () => assertRemoteControlUiIngressCurrent(ingress) } : {}),
+    ...(requestAuth || operatorAccessAuthority || ingress ? { hasCurrentClientAuthority } : {}),
     ...(params.gatewayRequestContext ? { context: params.gatewayRequestContext } : {}),
     client: runtimeClient,
-    ...(operatorAccessAuthority ? { signal: operatorAccessAuthority.signal } : {}),
+    ...(operatorAccessAuthority || ingress
+      ? {
+          signal: AbortSignal.any([
+            ...(operatorAccessAuthority ? [operatorAccessAuthority.signal] : []),
+            ...(ingress ? [ingress.signal] : []),
+          ]),
+        }
+      : {}),
     isWebchatConnect: () => false,
     ...(params.route.pluginId ? { pluginId: params.route.pluginId } : {}),
     ...(params.route.source ? { pluginSource: params.route.source } : {}),
@@ -237,8 +283,35 @@ export function createGatewayPluginRequestHandler(params: {
       return false;
     }
 
-    const pathContext = resolvePluginRoutePathContextForRequest(req, providedPathContext);
-    const matchedRoutes = findMatchingPluginHttpRoutes(registry, pathContext);
+    const legacyRequest = getWebhookLegacyListener(req) !== undefined;
+    const pathContext = legacyRequest
+      ? resolvePluginRoutePathContext(
+          URL.parse(req.url ?? "/", "http://localhost")?.pathname ?? "/",
+        )
+      : resolvePluginRoutePathContextForRequest(req, providedPathContext);
+    const ingress = getRemoteControlUiIngressContext(req);
+    const remoteGrants = ingress
+      ? listControlUiPluginTabAuthGrants(ingress.resolvePrincipal().scopes)
+      : undefined;
+    const matchedRoutes = findMatchingPluginHttpRoutes(registry, pathContext).filter(
+      (route) =>
+        permitsLegacyPluginRoute(req, route) &&
+        (!remoteGrants ||
+          remoteGrants.some(
+            (grant) =>
+              route.auth === "gateway" &&
+              grant.pluginId === route.pluginId &&
+              grant.path === route.path &&
+              grant.match === route.match,
+          )),
+    );
+    if (legacyRequest) {
+      for (const route of routes) {
+        if (permitsLegacyPluginRoute(req, route) && !matchedRoutes.includes(route)) {
+          matchedRoutes.push(route);
+        }
+      }
+    }
     if (matchedRoutes.length === 0) {
       return false;
     }
@@ -272,8 +345,6 @@ export function createGatewayPluginRequestHandler(params: {
       ? controlUiPluginGrant.scopes
       : dispatchContext?.gatewayRequestOperatorScopes;
 
-    // Fail closed before invoking any handlers when matched gateway routes are
-    // missing the runtime auth/scope context they require.
     for (const route of matchedRoutes) {
       if (
         controlUiPluginGrant &&
@@ -294,8 +365,6 @@ export function createGatewayPluginRequestHandler(params: {
       }
     }
 
-    // The probe is intercepted only after route ownership and cookie auth are
-    // established. Plugin code never sees the reserved capability request.
     if (controlUiPluginGrant && respondControlUiPluginAuthCookieProbe(req, res)) {
       return true;
     }
@@ -309,22 +378,28 @@ export function createGatewayPluginRequestHandler(params: {
         continue;
       }
       try {
-        const runRoute = async () =>
-          (await withPluginRouteRuntimeScope(
-            createPluginRouteRuntimeScope({
-              registry,
-              route,
-              req,
-              gatewayRequestContext,
-              gatewayRequestAuth,
-              gatewayRequestOperatorScopes,
-              gatewayRequestClientIp: dispatchContext?.gatewayRequestClientIp,
-            }),
-            async () =>
-              runPluginHttpRoute(registry, route, route.handler, () => route.handler(req, res)),
-          )) !== false;
-        // Entitled trusted-operator routes delegate substantive work through Gateway dispatch.
-        // An outer root would make gateway.suspend.prepare nested and permanently unreachable.
+        const runRoute = async () => {
+          if (isLegacyPluginRouteHandoff(req, route)) {
+            return respondPluginHttpRouteHandoff(req, res);
+          }
+          return (
+            (await withPluginRouteRuntimeScope(
+              createPluginRouteRuntimeScope({
+                registry,
+                route,
+                req,
+                gatewayRequestContext,
+                gatewayRequestAuth,
+                gatewayRequestOperatorScopes,
+                gatewayRequestClientIp: dispatchContext?.gatewayRequestClientIp,
+              }),
+              async () =>
+                runPluginHttpRoute(registry, route, route.handler, () => route.handler(req, res)),
+              route.auth === "gateway" ? gatewayRequestAuth : undefined,
+              () => !res.writableEnded && !res.destroyed,
+            )) !== false
+          );
+        };
         const handled = canRunPluginHttpRouteWithoutAdmission(route)
           ? await runRoute()
           : await runWithGatewayHttpWorkAdmission(res, runRoute);
@@ -332,8 +407,18 @@ export function createGatewayPluginRequestHandler(params: {
           return true;
         }
       } catch (err) {
+        if (
+          finishGatewayHttpAuthorityError(res, err) ||
+          finishGatewayHttpDatabaseAdmissionError(res, err)
+        ) {
+          return true;
+        }
         log.warn(`plugin http route failed (${route.pluginId ?? "unknown"}): ${String(err)}`);
-        finishFailedGatewayHttpResponse(res);
+        if (legacyRequest) {
+          res.destroy(err instanceof Error ? err : undefined);
+        } else {
+          finishFailedGatewayHttpResponse(res);
+        }
         return true;
       }
     }
@@ -427,6 +512,8 @@ export function createGatewayPluginUpgradeHandler(params: {
                   handleUpgrade(req, socket, head),
                 );
               },
+              route.auth === "gateway" ? gatewayRequestAuth : undefined,
+              () => !socket.destroyed,
             )) !== false,
         );
         if (handled) {
@@ -435,7 +522,18 @@ export function createGatewayPluginUpgradeHandler(params: {
       } catch (err) {
         log.warn(`plugin http upgrade failed (${route.pluginId ?? "unknown"}): ${String(err)}`);
         releaseAccessListener();
-        socket.destroy();
+        if (
+          !socket.destroyed &&
+          !socket.writableEnded &&
+          !socket.writableFinished &&
+          socket.writableLength === 0 &&
+          "bytesWritten" in socket &&
+          socket.bytesWritten === 0
+        ) {
+          rejectWebSocketUpgrade(socket, { status: 503 });
+        } else {
+          socket.destroy();
+        }
         return true;
       }
     }

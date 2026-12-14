@@ -1,11 +1,4 @@
-/**
- * Applies runtime-plan or provider fallback tool schema policy. The helpers
- * normalize tool schemas, preserve owner metadata across cloned definitions,
- * and emit provider diagnostics.
- */
 import type { TSchema } from "typebox";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import {
@@ -17,32 +10,21 @@ import {
   filterProviderNormalizableTools,
   type RuntimeToolSchemaDiagnostic,
 } from "../tool-schema-projection.js";
-import type { AnyAgentTool } from "../tools/common.js";
+import type { AgentToolWithMeta } from "../tools/common.js";
 import type { AgentRuntimePlan } from "./types.js";
 
-type AgentRuntimeToolPolicyParams<TSchemaType extends TSchema = TSchema, TResult = unknown> = {
+type AgentRuntimeToolPolicyParams<TSchemaType extends TSchema = TSchema, TResult = unknown> = Omit<
+  Parameters<typeof normalizeProviderToolSchemas<TSchemaType, TResult>>[0],
+  "allowRuntimePluginLoad"
+> & {
   runtimePlan?: AgentRuntimePlan;
-  tools: AgentTool<TSchemaType, TResult>[];
-  provider: string;
-  config?: OpenClawConfig;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
-  modelId?: string;
-  modelApi?: string | null;
-  model?: ProviderRuntimeModel;
-  runtimeHandle?: ProviderRuntimePluginHandle;
   allowProviderRuntimePluginLoad?: boolean;
-  /**
-   * Invoked on every normalization, including with an empty list, so
-   * consumers can observe the all-clear and retire stale quarantine state.
-   */
   onPreNormalizationSchemaDiagnostics?: (
     diagnostics: readonly RuntimeToolSchemaDiagnostic[],
     tools: readonly AgentTool<TSchemaType, TResult>[],
   ) => void;
 };
 
-/** Builds the provider/runtime context passed into runtime-plan tool hooks. */
 function runtimePlanToolContext(params: {
   workspaceDir?: string;
   modelApi?: string | null;
@@ -55,23 +37,35 @@ function runtimePlanToolContext(params: {
   };
 }
 
-// Normalizers may return cloned tool definitions. Preserve owner and private
-// execution metadata so downstream dispatch keeps the same policy and result contract.
-function copyRuntimeToolMetadata(source: AgentTool, target: AgentTool): void {
+function copyRuntimeToolMetadata<TSchemaType extends TSchema, TResult>(
+  source: AgentToolWithMeta<TSchemaType, TResult>,
+  target: AgentToolWithMeta<TSchemaType, TResult>,
+): void {
   if (source === target) {
     return;
   }
-  const { catalogMode, outputSchema, hideFromChannelProgress } = source as AnyAgentTool;
-  Object.assign(target, {
-    ...(catalogMode ? { catalogMode } : {}),
-    ...(outputSchema !== undefined ? { outputSchema } : {}),
-    ...(hideFromChannelProgress === true ? { hideFromChannelProgress } : {}),
-  });
+  const { catalogMode, outputSchema, hideFromChannelProgress } = source;
+  if (
+    catalogMode &&
+    Object.getOwnPropertyDescriptor(target, "catalogMode")?.value !== catalogMode
+  ) {
+    target.catalogMode = catalogMode;
+  }
+  if (
+    outputSchema !== undefined &&
+    Object.getOwnPropertyDescriptor(target, "outputSchema")?.value !== outputSchema
+  ) {
+    target.outputSchema = outputSchema;
+  }
+  if (
+    hideFromChannelProgress === true &&
+    Object.getOwnPropertyDescriptor(target, "hideFromChannelProgress")?.value !== true
+  ) {
+    target.hideFromChannelProgress = true;
+  }
   copyAgentToolMetadata(source as never, target as never);
 }
 
-// Duplicate names cannot be matched by map lookup alone, so same-index matches
-// take precedence and unique-name fallback covers cloned arrays.
 function preserveRuntimeToolMetadata<TSchemaType extends TSchema = TSchema, TResult = unknown>(
   sourceTools: AgentTool<TSchemaType, TResult>[],
   normalizedTools: AgentTool<TSchemaType, TResult>[],
@@ -80,9 +74,8 @@ function preserveRuntimeToolMetadata<TSchemaType extends TSchema = TSchema, TRes
   const duplicateNames = new Set<string>();
   for (const source of sourceTools) {
     const name = source.name;
-    if (sourcesByUniqueName.has(name)) {
+    if (sourcesByUniqueName.delete(name)) {
       duplicateNames.add(name);
-      sourcesByUniqueName.delete(name);
       continue;
     }
     if (!duplicateNames.has(name)) {
@@ -100,7 +93,6 @@ function preserveRuntimeToolMetadata<TSchemaType extends TSchema = TSchema, TRes
   return normalizedTools;
 }
 
-/** Normalizes tool schemas through a runtime plan or provider fallback policy. */
 export function normalizeAgentRuntimeTools<
   TSchemaType extends TSchema = TSchema,
   TResult = unknown,
@@ -115,11 +107,8 @@ export function normalizeAgentRuntimeTools<
     normalizableToolProjection.diagnostics,
     params.tools,
   );
-  // Projection owns this fresh array, so normalizers can mutate it without changing raw input.
   const normalizableTools = normalizableToolProjection.tools;
   const planNormalized = params.runtimePlan?.tools.normalize(normalizableTools, planContext);
-  // Empty fallback input cannot gain provider-specific schema changes. Avoid loading a provider
-  // runtime just to return the same empty list; runtime plans still receive their normal callback.
   const normalized =
     planNormalized ??
     (normalizableTools.length === 0
@@ -136,13 +125,10 @@ export function normalizeAgentRuntimeTools<
           runtimeHandle: params.runtimeHandle,
           allowRuntimePluginLoad: params.allowProviderRuntimePluginLoad,
         }));
-  // Provider collection views wrap the results of map, including host-owned tool wrappers.
-  // Own the assembly array so later wrapping keeps its metadata; retain fenced tool elements.
-  const normalizedTools = Array.isArray(normalized) ? Array.from(normalized) : normalizableTools;
+  const normalizedTools = Array.from(normalized);
   return preserveRuntimeToolMetadata(normalizableTools, normalizedTools);
 }
 
-/** Emits runtime-plan or provider fallback diagnostics for normalized tools. */
 export function logAgentRuntimeToolDiagnostics(params: AgentRuntimeToolPolicyParams): void {
   const planContext = runtimePlanToolContext(params);
   if (params.runtimePlan) {

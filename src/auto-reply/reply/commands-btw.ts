@@ -1,8 +1,7 @@
-/** Handles /btw side-question commands against the active session context. */
 import { randomUUID } from "node:crypto";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { runBtwSideQuestion } from "../../agents/btw.js";
-import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
@@ -11,14 +10,18 @@ import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { extractBtwQuestion } from "./btw-command.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
+import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 
-const BTW_USAGE = "Usage: /btw [side question]";
+const BTW_USAGE = "Type your side question after /btw.";
 
-/** Command handler for /btw side questions. */
+const log = createSubsystemLogger("auto-reply/commands-btw");
+
 export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/btw", match: (body) => extractBtwQuestion(body) },
   async (params, question) => {
@@ -29,21 +32,29 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
     const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
 
     if (!targetSessionEntry?.sessionId) {
-      return commandReply("⚠️ /btw requires an active session with existing context.");
+      return commandReply("There’s no active session for this side question.");
     }
 
     const sessionAgentId = params.agentId;
     const agentDir = params.agentDir ?? resolveAgentDir(params.cfg, sessionAgentId);
 
-    if (toolPolicyRestrictsTools(params.ctx.ConversationToolPolicy)) {
-      return {
-        shouldContinue: false,
-        reply: {
-          text: "⚠️ /btw cannot enforce this conversation's tool policy. Ask in the main conversation or switch this session to the embedded runtime.",
-          btw: { question },
-          isError: true,
-        },
-      };
+    const rejectQuestion = (text: string) =>
+      commandReply({ text, btw: { question }, isError: true });
+    const model = params.model;
+    if (!model) {
+      return rejectQuestion(NO_MODEL_CONFIGURED_MESSAGE);
+    }
+
+    if (
+      inboundRequesterRestrictsTools({
+        ctx: params.ctx,
+        config: params.cfg,
+        sessionKey: params.sessionKey,
+      })
+    ) {
+      return rejectQuestion(
+        "Side questions can’t follow this chat’s tool restrictions. Ask your question in the chat without /btw.",
+      );
     }
 
     try {
@@ -98,19 +109,15 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
           agentId: sessionAgentId,
           agentDir,
           provider: params.provider,
-          model: params.model,
+          model,
           question,
           images,
           sessionEntry: targetSessionEntry,
           sessionStore: params.sessionStore,
           sessionKey: params.sessionKey,
           allowGatewaySubagentBinding: true,
-          ...(params.ctx.RuntimePolicySessionKey
-            ? { sandboxSessionKey: params.ctx.RuntimePolicySessionKey }
-            : {}),
+          sandboxSessionKey: params.runtimePolicySessionKey,
           storePath: params.storePath,
-          // BTW is intentionally a quick side question, so do not inherit slower
-          // session-level think/reasoning settings from the main run.
           resolvedThinkLevel: "off",
           resolvedReasoningLevel: "off",
           blockReplyChunking: params.blockReplyChunking,
@@ -158,20 +165,12 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
       } finally {
         revokeMessageActionTurnCapability(messageActionTurnCapability);
       }
-      return {
-        shouldContinue: false,
-        reply: reply ? { ...reply, btw: { question } } : reply,
-      };
+      return commandReply(reply ? { ...reply, btw: { question } } : reply);
     } catch (error) {
-      const message = error instanceof Error ? error.message.trim() : "";
-      return {
-        shouldContinue: false,
-        reply: {
-          text: `⚠️ /btw failed${message ? `: ${message}` : "."}`,
-          btw: { question },
-          isError: true,
-        },
-      };
+      log.warn(`Side question failed: ${formatErrorMessage(error)}`);
+      return rejectQuestion(
+        "⚠️ Couldn't answer that side question. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+      );
     }
   },
 );

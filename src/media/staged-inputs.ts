@@ -1,23 +1,41 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { compileFunction } from "node:vm";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { root as fsRoot, sanitizeUntrustedFileName, type Root } from "../infra/fs-safe.js";
 import type { MediaFact } from "./media-facts.js";
+import { formatExactMediaSize, formatMediaSize } from "./store.shared.js";
 
-/** Existing per-file allowance for staging task inputs. */
 export const STAGED_INPUT_MAX_BYTES = 50 * 1024 * 1024;
+
+export function formatRemoteStagingUnavailable(
+  fileName: string,
+  sizeBytes: number,
+  maxBytes: number,
+): string {
+  const name = truncateUtf16Safe(
+    fileName
+      .replace(/[\p{Cc}[\]]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+    256,
+  );
+  const unit = sizeBytes >= 1024 * 1024 ? 1024 * 1024 : sizeBytes >= 1024 ? 1024 : 1;
+  const looksEqual = Math.round((sizeBytes * 100) / unit) <= Math.round((maxBytes * 100) / unit);
+  const size = looksEqual ? `${sizeBytes} bytes` : formatMediaSize(sizeBytes);
+  const limit = looksEqual ? `${maxBytes} bytes` : formatExactMediaSize(maxBytes);
+  return `[media unavailable: ${name} (${size}) is larger than the ${limit} limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]`;
+}
 
 const STAGED_INPUT_DIRECTORY_PREFIX = "media/inbound/openclaw-staged-";
 export const STAGED_INPUT_GIT_PATHSPEC = `:(glob)${STAGED_INPUT_DIRECTORY_PREFIX}*/**`;
-const STAGED_INPUT_GITIGNORE =
+export const STAGED_INPUT_GITIGNORE =
   "# Raw task inputs remain private; copy outputs into the project to publish.\n*\n";
 
 const STAGED_INPUT_GITIGNORE_SHA256 = createHash("sha256")
   .update(STAGED_INPUT_GITIGNORE)
   .digest("hex");
 
-// Host and remote inventories execute this same source, independent of the
-// module loader's import rewriting and function-name helpers.
 export const STAGED_INPUT_PATHS_JS = String.raw`
 const STAGED_INPUT_DIRECTORY_PREFIX = ${JSON.stringify(STAGED_INPUT_DIRECTORY_PREFIX)};
 const STAGED_INPUT_GITIGNORE = ${JSON.stringify(STAGED_INPUT_GITIGNORE)};
@@ -72,7 +90,6 @@ export const {
   `${STAGED_INPUT_PATHS_JS}\nreturn { stagedInputPathDirectory, isStagedInputPath, stagedInputDirectoriesFromEntries };`,
 )();
 
-/** Capture-scoped, including negative results: never read the marker once per file. */
 export function createStagedInputPathMatcher(
   root: Root,
 ): (relativePath: string) => Promise<boolean> {
@@ -101,11 +118,9 @@ export function stagedInputDirectory(identity: string): string {
 }
 
 export function stagedInputFileName(name: string): string {
-  // A generic prefix keeps uploaded Git control filenames ordinary input files.
   return sanitizeUntrustedFileName(`input-${name}`, "input-attachment");
 }
 
-/** Maps producer-stamped upload handles to exact private paths for the current turn. */
 export function resolveStagedInputMediaPaths(
   media: readonly MediaFact[] | undefined,
 ): ReadonlyMap<string, string> {
@@ -132,7 +147,6 @@ export function resolveStagedInputMediaPaths(
       }
       const existing = paths.get(alias);
       if (existing && existing !== fact.path) {
-        // A duplicate alias has no authoritative target; input order must not select one.
         paths.delete(alias);
         ambiguous.add(alias);
       } else {
@@ -166,7 +180,6 @@ export async function ensureStagedInputDirectory(
     }
     return;
   }
-  // Never add an exclusion to an existing project directory or replace its files.
   signal?.throwIfAborted();
   await root.create(ignorePath, STAGED_INPUT_GITIGNORE, {
     mode: 0o600,

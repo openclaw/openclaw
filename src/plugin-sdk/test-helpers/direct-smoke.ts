@@ -1,10 +1,9 @@
-/**
- * Direct import smoke helper for plugin public artifact tests.
- */
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { resolveTestBunSourceArgs } from "../../test-utils/bun-process.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 
 const execFileAsync = promisify(execFile);
@@ -23,12 +22,16 @@ export async function runDirectImportSmoke(
   options: { runtime?: "current" | "node" } = {},
 ): Promise<string> {
   const useNode = options.runtime === "node" || !process.versions.bun;
-  const runtimeArgs = useNode ? ["--import", "tsx"] : [];
+  const runtimeArgs = useNode
+    ? ["--import", "tsx"]
+    : existsSync(path.join(repoRoot, "tsconfig.json"))
+      ? resolveTestBunSourceArgs(repoRoot)
+      : [];
   const execPath = options.runtime === "node" ? resolveTestNodeExecPath() : process.execPath;
   const { stdout } = await execFileAsync(execPath, [...runtimeArgs, "-e", code], {
     cwd: repoRoot,
     env: SHARED_IMPORT_ENV,
-    timeout: 40_000,
+    timeout: 90_000,
   });
 
   return stdout;

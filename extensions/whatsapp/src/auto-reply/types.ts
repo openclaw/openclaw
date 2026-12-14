@@ -1,4 +1,3 @@
-// Whatsapp type declarations define plugin contracts.
 import type {
   ChannelAccountSnapshot,
   ChannelRuntimeSurface,
@@ -22,6 +21,7 @@ export type WebInboundMsg = WebInboundMessage;
 export type WebChannelStatus = {
   running: boolean;
   connected: boolean;
+  authAgeMs?: number | null;
   reconnectAttempts: number;
   lastConnectedAt?: number | null;
   lastDisconnect?: {
@@ -31,6 +31,7 @@ export type WebChannelStatus = {
     loggedOut?: boolean;
   } | null;
   lastInboundAt?: number | null;
+  lastDirectDispatchAt?: number | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
   lastTransportActivityAt?: number | null;
@@ -52,8 +53,6 @@ export type WebMonitorTuning = {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   statusSink?: (status: WebChannelStatus) => void;
   channelRuntime?: ChannelRuntimeSurface;
-  /** WhatsApp account id. Default: "default". */
   accountId?: string;
-  /** Debounce window (ms) for batching rapid consecutive messages from the same sender. */
   debounceMs?: number;
 };

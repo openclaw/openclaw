@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Cheap guard for Docker E2E test boundaries.
-// Docker E2E must test packaged npm tarballs and package-installed images, not
-// the source checkout copied or mounted as the app under test.
 import fs from "node:fs";
 import path from "node:path";
 import packageJson from "../package.json" with { type: "json" };
@@ -16,8 +13,6 @@ import { resolveRepoRoot } from "./lib/repo-root.mjs";
 const ROOT_DIR = resolveRepoRoot(import.meta.url);
 const errors: string[] = [];
 const packageScripts = new Set(Object.keys(packageJson.scripts ?? {}));
-// These lanes prove package-installed surfaces against live auth, so they
-// intentionally need both live credentials and a package-backed image.
 const livePackageBackedLanes = new Set([
   "install-e2e-anthropic",
   "install-e2e-openai",
@@ -29,9 +24,8 @@ const livePackageBackedLanes = new Set([
   "openai-chat-tools",
   "openwebui",
 ]);
-// These lanes intentionally build a focused source-checkout image instead of
-// consuming the shared package E2E images.
 const sourceCheckoutImageLanes = new Set([
+  "container-image-upgrade",
   "docker-selected-plugins",
   "plugin-binding-command-escape",
 ]);

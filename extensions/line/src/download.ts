@@ -1,17 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
-import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithRuntimeDispatcherOrMockedGlobal } from "openclaw/plugin-sdk/runtime-fetch";
 
-interface DownloadResult {
-  path: string;
-  contentType?: string;
-  size: number;
-}
-
-// LINE prepares inbound media asynchronously. Poll the content endpoint itself
-// because the transcoding-status endpoint does not cover every media type.
 const CONTENT_READY_MAX_ATTEMPTS = 6;
 const CONTENT_READY_BASE_DELAY_MS = 500;
 const CONTENT_READY_MAX_DELAY_MS = 4000;
@@ -74,9 +65,7 @@ async function* lineResponseBodyChunks(
     if (!completed) {
       await reader.cancel(signal.aborted ? signal.reason : undefined).catch(() => undefined);
     }
-    try {
-      reader.releaseLock();
-    } catch {}
+    reader.releaseLock();
   }
 }
 
@@ -132,10 +121,6 @@ async function fetchLineContentWhenReady(
   );
 }
 
-// Retryable = a transient LINE content failure that a later attempt can resolve
-// (still-preparing 202, readiness-deadline abort, 408/429/5xx, network). The drain
-// retries the event when the download rejects before adoption; permanent failures
-// (missing/expired content, size limit, local persistence) fall through to degrade.
 export function isRetryableLineInboundMediaError(err: unknown): boolean {
   if (err instanceof RetryableLineMediaFetchError) {
     return true;
@@ -159,13 +144,12 @@ export async function downloadLineMedia(
   channelAccessToken: string,
   maxBytes = 10 * 1024 * 1024,
   options?: { originalFilename?: string; signal?: AbortSignal },
-): Promise<DownloadResult> {
+): Promise<Pick<Awaited<ReturnType<typeof saveMediaStream>>, "path" | "contentType">> {
   options?.signal?.throwIfAborted();
   const deadlineAbort = new AbortController();
   const signal = options?.signal
     ? AbortSignal.any([options.signal, deadlineAbort.signal])
     : deadlineAbort.signal;
-  // Header resolution does not finish the request; only EOF retires this deadline.
   const deadline = setTimeout(() => {
     deadlineAbort.abort(
       new RetryableLineMediaFetchError(
@@ -193,12 +177,10 @@ export async function downloadLineMedia(
       throw err;
     }
     options?.signal?.throwIfAborted();
-    logVerbose(`line: persisted media ${messageId} to ${saved.path} (${saved.size} bytes)`);
 
     return {
       path: saved.path,
       contentType: saved.contentType,
-      size: saved.size,
     };
   } finally {
     clearTimeout(deadline);

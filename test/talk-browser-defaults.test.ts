@@ -1,12 +1,19 @@
 // @vitest-environment node
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOpenAIRealtimeVoiceProvider } from "../extensions/openai/api.js";
+import { setRuntimeConfigSnapshot } from "../src/config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../src/config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { withLocalGatewayRequestScope } from "../src/gateway/local-request-context.js";
+import { bindSessionRowProjection } from "../src/gateway/session-row-projection-access.js";
+import { createSessionRowProjection } from "../src/gateway/session-row-projection.js";
+import { createTalkHandlerCaller } from "../src/gateway/talk/handlers/handler-invocation.test-support.js";
 import { talkHandlers } from "../src/gateway/talk/handlers/index.js";
 import { getPluginRuntimeGatewayRequestScope } from "../src/plugins/runtime/gateway-request-scope.js";
 import type { RealtimeVoiceProviderPlugin } from "../src/plugins/types.js";
+import { captureGatewayRootWorkReleaseObserver } from "../src/process/gateway-work-admission.js";
 import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 import type { GatewayBrowserClient } from "../ui/src/api/gateway.js";
 import { useRealtimeTalkMicrophoneFixture } from "../ui/src/pages/chat/talk/input.test-support.js";
@@ -17,23 +24,17 @@ const mocks = vi.hoisted(() => ({
   providers: [] as RealtimeVoiceProviderPlugin[],
   providerRequests: [] as Array<{ model?: string; tools?: unknown[] }>,
   createSession: vi.fn(),
+  findProvider: (id: string | undefined): RealtimeVoiceProviderPlugin | undefined =>
+    mocks.providers.find((provider) => provider.id === id || provider.aliases?.includes(id ?? "")),
 }));
 
-vi.mock("../src/talk/provider-registry.js", () => ({
+vi.mock("../src/talk/provider-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/talk/provider-registry.js")>()),
   canonicalizeRealtimeVoiceProviderId: (id: string | undefined) => {
     const normalized = id?.trim().toLowerCase();
-    return (
-      mocks.providers.find(
-        (provider) => provider.id === normalized || provider.aliases?.includes(normalized ?? ""),
-      )?.id ?? normalized
-    );
+    return mocks.findProvider(normalized)?.id ?? normalized;
   },
-  getRealtimeVoiceProvider: (id: string) =>
-    mocks.providers.find(
-      (provider) =>
-        provider.id === id.trim().toLowerCase() ||
-        provider.aliases?.includes(id.trim().toLowerCase()),
-    ),
+  getRealtimeVoiceProvider: (id: string) => mocks.findProvider(id.trim().toLowerCase()),
   listRealtimeVoiceProviders: () => mocks.providers,
 }));
 vi.mock("../src/tts/provider-registry.js", () => ({
@@ -60,33 +61,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   },
 }));
 vi.mock("../src/agents/realtime-bootstrap-context.js", () => ({
-  resolveRealtimeBootstrapContextInstructions: async () => undefined,
-}));
-vi.mock("../src/gateway/talk/client-agent-consult.js", () => ({
-  createTalkClientAgentConsultRunner: () => ({
-    runArgs: async () => ({ text: "Done" }),
-    runOwnedArgs: async () => ({ text: "Done" }),
-    runPrompt: async () => ({ text: "Done" }),
-    getToolAuthorityOverlay: () => undefined,
-  }),
-}));
-vi.mock("../src/gateway/talk/client-gateway-control.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/gateway/talk/client-gateway-control.js")>()),
-  createTalkClientGatewayControlOwner: () => ({
-    control: { bindBridge: () => undefined },
-    runAgentConsult: async () => ({ text: "Done" }),
-    assertOpen: () => undefined,
-    adoptProvider: async () => undefined,
-    activate: () => undefined,
-    close: async () => undefined,
-  }),
-}));
-vi.mock("../src/talk/client-voice-session.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/talk/client-voice-session.js")>()),
-  resolveClientVoiceAgentSessionId: () => undefined,
-  ensureClientVoiceAgentSessionEntry: async () => "test-agent-session",
-  createOrResumeClientVoiceSession: () => "test-voice-session",
-  closeStaleClientVoiceSessions: async () => 0,
+  resolveRealtimeVoiceAgentContextInstructions: async () => "Agent context.",
 }));
 vi.mock("../ui/src/pages/chat/talk/transport.runtime.js", () => ({
   createRealtimeTalkTransport: (): RealtimeTalkTransport => ({
@@ -96,6 +71,8 @@ vi.mock("../ui/src/pages/chat/talk/transport.runtime.js", () => ({
   }),
 }));
 
+const callTalkHandler = createTalkHandlerCaller(talkHandlers);
+
 useRealtimeTalkMicrophoneFixture();
 beforeEach(() => {
   mocks.providerRequests.length = 0;
@@ -104,60 +81,41 @@ beforeEach(() => {
 
 describe("OpenAI browser Talk catalog defaults", () => {
   it.each([
-    {
-      label: "unpinned browser",
-      model: undefined,
-      camera: false,
-      expected: "gpt-live-1",
-    },
-    { label: "explicit GA", model: "gpt-realtime-2.1", camera: true, expected: "gpt-realtime-2.1" },
-    { label: "explicit Live", model: "gpt-live-1", camera: false, expected: "gpt-live-1" },
-    {
-      label: "Live launch over configured GA",
-      model: "gpt-realtime-2.1",
-      launchModel: "gpt-live-1",
-      camera: false,
-      expected: "gpt-live-1",
-    },
-    {
-      label: "GA launch over configured Live",
-      model: "gpt-live-1",
-      launchModel: "gpt-realtime-2.1",
-      camera: true,
-      expected: "gpt-realtime-2.1",
-    },
-    {
-      label: "GA launch through a provider alias",
-      model: "gpt-live-1",
-      launchModel: "gpt-realtime-2.1",
-      launchProvider: " OPENAI-VOICE ",
-      camera: true,
-      expected: "gpt-realtime-2.1",
-    },
-    {
-      label: "audio-only browser",
-      model: undefined,
-      camera: false,
-      expected: "gpt-live-1",
-      audioOnly: true,
-    },
-  ])(
-    "preserves $label from discovery through session creation",
-    async ({ model, launchModel, launchProvider, camera, expected, audioOnly }) => {
+    ["unpinned browser", undefined, undefined, false, "gpt-live-1", false],
+    ["explicit GA", "gpt-realtime-2.1", undefined, true, "gpt-realtime-2.1", false],
+    [
+      "configured GA through a provider alias",
+      "gpt-realtime-2.1",
+      " OPENAI-VOICE ",
+      true,
+      "gpt-realtime-2.1",
+      false,
+    ],
+    ["audio-only browser", undefined, undefined, false, "gpt-live-1", true],
+  ] as const)(
+    "preserves %s from discovery through session creation",
+    async (_label, model, providerId, camera, expected, audioOnly) => {
       await withOpenClawTestState({ prefix: "talk-browser-defaults-" }, async (state) => {
         const cfg: OpenClawConfig = {
           agents: {
-            list: [{ id: "main", agentDir: state.agentDir(), workspace: state.workspaceDir }],
+            entries: { main: { agentDir: state.agentDir(), workspace: state.workspaceDir } },
           },
           talk: {
             agentId: "main",
             realtime: {
-              provider: "openai",
+              provider: providerId ?? "openai",
               ...(model ? { model } : {}),
               providers: { openai: { apiKey: "test-platform-key" } },
             },
           },
         };
+        await state.writeConfig(cfg);
+        setRuntimeConfigSnapshot(cfg);
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: "agent:main:main" },
+          { sessionId: "test-agent-session", updatedAt: 1, visibility: "shared" },
+        );
+        const projection = await createSessionRowProjection({ cfg });
         const provider = buildOpenAIRealtimeVoiceProvider({
           quicksilverBrowserSessionBroker: {
             capabilities: { handlesAgentConsult: true },
@@ -180,7 +138,13 @@ describe("OpenAI browser Talk catalog defaults", () => {
           {
             id: "other",
             label: "Other voice provider",
-            isConfigured: ({ providerConfig }) => providerConfig.model === model,
+            isConfigured: ({ providerConfig }) => {
+              expectDefined(
+                captureGatewayRootWorkReleaseObserver(),
+                "catalog refresh must own root work admission",
+              );
+              return providerConfig.model === model;
+            },
             createBridge: () => {
               throw new Error("unused");
             },
@@ -188,13 +152,6 @@ describe("OpenAI browser Talk catalog defaults", () => {
         ];
         const catalogs: TalkCatalogResult[] = [];
         const request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
-          if (method === "talk.client.close") {
-            return {} as T;
-          }
-          const handler = talkHandlers[method];
-          if (!handler) {
-            throw new Error(`Unexpected method ${method}`);
-          }
           if (method === "talk.client.create") {
             mocks.createSession(params);
           }
@@ -207,8 +164,9 @@ describe("OpenAI browser Talk catalog defaults", () => {
               if (!context) {
                 throw new Error("Local Gateway context was not installed");
               }
-              await handler({
-                req: { type: "req", id: method, method },
+              bindSessionRowProjection(context, () => projection);
+              context.getClientConnIds = () => new Set(["camera-defaults"]);
+              await callTalkHandler(method, {
                 params,
                 client: {
                   connId: "camera-defaults",
@@ -224,7 +182,6 @@ describe("OpenAI browser Talk catalog defaults", () => {
                     scopes: ["operator.admin"],
                   },
                 },
-                isWebchatConnect: () => false,
                 respond: (ok, value, error) => {
                   if (!ok) {
                     failure = error?.message ?? "Talk request failed";
@@ -232,16 +189,6 @@ describe("OpenAI browser Talk catalog defaults", () => {
                   payload = value;
                 },
                 context,
-                sessionMutationAuthorization: {
-                  talkSessionTarget: {
-                    agentId: "main",
-                    sessionKey: "agent:main:main",
-                    canonicalKey: "agent:main:main",
-                    storePath: state.sessionsDir(),
-                  },
-                  assertCurrent: () => undefined,
-                  assertTargetCurrent: () => undefined,
-                },
               });
             },
           );
@@ -258,13 +205,11 @@ describe("OpenAI browser Talk catalog defaults", () => {
           { request } as GatewayBrowserClient,
           "agent:main:main",
           audioOnly ? {} : { onVideoCapability },
-          launchModel ? { provider: launchProvider ?? "openai", model: launchModel } : {},
         );
         try {
           await session.start();
           expect(mocks.createSession).toHaveBeenCalledWith({
             sessionKey: "agent:main:main",
-            ...(launchModel ? { provider: launchProvider ?? "openai", model: launchModel } : {}),
             capabilities: camera
               ? ["voice-transcript", "voice-selection", "camera-frame"]
               : ["voice-transcript", "voice-selection"],
@@ -283,7 +228,11 @@ describe("OpenAI browser Talk catalog defaults", () => {
             );
           }
         } finally {
-          void session.stop();
+          try {
+            await session.stop();
+          } finally {
+            projection.dispose();
+          }
         }
       });
     },

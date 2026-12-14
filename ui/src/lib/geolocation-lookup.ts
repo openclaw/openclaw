@@ -1,11 +1,12 @@
-import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import {
   fetchGatewayContextResource,
   readAvatarGatewayContext,
   registerAvatarGatewayReset,
 } from "./identity-avatar-context.ts";
 
-/** Coarse placement for one address, plus the credit its data license requires. */
 export type ClientGeolocation = {
   city?: string;
   region?: string;
@@ -13,7 +14,6 @@ export type ClientGeolocation = {
   attribution?: { text: string; url: string };
 };
 
-// An unavailable database is retryable; an address it cannot place is a final miss.
 type ClientGeolocationResult =
   | { status: "located"; location: ClientGeolocation }
   | { status: "absent" }
@@ -24,7 +24,6 @@ const LOOKUP_CACHE_MAX_ENTRIES = 256;
 
 const lookupCache = new Map<string, Promise<ClientGeolocationResult>>();
 
-// Gateway switches must not reuse placements from the previous credential context.
 registerAvatarGatewayReset(() => lookupCache.clear());
 
 function readLocation(payload: unknown): ClientGeolocationResult {
@@ -32,13 +31,12 @@ function readLocation(payload: unknown): ClientGeolocationResult {
   if (record?.found !== true) {
     return { status: "absent" };
   }
-  const text = (value: string | undefined) => (value?.trim() ? value : undefined);
   const attribution = asOptionalRecord(record.attribution);
-  const attributionText = text(readStringField(attribution, "text"));
-  const attributionUrl = text(readStringField(attribution, "url"));
-  const city = text(readStringField(record, "city"));
-  const region = text(readStringField(record, "region"));
-  const country = text(readStringField(record, "country"));
+  const attributionText = readNonBlankString(attribution?.text);
+  const attributionUrl = readNonBlankString(attribution?.url);
+  const city = readNonBlankString(record.city);
+  const region = readNonBlankString(record.region);
+  const country = readNonBlankString(record.country);
   const location: ClientGeolocation = {
     ...(city ? { city } : {}),
     ...(region ? { region } : {}),
@@ -57,37 +55,24 @@ async function requestGeolocation(ip: string): Promise<ClientGeolocationResult> 
       `${origin ?? ""}/plugins/geolocation/lookup?ip=${encodeURIComponent(ip)}`,
       LOOKUP_TIMEOUT_MS,
     );
-    // Only a 200 is a real answer. 503 means the database is still downloading
-    // or missing, which the caller may retry.
     return response.ok ? readLocation(await response.json()) : { status: "unavailable" };
   } catch {
     return { status: "unavailable" };
   }
 }
 
-/**
- * Resolves one address through the geolocation plugin. Definitive answers are
- * cached; unavailable ones are not, so a later attempt can still succeed once
- * the database is ready.
- */
 export function lookupClientGeolocation(ip: string): Promise<ClientGeolocationResult> {
   const cached = lookupCache.get(ip);
   if (cached) {
     return cached;
   }
   const pending = requestGeolocation(ip).then((result) => {
-    // An old context's aborted lookup must not evict its replacement.
     if (result.status === "unavailable" && lookupCache.get(ip) === pending) {
       lookupCache.delete(ip);
     }
     return result;
   });
-  if (lookupCache.size >= LOOKUP_CACHE_MAX_ENTRIES) {
-    const oldest = lookupCache.keys().next();
-    if (!oldest.done) {
-      lookupCache.delete(oldest.value);
-    }
-  }
+  pruneMapToMaxSize(lookupCache, LOOKUP_CACHE_MAX_ENTRIES - 1);
   lookupCache.set(ip, pending);
   return pending;
 }

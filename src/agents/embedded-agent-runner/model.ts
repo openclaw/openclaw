@@ -1,40 +1,37 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
+import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { providerOwnsDynamicModelPreparation } from "../../plugins/provider-runtime.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { resolveDefaultAgentDir } from "../agent-scope.js";
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
+import { assertModelSupportsChat } from "../failover/error.js";
 import { resolveLegacyInheritedAuthDir } from "../legacy-inherited-auth-dir.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { resolveModelWorkspaceDir } from "../model-discovery-context.js";
 import { modelKey, type ModelRef } from "../model-ref-shared.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../model-selection.js";
 import { buildSuppressedBuiltInModelError } from "../model-suppression.js";
+import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import {
   getPreparedModelRuntimeSnapshot,
   loadPreparedModelRuntimeSnapshot,
   type PreparedModelRuntimeSnapshot,
 } from "../prepared-model-runtime.js";
-import { AuthStorage } from "../sessions/auth-storage.js";
-import { ModelRegistry } from "../sessions/model-registry.js";
+import { AuthStorage } from "../sessions/auth-storage.core.js";
+import { ModelRegistry } from "../sessions/model-registry.core.js";
 import { mergeModelMediaInput } from "./model.compat.js";
-import { buildConfiguredFallbackModel } from "./model.configured-fallback.js";
+import { resolveConfiguredProviderConfig } from "./model.configured-overrides.js";
+import { type ProviderRuntimeHooks, resolveRuntimeHooks } from "./model.provider-hooks.js";
 import {
-  applyConfiguredProviderOverrides,
-  resolveConfiguredProviderConfig,
-  type StaticCatalogFallbackModel,
-} from "./model.configured-overrides.js";
-import {
-  normalizeResolvedModel,
-  type ProviderRuntimeHooks,
-  resolveRuntimeHooks,
-} from "./model.provider-hooks.js";
-import {
+  normalizeConfiguredProviderModel,
   normalizeProviderModelRef,
   resolveDynamicModelAuthProfile,
   resolveExplicitModelWithRegistry,
   resolveModelWithPreparedRegistry,
   resolveRuntimePreferredSuppressedModel,
+  isCatalogDerivedRuntimeRow,
   shouldCompareProviderRuntimeResolvedModel,
 } from "./model.registry-resolution.js";
 import {
@@ -42,9 +39,7 @@ import {
   resolveBundledStaticCatalogModel,
 } from "./model.static-catalog.js";
 
-export { resolveModelWithRegistry } from "./model.registry-resolution.js";
-
-type CommonModelResolutionOptions = {
+type AsyncModelResolutionOptions = {
   assertCurrent?: () => void;
   authStorage?: AuthStorage;
   modelRegistry?: ModelRegistry;
@@ -55,54 +50,38 @@ type CommonModelResolutionOptions = {
   authProfileId?: string;
   authProfileMode?: AuthProfileCredential["type"] | "aws-sdk";
   preferredProfile?: string;
-};
-
-type AsyncModelResolutionOptions = CommonModelResolutionOptions & {
   abortSignal?: AbortSignal;
-  /** Selected executable IDs must not pass through input aliases again. */
   modelIdSource?: "input" | "selected";
   allowBundledStaticCatalogFallback?: boolean;
-  /** Only harness-owned execution may replace configured transport with catalog defaults. */
   preferBundledStaticCatalogTransport?: boolean;
   agentRuntimeId?: string;
   skipAgentDiscovery?: boolean;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-  /** Resolve local provider facts without starting asynchronous catalog discovery. */
+  selectedModelStores?: boolean;
   deferProviderDynamicModelPreparation?: boolean;
 };
 
-/** Creates isolated model/auth stores for harnesses that own model discovery themselves. */
+async function withResolvedPricing(
+  model: Model,
+  cfg: OpenClawConfig | undefined,
+  agentDir: string,
+) {
+  const cost = await resolveModelCostConfig({
+    provider: model.provider,
+    model: model.id,
+    config: cfg,
+    agentDir,
+    runtimeCost: model.cost,
+  });
+  return cost && cost !== model.cost ? { ...model, cost } : model;
+}
+
 export function createEmptyAgentDiscoveryStores(): {
   authStorage: AuthStorage;
   modelRegistry: ModelRegistry;
 } {
   const authStorage = AuthStorage.inMemory({});
   return { authStorage, modelRegistry: ModelRegistry.inMemory(authStorage) };
-}
-
-function resolvePreparedAgentSnapshot(
-  resolvedAgentDir: string,
-  cfg: OpenClawConfig | undefined,
-  explicitWorkspaceDir: string | undefined,
-  derivedWorkspaceDir: string | undefined,
-  agentId: string | undefined,
-): ReturnType<typeof getPreparedModelRuntimeSnapshot> {
-  const base = {
-    ...(agentId ? { agentId } : {}),
-    agentDir: resolvedAgentDir,
-    config: cfg ?? {},
-    inheritedAuthDir: resolveLegacyInheritedAuthDir(cfg ?? {}),
-  };
-  const published = getPreparedModelRuntimeSnapshot({
-    ...base,
-    ...(explicitWorkspaceDir ? { workspaceDir: explicitWorkspaceDir } : {}),
-  });
-  if (published || explicitWorkspaceDir || !derivedWorkspaceDir) {
-    return published;
-  }
-  // Standalone runs publish an exact workspace owner. Gateway owners may instead carry an
-  // authoritative launch workspace, which the workspace-free lookup above resolves by agent.
-  return getPreparedModelRuntimeSnapshot({ ...base, workspaceDir: derivedWorkspaceDir });
 }
 
 type ModelResolution = {
@@ -113,7 +92,6 @@ type ModelResolution = {
   | {
       model?: undefined;
       error: string;
-      /** Local preparation exhausted its facts without invoking the provider's async model owner. */
       deferred?: "provider-dynamic-model";
     }
 );
@@ -132,33 +110,33 @@ export async function resolveModelAsync(
     options?.workspaceDir,
     options?.agentId,
   );
-  const explicitPreparedRuntime = options?.preparedModelRuntime;
-  const needsPreparedSnapshot =
-    !explicitPreparedRuntime &&
+  let preparedModelRuntime = options?.preparedModelRuntime;
+  if (
+    !preparedModelRuntime &&
     !options?.skipAgentDiscovery &&
-    (!options?.authStorage || !options?.modelRegistry);
-  const publishedSnapshot = needsPreparedSnapshot
-    ? resolvePreparedAgentSnapshot(
-        resolvedAgentDir,
-        cfg,
-        options?.workspaceDir,
-        derivedWorkspaceDir,
-        options?.agentId,
-      )
-    : undefined;
-  const preparedSnapshot =
-    publishedSnapshot ??
-    (needsPreparedSnapshot
-      ? await loadPreparedModelRuntimeSnapshot({
-          ...(options?.agentId ? { agentId: options.agentId } : {}),
-          agentDir: resolvedAgentDir,
-          config: cfg ?? {},
-          inheritedAuthDir: resolveLegacyInheritedAuthDir(cfg ?? {}),
-          ...(derivedWorkspaceDir ? { workspaceDir: derivedWorkspaceDir } : {}),
-        })
-      : undefined);
-  // Route-projected cfg owns transport/auth; the snapshot contributes generation facts only.
-  const preparedModelRuntime = explicitPreparedRuntime ?? preparedSnapshot;
+    (!options?.authStorage || !options?.modelRegistry)
+  ) {
+    const snapshotParams = {
+      ...(options?.agentId ? { agentId: options.agentId } : {}),
+      agentDir: resolvedAgentDir,
+      config: cfg ?? {},
+      inheritedAuthDir: resolveLegacyInheritedAuthDir(cfg ?? {}),
+    };
+    preparedModelRuntime = getPreparedModelRuntimeSnapshot({
+      ...snapshotParams,
+      ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
+    });
+    if (!preparedModelRuntime && !options?.workspaceDir && derivedWorkspaceDir) {
+      preparedModelRuntime = getPreparedModelRuntimeSnapshot({
+        ...snapshotParams,
+        workspaceDir: derivedWorkspaceDir,
+      });
+    }
+    preparedModelRuntime ??= await loadPreparedModelRuntimeSnapshot({
+      ...snapshotParams,
+      ...(derivedWorkspaceDir ? { workspaceDir: derivedWorkspaceDir } : {}),
+    });
+  }
   const resolve = async () => {
     options?.assertCurrent?.();
     const workspaceDir =
@@ -173,15 +151,30 @@ export async function resolveModelAsync(
     const logicalRef = { provider: normalizedRef.provider, model: normalizedRef.model };
     let { authStorage, modelRegistry } = options ?? {};
     if (!authStorage || !modelRegistry) {
-      const stores = preparedModelRuntime?.createStores() ?? createEmptyAgentDiscoveryStores();
+      const stores =
+        preparedModelRuntime?.createStores(
+          undefined,
+          options?.selectedModelStores
+            ? { provider: normalizedRef.provider, modelId: normalizedRef.model }
+            : undefined,
+        ) ?? createEmptyAgentDiscoveryStores();
       authStorage ??= stores.authStorage;
       modelRegistry ??= options?.authStorage
         ? stores.modelRegistry.fork(authStorage)
         : stores.modelRegistry;
     }
+    const matchesSelectedModel = (entry: { provider: string; id: string }) =>
+      entry.provider === normalizedRef.provider && entry.id === normalizedRef.model;
+    const declared = preparedModelRuntime?.modelCatalog.entries.find(matchesSelectedModel);
+    const captured =
+      preparedModelRuntime &&
+      readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime)?.entries.find(
+        (entry) => matchesSelectedModel(entry) && modelTransportRoutesMatch(entry, declared ?? {}),
+      );
+    assertModelSupportsChat(captured?.inference?.chat ?? declared?.inference?.chat, normalizedRef);
     const runtimeHooks = resolveRuntimeHooks(options);
     let staticCatalogResolved = false;
-    let staticCatalogModel: StaticCatalogFallbackModel | undefined;
+    let staticCatalogModel: ProviderRuntimeModel | undefined;
     const getManifestStaticCatalogModel = () => {
       if (!staticCatalogResolved) {
         staticCatalogResolved = true;
@@ -203,58 +196,52 @@ export async function resolveModelAsync(
       }
       return staticCatalogModel;
     };
-    const explicitModel = resolveExplicitModelWithRegistry({
+    const registryParams = {
+      abortSignal: options?.abortSignal,
+      assertCurrent: options?.assertCurrent,
       provider: normalizedRef.provider,
       modelId: normalizedRef.model,
       modelRegistry,
       cfg,
       agentDir: resolvedAgentDir,
+      ...(options?.agentRuntimeId ? { agentRuntimeId: options.agentRuntimeId } : {}),
       manifestAlias: normalizedRef.manifestAlias,
       workspaceDir,
+      authProfileId: options?.authProfileId,
+      authProfileMode: options?.authProfileMode,
+      preferredProfile: options?.preferredProfile,
       runtimeHooks,
-      // Inline rows carry configured transport and headers; only their captured config can reuse them.
+      getStaticCatalogModel: getManifestStaticCatalogModel,
+    };
+    const explicitModel = resolveExplicitModelWithRegistry({
+      ...registryParams,
       preparedInlineProviderModels:
         cfg === preparedModelRuntime?.config
           ? preparedModelRuntime?.inlineProviderModels
           : undefined,
-      getStaticCatalogModel: getManifestStaticCatalogModel,
     });
     if (explicitModel && explicitModel.kind !== "resolved") {
       const suppressedRuntimeModel =
         explicitModel.kind === "suppressed"
-          ? await resolveRuntimePreferredSuppressedModel({
-              abortSignal: options?.abortSignal,
-              assertCurrent: options?.assertCurrent,
-              provider: normalizedRef.provider,
-              modelId: normalizedRef.model,
-              modelRegistry,
-              cfg,
-              agentDir: resolvedAgentDir,
-              ...(options?.agentRuntimeId ? { agentRuntimeId: options.agentRuntimeId } : {}),
-              manifestAlias: normalizedRef.manifestAlias,
-              workspaceDir,
-              authProfileId: options?.authProfileId,
-              authProfileMode: options?.authProfileMode,
-              preferredProfile: options?.preferredProfile,
-              runtimeHooks,
-              getStaticCatalogModel: getManifestStaticCatalogModel,
-            })
+          ? await resolveRuntimePreferredSuppressedModel(registryParams)
           : undefined;
       options?.assertCurrent?.();
       if (suppressedRuntimeModel) {
-        return { model: suppressedRuntimeModel, logicalRef, authStorage, modelRegistry };
+        const pricedModel = await withResolvedPricing(
+          suppressedRuntimeModel,
+          cfg,
+          resolvedAgentDir,
+        );
+        options?.assertCurrent?.();
+        return {
+          model: pricedModel,
+          logicalRef,
+          authStorage,
+          modelRegistry,
+        };
       }
       return {
-        error:
-          explicitModel.error ??
-          buildUnknownModelError({
-            provider: normalizedRef.provider,
-            modelId: normalizedRef.model,
-            cfg,
-            agentDir: resolvedAgentDir,
-            workspaceDir,
-            runtimeHooks,
-          }),
+        error: explicitModel.error ?? buildUnknownModelError(registryParams),
         authStorage,
         modelRegistry,
       };
@@ -283,43 +270,18 @@ export async function resolveModelAsync(
       if (!catalogModel) {
         return undefined;
       }
-      const overriddenStaticCatalogModel = applyConfiguredProviderOverrides({
-        provider: normalizedRef.provider,
+      return normalizeConfiguredProviderModel({
+        ...registryParams,
         discoveredModel: catalogModel,
         providerConfig,
-        modelId: normalizedRef.model,
-        cfg,
-        manifestAlias: normalizedRef.manifestAlias,
         providerMetadataOwners: preparedMetadataSnapshot?.owners,
-        runtimeHooks,
-        workspaceDir,
         preferDiscoveredModelMetadata: true,
         preferDiscoveredTransport: options?.preferBundledStaticCatalogTransport,
         staticCatalogModel: catalogModel,
       });
-      if (!overriddenStaticCatalogModel) {
-        return undefined;
-      }
-      return normalizeResolvedModel({
-        provider: normalizedRef.provider,
-        cfg,
-        agentDir: resolvedAgentDir,
-        workspaceDir,
-        model: overriddenStaticCatalogModel,
-        runtimeHooks,
-      });
     };
     const resolveDynamicAttempt = async () => {
-      const authProfile = await resolveDynamicModelAuthProfile({
-        abortSignal: options?.abortSignal,
-        provider: normalizedRef.provider,
-        modelId: normalizedRef.model,
-        cfg,
-        agentDir: resolvedAgentDir,
-        authProfileId: options?.authProfileId,
-        authProfileMode: options?.authProfileMode,
-        preferredProfile: options?.preferredProfile,
-      });
+      const authProfile = await resolveDynamicModelAuthProfile(registryParams);
       options?.assertCurrent?.();
       const preparedDynamicModel = options?.deferProviderDynamicModelPreparation
         ? undefined
@@ -341,34 +303,15 @@ export async function resolveModelAsync(
           });
       options?.assertCurrent?.();
       return resolveModelWithPreparedRegistry({
-        abortSignal: options?.abortSignal,
-        assertCurrent: options?.assertCurrent,
-        provider: normalizedRef.provider,
-        modelId: normalizedRef.model,
-        modelRegistry,
-        cfg,
-        agentDir: resolvedAgentDir,
-        ...(options?.agentRuntimeId ? { agentRuntimeId: options.agentRuntimeId } : {}),
-        manifestAlias: normalizedRef.manifestAlias,
-        workspaceDir,
-        authProfileId: options?.authProfileId,
-        authProfileMode: options?.authProfileMode,
-        preferredProfile: options?.preferredProfile,
-        runtimeHooks,
+        ...registryParams,
         preparedAuthProfile: authProfile,
         ...(preparedDynamicModel ? { preparedDynamicModel } : {}),
-        getStaticCatalogModel: getManifestStaticCatalogModel,
         ...(options?.allowBundledStaticCatalogFallback ? { skipConfiguredFallback: true } : {}),
       });
     };
-    const providerRuntimeMetadataShouldWin = shouldCompareProviderRuntimeResolvedModel({
-      provider: normalizedRef.provider,
-      modelId: normalizedRef.model,
-      cfg,
-      agentDir: resolvedAgentDir,
-      workspaceDir,
-      runtimeHooks,
-    });
+    const providerRuntimeMetadataShouldWin =
+      shouldCompareProviderRuntimeResolvedModel(registryParams) ||
+      (explicitModel?.kind === "resolved" && isCatalogDerivedRuntimeRow(explicitModel.model));
     let model =
       explicitModel?.kind === "resolved" && !providerRuntimeMetadataShouldWin
         ? explicitModel.model
@@ -378,18 +321,9 @@ export async function resolveModelAsync(
     if (!model && !explicitModel && options?.allowBundledStaticCatalogFallback) {
       model = await resolveStaticCatalogFallbackModel();
       options?.assertCurrent?.();
-    }
-    if (!model && !explicitModel && options?.allowBundledStaticCatalogFallback) {
-      model = buildConfiguredFallbackModel({
-        provider: normalizedRef.provider,
-        modelId: normalizedRef.model,
-        cfg,
-        agentDir: resolvedAgentDir,
-        manifestAlias: normalizedRef.manifestAlias,
+      model ??= normalizeConfiguredProviderModel({
+        ...registryParams,
         providerMetadataOwners: preparedMetadataSnapshot?.owners,
-        workspaceDir,
-        runtimeHooks,
-        getStaticCatalogModel: getManifestStaticCatalogModel,
       });
     }
     if (model && options?.allowBundledStaticCatalogFallback) {
@@ -402,17 +336,17 @@ export async function resolveModelAsync(
       }
     }
     if (model) {
-      return { model, logicalRef, authStorage, modelRegistry };
+      const pricedModel = await withResolvedPricing(model, cfg, resolvedAgentDir);
+      options?.assertCurrent?.();
+      return {
+        model: pricedModel,
+        logicalRef,
+        authStorage,
+        modelRegistry,
+      };
     }
     return {
-      error: buildUnknownModelError({
-        provider: normalizedRef.provider,
-        modelId: normalizedRef.model,
-        cfg,
-        agentDir: resolvedAgentDir,
-        workspaceDir,
-        runtimeHooks,
-      }),
+      error: buildUnknownModelError(registryParams),
       ...(options?.deferProviderDynamicModelPreparation &&
       providerOwnsDynamicModelPreparation({
         provider: normalizedRef.provider,
@@ -430,16 +364,6 @@ export async function resolveModelAsync(
     : await resolve();
 }
 
-/**
- * Build a more helpful error when the model is not found.
- *
- * Some provider plugins only become available after setup/auth has registered
- * them. When users point `agents.defaults.model.primary` at one of those
- * providers before setup, the raw `Unknown model` error is too vague. Provider
- * plugins can append a targeted recovery hint here.
- *
- * See: https://github.com/openclaw/openclaw/issues/17328
- */
 function buildUnknownModelError(params: {
   provider: string;
   modelId: string;
@@ -458,29 +382,22 @@ function buildUnknownModelError(params: {
     return suppressed;
   }
   const base = `Unknown model: ${params.provider}/${params.modelId}`;
-  const registrationHint = buildMissingProviderModelRegistrationHint({
-    provider: params.provider,
-    modelId: params.modelId,
-    cfg: params.cfg,
-  });
-  if (registrationHint) {
-    return `${base}. ${registrationHint}`;
-  }
   const runtimeHooks = params.runtimeHooks ?? resolveRuntimeHooks();
-  const hint = runtimeHooks.buildProviderUnknownModelHintWithPlugin({
-    provider: params.provider,
-    config: params.cfg,
-    workspaceDir: params.workspaceDir,
-    env: process.env,
-    context: {
+  const hint =
+    runtimeHooks.buildProviderUnknownModelHintWithPlugin({
+      provider: params.provider,
       config: params.cfg,
-      agentDir: params.agentDir,
       workspaceDir: params.workspaceDir,
       env: process.env,
-      provider: params.provider,
-      modelId: params.modelId,
-    },
-  });
+      context: {
+        config: params.cfg,
+        agentDir: params.agentDir,
+        workspaceDir: params.workspaceDir,
+        env: process.env,
+        provider: params.provider,
+        modelId: params.modelId,
+      },
+    }) ?? buildMissingProviderModelRegistrationHint(params);
   return hint
     ? `${base}. ${hint}`
     : `${base}. Run \`openclaw models list --refresh --provider ${params.provider}\` to inspect this provider's model choices, then retry with a model supported by your account.`;
@@ -491,9 +408,6 @@ function buildMissingProviderModelRegistrationHint(params: {
   modelId: string;
   cfg?: OpenClawConfig;
 }): string | undefined {
-  // Legacy openai-codex refs can come from model selections, provider config,
-  // or persisted routes. All of them should be repaired by doctor rather than
-  // turned into a new models.providers[] registration.
   if (normalizeProviderId(params.provider) === "openai-codex") {
     return `"openai-codex" is a legacy provider ID. Run \`openclaw doctor --fix\` to migrate legacy model and provider config to the current OpenAI format. If the provider has no authenticated profile, run \`openclaw models status\` to check provider auth and re-authenticate if needed. See https://docs.openclaw.ai/concepts/model-providers.`;
   }
@@ -507,13 +421,6 @@ function buildMissingProviderModelRegistrationHint(params: {
   if (!configuredEntry) {
     return undefined;
   }
-  // Models bound to an agent runtime (e.g. "codex") draw their catalog from that
-  // runtime and its linked account, not from models.providers[].models[].
-  // Advising a models.providers[] registration here is actively misleading: it
-  // makes resolution "succeed" only for the request to be rejected later by the
-  // runtime/provider (e.g. OpenAI returns 400 "model is not supported when using
-  // Codex with a ChatGPT account" once a deprecated model id is no longer
-  // offered). Point the user at the runtime's live catalog instead.
   const agentRuntimeId = configuredEntry.agentRuntime?.id;
   if (agentRuntimeId) {
     return `Found agents.defaults.models["${agentModelKey}"] bound to the "${agentRuntimeId}" agent runtime. Models served by an agent runtime come from that runtime and its linked account, not from models.providers["${params.provider}"].models[] — registering it there will not make it usable. Confirm "${params.modelId}" is still offered by the "${agentRuntimeId}" runtime and switch agents.defaults.model.primary to a currently available model (run \`openclaw models list --refresh --provider ${params.provider}\` to list them). See https://docs.openclaw.ai/concepts/model-providers.`;
@@ -521,16 +428,8 @@ function buildMissingProviderModelRegistrationHint(params: {
   const providerConfig = findNormalizedProviderValue(
     params.cfg?.models?.providers,
     params.provider,
-  ) as { models?: unknown } | undefined;
-  const providerModels = Array.isArray(providerConfig?.models) ? providerConfig.models : [];
-  const hasProviderModel = providerModels.some((entry) => {
-    if (!entry || typeof entry !== "object" || !("id" in entry)) {
-      return false;
-    }
-    const id = (entry as { id?: unknown }).id;
-    return typeof id === "string" && id === params.modelId;
-  });
-  if (hasProviderModel) {
+  );
+  if (providerConfig?.models?.some((entry) => entry.id === params.modelId)) {
     return undefined;
   }
   return `Found agents.defaults.models["${agentModelKey}"], but no matching models.providers["${params.provider}"].models[] entry. Add { "id": "${params.modelId}", "name": "${params.modelId}" } to models.providers["${params.provider}"].models[] to register this provider model. For custom or proxy providers, also set api and baseUrl so requests route to the intended endpoint. See https://docs.openclaw.ai/concepts/model-providers.`;

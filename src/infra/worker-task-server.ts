@@ -1,231 +1,237 @@
-import { parentPort, type MessagePort, type Transferable } from "node:worker_threads";
-import { createDeferredCore, type Deferred } from "../shared/deferred.js";
-import { cancelWorkerIdleGc, scheduleWorkerIdleGc } from "./worker-idle-gc.js";
+import "../shared/detached-async-context.js";
+import { MessagePort, type Transferable } from "node:worker_threads";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  createWorkerTaskControl,
-  observeWorkerTaskCancellation,
-  withWorkerTaskNativeSectionScope,
-  type WorkerTaskControl,
-} from "./worker-task-native-sections.js";
+  serveOwnedWorkerTasks as serveRuntimeWorkerTasks,
+  type WorkerTaskHandler,
+  type SynchronousWorkerTaskHandler,
+} from "@openclaw/worker-runtime/worker";
+import { scheduleOpenClawCompileCacheFlush } from "../../node-compile-cache.mjs";
+import { loggingState } from "../logging/state.js";
+import {
+  applyAgentDatabaseReaderRequest,
+  decodeAgentDatabaseReaderRequest,
+  installDeletedAgentDatabaseFences,
+} from "./agent-database-readers.js";
+import { withDatabaseEngineSelection } from "./database-engine/context.js";
+import type { DiagnosticWorkerRetainedData } from "./diagnostic-process-types.js";
+import { bindPostgresPool, postgresPoolWorkerFailure } from "./postgres-sync/pool-state.js";
+import {
+  isSharedWorkerHostIsolate,
+  runInHostedWorkerEndpoint,
+  type HostedWorkerEndpoint,
+  type HostedWorkerStart,
+} from "./shared-worker-host-endpoint.js";
+import { withSqliteDatabaseAdmissionExchange } from "./sqlite-database-admission-context.js";
+import {
+  bindSqliteDatabaseAdmissionUpstream,
+  exchangeSqliteDatabaseAdmissions,
+  withSqliteDatabaseAdmissionWait,
+} from "./sqlite-worker-database-admission-relay.js";
+import { cancelWorkerIdleGc, scheduleWorkerIdleGc } from "./worker-idle-gc.js";
+import { serveWorkerMemorySamples } from "./worker-memory.js";
+import { WORKER_TASK_PORT_MESSAGE, type WorkerTaskContext } from "./worker-task-transport.js";
 
-type WorkerChannelResponse = { input: unknown; consumed: () => void };
-type WorkerConversation = {
-  taskId: number;
-  responseId: number;
-  pending?: Deferred<WorkerChannelResponse>;
-  assertCurrent: () => void;
-  cancelPending: (error: unknown) => void;
-};
+export type { WorkerTaskChannel } from "@openclaw/worker-runtime/worker";
 
-/** A conversation never outlives the pool task or crosses worker generations. */
-export type WorkerTaskChannel = {
-  consumeInput: () => void;
-  request: (
-    value: unknown,
-    transferList?: readonly Transferable[],
-  ) => Promise<{ input: unknown; consumed: () => void }>;
-};
-
-/** Pool dispatch is serial per worker; handlers finish cleanup before returning their result. */
-export function serveWorkerTasks<Output>(
-  handler: (
-    input: unknown,
-    channel: WorkerTaskChannel | undefined,
-    control: WorkerTaskControl,
-  ) => Output | Promise<Output>,
-  options: { transferList?: (value: Output) => Transferable[] } = {},
-): void {
-  serveOwnedWorkerTasks(handler, options);
-}
-
-/** Internal native owners additionally acknowledge resource cleanup between tasks. */
-export function serveOwnedWorkerTasks<Output>(
-  handler: (
-    input: unknown,
-    channel: WorkerTaskChannel | undefined,
-    control: WorkerTaskControl,
-  ) => Output | Promise<Output>,
+export function serveWorkerTasks<Output, Input = unknown>(
+  handler: WorkerTaskHandler<Output, Input> | SynchronousWorkerTaskHandler<Output, Input>,
   options: {
     transferList?: (value: Output) => Transferable[];
-    closeResource?: (key?: string) => void;
+    retireOnError?: boolean;
+    idleGc?: false;
+    retainedData?: () => readonly DiagnosticWorkerRetainedData[];
   } = {},
-): void {
-  const port = parentPort;
-  if (!port) {
-    return;
+): HostedWorkerStart {
+  return serveOwnedWorkerTasks(handler, options);
+}
+
+type OwnedWorkerTaskServerOptions<Output> = {
+  transferList?: (value: Output) => Transferable[];
+  closeResource?: (key?: string) => void | Promise<void>;
+  encodeResourceError?: (error: unknown) => unknown;
+  retireOnError?: boolean;
+  idleGc?: false;
+  retainedData?: () => readonly DiagnosticWorkerRetainedData[];
+  releaseRetainedResources?: () => void | Promise<void>;
+};
+
+export function serveOwnedWorkerTasks<Output, Input = unknown>(
+  handler: WorkerTaskHandler<Output, Input> | SynchronousWorkerTaskHandler<Output, Input>,
+  options: OwnedWorkerTaskServerOptions<Output> = {},
+): HostedWorkerStart {
+  const start: HostedWorkerStart = (endpoint) => serve(handler, options, endpoint);
+  if (!isSharedWorkerHostIsolate()) {
+    serve(handler, options);
   }
-  let active: WorkerConversation | undefined;
-  let execution = Promise.resolve();
-  let resourceClosures = Promise.resolve();
-  let cancelledResponse: { taskId: number; responseId: number } | undefined;
-  port.on(
-    "message",
-    (message: {
-      input: unknown;
-      taskId: number;
-      interactive?: boolean;
-      responseId?: number;
-      nativeSections: SharedArrayBuffer;
-      closeResource?: true;
-      key?: string;
-      resourcePort?: MessagePort;
-    }) => {
-      cancelWorkerIdleGc();
-      if (message.closeResource && message.resourcePort) {
-        const receipt = message.resourcePort;
-        const precedingExecution = execution;
-        resourceClosures = resourceClosures
-          .then(() => precedingExecution)
-          .then(() => {
-            if (!options.closeResource) {
-              throw new Error("Worker does not own retained resources");
-            }
-            options.closeResource(message.key);
-            receipt.postMessage({ ok: true }, []);
-          })
-          .catch((error: unknown) => {
-            receipt.postMessage(
-              {
-                ok: false,
-                error: error instanceof Error ? error.message : String(error),
-              },
-              [],
-            );
-          })
-          .finally(() => {
-            receipt.close();
+  return start;
+}
+
+function serve<Output, Input>(
+  handler: WorkerTaskHandler<Output, Input> | SynchronousWorkerTaskHandler<Output, Input>,
+  options: OwnedWorkerTaskServerOptions<Output>,
+  endpoint?: HostedWorkerEndpoint,
+): void {
+  let memoryPort: MessagePort;
+  let taskPort: MessagePort | undefined = endpoint?.ready ? endpoint.port : undefined;
+  let databaseAdmissionPort: MessagePort | undefined;
+  let databaseAdmissionDeadlineAtMs: number | undefined;
+  let databaseEngineSelection: WorkerTaskContext["databaseEngineSelection"];
+  let memorySamples: ReturnType<typeof serveWorkerMemorySamples> | undefined;
+  const runInEndpoint = <T>(operation: () => T): T =>
+    endpoint ? runInHostedWorkerEndpoint(endpoint, operation) : operation();
+  const runWithTaskContext = async <T>(operation: () => T | Promise<T>): Promise<T> => {
+    const run = async () => {
+      const port = databaseAdmissionPort;
+      if (!port) {
+        return operation();
+      }
+      let active = true;
+      try {
+        return await withSqliteDatabaseAdmissionExchange(
+          (admissions, location, create, observedLocation) => {
             if (!active) {
-              scheduleWorkerIdleGc();
+              throw new Error("SQLite admission facts outlived their worker task");
             }
-          });
-        return;
-      }
-      if (message.responseId !== undefined) {
-        if (
-          message.taskId === cancelledResponse?.taskId &&
-          message.responseId === cancelledResponse.responseId
-        ) {
-          return;
-        }
-        if (
-          !active ||
-          message.taskId !== active.taskId ||
-          message.responseId !== active.responseId ||
-          !active.pending
-        ) {
-          throw new Error("stale worker task response");
-        }
-        try {
-          active.assertCurrent();
-        } catch (error) {
-          active.cancelPending(error);
-          return;
-        }
-        const pending = active.pending;
-        active.pending = undefined;
-        let consumed = false;
-        const taskId = message.taskId;
-        const id = message.responseId;
-        pending.resolve({
-          input: message.input,
-          consumed: () => {
-            if (consumed) {
-              return;
-            }
-            consumed = true;
-            port.postMessage({ status: "consumed", taskId, id });
-          },
-        });
-        return;
-      }
-      if (active) {
-        throw new Error("overlapping worker tasks");
-      }
-      const nativeSections = new Int32Array(message.nativeSections);
-      const task: WorkerConversation = {
-        taskId: message.taskId,
-        responseId: 0,
-        assertCurrent: () => control.throwIfCancelled(),
-        cancelPending: (error) => {
-          const pending = task.pending;
-          if (!pending) {
-            return;
-          }
-          task.pending = undefined;
-          cancelledResponse = { taskId: task.taskId, responseId: task.responseId };
-          pending.reject(error);
-        },
-      };
-      const control = createWorkerTaskControl(nativeSections, () => active === task);
-      active = task;
-      const stopObserving = message.interactive
-        ? observeWorkerTaskCancellation(
-            nativeSections,
-            () => active === task,
-            () => task.cancelPending(new Error("worker task cancelled")),
-          )
-        : undefined;
-      const channel: WorkerTaskChannel | undefined = message.interactive
-        ? {
-            consumeInput: () =>
-              port.postMessage({ status: "consumed", taskId: task.taskId, id: 0 }),
-            request: (value, transferList) => {
-              control.throwIfCancelled();
-              if (active !== task || task.pending) {
-                throw new Error("closed or busy worker channel");
-              }
-              const pending = createDeferredCore<WorkerChannelResponse>();
-              task.pending = pending;
-              try {
-                const transfers = transferList ? [...transferList] : [];
-                control.throwIfCancelled();
-                port.postMessage(
-                  {
-                    status: "request",
-                    taskId: task.taskId,
-                    id: ++task.responseId,
-                    value,
-                  },
-                  transfers,
-                );
-              } catch (error) {
-                task.pending = undefined;
-                pending.reject(error);
-              }
-              return pending.promise;
-            },
-          }
-        : undefined;
-      const precedingClosures = resourceClosures;
-      execution = Promise.resolve()
-        .then(async () => {
-          try {
-            await precedingClosures;
-            control.throwIfCancelled();
-            return await withWorkerTaskNativeSectionScope(
-              nativeSections,
-              () => active === task,
-              () => handler(message.input, channel, control),
+            return exchangeSqliteDatabaseAdmissions(
+              port,
+              admissions,
+              location,
+              create,
+              observedLocation,
             );
-          } finally {
-            await stopObserving?.();
-            active = undefined;
-          }
-        })
-        .then((value) => {
-          port.postMessage(
-            { status: "ok", value, taskId: task.taskId },
-            options.transferList?.(value) ?? [],
-          );
-        })
-        .catch((error: unknown) => {
-          port.postMessage({
-            status: "failed",
-            taskId: task.taskId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        })
-        .finally(scheduleWorkerIdleGc);
+          },
+          operation,
+        );
+      } finally {
+        active = false;
+      }
+    };
+    return databaseEngineSelection
+      ? withDatabaseEngineSelection(databaseEngineSelection, run)
+      : run();
+  };
+  const trackEndpointWork = <T>(run: () => T): T =>
+    endpoint?.trackActiveWork ? endpoint.trackActiveWork(run) : run();
+  if (endpoint) {
+    endpoint.close = async () => {
+      try {
+        await runInEndpoint(() => options.releaseRetainedResources?.());
+      } finally {
+        databaseAdmissionPort?.close();
+        endpoint.port.close();
+      }
+    };
+  }
+  serveRuntimeWorkerTasks<Output, WorkerTaskContext, Input>(
+    typeof handler !== "function"
+      ? {
+          synchronousStateless: (input) =>
+            trackEndpointWork(() => handler.synchronousStateless(input)),
+        }
+      : (input, channel, control) =>
+          trackEndpointWork(() =>
+            runInEndpoint(() =>
+              withSqliteDatabaseAdmissionWait(
+                {
+                  deadlineAtMs: databaseAdmissionDeadlineAtMs,
+                  assertActive: () => control.throwIfCancelled(),
+                },
+                () =>
+                  runWithTaskContext(async () => {
+                    const result = await handler(input, channel, control);
+                    const failure = postgresPoolWorkerFailure();
+                    if (failure) {
+                      throw failure;
+                    }
+                    return result;
+                  }),
+              ),
+            ),
+          ),
+    {
+      ...options,
+      get retireOnError() {
+        return options.retireOnError || postgresPoolWorkerFailure() !== undefined;
+      },
+      closesBesideExecution: (key) => {
+        const request = decodeAgentDatabaseReaderRequest(key);
+        return request?.kind === "revive" || (request?.kind === "close" && request.deleted);
+      },
+      closeResource: (key) =>
+        trackEndpointWork(() =>
+          runInEndpoint(() =>
+            runWithTaskContext(async () => {
+              const request = decodeAgentDatabaseReaderRequest(key);
+              if (!request && !options.closeResource) {
+                throw new Error("Worker does not own retained resources");
+              }
+              if (request) {
+                await applyAgentDatabaseReaderRequest(request);
+              }
+              if (!request || request.kind === "close") {
+                await options.closeResource?.(key);
+              }
+            }),
+          ),
+        ),
+    },
+    {
+      startupPort: endpoint?.port,
+      onRetired: endpoint
+        ? () => endpoint.fail("served module retired after a task failure")
+        : undefined,
+      selectStartupPort(message) {
+        if (!isRecord(message) || message.type !== WORKER_TASK_PORT_MESSAGE) {
+          return undefined;
+        }
+        if (!(message.port instanceof MessagePort)) {
+          throw new Error("Retained worker task port is invalid");
+        }
+        taskPort = message.port;
+        return taskPort;
+      },
+      initialize(port) {
+        loggingState.forceConsoleToStderr = true;
+        memoryPort = port;
+      },
+      onReady() {
+        taskPort?.postMessage({ status: "ready" }, []);
+      },
+      onMessage(sampleMemory) {
+        if (sampleMemory && !memorySamples && !endpoint) {
+          memorySamples = serveWorkerMemorySamples(memoryPort, options.retainedData);
+        }
+        cancelWorkerIdleGc();
+      },
+      installTaskContext(context) {
+        memorySamples?.setTaskMetrics(context.collectWorkerMetrics === true);
+        databaseAdmissionDeadlineAtMs = context.databaseAdmissionDeadlineAtMs;
+        databaseEngineSelection = context.databaseEngineSelection;
+        if (context.postgresPool) {
+          bindPostgresPool(context.postgresPool);
+        }
+        installDeletedAgentDatabaseFences(context.deletedAgentDatabaseFences);
+        if (context.databaseAdmissionPort) {
+          bindSqliteDatabaseAdmissionUpstream(context.databaseAdmissionPort, endpoint);
+        }
+        databaseAdmissionPort ??= context.databaseAdmissionPort;
+      },
+      onIdle() {
+        scheduleOpenClawCompileCacheFlush();
+        if (options.idleGc !== false) {
+          scheduleWorkerIdleGc();
+        }
+      },
+      collectTaskDiagnostics: () => memorySamples?.collectTask(),
+      onRetire() {
+        cancelWorkerIdleGc();
+        try {
+          memorySamples?.close();
+        } finally {
+          databaseAdmissionPort?.close();
+        }
+      },
     },
   );
 }

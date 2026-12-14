@@ -1,48 +1,94 @@
+import { serializeSidebarEntry } from "../app-navigation.ts";
 import type {
   ApplicationNavigationPreferences,
   ApplicationNavigationPreferencesSnapshot,
+  ApplicationTheme,
 } from "./context.ts";
 import { patchSettings, type UiSettings } from "./settings.ts";
 
 export function createApplicationNavigationPreferences(
-  initialSettings: UiSettings,
+  preferences: Pick<ApplicationTheme, "settings" | "subscribe">,
 ): ApplicationNavigationPreferences {
-  let snapshot: ApplicationNavigationPreferencesSnapshot = {
-    navCollapsed: false,
-    navWidth: initialSettings.navWidth,
-    sidebarEntries: initialSettings.sidebarEntries,
-    pinnedAgentIds: initialSettings.pinnedAgentIds ?? [],
+  let navCollapsed = false;
+  let sidebarEntries = preferences.settings.sidebarEntries;
+  let pinnedAgentIds = preferences.settings.pinnedAgentIds ?? [];
+  const snapshot = (): ApplicationNavigationPreferencesSnapshot => {
+    const settings = preferences.settings;
+    const nextEntries = settings.sidebarEntries;
+    const nextAgents = settings.pinnedAgentIds ?? [];
+    if (
+      sidebarEntries.length !== nextEntries.length ||
+      sidebarEntries.some((entry, index) => entry !== nextEntries[index])
+    ) {
+      sidebarEntries = nextEntries;
+    }
+    if (
+      pinnedAgentIds.length !== nextAgents.length ||
+      pinnedAgentIds.some((id, index) => id !== nextAgents[index])
+    ) {
+      pinnedAgentIds = nextAgents;
+    }
+    return { navCollapsed, navWidth: settings.navWidth, sidebarEntries, pinnedAgentIds };
   };
   const listeners = new Set<(next: ApplicationNavigationPreferencesSnapshot) => void>();
 
   return {
     get snapshot() {
-      return snapshot;
+      return snapshot();
     },
     update(patch) {
-      const nextSnapshot = { ...snapshot, ...patch };
-      const persistedChanged =
-        nextSnapshot.navWidth !== snapshot.navWidth ||
-        nextSnapshot.sidebarEntries !== snapshot.sidebarEntries ||
-        nextSnapshot.pinnedAgentIds !== snapshot.pinnedAgentIds;
-      if (!persistedChanged && nextSnapshot.navCollapsed === snapshot.navCollapsed) {
-        return;
+      const visibilityChanged =
+        patch.navCollapsed !== undefined && patch.navCollapsed !== navCollapsed;
+      if (patch.navCollapsed !== undefined) {
+        navCollapsed = patch.navCollapsed;
       }
-      if (persistedChanged) {
-        patchSettings({
-          navWidth: nextSnapshot.navWidth,
-          sidebarEntries: [...nextSnapshot.sidebarEntries],
-          pinnedAgentIds: [...nextSnapshot.pinnedAgentIds],
-        });
+      const persisted: Partial<UiSettings> = {};
+      if (patch.navWidth !== undefined) {
+        persisted.navWidth = patch.navWidth;
       }
-      snapshot = nextSnapshot;
-      for (const listener of listeners) {
-        listener(snapshot);
+      if (patch.sidebarEntries !== undefined) {
+        persisted.sidebarEntries = [...patch.sidebarEntries];
+      }
+      if (patch.pinnedAgentIds !== undefined) {
+        persisted.pinnedAgentIds = [...patch.pinnedAgentIds];
+      }
+      if (Object.keys(persisted).length > 0) {
+        patchSettings(persisted);
+      }
+      if (visibilityChanged) {
+        for (const listener of listeners) {
+          listener(snapshot());
+        }
       }
     },
     subscribe(listener) {
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      const stopPreferences = preferences.subscribe(() => listener(snapshot()));
+      return () => {
+        listeners.delete(listener);
+        stopPreferences();
+      };
     },
   };
+}
+
+export function togglePinnedAgent(navigation: ApplicationNavigationPreferences, agentId: string) {
+  const pinned = navigation.snapshot.pinnedAgentIds;
+  const next = pinned.includes(agentId)
+    ? pinned.filter((id) => id !== agentId)
+    : [...pinned, agentId];
+  navigation.update({ pinnedAgentIds: next });
+}
+
+export function togglePinnedSession(
+  navigation: ApplicationNavigationPreferences,
+  sessionKey: string,
+) {
+  const entry = serializeSidebarEntry({ type: "session", key: sessionKey });
+  const entries = navigation.snapshot.sidebarEntries;
+  navigation.update({
+    sidebarEntries: entries.includes(entry)
+      ? entries.filter((candidate) => candidate !== entry)
+      : [...entries, entry],
+  });
 }

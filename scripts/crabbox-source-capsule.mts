@@ -1,10 +1,10 @@
 import { isUtf8 } from "node:buffer";
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
   constants,
+  copyFileSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -14,13 +14,23 @@ import {
   readSync,
   realpathSync,
   rmSync,
+  rmdirSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { copyFileDescriptorSync } from "@openclaw/fs-safe/advanced";
+import { sha256FileSync } from "@openclaw/fs-safe/durability";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { z } from "zod";
+import {
+  mirrorStatStamp,
+  openSourceMirror,
+  recordMirrorEntry,
+  type MirrorFile,
+} from "./crabbox-source-mirror.mts";
 import { captureSourceWitness } from "./crabbox-staging-witness.mts";
-import { createStaging, type StagingHandle } from "./crabbox-staging.mts";
+import { createMirrorStaging, createStaging, type StagingHandle } from "./crabbox-staging.mts";
 
 const bundleFile = ".openclaw-crabbox-changed-gate.bundle";
 const capsuleRef = "refs/openclaw/source-capsule";
@@ -47,8 +57,6 @@ function sourceGitEnvironment() {
     ...process.env,
     GIT_OPTIONAL_LOCKS: "0",
   };
-  // Repository routing belongs to the selected checkout. Keep Git configuration
-  // here: the invoking user's global excludes are part of source selection.
   for (const key of [
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -94,8 +102,6 @@ function sourceStat(root: string, path: string) {
       return { kind: "missing" } as const;
     }
     if (!info.isDirectory() || info.isSymbolicLink()) {
-      // An indexed directory can be replaced by a file or symlink. Its old
-      // descendants are deleted source, never paths into the new link's target.
       return { kind: "replaced" } as const;
     }
   }
@@ -119,8 +125,6 @@ function hasUnverifiedGitPreparation(
       killSignal: "SIGKILL",
       maxBuffer: 64 * 1024,
     });
-  // Configuration reads do not invoke these callbacks. Their successful parent
-  // command would not prove that any callback descendants had stopped.
   const callbacks = probe([
     "--null",
     "--name-only",
@@ -136,20 +140,30 @@ function hasUnverifiedGitPreparation(
   const names = callbacks.stdout.toString("utf8").toLowerCase().split("\0").filter(Boolean);
   if (
     !names.length ||
-    names.some((name) => name !== "core.fsmonitor" && !name.startsWith("filter."))
+    names.some(
+      (name) =>
+        name !== "core.fsmonitor" && name !== "core.hookspath" && !name.startsWith("filter."),
+    )
   ) {
     return true;
   }
-  // Git renders these driver names identically to inactive attribute states.
   if (names.some((name) => /^filter\.(unset|unspecified)\./u.test(name))) {
     return true;
   }
+  if (names.includes("core.hookspath")) {
+    const hooks = probe(["--null", "--get", "core.hooksPath"]);
+    if (hooks.error || hooks.status !== 0 || !hooks.stdout.equals(Buffer.from("/dev/null\0"))) {
+      return true;
+    }
+  }
   if (names.includes("core.fsmonitor")) {
-    const monitor = probe(["--type=bool", "--get", "core.fsmonitor"]);
+    const effective = probe(["--null", "--get", "core.fsmonitor"]);
+    const disabled =
+      !effective.error && effective.status === 0 && effective.stdout.equals(Buffer.from("false\0"));
+    const monitor = disabled ? undefined : probe(["--type=bool", "--get", "core.fsmonitor"]);
     if (
-      monitor.error ||
-      monitor.status !== 0 ||
-      monitor.stdout.toString("utf8").trim() !== "false"
+      monitor &&
+      (monitor.error || monitor.status !== 0 || monitor.stdout.toString("utf8").trim() !== "false")
     ) {
       return true;
     }
@@ -157,8 +171,6 @@ function hasUnverifiedGitPreparation(
   if (!names.some((name) => name.startsWith("filter."))) {
     return false;
   }
-  // Installed drivers such as Git LFS cannot run without an active path
-  // attribute. Ask Git in this context, including its global attributes.
   const paths = [...sourcePaths];
   const attributes = spawnSync("git", ["-C", directory, "check-attr", "-z", "--stdin", "filter"], {
     env,
@@ -187,19 +199,32 @@ export function prepareCrabboxSourceCapsule(options: {
   repoRoot: string;
   syncRoot: string;
   base: string;
+  reuseMirror?: boolean;
+  seedFromBase?: boolean;
+  syncMainFromSource?: boolean;
   syncPlan: { command: string; args: string[]; windowsVerbatimArguments?: boolean };
 }): CrabboxSourceCapsule {
+  const startedAt = Date.now();
   const repoRoot = realpathSync(options.repoRoot);
   const sourceEnv = sourceGitEnvironment();
   function git(cwd: string, args: string[], env = sourceEnv, input?: string) {
     let output: Buffer;
     try {
-      output = execFileSync("git", ["-C", cwd, ...args], {
-        env,
-        input,
-        maxBuffer: 64 * 1024 * 1024,
-        stdio: ["pipe", "pipe", "pipe"],
-      });
+      output = execFileSync(
+        "git",
+        [
+          "-C",
+          cwd,
+          ...(options.reuseMirror && cwd === repoRoot ? ["-c", "core.fsmonitor=false"] : []),
+          ...args,
+        ],
+        {
+          env,
+          input,
+          maxBuffer: 64 * 1024 * 1024,
+          stdio: ["pipe", "pipe", "pipe"],
+        },
+      );
     } catch {
       throw new Error(`source capsule: git ${args[0]} failed; source was not uploaded`);
     }
@@ -233,8 +258,6 @@ export function prepareCrabboxSourceCapsule(options: {
       owned.add(capsulePath(path));
     }
   }
-  // Freeze invoking Git's eligibility before moving to a different Git/config
-  // context. This includes staged ignored additions and excludes untracked secrets.
   const eligiblePaths = git(repoRoot, [
     "ls-files",
     "--cached",
@@ -245,13 +268,72 @@ export function prepareCrabboxSourceCapsule(options: {
     .split("\0")
     .filter(Boolean);
   const eligible = new Set(eligiblePaths.map(capsulePath));
+  const observed = new Map<string, string>();
   mkdirSync(options.syncRoot, { recursive: true });
-  const staging = createStaging(options.syncRoot, repoRoot);
+  const witness = captureSourceWitness(repoRoot, sourceSha);
+  function allocateMirror() {
+    const allocated = createMirrorStaging(options.syncRoot, repoRoot);
+    if (allocated && !allocated.staging.recorded) {
+      allocated.discard();
+      throw new Error("source mirror requires recorded staging; source was not uploaded");
+    }
+    return allocated;
+  }
+  let mirror = options.reuseMirror && witness ? allocateMirror() : undefined;
+  let cache: ReturnType<typeof openSourceMirror> | undefined;
+  try {
+    if (mirror) {
+      const context = {
+        gitVersion: git(repoRoot, ["--version"]).trim(),
+        witness: witness ? JSON.stringify({ gitDir: witness.gitDir, ref: witness.ref }) : "",
+      };
+      try {
+        cache = openSourceMirror(
+          mirror.staging.root,
+          join(mirror.staging.payload, "source"),
+          mirror.reused,
+          context,
+        );
+      } catch (error) {
+        if (!mirror.reused) {
+          throw error;
+        }
+        console.error("[crabbox] source mirror failed verification; rebuilding a cold capsule");
+        mirror.discard();
+        mirror = allocateMirror();
+        if (mirror) {
+          cache = openSourceMirror(
+            mirror.staging.root,
+            join(mirror.staging.payload, "source"),
+            false,
+            context,
+          );
+        }
+      }
+    }
+  } catch (error) {
+    mirror?.discard();
+    throw error;
+  }
+  const staging = mirror?.staging ?? createStaging(options.syncRoot, repoRoot);
   const temporary = staging.payload;
   const directory = join(temporary, "source");
-  const cleanup = () => staging.dispose();
+  let complete = false;
+  const cleanup = () => {
+    cache?.close();
+    if (mirror) {
+      if (complete) {
+        mirror.finish();
+      } else {
+        mirror.discard();
+      }
+    } else {
+      staging.dispose();
+    }
+  };
   try {
-    mkdirSync(directory);
+    const warm = mirror?.reused ?? false;
+    mkdirSync(directory, { recursive: true });
     const privateEnv: NodeJS.ProcessEnv = {
       ...sourceEnv,
       GIT_CONFIG_GLOBAL: "/dev/null",
@@ -263,7 +345,19 @@ export function prepareCrabboxSourceCapsule(options: {
       GIT_COMMITTER_EMAIL: "ci@openclaw.local",
     };
     delete privateEnv.GIT_CONFIG_PARAMETERS;
-    git(directory, ["init", "--quiet", "--template="], privateEnv);
+    delete privateEnv.GIT_CONFIG;
+    const updateIndex = (entries: string[]) => {
+      if (entries.length) {
+        git(directory, ["update-index", "-z", "--index-info"], privateEnv, entries.join(""));
+      }
+    };
+    if (!warm) {
+      git(directory, ["init", "--quiet", "--template="], privateEnv);
+    }
+    if (mirror) {
+      git(directory, ["config", "core.hooksPath", "/dev/null"], privateEnv);
+      git(directory, ["config", "core.fsmonitor", "false"], privateEnv);
+    }
     const objectDir = git(repoRoot, [
       "rev-parse",
       "--path-format=absolute",
@@ -272,11 +366,11 @@ export function prepareCrabboxSourceCapsule(options: {
     ]).trim();
     writeFileSync(join(directory, ".git", "objects", "info", "alternates"), `${objectDir}\n`);
     git(directory, ["update-ref", "--no-deref", "HEAD", sourceSha], privateEnv);
-    // Native Blacksmith sync compares against literal main. Use the captured
-    // base so committed source changes remain part of that transport delta.
-    git(directory, ["update-ref", "refs/heads/main", baseSha], privateEnv);
-    // Git expands ~/ paths; relative excludesFile paths are relative to the source
-    // checkout. Keep this policy reference local, including an explicit empty override.
+    git(
+      directory,
+      ["update-ref", "refs/heads/main", options.syncMainFromSource ? sourceSha : baseSha],
+      privateEnv,
+    );
     const excludesFile = spawnSync(
       "git",
       ["-C", repoRoot, "config", "--path", "--null", "--get", "core.excludesFile"],
@@ -293,20 +387,48 @@ export function prepareCrabboxSourceCapsule(options: {
       );
     } else if (excludesFile.status !== 1) {
       throw new Error("source capsule could not resolve Git exclusion policy");
+    } else if (warm) {
+      git(directory, ["config", "core.excludesFile", ""], privateEnv);
     }
     git(
       directory,
-      ["remote", "add", "origin", git(repoRoot, ["remote", "get-url", "origin"]).trim()],
+      [
+        "remote",
+        warm ? "set-url" : "add",
+        "origin",
+        git(repoRoot, ["remote", "get-url", "origin"]).trim(),
+      ],
       privateEnv,
     );
-    // Original tracking, not the eventual raw candidate index, controls Crabbox's
-    // tracked-source exceptions. Untracked candidates must remain untracked here.
-    git(
-      directory,
-      ["update-index", "-z", "--index-info"],
-      privateEnv,
-      [...tracked].map(([path, entry]) => `${entry.mode} ${entry.hash}\t${path}\0`).join(""),
-    );
+    if (warm) {
+      rmSync(join(directory, ".git", "index"));
+      copyFileSync(
+        join(directory, ".git", "mirror-selection-index"),
+        join(directory, ".git", "index"),
+      );
+    }
+    const previousTracked = new Map<string, string>();
+    for (const record of (cache?.tracked ?? "").split("\0").filter(Boolean)) {
+      const tab = record.indexOf("\t");
+      previousTracked.set(record.slice(tab + 1), record.slice(2, tab));
+    }
+    const trackingChanges: string[] = [];
+    const changedTracking = new Set<string>();
+    for (const path of previousTracked.keys()) {
+      if (!tracked.has(path)) {
+        trackingChanges.push(`0 ${"0".repeat(40)}\t${path}\0`);
+      }
+    }
+    for (const [path, entry] of tracked) {
+      if (previousTracked.get(path) !== `${entry.mode} ${entry.hash} 0`) {
+        trackingChanges.push(`${entry.mode} ${entry.hash}\t${path}\0`);
+        changedTracking.add(path);
+      }
+    }
+    if (!warm && trackingChanges.length === 0) {
+      git(directory, ["read-tree", "--empty"], privateEnv);
+    }
+    updateIndex(trackingChanges);
     const exclude = git(repoRoot, [
       "rev-parse",
       "--path-format=absolute",
@@ -326,16 +448,78 @@ export function prepareCrabboxSourceCapsule(options: {
       } finally {
         closeSync(fd);
       }
+    } else if (warm) {
+      rmSync(join(directory, ".git", "info", "exclude"), { force: true });
     }
-    const frozen = new Map<string, { mode: string; blobPath: string }>();
+    const frozen = new Map<
+      string,
+      { mode: string; blobPath: string; blob?: string; stamp?: string }
+    >();
+    const retained = new Set<string>();
+    function removeFrozen(path: string) {
+      rmSync(join(directory, path));
+      for (let parent = dirname(path); parent !== "."; parent = dirname(parent)) {
+        try {
+          rmdirSync(join(directory, parent));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY") {
+            throw error;
+          }
+          break;
+        }
+      }
+    }
+    for (const [path, previous] of cache?.files ?? []) {
+      if (!eligible.has(path)) {
+        removeFrozen(path);
+        continue;
+      }
+      const entry = sourceStat(repoRoot, path);
+      const source = entry.kind === "present" ? mirrorStatStamp(entry.stat) : entry.kind;
+      observed.set(path, source);
+      const sparse = tracked.get(path);
+      const token =
+        source === "missing" && sparse?.sparse ? `sparse:${sparse.mode}:${sparse.hash}` : source;
+      if (previous.source !== token) {
+        removeFrozen(path);
+      } else {
+        retained.add(path);
+      }
+    }
+    if (warm) {
+      rmSync(join(directory, bundleFile));
+    }
+    let copiedFiles = 0;
+    let reusedFiles = 0;
     const linkBlobs = join(temporary, "links");
     mkdirSync(linkBlobs);
+    function writeFailure(path: string, operation: string, error: unknown) {
+      const failure = error as NodeJS.ErrnoException;
+      const details = [
+        failure?.code === undefined ? undefined : `code=${JSON.stringify(failure.code)}`,
+        failure?.errno === undefined ? undefined : `errno=${JSON.stringify(failure.errno)}`,
+      ]
+        .filter(Boolean)
+        .join(", ");
+      return new Error(
+        `source capsule: ${operation} failed for ${JSON.stringify(path)}${details ? ` (${details})` : ""}; source was not uploaded`,
+        { cause: error },
+      );
+    }
+    const frozenParents = new Set<string>();
+    function mkdirFrozenParent(destination: string) {
+      const parent = dirname(destination);
+      if (!frozenParents.has(parent)) {
+        mkdirSync(parent, { recursive: true });
+        frozenParents.add(parent);
+      }
+    }
     function writeFrozen(path: string, bytes: Buffer, mode: string) {
       const destination = join(directory, path);
       let blobPath = destination;
       let operation = "mkdir";
       try {
-        mkdirSync(dirname(destination), { recursive: true });
+        mkdirFrozenParent(destination);
         if (mode === "120000") {
           operation = "symlink";
           symlinkSync(bytes, destination);
@@ -349,69 +533,101 @@ export function prepareCrabboxSourceCapsule(options: {
           chmodSync(destination, mode === "100755" ? 0o755 : 0o644);
         }
       } catch (error) {
-        const failure = error as NodeJS.ErrnoException;
-        const details = [
-          failure?.code === undefined ? undefined : `code=${JSON.stringify(failure.code)}`,
-          failure?.errno === undefined ? undefined : `errno=${JSON.stringify(failure.errno)}`,
-        ]
-          .filter(Boolean)
-          .join(", ");
-        throw new Error(
-          `source capsule: ${operation} failed for ${JSON.stringify(path)}${details ? ` (${details})` : ""}; source was not uploaded`,
-          { cause: error },
-        );
+        throw writeFailure(path, operation, error);
       }
-      frozen.set(path, { mode, blobPath });
+      frozen.set(path, {
+        mode,
+        blobPath,
+        stamp: cache ? mirrorStatStamp(lstatSync(destination)) : undefined,
+      });
+      copiedFiles += 1;
     }
     function copySource(path: string) {
+      const previous = cache?.files.get(path);
+      if (retained.has(path) && previous) {
+        frozen.set(path, {
+          mode: previous.mode,
+          blobPath: join(directory, path),
+          blob: previous.blob,
+          stamp: previous.stamp,
+        });
+        reusedFiles += 1;
+        return "present";
+      }
       const entry = sourceStat(repoRoot, path);
+      const source = entry.kind === "present" ? mirrorStatStamp(entry.stat) : entry.kind;
+      observed.set(path, source);
       if (entry.kind !== "present" || entry.stat.isDirectory()) {
         return entry.kind;
       }
       const info = entry.stat;
-      const source = join(repoRoot, path);
+      const sourcePath = join(repoRoot, path);
       if (info.isSymbolicLink()) {
-        const bytes = readlinkSync(source, { encoding: "buffer" });
-        const after = sourceStat(repoRoot, path);
-        if (
-          after.kind !== "present" ||
-          !after.stat.isSymbolicLink() ||
-          after.stat.ino !== info.ino ||
-          !readlinkSync(source, { encoding: "buffer" }).equals(bytes)
-        ) {
-          throw new Error(
-            `symlink changed while freezing ${JSON.stringify(path)}; retry after edits finish`,
-          );
-        }
+        const bytes = readlinkSync(sourcePath, { encoding: "buffer" });
         writeFrozen(path, bytes, "120000");
         return "present";
       }
       if (!info.isFile()) {
         throw new Error(`source capsule has an unsupported file kind at ${JSON.stringify(path)}`);
       }
-      const fd = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const destination = join(directory, path);
+      const mode = (info.mode & 0o100) !== 0 ? "100755" : "100644";
+      const fd = openSync(sourcePath, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
         const opened = fstatSync(fd);
-        const bytes = readFileSync(fd);
-        const after = sourceStat(repoRoot, path);
-        if (
-          !opened.isFile() ||
-          after.kind !== "present" ||
-          opened.ino !== info.ino ||
-          opened.ino !== after.stat.ino ||
-          opened.mode !== info.mode ||
-          opened.mode !== after.stat.mode ||
-          opened.size !== after.stat.size ||
-          opened.mtimeMs !== after.stat.mtimeMs
-        ) {
-          throw new Error(
-            `source changed while freezing ${JSON.stringify(path)}; retry after edits finish`,
-          );
+        if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
+          throw new Error(`source capsule file identity changed: ${JSON.stringify(path)}`);
         }
-        writeFrozen(path, bytes, (opened.mode & 0o100) !== 0 ? "100755" : "100644");
+        let operation = "mkdir";
+        let output: number;
+        try {
+          mkdirFrozenParent(destination);
+          operation = "write file";
+          output = openSync(destination, "wx");
+        } catch (error) {
+          throw writeFailure(path, operation, error);
+        }
+        try {
+          let copied: number;
+          try {
+            copied = copyFileDescriptorSync(fd, output, { maxBytes: opened.size });
+          } catch (error) {
+            if (error instanceof FsSafeError && error.code === "too-large") {
+              throw new Error(
+                `source changed while freezing ${JSON.stringify(path)}; retry after edits finish`,
+                { cause: error },
+              );
+            }
+            if (
+              (error as NodeJS.ErrnoException)?.syscall === "write" ||
+              (error instanceof FsSafeError && error.code === "helper-failed")
+            ) {
+              throw writeFailure(path, "write file", error);
+            }
+            throw error;
+          }
+          if (copied !== opened.size) {
+            throw new Error(
+              `source changed while freezing ${JSON.stringify(path)}; retry after edits finish`,
+            );
+          }
+          try {
+            chmodSync(destination, mode === "100755" ? 0o755 : 0o644);
+          } catch (error) {
+            throw writeFailure(path, "chmod", error);
+          }
+        } finally {
+          closeSync(output);
+        }
       } finally {
         closeSync(fd);
       }
+      frozen.set(path, {
+        mode,
+        blobPath: destination,
+        stamp: cache ? mirrorStatStamp(lstatSync(destination)) : undefined,
+      });
+      copiedFiles += 1;
       return "present";
     }
     const sparse: Array<{ path: string; mode: string; hash: string }> = [];
@@ -423,8 +639,6 @@ export function prepareCrabboxSourceCapsule(options: {
       }
     }
     if (sparse.length) {
-      // Batch directly to a private file: a sparse checkout can omit most of the
-      // repository. Neither per-blob subprocesses nor one huge stdout buffer scales.
       const stream = join(temporary, "sparse-blobs");
       const output = openSync(stream, "wx", 0o600);
       try {
@@ -524,13 +738,9 @@ export function prepareCrabboxSourceCapsule(options: {
       }
       let policyPath = repositoryPolicyPath(original);
       if (!policyPath) {
-        // Crabbox also treats an external alias resolving into this repository
-        // as repository configuration. Relocation must not elevate its trust.
         try {
           policyPath = repositoryPolicyPath(realpathSync(original));
-        } catch {
-          // Missing explicit configuration is permitted by Crabbox.
-        }
+        } catch {}
       }
       if (policyPath) {
         runtimePolicies.push(policyPath);
@@ -542,11 +752,8 @@ export function prepareCrabboxSourceCapsule(options: {
     } else {
       runtimePolicies.push("crabbox.yaml", ".crabbox.yaml");
     }
-    // Policy files may be Git-ignored. They affect selection but never become
-    // transport candidates merely because selection needs to read them.
     for (const path of [...runtimePolicies, ".crabboxignore"]) {
       const kind = frozen.has(path) ? "present" : copySource(path);
-      // A replaced policy must not become an absent file and lose its exclusions.
       if (kind !== "missing" && !["100644", "100755"].includes(frozen.get(path)?.mode ?? "")) {
         throw new Error(
           `source capsule cannot relocate non-regular repository policy ${JSON.stringify(path)}; use a regular policy file before uploading`,
@@ -566,8 +773,6 @@ export function prepareCrabboxSourceCapsule(options: {
     }
     function selectSource() {
       checkPreparation(selectionEnv);
-      // Current native Git discovery strips command-scoped Git configuration;
-      // older supported CLIs retain it. Both preparation contexts must be safe.
       checkPreparation(nativeGitEnv);
       let planValue: unknown;
       try {
@@ -598,7 +803,6 @@ export function prepareCrabboxSourceCapsule(options: {
         "localGitSeed" in planValue &&
         planValue.localGitSeed != null
       ) {
-        // Its additional Git workspaces are outside this constructor's closure proof.
         holdPreparation();
       }
       const selected = new Set(parsed.data.topFiles.map((entry) => capsulePath(entry.path)));
@@ -610,16 +814,48 @@ export function prepareCrabboxSourceCapsule(options: {
       }
       return selected;
     }
+    function refreshIndex(paths: string[]) {
+      if (!paths.length) {
+        return;
+      }
+      const result = spawnSync(
+        "git",
+        [
+          "-C",
+          directory,
+          ...(warm
+            ? ["add", "--refresh", "--pathspec-from-file=-", "--pathspec-file-nul"]
+            : ["update-index", "--refresh"]),
+        ],
+        {
+          env: { ...privateEnv, GIT_LITERAL_PATHSPECS: "1" },
+          input: warm ? paths.join("\0") + "\0" : undefined,
+          stdio: ["pipe", "pipe", "pipe"],
+          maxBuffer: 64 * 1024 * 1024,
+        },
+      );
+      if (result.error || (result.status !== 0 && result.status !== 1)) {
+        throw new Error("source capsule could not refresh its Git index");
+      }
+    }
+    refreshIndex(
+      [...tracked.keys()].filter(
+        (path) => frozen.has(path) && (!warm || !retained.has(path) || changedTracking.has(path)),
+      ),
+    );
+    if (cache) {
+      copyFileSync(
+        join(directory, ".git", "index"),
+        join(directory, ".git", "mirror-selection-index"),
+      );
+    }
     const directories = new Set<string>();
     for (const path of frozen.keys()) {
       for (let parent = dirname(path); parent !== "."; parent = dirname(parent)) {
         directories.add(parent);
       }
     }
-    // Ask the same policy owner about absent source using empty tracked placeholders.
-    // These never enter the source tree. Separate overlapping historical file paths
-    // (a -> a/b) so no probe follows a source symlink or shadows another deletion.
-    const groups: Set<string>[] = [new Set()];
+    const groups: Set<string>[] = [];
     for (const path of [...owned].toSorted()) {
       if (frozen.has(path) || directories.has(path)) {
         continue;
@@ -629,7 +865,7 @@ export function prepareCrabboxSourceCapsule(options: {
         parents.push(parent);
       }
       if (parents.some((parent) => frozen.has(parent))) {
-        continue; // The selected ancestor replaces this namespace without following it.
+        continue;
       }
       let group = groups.find((entries) => parents.every((parent) => !entries.has(parent)));
       if (!group) {
@@ -638,34 +874,25 @@ export function prepareCrabboxSourceCapsule(options: {
       }
       group.add(path);
     }
-    const emptyBlob = git(directory, ["hash-object", "-w", "--stdin"], privateEnv, "").trim();
+    let emptyBlob: string | undefined;
     const unstageDeletions = (paths: Iterable<string>) =>
-      git(
-        directory,
-        ["update-index", "-z", "--index-info"],
-        privateEnv,
-        [...paths].map((path) => `0 ${"0".repeat(40)}\t${path}\0`).join(""),
-      );
+      updateIndex([...paths].map((path) => `0 ${"0".repeat(40)}\t${path}\0`));
     unstageDeletions(groups.flatMap((group) => [...group]));
     const deleted: string[] = [];
     let selected: Set<string> | undefined;
     for (const group of groups) {
+      emptyBlob ??= git(directory, ["hash-object", "-w", "--stdin"], privateEnv, "").trim();
       for (const path of group) {
         mkdirSync(dirname(join(directory, path)), { recursive: true });
         writeFileSync(join(directory, path), "", { flag: "wx" });
       }
-      git(
-        directory,
-        ["update-index", "-z", "--index-info"],
-        privateEnv,
-        [...group].map((path) => `100644 ${emptyBlob}\t${path}\0`).join(""),
-      );
+      updateIndex([...group].map((path) => `100644 ${emptyBlob}\t${path}\0`));
       const current = selectSource();
       for (const path of group) {
         if (current.delete(path)) {
           deleted.push(path);
         }
-        rmSync(join(directory, path));
+        removeFrozen(path);
       }
       unstageDeletions(group);
       if (
@@ -676,9 +903,7 @@ export function prepareCrabboxSourceCapsule(options: {
       }
       selected = current;
     }
-    if (!selected) {
-      throw new Error("source capsule selection is missing");
-    }
+    selected ??= selectSource();
     for (const path of tracked.keys()) {
       if (frozen.has(path) && !selected.has(path)) {
         throw new Error(
@@ -709,31 +934,57 @@ export function prepareCrabboxSourceCapsule(options: {
     }
     for (const path of frozen.keys()) {
       if (!finalPaths.has(path)) {
-        rmSync(join(directory, path));
+        removeFrozen(path);
       }
     }
-    // Hash frozen bytes without attributes or filters. Link blob inputs contain
-    // readlink bytes, never the referent's contents; only selected blobs enter Git.
-    const hashes = git(
-      directory,
-      ["hash-object", "-w", "--no-filters", "--stdin-paths"],
-      privateEnv,
-      paths.map((path) => JSON.stringify(frozen.get(path)!.blobPath)).join("\n") +
-        (paths.length ? "\n" : ""),
-    )
-      .trim()
-      .split("\n")
-      .filter(Boolean);
-    if (hashes.length !== paths.length || hashes.some((hash) => !/^[a-f0-9]{40}$/u.test(hash))) {
+    const unhashed = paths.filter((path) => !frozen.get(path)!.blob);
+    const newHashes = unhashed.length
+      ? git(
+          directory,
+          ["hash-object", "-w", "--no-filters", "--stdin-paths"],
+          privateEnv,
+          unhashed.map((path) => JSON.stringify(frozen.get(path)!.blobPath)).join("\n") + "\n",
+        )
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+      : [];
+    if (
+      newHashes.length !== unhashed.length ||
+      newHashes.some((hash) => !/^[a-f0-9]{40}$/u.test(hash))
+    ) {
       throw new Error("source capsule could not freeze every raw blob");
     }
-    git(directory, ["read-tree", "--empty"], privateEnv);
-    git(
-      directory,
-      ["update-index", "-z", "--index-info"],
-      privateEnv,
-      paths.map((path, index) => `${frozen.get(path)!.mode} ${hashes[index]}\t${path}\0`).join(""),
-    );
+    for (const [index, path] of unhashed.entries()) {
+      frozen.get(path)!.blob = newHashes[index]!;
+    }
+    const hashes = paths.map((path) => frozen.get(path)!.blob!);
+    if (warm) {
+      rmSync(join(directory, ".git", "index"));
+      copyFileSync(
+        join(directory, ".git", "mirror-candidate-index"),
+        join(directory, ".git", "index"),
+      );
+    } else {
+      git(directory, ["read-tree", "--empty"], privateEnv);
+    }
+    const candidateChanges: string[] = [];
+    for (const path of cache?.files.keys() ?? []) {
+      if (!finalPaths.has(path)) {
+        candidateChanges.push(`0 ${"0".repeat(40)}\t${path}\0`);
+      }
+    }
+    for (const path of paths) {
+      const entry = frozen.get(path)!;
+      const previous = cache?.files.get(path);
+      if (!warm || previous?.mode !== entry.mode || previous.blob !== entry.blob) {
+        candidateChanges.push(`${entry.mode} ${entry.blob}\t${path}\0`);
+      }
+    }
+    if (warm) {
+      candidateChanges.unshift(`0 ${"0".repeat(40)}\t${bundleFile}\0`);
+    }
+    updateIndex(candidateChanges);
     const tree = capsuleObjectId(git(directory, ["write-tree"], privateEnv));
     const carrier = capsuleObjectId(
       git(
@@ -751,7 +1002,13 @@ export function prepareCrabboxSourceCapsule(options: {
       ...privateEnv,
       GIT_SHALLOW_FILE: shallow,
     });
-    const digest = createHash("sha256").update(readFileSync(bundlePath)).digest("hex");
+    const descriptor = openSync(bundlePath, "r");
+    let digest: string;
+    try {
+      digest = sha256FileSync(descriptor).digest;
+    } finally {
+      closeSync(descriptor);
+    }
     const bundleHash = capsuleObjectId(
       git(directory, ["hash-object", "-w", "--no-filters", bundlePath], privateEnv),
     );
@@ -760,17 +1017,21 @@ export function prepareCrabboxSourceCapsule(options: {
       ["update-index", "--add", "--cacheinfo", `100644,${bundleHash},${bundleFile}`],
       privateEnv,
     );
-    if (
-      git(repoRoot, ["rev-parse", "HEAD"]).trim() !== sourceSha ||
-      git(repoRoot, ["ls-files", "-v", "--stage", "-z"]) !== trackedRecords
-    ) {
-      throw new Error("source revision or index changed while freezing; retry after edits finish");
+    refreshIndex([...paths.filter((path) => !warm || !retained.has(path)), bundleFile]);
+    if (options.seedFromBase) {
+      git(directory, ["update-ref", "--no-deref", "HEAD", baseSha], privateEnv);
     }
-    // Preparation-only copies are no longer needed after the transport bundle
-    // is sealed. Keep recovery metadata outside the recursively removed payload.
+    git(directory, ["write-tree"], privateEnv);
+    if (cache) {
+      copyFileSync(
+        join(directory, ".git", "index"),
+        join(directory, ".git", "mirror-candidate-index"),
+      );
+    }
     rmSync(linkBlobs, { recursive: true, force: true });
     rmSync(join(temporary, "sparse-blobs"), { force: true });
     rmSync(shallow, { force: true });
+    const mirrorInventory = cache ? new Map<string, string>() : undefined;
     if (staging.recorded) {
       checkPreparation(sourceEnv);
       checkPreparation(nativeGitEnv);
@@ -783,9 +1044,39 @@ export function prepareCrabboxSourceCapsule(options: {
           })),
           deleted,
         },
-        captureSourceWitness(repoRoot, sourceSha),
+        witness,
+        mirrorInventory
+          ? (path, stat) => {
+              if (path.startsWith("source/")) {
+                recordMirrorEntry(mirrorInventory, path.slice("source/".length), stat);
+              }
+            }
+          : undefined,
       );
     }
+    if (cache && mirrorInventory) {
+      const next = new Map<string, MirrorFile>();
+      for (const path of paths) {
+        const entry = frozen.get(path)!;
+        const indexed = tracked.get(path);
+        const observedSource = observed.get(path)!;
+        next.set(path, {
+          path,
+          source:
+            observedSource === "missing" && indexed?.sparse
+              ? `sparse:${indexed.mode}:${indexed.hash}`
+              : observedSource,
+          stamp: entry.stamp!,
+          mode: entry.mode as MirrorFile["mode"],
+          blob: entry.blob!,
+        });
+      }
+      cache.save(next, trackedRecords, mirrorInventory);
+      console.error(
+        `[crabbox] source mirror ${warm ? "warm" : "cold"}: copied ${copiedFiles} files, reused ${reusedFiles} files; preparation ${Date.now() - startedAt}ms`,
+      );
+    }
+    complete = true;
     return {
       sourceSha,
       baseSha,

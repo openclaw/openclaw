@@ -1,4 +1,3 @@
-// Shared model catalog data contracts for provider manifests and normalized rows.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   MODEL_DATA_APIS,
@@ -13,37 +12,56 @@ import {
   type ModelRoutingPercentiles,
   type ModelRoutingSortConfig,
 } from "../../llm-core/src/model-data.js";
+import type { ModelInferenceCapabilities } from "./model-inference-capabilities.js";
 
-/** Supported API protocols for model catalog entries. */
+export type { DecisionAnswerCapabilities } from "./decision-answer-capabilities.js";
+
+export type {
+  ModelInferenceCapabilities,
+  ModelDecisionCapabilities,
+} from "./model-inference-capabilities.js";
+
+const OPENAI_ULTRAFAST_CONTEXT_TOKENS = 260_000;
+
+export function resolveModelServiceTierContextTokens(
+  provider: string | undefined,
+  serviceTier: string | undefined,
+): number | undefined {
+  return provider === "openai" && serviceTier === "ultrafast"
+    ? OPENAI_ULTRAFAST_CONTEXT_TOKENS
+    : undefined;
+}
+
 export const MODEL_CATALOG_APIS = [...MODEL_DATA_APIS] as const;
 
-/** API protocol for a model catalog entry. */
 export type ModelCatalogApi = (typeof MODEL_CATALOG_APIS)[number];
 
-/** Supported model thinking/reasoning wire formats. */
 export const MODEL_CATALOG_THINKING_FORMATS = [...MODEL_DATA_THINKING_FORMATS] as const;
 
-/** Thinking/reasoning wire format for model compatibility. */
 export type ModelCatalogThinkingFormat = (typeof MODEL_CATALOG_THINKING_FORMATS)[number];
 
-/** Narrow a string to a supported model catalog thinking format. */
 export function isModelCatalogThinkingFormat(value: string): value is ModelCatalogThinkingFormat {
   return (MODEL_CATALOG_THINKING_FORMATS as readonly string[]).includes(value);
 }
 
-/** Compatibility flags and provider-specific routing metadata for one model. */
 export type ModelCatalogCompatConfig = {
   supportsStore?: boolean;
   supportsDeveloperRole?: boolean;
   supportsReasoningEffort?: boolean;
-  /** Whether the model accepts the temperature parameter (GPT-5.6 family rejects it). */
   supportsTemperature?: boolean;
-  /** Whether the provider honors top-level `instructions` on Responses requests. */
+  supportsTopP?: boolean;
   supportsInstructions?: boolean;
+  cachesInstructions?: boolean;
   supportsUsageInStreaming?: boolean;
   supportsStrictMode?: boolean;
   supportsJsonSchemaResponseFormat?: boolean;
   maxTokensField?: "max_completion_tokens" | "max_tokens";
+  seedField?: "seed" | "random_seed";
+  emitsDsmlToolCalls?: boolean;
+  requiresTypedUnionBranches?: boolean;
+  requiresNonEmptyUserOrAssistantMessage?: boolean;
+  cacheControlSystemOnly?: boolean;
+  cacheControlSharedSystem?: boolean;
   requiresToolResultName?: boolean;
   requiresAssistantAfterToolResult?: boolean;
   requiresThinkingAsText?: boolean;
@@ -57,10 +75,8 @@ export type ModelCatalogCompatConfig = {
   supportsEagerToolInputStreaming?: boolean;
   supportsLongCacheRetention?: boolean;
   supportsPromptCacheKey?: boolean;
-  /** Explicit per-model opt-in for HTTP continuation on a custom/proxy OpenAI-Responses-compatible endpoint. */
   supportsResponsesContinuation?: boolean;
   supportsTools?: boolean;
-  /** Code-mode tier consumed by `tools.codeMode.enabled: "auto"`; absent means "capable". */
   codeMode?: "preferred" | "capable";
   requiresStringContent?: boolean;
   strictMessageKeys?: boolean;
@@ -70,11 +86,16 @@ export type ModelCatalogCompatConfig = {
   requiresOpenAiAnthropicToolPayload?: boolean;
   thinkingFormat?: ModelCatalogThinkingFormat;
   supportedReasoningEfforts?: string[];
+  supportedServiceTiers?: string[];
   reasoningEffortMap?: Record<string, string>;
   visibleReasoningDetailTypes?: string[];
+  defaultThinkingLevel?: string;
+  thinkingLevels?: string[];
+  adaptiveThinking?: boolean;
+  thinkingRequired?: boolean;
+  thinkingLevelLabels?: Record<string, string>;
 };
 
-/** OpenRouter routing preferences copied into request metadata. */
 export type ModelCatalogOpenRouterRouting = {
   allow_fallbacks?: boolean;
   require_parameters?: boolean;
@@ -91,21 +112,30 @@ export type ModelCatalogOpenRouterRouting = {
   preferred_max_latency?: number | ModelRoutingPercentiles;
 };
 
-/** Vercel AI Gateway routing preferences. */
 export type ModelCatalogVercelGatewayRouting = {
   only?: string[];
   order?: string[];
 };
 
-/** Image input limits for a model. */
 export type ModelCatalogImageInputConfig = ModelDataImageInputConfig;
 
-/** Media input limits for a model. */
 export type ModelCatalogMediaInputConfig = ModelDataMediaInputConfig;
 
-/** Supported input modality for a model. */
-export type ModelCatalogInput = "text" | "image" | "document";
-/** Model-level thinking settings carried by provider catalog metadata. */
+const MODEL_FAMILY_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+const MODEL_FAMILY_MAX_LENGTH = 64;
+
+export function normalizeModelFamily(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const family = value.trim().toLowerCase();
+  return family.length <= MODEL_FAMILY_MAX_LENGTH && MODEL_FAMILY_PATTERN.test(family)
+    ? family
+    : undefined;
+}
+
+export const MODEL_CATALOG_INPUTS = ["text", "image", "video", "document"] as const;
+export type ModelCatalogInput = (typeof MODEL_CATALOG_INPUTS)[number];
 export const MODEL_CATALOG_THINKING_LEVELS = [...MODEL_DATA_THINKING_LEVELS] as const;
 export type ModelCatalogThinkingLevel = (typeof MODEL_CATALOG_THINKING_LEVELS)[number];
 export type ModelCatalogThinkingLevelMap = ModelDataThinkingLevelMap;
@@ -117,7 +147,6 @@ const OPENAI_THINKING_APIS = new Set([
   "azure-openai-responses",
 ]);
 
-/** Managed API aliases retain the source adapter's reasoning contract. */
 export function resolveOpenAIThinkingApi(api: unknown): string | undefined {
   if (typeof api !== "string") {
     return undefined;
@@ -126,7 +155,12 @@ export function resolveOpenAIThinkingApi(api: unknown): string | undefined {
   return OPENAI_THINKING_APIS.has(sourceApi) ? sourceApi : undefined;
 }
 
-/** Map keys describe logical choices; provider-native values retain their spelling. */
+export function ownsThinkingProfile(
+  compat: { defaultThinkingLevel?: string; thinkingLevels?: readonly string[] } | null | undefined,
+): boolean {
+  return compat?.defaultThinkingLevel !== undefined || (compat?.thinkingLevels?.length ?? 0) > 0;
+}
+
 export function listMappedModelThinkingLevels(model: {
   api?: string | null;
   compat?: unknown;
@@ -145,19 +179,27 @@ export function listMappedModelThinkingLevels(model: {
     return [];
   }
   const mapping = asOptionalRecord(compat?.reasoningEffortMap);
+  const accepted = Array.isArray(efforts)
+    ? efforts.flatMap((effort) => (typeof effort === "string" ? [effort.trim()] : []))
+    : undefined;
+  const canonical = new Map<string, string>();
+  for (const [level, effort] of Object.entries(mapping ?? {})) {
+    const key = level.trim().toLowerCase();
+    if (typeof effort === "string" && (level === key || !canonical.has(key))) {
+      canonical.set(key, effort.trim());
+    }
+  }
   const mapped = new Set(
-    Object.entries(mapping ?? {}).flatMap(([level, effort]) =>
-      typeof effort === "string" && effort.trim() ? [level.trim().toLowerCase()] : [],
+    [...canonical].flatMap(([level, effort]) =>
+      effort && (effort !== "none" || !accepted || accepted.includes(effort)) ? [level] : [],
     ),
   );
   return MODEL_CATALOG_THINKING_LEVELS.filter((level) => mapped.has(level));
 }
 
-/** Discovery lifecycle for a provider catalog. */
 export type ModelCatalogDiscovery = "static" | "refreshable" | "runtime";
-/** Availability state for a model. */
-export type ModelCatalogStatus = "available" | "preview" | "deprecated" | "disabled";
-/** Source of a model catalog row. */
+export const MODEL_CATALOG_STATUSES = ["available", "preview", "deprecated", "disabled"] as const;
+export type ModelCatalogStatus = (typeof MODEL_CATALOG_STATUSES)[number];
 export type ModelCatalogSource =
   | "manifest"
   | "provider-index"
@@ -165,7 +207,6 @@ export type ModelCatalogSource =
   | "config"
   | "runtime-refresh";
 
-/** Unified catalog kind across text and generated media models. */
 export type UnifiedModelCatalogKind =
   | "text"
   | "voice"
@@ -173,7 +214,6 @@ export type UnifiedModelCatalogKind =
   | "video_generation"
   | "music_generation";
 
-/** Source for unified model catalog entries. */
 export type UnifiedModelCatalogSource =
   | "manifest"
   | "provider-index"
@@ -183,7 +223,6 @@ export type UnifiedModelCatalogSource =
   | "configured"
   | "runtime-refresh";
 
-/** Unified model catalog entry for provider/model pickers. */
 export type UnifiedModelCatalogEntry<TCapabilities = unknown> = {
   kind: UnifiedModelCatalogKind;
   provider: string;
@@ -201,15 +240,12 @@ export type UnifiedModelCatalogEntry<TCapabilities = unknown> = {
   warnings?: readonly string[];
 };
 
-/** Tiered token cost row. */
 export type ModelCatalogTieredCost = ModelDataRawPricingTier;
 
-/** Token cost metadata for one model. */
 export type ModelCatalogCost = Partial<ModelDataCostRates> & {
   tieredPricing?: ModelCatalogTieredCost[];
 };
 
-/** Bounded provider-declared context-window choice for one model. */
 export type ModelCatalogContextWindowOption = {
   id: string;
   label: string;
@@ -218,9 +254,9 @@ export type ModelCatalogContextWindowOption = {
 
 export const MODEL_CATALOG_MAX_CONTEXT_WINDOWS = 16;
 
-/** Provider manifest model entry. */
 export type ModelCatalogModel = {
   id: string;
+  inference?: ModelInferenceCapabilities;
   name?: string;
   api?: ModelCatalogApi;
   baseUrl?: string;
@@ -231,16 +267,12 @@ export type ModelCatalogModel = {
   contextWindows?: ModelCatalogContextWindowOption[];
   contextWindowDefault?: string;
   contextTokens?: number;
+  parameterCount?: number;
+  family?: string;
   maxTokens?: number;
   thinkingLevelMap?: ModelCatalogThinkingLevelMap;
   cost?: ModelCatalogCost;
   compat?: ModelCatalogCompatConfig;
-  /**
-   * Provider/model ref of the same upstream model in another bundled catalog,
-   * for vendors reachable through several provider ids under different model
-   * ids. Authoring metadata only: normalization drops it, and the shared-model
-   * contract test uses it to keep `compat` capability tiers from drifting apart.
-   */
   upstreamModel?: string;
   mediaInput?: ModelCatalogMediaInputConfig;
   status?: ModelCatalogStatus;
@@ -250,31 +282,29 @@ export type ModelCatalogModel = {
   tags?: string[];
 };
 
-/** Provider manifest catalog entry. */
 export type ModelCatalogProvider = {
+  authScope?: "agent" | "plugin";
   baseUrl?: string;
   api?: ModelCatalogApi;
   headers?: Record<string, string>;
-  /** Provider-recommended primary model id. */
+  family?: string;
   defaultModel?: string;
-  /** Provider-recommended small model id for short internal utility tasks. */
   defaultUtilityModel?: string;
+  defaultUtilityModels?: Record<string, string>;
+  recommendedModels?: string[];
   models: ModelCatalogModel[];
 };
 
-/** Provider alias entry. */
 export type ModelCatalogAlias = {
   provider: string;
   api?: ModelCatalogApi;
   baseUrl?: string;
 };
 
-/** Suppression rule for hiding a provider/model under matching config. */
 export type ModelCatalogSuppression = {
   provider: string;
   model: string;
   reason?: string;
-  /** Explicit retirement and optional provider-local successor; otherwise doctor clears overrides. */
   retirement?: { replacedBy?: string };
   when?: {
     baseUrlHosts?: string[];
@@ -282,18 +312,16 @@ export type ModelCatalogSuppression = {
   };
 };
 
-/** Raw model catalog manifest shape. */
 export type ModelCatalog = {
-  /** Publication-time opt-in: owned OpenClaw provider id -> models.dev provider id. */
   modelsDev?: Record<string, string>;
   providers?: Record<string, ModelCatalogProvider>;
   aliases?: Record<string, ModelCatalogAlias>;
   suppressions?: ModelCatalogSuppression[];
   discovery?: Record<string, ModelCatalogDiscovery>;
+  configuredEndpointDiscovery?: string[];
   runtimeAugment?: boolean;
 };
 
-/** Normalized model catalog row used by runtime lookup and UI surfaces. */
 export type NormalizedModelCatalogRow = Omit<ModelCatalogModel, "upstreamModel"> & {
   provider: string;
   ref: string;

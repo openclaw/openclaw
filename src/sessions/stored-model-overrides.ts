@@ -1,4 +1,3 @@
-// Resolves persisted per-session model choices across child and parent sessions.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ModelFallbackRouteResolution } from "../agents/model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
@@ -12,8 +11,8 @@ import {
   resolveSessionModelOverrideRouteResolution,
 } from "../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 
-/** Model override loaded from the current session or its parent session. */
 export type StoredModelOverride = {
   provider?: string;
   model: string;
@@ -24,7 +23,7 @@ export type StoredModelOverride = {
 function resolveStoredOverrideFromEntry(
   params: {
     entry?: SessionEntry;
-    defaultProvider: string;
+    defaultProvider?: string;
     source: StoredModelOverride["source"];
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
@@ -55,11 +54,10 @@ function resolveStoredOverrideFromEntry(
     : null;
 }
 
-/** Resolves only the current session's persisted model override. */
 export function resolveDirectStoredModelOverride(
   params: {
     sessionEntry?: SessionEntry;
-    defaultProvider: string;
+    defaultProvider?: string;
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
 ): StoredModelOverride | null {
@@ -87,16 +85,21 @@ function resolveParentSessionKeyCandidate(params: {
   return null;
 }
 
-/** Keep prepared host metadata outside the published command resolver contract. */
+/** @deprecated Use resolveStoredModelOverrideAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function resolveStoredModelOverride(params: {
   loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
   sessionEntry?: SessionEntry;
   sessionStore?: Record<string, SessionEntry>;
   sessionKey?: string;
   parentSessionKey?: string;
-  defaultProvider: string;
+  defaultProvider?: string;
   allowPluginNormalization?: boolean;
 }): StoredModelOverride | null {
+  warnPluginSdkDeprecation({
+    family: "session-model-override",
+    method: "resolveStoredModelOverride",
+    replacement: "resolveStoredModelOverrideAsync",
+  });
   return resolveStoredModelOverrideCore({
     loadSessionEntry: params.loadSessionEntry,
     sessionEntry: params.sessionEntry,
@@ -108,38 +111,60 @@ export function resolveStoredModelOverride(params: {
   });
 }
 
-/** Resolves the persisted model override visible to the current session. */
+export async function resolveStoredModelOverrideAsync(
+  params: Omit<Parameters<typeof resolveStoredModelOverride>[0], "loadSessionEntry"> & {
+    loadSessionEntry?: (
+      sessionKey: string,
+    ) => SessionEntry | undefined | Promise<SessionEntry | undefined>;
+  },
+): Promise<StoredModelOverride | null> {
+  return resolveStoredModelOverrideCoreAsync(params);
+}
+
+export async function resolveStoredModelOverrideCoreAsync(
+  params: Parameters<typeof resolveStoredModelOverrideAsync>[0] & ModelManifestNormalizationContext,
+): Promise<StoredModelOverride | null> {
+  if (params.sessionEntry?.modelOverrideSource === "default") {
+    return null;
+  }
+  const direct = resolveDirectStoredModelOverride(params);
+  if (direct) {
+    return direct;
+  }
+  const parentKey = resolveParentSessionKeyCandidate(params);
+  if (!parentKey) {
+    return null;
+  }
+  const parentEntry =
+    (await params.loadSessionEntry?.(parentKey)) ?? params.sessionStore?.[parentKey];
+  return resolveParentStoredModelOverride(params, parentEntry);
+}
+
 export function resolveStoredModelOverrideCore(
-  params: {
-    loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
-    sessionEntry?: SessionEntry;
-    sessionStore?: Record<string, SessionEntry>;
-    sessionKey?: string;
-    parentSessionKey?: string;
-    defaultProvider: string;
-    allowPluginNormalization?: boolean;
-  } & ModelManifestNormalizationContext,
+  params: Parameters<typeof resolveStoredModelOverride>[0] & ModelManifestNormalizationContext,
 ): StoredModelOverride | null {
   if (params.sessionEntry?.modelOverrideSource === "default") {
     return null;
   }
-  const direct = resolveDirectStoredModelOverride({
-    sessionEntry: params.sessionEntry,
-    defaultProvider: params.defaultProvider,
-    allowPluginNormalization: params.allowPluginNormalization,
-    manifestPlugins: params.manifestPlugins,
-  });
+  const direct = resolveDirectStoredModelOverride(params);
   if (direct) {
     return direct;
   }
-  const parentKey = resolveParentSessionKeyCandidate({
-    sessionKey: params.sessionKey,
-    parentSessionKey: params.parentSessionKey,
-  });
+  const parentKey = resolveParentSessionKeyCandidate(params);
   if (!parentKey) {
     return null;
   }
   const parentEntry = params.loadSessionEntry?.(parentKey) ?? params.sessionStore?.[parentKey];
+  return resolveParentStoredModelOverride(params, parentEntry);
+}
+
+function resolveParentStoredModelOverride(
+  params: {
+    defaultProvider?: string;
+    allowPluginNormalization?: boolean;
+  } & ModelManifestNormalizationContext,
+  parentEntry: SessionEntry | undefined,
+): StoredModelOverride | null {
   if (hasSessionActiveAutoModelFallback(parentEntry)) {
     return null;
   }

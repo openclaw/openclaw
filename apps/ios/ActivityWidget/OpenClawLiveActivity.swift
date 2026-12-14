@@ -1,268 +1,141 @@
 import ActivityKit
-import Foundation
+import AppIntents
 import SwiftUI
 import WidgetKit
 
+/// The agent's avatar, one status mark and one line, in the Dynamic Island, on the Lock Screen and
+/// in StandBy.
 struct OpenClawLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: OpenClawActivityAttributes.self) { context in
-            self.lockScreenView(context: context, state: self.displayState(context: context))
+            let model = Model(context: context)
+            OpenClawActivityLockScreenView(
+                presentation: model.presentation,
+                avatar: model.avatar,
+                badge: model.badge,
+                samples: model.samples,
+                controls: model.controls)
+                .activityBackgroundTint(OpenClawActivityPalette.lockBackground)
+                .activitySystemActionForegroundColor(OpenClawActivityPalette.ink)
+                .widgetURL(model.link)
         } dynamicIsland: { context in
-            let state = self.displayState(context: context)
+            let model = Model(context: context)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    self.agentAvatar(context: context, state: state)
+                    OpenClawActivityAvatar(
+                        image: model.avatar,
+                        badge: model.badge,
+                        size: OpenClawActivityMetrics.expandedAvatar,
+                        dims: model.presentation.dimsAvatar)
                 }
-                DynamicIslandExpandedRegion(.center) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("OPENCLAW")
-                            .font(OpenClawActivityType.eyebrow)
-                            .foregroundStyle(OpenClawActivityStyle.coral)
-                        self.statusText(state: state)
-                            .font(OpenClawActivityType.subheadSemiBold)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
+                DynamicIslandExpandedRegion(.bottom) {
+                    OpenClawActivityExpandedBodyView(
+                        presentation: model.presentation,
+                        samples: model.samples,
+                        controls: model.controls)
                 }
-                DynamicIslandExpandedRegion(.trailing) {
-                    if self.isVoiceSpeaking(state: state) {
-                        Text("LIVE")
-                            .font(OpenClawActivityType.eyebrow)
-                            .foregroundStyle(OpenClawActivityStyle.sea)
-                    } else {
-                        self.trailingView(state: state)
-                    }
-                }
-                .contentMargins(.horizontal, 8)
             } compactLeading: {
-                self.agentAvatar(context: context, state: state, compact: true)
+                OpenClawActivityAvatar(
+                    image: model.avatar,
+                    badge: model.badge,
+                    size: OpenClawActivityMetrics.compactAvatar,
+                    dims: model.presentation.dimsAvatar)
             } compactTrailing: {
-                self.compactTrailingView(state: state)
+                OpenClawActivityMarkView(mark: model.presentation.compactMark, samples: model.samples)
             } minimal: {
-                self.agentAvatar(context: context, state: state, compact: true)
+                OpenClawActivityAvatar(
+                    image: model.avatar,
+                    badge: model.badge,
+                    size: OpenClawActivityMetrics.compactAvatar,
+                    dims: model.presentation.dimsAvatar,
+                    tone: model.presentation.minimalTone)
             }
-            .keylineTint(self.islandKeylineTint(state: state))
+            // The board's insets: 20 pt at the sides, 12 above the avatar, 18 below the last row.
+            // The system's larger defaults would push two rows of buttons past the 160 pt limit.
+            .contentMargins(.horizontal, 20, for: .expanded)
+            .contentMargins(.top, 12, for: .expanded)
+            .contentMargins(.bottom, 18, for: .expanded)
+            .widgetURL(model.link)
+            .keylineTint(model.presentation.minimalTone.map(OpenClawActivityPalette.tone))
         }
     }
+}
 
-    private func lockScreenView(
-        context: ActivityViewContext<OpenClawActivityAttributes>,
-        state: OpenClawActivityAttributes.ContentState) -> some View
-    {
-        HStack(spacing: 10) {
-            self.agentAvatar(context: context, state: state)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("OpenClaw")
-                    .font(OpenClawActivityType.subheadBold)
-                    .lineLimit(1)
-                self.statusText(state: state)
-                    .font(OpenClawActivityType.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            Spacer()
-            self.trailingView(state: state)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-    }
+/// Everything one render needs, read once from the context.
+private struct Model {
+    let presentation: OpenClawActivityPresentation
+    let avatar: UIImage?
+    let badge: String
+    let samples: [Double]
+    let sessionKey: String
+    let link: URL?
+    let state: OpenClawActivityAttributes.ContentState
 
-    @ViewBuilder
-    private func trailingView(state: OpenClawActivityAttributes.ContentState) -> some View {
-        switch state.status {
-        case .voiceSpeaking:
-            self.voiceTrace(state: state)
-                .frame(width: 64, height: 20)
-        default:
-            self.statusIcon(state: state)
-                .font(OpenClawActivityType.symbol(size: 16, weight: .semibold))
-                .frame(width: 28, height: 28)
-        }
-    }
-
-    private func agentAvatar(
-        context: ActivityViewContext<OpenClawActivityAttributes>,
-        state: OpenClawActivityAttributes.ContentState,
-        compact: Bool = false) -> some View
-    {
-        TalkAvatarWaveformView(
-            phase: self.voicePhase(state: state),
-            palette: .liveActivity,
-            diameter: compact ? 30 : 42,
-            avatarDiameter: compact ? 16 : 28,
-            samples: self.voiceSamples(state: state))
-        {
-            Text(verbatim: context.state.agentBadge ?? Self.initials(context.attributes.agentName))
-                .font(OpenClawActivityType.symbol(size: compact ? 8 : 13, weight: .bold))
-                .foregroundStyle(.white)
-                .minimumScaleFactor(0.6)
-                .lineLimit(1)
-                .frame(width: compact ? 16 : 28, height: compact ? 16 : 28)
-                .background(OpenClawActivityStyle.surfaceElevated, in: Circle())
-        }
-        .accessibilityLabel(Text(verbatim: context.attributes.agentName))
-    }
-
-    private func voicePhase(state: OpenClawActivityAttributes.ContentState) -> TalkWaveformPhase {
-        switch state.status {
-        case .voiceSpeaking:
-            .speaking(level: self.voiceSamples(state: state).last)
-        case .voiceListening:
-            .listening(
-                level: self.voiceSamples(state: state).last ?? 0.15,
-                speechActive: true)
-        case .voiceActive:
-            .idle
-        default:
-            .idle
-        }
+    init(context: ActivityViewContext<OpenClawActivityAttributes>) {
+        self.sessionKey = context.attributes.sessionKey
+        self.state = context.state
+        self.presentation = OpenClawActivityPresentation(state: context.state, isStale: context.isStale)
+        self.avatar = OpenClawActivityAvatarStore.image(named: context.state.avatarFile)
+        self.badge = context.state.badge ?? Self.initials(context.attributes.agentName)
+        self.samples = (context.state.voiceSamples ?? []).map { Double($0) / 255 }
+        self.link = OpenClawActivityLink.url(sessionKey: context.attributes.sessionKey)
     }
 
     private static func initials(_ name: String) -> String {
-        let words = name.split(whereSeparator: \.isWhitespace)
+        let words = name.split { $0.isWhitespace || $0 == "-" || $0 == "_" }
         let value = words.prefix(2).compactMap(\.first).map(String.init).joined()
         return value.isEmpty ? "OC" : value.uppercased()
     }
 
-    @ViewBuilder
-    private func compactTrailingView(state: OpenClawActivityAttributes.ContentState) -> some View {
-        switch state.status {
-        case .voiceSpeaking:
-            Text("LIVE")
-                .font(OpenClawActivityType.eyebrow)
-                .foregroundStyle(OpenClawActivityStyle.sea)
-        default:
-            self.statusIcon(state: state)
-                .font(OpenClawActivityType.symbol(size: 12, weight: .semibold))
-                .frame(width: 18, height: 18)
-        }
+    var controls: OpenClawActivityControls<AnyView, AnyView, AnyView, AnyView> {
+        let state = self.state
+        let link = self.link
+        return OpenClawActivityControls(
+            action: { action in
+                switch action {
+                case .deny, .allowOnce:
+                    let decision: OpenClawActivityDecision = action == .deny ? .deny : .allowOnce
+                    return AnyView(Button(intent: OpenClawActivityApprovalIntent(
+                        approvalID: state.approvalID ?? "",
+                        decision: decision))
+                    {
+                        OpenClawActivityButtonLabel(title: action.title, primary: action.isPrimary)
+                    }
+                    .buttonStyle(.plain))
+                case let .option(number, _):
+                    return AnyView(Button(intent: OpenClawActivityAnswerIntent(
+                        questionID: state.questionID ?? "",
+                        optionNumber: number))
+                    {
+                        OpenClawActivityButtonLabel(title: action.title, primary: action.isPrimary)
+                    }
+                    .buttonStyle(.plain))
+                case .review, .answer:
+                    // Review and Answer open the session, where the request waits.
+                    let label = OpenClawActivityButtonLabel(title: action.title, primary: true)
+                    guard let link else { return AnyView(label) }
+                    return AnyView(Link(destination: link) { label })
+                }
+            },
+            mute: { isMuted, size in
+                AnyView(Button(intent: OpenClawActivityMuteIntent()) {
+                    OpenClawActivityRoundButtonLabel(kind: .mute(on: isMuted), size: size)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isMuted ? Text("Unmute") : Text("Mute")))
+            },
+            endCall: { size in
+                AnyView(Button(intent: OpenClawActivityEndCallIntent()) {
+                    OpenClawActivityRoundButtonLabel(kind: .endCall, size: size)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("End call")))
+            },
+            stop: {
+                AnyView(Button(intent: OpenClawActivityStopWorkIntent(sessionKey: self.sessionKey)) {
+                    OpenClawActivityStopLabel()
+                }
+                .buttonStyle(.plain))
+            })
     }
-
-    private func voiceTrace(
-        state: OpenClawActivityAttributes.ContentState,
-        sampleRange: ClosedRange<Double> = 0...1) -> some View
-    {
-        TalkVoiceTraceView(
-            phase: self.voicePhase(state: state),
-            palette: .liveActivity,
-            samples: self.voiceSamples(state: state),
-            sampleRange: sampleRange)
-    }
-
-    private func voiceSamples(state: OpenClawActivityAttributes.ContentState) -> [Double] {
-        (state.voiceSamples ?? []).map { Double($0) / 255 }
-    }
-
-    private func isVoiceSpeaking(state: OpenClawActivityAttributes.ContentState) -> Bool {
-        state.status == .voiceSpeaking
-    }
-
-    private func islandKeylineTint(state: OpenClawActivityAttributes.ContentState) -> Color? {
-        switch state.status {
-        case .voiceSpeaking:
-            OpenClawActivityStyle.coral
-        case .voiceListening, .voiceActive:
-            OpenClawActivityStyle.sea
-        default:
-            nil
-        }
-    }
-
-    @ViewBuilder
-    private func statusIcon(state: OpenClawActivityAttributes.ContentState) -> some View {
-        switch state.status {
-        case .connecting, .reconnecting:
-            Image(systemName: "arrow.triangle.2.circlepath")
-                .foregroundStyle(OpenClawActivityStyle.info)
-        case .disconnected:
-            Image(systemName: "wifi.slash")
-                .foregroundStyle(OpenClawActivityStyle.danger)
-        case .paused:
-            Image(systemName: "pause.fill")
-                .foregroundStyle(OpenClawActivityStyle.warn)
-        case .idle:
-            Image(systemName: "checkmark")
-                .foregroundStyle(OpenClawActivityStyle.ok)
-        case .approvalNeeded, .actionRequired, .attention:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(OpenClawActivityStyle.warn)
-        case .toolRunning:
-            Image(systemName: "hammer.fill")
-                .foregroundStyle(OpenClawActivityStyle.info)
-        case .voiceListening:
-            Image(systemName: "mic.fill")
-                .foregroundStyle(OpenClawActivityStyle.sea)
-        case .voiceSpeaking:
-            Image(systemName: "waveform")
-                .foregroundStyle(OpenClawActivityStyle.coral)
-        case .voiceActive:
-            Image(systemName: "waveform")
-                .foregroundStyle(OpenClawActivityStyle.sea)
-        }
-    }
-
-    private func statusText(state: OpenClawActivityAttributes.ContentState) -> Text {
-        if let detail = state.verbatimDetail {
-            return Text(verbatim: detail)
-        }
-        return switch state.status {
-        case .connecting: Text("Connecting...")
-        case .reconnecting: Text("Reconnecting...")
-        case .approvalNeeded: Text("Approval needed")
-        case .actionRequired, .attention: Text("Action required")
-        case .toolRunning:
-            if let toolName = state.toolName {
-                Text(verbatim: String(format: String(localized: "Using %@"), toolName))
-            } else {
-                Text("Using a tool")
-            }
-        case .voiceListening: Text("Listening")
-        case .voiceSpeaking: Text("Speaking")
-        case .voiceActive: Text("Voice active")
-        case .paused: Text("Paused")
-        case .idle: Text("Connected")
-        case .disconnected: Text("Disconnected")
-        }
-    }
-
-    private func displayState(
-        context: ActivityViewContext<OpenClawActivityAttributes>) -> OpenClawActivityAttributes.ContentState
-    {
-        guard context.isStale else { return context.state }
-        switch context.state.status {
-        case .connecting, .reconnecting, .approvalNeeded, .actionRequired, .attention,
-             .toolRunning, .voiceListening, .voiceSpeaking, .voiceActive:
-            return OpenClawActivityAttributes.ContentState(
-                status: .paused,
-                verbatimDetail: nil,
-                startedAt: context.state.startedAt,
-                agentBadge: context.state.agentBadge)
-        case .paused, .idle, .disconnected:
-            return context.state
-        }
-    }
-}
-
-private enum OpenClawActivityStyle {
-    // Carapace dark-theme tokens, kept local because the widget is a separate target.
-    static let coral = Color(red: 245 / 255.0, green: 101 / 255.0, blue: 74 / 255.0)
-    static let sea = Color(red: 79 / 255.0, green: 200 / 255.0, blue: 174 / 255.0)
-    static let surfaceElevated = Color(red: 32 / 255.0, green: 32 / 255.0, blue: 36 / 255.0)
-    static let info = sea
-    static let danger = Color(red: 185 / 255.0, green: 28 / 255.0, blue: 28 / 255.0)
-    static let ok = Color(red: 34 / 255.0, green: 197 / 255.0, blue: 94 / 255.0)
-    static let warn = Color(red: 245 / 255.0, green: 158 / 255.0, blue: 11 / 255.0)
-}
-
-extension TalkWaveformPalette {
-    fileprivate static let liveActivity = TalkWaveformPalette(
-        active: [
-            OpenClawActivityStyle.coral,
-            OpenClawActivityStyle.sea,
-        ],
-        inactive: [
-            OpenClawActivityStyle.surfaceElevated,
-            OpenClawActivityStyle.surfaceElevated,
-        ])
 }

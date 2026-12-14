@@ -20,14 +20,7 @@ import {
 } from "../model-visibility-policy.js";
 import { hasResolvedThinkingCatalogEntry } from "../thinking-runtime.js";
 
-function resolveDeferredSelection(params: {
-  defaultProvider: string;
-  defaultModel: string;
-  sessionEntry: SessionEntry | undefined;
-  hasExplicitRunOverride: boolean;
-  pluginsEnabled: boolean;
-  metadataSnapshot: PluginMetadataSnapshot | undefined;
-}) {
+function resolveDeferredSelection(params: Parameters<typeof prepareCommandModelCatalog>[0]) {
   const entry = params.sessionEntry;
   if (
     !params.pluginsEnabled ||
@@ -46,18 +39,17 @@ function resolveDeferredSelection(params: {
   if (!provider || !model || provider.includes("/") || model.includes("/")) {
     return undefined;
   }
-  // Canonical repair can replace the route that justified deferral.
   if (
     !isModelSelectionLocked(entry) &&
     repairProviderWrappedModelOverride({
       entry: { ...entry },
       defaultProvider: params.defaultProvider,
       defaultModel: params.defaultModel,
+      isKnownRoute: () => false,
     }).updated
   ) {
     return undefined;
   }
-  // A catalog owner could add donor facts or make the stored route cataloged.
   const normalizedProvider = normalizeProviderId(provider);
   return [...params.metadataSnapshot.owners.modelCatalogProviders.keys()].some(
     (catalogProvider) => normalizeProviderId(catalogProvider) === normalizedProvider,
@@ -75,14 +67,16 @@ export function prepareCommandModelCatalog(params: {
   pluginsEnabled: boolean;
   workspaceDir: string;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   modelManifestContext: ModelManifestNormalizationContext;
 }) {
   const { cfg, metadataSnapshot, pluginsEnabled, workspaceDir } = params;
   const policyParams = {
     cfg,
     defaultProvider: params.defaultProvider,
-    defaultModel: { provider: params.defaultProvider, model: params.defaultModel },
+    ...(params.defaultModel
+      ? { defaultModel: { provider: params.defaultProvider, model: params.defaultModel } }
+      : {}),
     agentId: params.agentId,
     allowManifestNormalization: true,
     allowPluginNormalization: pluginsEnabled,

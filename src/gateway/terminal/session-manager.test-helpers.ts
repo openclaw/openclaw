@@ -1,4 +1,3 @@
-/** Shared fakes for terminal session-manager test files. */
 import type { spawnTerminalPty } from "../../process/terminal-pty.js";
 import type { TerminalSessionManager } from "./session-manager.js";
 
@@ -13,20 +12,6 @@ export function agentTerminalOwner(
   agentId = "main",
 ): AgentTerminalOwner {
   return { kind: "agent", agentSessionKey, agentSessionId, agentId };
-}
-
-/** Builds the manager-private task binding while preserving the agent owner identity. */
-export function taskAgentOwner(
-  agentSessionKey: string,
-  taskId: string,
-  agentSessionId = "agent-session-id",
-  agentId = "main",
-): AgentTerminalOwner {
-  const owner = {
-    ...agentTerminalOwner(agentSessionKey, agentSessionId, agentId),
-    taskId,
-  };
-  return owner;
 }
 
 export type FakeTerminalPty = TerminalPtyHandle & {
@@ -50,7 +35,6 @@ export function expectTerminalOpen(
   return outcome;
 }
 
-/** A controllable fake PTY that records writes and lets tests drive data/exit. */
 export function makeFakePty(): FakeTerminalPty {
   let dataListener: ((chunk: string) => void) | undefined;
   let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;

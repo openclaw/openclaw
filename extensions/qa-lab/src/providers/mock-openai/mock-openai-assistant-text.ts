@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   type ResponsesInputItem,
@@ -8,7 +9,7 @@ import {
   buildStrandedFinalRetryFailureText,
   isStrandedFinalRetryFailureRequest,
   QA_SUBAGENT_DIRECT_FALLBACK_MARKER,
-  QA_IMAGE_GENERATION_PROMPT_RE,
+  QA_IMAGE_GENERATION_SUCCESS,
   QA_SKILL_WORKSHOP_GIF_PROMPT_RE,
   QA_TOOL_SEARCH_PROMPT_RE,
   QA_TOOL_SEARCH_FAILURE_PROMPT_RE,
@@ -17,13 +18,7 @@ import {
   extractExactReplyDirective,
   extractFinishExactlyDirective,
   extractExactMarkerDirective,
-  extractWhatsAppLocationMarkerDirective,
-  extractWhatsAppContactMarkerDirective,
-  extractWhatsAppStickerMarkerDirective,
-  shouldUseWhatsAppLocationMarker,
-  shouldUseWhatsAppContactMarker,
-  shouldUseWhatsAppStickerMarker,
-  extractToolErrorForNamedCall,
+  resolveWhatsAppStructuredReply,
   resolveHeartbeatPromptReply,
   readFirstMediaPath,
 } from "./mock-openai-directives.js";
@@ -34,12 +29,14 @@ import {
   extractToolOutput,
   extractLatestToolOutput,
   buildSlackMpimHistoryReply,
-  extractAllUserTexts,
+  extractCurrentRuntimeContextTexts,
+  hasCurrentGeneratedMediaDelivery,
   extractUserTurnTexts,
   extractAllRequestTexts,
   extractCurrentImageRequest,
   parseToolOutputJson,
 } from "./mock-openai-input.js";
+import { resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
 import { readMockSubagentCompletion } from "./mock-openai-subagent-completion.js";
 import {
   extractRememberedFact,
@@ -51,7 +48,10 @@ import {
 } from "./mock-openai-tooling.js";
 
 function readCompletedImageGenerationMediaPath(prompt: string): string | undefined {
-  const eventStart = prompt.lastIndexOf("[Internal task completion event]");
+  const eventStart = Math.max(
+    prompt.lastIndexOf("[Internal task completion event]"),
+    prompt.lastIndexOf("A background task completed."),
+  );
   if (eventStart < 0) {
     return undefined;
   }
@@ -67,53 +67,31 @@ function readCompletedImageGenerationMediaPath(prompt: string): string | undefin
 
 export const QA_COMPACTION_RETRY_FINAL_MARKER = "Protocol note: replay unsafe after write.";
 
-function isCompactionRetryWritePatch(value: unknown): boolean {
-  if (typeof value !== "string") {
-    return false;
-  }
-  const lines = value.split(/\r?\n/);
-  for (let index = 0; index < lines.length - 1; index += 1) {
-    if (
-      lines[index] !== "--- compaction-retry-summary.txt" ||
-      lines[index + 1] !== "+++ compaction-retry-summary.txt"
-    ) {
-      continue;
-    }
-    let sectionEnd = lines.length;
-    for (let candidate = index + 2; candidate < lines.length - 1; candidate += 1) {
-      if (lines[candidate]?.startsWith("--- ") && lines[candidate + 1]?.startsWith("+++ ")) {
-        sectionEnd = candidate;
-        break;
-      }
-    }
-    if (lines.slice(index + 2, sectionEnd).includes("+Replay safety: unsafe after write.")) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function isCanonicalCompactionRetryWriteResult(toolOutput: string): boolean {
+export function isCanonicalCompactionRetryWriteResult(
+  toolOutput: string,
+  completedTool: {
+    completedToolName?: unknown;
+    completedToolArgs?: Record<string, unknown> | null;
+  },
+): boolean {
   if (
     /^Successfully wrote \d+ bytes to compaction-retry-summary\.txt\.?$/i.test(toolOutput.trim())
   ) {
     return true;
   }
   const parsed = parseToolOutputJson(toolOutput);
-  if (!parsed || parsed.status !== "completed" || parsed.replaySafe !== false) {
+  if (
+    completedTool.completedToolName !== "write" ||
+    completedTool.completedToolArgs?.path !== "compaction-retry-summary.txt" ||
+    completedTool.completedToolArgs.content !== "Replay safety: unsafe after write.\n" ||
+    !parsed ||
+    parsed.status !== "completed" ||
+    parsed.replaySafe !== false
+  ) {
     return false;
   }
-  const value = parsed.value;
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const result = value as Record<string, unknown>;
-  return (
-    result.changed === true &&
-    result.created === true &&
-    result.firstChangedLine === 1 &&
-    isCompactionRetryWritePatch(result.patch)
-  );
+  const result = asOptionalRecord(parsed.value);
+  return result?.changed === true && result.created === true;
 }
 
 export function readForkedContextCompletion(input: ResponsesInputItem[]) {
@@ -125,12 +103,44 @@ export function readForkedContextCompletion(input: ResponsesInputItem[]) {
   return completion.ok && result ? result[0] : "FORKED-CONTEXT-MISSING-RESULT";
 }
 
+export function buildImageInspectionReply(
+  input: ResponsesInputItem[],
+  body: Record<string, unknown>,
+) {
+  const request = extractCurrentImageRequest(input, body);
+  if (request.imageInputCount > 0) {
+    if (/roundtrip image inspection check/i.test(request.text)) {
+      return "Protocol note: the generated attachment shows the same QA lighthouse scene from the previous step.";
+    }
+    if (/image orientation check/i.test(request.text)) {
+      return "red, blue";
+    }
+    if (/image understanding check/i.test(request.text)) {
+      return "Protocol note: the attached image is split horizontally, with red on top and blue on the bottom.";
+    }
+  }
+  return undefined;
+}
+
+export function buildImageGenerationCompletionReply(input: ResponsesInputItem[]) {
+  const { current } = splitMockConversationContext(extractLastUserText(input));
+  const completionContexts = [current, ...extractCurrentRuntimeContextTexts(input).toReversed()];
+  const completedImageMediaPath = completionContexts
+    .map(readCompletedImageGenerationMediaPath)
+    .find(Boolean);
+  if (!completedImageMediaPath) {
+    return undefined;
+  }
+  return hasCurrentGeneratedMediaDelivery(input)
+    ? QA_IMAGE_GENERATION_SUCCESS
+    : `${QA_IMAGE_GENERATION_SUCCESS}\nMEDIA:${completedImageMediaPath}`;
+}
+
 export function buildAssistantText(input: ResponsesInputItem[], body: Record<string, unknown>) {
   const prompt = extractLastUserText(input);
-  const latestRawUserText = extractAllUserTexts(input).at(-1) ?? "";
-  const completedImageMediaPath = readCompletedImageGenerationMediaPath(latestRawUserText);
-  if (completedImageMediaPath) {
-    return `Protocol note: generated the QA lighthouse image successfully.\nMEDIA:${completedImageMediaPath}`;
+  const imageCompletionReply = buildImageGenerationCompletionReply(input);
+  if (imageCompletionReply) {
+    return imageCompletionReply;
   }
   const toolOutput = extractToolOutput(input);
   const scenarioToolOutput =
@@ -162,12 +172,7 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
         ? JSON.stringify(toolJson.results)
         : scenarioToolOutput;
   const orbitCode = extractOrbitCode(memorySnippet) ?? extractOrbitCode(allInputText);
-  const mediaPath =
-    typeof toolJson?.details === "object" &&
-    toolJson.details !== null &&
-    !Array.isArray(toolJson.details)
-      ? readFirstMediaPath((toolJson.details as { media?: unknown }).media)
-      : "";
+  const mediaPath = readFirstMediaPath(asOptionalRecord(toolJson?.details)?.media);
   const promptExactReplyDirective = extractExactReplyDirective(prompt);
   const promptExactMarkerDirective = extractExactMarkerDirective(prompt);
   const allUserText = userTexts.join("\n");
@@ -176,25 +181,11 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   const userExactMarkerDirective =
     promptExactMarkerDirective ?? extractExactMarkerDirective(allUserText);
   const exactReplyDirective = promptExactReplyDirective ?? extractExactReplyDirective(allInputText);
-  const currentImageRequest = extractCurrentImageRequest(input, body);
-  const whatsAppLocationMarker = shouldUseWhatsAppLocationMarker(prompt)
-    ? extractWhatsAppLocationMarkerDirective(allInputText)
-    : "";
-  const whatsAppContactMarker = shouldUseWhatsAppContactMarker(prompt)
-    ? extractWhatsAppContactMarkerDirective(allInputText)
-    : "";
-  const whatsAppStickerMarker = shouldUseWhatsAppStickerMarker(prompt)
-    ? extractWhatsAppStickerMarkerDirective(allInputText)
-    : "";
   const finishExactlyDirective =
     extractFinishExactlyDirective(prompt) ?? extractFinishExactlyDirective(allInputText);
   const activeMemorySummary = extractActiveMemorySummary(allInputText);
   const snackPreference = extractSnackPreference(activeMemorySummary ?? memorySnippet);
-  const sessionsSpawnError = extractToolErrorForNamedCall({
-    input,
-    name: "sessions_spawn",
-    toolJson,
-  });
+  const toolError = typeof toolJson?.error === "string" ? toolJson.error.trim() : "";
 
   const slackMpimHistoryReply = buildSlackMpimHistoryReply(prompt);
   if (slackMpimHistoryReply !== undefined) {
@@ -203,8 +194,11 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   if (/what was the qa canary code/i.test(prompt) && rememberedFact) {
     return `Protocol note: the QA canary code was ${rememberedFact}.`;
   }
-  if (sessionsSpawnError) {
-    return `Protocol note: sessions_spawn failed: ${sessionsSpawnError}`;
+  if (
+    toolError &&
+    input.some((item) => item.type === "function_call" && item.name === "sessions_spawn")
+  ) {
+    return `Protocol note: sessions_spawn failed: ${toolError}`;
   }
   if (/remember this fact/i.test(prompt) && exactReplyDirective) {
     return exactReplyDirective;
@@ -219,41 +213,22 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   if (heartbeatReply) {
     return heartbeatReply;
   }
-  if (
-    /roundtrip image inspection check/i.test(currentImageRequest.text) &&
-    currentImageRequest.imageInputCount > 0
-  ) {
-    return "Protocol note: the generated attachment shows the same QA lighthouse scene from the previous step.";
+  const imageReply = buildImageInspectionReply(input, body);
+  if (imageReply) {
+    return imageReply;
   }
-  if (
-    /image understanding check/i.test(currentImageRequest.text) &&
-    currentImageRequest.imageInputCount > 0
-  ) {
-    return "Protocol note: the attached image is split horizontally, with red on top and blue on the bottom.";
+  const whatsAppStructuredReply = resolveWhatsAppStructuredReply(prompt, input, allInputText);
+  if (whatsAppStructuredReply) {
+    return whatsAppStructuredReply;
   }
-  if (whatsAppLocationMarker) {
-    return whatsAppLocationMarker;
+  const promptMarkerReply = promptExactMarkerDirective ?? promptExactReplyDirective;
+  if (/\bmarker\b/i.test(prompt) && promptMarkerReply) {
+    return promptMarkerReply;
   }
-  if (whatsAppContactMarker) {
-    return whatsAppContactMarker;
-  }
-  if (whatsAppStickerMarker) {
-    return whatsAppStickerMarker;
-  }
-  if (/\bmarker\b/i.test(prompt) && promptExactMarkerDirective) {
-    return promptExactMarkerDirective;
-  }
-  if (/\bmarker\b/i.test(prompt) && promptExactReplyDirective) {
-    return promptExactReplyDirective;
-  }
-  if (/\bmarker\b/i.test(allInputText) && promptExactReplyDirective) {
-    return promptExactReplyDirective;
-  }
-  if (/\bmarker\b/i.test(allInputText) && userExactMarkerDirective) {
-    return userExactMarkerDirective;
-  }
-  if (/\bmarker\b/i.test(allInputText) && userExactReplyDirective) {
-    return userExactReplyDirective;
+  const historyMarkerReply =
+    promptExactReplyDirective ?? userExactMarkerDirective ?? userExactReplyDirective;
+  if (/\bmarker\b/i.test(allInputText) && historyMarkerReply) {
+    return historyMarkerReply;
   }
   if (promptExactReplyDirective) {
     return promptExactReplyDirective;
@@ -268,6 +243,9 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
     return `Protocol note: I checked memory and the project codename is ${orbitCode}.`;
   }
   if (isSnackRecallPrompt(prompt) && snackPreference) {
+    if (prompt.includes("Reply with only the snack preference, verbatim")) {
+      return snackPreference;
+    }
     return `Protocol note: you usually want ${snackPreference} for QA movie night.`;
   }
   if (isSnackRecallPrompt(prompt)) {
@@ -287,43 +265,37 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
       ? "QA-STRANDED-85714"
       : buildStrandedFinalRecoveryText();
   }
-  if (/tool continuity check/i.test(prompt) && toolOutput) {
-    return `Protocol note: model switch handoff confirmed on ${model || "the requested model"}. QA mission from QA_KICKOFF_TASK.md still applies: understand this OpenClaw repo from source + docs before acting.`;
+  if (
+    toolOutput &&
+    (/tool continuity check/i.test(prompt) || prompt.includes("QA_MODEL_SWITCH.md"))
+  ) {
+    const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
+    const previousCode = [...allInputText.matchAll(/Read code: ([a-f0-9-]+)/gu)].findLast(
+      (match) => match[1] !== code,
+    )?.[1];
+    const handoff = /tool continuity check/i.test(prompt)
+      ? "Protocol note: model switch handoff confirmed. "
+      : "";
+    return `${handoff}QA mission: understand this OpenClaw repo from source + docs before acting. ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
   }
-  if (toolOutput && promptExactReplyDirective) {
-    return promptExactReplyDirective;
-  }
-  if ((toolOutput || allInputText) && /repo contract followthrough check/i.test(allInputText)) {
+  if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = [scenarioToolOutput, allInputText].filter(Boolean).join("\n");
-    if (
+    const complete =
       /successfully (?:wrote|created|updated|replaced)/i.test(repoEvidenceText) ||
-      /status:\s*complete/i.test(repoEvidenceText)
-    ) {
-      return [
-        "Read: AGENT.md, SOUL.md, FOLLOWTHROUGH_INPUT.md",
-        "Wrote: repo-contract-summary.txt",
-        "Status: complete",
-      ].join("\n");
-    }
+      /status:\s*complete/i.test(repoEvidenceText);
     return [
       "Read: AGENT.md, SOUL.md, FOLLOWTHROUGH_INPUT.md",
       "Wrote: repo-contract-summary.txt",
-      "Status: blocked",
+      `Status: ${complete ? "complete" : "blocked"}`,
     ].join("\n");
   }
   if (toolOutput && /personal task followthrough check/i.test(allInputText)) {
-    const taskEvidenceText = scenarioToolOutput;
-    if (/successfully (?:wrote|created|updated|replaced)/i.test(taskEvidenceText)) {
-      return [
-        "Pending: maintainer feedback before publishing",
-        "Blocked: publishing needs explicit user approval",
-        "Done: local evidence captured in personal-task-status.txt",
-      ].join("\n");
-    }
     return [
       "Pending: maintainer feedback before publishing",
       "Blocked: publishing needs explicit user approval",
-      "Done: blocked until personal-task-status.txt exists",
+      /successfully (?:wrote|created|updated|replaced)/i.test(scenarioToolOutput)
+        ? "Done: local evidence captured in personal-task-status.txt"
+        : "Done: blocked until personal-task-status.txt exists",
     ].join("\n");
   }
   if (/session memory ranking check/i.test(prompt) && orbitCode) {
@@ -335,8 +307,8 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   if (/switch(?:ing)? models?/i.test(prompt)) {
     return `Protocol note: model switch acknowledged. Continuing on ${model || "the requested model"}.`;
   }
-  if (QA_IMAGE_GENERATION_PROMPT_RE.test(allInputText) && mediaPath) {
-    return `Protocol note: generated the QA lighthouse image successfully. Attachment: ${mediaPath}`;
+  if (mediaPath && resolveActiveScenarioTask(input).requestsImage) {
+    return `${QA_IMAGE_GENERATION_SUCCESS} Attachment: ${mediaPath}`;
   }
   if (QA_SKILL_WORKSHOP_GIF_PROMPT_RE.test(prompt) && toolOutput) {
     return [
@@ -394,16 +366,6 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
       return "";
     }
     return `Protocol note: Lobster Invaders built at lobster-invaders.html.`;
-  }
-  if (
-    toolOutput &&
-    (/compaction retry mutating tool check/i.test(allInputText) ||
-      /compaction-retry-summary\.txt/i.test(toolOutput))
-  ) {
-    if (isCanonicalCompactionRetryWriteResult(toolOutput)) {
-      return QA_COMPACTION_RETRY_FINAL_MARKER;
-    }
-    return "";
   }
   const askUserResult = structuredToolText || toolOutput;
   const askUserDeploy = /^Deploy:\s*(.+)$/m.exec(askUserResult)?.[1]?.trim();

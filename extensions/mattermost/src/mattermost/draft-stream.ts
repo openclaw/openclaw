@@ -1,127 +1,43 @@
-// Mattermost plugin module implements draft stream behavior.
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { createFinalizableDraftLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { chunkMarkdownTextWithMode } from "openclaw/plugin-sdk/reply-chunking";
-import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import {
   createMattermostPost,
   deleteMattermostPost,
+  fetchMattermostChannelPosts,
   updateMattermostPost,
   type MattermostClient,
 } from "./client.js";
 
 const MATTERMOST_STREAM_MAX_CHARS = 4000;
-const DEFAULT_THROTTLE_MS = 1000;
+const THROTTLE_MS = 1200;
 
 type MattermostDraftPublishedPart = {
   messageId: string;
   content: string;
 };
 
-type MattermostFinalTextResolution =
-  | {
-      kind: "full";
-      text: string;
-      publishedParts: readonly MattermostDraftPublishedPart[];
-    }
-  | {
-      kind: "remaining";
-      text: string;
-      publishedParts: readonly MattermostDraftPublishedPart[];
-    }
-  | {
-      kind: "already-delivered";
-      publishedParts: readonly MattermostDraftPublishedPart[];
-    };
-
-type MattermostDraftStream = {
-  update: (text: string) => void;
-  updateAssistantText: (text: string) => void;
-  flush: () => Promise<void>;
-  postId: () => string | undefined;
-  clear: () => Promise<void>;
-  deleteCurrentMessage: () => Promise<void>;
-  discardPending: () => Promise<void>;
-  seal: () => Promise<void>;
-  stop: () => Promise<void>;
-  forceNewMessage: () => Promise<void>;
-  settleBoundaries: () => Promise<void>;
-  resolveFinalText: (text: string) => MattermostFinalTextResolution;
-};
-
-function normalizeMattermostDraftText(text: string, maxChars: number): string {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return "";
-  }
-  if (trimmed.length <= maxChars) {
-    return trimmed;
-  }
-  return `${sliceUtf16Safe(trimmed, 0, Math.max(0, maxChars - 3)).trimEnd()}...`;
-}
-
-function consumeMattermostPublishedChunk(params: {
-  source: string;
-  offset: number;
-  chunk: string;
-}): number | undefined {
-  const chunk = params.chunk.trim();
-  if (!chunk) {
-    return params.offset;
-  }
-  let offset = params.offset;
-  while (offset < params.source.length && /\s/.test(params.source[offset] ?? "")) {
-    offset += 1;
-  }
-  return params.source.startsWith(chunk, offset) ? offset + chunk.length : undefined;
-}
-
-type MattermostDraftPreviewBoundaryController = {
-  noteUpdate: () => void;
-  noteBoundary: () => Promise<void>;
-};
-
-export function createMattermostDraftPreviewBoundaryController(params: {
-  enabled: boolean;
-  forceNewMessage: () => void | Promise<void>;
-}): MattermostDraftPreviewBoundaryController {
-  let hasStreamedContent = false;
-  return {
-    noteUpdate() {
-      hasStreamedContent = true;
-    },
-    async noteBoundary() {
-      if (!params.enabled) {
-        return;
-      }
-      if (!hasStreamedContent) {
-        return;
-      }
-      hasStreamedContent = false;
-      await params.forceNewMessage();
-    },
-  };
-}
-
 export function createMattermostDraftStream(params: {
   client: MattermostClient;
   channelId: string;
   rootId?: string;
-  maxChars?: number;
-  throttleMs?: number;
-  renderText?: (text: string) => string;
   chunkText?: (text: string) => string[];
   log?: (message: string) => void;
   warn?: (message: string) => void;
-}): MattermostDraftStream {
-  const maxChars = Math.min(
-    params.maxChars ?? MATTERMOST_STREAM_MAX_CHARS,
-    MATTERMOST_STREAM_MAX_CHARS,
-  );
-  const throttleMs = Math.max(250, params.throttleMs ?? DEFAULT_THROTTLE_MS);
+}) {
   const streamState = { stopped: false, final: false };
   let terminalAcceptedDeliveryError: Error | undefined;
+  const retainAcceptedDeliveryFailure = (err: unknown) => {
+    if (isChannelPartialDeliveryError(err)) {
+      const acceptedDeliveryError = toErrorObject(err, "Mattermost accepted delivery failed");
+      streamState.stopped = true;
+      terminalAcceptedDeliveryError = acceptedDeliveryError;
+      return acceptedDeliveryError;
+    }
+    return undefined;
+  };
   const assertNoAcceptedDeliveryFailure = () => {
     if (terminalAcceptedDeliveryError !== undefined) {
       throw terminalAcceptedDeliveryError;
@@ -131,10 +47,10 @@ export function createMattermostDraftStream(params: {
     postId?: string;
     lastSentText: string;
     lastProviderText?: string;
-    // A boundary can arrive after pending text flushed. Keep the full source so sealing can
-    // replace the ellipsized preview with lossless chunks instead of retaining truncation.
     latestSourceText: string;
     latestAssistantText?: string;
+    lastSentAssistantSource?: string;
+    newerPostId?: string;
     ready: Promise<void>;
   };
   let currentGeneration: DraftGeneration = {
@@ -146,12 +62,16 @@ export function createMattermostDraftStream(params: {
   const publishedAssistantParts = new Map<string, MattermostDraftPublishedPart>();
 
   const sendOrEditStreamMessage = async (text: string): Promise<boolean> => {
-    if (streamState.stopped && !streamState.final) {
-      return false;
-    }
     const target = currentGeneration;
-    const rendered = params.renderText?.(text) ?? text;
-    const normalized = normalizeMattermostDraftText(rendered, maxChars);
+    const isAssistantText = text === target.latestAssistantText;
+    const trimmed = text.trim();
+    const normalized = trimmed
+      ? truncateWithMarker(trimmed, MATTERMOST_STREAM_MAX_CHARS, {
+          marker: "...",
+          reserve: 3,
+          trimEnd: true,
+        })
+      : "";
     if (!normalized) {
       return false;
     }
@@ -161,6 +81,15 @@ export function createMattermostDraftStream(params: {
     }
     if (normalized === target.lastSentText) {
       return true;
+    }
+    const extendsSentAnswer =
+      target.lastSentAssistantSource !== undefined &&
+      text.startsWith(target.lastSentAssistantSource);
+    if (target.postId && isAssistantText && !extendsSentAnswer) {
+      target.newerPostId ??= await findPostAfter(target.postId).catch(() => undefined);
+      if (target.newerPostId) {
+        return true;
+      }
     }
     try {
       if (target.postId) {
@@ -178,17 +107,11 @@ export function createMattermostDraftStream(params: {
         target.lastProviderText = sent.message ?? normalized;
       }
       target.lastSentText = normalized;
+      target.lastSentAssistantSource = isAssistantText ? text : undefined;
       return true;
     } catch (err) {
-      // Stop immediately so a discarded background failure cannot queue a second visible post.
       streamState.stopped = true;
-      const acceptedDeliveryError = isChannelPartialDeliveryError(err)
-        ? toErrorObject(err, "Mattermost accepted delivery failed")
-        : undefined;
-      if (acceptedDeliveryError) {
-        // Warning handlers can synchronously re-enter finalization; retain the failure first.
-        terminalAcceptedDeliveryError = acceptedDeliveryError;
-      }
+      const acceptedDeliveryError = retainAcceptedDeliveryFailure(err);
       params.warn?.(
         `mattermost stream preview failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -199,14 +122,6 @@ export function createMattermostDraftStream(params: {
     }
   };
 
-  const clearMessageId = () => {
-    currentGeneration.postId = undefined;
-  };
-  const isValidMessageId = (value: unknown): value is string =>
-    typeof value === "string" && value.length > 0;
-  const deleteMessage = async (postId: string) => {
-    await deleteMattermostPost(params.client, postId);
-  };
   const {
     loop,
     update: updateLifecycle,
@@ -215,13 +130,17 @@ export function createMattermostDraftStream(params: {
     clearWithStop,
     seal: sealLifecycle,
   } = createFinalizableDraftLifecycle({
-    throttleMs,
+    throttleMs: THROTTLE_MS,
+    coalesceInFlight: true,
     state: streamState,
     sendOrEditStreamMessage,
     readMessageId: () => currentGeneration.postId,
-    clearMessageId,
-    isValidMessageId,
-    deleteMessage,
+    clearMessageId: () => {
+      currentGeneration.postId = undefined;
+    },
+    isValidMessageId: (value: unknown): value is string =>
+      typeof value === "string" && value.length > 0,
+    deleteMessage: (postId) => deleteMattermostPost(params.client, postId),
     warn: params.warn,
     warnPrefix: "mattermost stream preview cleanup failed",
   });
@@ -233,8 +152,6 @@ export function createMattermostDraftStream(params: {
     if (streamState.stopped || streamState.final) {
       return Promise.resolve();
     }
-    // Agent boundary callbacks are fire-and-forget. Swap generations synchronously; the new
-    // generation waits for the old send and seal so posts stay in publication order.
     const pendingText = loop.takePending();
     const inFlightAtBoundary = loop.waitForInFlight();
     const sealed = currentGeneration;
@@ -245,9 +162,15 @@ export function createMattermostDraftStream(params: {
         return;
       }
       publishedAssistantParts.set(messageId, { messageId, content });
+      const chunk = content.trim();
+      let nextOffset = offset;
+      if (chunk) {
+        while (nextOffset < assistantText.length && /\s/.test(assistantText[nextOffset] ?? "")) {
+          nextOffset += 1;
+        }
+      }
       publishedAssistantOffset =
-        consumeMattermostPublishedChunk({ source: assistantText, offset, chunk: content }) ??
-        offset;
+        !chunk || assistantText.startsWith(chunk, nextOffset) ? nextOffset + chunk.length : offset;
     };
     const boundary = (async () => {
       try {
@@ -256,15 +179,13 @@ export function createMattermostDraftStream(params: {
         await inFlightAtBoundary;
         assertNoAcceptedDeliveryFailure();
         if (streamState.stopped && !streamState.final) {
-          assertNoAcceptedDeliveryFailure();
           return;
         }
         const sourceText = pendingText.trim() ? pendingText : sealed.latestSourceText;
-        const rendered = params.renderText?.(sourceText) ?? sourceText;
-        const finalizedText = rendered.trim();
+        const finalizedText = sourceText.trim();
         const chunks =
           params.chunkText?.(finalizedText) ??
-          chunkMarkdownTextWithMode(finalizedText, maxChars, "length");
+          chunkMarkdownTextWithMode(finalizedText, MATTERMOST_STREAM_MAX_CHARS, "length");
         const firstChunk = chunks[0];
         if (!firstChunk) {
           return;
@@ -272,7 +193,6 @@ export function createMattermostDraftStream(params: {
         if (sealed.postId) {
           if (assistantText && (sealed.lastProviderText || sealed.lastSentText)) {
             const publishedContent = sealed.lastProviderText ?? sealed.lastSentText;
-            // The existing preview remains visible if its lossless boundary edit fails.
             recordPublishedAssistantPart(sealed.postId, publishedContent, 0);
           }
           let providerFirstChunk = sealed.lastProviderText ?? firstChunk;
@@ -303,18 +223,9 @@ export function createMattermostDraftStream(params: {
           sealedAssistantTexts.push({ text: assistantText, requiresBlockBoundary: true });
         }
       } catch (err) {
-        const acceptedDeliveryError = isChannelPartialDeliveryError(err)
-          ? toErrorObject(err, "Mattermost accepted delivery failed")
-          : undefined;
-        if (acceptedDeliveryError) {
-          // Publish terminal state before warning hooks can re-enter update or forceNewMessage.
-          streamState.stopped = true;
-          terminalAcceptedDeliveryError = acceptedDeliveryError;
-        }
+        const acceptedDeliveryError = retainAcceptedDeliveryFailure(err);
         const publishedAssistantPrefix = assistantText?.slice(0, publishedAssistantOffset).trim();
         if (publishedAssistantPrefix) {
-          // A later physical chunk failed after this exact source prefix became durable.
-          // Strip only that proven prefix; unlike a completed block, its suffix is inline.
           sealedAssistantTexts.push({
             text: publishedAssistantPrefix,
             requiresBlockBoundary: false,
@@ -337,18 +248,13 @@ export function createMattermostDraftStream(params: {
     return boundary;
   };
 
-  const flush = async () => {
+  const settleOperation = (operation: () => Promise<void>) => async () => {
     assertNoAcceptedDeliveryFailure();
-    await loop.flush();
+    await operation();
     await currentGeneration.ready;
     assertNoAcceptedDeliveryFailure();
   };
-  const discardPending = async () => {
-    assertNoAcceptedDeliveryFailure();
-    await stopForClear();
-    await currentGeneration.ready;
-    assertNoAcceptedDeliveryFailure();
-  };
+  const discardPending = settleOperation(stopForClear);
   const clear = async () => {
     assertNoAcceptedDeliveryFailure();
     await clearWithStop(discardPending);
@@ -372,22 +278,9 @@ export function createMattermostDraftStream(params: {
         },
       },
     );
-    // Claim retirement before yielding; replacement sends wait without reusing the deleted post.
     currentGeneration = { lastSentText: "", latestSourceText: "", ready: retirement };
     loop.resetThrottleWindow();
     await retirement;
-    assertNoAcceptedDeliveryFailure();
-  };
-  const seal = async () => {
-    assertNoAcceptedDeliveryFailure();
-    await sealLifecycle();
-    await currentGeneration.ready;
-    assertNoAcceptedDeliveryFailure();
-  };
-  const stop = async () => {
-    assertNoAcceptedDeliveryFailure();
-    await stopLifecycle();
-    await currentGeneration.ready;
     assertNoAcceptedDeliveryFailure();
   };
   const update = (text: string) => {
@@ -406,20 +299,20 @@ export function createMattermostDraftStream(params: {
     assertNoAcceptedDeliveryFailure();
   };
   const resolveFinalText = (text: string) => {
-    const publishedParts = [...publishedAssistantParts.values()];
+    const publishedParts: readonly MattermostDraftPublishedPart[] = [
+      ...publishedAssistantParts.values(),
+    ];
     if (sealedAssistantTexts.length === 0) {
       return { kind: "full" as const, text, publishedParts };
     }
 
     let remainingText = text.trim();
     for (const sealedText of sealedAssistantTexts) {
-      const completed = sealedText.text.trim();
-      if (!completed || !remainingText.startsWith(completed)) {
+      const completed = sealedText.text;
+      if (!remainingText.startsWith(completed)) {
         return { kind: "full" as const, text, publishedParts };
       }
       const suffix = remainingText.slice(completed.length);
-      // Canonical assistant block aggregation uses newline separators. A plain-space
-      // suffix can be a block-local final that merely shares the prior block's prefix.
       if (sealedText.requiresBlockBoundary && suffix && !/^\r?\n/.test(suffix)) {
         return { kind: "full" as const, text, publishedParts };
       }
@@ -435,20 +328,35 @@ export function createMattermostDraftStream(params: {
       : { kind: "already-delivered" as const, publishedParts };
   };
 
-  params.log?.(`mattermost stream preview ready (maxChars=${maxChars}, throttleMs=${throttleMs})`);
+  const findPostAfter = async (postId: string): Promise<string | undefined> => {
+    const { messages } = await fetchMattermostChannelPosts(params.client, params.channelId, {
+      after: postId,
+      limit: 200,
+      skipFetchThreads: true,
+    });
+    return messages.find(
+      (post) =>
+        !post.type?.startsWith("system_") && (!params.rootId || post.root_id === params.rootId),
+    )?.id;
+  };
+
+  params.log?.(
+    `mattermost stream preview ready (maxChars=${MATTERMOST_STREAM_MAX_CHARS}, throttleMs=${THROTTLE_MS})`,
+  );
 
   return {
     update,
     updateAssistantText,
-    flush,
+    flush: settleOperation(loop.flush),
     postId: () => currentGeneration.postId,
     clear,
     deleteCurrentMessage,
     discardPending,
-    seal,
-    stop,
+    seal: settleOperation(sealLifecycle),
+    stop: settleOperation(stopLifecycle),
     forceNewMessage,
     settleBoundaries,
     resolveFinalText,
+    findPostAfter,
   };
 }

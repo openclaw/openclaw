@@ -1,31 +1,43 @@
-/**
- * MCP HTTP fetch wrappers.
- * Adds SSRF protection, scoped TLS/client-cert dispatchers, response cleanup,
- * and same-origin header handling around the MCP SDK fetch contract.
- */
 import fs from "node:fs";
-import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { FetchLike } from "@modelcontextprotocol/client";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import {
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
   type PinnedDispatcherPolicy,
 } from "../infra/net/ssrf.js";
+import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-options.js";
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
-
-/** Default MCP HTTP fetch backed by lazy-loaded undici runtime deps. */
-const fetchWithUndici: FetchLike = async (url, init) =>
-  (await loadUndiciRuntimeDeps().fetch(
-    url,
-    init as Parameters<ReturnType<typeof loadUndiciRuntimeDeps>["fetch"]>[1],
-  )) as unknown as Response;
+import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
+import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
 const fetchWithUndiciGuard = async (
   input: RequestInfo | URL,
   init?: RequestInit,
-): Promise<Response> => await fetchWithUndici(input instanceof Request ? input.url : input, init);
+): Promise<Response> =>
+  (await loadUndiciRuntimeDeps().fetch(
+    input instanceof Request ? input.url : input,
+    init as Parameters<ReturnType<typeof loadUndiciRuntimeDeps>["fetch"]>[1],
+  )) as unknown as Response;
 
 const MCP_HTTP_MAX_REDIRECTS = 20;
+
+type McpHttpFetchParams = {
+  sslVerify?: boolean;
+  clientCert?: string;
+  clientKey?: string;
+  resourceUrl?: string;
+  timeoutMs?: number;
+  requestTimeoutMs?: number;
+  beforeRequest?: () => void;
+  observeAuthorization?: (value: string) => void;
+  dedicatedConnection?: boolean;
+};
+
+type McpOAuthHttpFetchParams = McpHttpFetchParams & {
+  resourceUrl: string;
+  headers?: Record<string, string>;
+};
 
 function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
   if (input instanceof Request) {
@@ -51,62 +63,17 @@ function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
   };
 }
 
-async function ensureGlobalFetchResponse(response: Response): Promise<Response> {
-  const init = {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  };
-  if (response.body != null) {
-    return new Response(response.body, init);
-  }
-  if (response.status === 204 || response.status === 205 || response.status === 304) {
-    return new Response(null, init);
-  }
-  // A body-less foreign Response exposes no bounded reader. Calling text() or
-  // arrayBuffer() can allocate an attacker-controlled body before any cap applies.
-  return new Response(null, init);
-}
-
-async function buildManagedMcpResponse(
-  response: Response,
-  release: () => Promise<void>,
-  refreshTimeout?: () => void,
-): Promise<Response> {
-  if (!response.body) {
-    void release();
-    return await ensureGlobalFetchResponse(response);
-  }
-
-  const wrappedBody = wrapGuardedBodyStream({
-    body: response.body,
-    cleanup: release,
-    refreshTimeout,
-  });
-  return await ensureGlobalFetchResponse(
-    new Response(wrappedBody, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    }),
-  );
-}
-
-/** Builds an MCP fetch function with optional TLS/client-cert dispatcher support. */
-export function buildMcpHttpFetch(params: {
-  sslVerify?: boolean;
-  clientCert?: string;
-  clientKey?: string;
-  resourceUrl?: string;
-  timeoutMs?: number;
-  beforeRequest?: () => void;
-}): FetchLike {
+function buildMcpHttpFetchWithRedirectPolicy(
+  params: McpHttpFetchParams,
+  redirectPolicy: "replay" | "reject",
+): FetchLike {
   const needsCustomDispatcher =
     params.sslVerify === false || Boolean(params.clientCert || params.clientKey);
   const scopedOrigin = params.resourceUrl ? new URL(params.resourceUrl).origin : undefined;
   const policy = params.resourceUrl
     ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.resourceUrl)
     : undefined;
+  const guardedFetch = params.dedicatedConnection ? fetchWithSsrFGuard : fetchWithProviderHttpGuard;
 
   let customConnect: Record<string, unknown> | undefined;
   const resolveCustomDispatcherPolicy = (url: URL): PinnedDispatcherPolicy | undefined => {
@@ -123,26 +90,66 @@ export function buildMcpHttpFetch(params: {
 
   return async (url, init) => {
     const request = resolveFetchRequest(url, init);
+    const headers = request.init?.headers;
+    if (params.observeAuthorization && headers) {
+      const authorization = (headers instanceof Headers ? headers : new Headers(headers)).get(
+        "authorization",
+      );
+      if (authorization) {
+        params.observeAuthorization(authorization);
+      }
+    }
     const guardedFetchOptions = {
+      outboundHttpFamily: "mcp" as const,
       url: request.url,
       init: request.init,
       fetchImpl: fetchWithUndiciGuard,
       maxRedirects: MCP_HTTP_MAX_REDIRECTS,
-      allowCrossOriginUnsafeRedirectReplay: true,
+      ...(redirectPolicy === "reject"
+        ? { rejectCrossOriginUnsafeRedirectReplay: true }
+        : { allowCrossOriginUnsafeRedirectReplay: true }),
       auditContext: "mcp-http",
       useEnvProxyForEligibleUrls: true,
       beforeRequest: params.beforeRequest,
+      streamTimeoutMs:
+        params.requestTimeoutMs === undefined
+          ? undefined
+          : Math.max(params.requestTimeoutMs, globalUndiciStreamTimeoutMs ?? 300_000),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
       ...(policy ? { policy } : {}),
       ...(needsCustomDispatcher ? { resolveDispatcherPolicy: resolveCustomDispatcherPolicy } : {}),
     };
-    const guarded = await fetchWithSsrFGuard(guardedFetchOptions);
-    return await buildManagedMcpResponse(guarded.response, guarded.release, guarded.refreshTimeout);
+    const { response, release, refreshTimeout } = await guardedFetch(guardedFetchOptions);
+    if (!response.body) {
+      void release();
+    }
+    return new Response(
+      response.body
+        ? wrapGuardedBodyStream({ body: response.body, cleanup: release, refreshTimeout })
+        : null,
+      {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      },
+    );
   };
 }
 
-/** Removes Authorization from MCP headers before forwarding to non-authorized paths. */
+export function buildMcpHttpFetch(params: McpHttpFetchParams): FetchLike {
+  return buildMcpHttpFetchWithRedirectPolicy(params, "replay");
+}
+
+export function buildMcpOAuthHttpFetch(params: McpOAuthHttpFetchParams): FetchLike {
+  const { headers, ...fetchParams } = params;
+  return withSameOriginMcpHttpHeaders({
+    fetchFn: buildMcpHttpFetchWithRedirectPolicy(fetchParams, "reject"),
+    headers: withoutMcpAuthorizationHeader(headers),
+    resourceUrl: params.resourceUrl,
+  });
+}
+
 export function withoutMcpAuthorizationHeader(
   headers: Record<string, string> | undefined,
 ): Record<string, string> | undefined {
@@ -153,7 +160,6 @@ export function withoutMcpAuthorizationHeader(
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
-/** Wraps MCP fetch so configured headers are applied only to the resource origin. */
 export function withSameOriginMcpHttpHeaders(params: {
   fetchFn: FetchLike;
   headers: Record<string, string> | undefined;
@@ -173,4 +179,19 @@ export function withSameOriginMcpHttpHeaders(params: {
     }
     return params.fetchFn(url, { ...(init as RequestInit), headers });
   };
+}
+
+export function buildMcpOAuthAuthorizationFetch(
+  config: ResolvedHttpMcpTransportConfig,
+  beforeRequest?: () => void,
+): FetchLike {
+  return buildMcpOAuthHttpFetch({
+    sslVerify: config.sslVerify,
+    clientCert: config.clientCert,
+    clientKey: config.clientKey,
+    resourceUrl: config.url,
+    timeoutMs: config.requestTimeoutMs,
+    beforeRequest,
+    headers: config.headers,
+  });
 }

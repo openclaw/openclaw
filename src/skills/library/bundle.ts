@@ -1,7 +1,9 @@
-import { createHash } from "node:crypto";
+import { isAscii } from "node:buffer";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { Type, type Static } from "typebox";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
 import {
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
@@ -9,16 +11,17 @@ import {
   SKILL_LIBRARY_MAX_FILES,
   type SkillLibraryFile,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
-import { resolveStateDir } from "../../config/paths.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
 import { hasErrnoCode, isErrno } from "../../infra/errno.js";
 import { ensureAbsoluteDirectory, root, walkDirectory } from "../../infra/fs-safe.js";
+import { retainMutationAuthority } from "../../infra/mutation-authority.js";
 import { parseSkillFrontmatter } from "../loading/frontmatter.js";
-import { SkillLibraryError } from "./errors.js";
+import { SkillLibraryError } from "../skill-library-error.js";
+import { skillLibraryRevisionDir } from "./paths.js";
 
 export const SKILL_LIBRARY_MAX_PATH_COMPONENTS = 16;
 export const SKILL_LIBRARY_MAX_TREE_ENTRIES = SKILL_LIBRARY_MAX_FILES * 2;
 
-/** Identifies the exact directory failure that prevented complete skill-tree traversal. */
 export class SkillTreeDirectoryError extends SkillLibraryError {
   constructor(
     readonly rootPath: string,
@@ -35,13 +38,8 @@ export class SkillTreeDirectoryError extends SkillLibraryError {
   }
 }
 
-type PreparedSkillBundle = {
-  revision: string;
-  files: Array<Static<typeof manifestSchema>[number] & { bytes: Buffer }>;
-};
-export type PreparedSkillLibraryBundle = PreparedSkillBundle & { description: string };
+export type PreparedSkillLibraryBundle = ReturnType<typeof prepareSkillLibraryBundle>;
 const portableCompare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const manifestSchema = Type.Array(
   Type.Object(
     {
@@ -55,8 +53,24 @@ const manifestSchema = Type.Array(
   { minItems: 1, maxItems: SKILL_LIBRARY_MAX_FILES },
 );
 
-/** Published executable flags are portable metadata; host mode bits are not their authority. */
 export async function readSkillLibraryManifestTree(
+  directory: string,
+  manifestJson: string,
+  revision: string,
+): Promise<SkillLibraryFile[]> {
+  const nativeMode = getFsSafeNativeConfig().mode;
+  const { runSkillLibraryFilesystemTask } = await import("../runtime/refresh.js");
+  const result = await runSkillLibraryFilesystemTask(
+    { kind: "manifest", directory, manifestJson, revision },
+    nativeMode,
+  );
+  if (result.kind !== "manifest") {
+    throw new Error("Unexpected skill library manifest response");
+  }
+  return result.files;
+}
+
+export async function readSkillLibraryManifestTreeOnWorker(
   directory: string,
   manifestJson: string,
   revision: string,
@@ -82,7 +96,7 @@ export async function readSkillLibraryManifestTree(
       symlinks: "reject",
       maxBytes: file.sizeBytes,
     });
-    if (buffer.length !== file.sizeBytes || sha256(buffer) !== file.sha256) {
+    if (buffer.length !== file.sizeBytes || sha256Hex(buffer) !== file.sha256) {
       throw new SkillLibraryError(
         "INVALID_BUNDLE",
         `Published skill file failed integrity verification: ${file.path}`,
@@ -90,8 +104,7 @@ export async function readSkillLibraryManifestTree(
     }
     files.push({
       path: file.path,
-      content: buffer.toString("base64"),
-      encoding: "base64",
+      ...encodeSkillLibraryFile(buffer),
       executable: file.executable,
     });
   }
@@ -127,9 +140,7 @@ function validateSkillBundlePath(filePath: string): void {
         part === "." ||
         part === ".." ||
         /[\\<>:"|?*]/u.test(part) ||
-        Array.from(part).some(
-          (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
-        ) ||
+        containsAsciiControlCharacter(part) ||
         /[ .]$/u.test(part) ||
         part !== part.normalize("NFC") ||
         /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(part) ||
@@ -148,8 +159,20 @@ export function decodeSkillLibraryFile(file: SkillLibraryFile): Buffer {
   return bytes;
 }
 
-/** Validate exact portable artifacts without imposing publication metadata on loaded skills. */
-export function prepareSkillBundle(files: readonly SkillLibraryFile[]): PreparedSkillBundle {
+function encodeSkillLibraryFile(buffer: Buffer): Pick<SkillLibraryFile, "content" | "encoding"> {
+  if (isAscii(buffer)) {
+    const content = buffer.toString("utf8");
+    if (
+      !content.includes("\0") &&
+      JSON.stringify(content).length - 2 <= Math.ceil(buffer.length / 3) * 4
+    ) {
+      return { content, encoding: "utf8" };
+    }
+  }
+  return { content: buffer.toString("base64"), encoding: "base64" };
+}
+
+export function prepareSkillBundle(files: readonly SkillLibraryFile[]) {
   if (files.length > SKILL_LIBRARY_MAX_FILES) {
     throw new SkillLibraryError("INVALID_BUNDLE", "Skill bundle exceeds 256 files.");
   }
@@ -174,7 +197,7 @@ export function prepareSkillBundle(files: readonly SkillLibraryFile[]): Prepared
       return {
         path: file.path,
         bytes,
-        sha256: sha256(bytes),
+        sha256: sha256Hex(bytes),
         sizeBytes: bytes.length,
         executable: file.executable === true,
       };
@@ -194,17 +217,14 @@ export function prepareSkillBundle(files: readonly SkillLibraryFile[]): Prepared
   if (!skillMd || !Buffer.from(skillMd.bytes.toString("utf8")).equals(skillMd.bytes)) {
     throw new SkillLibraryError("INVALID_BUNDLE", "Bundle requires a UTF-8 SKILL.md.");
   }
-  // Preserve the managed revision encoding: only exact artifact bytes and metadata enter the hash.
   const manifest = prepared.map(({ bytes: _bytes, ...file }) => file);
   return {
-    revision: sha256(JSON.stringify(["openclaw.skill-library.tree.v1", manifest])),
+    revision: sha256Hex(JSON.stringify(["openclaw.skill-library.tree.v1", manifest])),
     files: prepared,
   };
 }
 
-export function prepareSkillLibraryBundle(
-  files: readonly SkillLibraryFile[],
-): PreparedSkillLibraryBundle {
+export function prepareSkillLibraryBundle(files: readonly SkillLibraryFile[]) {
   const bundle = prepareSkillBundle(files);
   for (const file of bundle.files) {
     validateSkillLibraryPath(file.path);
@@ -228,17 +248,6 @@ export function prepareSkillLibraryBundle(
   };
 }
 
-export function skillLibraryRevisionDir(
-  skillId: string,
-  revision: string,
-  env?: NodeJS.ProcessEnv,
-): string {
-  if (!/^[a-f0-9-]{36}$/u.test(skillId) || !/^[a-f0-9]{64}$/u.test(revision)) {
-    throw new SkillLibraryError("INVALID_BUNDLE", "Invalid skill revision reference.");
-  }
-  return path.join(resolveStateDir(env), "skill-library", skillId, "revisions", revision);
-}
-
 async function syncDirectory(directory: string): Promise<void> {
   try {
     const handle = await fs.open(directory, "r");
@@ -248,7 +257,6 @@ async function syncDirectory(directory: string): Promise<void> {
       await handle.close();
     }
   } catch (error) {
-    // Directory fsync is unsupported on Windows and some filesystems; other failures are real.
     if (!isErrno(error) || !["EINVAL", "ENOTSUP", "EISDIR", "EPERM"].includes(error.code ?? "")) {
       throw error;
     }
@@ -269,7 +277,6 @@ async function cleanAbandonedSkillStaging(parent: string): Promise<void> {
     try {
       process.kill(Number(match[1]), 0);
     } catch (error) {
-      // PID reuse and permission failures retain the artifact. Only a dead local publisher is abandoned.
       if (hasErrnoCode(error, "ESRCH")) {
         await fs.rm(staging, { recursive: true, force: true });
       }
@@ -281,7 +288,12 @@ export async function stageSkillLibraryBundle(
   skillId: string,
   bundle: PreparedSkillLibraryBundle,
   env?: NodeJS.ProcessEnv,
+  assertFileMutationAllowed?: () => void,
 ) {
+  const assertCurrent = assertFileMutationAllowed
+    ? retainMutationAuthority(assertFileMutationAllowed)
+    : undefined;
+  assertCurrent?.();
   const destination = skillLibraryRevisionDir(skillId, bundle.revision, env);
   const parent = path.dirname(destination);
   const ensured = await ensureAbsoluteDirectory(parent, { mode: 0o700 });
@@ -289,24 +301,25 @@ export async function stageSkillLibraryBundle(
     throw ensured.error;
   }
   await cleanAbandonedSkillStaging(parent);
+  assertCurrent?.();
   const staging = await fs.mkdtemp(path.join(parent, `.staging-${process.pid}-`));
   try {
+    const stagingRoot = await root(staging, { assertBeforeMutation: assertCurrent });
     const directories = new Set([staging]);
     for (const file of bundle.files) {
       const target = path.join(staging, file.path);
+      assertCurrent?.();
       await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
       let directory = path.dirname(target);
       while (directory !== parent) {
         directories.add(directory);
         directory = path.dirname(directory);
       }
-      const handle = await fs.open(target, "wx", file.executable ? 0o500 : 0o400);
-      try {
-        await handle.writeFile(file.bytes);
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
+      await stagingRoot.create(`./${file.path}`, file.bytes, {
+        mode: (file.executable ? 0o500 : 0o400) & ~process.umask(),
+        mkdir: false,
+        durable: "file",
+      });
     }
     for (const directory of [...directories].toSorted((a, b) => b.length - a.length)) {
       await syncDirectory(directory);
@@ -314,13 +327,13 @@ export async function stageSkillLibraryBundle(
     return {
       staging,
       async publish() {
+        assertCurrent?.();
         try {
           await fs.rename(staging, destination);
         } catch (error) {
           if (!isErrno(error) || !["EEXIST", "ENOTEMPTY"].includes(error.code ?? "")) {
             throw error;
           }
-          // A concurrent same-content publisher may win. Never replace its immutable tree.
           await readSkillLibraryManifestTree(
             destination,
             JSON.stringify(bundle.files.map(({ bytes: _bytes, ...file }) => file)),
@@ -363,13 +376,13 @@ export async function readSkillBundleTree(
   includePath?: (filePath: string) => boolean,
   options?: {
     symlinks?: "reject" | "follow-within-root";
+    allowHardlinks?: (rootRealPath: string) => boolean;
     assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
   },
 ): Promise<SkillLibraryFile[]> {
   const symlinks = options?.symlinks ?? "reject";
   const include = includePath ? (entry: { path: string }) => includePath(entry.path) : undefined;
   const walked = await walkDirectory(directory, {
-    // Inspect one extra level: walkDirectory otherwise silently skips deeper content.
     maxDepth: SKILL_LIBRARY_MAX_PATH_COMPONENTS + 1,
     maxEntries: SKILL_LIBRARY_MAX_TREE_ENTRIES,
     symlinks: "include",
@@ -389,6 +402,7 @@ export async function readSkillBundleTree(
   const safeRoot = await root(directory).catch((error: unknown) => {
     throw new SkillTreeDirectoryError(directory, directory, error);
   });
+  const hardlinks = options?.allowHardlinks?.(safeRoot.rootReal) ? "allow" : "reject";
   const includedFiles = new Set(
     walked.entries.filter((entry) => entry.kind === "file").map((entry) => entry.relativePath),
   );
@@ -409,7 +423,7 @@ export async function readSkillBundleTree(
     validateSkillBundlePath(portablePath);
     const read = await safeRoot
       .read(entry.relativePath, {
-        hardlinks: "reject",
+        hardlinks,
         symlinks,
         maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
       })
@@ -422,8 +436,6 @@ export async function readSkillBundleTree(
           { cause: error },
         );
       });
-    // Use the verified opened target so aliases cannot include ignored trees or
-    // content outside the bounded walk, including after a concurrent retarget.
     if (
       symlinks === "follow-within-root" &&
       !includedFiles.has(path.relative(safeRoot.rootReal, read.realPath))
@@ -442,8 +454,7 @@ export async function readSkillBundleTree(
     }
     files.push({
       path: portablePath,
-      content: buffer.toString("base64"),
-      encoding: "base64",
+      ...encodeSkillLibraryFile(buffer),
       executable: (stat.mode & 0o111) !== 0,
     });
   }

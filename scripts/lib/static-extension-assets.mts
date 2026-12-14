@@ -1,8 +1,10 @@
-// Discovers and copies static assets declared by bundled extension packages.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { parseDockerSelectedPluginBuildIdFilter } from "./bundled-plugin-build-entries.mjs";
+import {
+  collectSourceCheckoutPluginBuildEntries,
+  parseDockerSelectedPluginBuildIdFilter,
+} from "./bundled-plugin-build-entries.mjs";
 import { collectTrackedBundledPluginSourceCandidates } from "./bundled-plugin-source-utils.mts";
 import { isRecord } from "./record-shared.mjs";
 
@@ -70,14 +72,14 @@ function listTrackedExtensionPackageDirs(rootDir: string, fsImpl: typeof fs) {
   );
 }
 
-function listFilesystemExtensionPackageDirs(rootDir: string, fsImpl: typeof fs) {
-  const extensionsRoot = path.join(rootDir, "extensions");
+function listFilesystemExtensionPackageDirs(rootDir: string, fsImpl: typeof fs, dist = false) {
+  const extensionsRoot = path.join(rootDir, dist ? "dist/extensions" : "extensions");
   if (!fsImpl.existsSync(extensionsRoot)) {
     return [];
   }
   return fsImpl
     .readdirSync(extensionsRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
+    .filter((entry) => entry.isDirectory() && (!dist || entry.name !== "node_modules"))
     .map((entry) => ({
       dirName: entry.name,
       hasPackageJson: undefined,
@@ -94,27 +96,11 @@ function listExtensionPackageDirs(rootDir: string, fsImpl: typeof fs) {
   );
 }
 
-function listDistExtensionPackageDirs(rootDir: string, fsImpl: typeof fs) {
-  const extensionsRoot = path.join(rootDir, "dist", "extensions");
-  if (!fsImpl.existsSync(extensionsRoot)) {
-    return [];
-  }
-  return fsImpl
-    .readdirSync(extensionsRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== "node_modules")
-    .map((entry) => ({
-      dirName: entry.name,
-      packageDir: path.join(extensionsRoot, entry.name),
-    }))
-    .toSorted((left, right) => left.dirName.localeCompare(right.dirName));
-}
-
 function readPackageStaticAssetEntries(packageJson: Record<string, unknown>) {
   const entries = readPackageSection(packageJson, "build").staticAssets;
   return Array.isArray(entries) ? entries.filter(isRecord) : [];
 }
 
-/** Resolves the package's declared source/output pairs for asset copying. */
 export function resolvePackageStaticAssetEntries(packageJson: Record<string, unknown>) {
   return readPackageStaticAssetEntries(packageJson).flatMap((entry) => {
     const source = normalizePackageRelativePath(entry.source);
@@ -134,8 +120,6 @@ export function resolvePackageStaticAssetSource(
   }
   const packageEnd = parts[1]?.startsWith("@") ? 3 : 2;
   const dependency = parts.slice(1, packageEnd).join("/");
-  // Declarations name physical files, not export-map subpaths. Select the
-  // dependency first so a missing asset cannot borrow another version.
   const dependencyDir = createRequire(path.resolve(packageDir, "package.json"))
     .resolve.paths(`${dependency}/package.json`)
     ?.map((dir) => path.join(dir, dependency))
@@ -155,19 +139,10 @@ function readPackageGeneratedAssetOutputEntries(packageJson: Record<string, unkn
   return Array.isArray(entries) ? entries : [];
 }
 
-// External plugins (`bundledDist: false`) own their own dist and are excluded
-// from core dist, so their static assets must not be discovered for core
-// runtime postbuild copies.
 function isExternalDistPackage(packageJson: Record<string, unknown>) {
   return readPackageSection(packageJson, "build").bundledDist === false;
 }
 
-/**
- * Discovers static asset copy specs from extension package metadata.
- *
- * External plugins (`bundledDist: false`) are skipped by default so their
- * launchers are not copied into core dist.
- */
 export function discoverStaticExtensionAssets(params: StaticExtensionAssetParams = {}) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
@@ -208,8 +183,11 @@ function discoverStaticExtensionRuntimeOverlayAssets(params: StaticExtensionAsse
     discoverStaticExtensionAssets({ rootDir, fs: fsImpl, env: params.env })) {
     assetsByDest.set(asset.dest, asset);
   }
-  for (const { dirName, packageDir } of listDistExtensionPackageDirs(rootDir, fsImpl)) {
-    const packageJsonPath = path.join(packageDir, "package.json");
+  for (const { dirName, packageJsonPath } of listFilesystemExtensionPackageDirs(
+    rootDir,
+    fsImpl,
+    true,
+  )) {
     if (!fsImpl.existsSync(packageJsonPath)) {
       continue;
     }
@@ -228,15 +206,13 @@ function discoverStaticExtensionRuntimeOverlayAssets(params: StaticExtensionAsse
   return [...assetsByDest.values()].toSorted((left, right) => left.dest.localeCompare(right.dest));
 }
 
-/** Lists static asset outputs declared by extension metadata inside a packed root. */
 export function listPackagedStaticExtensionAssetOutputs(
   params: Pick<StaticExtensionAssetParams, "rootDir" | "fs"> = {},
 ) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
-  return listDistExtensionPackageDirs(rootDir, fsImpl)
-    .flatMap(({ dirName, packageDir }) => {
-      const packageJsonPath = path.join(packageDir, "package.json");
+  return listFilesystemExtensionPackageDirs(rootDir, fsImpl, true)
+    .flatMap(({ dirName, packageJsonPath }) => {
       if (!fsImpl.existsSync(packageJsonPath)) {
         return [];
       }
@@ -254,9 +230,6 @@ export function listPackagedStaticExtensionAssetOutputs(
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/**
- * Lists source file paths for declared static extension assets.
- */
 export function listStaticExtensionAssetSources(params: StaticExtensionAssetParams = {}) {
   const assets = params.assets ?? discoverStaticExtensionAssets(params);
   return assets
@@ -264,9 +237,6 @@ export function listStaticExtensionAssetSources(params: StaticExtensionAssetPara
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/**
- * Lists source-tree outputs generated by extension asset build hooks.
- */
 export function listGeneratedExtensionAssetSources(params: StaticExtensionAssetParams = {}) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
@@ -310,58 +280,61 @@ export function resolveStaticExtensionAssetSource(
   );
 }
 
-/**
- * Copies declared static extension assets from source packages into root dist.
- */
-export function copyStaticExtensionAssets(params: StaticExtensionAssetParams = {}) {
+function copyStaticExtensionAssetFiles(params: StaticExtensionAssetParams, runtimeRoot?: string) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
-  const assets =
-    params.assets ?? discoverStaticExtensionAssets({ rootDir, fs: fsImpl, env: params.env });
-  const warn = params.warn ?? console.warn;
-  for (const asset of assets) {
-    const { src, dest } = asset;
-    const srcPath = resolveStaticExtensionAssetSource(rootDir, asset, fsImpl);
-    const destPath = path.join(rootDir, dest);
-    if (fsImpl.existsSync(srcPath)) {
-      fsImpl.mkdirSync(path.dirname(destPath), { recursive: true });
-      fsImpl.copyFileSync(srcPath, destPath);
-    } else {
-      warn(`[runtime-postbuild] static asset not found, skipping: ${src}`);
-    }
-  }
-}
-
-/**
- * Copies static assets into the dist-runtime overlay from source or root dist.
- */
-export function copyStaticExtensionAssetsToRuntimeOverlay(
-  params: StaticExtensionAssetParams & { runtimeRoot?: string } = {},
-) {
-  const rootDir = params.rootDir ?? process.cwd();
-  const fsImpl = params.fs ?? fs;
-  const runtimeRoot = params.runtimeRoot ?? path.join(rootDir, "dist-runtime");
-  const runtimeExtensionsRoot = path.join(runtimeRoot, "extensions");
-  if (!fsImpl.existsSync(runtimeExtensionsRoot)) {
+  if (runtimeRoot !== undefined && !fsImpl.existsSync(path.join(runtimeRoot, "extensions"))) {
     return;
   }
-  const assets = discoverStaticExtensionRuntimeOverlayAssets({ ...params, rootDir, fs: fsImpl });
+  const assets =
+    runtimeRoot === undefined
+      ? (params.assets ?? discoverStaticExtensionAssets({ rootDir, fs: fsImpl, env: params.env }))
+      : discoverStaticExtensionRuntimeOverlayAssets({ ...params, rootDir, fs: fsImpl });
   const warn = params.warn ?? console.warn;
+  const buildEntries = fsImpl.existsSync(path.join(rootDir, "extensions"))
+    ? collectSourceCheckoutPluginBuildEntries({ cwd: rootDir, env: params.env })
+    : [];
+  const compiledSources = new Map<string, string>(
+    buildEntries.flatMap(({ id, sourceEntries, runtimeExtension }) =>
+      sourceEntries.map(
+        (entry: string) =>
+          [
+            path.resolve(rootDir, "extensions", id, entry),
+            path.resolve(
+              rootDir,
+              "dist/extensions",
+              id,
+              entry.replace(/\.[^.]+$/u, runtimeExtension),
+            ),
+          ] as const,
+      ),
+    ),
+  );
   for (const asset of assets) {
     const { src, dest } = asset;
     const normalizedDest = toPosixPath(dest);
-    if (!normalizedDest.startsWith("dist/extensions/")) {
+    if (runtimeRoot !== undefined && !normalizedDest.startsWith("dist/extensions/")) {
       continue;
     }
     const srcPath = resolveStaticExtensionAssetSource(rootDir, asset, fsImpl);
-    const distPath = path.join(rootDir, dest);
-    const copySourcePath = fsImpl.existsSync(srcPath) ? srcPath : distPath;
-    const destPath = path.join(runtimeRoot, normalizedDest.slice("dist/".length));
+    const copySourcePath =
+      compiledSources.get(path.resolve(srcPath)) ??
+      (runtimeRoot !== undefined && !fsImpl.existsSync(srcPath)
+        ? path.join(rootDir, dest)
+        : srcPath);
+    const destPath =
+      runtimeRoot === undefined
+        ? path.join(rootDir, dest)
+        : path.join(runtimeRoot, normalizedDest.slice("dist/".length));
+    if (path.resolve(copySourcePath) === path.resolve(destPath)) {
+      continue;
+    }
     if (fsImpl.existsSync(copySourcePath)) {
       fsImpl.mkdirSync(path.dirname(destPath), { recursive: true });
-      // Staging links target the final location, so replace the link instead of
-      // following it into the live output while materializing a static asset.
-      if (fsImpl.lstatSync(destPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      if (
+        runtimeRoot !== undefined &&
+        fsImpl.lstatSync(destPath, { throwIfNoEntry: false })?.isSymbolicLink()
+      ) {
         fsImpl.unlinkSync(destPath);
       }
       fsImpl.copyFileSync(copySourcePath, destPath);
@@ -369,4 +342,17 @@ export function copyStaticExtensionAssetsToRuntimeOverlay(
       warn(`[runtime-postbuild] static asset not found, skipping: ${src}`);
     }
   }
+}
+
+export function copyStaticExtensionAssets(params: StaticExtensionAssetParams = {}) {
+  copyStaticExtensionAssetFiles(params);
+}
+
+export function copyStaticExtensionAssetsToRuntimeOverlay(
+  params: StaticExtensionAssetParams & { runtimeRoot?: string } = {},
+) {
+  copyStaticExtensionAssetFiles(
+    params,
+    params.runtimeRoot ?? path.join(params.rootDir ?? process.cwd(), "dist-runtime"),
+  );
 }

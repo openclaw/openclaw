@@ -1,0 +1,179 @@
+import "../../styles/tabs.css";
+import "../../styles/hub-tabs.css";
+import "../../styles/settings.css";
+import "./run-inspector.css";
+import "../../components/theme-brand-icon.css";
+import "../../styles/identity-avatar.css";
+import "../../styles/agent-row-chip.css";
+import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import { pathForRoute } from "../../app-route-paths.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
+import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
+import { Icon } from "../../components/solid/icon.tsx";
+import { LoadingState } from "../../components/solid/loading-state.tsx";
+import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
+import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { createPresenceActivityLifecycle } from "../../lib/presence-activity-lifecycle.ts";
+import { projectPresencePayload } from "../../lib/presence-users.ts";
+import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import type { ActivityPageState } from "./activity-page-state.ts";
+import { renderRunInspector as RunInspector } from "./run-inspector-view.tsx";
+import { ACTIVITY_SUMMARY_ENSURE_METHOD } from "./session-activity-owner.ts";
+import { renderSessionActivityView as SessionActivityView } from "./session-activity-view.tsx";
+import "../../styles/activity.css";
+
+registerEnglishCatalog(registerActivityEnglish);
+
+function toggle(ids: ReadonlySet<string>, id: string, open = !ids.has(id)) {
+  const next = new Set(ids);
+  if (open) {
+    next.add(id);
+  } else {
+    next.delete(id);
+  }
+  return next;
+}
+
+export function ActivityPageView(pageProps: { page: ActivityPageState }) {
+  const state = () => pageProps.page.read();
+  const pageRevision = () => pageProps.page.revision() + pageProps.page.agents.revision();
+  const [expandedAutomationDays, setExpandedAutomationDays] = createSignal(new Set<string>());
+  const route = createMemo(() => state().routeData ?? state().presentedRoute?.data);
+  const location = createMemo(() => state().routeLocation ?? state().presentedRoute?.location);
+  const sessionRoute = createMemo(() => {
+    const current = route();
+    return current?.mode === "sessions" ? current : undefined;
+  });
+  const runRoute = createMemo(() => {
+    const current = route();
+    return current?.mode === "run" ? current : undefined;
+  });
+  const pending = () => !state().routeData || !state().routeLocation;
+  // A person's profile is a detail page: its own back link replaces the hub header.
+  const profile = () => Boolean(sessionRoute()?.filters.personId);
+  const presence = () => projectPresencePayload(state().presencePayload).users;
+  const [presentationTime, setPresentationTime] = createSignal(Date.now());
+  const activityExpiry = createPresenceActivityLifecycle(presence, () =>
+    setPresentationTime(Date.now()),
+  );
+  onSettled(() => {
+    const stop = pageProps.page.subscribe(() => activityExpiry.sync());
+    activityExpiry.connect();
+    return () => {
+      stop();
+      activityExpiry.disconnect();
+    };
+  });
+  return (
+    <Show when={Boolean(route() && location())} fallback={<LoadingState />}>
+      <Show
+        when={!profile()}
+        fallback={<ShellLayoutBoundary traits={{ hubHeader: true }}>{null}</ShellLayoutBoundary>}
+      >
+        <HubPageHeader
+          active="activity"
+          wide
+          subtitle=""
+          class={sessionRoute() ? "activity-feed-header" : undefined}
+        />
+      </Show>
+      <SettingsWorkspace fillHeight>
+        <div id="activity-mode-panel">
+          <Switch>
+            <Match when={route()?.mode === "sessions"}>
+              <SessionActivityView
+                expandedAutomationDays={expandedAutomationDays()}
+                filters={{
+                  ...(sessionRoute()?.filters ?? {
+                    personId: null,
+                    query: "",
+                    time: "7d" as const,
+                  }),
+                  personId:
+                    state().sessionActivity.resolvedPersonId ??
+                    sessionRoute()?.filters.personId ??
+                    null,
+                }}
+                searchInputValue={new URLSearchParams(location()?.search).get("q") ?? ""}
+                presenceViewers={presence()}
+                presentationRevision={pageRevision() + presentationTime()}
+                result={state().sessionActivity.result}
+                read={state().sessionActivity.read}
+                loading={pending()}
+                reserveProfile={
+                  profile() &&
+                  (state().sessionActivity.loading ||
+                    state().context.gateway.snapshot.phase === "connecting")
+                }
+                retrying={state().sessionActivity.retrying}
+                error={state().sessionActivity.error}
+                denied={state().sessionActivity.denied}
+                runningLimit={state().sessionActivity.runningLimit}
+                runningExtras={state().sessionActivity.runningExtras}
+                runningUnavailable={state().sessionActivity.runningUnavailable}
+                recentPending={state().sessionActivity.recentPending}
+                runningRetrying={state().sessionActivity.runningRetrying}
+                onRunningRetry={() => void state().sessionActivity.retryRunning()}
+                onRetry={() => pageProps.page.syncSessionActivity("retry")}
+                onSummaryRetry={
+                  canCallGatewayMethod(
+                    state().context.gateway.snapshot,
+                    ACTIVITY_SUMMARY_ENSURE_METHOD,
+                    "operator.write",
+                    { requireAdvertisement: false },
+                  )
+                    ? (row) => state().sessionActivity.retrySummary(row)
+                    : undefined
+                }
+                onAutomationDayToggle={(day) =>
+                  setExpandedAutomationDays((days) => toggle(days, day))
+                }
+                onFiltersChange={(nextFilters) =>
+                  state().context.navigate(
+                    "activity",
+                    state().sessionActivity.locationForFilters(
+                      nextFilters,
+                      location()!,
+                      state().context.basePath,
+                      presence(),
+                    ),
+                  )
+                }
+              />
+            </Match>
+            <Match when={route()?.mode === "run"}>
+              <Show when={!pending()} fallback={<LoadingState />}>
+                <a
+                  class="activity-run-inspector-back"
+                  href={pathForRoute("activity", state().context.basePath)}
+                >
+                  <Icon name="arrowLeft" />
+                  {t("activityFeed.backToSessions")}
+                </a>
+                <RunInspector
+                  basePath={state().context.basePath}
+                  connected={state().context.gateway.snapshot.phase === "connected"}
+                  state={state().runInspector}
+                  request={state().inspectorRead}
+                  selector={runRoute()?.selector ?? null}
+                  selectorId={runRoute()?.selectorId ?? null}
+                  onLoadMoreExecutions={() => pageProps.page.loadMoreInspectorPage("executions")}
+                  onLoadMoreDecisions={() => pageProps.page.loadMoreInspectorPage("decisions")}
+                  onRestart={() => pageProps.page.restartRunInspector()}
+                  onRetry={() =>
+                    pageProps.page.syncRunInspector(
+                      state().context.gateway,
+                      state().context.gateway.snapshot,
+                      true,
+                    )
+                  }
+                />
+              </Show>
+            </Match>
+          </Switch>
+        </div>
+      </SettingsWorkspace>
+    </Show>
+  );
+}

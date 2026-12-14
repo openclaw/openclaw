@@ -1,4 +1,3 @@
-// Matrix helper module prepares and chunks outbound formatted text.
 import {
   resolveMarkdownTableMode,
   type MarkdownTableMode,
@@ -24,20 +23,6 @@ import {
   renderMatrixMarkdownTables,
 } from "../format.js";
 
-type MatrixPreparedSingleText = {
-  trimmedText: string;
-  convertedText: string;
-  preparedBody: string;
-  singleEventLimit: number;
-  eventTextLength: number;
-  fitsInSingleEvent: boolean;
-  tableMode: MarkdownTableMode;
-};
-
-type MatrixPreparedChunkedText = MatrixPreparedSingleText & {
-  chunks: string[];
-};
-
 function normalizeMatrixEventLimit(limit: number): number {
   if (!Number.isFinite(limit) || limit <= 0) {
     return limit;
@@ -49,7 +34,6 @@ function resolveMatrixChunkOverflow(chunk: string, limit: number): number {
   const body = markdownToMatrixBody(chunk);
   const renderedLength = Math.max(chunk.length, body.length);
   if (limit === 1 && Array.from(chunk).length === 1 && Array.from(body).length === 1) {
-    // One astral code point occupies two UTF-16 units but cannot be split into a valid event.
     return 0;
   }
   return Math.max(0, renderedLength - limit);
@@ -181,11 +165,9 @@ export function prepareMatrixSingleText(
     cfg: CoreConfig;
     accountId?: string;
     tableMode?: MarkdownTableMode;
-    preserveWhitespace?: boolean;
   },
-): MatrixPreparedSingleText {
-  const normalizedText = text.replace(/\r\n?/gu, "\n");
-  const trimmedText = opts.preserveWhitespace ? normalizedText : normalizedText.trim();
+) {
+  const trimmedText = text.replace(/\r\n?/gu, "\n");
   const cfg = requireRuntimeConfig(opts.cfg, "Matrix text preparation") as CoreConfig;
   const tableMode =
     opts.tableMode ??
@@ -221,9 +203,8 @@ export function chunkMatrixText(
     cfg: CoreConfig;
     accountId?: string;
     tableMode?: MarkdownTableMode;
-    preserveWhitespace?: boolean;
   },
-): MatrixPreparedChunkedText {
+) {
   const preparedText = prepareMatrixSingleText(text, opts);
   if (preparedText.fitsInSingleEvent) {
     return {
@@ -231,8 +212,11 @@ export function chunkMatrixText(
       chunks: preparedText.convertedText ? [preparedText.convertedText] : [],
     };
   }
-  const cfg = requireRuntimeConfig(opts.cfg, "Matrix text chunking") as CoreConfig;
-  const chunkMode = getMatrixRuntime().channel.text.resolveChunkMode(cfg, "matrix", opts.accountId);
+  const chunkMode = getMatrixRuntime().channel.text.resolveChunkMode(
+    opts.cfg,
+    "matrix",
+    opts.accountId,
+  );
   const analysis = analyzeMatrixSpoilers(preparedText.convertedText);
   const collisionRedacted = analysis.metadataCollision ? renderMatrixBody(analysis) : undefined;
   const chunkSegment = (segmentText: string): string[] => {

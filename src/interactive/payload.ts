@@ -1,4 +1,3 @@
-// Interactive payload helpers normalize structured interactive UI payloads.
 import { asOptionalRecord as toRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -6,6 +5,23 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isWellFormedApprovalId } from "../../packages/gateway-protocol/src/schema/approval-id.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
+import {
+  renderMessagePresentationChartFallbackText,
+  renderMessagePresentationTableFallbackText,
+  type MessagePresentationChartBlock,
+  type MessagePresentationChartSegment,
+  type MessagePresentationChartSeries,
+  type MessagePresentationTableBlock,
+  type MessagePresentationTableCell,
+} from "./presentation-data-fallback.js";
+
+export type {
+  MessagePresentationChartBlock,
+  MessagePresentationChartSegment,
+  MessagePresentationChartSeries,
+  MessagePresentationTableBlock,
+  MessagePresentationTableCell,
+};
 
 const PRESENTATION_FALLBACK_CONTINUATION = Symbol.for(
   "openclaw.presentation.fallback-continuation",
@@ -13,90 +29,68 @@ const PRESENTATION_FALLBACK_CONTINUATION = Symbol.for(
 
 export type InteractiveButtonStyle = "primary" | "secondary" | "success" | "danger";
 
-/** Visual tone for a portable message presentation. */
 export type MessagePresentationTone = "info" | "success" | "warning" | "danger" | "neutral";
 
-/** Button style hint for renderers that support styled actions. */
 export type MessagePresentationButtonStyle = InteractiveButtonStyle;
 
 type QuestionPresentationAction =
   | {
-      /** Resolve one declared choice. */
       type: "question";
       questionId: string;
       optionValue: string;
     }
   | {
-      /** Switch this question to its free-text answer path. */
       type: "question";
       questionId: string;
       intent: "custom-input";
     };
 
-/** Core-owned model-picker action; channels serialize it only inside private envelopes. */
 export type ModelPickerAction = (
   | {
-      type: "model-picker";
-      version: 1;
-      snapshotToken: string;
       intent: "show-providers";
       cursor?: string;
     }
   | {
-      type: "model-picker";
-      version: 1;
-      snapshotToken: string;
       intent: "show-models";
       providerToken: string;
       cursor?: string;
     }
   | {
-      type: "model-picker";
-      version: 1;
-      snapshotToken: string;
       intent: "show-recents";
       cursor?: string;
     }
   | {
-      type: "model-picker";
-      version: 1;
-      snapshotToken: string;
       intent: "choose-model";
       providerToken: string;
       modelToken: string;
     }
   | {
-      type: "model-picker";
-      version: 1;
-      snapshotToken: string;
       intent: "choose-runtime";
       providerToken: string;
       modelToken: string;
       runtimeToken: string;
     }
-  | { type: "model-picker"; version: 1; snapshotToken: string; intent: "reset" }
-  | { type: "model-picker"; version: 1; snapshotToken: string; intent: "cancel" }
+  | { intent: "reset" }
+  | { intent: "cancel" }
 ) & {
-  /** Legacy command/callback payload fields are deliberately unavailable on picker actions. */
+  type: "model-picker";
+  version: 1;
+  snapshotToken: string;
   readonly command?: never;
   readonly value?: never;
 };
 
-/** Portable typed action behind a button or select option. */
 export type MessagePresentationAction =
   | {
-      /** Run a core/plugin slash command through the target channel's native command path. */
       type: "command";
       command: string;
     }
   | {
-      /** Opaque callback value interpreted by the target channel/plugin. */
       type: "callback";
       value: string;
     }
   | ModelPickerAction
   | {
-      /** Resolve one durable operator approval without exposing transport callback data. */
       type: "approval";
       approvalId: string;
       approvalKind: ChannelApprovalKind;
@@ -104,34 +98,24 @@ export type MessagePresentationAction =
     }
   | QuestionPresentationAction
   | {
-      /** Open a normal external link. */
       type: "url";
       url: string;
     }
   | {
-      /** Launch a channel-native web app. */
       type: "web-app";
-      /** External web app URL for channels that launch web apps by URL. */
       url: string;
-      /** OpenClaw hosted-widget ID whose launch mechanics are owned by the channel. */
       widgetId?: string;
     }
   | {
-      /** Launch a channel-native web app. */
       type: "web-app";
-      /** External web app URL for channels that launch web apps by URL. */
       url?: string;
-      /** OpenClaw hosted-widget ID whose launch mechanics are owned by the channel. */
       widgetId: string;
     };
 
 type LegacyMessagePresentationAction = Exclude<MessagePresentationAction, ModelPickerAction>;
 
-/** Portable action control rendered as a button or link by channel adapters. */
 export type MessagePresentationButton = {
-  /** User-visible button label. */
   label: string;
-  /** Typed action sent when the button is pressed. */
   action?: MessagePresentationAction;
   /**
    * Legacy opaque callback value sent when the button is pressed.
@@ -151,21 +135,14 @@ export type MessagePresentationButton = {
   web_app?: {
     url: string;
   };
-  /** Higher-priority buttons are kept first when channel limits require truncation. */
   priority?: number;
-  /** Disable the button when the target channel supports disabled controls. */
   disabled?: boolean;
-  /** Keep this action available after a successful interaction when the target channel supports it. */
   reusable?: boolean;
-  /** Optional visual style hint; unsupported channels ignore or normalize it. */
   style?: InteractiveButtonStyle;
 };
 
-/** Portable select/menu option. */
 export type MessagePresentationOption = {
-  /** User-visible option label. */
   label: string;
-  /** Typed action sent when the option is selected. */
   action?: Extract<MessagePresentationAction, { type: "command" | "callback" | "model-picker" }>;
   /** @deprecated Use action. */
   value?: string;
@@ -194,7 +171,6 @@ export function resolveMessagePresentationControlValue(control: {
   return control.value;
 }
 
-/** Resolve a canonical button action, including deprecated boundary inputs. */
 export function resolveMessagePresentationButtonAction(
   button: Pick<MessagePresentationButton, "action" | "url" | "value" | "webApp" | "web_app">,
   options: { modelPicker: true },
@@ -220,7 +196,6 @@ export function resolveMessagePresentationButtonAction(
   return button.value ? { type: "callback", value: button.value } : undefined;
 }
 
-/** Resolve a canonical select action, including the deprecated value input. */
 export function resolveMessagePresentationOptionAction(
   option: Pick<MessagePresentationOption, "action" | "value">,
   options: { modelPicker: true },
@@ -237,15 +212,8 @@ export function resolveMessagePresentationOptionAction(
   | Extract<MessagePresentationAction, { type: "command" | "callback" | "model-picker" }>
   | undefined {
   if (option.action !== undefined) {
-    const action = normalizePresentationAction(option.action);
-    if (action?.type === "model-picker" && options?.modelPicker !== true) {
-      return undefined;
-    }
-    return action?.type === "command" ||
-      action?.type === "callback" ||
-      action?.type === "model-picker"
-      ? action
-      : undefined;
+    const action = normalizePresentationOptionAction(option.action);
+    return action?.type === "model-picker" && options?.modelPicker !== true ? undefined : action;
   }
   return option.value ? { type: "callback", value: option.value } : undefined;
 }
@@ -300,13 +268,11 @@ export type InteractiveReply = LegacyInteractiveReply;
 
 export type MessagePresentationTextBlock = {
   type: "text";
-  /** Primary markdown-ish text rendered in the message body. */
   text: string;
 };
 
 export type MessagePresentationContextBlock = {
   type: "context";
-  /** Lower-emphasis contextual text, or normal text on channels without context support. */
   text: string;
 };
 
@@ -316,66 +282,13 @@ export type MessagePresentationDividerBlock = {
 
 export type MessagePresentationButtonsBlock = {
   type: "buttons";
-  /** Button row candidates; core may split or truncate them for channel limits. */
   buttons: MessagePresentationButton[];
 };
 
 export type MessagePresentationSelectBlock = {
   type: "select";
-  /** Optional prompt shown above or inside the select control. */
   placeholder?: string;
-  /** Menu options; core may truncate them for channel limits. */
   options: MessagePresentationOption[];
-};
-
-export type MessagePresentationChartSegment = {
-  /** Category label shown in the chart legend. */
-  label: string;
-  /** Positive segment magnitude. */
-  value: number;
-};
-
-export type MessagePresentationChartSeries = {
-  /** Unique series name shown in the chart legend. */
-  name: string;
-  /** One finite value for each chart category, in category order. */
-  values: number[];
-};
-
-export type MessagePresentationChartBlock =
-  | {
-      type: "chart";
-      chartType: "pie";
-      /** Short chart heading. */
-      title: string;
-      segments: MessagePresentationChartSegment[];
-    }
-  | {
-      type: "chart";
-      chartType: "bar" | "area" | "line";
-      /** Short chart heading. */
-      title: string;
-      /** Ordered categories shared by every series. */
-      categories: string[];
-      series: MessagePresentationChartSeries[];
-      xLabel?: string;
-      yLabel?: string;
-    };
-
-/** Scalar cell value supported by portable table presentations. */
-export type MessagePresentationTableCell = string | number;
-
-/** Portable table rendered natively where supported and linearly elsewhere. */
-export type MessagePresentationTableBlock = {
-  type: "table";
-  /** Short table heading used by native renderers and fallback text. */
-  caption: string;
-  /** Unique ordered column labels shared by every row. */
-  headers: string[];
-  /** Rows whose width exactly matches the header count. */
-  rows: MessagePresentationTableCell[][];
-  /** Optional column whose cells should be rendered as row headers. */
-  rowHeaderColumnIndex?: number;
 };
 
 export type MessagePresentationInteractiveBlock =
@@ -392,11 +305,9 @@ export type MessagePresentationBlock =
   | MessagePresentationTableBlock;
 
 export type MessagePresentation = {
-  /** Optional short heading rendered before blocks when the channel supports it. */
   title?: string;
-  /** Optional severity/status tone for renderers that support toned presentations. */
+  titleUrl?: string;
   tone?: MessagePresentationTone;
-  /** Ordered portable blocks rendered or downgraded by the target channel adapter. */
   blocks: MessagePresentationBlock[];
 };
 
@@ -440,16 +351,6 @@ function normalizeModelPickerToken(value: unknown): string | undefined {
     : undefined;
 }
 
-function normalizeOptionalModelPickerCursor(
-  record: Record<string, unknown>,
-): { valid: true; cursor?: string } | { valid: false } {
-  if (record.cursor === undefined) {
-    return { valid: true };
-  }
-  const cursor = normalizeModelPickerToken(record.cursor);
-  return cursor ? { valid: true, cursor } : { valid: false };
-}
-
 function normalizeModelPickerAction(
   record: Record<string, unknown>,
 ): ModelPickerAction | undefined {
@@ -461,58 +362,36 @@ function normalizeModelPickerAction(
     return undefined;
   }
   const intent = record.intent;
-  if (intent === "show-providers" || intent === "show-recents") {
-    const cursor = normalizeOptionalModelPickerCursor(record);
-    return cursor.valid
-      ? {
-          type: "model-picker",
-          version: 1,
-          snapshotToken,
-          intent,
-          ...(cursor.cursor ? { cursor: cursor.cursor } : {}),
-        }
-      : undefined;
+  const base = { type: "model-picker", version: 1, snapshotToken } as const;
+  if (intent === "reset" || intent === "cancel") {
+    return { ...base, intent };
   }
-  if (intent === "show-models") {
+  if (intent === "show-providers" || intent === "show-recents" || intent === "show-models") {
+    const cursor = normalizeModelPickerToken(record.cursor);
+    if (record.cursor !== undefined && !cursor) {
+      return undefined;
+    }
+    if (intent !== "show-models") {
+      return { ...base, intent, ...(cursor ? { cursor } : {}) };
+    }
     const providerToken = normalizeModelPickerToken(record.providerToken);
-    const cursor = normalizeOptionalModelPickerCursor(record);
-    return providerToken && cursor.valid
-      ? {
-          type: "model-picker",
-          version: 1,
-          snapshotToken,
-          intent,
-          providerToken,
-          ...(cursor.cursor ? { cursor: cursor.cursor } : {}),
-        }
+    return providerToken
+      ? { ...base, intent, providerToken, ...(cursor ? { cursor } : {}) }
       : undefined;
   }
-  if (intent === "choose-model") {
+  if (intent === "choose-model" || intent === "choose-runtime") {
     const providerToken = normalizeModelPickerToken(record.providerToken);
     const modelToken = normalizeModelPickerToken(record.modelToken);
-    return providerToken && modelToken
-      ? { type: "model-picker", version: 1, snapshotToken, intent, providerToken, modelToken }
-      : undefined;
-  }
-  if (intent === "choose-runtime") {
-    const providerToken = normalizeModelPickerToken(record.providerToken);
-    const modelToken = normalizeModelPickerToken(record.modelToken);
+    if (!providerToken || !modelToken) {
+      return undefined;
+    }
+    if (intent === "choose-model") {
+      return { ...base, intent, providerToken, modelToken };
+    }
     const runtimeToken = normalizeModelPickerToken(record.runtimeToken);
-    return providerToken && modelToken && runtimeToken
-      ? {
-          type: "model-picker",
-          version: 1,
-          snapshotToken,
-          intent,
-          providerToken,
-          modelToken,
-          runtimeToken,
-        }
-      : undefined;
+    return runtimeToken ? { ...base, intent, providerToken, modelToken, runtimeToken } : undefined;
   }
-  return intent === "reset" || intent === "cancel"
-    ? { type: "model-picker", version: 1, snapshotToken, intent }
-    : undefined;
+  return undefined;
 }
 
 function normalizePresentationAction(raw: unknown): MessagePresentationAction | undefined {
@@ -630,18 +509,20 @@ function normalizeOption(raw: unknown): InteractiveReplyOption | undefined {
   }
   const label = normalizeOptionalString(record.label) ?? normalizeOptionalString(record.text);
   const value = normalizeOptionalString(record.value);
-  const normalizedAction =
-    record.action !== undefined ? normalizePresentationAction(record.action) : undefined;
-  const action =
-    normalizedAction?.type === "command" ||
-    normalizedAction?.type === "callback" ||
-    normalizedAction?.type === "model-picker"
-      ? normalizedAction
-      : undefined;
+  const action = normalizePresentationOptionAction(record.action);
   if (!label || (record.action !== undefined && !action) || (!action && !value)) {
     return undefined;
   }
   return { label, ...(action ? { action } : {}), ...(value ? { value } : {}) };
+}
+
+function normalizePresentationOptionAction(raw: unknown): MessagePresentationOption["action"] {
+  const action = normalizePresentationAction(raw);
+  return action?.type === "command" ||
+    action?.type === "callback" ||
+    action?.type === "model-picker"
+    ? action
+    : undefined;
 }
 
 function normalizeList<T>(value: unknown, normalizeEntry: (entry: unknown) => T | undefined): T[] {
@@ -660,6 +541,13 @@ function normalizeInteractiveBlock(raw: unknown): InteractiveReplyBlock | undefi
     const text = normalizeOptionalString(record.text);
     return text ? { type: "text", text } : undefined;
   }
+  return normalizeInteractiveControls(record, type);
+}
+
+function normalizeInteractiveControls(
+  record: Record<string, unknown>,
+  type: string | undefined,
+): MessagePresentationInteractiveBlock | undefined {
   if (type === "buttons") {
     const buttons = normalizeList(record.buttons, normalizeButton);
     return buttons.length > 0 ? { type: "buttons", buttons } : undefined;
@@ -696,16 +584,15 @@ function normalizeChartSegments(value: unknown): MessagePresentationChartSegment
     : undefined;
 }
 
-function normalizeChartCategories(value: unknown): string[] | undefined {
+function normalizeUniqueLabels(value: unknown): string[] | undefined {
   if (!Array.isArray(value) || value.length === 0) {
     return undefined;
   }
-  const categories = value.map((entry) => normalizeOptionalString(entry));
-  if (categories.some((entry) => !entry)) {
+  const labels = value.map((entry) => normalizeOptionalString(entry));
+  if (!labels.every((entry): entry is string => Boolean(entry))) {
     return undefined;
   }
-  const normalized = categories as string[];
-  return new Set(normalized).size === normalized.length ? normalized : undefined;
+  return new Set(labels).size === labels.length ? labels : undefined;
 }
 
 function normalizeChartSeries(params: {
@@ -753,7 +640,7 @@ function normalizeChartBlock(
   if (chartType !== "bar" && chartType !== "area" && chartType !== "line") {
     return undefined;
   }
-  const categories = normalizeChartCategories(record.categories);
+  const categories = normalizeUniqueLabels(record.categories);
   if (!categories) {
     return undefined;
   }
@@ -778,16 +665,8 @@ function normalizeTableBlock(
   record: Record<string, unknown>,
 ): MessagePresentationTableBlock | undefined {
   const caption = normalizeOptionalString(record.caption);
-  if (!caption || !Array.isArray(record.headers) || record.headers.length === 0) {
-    return undefined;
-  }
-  const headers = record.headers.map((header) => normalizeOptionalString(header));
-  if (
-    !headers.every((header): header is string => Boolean(header)) ||
-    new Set(headers).size !== headers.length ||
-    !Array.isArray(record.rows) ||
-    record.rows.length === 0
-  ) {
+  const headers = normalizeUniqueLabels(record.headers);
+  if (!caption || !headers || !Array.isArray(record.rows) || record.rows.length === 0) {
     return undefined;
   }
   const rows = record.rows.map((row) => {
@@ -857,8 +736,6 @@ function normalizePresentationBlock(
   const type = normalizeOptionalLowercaseString(record.type);
   if (type === "text" || type === "context") {
     const continuation = isPresentationContinuation(record);
-    // Adapted fragments share one authored paragraph; trimming either side loses
-    // whitespace at the split, and dropping the marker changes fallback layout.
     const text =
       (continuation || followedByContinuation) && typeof record.text === "string"
         ? record.text
@@ -872,27 +749,13 @@ function normalizePresentationBlock(
   if (type === "divider") {
     return { type: "divider" };
   }
-  if (type === "buttons") {
-    const buttons = normalizeList(record.buttons, normalizeButton);
-    return buttons.length > 0 ? { type: "buttons", buttons } : undefined;
-  }
-  if (type === "select") {
-    const options = normalizeList(record.options, normalizeOption);
-    return options.length > 0
-      ? {
-          type: "select",
-          placeholder: normalizeOptionalString(record.placeholder),
-          options,
-        }
-      : undefined;
-  }
   if (type === "chart") {
     return normalizeChartBlock(record);
   }
   if (type === "table") {
     return normalizeTableBlock(record);
   }
-  return undefined;
+  return normalizeInteractiveControls(record, type);
 }
 
 export function normalizeMessagePresentation(raw: unknown): MessagePresentation | undefined {
@@ -915,8 +778,10 @@ export function normalizeMessagePresentation(raw: unknown): MessagePresentation 
   if (!title && blocks.length === 0) {
     return undefined;
   }
+  const titleUrl = title ? normalizeOptionalString(record.titleUrl) : undefined;
   return {
     ...(title ? { title } : {}),
+    ...(titleUrl ? { titleUrl } : {}),
     tone: normalizePresentationTone(record.tone),
     blocks,
   };
@@ -951,46 +816,30 @@ export function presentationToInteractiveReply(
       continue;
     }
     if (block.type === "buttons") {
-      const buttons = block.buttons
-        .filter((button) => resolveMessagePresentationButtonAction(button, { modelPicker: true }))
-        .map((button) => {
-          const interactiveButton: InteractiveReplyButton = {
-            label: button.label,
-            style: button.style,
-          };
-          if (button.action) {
-            interactiveButton.action = button.action;
-            const actionValue = resolveMessagePresentationActionValue(button.action);
-            if (actionValue) {
-              interactiveButton.value = actionValue;
-            } else if (button.action.type === "url") {
-              interactiveButton.url = button.action.url;
-            } else if (button.action.type === "web-app" && button.action.url) {
-              interactiveButton.webApp = { url: button.action.url };
-            }
-          } else {
-            if (button.value) {
-              interactiveButton.value = button.value;
-            }
-            if (button.url) {
-              interactiveButton.url = button.url;
-            }
-            const webApp = button.webApp ?? button.web_app;
-            if (webApp) {
-              interactiveButton.webApp = webApp;
-            }
-          }
-          if (button.priority !== undefined) {
-            interactiveButton.priority = button.priority;
-          }
-          if (button.disabled === true) {
-            interactiveButton.disabled = true;
-          }
-          if (button.reusable === true) {
-            interactiveButton.reusable = true;
-          }
-          return interactiveButton;
+      const buttons: InteractiveReplyButton[] = [];
+      for (const button of block.buttons.filter((candidate) =>
+        resolveMessagePresentationButtonAction(candidate, { modelPicker: true }),
+      )) {
+        const action = button.action;
+        const value = action ? resolveMessagePresentationActionValue(action) : button.value;
+        const url = action ? (action.type === "url" ? action.url : undefined) : button.url;
+        const webApp = action
+          ? action.type === "web-app" && action.url
+            ? { url: action.url }
+            : undefined
+          : (button.webApp ?? button.web_app);
+        buttons.push({
+          label: button.label,
+          style: button.style,
+          ...(action ? { action } : {}),
+          ...(value ? { value } : {}),
+          ...(url ? { url } : {}),
+          ...(webApp ? { webApp } : {}),
+          ...(button.priority !== undefined ? { priority: button.priority } : {}),
+          ...(button.disabled === true ? { disabled: true } : {}),
+          ...(button.reusable === true ? { reusable: true } : {}),
         });
+      }
       if (buttons.length > 0) {
         blocks.push({ type: "buttons", buttons });
       }
@@ -1009,25 +858,25 @@ export function presentationToInteractiveReply(
         type: "select",
         placeholder: block.placeholder,
         options: block.options.map((option) => {
-          const interactiveOption: InteractiveReplyOption = {
-            label: option.label,
-          };
-          if (option.action !== undefined) {
-            const action = resolveMessagePresentationOptionAction(option, { modelPicker: true });
-            if (action) {
-              interactiveOption.action = action;
-              const actionValue = resolveMessagePresentationActionValue(action);
-              if (actionValue) {
-                interactiveOption.value = actionValue;
-              }
-            }
-          } else if (option.value) {
-            interactiveOption.value = option.value;
-          }
-          return interactiveOption;
+          const action =
+            option.action !== undefined
+              ? resolveMessagePresentationOptionAction(option, { modelPicker: true })
+              : undefined;
+          const value =
+            option.action !== undefined
+              ? resolveMessagePresentationActionValue(action)
+              : option.value;
+          return Object.assign(
+            { label: option.label },
+            action ? { action } : {},
+            value ? { value } : {},
+          );
         }),
       });
     }
+  }
+  if (presentation.titleUrl) {
+    blocks.push({ type: "text", text: presentation.titleUrl });
   }
   return blocks.length > 0 ? { blocks } : undefined;
 }
@@ -1073,67 +922,6 @@ export function legacyInteractiveReplyToPresentation(
  */
 export const interactiveReplyToPresentation = legacyInteractiveReplyToPresentation;
 
-/**
- * Render presentation blocks as plain-text fallback for channels that do not
- * support native interactive controls.
- *
- * Text and context blocks are rendered as-is. Buttons with a `command`-typed
- * action render as `label: \`command\`` so the value is copyable. URL and web
- * app actions include their user-facing URL. Approval, question, callback,
- * legacy value, and select actions render label-only to keep transport data
- * private. Disabled buttons render label-only regardless of action type.
- *
- * Downstream consumers should not claim a manual command is available unless
- * they verify one was actually rendered.
- *
- * Exported through the plugin SDK for channel adapters.
- */
-export function renderMessagePresentationChartFallbackText(
-  block: MessagePresentationChartBlock,
-): string {
-  const lines = [`${block.title} (${block.chartType} chart)`];
-  if (block.chartType === "pie") {
-    lines.push(...block.segments.map((segment) => `- ${segment.label}: ${String(segment.value)}`));
-    return lines.join("\n");
-  }
-  if (block.xLabel) {
-    lines.push(`X axis: ${block.xLabel}`);
-  }
-  if (block.yLabel) {
-    lines.push(`Y axis: ${block.yLabel}`);
-  }
-  lines.push(
-    ...block.series.map(
-      (series) =>
-        `- ${series.name}: ${block.categories
-          .map((category, index) => `${category}: ${String(series.values[index])}`)
-          .join("; ")}`,
-    ),
-  );
-  return lines.join("\n");
-}
-
-function renderTableFallbackValue(value: MessagePresentationTableCell): string {
-  return String(value).replace(/\s+/g, " ").trim();
-}
-
-export function renderMessagePresentationTableFallbackText(
-  block: MessagePresentationTableBlock,
-): string {
-  const headers = block.headers.map(renderTableFallbackValue);
-  const lines = [`${renderTableFallbackValue(block.caption)} (table)`];
-  lines.push(
-    ...block.rows.map(
-      (row) =>
-        `- ${row
-          .map((cell, index) => `${headers[index]}: ${renderTableFallbackValue(cell)}`)
-          .join("; ")}`,
-    ),
-  );
-  return lines.join("\n");
-}
-
-/** Keep only operator-visible navigation and public command text in control fallbacks. */
 export function renderMessagePresentationControlFallbackLabel(
   control: Pick<
     MessagePresentationButton,
@@ -1172,7 +960,6 @@ export function renderMessagePresentationFallbackText(params: {
   }
   for (const block of presentation.blocks) {
     if (block.type === "text" || block.type === "context") {
-      // Generated continuation blocks are bounded native fragments, not new paragraphs.
       if (isPresentationContinuation(block) && lines.length) {
         lines[lines.length - 1] += block.text;
       } else {
@@ -1206,6 +993,9 @@ export function renderMessagePresentationFallbackText(params: {
         lines.push(`${heading}\n${labels.map((label) => `- ${label}`).join("\n")}`);
       }
     }
+  }
+  if (presentation.titleUrl) {
+    lines.push(presentation.titleUrl);
   }
   const rendered = lines.join("\n\n");
   return rendered || normalizeOptionalString(params.emptyFallback) || "";
@@ -1256,7 +1046,7 @@ export function hasReplyPayloadContent(
   },
 ): boolean {
   return hasReplyContent({
-    text: options?.trimText ? payload.text?.trim() : payload.text,
+    text: payload.text,
     mediaUrl: payload.mediaUrl,
     mediaUrls: payload.mediaUrls,
     interactive: payload.interactive,
@@ -1283,4 +1073,3 @@ export function resolveLegacyInteractiveTextFallback(params: {
 }
 /** @deprecated Use renderMessagePresentationFallbackText with MessagePresentation. */
 export const resolveInteractiveTextFallback = resolveLegacyInteractiveTextFallback;
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

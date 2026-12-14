@@ -1,4 +1,3 @@
-// Realtime Talk live producer exposes the canonical smoke through QA Lab evidence.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -339,15 +338,6 @@ async function runRealtimeTalkLiveProof(params: {
     durationMs: Math.max(1, Date.now() - startedAt),
     status,
   };
-}
-
-export function buildRealtimeTalkLiveEvidence(params: {
-  env?: NodeJS.ProcessEnv;
-  options: RealtimeTalkLiveOptions;
-  result: RealtimeTalkProofResult;
-}): QaEvidenceSummaryJson {
-  const env = params.env ?? process.env;
-  return createRealtimeTalkEvidenceWriter(params.options, env).build(params.result);
 }
 
 export async function runRealtimeTalkLiveProducer(

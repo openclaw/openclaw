@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessage
+import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.clickable
@@ -24,13 +25,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 
+internal enum class WorkedToolOutcome { Failed, Blocked, Skipped, Unknown }
+
 internal data class PreparedChatWorkSpan(
   val start: Int,
   val endExclusive: Int,
   val workRowIndexes: List<Int>,
   val preservedRowIndexes: List<Int>,
   val key: String,
+  val completedRunId: String?,
   val durationMs: Long?,
+  val outcomes: Map<WorkedToolOutcome, Int>,
   val inLatestTurn: Boolean,
   val inLatestRunChain: Boolean,
   val turnIndex: Int,
@@ -203,57 +208,142 @@ internal fun prepareCompletedWorkSpans(
           }.toMap()
           .toMutableMap()
       replyRunId(terminal)?.let { replyPositions[it] = terminalPosition }
+      val hasAnsweredTools =
+        (start until finalIndex).any { index ->
+          val row = turn[index]
+          row is ChatTimelineItem.ToolActivity && row.knownRunIds.all { it in replyPositions }
+        }
       while (end < turn.lastIndex && isOutput(turn[end + 1])) {
-        if (knownRunIds(turn[end + 1]).any { it !in replyPositions }) break
+        val next = turn[end + 1]
+        if (knownRunIds(next).any { it !in replyPositions }) break
+        if (hasAnsweredTools && next is ChatTimelineItem.ToolActivity && replyRunId(terminal) != null) break
         end++
       }
-      val work = mutableListOf<Int>()
-      val answers = mutableListOf<Int>()
+      val unansweredRows = mutableSetOf<Int>()
+      val completedReplyPositions = replyPositions.toMutableMap()
+      var lastToolIndex = -1
       for (index in start..end) {
         val item = turn[index]
+        if (item is ChatTimelineItem.ToolActivity) lastToolIndex = index
+        if (!hasUnresolvedWork(item)) continue
         val message = source(item)
         val owners = knownRunIds(item)
         val sourcePosition = message?.let { sourcePositions.getValue(it.id) } ?: -1
         val replyPosition = owners.mapNotNull(replyPositions::get).minOrNull() ?: terminalPosition
         val unresolvedPosition = if (item is ChatTimelineItem.ToolActivity) maxOf(sourcePosition, item.lastFailureMessageIndex) else sourcePosition
-        val unansweredWork = hasUnresolvedWork(item) && unresolvedPosition >= replyPosition
-        val replylessRun = owners.any { it !in replyPositions }
-        if (index != finalIndex && isWork(item) && !unansweredWork && !replylessRun) work.add(turnOffset + index) else answers.add(turnOffset + index)
+        if (unresolvedPosition >= replyPosition) unansweredRows.add(index)
+        owners.forEach { runId ->
+          if (unresolvedPosition >= (replyPositions[runId] ?: terminalPosition)) completedReplyPositions.remove(runId)
+        }
       }
-      if (work.isEmpty()) {
-        return@forEachIndexed
-      }
-      val continuationBoundary = continuations[turnIndex]?.let { turns[it].firstOrNull() } as? ChatTimelineItem.Message
-      val identity = if (finalIndex >= 0) terminal.message else continuationBoundary?.message ?: terminal.message
-      val key = identity.entryId ?: identity.idempotencyKey ?: identity.id
+      val work = mutableListOf<Int>()
+      val answers = mutableListOf<Int>()
+      var spanStart = start
+      var lastWorkReply = -1
       val boundary = turn.firstOrNull() as? ChatTimelineItem.Message
-      val startTime =
+      val turnStartTime =
         boundary
           ?.takeIf {
             it.message.role
               .trim()
               .equals("user", ignoreCase = true)
           }?.message
-          ?.timestampMs ?: source(rows[work.first()])?.timestampMs
-      val endTime = (work.mapNotNull { source(rows[it])?.timestampMs } + listOfNotNull(terminal.message.timestampMs)).maxOrNull()
-      val duration = if (startTime != null && endTime != null && terminal.message.timestampMs?.let { it > startTime } == true) endTime - startTime else null
-      add(
-        PreparedChatWorkSpan(
-          start = turnOffset + start,
-          endExclusive = turnOffset + end + 1,
-          workRowIndexes = work,
-          preservedRowIndexes = answers,
-          key = key,
-          durationMs = duration,
-          inLatestTurn = turnIndex == turns.lastIndex,
-          inLatestRunChain = turnIndex in latestRunChain,
-          turnIndex = turnIndex,
-          runLastTurnIndexes = chainRuns[chainRoots[turnIndex]].orEmpty(),
-        ),
-      )
+          ?.timestampMs
+
+      fun finishSpan(
+        spanEnd: Int,
+        answer: ChatTimelineItem.Message,
+        identity: ChatMessage = answer.message,
+      ) {
+        if (work.isNotEmpty()) {
+          val reply = answer.message
+          val startTime = turnStartTime?.takeIf { spanStart == start } ?: source(rows[work.first()])?.timestampMs
+          val endTime = (work.mapNotNull { source(rows[it])?.timestampMs } + listOfNotNull(reply.timestampMs)).maxOrNull()
+          val duration = if (startTime != null && endTime != null && reply.timestampMs?.let { it > startTime } == true) endTime - startTime else null
+          add(
+            PreparedChatWorkSpan(
+              start = turnOffset + spanStart,
+              endExclusive = turnOffset + spanEnd + 1,
+              workRowIndexes = work.toList(),
+              preservedRowIndexes = answers.toList(),
+              key = identity.entryId ?: identity.idempotencyKey ?: identity.id,
+              completedRunId = replyRunId(answer)?.takeIf { hasAnsweredTools && identity === reply && completedReplyPositions[it] == sourcePositions.getValue(reply.id) },
+              durationMs = duration,
+              outcomes = workedToolOutcomes(rows, work),
+              inLatestTurn = turnIndex == turns.lastIndex,
+              inLatestRunChain = turnIndex in latestRunChain,
+              turnIndex = turnIndex,
+              runLastTurnIndexes = chainRuns[chainRoots[turnIndex]].orEmpty(),
+            ),
+          )
+        }
+        work.clear()
+        lastWorkReply = -1
+        answers.clear()
+        spanStart = spanEnd + 1
+      }
+
+      for (index in start..end) {
+        val item = turn[index]
+        // Later runs must not fold completed replies; unanswered failures still keep a run's earlier text as work.
+        val completedRunReply = item is ChatTimelineItem.Message && replyRunId(item)?.let { completedReplyPositions[it] == sourcePositions.getValue(item.message.id) } == true
+        val owners = knownRunIds(item)
+        if (index != finalIndex && !completedRunReply && isWork(item) && index !in unansweredRows && owners.all { it in replyPositions }) {
+          work.add(turnOffset + index)
+          owners.forEach { lastWorkReply = maxOf(lastWorkReply, replyPositions.getValue(it)) }
+        } else {
+          answers.add(turnOffset + index)
+        }
+        if (completedRunReply && index != finalIndex && (isWork(item) || index < lastToolIndex || lastWorkReply <= sourcePositions.getValue(item.message.id))) {
+          finishSpan(index, item)
+        }
+      }
+      val continuationBoundary = continuations[turnIndex]?.let { turns[it].firstOrNull() } as? ChatTimelineItem.Message
+      val identity = if (finalIndex >= 0) terminal.message else continuationBoundary?.message ?: terminal.message
+      finishSpan(end, terminal, identity)
     }
   }
 }
+
+private fun workedToolOutcomes(
+  rows: List<ChatTimelineItem>,
+  work: List<Int>,
+): Map<WorkedToolOutcome, Int> {
+  val tools = linkedMapOf<Pair<String, String>, ChatToolActivity>()
+  for (index in work) {
+    val group = rows[index] as? ChatTimelineItem.ToolActivity ?: continue
+    group.tools.forEachIndexed { toolIndex, tool ->
+      if (tool.activity?.suppressChannelProgress != true) tools[group.disclosureKey to group.toolKeys[toolIndex]] = tool
+    }
+  }
+  // Prepared outcomes supersede raw error flags, including cleared or hidden facts.
+  // Keep invocation identity scoped: different runs may reuse a tool call ID.
+  return tools.values
+    .mapNotNull { tool ->
+      val activity = tool.activity
+      if (activity == null) return@mapNotNull if (!tool.activityPrepared && tool.isError) WorkedToolOutcome.Failed else null
+      if (!activity.isVisible) return@mapNotNull null
+      when (activity.status) {
+        "failed" -> WorkedToolOutcome.Failed
+        "blocked" -> WorkedToolOutcome.Blocked
+        "skipped" -> WorkedToolOutcome.Skipped
+        null -> WorkedToolOutcome.Unknown
+        else -> null
+      }
+    }.groupingBy { it }
+    .eachCount()
+}
+
+private fun workedToolOutcomeLabel(
+  outcome: WorkedToolOutcome,
+  count: Int,
+): String =
+  when (outcome) {
+    WorkedToolOutcome.Failed -> if (count == 1) nativeString("1 tool failed") else nativeString("\$count tools failed", count)
+    WorkedToolOutcome.Blocked -> if (count == 1) nativeString("1 tool blocked") else nativeString("\$count tools blocked", count)
+    WorkedToolOutcome.Skipped -> if (count == 1) nativeString("1 tool skipped") else nativeString("\$count tools skipped", count)
+    WorkedToolOutcome.Unknown -> if (count == 1) nativeString("1 tool outcome unknown") else nativeString("\$count tool outcomes unknown", count)
+  }
 
 internal fun workedSummaryLabel(durationMs: Long?): String {
   if (durationMs == null || durationMs <= 0) return nativeString("Worked")
@@ -276,23 +366,28 @@ internal fun ChatWorkedSummary(
 ) {
   val color = ClawTheme.colors.textMuted
   Column(modifier = Modifier.fillMaxWidth()) {
-    Row(
+    Column(
       modifier =
         Modifier
           .fillMaxWidth()
           .semantics { stateDescription = if (item.expanded) nativeString("Expanded") else nativeString("Collapsed") }
           .clickable(role = Role.Button, onClick = onToggle)
           .padding(vertical = 12.dp),
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-      verticalAlignment = Alignment.CenterVertically,
+      verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-      Text(workedSummaryLabel(item.durationMs), style = ClawTheme.type.body, color = color)
-      Icon(
-        if (item.expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-        contentDescription = null,
-        tint = color,
-        modifier = Modifier.size(16.dp),
-      )
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(workedSummaryLabel(item.durationMs), style = ClawTheme.type.body, color = color)
+        Icon(
+          if (item.expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+          contentDescription = null,
+          tint = color,
+          modifier = Modifier.size(16.dp),
+        )
+      }
+      val outcomes = WorkedToolOutcome.entries.mapNotNull { outcome -> item.outcomes[outcome]?.let { workedToolOutcomeLabel(outcome, it) } }
+      if (outcomes.isNotEmpty()) {
+        Text(outcomes.joinToString(" · "), style = ClawTheme.type.caption, color = ClawTheme.colors.warning)
+      }
     }
     HorizontalDivider(color = ClawTheme.colors.border)
   }

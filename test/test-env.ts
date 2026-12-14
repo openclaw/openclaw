@@ -1,22 +1,25 @@
-// Test environment helpers install process env defaults for tests.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import JSON5 from "json5";
 import { resolveEffectiveHomeDir } from "../src/infra/home-dir.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../src/infra/supervisor-markers.js";
-import { captureFullEnv, deleteTestEnvValue, setTestEnvValue } from "../src/test-utils/env.js";
+import {
+  captureEnv,
+  captureFullEnv,
+  deleteTestEnvValue,
+  setTestEnvValue,
+} from "../src/test-utils/env.js";
 import { readTestHomeSource, resolveTestCorepackHome } from "./test-home-context.mts";
 import {
   isTruthyTestEnvValue as isTruthyEnvValue,
   LIVE_TEST_TRIGGER_ENV_KEYS,
   resolveTestHomePolicy,
 } from "./test-home-policy.mts";
+import { isCredentialEnvName } from "./vitest/credential-env-name.js";
 
-type RestoreEntry = { key: string; value: string | undefined };
 type InstallTestEnvOptions =
   | { mode?: "live-aware"; loadProfileEnv?: boolean }
   | { mode: "hermetic" };
@@ -60,7 +63,6 @@ const LIVE_EXTERNAL_AUTH_FILES = [
   ".codex/auth.json",
   ".codex/config.toml",
 ] as const;
-// Keep Gemini credentials and user configuration; only generated browser data can be dropped.
 const LIVE_GEMINI_EXCLUDED_PATHS = [
   "antigravity-browser-profile",
   "antigravity/browser_recordings",
@@ -75,16 +77,6 @@ type ConfigValidationApi = typeof import("../src/config/validation.js");
 
 let cachedLegacyConfigCompatApi: LegacyConfigCompatApi | undefined;
 let cachedConfigValidationApi: ConfigValidationApi | undefined;
-
-function restoreEnv(entries: RestoreEntry[]): void {
-  for (const { key, value } of entries) {
-    if (value === undefined) {
-      deleteTestEnvValue(key);
-    } else {
-      setTestEnvValue(key, value);
-    }
-  }
-}
 
 function loadLegacyConfigCompatApi(): LegacyConfigCompatApi {
   cachedLegacyConfigCompatApi ??= requireFromHere(
@@ -138,8 +130,6 @@ function loadProfileEnv(homeDir = os.homedir()): void {
     return applied;
   };
   try {
-    // Skip ambient startup files, which can reset HOME or load an unselected profile.
-    // Only this reader gets the source HOME; the test process stays isolated.
     const output = execFileSync(
       "/bin/bash",
       [
@@ -190,55 +180,43 @@ function loadProfileEnv(homeDir = os.homedir()): void {
       if (applied > 0 && !isTruthyEnvValue(process.env.OPENCLAW_LIVE_TEST_QUIET)) {
         console.log(`[live] loaded ${applied} env vars from ~/.profile`);
       }
-    } catch {
-      // ignore profile load failures
-    }
+    } catch {}
   }
 }
 
-function resolveRestoreEntries(): RestoreEntry[] {
+function resolveRestoreKeys(credentialEnvKeys: readonly string[]): string[] {
   return [
-    ...HERMETIC_TEST_ENV_KEYS.map((key) => ({ key, value: process.env[key] })),
-    { key: "OPENCLAW_TEST_FAST", value: process.env.OPENCLAW_TEST_FAST },
-    {
-      key: "OPENCLAW_STRICT_FAST_REPLY_CONFIG",
-      value: process.env.OPENCLAW_STRICT_FAST_REPLY_CONFIG,
-    },
-    {
-      key: "OPENCLAW_ALLOW_SLOW_REPLY_TESTS",
-      value: process.env.OPENCLAW_ALLOW_SLOW_REPLY_TESTS,
-    },
-    {
-      key: "OPENCLAW_LIVE_TEST_NORMALIZE_CONFIG",
-      value: process.env.OPENCLAW_LIVE_TEST_NORMALIZE_CONFIG,
-    },
-    { key: "HOME", value: process.env.HOME },
-    { key: "USERPROFILE", value: process.env.USERPROFILE },
-    { key: "XDG_CONFIG_HOME", value: process.env.XDG_CONFIG_HOME },
-    { key: "XDG_DATA_HOME", value: process.env.XDG_DATA_HOME },
-    { key: "XDG_STATE_HOME", value: process.env.XDG_STATE_HOME },
-    { key: "XDG_CACHE_HOME", value: process.env.XDG_CACHE_HOME },
-    { key: "XDG_RUNTIME_DIR", value: process.env.XDG_RUNTIME_DIR },
-    { key: "COREPACK_HOME", value: process.env.COREPACK_HOME },
-    { key: "OPENCLAW_STATE_DIR", value: process.env.OPENCLAW_STATE_DIR },
-    { key: "OPENCLAW_CONFIG_PATH", value: process.env.OPENCLAW_CONFIG_PATH },
-    { key: "OPENCLAW_GATEWAY_PORT", value: process.env.OPENCLAW_GATEWAY_PORT },
-    { key: "OPENCLAW_BRIDGE_ENABLED", value: process.env.OPENCLAW_BRIDGE_ENABLED },
-    { key: "OPENCLAW_BRIDGE_HOST", value: process.env.OPENCLAW_BRIDGE_HOST },
-    { key: "OPENCLAW_BRIDGE_PORT", value: process.env.OPENCLAW_BRIDGE_PORT },
-    { key: "OPENCLAW_CANVAS_HOST_PORT", value: process.env.OPENCLAW_CANVAS_HOST_PORT },
-    { key: "OPENCLAW_TEST_HOME", value: process.env.OPENCLAW_TEST_HOME },
-    { key: "OPENCLAW_AGENT_DIR", value: process.env.OPENCLAW_AGENT_DIR },
-    { key: "PI_CODING_AGENT_DIR", value: process.env.PI_CODING_AGENT_DIR },
-    ...ISOLATED_TEST_CREDENTIAL_ENV_KEYS.map((key) => ({ key, value: process.env[key] })),
-    ...ISOLATED_TEST_SERVICE_ENV_KEYS.map((key) => ({ key, value: process.env[key] })),
-    { key: "NODE_OPTIONS", value: process.env.NODE_OPTIONS },
+    ...HERMETIC_TEST_ENV_KEYS,
+    "OPENCLAW_TEST_FAST",
+    "OPENCLAW_STRICT_FAST_REPLY_CONFIG",
+    "OPENCLAW_ALLOW_SLOW_REPLY_TESTS",
+    "OPENCLAW_LIVE_TEST_NORMALIZE_CONFIG",
+    "HOME",
+    "USERPROFILE",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "COREPACK_HOME",
+    "OPENCLAW_STATE_DIR",
+    "OPENCLAW_CONFIG_PATH",
+    "OPENCLAW_GATEWAY_PORT",
+    "OPENCLAW_TELEMETRY_ENDPOINT",
+    "OPENCLAW_BRIDGE_ENABLED",
+    "OPENCLAW_BRIDGE_HOST",
+    "OPENCLAW_BRIDGE_PORT",
+    "OPENCLAW_CANVAS_HOST_PORT",
+    "OPENCLAW_TEST_HOME",
+    "OPENCLAW_AGENT_DIR",
+    "PI_CODING_AGENT_DIR",
+    ...new Set([...ISOLATED_TEST_CREDENTIAL_ENV_KEYS, ...credentialEnvKeys]),
+    ...ISOLATED_TEST_SERVICE_ENV_KEYS,
+    "NODE_OPTIONS",
   ];
 }
 
-function initializeIsolatedTestEnv(tempHome: string): void {
-  // Corepack's installed toolchain is independent of application state. Bind its
-  // upstream cache default before isolating HOME/XDG so nested pnpm stays offline.
+function initializeIsolatedTestEnv(tempHome: string, credentialEnvKeys: readonly string[]): void {
   setTestEnvValue("COREPACK_HOME", resolveTestCorepackHome(process.env));
   setTestEnvValue("HOME", tempHome);
   setTestEnvValue("USERPROFILE", tempHome);
@@ -247,35 +225,28 @@ function initializeIsolatedTestEnv(tempHome: string): void {
   setTestEnvValue("OPENCLAW_STRICT_FAST_REPLY_CONFIG", "1");
   deleteTestEnvValue("OPENCLAW_ALLOW_SLOW_REPLY_TESTS");
 
-  // OPENCLAW_HOME takes precedence over HOME, so both must be isolated together.
   deleteTestEnvValue("OPENCLAW_HOME");
-  // Ensure test runs never touch the developer's real config/state, even if they have overrides set.
   deleteTestEnvValue("OPENCLAW_CONFIG_PATH");
-  // Derive all state, including SQLite, from this unique HOME so cleanup owns it.
-  // Leave the override unset so nested HOME scopes also isolate their state.
   deleteTestEnvValue("OPENCLAW_STATE_DIR");
-  // Model status still honors the shipped legacy selector; isolate both agent-dir keys.
   deleteTestEnvValue("OPENCLAW_AGENT_DIR");
   deleteTestEnvValue("PI_CODING_AGENT_DIR");
-  // Prefer test-controlled ports over developer overrides (avoid port collisions across tests/workers).
   deleteTestEnvValue("OPENCLAW_GATEWAY_PORT");
   deleteTestEnvValue("OPENCLAW_BRIDGE_ENABLED");
   deleteTestEnvValue("OPENCLAW_BRIDGE_HOST");
   deleteTestEnvValue("OPENCLAW_BRIDGE_PORT");
   deleteTestEnvValue("OPENCLAW_CANVAS_HOST_PORT");
-  // Ambient channel credentials can activate real plugins even with an isolated HOME.
+  setTestEnvValue("OPENCLAW_TELEMETRY_ENDPOINT", "http://127.0.0.1:9/openclaw-test-telemetry");
   for (const key of ISOLATED_TEST_CREDENTIAL_ENV_KEYS) {
     deleteTestEnvValue(key);
   }
-  // A test worker is not the parent Gateway's service. Retaining its identity
-  // selects in-band lifecycle guards and detached restart handoffs in fixtures.
+  for (const key of credentialEnvKeys) {
+    deleteTestEnvValue(key);
+  }
   for (const key of ISOLATED_TEST_SERVICE_ENV_KEYS) {
     deleteTestEnvValue(key);
   }
-  // Avoid leaking local dev tooling flags into tests (e.g. --inspect).
   deleteTestEnvValue("NODE_OPTIONS");
 
-  // Windows: prefer the default state dir so auth/profile tests match real paths.
   if (process.platform === "win32") {
     setTestEnvValue("OPENCLAW_STATE_DIR", path.join(tempHome, ".openclaw"));
   }
@@ -283,7 +254,9 @@ function initializeIsolatedTestEnv(tempHome: string): void {
   setTestEnvValue("XDG_CONFIG_HOME", path.join(tempHome, ".config"));
   setTestEnvValue("XDG_DATA_HOME", path.join(tempHome, ".local", "share"));
   setTestEnvValue("XDG_STATE_HOME", path.join(tempHome, ".local", "state"));
-  setTestEnvValue("XDG_CACHE_HOME", path.join(tempHome, ".cache"));
+  const cacheHome = path.join(tempHome, ".cache");
+  fs.mkdirSync(cacheHome, { mode: 0o700 });
+  setTestEnvValue("XDG_CACHE_HOME", cacheHome);
   setTestEnvValue("XDG_RUNTIME_DIR", path.join(tempHome, ".runtime"));
 }
 
@@ -356,11 +329,13 @@ function restoreClaudeConfigFromBackupIfNeeded(tempHome: string): void {
   copyFileIfExists(path.join(backupsDir, latestBackup), targetPath);
 }
 
-function sanitizeLiveConfig(raw: string): string {
+async function sanitizeLiveConfig(raw: string): Promise<string> {
+  const JSON5 = requireFromHere("json5") as typeof import("json5");
   try {
     const parsed: {
       agents?: {
         defaults?: Record<string, unknown>;
+        entries?: Record<string, Record<string, unknown>>;
         list?: Array<Record<string, unknown>>;
       };
       diagnostics?: Record<string, unknown>;
@@ -387,12 +362,31 @@ function sanitizeLiveConfig(raw: string): string {
       });
     }
 
+    if (parsed.agents?.entries && typeof parsed.agents.entries === "object") {
+      for (const entry of Object.values(parsed.agents.entries)) {
+        if (!entry || typeof entry !== "object") {
+          continue;
+        }
+        delete entry.workspace;
+        delete entry.agentDir;
+      }
+    }
+
     if (!isTruthyEnvValue(process.env.OPENCLAW_LIVE_TEST_NORMALIZE_CONFIG)) {
       return `${JSON.stringify(parsed, null, 2)}\n`;
     }
 
     const { applyLegacyDoctorMigrations } = loadLegacyConfigCompatApi();
-    const migrated = applyLegacyDoctorMigrations(parsed, { sourceConfigBeforeMigrations: parsed });
+    const { readPluginDoctorContracts } =
+      await import("../src/plugins/doctor-contract-registry.js");
+    const migrated = applyLegacyDoctorMigrations(parsed, {
+      sourceConfigBeforeMigrations: parsed,
+      pluginCompatibility: await readPluginDoctorContracts({
+        config: parsed,
+        env: process.env,
+        surface: "configRepair",
+      }),
+    });
     if (!migrated.next) {
       return `${JSON.stringify(parsed, null, 2)}\n`;
     }
@@ -411,13 +405,10 @@ function copyLiveAuthProfiles(realStateDir: string, tempStateDir: string): void 
     "helpers",
     "stage-live-auth-profiles.ts",
   );
-  // Live workers need canonical SQLite auth without loading the database stack
-  // into every hermetic Vitest worker.
   execFileSync(
     process.execPath,
     ["--import", "tsx", liveAuthStageScript, realStateDir, tempStateDir],
     {
-      // Resolve repo-owned imports independently of an external fixture's cwd.
       cwd: path.resolve(path.dirname(liveAuthStageScript), "../.."),
       env: { ...process.env, NODE_OPTIONS: undefined },
       stdio: "pipe",
@@ -425,11 +416,11 @@ function copyLiveAuthProfiles(realStateDir: string, tempStateDir: string): void 
   );
 }
 
-function stageLiveTestState(params: {
+async function stageLiveTestState(params: {
   env: NodeJS.ProcessEnv;
   realHome: string;
   tempHome: string;
-}): void {
+}): Promise<void> {
   const realOpenClawHome =
     resolveEffectiveHomeDir(params.env, () => params.realHome) ?? params.realHome;
   const rawStateDir = params.env.OPENCLAW_STATE_DIR?.trim();
@@ -457,7 +448,7 @@ function stageLiveTestState(params: {
     const rawConfig = fs.readFileSync(realConfigPath, "utf8");
     fs.writeFileSync(
       path.join(tempStateDir, "openclaw.json"),
-      sanitizeLiveConfig(rawConfig),
+      await sanitizeLiveConfig(rawConfig),
       "utf8",
     );
   }
@@ -483,10 +474,10 @@ function stageLiveTestState(params: {
   restoreClaudeConfigFromBackupIfNeeded(params.tempHome);
 }
 
-export function installTestEnv(options?: InstallTestEnvOptions): {
+export async function installTestEnv(options?: InstallTestEnvOptions): Promise<{
   cleanup: () => void;
   tempHome: string;
-} {
+}> {
   const {
     hermetic,
     live,
@@ -511,9 +502,7 @@ export function installTestEnv(options?: InstallTestEnvOptions): {
     }
     try {
       fs.rmSync(tempHome, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup errors
-    }
+    } catch {}
   };
 
   try {
@@ -525,43 +514,46 @@ export function installTestEnv(options?: InstallTestEnvOptions): {
       return { cleanup: () => {}, tempHome: realHome };
     }
 
-    const restore = resolveRestoreEntries();
+    const credentialEnvKeys = live
+      ? []
+      : Object.keys(process.env).filter(
+          (key) =>
+            isCredentialEnvName(key) || /^GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_\d+)$/u.test(key),
+        );
+    const restore = captureEnv(resolveRestoreKeys(credentialEnvKeys));
     tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-test-home-"));
-    initializeIsolatedTestEnv(tempHome);
+    initializeIsolatedTestEnv(tempHome, credentialEnvKeys);
 
     if (hermetic) {
       for (const key of HERMETIC_TEST_ENV_KEYS) {
         deleteTestEnvValue(key);
       }
-      // Keep non-isolated workers on this checkout's manifests, never a caller's
-      // staged plugin tree or a sibling worktree resolved through shared node_modules.
       setTestEnvValue("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
       setTestEnvValue(
         "OPENCLAW_BUNDLED_PLUGINS_DIR",
         path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "extensions"),
       );
     } else if (live) {
-      stageLiveTestState({ env: liveEnvSnapshot, realHome, tempHome });
+      await stageLiveTestState({ env: liveEnvSnapshot, realHome, tempHome });
     }
 
     return {
       tempHome,
       cleanup: () => {
-        restoreEnv(restore);
+        restore.restore();
         removeHome();
       },
     };
   } catch (error) {
-    // Successful live setup keeps profile additions; failed setup restores the caller exactly.
     rollback.restore();
     removeHome();
     throw error;
   }
 }
 
-export function withIsolatedTestHome(options?: InstallTestEnvOptions): {
+export async function withIsolatedTestHome(options?: InstallTestEnvOptions): Promise<{
   cleanup: () => void;
   tempHome: string;
-} {
+}> {
   return installTestEnv(options);
 }

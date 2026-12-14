@@ -6,6 +6,7 @@ import {
 } from "../../infra/sqlite-wal-checkpoint.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { SessionDiskBudgetSweepResult } from "./disk-budget.types.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import type { ResolvedSessionMaintenanceConfig } from "./store-maintenance.js";
 
 const log = createSubsystemLogger("sessions/history-eviction");
@@ -27,6 +28,7 @@ export function createPhysicalBudgetResult(params: {
   removedFiles?: number;
   maxBytes: number;
   highWaterBytes: number;
+  walBytesAfter?: number;
   deferred?: { checkpoint?: SqliteWalHealth; walBytesBefore: number; walBytesAfter: number };
 }): SessionDiskBudgetSweepResult {
   const totalBytesAfter = params.totalBytesAfter ?? params.totalBytesBefore;
@@ -39,6 +41,7 @@ export function createPhysicalBudgetResult(params: {
     maxBytes: params.maxBytes,
     highWaterBytes: params.highWaterBytes,
     overBudget: params.totalBytesBefore > params.maxBytes,
+    ...(params.walBytesAfter !== undefined ? { walBytesAfter: params.walBytesAfter } : {}),
     ...(params.deferred
       ? {
           deferredReason: "checkpoint-incomplete" as const,
@@ -50,17 +53,19 @@ export function createPhysicalBudgetResult(params: {
 
 export const PHYSICAL_BUDGET_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 export const FORCED_PHYSICAL_BUDGET_CHECK_INTERVAL_MS = 60 * 1000;
-// Single-slot per store: ordinary entry writes kick a throttled background
-// budget pass so an over-budget database self-heals without waiting for a
-// manual `sessions cleanup` invocation.
 export type SessionHistoryBudgetKick = {
   agentId?: string;
   env?: NodeJS.ProcessEnv;
   storePath: string;
   maintenanceConfig?: ResolvedSessionMaintenanceConfig;
   now?: number;
-  /** Use the shorter post-delete interval; freshly written archives can double usage. */
   force?: boolean;
+};
+
+export type SessionHistoryCheckpointGate = {
+  databasePath: string;
+  afterNs: bigint;
+  completedAtNs: bigint;
 };
 
 type BudgetKickState = {
@@ -70,26 +75,30 @@ type BudgetKickState = {
   running: boolean;
   pendingForce?: SessionHistoryBudgetKick;
   blockedUntil?: number;
+  protected?: boolean;
+  checkpointGate?: SessionHistoryCheckpointGate;
   checkpointBlocked?: {
-    databasePath: string;
     checkpoint?: SqliteWalCheckpointSnapshot;
     warned?: boolean;
   };
 };
 
-export const budgetKickStateByStore = new Map<string, BudgetKickState>();
+const budgetKickStateByStore = new Map<string, BudgetKickState>();
 
-onSqliteWalCheckpoint(({ databasePath, health, observedAtNs }) => {
-  if (health.state !== "complete") {
-    return;
-  }
+export function sessionHistoryBudgetStoreKey(storePath: string): string {
+  const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath);
+  return sqliteReaderDatabasePathKey(target.agentId ? target.path : storePath);
+}
+
+onSqliteWalCheckpoint(({ databasePath, health, observedAtNs, lastCompletedAtNs }) => {
+  const completedAtNs = health.state === "complete" ? observedAtNs : (lastCompletedAtNs ?? 0n);
   for (const state of budgetKickStateByStore.values()) {
-    // Worker messages can arrive after a newer parent-side observation.
-    if (
-      state.checkpointBlocked?.databasePath === databasePath &&
-      (!state.checkpointBlocked.checkpoint ||
-        observedAtNs >= state.checkpointBlocked.checkpoint.observedAtNs)
-    ) {
+    const gate = state.checkpointGate;
+    if (!gate || gate.databasePath !== databasePath || completedAtNs <= gate.completedAtNs) {
+      continue;
+    }
+    gate.completedAtNs = completedAtNs;
+    if (state.checkpointBlocked && completedAtNs >= gate.afterNs) {
       state.checkpointBlocked = undefined;
       state.blockedUntil = undefined;
       state.lastCheckAt = -Infinity;
@@ -104,27 +113,34 @@ export function deferPhysicalBudgetForCheckpoint(
   checkpoint: SqliteWalCheckpointSnapshot | undefined,
 ): void {
   const state = getBudgetKickState(params.storePath, params.maintenance);
-  state.checkpointBlocked = { databasePath: sqliteReaderDatabasePathKey(databasePath), checkpoint };
+  state.protected = undefined;
+  state.checkpointGate ??= {
+    databasePath: sqliteReaderDatabasePathKey(databasePath),
+    afterNs: checkpoint?.observedAtNs ?? process.hrtime.bigint(),
+    completedAtNs: 0n,
+  };
+  state.checkpointBlocked = { checkpoint, warned: state.checkpointBlocked?.warned };
 }
 
 export function getBudgetKickState(
   storePath: string,
   budget: SessionHistoryDiskBudgetParams["maintenance"],
 ): BudgetKickState {
-  let state = budgetKickStateByStore.get(storePath);
+  const key = sessionHistoryBudgetStoreKey(storePath);
+  let state = budgetKickStateByStore.get(key);
   if (!state) {
     state = { budget, lastCheckAt: -Infinity, lastForcedCheckAt: -Infinity, running: false };
-    budgetKickStateByStore.set(storePath, state);
+    budgetKickStateByStore.set(key, state);
   } else if (
     state.budget.maxDiskBytes !== budget.maxDiskBytes ||
     state.budget.highWaterBytes !== budget.highWaterBytes ||
     state.budget.preserveRecentMs !== budget.preserveRecentMs
   ) {
-    // Operator budget/protection changes should take effect on the next kick.
     state.budget = budget;
     state.lastCheckAt = -Infinity;
     state.lastForcedCheckAt = -Infinity;
     state.blockedUntil = undefined;
+    state.protected = undefined;
   }
   return state;
 }
@@ -138,6 +154,7 @@ export function recordPhysicalBudgetOutcome(
   }
   const state = getBudgetKickState(params.storePath, params.maintenance);
   if (result.deferredReason) {
+    state.protected = undefined;
     if (state.checkpointBlocked?.warned) {
       return;
     }
@@ -155,12 +172,27 @@ export function recordPhysicalBudgetOutcome(
     });
     return;
   }
+  state.checkpointGate = undefined;
+  state.checkpointBlocked = undefined;
   if (result.totalBytesAfter <= result.maxBytes) {
     state.blockedUntil = undefined;
+    state.protected = undefined;
+    if (result.overBudget) {
+      log.info("session history disk budget cleanup completed", {
+        storePath: params.storePath,
+        totalBytesBefore: result.totalBytesBefore,
+        totalBytesAfter: result.totalBytesAfter,
+        removedEntries: result.removedEntries,
+        removedFiles: result.removedFiles,
+        maxBytes: result.maxBytes,
+      });
+    }
     return;
   }
   const alreadyBlocked = state.blockedUntil !== undefined;
   state.blockedUntil = Date.now() + PHYSICAL_BUDGET_CHECK_INTERVAL_MS;
+  state.protected =
+    result.removedEntries === 0 && result.removedFiles === 0 && result.freedBytes === 0;
   if (!alreadyBlocked) {
     log.warn(
       "session history disk budget remains exceeded after cleanup; retained data is protected or could not be reclaimed. Raise session.maintenance.maxDiskBytes or export and delete unneeded sessions; automatic checks resume on activity after 30 minutes",

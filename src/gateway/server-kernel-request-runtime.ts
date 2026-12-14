@@ -1,25 +1,33 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import { retireQuestionChannelGateway } from "../infra/question-channel-runtime.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { bindLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { closeGatewayDeviceRevocation } from "./device-revocation.js";
+import { shouldUseGatewayOwnerProfile } from "./gateway-owner-profile.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { createGatewayChatMetadataLifecycle } from "./server-chat-metadata-lifecycle.js";
 import type { startGatewayCoreRuntime } from "./server-core-runtime.js";
+import { registerGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import { attachInitialGatewayLifetimeSidecars } from "./server-lifetime-sidecars.js";
 import { readPreparedServerMethodModelCatalogs } from "./server-methods/optional-model-catalog.js";
 import type { GatewayHostLifecycle } from "./server-public.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
 
 type GatewayCoreRuntime = Awaited<ReturnType<typeof startGatewayCoreRuntime>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
 
-/** Completes the socket-free request and internal-dispatch half of Gateway startup. */
 export async function prepareGatewayKernelRequestRuntime(params: {
   coreRuntime: GatewayCoreRuntime;
   log: GatewayLogger;
   logHealth: GatewayLogger;
   hostLifecycle?: GatewayHostLifecycle;
+  waitForPostReadyWork?: () => Promise<void>;
 }) {
   const { coreRuntime: runtime, log, logHealth } = params;
   const {
@@ -32,22 +40,22 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     pluginGatewayContext,
     getAttachedGatewayMethodRegistry,
     gatewayInstanceRuntimeRef,
-    lifecycle,
     startupState,
     shutdownRuntime,
   } = runtime;
-  const chatMetadataLifecycle = await createGatewayChatMetadataLifecycle({
-    getConfig: getRuntimeConfig,
-    minimalTestGateway,
-    log,
-  });
-  const configRevisionProjector = await startupTrace.measure(
-    "gateway.config-revision-key",
-    async () => {
+  const [chatMetadataLifecycle, configRevisionProjector] = await Promise.all([
+    startupTrace.measure("gateway.chat-metadata-lifecycle", () =>
+      createGatewayChatMetadataLifecycle({
+        getConfig: getRuntimeConfig,
+        log,
+        getPluginMetadataSnapshot: runtime.getPluginMetadataSnapshot,
+      }),
+    ),
+    startupTrace.measure("gateway.config-revision-key", async () => {
       const { loadGatewayConfigRevisionProjector } = await import("./config-revision-token.js");
       return loadGatewayConfigRevisionProjector({ env: process.env });
-    },
-  );
+    }),
+  ]);
   const gatewayRequestContext = await startupTrace.measure("gateway.request-context", async () => {
     const { createGatewayRequestContext } = await import("./server-request-context.js");
     return createGatewayRequestContext({
@@ -58,59 +66,159 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       logHealth,
     });
   });
-  const projectionReady = runtime.opts.updateCanary
-    ? Promise.resolve(undefined)
-    : startupTrace.measure("sessions.projection", async () => {
-        const { createSessionRowProjection } = await import("./session-row-projection.js");
-        return createSessionRowProjection({
-          cfg: getRuntimeConfig(),
-          getConfig: getRuntimeConfig,
-          getModelCatalog: () =>
-            readPreparedServerMethodModelCatalogs(
-              gatewayRequestContext,
-              listAgentIds(getRuntimeConfig()),
-            ),
-          context: gatewayRequestContext,
-          placementFactsReader: runtime.workerEnvironmentStartup?.placementStore,
-        });
-      });
+  gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
+  const orchestrator = runtime.opts.dangerouslyAllowSessionsAsUser;
+  if (orchestrator !== undefined) {
+    const { bindAgentLifecycleMatcher, captureAgentLifecycleBinding } =
+      await import("../agents/agent-lifecycle-binding.js");
+    const binding = await captureAgentLifecycleBinding(getRuntimeConfig, orchestrator);
+    if (
+      !binding ||
+      binding.agentId !== orchestrator ||
+      (binding.provenance && binding.provenance.createdVia !== "operator")
+    ) {
+      throw new Error(
+        "Choose an existing agent for --dangerously-allow-sessions-as-user. Agents recorded as created by another agent or a template are ineligible.",
+      );
+    }
+    log.warn(
+      `Dangerous permission enabled: ${orchestrator} can start sessions as you. Workers use their own permissions.`,
+    );
+    const matches = bindAgentLifecycleMatcher(binding);
+    gatewayRequestContext.isSessionOrchestrator = (agentId) =>
+      agentId === orchestrator && matches(getRuntimeConfig());
+  }
+  gatewayRequestContext.restartLoopBreakerTripped =
+    runtime.opts.channelAutostartSuppression?.reason === "crash-loop-breaker";
+  let projectionReady: Promise<SessionRowProjection> | undefined;
+  let requestRuntimeReady: Promise<void> | undefined;
   const projectionLifetime: { closing: boolean; detach?: () => void } = { closing: false };
   runtime.registerGatewayLifetimeSidecars({
+    name: "request-runtime",
     stop: async () => {
       projectionLifetime.closing = true;
-      // Received mutations and their finalizers join before lifetime sidecars stop.
-      // Retire this exact context too when no request ever bound its coordinator.
       retireQuestionChannelGateway(runtime.connectionWork.signal);
       closeGatewayDeviceRevocation(gatewayRequestContext);
       await gatewayRequestContext.scopeUpgradeCoordinator?.close();
-      const projection = await projectionReady.catch(() => undefined);
+      const projection = await projectionReady?.catch(() => undefined);
       await shutdownRuntime.flushPendingSessionsChangedEvents(gatewayRequestContext);
+      if (projection) {
+        await shutdownRuntime.drainSessionEventPublications(projection);
+      }
       projectionLifetime.detach?.();
       projection?.dispose();
     },
   });
-  const projection = await projectionReady;
-  if (projectionLifetime.closing) {
-    throw new Error("Gateway closed during session projection startup");
-  }
-  if (projection) {
-    projectionLifetime.detach = runtime.attachSessionRowProjection(projection);
-  }
+  const initializeRequestRuntime = AsyncLocalStorage.bind(async () => {
+    runtime.connectionWork.signal.throwIfAborted();
+    projectionReady = runtime.opts.updateCanary
+      ? undefined
+      : startupTrace.measure("sessions.projection", async () => {
+          const { createSessionRowProjection } = await startupTrace.measure(
+            "sessions.projection-import",
+            () => import("./session-row-projection.js"),
+          );
+          return createSessionRowProjection({
+            cfg: getRuntimeConfig(),
+            getConfig: getRuntimeConfig,
+            getPolicyConfig: gatewayRequestContext.getCommittedRuntimeConfig ?? getRuntimeConfig,
+            getModelCatalog: () =>
+              readPreparedServerMethodModelCatalogs(
+                gatewayRequestContext,
+                listAgentIds(getRuntimeConfig()),
+              ),
+            context: gatewayRequestContext,
+            placementFactsReader: runtime.workerEnvironmentStartup?.placementStore,
+          });
+        });
+    const projection = await projectionReady;
+    if (projectionLifetime.closing) {
+      throw new Error("Gateway closed during session projection startup");
+    }
+    if (projection) {
+      projectionLifetime.detach = runtime.attachSessionRowProjection(projection);
+      if (
+        shouldUseGatewayOwnerProfile({
+          role: "operator",
+          authMethod: runtime.getResolvedAuth().mode,
+          rolesConfigured: isNamedOperatorRoleEnforcementEnabled(getRuntimeConfig()),
+        })
+      ) {
+        try {
+          await startupTrace.measure("gateway.owner-profile", async () => {
+            const [{ ensureCanonicalGatewayOwnerProfile }, { resolveHostAccountName }] =
+              await Promise.all([
+                import("../state/user-profile-writes.js"),
+                import("../infra/host-account-name.js"),
+              ]);
+            await ensureCanonicalGatewayOwnerProfile(resolveHostAccountName);
+          });
+        } catch (error) {
+          log.warn(`Gateway owner profile preparation failed: ${formatErrorMessage(error)}`);
+        }
+      }
+      await startupTrace.measure("sessions.materialize", () => projection.ensureMaterialized());
+      if (projectionLifetime.closing) {
+        throw new Error("Gateway closed during session projection startup");
+      }
+      const controlUiEnabled =
+        runtime.opts.controlUiEnabled ?? getRuntimeConfig().gateway?.controlUi?.enabled ?? true;
+      if (controlUiEnabled) {
+        void runtime.connectionWork
+          .track(async () => {
+            if (getResourceProfile() === "lean" && params.waitForPostReadyWork) {
+              await params.waitForPostReadyWork();
+            }
+            if (runtime.lifecycle.closePreludeStarted || runtime.connectionWork.signal.aborted) {
+              return;
+            }
+            return runWithGatewayIndependentRootWorkAdmission(
+              async () => {
+                const { listProjectedSessions } = await import("./session-utils-list.js");
+                runtime.connectionWork.signal.throwIfAborted();
+                await startupTrace.measure("sessions.first-page", () =>
+                  listProjectedSessions({
+                    projection,
+                    opts: { limit: 100, archived: false, rowMode: "sidebar" },
+                    acceptsSerializedJson: true,
+                  }),
+                );
+              },
+              "startup:session-row-prewarm",
+              runtime.connectionWork.signal,
+            );
+          })
+          .catch((error: unknown) => {
+            if (!runtime.connectionWork.signal.aborted) {
+              log.warn(`Session first-page preparation failed: ${formatErrorMessage(error)}`);
+            }
+          });
+      }
+    }
+    if (!runtime.opts.updateCanary) {
+      await startupTrace.measure("gateway.lifetime-sidecars", () =>
+        attachInitialGatewayLifetimeSidecars({
+          scheduler: runtime.scheduler,
+          chatMetadataLifecycle,
+          gatewayRequestContext,
+          flushPendingSessionsChangedEvents: shutdownRuntime.flushPendingSessionsChangedEvents,
+          minimalTestGateway,
+          canStartUsageBackfill:
+            getResourceProfile() === "lean"
+              ? params.waitForPostReadyWork?.().then(() => !runtime.lifecycle.closePreludeStarted)
+              : undefined,
+          logWarning: (message) => log.warn(message),
+          ...(!workerPlacementRuntime && githubPublicationRuntime
+            ? { reconcileGitHubPublications: githubPublicationRuntime.reconcilePublications }
+            : {}),
+          publishSidecars: runtimeState.gatewayLifetimeSidecars.publish,
+        }),
+      );
+    }
+  });
+  const ensureRequestRuntimeReady = () => (requestRuntimeReady ??= initializeRequestRuntime());
   gatewayRequestContext.requestEntryLifetime = runtime.requestEntryLifetime;
   bindApprovalPublicationContext(gatewayRequestContext);
-  if (!runtime.opts.updateCanary) {
-    await attachInitialGatewayLifetimeSidecars({
-      chatMetadataLifecycle,
-      gatewayRequestContext,
-      flushPendingSessionsChangedEvents: shutdownRuntime.flushPendingSessionsChangedEvents,
-      minimalTestGateway,
-      logWarning: (message) => log.warn(message),
-      ...(!workerPlacementRuntime && githubPublicationRuntime
-        ? { reconcileGitHubPublications: githubPublicationRuntime.reconcilePublications }
-        : {}),
-      publishSidecars: runtimeState.gatewayLifetimeSidecars.publish,
-    });
-  }
   pluginGatewayContext.current = gatewayRequestContext;
   gatewayRequestContext.dispatchHookAgentTurn = async (pluginId, hookParams) => {
     const transport = runtime.transportBridge.current();
@@ -119,13 +227,24 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     }
     return await transport.dispatchHookAgentTurn(pluginId, hookParams);
   };
-  const { createGatewayInstanceRuntime } = await import("./server-instance-runtime.js");
-  const gatewayInstanceRuntime = createGatewayInstanceRuntime({
+  const { createGatewayInstanceRuntime } = await startupTrace.measure(
+    "gateway.instance-runtime-import",
+    () => import("./server-instance-runtime.js"),
+  );
+  const instanceRuntime = createGatewayInstanceRuntime({
     getContext: () => gatewayRequestContext,
     getMethodRegistry: () => getAttachedGatewayMethodRegistry(),
-    isDispatchAvailable: () => startupState.dispatchReady && !lifecycle.closePreludeStarted,
+    isDispatchAvailable: () => startupState.dispatchReady,
     logError: (message) => log.error(message),
   });
+  const releaseLifecycleRuntime = registerGatewayLifecycleRuntime(instanceRuntime.lifecycle);
+  const gatewayInstanceRuntime = {
+    ...instanceRuntime,
+    close: () => {
+      instanceRuntime.close();
+      releaseLifecycleRuntime();
+    },
+  };
   gatewayInstanceRuntimeRef.current = gatewayInstanceRuntime;
   gatewayRequestContext.resolveGatewayContext = () =>
     gatewayInstanceRuntime.isAvailable() ? gatewayRequestContext : undefined;
@@ -133,8 +252,6 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     gatewayRequestContext.resolveGatewayContext,
     runtime.sdkResourceHost,
   );
-  // Detached RPC replies retain this availability fence after the request ends.
-  // Shutdown must still recognize them as work owned by this exact Gateway.
   bindGatewayContextResolver(
     gatewayRequestContext.resolveGatewayContext,
     runtime.resolvePluginGatewayContext,
@@ -146,7 +263,10 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       getShutdownBudget: () => hostLifecycle.getShutdownBudget?.(),
       request: (action, assertCaller) =>
         hostLifecycle.request(action, () => {
-          if (!gatewayInstanceRuntime.isAvailable()) {
+          if (
+            runtime.requestEntryLifetime.signal.aborted ||
+            !gatewayInstanceRuntime.isAvailable()
+          ) {
             throw new Error(
               "Gateway lifecycle is unavailable for this closed instance. Reconnect and retry.",
             );
@@ -156,13 +276,19 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     };
   }
   gatewayRequestContext.approvalEvents = gatewayInstanceRuntime.approvalEvents;
-  gatewayRequestContext.recoveryRuntime = gatewayInstanceRuntime.recovery;
+  gatewayRequestContext.lifecycleRuntime = gatewayInstanceRuntime.lifecycle;
   bindGatewayContextResolver(
-    gatewayInstanceRuntime.recovery,
+    gatewayInstanceRuntime.lifecycle,
     gatewayRequestContext.resolveGatewayContext,
   );
   gatewayRequestContext.createAgentTurnFacade = gatewayInstanceRuntime.createAgentTurnFacade;
-  return { ...runtime, chatMetadataLifecycle, gatewayRequestContext, gatewayInstanceRuntime };
+  return {
+    ...runtime,
+    chatMetadataLifecycle,
+    gatewayRequestContext,
+    gatewayInstanceRuntime,
+    ensureRequestRuntimeReady,
+  };
 }
 
 export type GatewayKernelRuntime = Awaited<ReturnType<typeof prepareGatewayKernelRequestRuntime>>;

@@ -1,24 +1,33 @@
-// @vitest-environment node
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { t } from "../../i18n/index.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
+import { projectChatSystemNotice } from "./chat-system-notice.ts";
+// @vitest-environment node
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
+import { createProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
+import { chatItemStartsDisplayTurn, chatItemStartsUserTurn } from "./chat-turn-boundary.ts";
+import { projectSystemNoticeSummary } from "./system-notice-kinds.ts";
 
 const clients = [{ id: "cli", mode: "cli", displayName: "Release helper" }];
-const baseMessage = {
-  role: "user",
-  content: "[System] Continue the interrupted turn.",
-  timestamp: 1000,
-  __openclaw: { id: "input-1", seq: 2, idempotencyKey: "run:user", transport: { clients } },
-};
+const baseMessage = nativeMessage("user", "[System] Continue the interrupted turn.", 1000, {
+  id: "input-1",
+  seq: 2,
+  idempotencyKey: "run:user",
+  transport: { clients },
+});
 
-function pending(message: object): ChatPendingInputsPage["items"] {
+function pending(
+  message: object,
+  state: ChatPendingInputsPage["items"][number]["state"] = "queued",
+): ChatPendingInputsPage["items"] {
   return [
     {
       id: "input-1",
       runId: "run",
       acceptedAt: 1000,
-      state: "queued",
+      state,
       message: { ...message, __openclaw: { id: "pending:input-1", transport: { clients } } },
     },
   ];
@@ -29,42 +38,68 @@ function render(
   pendingInputs: ChatPendingInputsPage["items"],
   searchQuery = "",
 ) {
-  return buildCachedChatItems({
-    paneId: "notices",
-    sessionKey: "main",
-    messages,
-    pendingInputs,
-    toolMessages: [],
-    streamSegments: [],
-    stream: null,
-    streamStartedAt: null,
-    showToolCalls: true,
-    searchOpen: Boolean(searchQuery),
-    searchQuery,
-  });
+  return buildCachedChatItems(
+    createProps({
+      paneId: "notices",
+      messages,
+      pendingInputs,
+      searchOpen: Boolean(searchQuery),
+      searchQuery,
+    }),
+  );
 }
+
+it("suppresses the cancellation notice after user Stop without a message marker", () => {
+  const inputs = pending({ role: "user", content: "Retained request" }, "cancelled");
+  inputs[0]!.endCause = "user-stop";
+  const items = render([], inputs);
+  expect(items.filter((item) => item.kind === "notice")).toEqual([]);
+  expect(items).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "group" })]));
+});
+
+it.each([
+  ["delete", "This message did not run because the session was deleted."],
+  ["reset", "This message did not run because the session was reset. Send it again if needed."],
+  ["revoked", "This message did not run because access was revoked."],
+  ["restart-unrecoverable", "The Gateway restarted before this message ran. Send it again."],
+  ["overflow", "The queue was full, so this message did not run. Send it again."],
+  ["policy-refused", "This message was blocked by a policy and did not run."],
+  ["failed", "This message could not be started. Send it again."],
+] as const)("projects readable cancellation copy for %s", (endCause, text) => {
+  const items = projectChatSystemNotice(
+    { kind: "message", key: "message", message: { role: "user", content: "Retained request" } },
+    undefined,
+    { status: "cancelled", key: "notice", timestamp: 1000, endCause, canResend: true },
+  );
+  expect(items.filter((item) => item.kind === "notice")).toEqual([
+    { kind: "notice", key: "notice", timestamp: 1000, text },
+  ]);
+  expect(text).not.toContain(`(${endCause})`);
+});
+
+it.each([undefined, "future-cause", "toString"])(
+  "keeps generic cancellation copy for %s",
+  (endCause) => {
+    const inputs = pending({ role: "user", content: "Retained request" }, "cancelled");
+    inputs[0]!.endCause = endCause;
+    expect(render([], inputs)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "notice", text: t("chat.pendingInputs.cancelled") }),
+      ]),
+    );
+  },
+);
 
 afterEach(() => resetChatThreadState());
 
 describe("system notices through pending-to-history promotion", () => {
   it.each([
-    [
-      "main_session_restart_recovery",
-      "System · restart recovery",
-      "Turn interrupted by a gateway restart — asked the agent to resume and finish the response.",
-      false,
-    ],
+    ["cron_failure_repair", "System · automation recovery: Automation failed.", "", false],
     [
       "restart-sentinel",
-      "System · gateway restarted",
+      "System · Gateway restarted",
       "Gateway restarted during update 2026.8.2 -> 2026.8.3.",
       false,
-    ],
-    [
-      "cli_harness_context",
-      "System · injected context",
-      "Base directory for this skill: /tmp/skills/autoreview\n\n# Auto Review",
-      true,
     ],
     [
       "claude_cli_task_notification",
@@ -72,48 +107,27 @@ describe("system notices through pending-to-history promotion", () => {
       "<task-notification>\n<status>completed</status>\n</task-notification>",
       true,
     ],
-    ...[
-      undefined,
-      "session-companion",
-      "heartbeat",
-      "main-session-restart-recovery",
-      "restart_sentinel",
-      " restart-sentinel ",
-    ].map((sourceTool) => [sourceTool, "System", "Keep the raw fallback copy.", false] as const),
+    ...[undefined, " restart-sentinel "].map(
+      (sourceTool) => [sourceTool, "System", "Keep the raw fallback copy.", false] as const,
+    ),
   ] as const)(
     "preserves %s presentation, search and turn boundaries",
     (sourceTool, label, text, midTurn) => {
-      const imported = sourceTool === "cli_harness_context";
       const message = {
         ...baseMessage,
         content:
-          sourceTool === "main_session_restart_recovery"
-            ? baseMessage.content
+          sourceTool === "cron_failure_repair"
+            ? "Automation repair request from the scheduler.\n<untrusted-text>Private task payload and last error</untrusted-text>"
             : (midTurn ? "" : "[System] ") + text,
         provenance: { kind: "internal_system", sourceTool },
-        __openclaw: imported
-          ? {
-              id: "input-1",
-              importedFrom: "claude-cli",
-              cliSessionId: "cli-1",
-              externalId: "input-1",
-              transport: { clients },
-            }
-          : baseMessage["__openclaw"],
       };
       const inputs = pending(message);
       const before = { role: "user", content: "before", timestamp: 999 };
-      const after = {
-        role: "assistant",
-        content: "after",
-        timestamp: 1001,
-        __openclaw: { runId: "run" },
-      };
+      const after = nativeMessage("assistant", "after", 1001, { runId: "run" });
       const stages = [
         [before, after],
         [before, message, after],
       ];
-      // Promotion must not be separated by search, which evicts the pending notice.
       for (const [stage, messages] of stages.entries()) {
         const items = render(messages, inputs);
         const canonicalOrder = [
@@ -130,14 +144,12 @@ describe("system notices through pending-to-history promotion", () => {
         }
         expect(notice.startsTurn).toBe(midTurn ? undefined : true);
         expect(notice.collapsedBody).toBe(midTurn ? true : undefined);
-        expect(
-          coalesceAgentRunFrames(items).filter((item) => item.kind === "agent-run-frame"),
-        ).toMatchObject(
-          stage === 1 && !midTurn
-            ? [{ runId: "run", boundaryId: "send:run", parts: [items[2]] }]
-            : [],
-        );
-        expect(notice.boundaryId).toBe(stage === 1 && !imported ? "send:run" : undefined);
+        const framed = coalesceAgentRunFrames(items);
+        expect(framed).toContain(notice);
+        expect(framed.filter((item) => item.kind === "agent-run-frame")).toMatchObject([
+          { runId: "run", boundaryId: "send:run", parts: [items[stage === 1 ? 2 : 1]] },
+        ]);
+        expect(notice.boundaryId).toBe(stage === 1 ? "send:run" : undefined);
       }
       for (const messages of stages) {
         expect(render(messages, inputs, "after")).toMatchObject([
@@ -146,6 +158,72 @@ describe("system notices through pending-to-history promotion", () => {
       }
     },
   );
+
+  it.each(["claude_cli_task_notification", "plugin:review-helper"])(
+    "keeps %s between tool groups without starting a turn",
+    (sourceTool) => {
+      const call = (id: string) =>
+        nativeMessage(
+          "assistant",
+          [{ type: "toolCall", id, name: "read", arguments: { path: `${id}.ts` } }],
+          999,
+          { runId: "same-run" },
+        );
+      const items = render(
+        [
+          call("before"),
+          { ...baseMessage, provenance: { kind: "internal_system", sourceTool } },
+          call("after"),
+        ],
+        [],
+      );
+      expect(items).toMatchObject([
+        { kind: "group", role: "tool" },
+        { kind: "notice", collapsedBody: true },
+        { kind: "group", role: "tool" },
+      ]);
+      const notice = items[1]!;
+      expect(chatItemStartsUserTurn(notice)).toBe(false);
+      expect(chatItemStartsDisplayTurn(notice)).toBe(false);
+    },
+  );
+
+  it("hides imported Claude context without removing the surrounding conversation", () => {
+    const content = "This session is being continued from a previous conversation.";
+    const before = { role: "user", content: "Continue the review.", timestamp: 999 };
+    const after = { role: "assistant", content: "The review is complete.", timestamp: 1001 };
+    const context = {
+      role: "user",
+      content,
+      timestamp: 1000,
+      provenance: { kind: "internal_system", sourceTool: "cli_harness_context" },
+      __openclaw: {
+        id: "context-1",
+        importedFrom: "claude-cli",
+        cliSessionId: "cli-1",
+        externalId: "context-1",
+      },
+    };
+    expect(render([before, context, after], [])).toMatchObject([
+      { kind: "group", role: "user", messages: [{ message: before }] },
+      { kind: "group", role: "assistant", messages: [{ message: after }] },
+    ]);
+    expect(render([before, context, after], [], content)).toEqual([]);
+    const pasted = { role: "user", content, timestamp: 1002 };
+    expect(render([pasted], [], content)).toMatchObject([
+      { kind: "group", role: "user", messages: [{ message: pasted }] },
+    ]);
+    const tool = (id: string, timestamp: number) => ({
+      role: "assistant",
+      content: [{ type: "toolCall", id, name: "read", arguments: { path: "README.md" } }],
+      timestamp,
+      __openclaw: { runId: "same-run" },
+    });
+    expect(render([tool("before", 999), context, tool("after", 1001)], [])).toMatchObject([
+      { kind: "group", role: "tool" },
+      { kind: "group", role: "tool", startsActivityGroup: true },
+    ]);
+  });
 
   it("keeps a user's System prefix and sender attribution through promotion", () => {
     const inputs = pending(baseMessage);
@@ -160,4 +238,324 @@ describe("system notices through pending-to-history promotion", () => {
       ]);
     }
   });
+});
+
+describe("visible system status contract", () => {
+  it("keeps authored status copy within the single-line total budget", () => {
+    const copy = `${t("chat.systemNotice.automationRecovery.label")}: ${t("chat.systemNotice.automationRecovery.summary")}`;
+    expect(copy).not.toMatch(/[\r\n\u2028\u2029]/u);
+    expect(copy.length).toBeLessThanOrEqual(64);
+  });
+  it.each([56, 57])(
+    "bounds the complete %i-character status body and retains details",
+    (length) => {
+      const text = "x".repeat(length);
+      const result = projectSystemNoticeSummary({
+        label: "System",
+        text,
+        detailed: false,
+        statusOnly: true,
+      });
+      if (length === 56) {
+        expect(result).toEqual({ label: "System: " + text, text: "", collapsedBody: false });
+      } else {
+        expect(result).toEqual({ label: "System", text, collapsedBody: true });
+      }
+      expect(result.label.length).toBeLessThanOrEqual(64);
+      expect(result.label).not.toMatch(/[\r\n]/u);
+    },
+  );
+  it("keeps arbitrary instructions out of owned status copy and preserves ordinary user text", () => {
+    const text = "Workflow instructions.\n".repeat(10);
+    const result = projectSystemNoticeSummary({
+      label: "System",
+      text,
+      detailed: false,
+      statusOnly: true,
+    });
+    expect(result).toEqual({ label: "System", text, collapsedBody: true });
+    const ordinary = {
+      kind: "message" as const,
+      key: "user",
+      message: { ...baseMessage, content: text },
+    };
+    expect(projectChatSystemNotice(ordinary)).toEqual([ordinary]);
+  });
+});
+
+describe("server notices without a dedicated renderer", () => {
+  const custom = (customType: string, fields: Record<string, unknown> = {}) => ({
+    kind: "message" as const,
+    key: customType,
+    message: {
+      role: "custom",
+      customType,
+      content: `Notice from ${customType}.`,
+      display: true,
+      timestamp: 3000,
+      ...fields,
+    },
+  });
+
+  it.each(["subagent-completion-notice", "openclaw.system-note", "example.future-notice"])(
+    "shows %s in the SYSTEM row",
+    (customType) => {
+      expect(projectChatSystemNotice(custom(customType))).toEqual([
+        {
+          kind: "notice",
+          key: customType,
+          icon: "cpu",
+          label: "System",
+          text: `Notice from ${customType}.`,
+          timestamp: 3000,
+        },
+      ]);
+      expect(render([custom(customType).message], [])).toMatchObject([
+        { kind: "notice", label: "System", text: `Notice from ${customType}.` },
+      ]);
+    },
+  );
+
+  it.each([
+    ["a failed run", custom("run-failed-before-reply", { details: { error: "boom" } })],
+    ["a failed workspace recovery", custom("cloud-workspace-recovery-failed")],
+    [
+      "a workspace conflict",
+      custom("cloud-workspace-conflict", {
+        details: {
+          paths: ["notes.txt"],
+          stagedResultRef: "refs/openclaw/worker-results/synthetic-1",
+          totalCount: 1,
+        },
+      }),
+    ],
+    [
+      "nested tool activity",
+      custom("openclaw.nested-tool.v1", {
+        content: [{ type: "toolCall", id: "call-1", name: "exec", arguments: {} }],
+      }),
+    ],
+    [
+      "an image without text",
+      custom("example.image", {
+        content: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
+      }),
+    ],
+  ])("leaves %s to its own renderer", (_name, item) => {
+    expect(projectChatSystemNotice(item)).toEqual([item]);
+  });
+});
+
+describe("plugin steering notices", () => {
+  it.each([
+    [{ pluginId: "release-helper", pluginName: "Release Helper" }, "Release Helper"],
+    [{ pluginId: "review-helper" }, "review-helper"],
+    [{ pluginId: "review-helper", pluginName: " " }, "review-helper"],
+    [undefined, "review-helper"],
+  ] as const)(
+    "uses plugin attribution without starting an operator turn: %j",
+    (pluginSteering, name) => {
+      const before = { role: "user", content: "Review the patch.", timestamp: 999 };
+      const steering = {
+        ...baseMessage,
+        content: "Check the rollback path before continuing.",
+        provenance: {
+          kind: "internal_system",
+          sourceTool: `plugin:${pluginSteering?.pluginId ?? "review-helper"}`,
+        },
+        __openclaw: { ...baseMessage["__openclaw"], pluginSteering },
+      };
+      const after = nativeMessage("assistant", "The rollback path is safe.", 1001, {
+        runId: "run",
+      });
+
+      const items = render([before, steering, after], []);
+      expect(items).toMatchObject([
+        { kind: "group", role: "user", messages: [{ message: before }] },
+        {
+          kind: "notice",
+          icon: "compass",
+          label: name,
+          text: steering.content,
+          timestamp: 1000,
+          collapsedBody: true,
+          showTimestamp: true,
+        },
+        { kind: "group", role: "assistant", messages: [{ message: after }] },
+      ]);
+      const notice = items.find((item) => item.kind === "notice");
+      expect(notice).not.toHaveProperty("startsTurn");
+      if (!notice) {
+        throw new Error("Expected a plugin steering notice");
+      }
+      expect(chatItemStartsUserTurn(notice)).toBe(false);
+      expect(chatItemStartsDisplayTurn(notice)).toBe(false);
+      expect(coalesceAgentRunFrames(items)).toMatchObject([
+        { kind: "group", role: "user" },
+        { kind: "notice", label: name },
+        { kind: "agent-run-frame", runId: "run", boundaryId: "send:run" },
+      ]);
+      expect(render([before, steering, after], [], "rollback")).toMatchObject([
+        { kind: "notice", text: steering.content },
+        { kind: "group", role: "assistant" },
+      ]);
+    },
+  );
+
+  it.each([
+    { role: "user", provenance: { kind: "external_user", sourceTool: "plugin:review-helper" } },
+    {
+      role: "assistant",
+      provenance: { kind: "internal_system", sourceTool: "plugin:review-helper" },
+    },
+  ])("does not treat unrelated plugin-tagged messages as steering: %j", (fields) => {
+    const item = {
+      kind: "message" as const,
+      key: "not-steering",
+      message: {
+        ...baseMessage,
+        ...fields,
+        __openclaw: { pluginSteering: { pluginId: "review-helper", pluginName: "Review Helper" } },
+      },
+    };
+    expect(projectChatSystemNotice(item)).toEqual([item]);
+  });
+});
+
+describe("skill review notices", () => {
+  const notice = (skills: unknown) => ({
+    role: "assistant",
+    content: [{ type: "text", text: "💾 Learned: updated `deploy-staging`." }],
+    provider: "openclaw",
+    model: "delivery-mirror",
+    timestamp: 2000,
+    openclawDeliveryMirror: {
+      kind: "plugin-notice",
+      pluginId: "skill-workshop",
+      type: "skills-changed",
+      data: {
+        agentId: "main",
+        runId: "skill-workshop-review:r1",
+        skills,
+      },
+    },
+    __openclaw: { id: "notice-1", seq: 3 },
+  });
+  const question = { role: "user", content: "deploy it", timestamp: 1000 };
+  const answer = nativeMessage("assistant", "Deployed.", 1500, { runId: "run" });
+
+  it.each([
+    [{ idempotencyKey: "skill-workshop-notice:review" }, true],
+    [{ __openclaw: { idempotencyKey: "skill-workshop-notice:review" } }, true],
+    [{ idempotencyKey: "ordinary-delivery" }, false],
+    [{ idempotencyKey: "skill-workshop-notice:" }, false],
+    [{ idempotencyKey: "skill-workshop-notice:review", provider: "model-provider" }, false],
+    [{ idempotencyKey: "skill-workshop-notice:review", model: "model-output" }, false],
+    [{ idempotencyKey: "skill-workshop-notice:review", role: "user" }, false],
+    [
+      {
+        idempotencyKey: "skill-workshop-notice:review",
+        openclawDeliveryMirror: {
+          kind: "skill-workshop-change",
+          agentId: "main",
+          runId: "review",
+          skills: [{ name: "deploy-staging", action: "updated" }],
+        },
+      },
+      true,
+    ],
+  ])("uses legacy notice provenance, not Learned text: %j", (fields, projected) => {
+    const item = {
+      kind: "message" as const,
+      key: "legacy-notice",
+      message: {
+        role: "assistant",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        content: "💾 Learned: updated deploy-staging.",
+        timestamp: 2000,
+        ...fields,
+      },
+    };
+    expect(projectChatSystemNotice(item)).toEqual(
+      projected
+        ? [{ kind: "notice", key: item.key, text: item.message.content, timestamp: 2000 }]
+        : [item],
+    );
+  });
+
+  it("renders a marked review notice natively and keeps malformed markers as text", () => {
+    const skills = [{ name: "deploy-staging", action: "updated", summary: "rollback" }];
+    expect(render([question, answer, notice(skills)], [])).toMatchObject([
+      { kind: "group", role: "user" },
+      { kind: "group", role: "assistant", messages: [{ message: answer }] },
+      {
+        kind: "notice",
+        text: "",
+        timestamp: 2000,
+        skillChanges: {
+          agentId: "main",
+          runId: "skill-workshop-review:r1",
+          skills,
+        },
+      },
+    ]);
+
+    const malformed = notice([{ name: "deploy-staging", action: "renamed" }]);
+    const items = render([question, malformed], []);
+    expect(items.some((item) => item.kind === "notice")).toBe(false);
+    expect(items).toMatchObject([
+      { kind: "group", role: "user" },
+      { kind: "group", role: "assistant", messages: [{ message: malformed }] },
+    ]);
+  });
+});
+
+it("records only submitted model transitions and coalesces repeated queued selections", () => {
+  const submitted = (id: string, model: string, previous = "a") =>
+    nativeMessage("user", id, Number(id), {
+      id,
+      modelSelection: {
+        provider: "fixture",
+        model,
+        previous: { provider: "fixture", model: previous },
+      },
+    });
+  const labels = (messages: unknown[]) =>
+    render(messages, []).flatMap((item) =>
+      item.kind === "notice" && item.icon === "brain" ? [item.label] : [],
+    );
+
+  expect(labels([submitted("1", "a")])).toEqual([]);
+  const before = {
+    role: "assistant",
+    provider: "fixture",
+    model: "a",
+    content: "Previous answer",
+    timestamp: 0,
+  };
+  const first = submitted("2", "c");
+  expect(labels([before, first])).toEqual(["Model changed from fixture/a to fixture/c."]);
+  expect(labels([{ ...before, model: "fallback-b" }, submitted("2", "a")])).toEqual([]);
+  const lateMedia = submitted("3", "a");
+  const history = [
+    before,
+    first,
+    { ...lateMedia, __openclaw: { ...lateMedia["__openclaw"], lateMedia: true } },
+    submitted("5", "c"),
+    submitted("6", "b"),
+  ];
+  expect(labels(history)).toEqual([
+    "Model changed from fixture/a to fixture/c.",
+    "Model changed from fixture/c to fixture/b.",
+  ]);
+  expect(labels([submitted("3", "c"), submitted("4", "c")])).toEqual([]);
+});
+
+it("does not invent a model change without a previous selection", () => {
+  const first = nativeMessage("user", "First input", 1, {
+    id: "first",
+    modelSelection: { provider: "fixture", model: "a" },
+  });
+  expect(render([first], []).some((item) => item.kind === "notice")).toBe(false);
 });

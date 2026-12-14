@@ -1,15 +1,11 @@
-/**
- * Channel message adapter definition helper.
- *
- * Supplies manual receive acknowledgement defaults while preserving adapter-specific types.
- */
+import type { AnyChannelPlugin } from "../plugins/types.plugin.js";
 import type {
   ChannelMessageAdapter,
   ChannelMessageAdapterShape,
   ChannelMessageReceiveAdapterShape,
 } from "./types.js";
 
-const defaultManualReceiveAdapter = {
+export const defaultManualReceiveAdapter = {
   defaultAckPolicy: "manual",
   supportedAckPolicies: ["manual"],
 } as const satisfies ChannelMessageReceiveAdapterShape;
@@ -21,7 +17,6 @@ type ChannelMessageAdapterWithDefaultReceive<TAdapter extends ChannelMessageAdap
       : NonNullable<TAdapter["receive"]>;
   };
 
-/** Defines a message adapter while defaulting receive acknowledgement to manual. */
 export function defineChannelMessageAdapter<const TAdapter extends ChannelMessageAdapterShape>(
   adapter: TAdapter,
 ): ChannelMessageAdapter<ChannelMessageAdapterWithDefaultReceive<TAdapter>> {
@@ -29,4 +24,12 @@ export function defineChannelMessageAdapter<const TAdapter extends ChannelMessag
     ...adapter,
     receive: adapter.receive ?? defaultManualReceiveAdapter,
   } as ChannelMessageAdapter<ChannelMessageAdapterWithDefaultReceive<TAdapter>>;
+}
+
+export function hasChannelMessageSender(plugin: AnyChannelPlugin | undefined): boolean {
+  return Boolean(
+    plugin?.outbound?.sendText ||
+    plugin?.outbound?.deliveryMode === "gateway" ||
+    plugin?.message?.send?.text,
+  );
 }

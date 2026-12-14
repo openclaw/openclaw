@@ -1,62 +1,160 @@
+import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
+import type { SessionEntryReadScope } from "../../config/sessions/session-accessor.types.js";
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
-import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
-import { hiddenSessionNotFound, sharingIdentity } from "../session-sharing-policy.js";
+import {
+  authorizeGatewaySessionCreation,
+  operatorSessionCap,
+  resolveGatewayOperatorRoleActor,
+} from "../operator-role-policy.js";
+import { readSessionMemberFacts } from "../session-member-profile.js";
+import {
+  hasSessionReadAccessChanged,
+  hiddenSessionNotFound,
+  sharingIdentity,
+} from "../session-sharing-policy.js";
+import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
+import { prepareSessionSharing } from "../session-sharing-read.js";
+import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import {
   createSessionListEntryFilter,
   SessionMutationAuthorizationChangedError,
 } from "../session-sharing.js";
+import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import { retainGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestHandlerOptions } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 
-/** Person-owned reads retain visibility, row generation and the physical store through I/O. */
-export function retainSessionScopedRead(
+export function isStartableMainSession(params: {
+  cfg: OpenClawConfig;
+  client: GatewayClient | null | undefined;
+  sessionKey: string;
+  agentId: string;
+}): boolean {
+  const { cfg, client, agentId } = params;
+  if (
+    !operatorScopeSatisfied("operator.sessions.write", client?.connect.scopes ?? []) ||
+    authorizeGatewaySessionCreation({ cfg, client, agentId })
+  ) {
+    return false;
+  }
+  const canonicalKey = (sessionKey: string) =>
+    resolveSessionStoreIdentity({ cfg, sessionKey, agentId }).canonicalKey;
+  return (
+    canonicalKey(params.sessionKey) === canonicalKey(resolveAgentMainSessionKey({ cfg, agentId }))
+  );
+}
+
+export async function retainSessionScopedRead(
   options: GatewayRequestHandlerOptions,
   sessionKey: string,
   agentId: string,
-  requireMaterialized = false,
+  readOptions: {
+    requireMaterialized?: boolean;
+    allowStartableMain?: boolean;
+    allowMetadataChanges?: boolean;
+    retain?: boolean;
+    projection?: SessionEntryReadScope["projection"];
+    entryMatches?: NonNullable<Parameters<typeof retainGatewaySessionEntryReadOnly>[2]>;
+    prepared?: {
+      cfg: OpenClawConfig;
+      pending: ReturnType<typeof retainGatewaySessionEntryReadOnly>;
+    };
+  } = {},
 ) {
   const authority = readGatewayRequestMutationAuthority(options);
   const actor = resolveGatewayOperatorRoleActor(options.client);
   const profileId = sharingIdentity(options.client, actor)?.id;
   const operatorProfileId = actor?.kind === "operator" ? actor.profileId : undefined;
   const narrow = authority.sessionScope === "operator.sessions.read";
-  // Canonical solo owner, admin and system exemptions keep their existing workspace access.
+  const getConfig = options.context.getCommittedRuntimeConfig ?? options.context.getRuntimeConfig;
+  const cfg = getConfig();
   const initialVisibility = createSessionListEntryFilter({
     client: options.client,
-    cfg: options.context.getRuntimeConfig(),
+    cfg,
   });
-  if (!narrow && !initialVisibility) {
+  if (!readOptions.retain && !narrow && !initialVisibility) {
     return undefined;
   }
-  const read = retainGatewaySessionEntryReadOnly(sessionKey, agentId);
+  const assertRoutingCurrent = captureSessionMutationRouting(cfg, undefined, [
+    { sessionKey, agentId },
+  ]);
+  const borrowed = readOptions.prepared?.cfg === cfg ? readOptions.prepared.pending : undefined;
+  const read = await (borrowed ??
+    retainGatewaySessionEntryReadOnly(
+      sessionKey,
+      agentId,
+      readOptions.entryMatches ??
+        (readOptions.allowMetadataChanges
+          ? (previous, current) => !hasSessionReadAccessChanged(previous, current)
+          : undefined),
+      cfg,
+      { projection: readOptions.projection },
+    ));
+  let sharing: Awaited<ReturnType<typeof prepareSessionSharingRead>> | undefined;
+  const release = () => {
+    sharing?.release();
+    if (!borrowed) {
+      read.release();
+    }
+  };
   const assertCurrent = () => {
     authority.assertCurrent();
-    const currentActor = resolveGatewayOperatorRoleActor(options.client);
-    const visible = createSessionListEntryFilter({
-      client: options.client,
-      cfg: options.context.getRuntimeConfig(),
-    });
-    if (
-      (narrow &&
-        (!operatorProfileId ||
-          currentActor?.kind !== "operator" ||
-          currentActor.profileId !== operatorProfileId)) ||
-      (narrow &&
-        !operatorScopeSatisfied("operator.sessions.read", options.client?.connect.scopes ?? [])) ||
-      sharingIdentity(options.client, currentActor)?.id !== profileId ||
-      (requireMaterialized && !read.entry?.sessionId) ||
-      !read.isCurrentAtResponse() ||
-      (read.entry && visible?.(read.legacyKey ?? read.canonicalKey, read.entry) === false)
-    ) {
+    assertRoutingCurrent(getConfig());
+    if (!read.isCurrentAtResponse()) {
       throw new SessionMutationAuthorizationChangedError(hiddenSessionNotFound(sessionKey));
     }
   };
   try {
+    if (
+      operatorSessionCap(options.client, cfg) === "invited" ||
+      prepareSessionSharing({ cfg, client: options.client }).invitedAccessCeiling
+    ) {
+      sharing = await prepareSessionSharingRead({ cfg, sessionKey, agentId });
+    }
+    const facts = sharing?.readCurrent(cfg);
+    const visible = createSessionListEntryFilter({
+      client: options.client,
+      cfg,
+      membership: facts?.membership,
+    });
+    if (
+      (narrow && !operatorProfileId) ||
+      (narrow &&
+        !operatorScopeSatisfied("operator.sessions.read", options.client?.connect.scopes ?? [])) ||
+      (readOptions.requireMaterialized &&
+        !read.entry?.sessionId &&
+        !(
+          readOptions.allowStartableMain &&
+          !read.entry &&
+          isStartableMainSession({ cfg, client: options.client, sessionKey, agentId })
+        )) ||
+      (read.entry && visible?.(read.legacyKey ?? read.canonicalKey, read.entry) === false)
+    ) {
+      throw new SessionMutationAuthorizationChangedError(hiddenSessionNotFound(sessionKey));
+    }
     assertCurrent();
-    return { assertCurrent, release: read.release };
+    return {
+      assertCurrent,
+      release,
+      prepared: read,
+      isInvitedWorkspaceTarget: (target: {
+        agentId: string;
+        canonicalKey: string;
+        entry?: { sessionId?: string };
+      }) => {
+        return Boolean(
+          facts &&
+          readSessionMemberFacts(profileId, facts).present &&
+          facts.target?.agentId === target.agentId &&
+          facts.target.canonicalKey === target.canonicalKey &&
+          captureSessionEntryView(facts.target.entry, ["sessionId"]).matches(target.entry),
+        );
+      },
+    };
   } catch (error) {
-    read.release();
+    release();
     throw error;
   }
 }

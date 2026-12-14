@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.UnfoldLess
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -40,6 +41,7 @@ internal fun ChatSystemDividerRow(item: ChatTimelineItem.SystemDivider) {
       when (item.kind) {
         SystemDividerKind.Compaction -> Icons.Default.UnfoldLess
         SystemDividerKind.Reset -> Icons.Default.Restore
+        SystemDividerKind.ProjectMove -> Icons.Outlined.Folder
       },
     label = item.label,
     metric = item.metric,
@@ -79,7 +81,6 @@ private fun ChatSystemRow(
         text = label,
         style =
           ClawTheme.type.caption.copy(
-            fontSize = 10.5.sp,
             lineHeight = 13.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.6.sp,

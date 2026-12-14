@@ -1,13 +1,14 @@
-import type { GetPromptResult } from "@modelcontextprotocol/sdk/types.js";
+import type { GetPromptResult } from "@modelcontextprotocol/client";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { createMcpStructuredContentMirrorMatcher } from "./mcp-structured-mirror.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
 import { toToolSearchJsonSafe } from "./tool-search-json.js";
 
 type McpAgentContentBlock = AgentToolResult<unknown>["content"][number];
 
-// Guest values stay private; snapshots move ownership until the bridge consumes them.
 const mcpCodeModeGuestResults = new WeakMap<AgentToolResult<unknown>, unknown>();
 
 export function setMcpCodeModeGuestResult(
@@ -23,8 +24,14 @@ export function setMcpCodeModeGuestResultFromAgentResult(
 ): AgentToolResult<unknown> {
   return setMcpCodeModeGuestResult(result, {
     content: result.content,
-    isError: isToolResultError(result),
+    isError: readToolExecutionRefusal(result) !== undefined || isToolResultError(result),
   });
+}
+
+export function peekMcpCodeModeGuestResult(result: AgentToolResult<unknown>): unknown {
+  return mcpCodeModeGuestResults.has(result)
+    ? toToolSearchJsonSafe(mcpCodeModeGuestResults.get(result))
+    : undefined;
 }
 
 export function transferMcpCodeModeGuestResult(
@@ -50,6 +57,37 @@ export function consumeMcpCodeModeGuestResult(result: AgentToolResult<unknown>):
   return safe;
 }
 
+export function projectMcpJsonAgentToolResult(params: {
+  serverName: string;
+  operation: string;
+  value: unknown;
+}): AgentToolResult<unknown> {
+  const publicValue = toToolSearchJsonSafe(
+    params.operation === "resources_list" && Array.isArray(params.value)
+      ? { resources: params.value }
+      : params.operation === "prompts_list" && Array.isArray(params.value)
+        ? { prompts: params.value }
+        : params.value,
+  );
+  if (isRecord(publicValue)) {
+    delete publicValue._meta;
+  }
+  const result: AgentToolResult<unknown> = {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(publicValue),
+      },
+    ],
+    details: {
+      mcpServer: params.serverName,
+      mcpOperation: params.operation,
+      untrustedMcpOutput: true,
+    },
+  };
+  return setMcpCodeModeGuestResult(result, publicValue);
+}
+
 function stringifyMcpContent(value: unknown): string {
   try {
     return JSON.stringify(value) ?? String(value);
@@ -58,7 +96,6 @@ function stringifyMcpContent(value: unknown): string {
   }
 }
 
-/** Converts untrusted MCP content into the agent text/image contract. */
 function mcpContentBlockToAgentContent(block: unknown): McpAgentContentBlock {
   if (!isRecord(block)) {
     return { type: "text", text: stringifyMcpContent(block) };
@@ -102,42 +139,57 @@ function mcpContentBlockToAgentContent(block: unknown): McpAgentContentBlock {
   return { type: "text", text: stringifyMcpContent(block) };
 }
 
-function projectMcpCallToolResultContent(result: {
-  content?: unknown;
-  structuredContent?: unknown;
-}): AgentToolResult<unknown>["content"] {
-  const sourceContent = Array.isArray(result.content) ? result.content : [];
-  if (isRecord(result.structuredContent)) {
-    let mirroredText: string | undefined;
-    const structuredJson = JSON.stringify(
-      JSON.parse(stableStringify(result.structuredContent)),
-      null,
-      2,
-    );
-    const structuredText = `structuredContent:\n${structuredJson}`;
-    return [
-      { type: "text", text: structuredText },
-      ...sourceContent
-        // Only the SDK's full pretty-JSON mirror is redundant; overlapping text can carry recovery guidance.
-        .filter(
-          (block) =>
-            !isRecord(block) ||
-            block.type !== "text" ||
-            block.text !== (mirroredText ??= JSON.stringify(result.structuredContent, null, 2)),
-        )
-        .map(mcpContentBlockToAgentContent),
-    ];
+function projectMcpCallToolResultContent(
+  sourceContent: unknown[],
+  structuredContent: unknown,
+): { content: AgentToolResult<unknown>["content"]; unprojectable?: true } {
+  if (isRecord(structuredContent)) {
+    try {
+      const isStructuredMirror = createMcpStructuredContentMirrorMatcher(structuredContent);
+      const structuredJson = JSON.stringify(JSON.parse(stableStringify(structuredContent)));
+      const structuredText = `structuredContent:\n${structuredJson}`;
+      return {
+        content: [
+          { type: "text", text: structuredText },
+          ...sourceContent
+            .filter(
+              (block) =>
+                !isRecord(block) ||
+                block.type !== "text" ||
+                typeof block.text !== "string" ||
+                !isStructuredMirror(block.text),
+            )
+            .map(mcpContentBlockToAgentContent),
+        ],
+      };
+    } catch (error) {
+      if (!(error instanceof RangeError)) {
+        throw error;
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: "structuredContent was too deeply nested to project. Ask the MCP server for a flatter result or query a specific field.",
+          },
+          ...sourceContent.map(mcpContentBlockToAgentContent),
+        ],
+        unprojectable: true,
+      };
+    }
   }
-  return sourceContent.map(mcpContentBlockToAgentContent);
+  return { content: sourceContent.map(mcpContentBlockToAgentContent) };
 }
 
-/** Projects a raw MCP CallToolResult exactly once at the model boundary. */
 export function projectMcpCallToolResult(
   result: { content?: unknown; structuredContent?: unknown; isError?: unknown },
   details: Record<string, unknown> = {},
 ): AgentToolResult<unknown> {
-  const isError = result.isError === true;
-  const content = projectMcpCallToolResultContent(result);
+  const sourceContent = Array.isArray(result.content) ? result.content : [];
+  const projectedContent = projectMcpCallToolResultContent(sourceContent, result.structuredContent);
+  const unprojectable = projectedContent.unprojectable === true;
+  const isError = result.isError === true || unprojectable;
+  const content = projectedContent.content;
   const projected: AgentToolResult<unknown> = {
     content:
       content.length > 0
@@ -152,22 +204,21 @@ export function projectMcpCallToolResult(
           ],
     details: {
       ...details,
-      ...(result.structuredContent !== undefined
+      ...(result.structuredContent !== undefined && !unprojectable
         ? { structuredContent: result.structuredContent }
         : {}),
       ...(isError ? { status: "error" } : {}),
     },
   };
   return setMcpCodeModeGuestResult(projected, {
-    content: Array.isArray(result.content) ? result.content : [],
-    ...(result.structuredContent !== undefined
+    content: unprojectable ? projected.content : sourceContent,
+    ...(result.structuredContent !== undefined && !unprojectable
       ? { structuredContent: result.structuredContent }
       : {}),
-    ...(typeof result.isError === "boolean" ? { isError: result.isError } : {}),
+    ...(typeof result.isError === "boolean" || unprojectable ? { isError } : {}),
   });
 }
 
-/** Keep template roles descriptive while projecting its content for the model. */
 export function projectMcpGetPromptResult(
   result: GetPromptResult,
   details: Record<string, unknown>,

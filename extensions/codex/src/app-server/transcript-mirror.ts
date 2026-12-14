@@ -4,20 +4,22 @@ import {
   formatErrorMessage,
   projectAgentHarnessTranscriptMessageForDisplay,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  type ContextHandoffRecord,
+  createNativeSessionBindingScope,
+  withContextHandoff,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type {
   TranscriptEntryAnchor,
   SessionTranscriptWriteLockParams,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { AttemptSettlementWarning, EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import type { CodexAsyncDeliverySettlement } from "./event-projector-options.js";
 import type { CodexThread } from "./protocol.js";
-import {
-  projectBoundedCodexThreadHistory,
-  type CodexThreadHistoryImportResult,
-} from "./transcript-history-projection.js";
+import { projectBoundedCodexThreadHistory } from "./transcript-history-projection.js";
 import {
   fingerprintCodexMirrorSourceMessage,
   isMirroredAgentMessage,
@@ -37,16 +39,11 @@ import {
 } from "./upstream-prompt-provenance.js";
 import {
   buildResolvedCodexUserPromptMessage,
-  buildCodexUserPromptMessage,
   resolveFinalCodexMirrorMessages,
 } from "./user-prompt-message.js";
 
-export { buildCodexUserPromptMessage };
-export { projectBoundedCodexThreadHistory };
-
 type UserMessagePersistenceNotifier = (receipt: MirroredUserMessageReceipt) => void;
 
-/** Imports a bounded, user-visible Codex history tail into a new OpenClaw transcript. */
 export async function importCodexThreadHistoryToTranscript(params: {
   assertCurrent?: () => void;
   thread: CodexThread;
@@ -58,14 +55,13 @@ export async function importCodexThreadHistoryToTranscript(params: {
   cwd?: string;
   modelProvider?: string | null;
   config?: SessionTranscriptWriteLockParams["config"];
-}): Promise<CodexThreadHistoryImportResult> {
-  const { transcriptMessages, importedMessages, omittedMessages } =
-    projectBoundedCodexThreadHistory({
-      thread: params.thread,
-      throughTurnId: params.throughTurnId,
-      importedAt: Date.now(),
-      ...(params.modelProvider ? { modelProvider: params.modelProvider } : {}),
-    });
+}): Promise<void> {
+  const { transcriptMessages } = projectBoundedCodexThreadHistory({
+    thread: params.thread,
+    throughTurnId: params.throughTurnId,
+    importedAt: Date.now(),
+    ...(params.modelProvider ? { modelProvider: params.modelProvider } : {}),
+  });
   if (transcriptMessages.length > 0) {
     await mirror({
       assertCurrent: params.assertCurrent,
@@ -79,13 +75,14 @@ export async function importCodexThreadHistoryToTranscript(params: {
       idempotencyScope: `codex-app-server:${params.thread.id}:history`,
     });
   }
-  return { importedMessages, omittedMessages };
 }
 
 async function mirrorBestEffort(params: {
   assertWriteCurrent?: () => void;
+  /** The switch view this turn seeded; the terminal reply records it. */
+  contextHandoff?: ContextHandoffRecord;
   settlementWarning?: AttemptSettlementWarning;
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   agentId?: string;
   notifyUserMessagePersisted: UserMessagePersistenceNotifier;
   result: EmbeddedRunAttemptResult;
@@ -109,6 +106,8 @@ async function mirrorBestEffort(params: {
       turnId: params.turnId,
     });
     const recorder = params.params.userTurnTranscriptRecorder;
+    const { contextHandoff } = params;
+    const prepare = params.params.prepareAssistantTranscriptMessage;
     const admittedPromptIdentity = recorder?.getAdmissionReceipt()
       ? `${params.turnId}:prompt`
       : undefined;
@@ -121,17 +120,12 @@ async function mirrorBestEffort(params: {
       sessionId: params.params.sessionId,
       storePath: params.params.sessionTarget?.storePath,
       cwd: params.cwd,
-      // The host owns admitted user rows. Settlement may reuse their evidence,
-      // but must not recreate a removed admission through the generic writer.
       messages: admittedPromptIdentity
         ? messages.filter((message) => readMirrorIdentity(message) !== admittedPromptIdentity)
         : messages,
-      // Thread-scoped keys dedupe re-emitted prior-turn messages by their original identity.
       idempotencyScope: `codex-app-server:${params.threadId}`,
       runId: params.params.runId,
       runMirrorIdentityPrefix: `${params.turnId}:`,
-      // The outer run may continue a failed attempt. Only its eventual answer
-      // may own the final projection, otherwise the client sees two terminal rows.
       terminalAssistantOwner:
         params.params.deferTerminalLifecycle && params.result.terminal.kind === "failed"
           ? undefined
@@ -140,7 +134,10 @@ async function mirrorBestEffort(params: {
               runId: params.params.runId,
               settlementWarning: params.settlementWarning,
             },
-      prepareAssistantTranscriptMessage: params.params.prepareAssistantTranscriptMessage,
+      prepareAssistantTranscriptMessage: contextHandoff
+        ? (message, sourceText) =>
+            withContextHandoff(prepare ? prepare(message, sourceText) : message, contextHandoff)
+        : prepare,
       config: params.params.config,
     });
     for (const receipt of mirrorResult.userMessageReceipts) {
@@ -208,7 +205,7 @@ async function mirrorBestEffort(params: {
 }
 
 export function createCodexAppServerUserMessagePersistenceNotifier(
-  runParams: EmbeddedRunAttemptParams,
+  runParams: CodexRunAttemptParams,
 ): UserMessagePersistenceNotifier {
   let notified = false;
   return (receipt) => {
@@ -221,6 +218,7 @@ export function createCodexAppServerUserMessagePersistenceNotifier(
       receipt.anchor,
       receipt,
     );
+    runParams.userTurnTranscriptRecorder?.markSentToProvider?.();
     try {
       runParams.onUserMessagePersisted?.(receipt.message);
     } catch (error) {
@@ -232,7 +230,7 @@ export function createCodexAppServerUserMessagePersistenceNotifier(
 }
 
 export async function mirrorPromptAtTurnStartBestEffort(params: {
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   agentId?: string;
   notifyUserMessagePersisted: UserMessagePersistenceNotifier;
   sessionKey?: string;
@@ -247,7 +245,7 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
   try {
     const mirrorPromise = (async () => {
       const userPromptMessage = projectAgentHarnessTranscriptMessageForDisplay({
-        hidden: params.params.trigger === "memory",
+        hidden: params.params.privateCompletion === true || params.params.trigger === "memory",
         inputProvenance: params.params.inputProvenance,
         message: attachUpstreamUserText(
           attachCodexMirrorIdentity(
@@ -259,8 +257,6 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
       });
       const annotate = params.params.hostCapabilities.annotateCurrentUserTurn;
       if (annotate) {
-        // Native turn acceptance supplies the identity. Annotate before taking the mirror lock:
-        // the anchored writer owns that same queue and must never be nested under it.
         await annotate({
           mirrorIdentity: `${params.turnId}:prompt`,
           upstreamUserText: params.upstreamUserText,
@@ -279,7 +275,8 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
         return;
       }
       const mirrorResult = await mirror({
-        assertCurrent: params.params.hostCapabilities.assertActive,
+        assertCurrent: createNativeSessionBindingScope(params.params.hostCapabilities.assertActive)
+          .assertLegacyCurrent,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         sessionId: params.params.sessionId,
@@ -308,7 +305,7 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
 
 async function deliverAsyncMessageBestEffort(params: {
   cwd: string;
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   itemId: string;
   message: AgentMessage;
   text: string;
@@ -364,9 +361,14 @@ async function deliverAsyncMessageBestEffort(params: {
     text = params.text;
   }
 
-  if (params.params.onBlockReply && text !== undefined) {
+  const onBlockReply = params.params.onBlockReply;
+  if (onBlockReply && text !== undefined) {
     try {
-      await deliverAsyncBlockReply(params.params.onBlockReply, text, deliveryIntentId);
+      await deliverAgentHarnessUserInputPrompt(
+        { onBlockReply: (payload) => onBlockReply(payload, { deliveryIntentId }) },
+        [],
+        { intro: text },
+      );
     } catch (error) {
       embeddedAgentLog.warn(
         target
@@ -391,17 +393,3 @@ export const codexTranscriptMirrorRuntime = {
   mirror,
   mirrorBestEffort,
 };
-
-async function deliverAsyncBlockReply(
-  onBlockReply: NonNullable<EmbeddedRunAttemptParams["onBlockReply"]>,
-  text: string,
-  deliveryIntentId: string,
-): Promise<void> {
-  // Harness-owned prompts already carry the host's canonical source-delivery
-  // authorization; an empty question list keeps the upstream message exact.
-  await deliverAgentHarnessUserInputPrompt(
-    { onBlockReply: (payload) => onBlockReply(payload, { deliveryIntentId }) },
-    [],
-    { intro: text },
-  );
-}

@@ -7,24 +7,6 @@ import { MsgType } from "./send/types.js";
 const DEFAULT_THROTTLE_MS = 1000;
 type MatrixDraftPreviewMode = "partial" | "quiet";
 
-function resolveDraftPreviewOptions(mode: MatrixDraftPreviewMode): {
-  msgtype: typeof MsgType.Text | typeof MsgType.Notice;
-  includeMentions?: boolean;
-} {
-  if (mode === "quiet") {
-    return {
-      msgtype: MsgType.Notice,
-      includeMentions: false,
-    };
-  }
-  // Drafts can contain partial model text and raw tool-progress paths; keep
-  // Matrix mentions inert until callers send a normal final message.
-  return {
-    msgtype: MsgType.Text,
-    includeMentions: false,
-  };
-}
-
 export function createMatrixDraftStream(params: {
   roomId: string;
   client: MatrixClient;
@@ -32,17 +14,20 @@ export function createMatrixDraftStream(params: {
   mode?: MatrixDraftPreviewMode;
   threadId?: string;
   replyToId?: string;
-  /** When true, reset() restores the original replyToId instead of clearing it. */
   preserveReplyId?: boolean;
   accountId?: string;
   log?: (message: string) => void;
 }) {
   const { roomId, client, cfg, threadId, accountId, log } = params;
-  const preview = resolveDraftPreviewOptions(params.mode ?? "partial");
-  // MSC4357 live markers are only useful for "partial" mode where users see
-  // the draft evolve. "quiet" mode uses m.notice for background previews
-  // where a streaming animation would be unexpected.
   const useLive = params.mode !== "quiet";
+  const previewOptions = {
+    client,
+    cfg,
+    threadId,
+    accountId,
+    msgtype: useLive ? MsgType.Text : MsgType.Notice,
+    includeMentions: false,
+  };
 
   let currentEventId: string | undefined;
   let lastSentText = "";
@@ -61,7 +46,6 @@ export function createMatrixDraftStream(params: {
     const preparedText = prepareMatrixSingleText(trimmed, {
       cfg,
       accountId,
-      preserveWhitespace: true,
     });
     if (!preparedText.fitsInSingleEvent) {
       finalizeInPlaceBlocked = true;
@@ -74,41 +58,26 @@ export function createMatrixDraftStream(params: {
       );
       return false;
     }
-    if (sendFailed) {
-      return false;
-    }
     if (preparedText.trimmedText === lastSentText) {
       return true;
     }
     try {
       if (!currentEventId) {
         const result = await sendSingleTextMessageMatrix(roomId, preparedText.trimmedText, {
-          client,
-          cfg,
+          ...previewOptions,
           replyToId,
-          threadId,
-          accountId,
-          msgtype: preview.msgtype,
-          includeMentions: preview.includeMentions,
           live: useLive,
         });
         currentEventId = result.messageId;
-        lastSentText = preparedText.trimmedText;
-        lastSentContent = preparedText.convertedText;
         log?.(`draft-stream: created message ${currentEventId}${useLive ? " (MSC4357 live)" : ""}`);
       } else {
         await editMessageMatrix(roomId, currentEventId, preparedText.trimmedText, {
-          client,
-          cfg,
-          threadId,
-          accountId,
-          msgtype: preview.msgtype,
-          includeMentions: preview.includeMentions,
+          ...previewOptions,
           live: useLive,
         });
-        lastSentText = preparedText.trimmedText;
-        lastSentContent = preparedText.convertedText;
       }
+      lastSentText = preparedText.trimmedText;
+      lastSentContent = preparedText.convertedText;
       return true;
     } catch (err) {
       log?.(`draft-stream: send/edit failed: ${String(err)}`);
@@ -134,8 +103,10 @@ export function createMatrixDraftStream(params: {
     clear,
     retire,
     cleanupPending,
+    resetMessage,
   } = createFinalizableDraftLifecycle({
     throttleMs: DEFAULT_THROTTLE_MS,
+    coalesceInFlight: true,
     state: streamState,
     sendOrEditStreamMessage: sendOrEdit,
     readMessageId: () => currentEventId,
@@ -155,29 +126,17 @@ export function createMatrixDraftStream(params: {
   log?.(`draft-stream: ready (throttleMs=${DEFAULT_THROTTLE_MS})`);
 
   const finalizeLive = async (): Promise<boolean> => {
-    // Send a final edit without the MSC4357 live marker to signal that
-    // the stream is complete. Supporting clients will stop the streaming
-    // animation and display the final content.
     if (useLive && !liveFinalized && currentEventId && lastSentText) {
       liveFinalized = true;
       try {
         await editMessageMatrix(roomId, currentEventId, lastSentText, {
-          client,
-          cfg,
-          threadId,
-          accountId,
-          msgtype: preview.msgtype,
-          includeMentions: preview.includeMentions,
+          ...previewOptions,
           live: false,
         });
         log?.(`draft-stream: finalized ${currentEventId} (MSC4357 stream ended)`);
         return true;
       } catch (err) {
         log?.(`draft-stream: finalize edit failed: ${String(err)}`);
-        // If the finalize edit fails, the live marker remains on the last
-        // successful edit. Flag the stream so callers can fall back to
-        // normal final delivery or redaction instead of leaving the message
-        // stuck in a "still streaming" state for MSC4357 clients.
         finalizeInPlaceBlocked = true;
         return false;
       }
@@ -191,17 +150,12 @@ export function createMatrixDraftStream(params: {
   };
 
   const resetCurrentMessage = (): void => {
-    currentEventId = undefined;
-    lastSentText = "";
-    lastSentContent = "";
+    resetMessage();
     sendFailed = false;
     finalizeInPlaceBlocked = false;
     liveFinalized = false;
-    loop.resetPending();
-    loop.resetThrottleWindow();
   };
   const reset = (): void => {
-    // A new block consumes the first-only reply reference; retraction does not.
     replyToId = params.preserveReplyId ? params.replyToId : undefined;
     streamState.stopped = false;
     streamState.final = false;
@@ -234,7 +188,6 @@ export function createMatrixDraftStream(params: {
       prepareMatrixSingleText(text.trimEnd(), {
         cfg,
         accountId,
-        preserveWhitespace: true,
       }).trimmedText === lastSentText,
     mustDeliverFinalNormally: () => sendFailed || finalizeInPlaceBlocked,
   };

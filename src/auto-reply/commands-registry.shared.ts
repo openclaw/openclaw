@@ -1,6 +1,3 @@
-/** Shared command registry builders used by browser-safe and runtime command lists. */
-import { normalizeOptionalLowercaseString } from "../../packages/normalization-core/src/string-coerce.js";
-import { normalizeStringEntries } from "../../packages/normalization-core/src/string-normalization.js";
 import { formatFastModeAutoLabel, resolveFastModeModelAutoOnSeconds } from "../shared/fast-mode.js";
 import { COMMAND_ARG_FORMATTERS } from "./commands-args.js";
 import type {
@@ -30,66 +27,10 @@ const BROWSER_SAFE_THINKING_LEVELS: ThinkLevel[] = [
   "max",
 ];
 
-/**
- * Keep simple model selections on fast client-side patch paths. Semantic reset
- * and multi-token forms require the server directive parser to own the full
- * atomic transaction.
- */
 export function shouldForwardModelCommandToServer(rawArgs: string): boolean {
   const args = rawArgs.trim();
   const normalized = args.toLowerCase();
   return ["default", "list", "status"].includes(normalized) || /\s/u.test(args);
-}
-
-/** Validates command registry uniqueness and text/native surface invariants. */
-function assertCommandRegistry(commands: ChatCommandDefinition[]): void {
-  const keys = new Set<string>();
-  const nativeNames = new Set<string>();
-  const textAliases = new Set<string>();
-  for (const command of commands) {
-    if (keys.has(command.key)) {
-      throw new Error(`Duplicate command key: ${command.key}`);
-    }
-    keys.add(command.key);
-
-    const nativeName = command.nativeName?.trim();
-    if (command.scope === "text") {
-      if (nativeName) {
-        throw new Error(`Text-only command has native name: ${command.key}`);
-      }
-      if (command.nativeAliases?.length) {
-        throw new Error(`Text-only command has native aliases: ${command.key}`);
-      }
-      if (command.textAliases.length === 0) {
-        throw new Error(`Text-only command missing text alias: ${command.key}`);
-      }
-    } else if (!nativeName) {
-      throw new Error(`Native command missing native name: ${command.key}`);
-    } else {
-      for (const alias of [nativeName, ...(command.nativeAliases ?? [])]) {
-        const nativeKey = normalizeOptionalLowercaseString(alias) ?? "";
-        if (nativeNames.has(nativeKey)) {
-          throw new Error(`Duplicate native command: ${alias}`);
-        }
-        nativeNames.add(nativeKey);
-      }
-    }
-
-    if (command.scope === "native" && command.textAliases.length > 0) {
-      throw new Error(`Native-only command has text aliases: ${command.key}`);
-    }
-
-    for (const alias of command.textAliases) {
-      if (!alias.startsWith("/")) {
-        throw new Error(`Command alias missing leading '/': ${alias}`);
-      }
-      const aliasKey = normalizeOptionalLowercaseString(alias) ?? "";
-      if (textAliases.has(aliasKey)) {
-        throw new Error(`Duplicate command alias: ${alias}`);
-      }
-      textAliases.add(aliasKey);
-    }
-  }
 }
 
 type BuiltinCommandArgument = NonNullable<ChatCommandDefinition["args"]>[number];
@@ -110,7 +51,24 @@ function defineCommandArgument(
   return { name, description, type: "string", ...options };
 }
 
-/** Defines a built-in command with its aliases and argument parsing defaults. */
+function choiceMenu(
+  name: string,
+  description: string,
+  choices: NonNullable<BuiltinCommandArgument["choices"]>,
+): Pick<BuiltinCommandOptions, "args" | "argsMenu"> {
+  return { args: [defineCommandArgument(name, description, { choices })], argsMenu: "auto" };
+}
+
+function freeformArgs(
+  name: string,
+  description: string,
+  options: Pick<BuiltinCommandArgumentOptions, "required"> = {},
+): Pick<BuiltinCommandOptions, "args"> {
+  return {
+    args: [defineCommandArgument(name, description, { ...options, captureRemaining: true })],
+  };
+}
+
 function defineBuiltinCommand(
   key: string,
   description: string,
@@ -120,33 +78,43 @@ function defineBuiltinCommand(
 ): ChatCommandDefinition {
   const { nativeName = key } = options;
   return {
+    ...options,
     key,
     nativeName: nativeName === false ? undefined : nativeName,
-    nativeAliases: options.nativeAliases
-      ? normalizeStringEntries(options.nativeAliases)
-      : undefined,
-    nativeProviders: options.nativeProviders
-      ? normalizeStringEntries(options.nativeProviders)
-      : undefined,
     description,
-    ...(options.descriptionLocalizations
-      ? { descriptionLocalizations: options.descriptionLocalizations }
-      : {}),
     acceptsArgs: options.acceptsArgs ?? Boolean(options.args?.length),
-    args: options.args,
     argsParsing: options.argsParsing ?? (options.args?.length ? "positional" : "none"),
-    formatArgs: options.formatArgs,
-    argsMenu: options.argsMenu,
-    textAliases: (options.textAliases ?? [`/${key}`]).map((alias) => alias.trim()).filter(Boolean),
+    textAliases: options.textAliases ?? [`/${key}`],
     scope: nativeName === false ? "text" : "both",
     category,
     tier,
-    activeRunSafe: options.activeRunSafe,
-    modelIndependent: options.modelIndependent,
   };
 }
 
-/** Builds the built-in command list with context-aware thinking choices. */
+function definePathCommand(
+  key: string,
+  description: string,
+  actions: string[],
+  pathDescription: string,
+  valueDescription?: string,
+  textAliases?: string[],
+): ChatCommandDefinition {
+  const args = [
+    defineCommandArgument("action", actions.join(" | "), { choices: actions }),
+    defineCommandArgument("path", pathDescription),
+  ];
+  if (valueDescription) {
+    args.push(defineCommandArgument("value", valueDescription, { captureRemaining: true }));
+  }
+  return defineBuiltinCommand(key, description, "management", "power", {
+    modelIndependent: "always",
+    textAliases,
+    args,
+    argsParsing: "none",
+    formatArgs: COMMAND_ARG_FORMATTERS[key],
+  });
+}
+
 export function buildBuiltinChatCommands(
   params: { listThinkingLevels?: ListThinkingLevels } = {},
 ): ChatCommandDefinition[] {
@@ -156,7 +124,7 @@ export function buildBuiltinChatCommands(
     const levels = configuredThinkingLevels(provider, model, catalog, agentRuntime);
     return ["default", ...levels.filter((level) => level !== "default")];
   };
-  const commands: ChatCommandDefinition[] = [
+  return [
     defineBuiltinCommand("help", "Show available commands.", "status", "essential", {
       activeRunSafe: true,
       modelIndependent: "always",
@@ -168,10 +136,7 @@ export function buildBuiltinChatCommands(
     defineBuiltinCommand("tools", "List available runtime tools.", "status", "standard", {
       activeRunSafe: true,
       modelIndependent: "always",
-      args: [
-        defineCommandArgument("mode", "compact or verbose", { choices: ["compact", "verbose"] }),
-      ],
-      argsMenu: "auto",
+      ...choiceMenu("mode", "compact or verbose", ["compact", "verbose"]),
     }),
     defineBuiltinCommand("skill", "Run a skill by name.", "tools", "standard", {
       modelIndependent: "no-args",
@@ -185,40 +150,23 @@ export function buildBuiltinChatCommands(
       "Create or update this session's dashboard.",
       "tools",
       "standard",
-      {
-        args: [
-          defineCommandArgument("request", "Dashboard requirements", {
-            captureRemaining: true,
-          }),
-        ],
-      },
+      freeformArgs("request", "Dashboard requirements"),
     ),
     defineBuiltinCommand(
       "learn",
-      "Draft a reusable skill from recent work or named sources.",
+      "Save lessons from recent work or named sources to skills or memory.",
       "tools",
       "standard",
-      {
-        args: [
-          defineCommandArgument("request", "Sources and requirements for the skill draft", {
-            captureRemaining: true,
-          }),
-        ],
-      },
+      freeformArgs("request", "Sources and what to learn from them"),
     ),
     defineBuiltinCommand(
       "loop",
-      "Loop a prompt: /loop [interval] <prompt> | /loop status | /loop stop [name]",
+      "Run and manage recurring prompts in this conversation.",
       "tools",
       "standard",
       {
         modelIndependent: (args) => !args || args.toLowerCase() === "help",
-        args: [
-          defineCommandArgument("spec", "[interval] prompt, or status/stop", {
-            required: false,
-            captureRemaining: true,
-          }),
-        ],
+        ...freeformArgs("spec", "[interval] prompt, or status/stop", { required: false }),
       },
     ),
     defineBuiltinCommand("status", "Show current status.", "status", "essential", {
@@ -228,12 +176,9 @@ export function buildBuiltinChatCommands(
     }),
     defineBuiltinCommand("goal", "Show or control the current goal.", "status", "standard", {
       modelIndependent: (args) => {
-        const parsed = parseSlashCommandOrNull(`/goal ${args}`, "/goal", {
-          defaultAction: "status",
-          invalidMessage: "",
-        });
+        const parsed = parseSlashCommandOrNull(`/goal ${args}`, "/goal", "status");
         return (
-          parsed?.ok === true &&
+          parsed !== null &&
           (["status", "edit", "pause", "complete", "done", "block", "blocked", "clear"].includes(
             parsed.action,
           ) ||
@@ -253,20 +198,17 @@ export function buildBuiltinChatCommands(
     }),
     defineBuiltinCommand(
       "diagnostics",
-      "Explain Gateway diagnostics and Codex feedback upload options.",
+      "Request Gateway diagnostics and optional Codex feedback uploads.",
       "status",
       "standard",
       {
         modelIndependent: "always",
-        args: [
-          defineCommandArgument("note", "Optional note for Codex feedback upload", {
-            captureRemaining: true,
-          }),
-        ],
+        ...freeformArgs("note", "Optional note for Codex feedback upload"),
       },
     ),
     defineBuiltinCommand("login", "Connect a model provider.", "management", "standard", {
       modelIndependent: "always",
+      activeRunSafe: (args) => /^cancel$/iu.test(args),
       nativeProviders: ["discord", "slack", "telegram"],
       args: [defineCommandArgument("provider", "Provider or connection method")],
     }),
@@ -281,16 +223,18 @@ export function buildBuiltinChatCommands(
         acceptsArgs: true,
       },
     ),
-    defineBuiltinCommand("tasks", "List background tasks for this session.", "status", "standard", {
-      activeRunSafe: true,
-      modelIndependent: "always",
-    }),
-    defineBuiltinCommand("allowlist", "List/add/remove allowlist entries.", "management", "power", {
-      modelIndependent: "always",
-      nativeName: false,
-      acceptsArgs: true,
-    }),
-    defineBuiltinCommand("approve", "Approve or deny exec requests.", "management", "power", {
+    defineBuiltinCommand(
+      "allowlist",
+      "List, add, or remove allowlist entries.",
+      "management",
+      "power",
+      {
+        modelIndependent: "always",
+        nativeName: false,
+        acceptsArgs: true,
+      },
+    ),
+    defineBuiltinCommand("approve", "Approve or deny pending requests.", "management", "power", {
       acceptsArgs: true,
       activeRunSafe: true,
       modelIndependent: "always",
@@ -313,6 +257,22 @@ export function buildBuiltinChatCommands(
         nativeAliases: ["side"],
         textAliases: ["/btw", "/side"],
         acceptsArgs: true,
+      },
+    ),
+    defineBuiltinCommand(
+      "fork",
+      "Fork this conversation into a separate thread.",
+      "session",
+      "standard",
+      {
+        nativeProviders: ["discord", "telegram"],
+        modelIndependent: "always",
+        activeRunSafe: true,
+        args: [
+          defineCommandArgument("title", "Optional title for the new conversation", {
+            captureRemaining: true,
+          }),
+        ],
       },
     ),
     defineBuiltinCommand(
@@ -419,11 +379,12 @@ export function buildBuiltinChatCommands(
     ),
     defineBuiltinCommand("acp", "Manage ACP sessions and runtime options.", "management", "power", {
       modelIndependent: (args) => {
-        const parsed = parseSlashCommandOrNull(`/acp ${args}`, "/acp", {
-          defaultAction: "help",
-          invalidMessage: "",
-        });
-        return parsed?.ok === true && (parsed.action !== "steer" || !parsed.args);
+        const parsed = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help");
+        return parsed !== null && (parsed.action !== "steer" || !parsed.args);
+      },
+      activeRunSafe: (args) => {
+        const action = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help")?.action;
+        return action === "cancel" || action === "sessions" || action === "help";
       },
       args: [
         defineCommandArgument("action", "Action to run", {
@@ -449,11 +410,10 @@ export function buildBuiltinChatCommands(
         }),
         defineCommandArgument("value", "Action arguments", { captureRemaining: true }),
       ],
-      argsMenu: "auto",
     }),
     defineBuiltinCommand(
       "agents",
-      "List thread-bound agents for this session.",
+      "List agents and conversation bindings for this session.",
       "management",
       "standard",
       { activeRunSafe: true, modelIndependent: "always" },
@@ -466,72 +426,55 @@ export function buildBuiltinChatCommands(
       {
         modelIndependent: "no-args",
         textAliases: ["/steer", "/tell"],
-        args: [defineCommandArgument("message", "Steering message", { captureRemaining: true })],
+        ...freeformArgs("message", "Steering message"),
       },
     ),
-    defineBuiltinCommand("config", "Show or set config values.", "management", "power", {
-      modelIndependent: "always",
-      args: [
-        defineCommandArgument("action", "show | get | set | unset", {
-          choices: ["show", "get", "set", "unset"],
-        }),
-        defineCommandArgument("path", "Config path"),
-        defineCommandArgument("value", "Value for set", { captureRemaining: true }),
-      ],
-      argsParsing: "none",
-      formatArgs: COMMAND_ARG_FORMATTERS.config,
-    }),
-    defineBuiltinCommand("mcp", "Show or set OpenClaw MCP servers.", "management", "power", {
-      modelIndependent: "always",
-      args: [
-        defineCommandArgument("action", "show | get | set | unset", {
-          choices: ["show", "get", "set", "unset"],
-        }),
-        defineCommandArgument("path", "MCP server name"),
-        defineCommandArgument("value", "JSON config for set", { captureRemaining: true }),
-      ],
-      argsParsing: "none",
-      formatArgs: COMMAND_ARG_FORMATTERS.mcp,
-    }),
     defineBuiltinCommand(
+      "followup",
+      "Run this message as a new turn without changing queue mode.",
+      "management",
+      "standard",
+      { modelIndependent: "no-args", ...freeformArgs("message", "Followup message") },
+    ),
+    definePathCommand(
+      "config",
+      "Show or set config values.",
+      ["show", "get", "set", "unset"],
+      "Config path",
+      "Value for set",
+    ),
+    definePathCommand(
+      "mcp",
+      "Show or set OpenClaw MCP servers.",
+      ["show", "get", "set", "unset"],
+      "MCP server name",
+      "JSON config for set",
+    ),
+    definePathCommand(
       "plugins",
       "List, show, enable, or disable plugins.",
-      "management",
-      "power",
+      ["list", "show", "get", "enable", "disable"],
+      "Plugin id or name",
+      undefined,
+      ["/plugins", "/plugin"],
+    ),
+    definePathCommand(
+      "debug",
+      "Set runtime debug overrides.",
+      ["show", "reset", "set", "unset"],
+      "Debug path",
+      "Value for set",
+    ),
+    defineBuiltinCommand(
+      "usage",
+      "Set the usage footer or show a cost summary.",
+      "options",
+      "standard",
       {
         modelIndependent: "always",
-        textAliases: ["/plugins", "/plugin"],
-        args: [
-          defineCommandArgument("action", "list | show | get | enable | disable", {
-            choices: ["list", "show", "get", "enable", "disable"],
-          }),
-          defineCommandArgument("path", "Plugin id or name"),
-        ],
-        argsParsing: "none",
-        formatArgs: COMMAND_ARG_FORMATTERS.plugins,
+        ...choiceMenu("mode", "off, tokens, full, or cost", ["off", "tokens", "full", "cost"]),
       },
     ),
-    defineBuiltinCommand("debug", "Set runtime debug overrides.", "management", "power", {
-      modelIndependent: "always",
-      args: [
-        defineCommandArgument("action", "show | reset | set | unset", {
-          choices: ["show", "reset", "set", "unset"],
-        }),
-        defineCommandArgument("path", "Debug path"),
-        defineCommandArgument("value", "Value for set", { captureRemaining: true }),
-      ],
-      argsParsing: "none",
-      formatArgs: COMMAND_ARG_FORMATTERS.debug,
-    }),
-    defineBuiltinCommand("usage", "Usage footer or cost summary.", "options", "standard", {
-      modelIndependent: "always",
-      args: [
-        defineCommandArgument("mode", "off, tokens, full, or cost", {
-          choices: ["off", "tokens", "full", "cost"],
-        }),
-      ],
-      argsMenu: "auto",
-    }),
     defineBuiltinCommand("stop", "Stop the current run.", "session", "essential", {
       activeRunSafe: true,
       modelIndependent: "no-args",
@@ -544,21 +487,18 @@ export function buildBuiltinChatCommands(
     }),
     defineBuiltinCommand("activation", "Set group activation mode.", "management", "power", {
       modelIndependent: (args) => parseActivationCommand(`/activation ${args}`).hasCommand,
-      args: [
-        defineCommandArgument("mode", "mention or always", { choices: ["mention", "always"] }),
-      ],
-      argsMenu: "auto",
+      ...choiceMenu("mode", "mention or always", ["mention", "always"]),
     }),
-    defineBuiltinCommand("send", "Set send policy.", "management", "power", {
-      modelIndependent: (args) => parseSendPolicyCommandBody(`/send ${args}`).hasCommand,
-      args: [
-        defineCommandArgument("mode", "on, off, or inherit", {
-          choices: ["on", "off", "inherit"],
-        }),
-      ],
-      argsMenu: "auto",
-    }),
-    // Reset handlers must reach lifecycle cleanup before waiting on the work they interrupt.
+    defineBuiltinCommand(
+      "send",
+      "Control message delivery for this session.",
+      "management",
+      "power",
+      {
+        modelIndependent: (args) => parseSendPolicyCommandBody(`/send ${args}`).hasCommand,
+        ...choiceMenu("mode", "on, off, or inherit", ["on", "off", "inherit"]),
+      },
+    ),
     defineBuiltinCommand("reset", "Reset the current session.", "session", "essential", {
       activeRunSafe: true,
       acceptsArgs: true,
@@ -570,79 +510,60 @@ export function buildBuiltinChatCommands(
     }),
     defineBuiltinCommand("name", "Name or rename the current session.", "session", "standard", {
       modelIndependent: "always",
-      args: [
-        defineCommandArgument("title", "New session name (omit to see a suggestion)", {
-          captureRemaining: true,
-        }),
-      ],
+      ...freeformArgs("title", "New session name (omit to see a suggestion)"),
     }),
-    defineBuiltinCommand("compact", "Compact the session context.", "session", "essential", {
-      args: [
-        defineCommandArgument("instructions", "Extra compaction instructions", {
-          captureRemaining: true,
-        }),
-      ],
-    }),
+    defineBuiltinCommand(
+      "compact",
+      "Compact the session context.",
+      "session",
+      "essential",
+      freeformArgs("instructions", "Extra compaction instructions"),
+    ),
     defineBuiltinCommand("think", "Set thinking level.", "options", "essential", {
       modelIndependent: "always",
       textAliases: ["/think", "/thinking", "/t"],
       activeRunSafe: true,
-      args: [
-        defineCommandArgument("level", "Thinking level", {
-          choices: ({ provider, model, catalog, agentRuntime }) =>
-            listThinkingLevelChoices(provider, model, catalog, agentRuntime),
-        }),
-      ],
-      argsMenu: "auto",
+      ...choiceMenu("level", "Thinking level", ({ provider, model, catalog, agentRuntime }) =>
+        listThinkingLevelChoices(provider, model, catalog, agentRuntime),
+      ),
     }),
     defineBuiltinCommand("verbose", "Toggle verbose mode.", "options", "standard", {
       modelIndependent: "always",
       textAliases: ["/verbose", "/v"],
-      args: [defineCommandArgument("mode", "on, off, or full", { choices: ["on", "off", "full"] })],
-      argsMenu: "auto",
+      ...choiceMenu("mode", "on, off, or full", ["on", "off", "full"]),
     }),
     defineBuiltinCommand("trace", "Toggle plugin trace lines.", "options", "power", {
       modelIndependent: "directive",
-      args: [defineCommandArgument("mode", "on, off, or raw", { choices: ["on", "off", "raw"] })],
-      argsMenu: "auto",
+      ...choiceMenu("mode", "on, off, or raw", ["on", "off", "raw"]),
     }),
     defineBuiltinCommand("fast", "Toggle fast mode.", "options", "standard", {
       modelIndependent: "always",
-      args: [
-        defineCommandArgument("mode", "on, off, auto, default, or status", {
-          choices: ({ cfg, provider, model }) => [
-            "on",
-            "off",
-            {
-              value: "auto",
-              label: formatFastModeAutoLabel({
-                fastAutoOnSeconds: resolveFastModeModelAutoOnSeconds({ cfg, provider, model }),
-              }),
-            },
-            "default",
-            "status",
-          ],
-        }),
-      ],
-      argsMenu: "auto",
+      ...choiceMenu(
+        "mode",
+        "on, off, ultrafast, auto, default, or status",
+        ({ cfg, provider, model }) => [
+          "on",
+          "off",
+          {
+            value: "auto",
+            label: formatFastModeAutoLabel({
+              fastAutoOnSeconds: resolveFastModeModelAutoOnSeconds({ cfg, provider, model }),
+            }),
+          },
+          "default",
+          "status",
+        ],
+      ),
     }),
     defineBuiltinCommand("reasoning", "Toggle reasoning visibility.", "options", "standard", {
       modelIndependent: "directive",
       textAliases: ["/reasoning", "/reason"],
-      args: [
-        defineCommandArgument("mode", "on, off, or stream", { choices: ["on", "off", "stream"] }),
-      ],
-      argsMenu: "auto",
+      ...choiceMenu("mode", "on, off, or stream", ["on", "off", "stream"]),
     }),
     defineBuiltinCommand("elevated", "Toggle elevated mode.", "options", "power", {
       modelIndependent: "directive",
       textAliases: ["/elevated", "/elev"],
-      args: [
-        defineCommandArgument("mode", "on, off, ask, or full", {
-          choices: ["on", "off", "ask", "full"],
-        }),
-      ],
-      argsMenu: "auto",
+      ...choiceMenu("mode", "on, off, ask, or full", ["on", "off", "ask", "full"]),
     }),
     defineBuiltinCommand("exec", "Set exec defaults for this session.", "options", "power", {
       modelIndependent: "directive",
@@ -661,26 +582,26 @@ export function buildBuiltinChatCommands(
       argsParsing: "none",
       formatArgs: COMMAND_ARG_FORMATTERS.exec,
     }),
+    defineBuiltinCommand("model", "Show or set the model.", "options", "essential", {
+      modelIndependent: "directive",
+      args: [
+        defineCommandArgument(
+          "model",
+          "Model id; add -s for session, -a for agent, or -g for global scope",
+        ),
+      ],
+    }),
     defineBuiltinCommand(
-      "model",
-      "Show or set the model; use -s, -a, or -g to choose scope.",
+      "models",
+      "List model providers and their models.",
       "options",
-      "essential",
+      "standard",
       {
-        modelIndependent: "directive",
-        args: [
-          defineCommandArgument(
-            "model",
-            "Model id; add -s for session, -a for agent, or -g for global scope",
-          ),
-        ],
+        acceptsArgs: true,
+        activeRunSafe: true,
+        modelIndependent: "always",
       },
     ),
-    defineBuiltinCommand("models", "List model providers/models.", "options", "standard", {
-      acceptsArgs: true,
-      activeRunSafe: true,
-      modelIndependent: "always",
-    }),
     defineBuiltinCommand("queue", "Adjust queue settings.", "options", "power", {
       modelIndependent: "directive",
       args: [
@@ -694,12 +615,10 @@ export function buildBuiltinChatCommands(
       argsParsing: "none",
       formatArgs: COMMAND_ARG_FORMATTERS.queue,
     }),
-    defineBuiltinCommand("bash", "Run host shell commands (host-only).", "tools", "power", {
+    defineBuiltinCommand("bash", "Run shell commands on the host.", "tools", "power", {
       modelIndependent: "always",
       nativeName: false,
-      args: [defineCommandArgument("command", "Shell command", { captureRemaining: true })],
+      ...freeformArgs("command", "Shell command"),
     }),
   ];
-  assertCommandRegistry(commands);
-  return commands;
 }

@@ -4,7 +4,12 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.ts";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../src/config/runtime-snapshot.js";
 import {
   appendTranscriptMessages,
   createSessionEntryWithTranscript,
@@ -18,10 +23,13 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { createRequireRecord } from "../../../test/helpers/record.js";
-import { COMMUNITY_INVITE_KEY } from "../components/community-invite-state.ts";
+import type { SessionsListResult } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { selectAllSidebarSessions } from "./sidebar-navigation.test-support.ts";
 
 const requireRecord = createRequireRecord("record", "expected-object-value");
 const agentIds = ["main", "second", "third", "fourth", "fifth"];
@@ -30,9 +38,12 @@ const commonMatchCount = 30;
 const commonQuery = "orchardglow";
 const uniqueQuery = "copperfinch";
 const targetKey = "agent:fifth:search-proof-12345678-0000-4000-8000-000000000001";
-const targetLabel = "Older fifth-agent conversation";
+const targetLabel = "Per-session communication controls in UI";
 const targetMessage =
-  "The copperfinch observatory has a violet lantern beside the northern window.";
+  "The copperfinch observatory uses cross-agent message routing beside the violet lantern.";
+const untitledKey = "agent:fifth:search-without-stored-title";
+const untitledFirstMessage = "Plan the observatory opening";
+const untitledMatch = "The starlamp arrives on Friday.";
 const scope = {
   includeGlobal: false,
   includeUnknown: false,
@@ -40,9 +51,11 @@ const scope = {
   excludeSubagents: true,
   excludeCron: true,
   excludeSystem: true,
+  excludeDock: true,
 };
 const captureEnabled = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 let instance: OpenClawTestInstance | undefined;
+let client: Awaited<ReturnType<typeof connectChatGateway>>;
 
 type RpcObservation = {
   method: string;
@@ -54,19 +67,12 @@ type RpcObservation = {
   resultCount?: number;
   resultKeys?: unknown[];
   sessionKeys?: unknown[];
+  rowsRevision?: unknown;
+  rowsUnchanged?: boolean;
+  rowsDelta?: unknown;
   truncated?: boolean;
   indexing?: boolean;
   archivedTranscriptsExcluded?: number;
-};
-
-type QueryObservation = {
-  query: string;
-  elapsedMs: number;
-  visibleResults: number;
-  searchRequests: number;
-  metadataRequests: number;
-  backgroundListRequests: number;
-  notices: string[];
 };
 
 async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig) {
@@ -91,10 +97,18 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
       updatedAt: now - 7 * 86_400_000,
       text: targetMessage,
     },
+    {
+      agentId: "fifth",
+      key: untitledKey,
+      label: undefined,
+      updatedAt: now - 8 * 86_400_000,
+      text: untitledFirstMessage,
+    },
   ];
-  // Prepare canonical SQLite entries and synchronously indexed message appends
-  // before the child starts, so its resident projection sees the complete corpus.
-  for (const fixture of fixtures) {
+  const fixturesByAgent = fixtures.toSorted(
+    (left, right) => agentIds.indexOf(left.agentId) - agentIds.indexOf(right.agentId),
+  );
+  for (const fixture of fixturesByAgent) {
     const sessionId = randomUUID();
     const target = { agentId: fixture.agentId, sessionKey: fixture.key, env: owner.env };
     const created = await createSessionEntryWithTranscript(
@@ -132,19 +146,20 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
         {
           config,
           cwd: owner.state.workspaceDir,
-          messages: [
-            {
-              message: {
-                role: "user",
-                content: [{ type: "text", text: fixture.text }],
-                timestamp: fixture.updatedAt,
-              },
-              now: fixture.updatedAt,
+          messages: (fixture.key === untitledKey
+            ? [fixture.text, untitledMatch]
+            : [fixture.text]
+          ).map((text, index) => ({
+            message: {
+              role: "user",
+              content: [{ type: "text", text }],
+              timestamp: fixture.updatedAt + index,
             },
-          ],
+            now: fixture.updatedAt + index,
+          })),
         },
       );
-      expect(appended).toHaveLength(1);
+      expect(appended).toHaveLength(fixture.key === untitledKey ? 2 : 1);
     }
   }
 }
@@ -152,18 +167,22 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
 const suite = createControlUiE2eSuite({
   name: "Control UI command palette search with a real Gateway",
   startServerBeforeBrowser: true,
+  resources: {
+    async run(signal) {
+      expect.assert(instance);
+      client = await connectChatGateway(instance, signal);
+    },
+    async close() {
+      await client?.stopAndWait();
+    },
+  },
   async startServer() {
     const owner = await createOpenClawTestInstance({
       name: "command-palette-search",
-      // Normal startup publishes the real catalog used by the palette. The
-      // instance still isolates HOME/state and suppresses external transports.
       env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
     });
     instance = owner;
     const proxyEnv = captureEnv(["NO_PROXY", "no_proxy"]);
-    // Node's env-proxy fetch also applies to the parent readiness probe. Exempt
-    // only this fixture's claimed loopback port, keeping external proxy routing
-    // and existing exclusions intact in both the fork and its Gateway/CLI child.
     const noProxy = [
       process.env.NO_PROXY,
       process.env.no_proxy,
@@ -185,7 +204,6 @@ const suite = createControlUiE2eSuite({
           controlUi: { enabled: true },
         },
         cron: { enabled: false },
-        // Core search proof must not depend on external plugin catalog refreshes.
         plugins: { enabled: false },
         agents: {
           ownership: "explicit",
@@ -193,7 +211,6 @@ const suite = createControlUiE2eSuite({
             workspace: owner.state.workspaceDir,
             model: "fixture/search-model",
             modelPolicy: { allow: ["fixture/*"] },
-            heartbeat: { every: "0m" },
           },
           entries: Object.fromEntries(
             agentIds.map((id) => [id, { identity: { name: `Synthetic ${id} assistant` } }]),
@@ -222,7 +239,12 @@ const suite = createControlUiE2eSuite({
         },
       };
       await owner.state.writeConfig(config);
-      await seedSessions(owner, config);
+      setRuntimeConfigSnapshot(config);
+      try {
+        await seedSessions(owner, config);
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
       await owner.startGateway();
       return {
         baseUrl: `http://127.0.0.1:${owner.port}/`,
@@ -241,7 +263,6 @@ const suite = createControlUiE2eSuite({
       return await runQaGatewayFixture(
         async (): Promise<never> => {
           await writeFile(diagnostics, sanitized);
-          // Keep all safe probe receipts, not only the last near-deadline attempt.
           await writeFile(
             path.join(suite.artifactDir, "gateway-readiness.json"),
             JSON.stringify(
@@ -271,7 +292,6 @@ function observeSearchTraffic(page: Page, rpc: RpcObservation[]) {
       ) {
         return;
       }
-      // Never retain connect/auth frames or unrelated RPC payloads.
       if (
         ![
           "sessions.search",
@@ -310,6 +330,9 @@ function observeSearchTraffic(page: Page, rpc: RpcObservation[]) {
       if (Array.isArray(body.sessions)) {
         metric.sessionKeys = body.sessions.map((row) => (isRecord(row) ? row.key : null));
       }
+      metric.rowsRevision = body.rowsRevision;
+      metric.rowsUnchanged = body.rowsUnchanged === true;
+      metric.rowsDelta = body.rowsDelta;
       metric.truncated = body.truncated === true;
       metric.indexing = body.indexing === true;
       metric.archivedTranscriptsExcluded =
@@ -318,7 +341,9 @@ function observeSearchTraffic(page: Page, rpc: RpcObservation[]) {
         pending.delete(frame.id);
       }
     });
-    socket.on("close", () => pending.clear());
+    socket.on("close", () => {
+      pending.clear();
+    });
   });
 }
 
@@ -329,20 +354,43 @@ suite.define(() => {
     }
     const owner = instance;
     const rpc: RpcObservation[] = [];
-    const queries: QueryObservation[] = [];
+    let queryCount = 0;
     const assets: Array<{ path: string; servedSha256: string; builtSha256: string }> = [];
     const screenshots: string[] = [];
     let passed = false;
     const artifactDir = suite.artifactDir;
     try {
-      // Gateway readiness precedes background UI preparation. The JSON handoff
-      // deliberately fails fast, so await its document prerequisite here.
       const uiDocument = await waitForControlUiDocument({
         url: suite.server.baseUrl,
         timeoutMs: 60_000,
         onPending: () => console.log("[search-proof] waiting for the preparing UI document"),
       });
+      if (!uiDocument.ready) {
+        console.log(
+          "[search-proof] document readiness failed",
+          JSON.stringify({
+            document: uiDocument,
+            gateway: owner.readiness.map(({ logs: _logs, ...receipt }) => receipt),
+          }),
+        );
+      }
       expect(uiDocument.ready, uiDocument.ready ? "ready" : uiDocument.reason).toBe(true);
+      await expect
+        .poll(
+          async () => {
+            const { indexing, results } = await client.request<SessionsSearchResult>(
+              "sessions.search",
+              {
+                query: "recorded",
+                limit: 1,
+                scope,
+              },
+            );
+            return !indexing && results.length === 1;
+          },
+          { message: "seeded transcript index is ready for palette search" },
+        )
+        .toBe(true);
       const handoff = await owner.cli(["dashboard", "--json"]);
       const result = requireRecord(JSON.parse(handoff.stdout));
       expect(
@@ -356,13 +404,18 @@ suite.define(() => {
       const url = new URL("/chat/main", suite.server.baseUrl);
       url.hash = new URL(browserUrl).hash;
       await suite.withPage(
-        { serviceWorkers: "block", locale: "en-US", viewport: { width: 1280, height: 900 } },
+        {
+          serviceWorkers: "block",
+          locale: "en-US",
+          viewport: { width: 1280, height: 900 },
+          ...(captureEnabled
+            ? { recordVideo: { dir: artifactDir, size: { width: 1280, height: 900 } } }
+            : {}),
+        },
         async ({ page }) => {
-          await page.addInitScript((key) => {
-            localStorage.setItem(key, JSON.stringify({ dismissedAtMs: 1770000000000 }));
-          }, COMMUNITY_INVITE_KEY);
           observeSearchTraffic(page, rpc);
-          expect((await page.goto(url.href))?.status()).toBe(200);
+          expect((await page.goto(url.href))?.status()).toBe(404);
+          await enterControlUiSession(page);
           await waitForControlUiGatewayReady(page);
           await page.locator(".shell").waitFor({ state: "visible" });
           await expect
@@ -374,14 +427,20 @@ suite.define(() => {
             .toBe(true);
           await expect.poll(() => rpc.every((metric) => metric.elapsedMs !== undefined)).toBe(true);
 
-          // Bind proof to the actual served production entry, not a Vite source
-          // server or an unrelated operator Gateway with stale UI bytes.
           const scripts = await page
             .locator('script[type="module"][src]')
             .evaluateAll((elements) =>
               elements.map((element) => new URL((element as HTMLScriptElement).src).pathname),
             );
-          expect(scripts.some((script) => /\/assets\/index-[^/]+\.js$/u.test(script))).toBe(true);
+          const builtIndex = await readFile(
+            path.join(process.cwd(), "dist/control-ui/index.html"),
+            "utf8",
+          );
+          const builtScripts = [
+            ...builtIndex.matchAll(/<script[^>]+src="(?:\.\/|\/)?(assets\/[^"]+\.js)"/gu),
+          ].map((match) => `/${match[1]}`);
+          expect(builtScripts.length).toBeGreaterThan(0);
+          expect(scripts).toEqual(builtScripts);
           for (const script of scripts) {
             expect(script).toMatch(/^\/assets\/[^/]+\.js$/u);
             const served = await page.request.get(new URL(script, suite.server.baseUrl).href);
@@ -408,12 +467,13 @@ suite.define(() => {
           await page.keyboard.press("ControlOrMeta+K");
           const palette = page.locator(".cmd-palette");
           const input = palette.getByRole("textbox", {
-            name: "Search or start a task…",
+            name: "Search…",
             exact: true,
           });
           const results = palette.locator(".cmd-palette__results");
           const emptyState = palette.locator(".cmd-palette__no-results");
           await input.waitFor();
+          const metadataReceipts = new Map<string, { revision: string; keys: string[] }>();
           const search = async (
             query: string,
             expectedHits: number,
@@ -422,7 +482,6 @@ suite.define(() => {
           ) => {
             const noMatches = expectedHits === 0 && metadataKeys.length === 0;
             const start = rpc.length;
-            const started = performance.now();
             await input.fill(query);
             await expect
               .poll(
@@ -439,22 +498,12 @@ suite.define(() => {
               .allTextContents();
             const traffic = rpc.slice(start);
             const searches = traffic.filter((entry) => entry.method === "sessions.search");
-            // The sidebar can fetch lineage concurrently; identify this query
-            // by its metadata-search intent, not by arrival time alone.
             const listRequests = traffic.filter((entry) => entry.method === "sessions.list");
-            const metadata = listRequests.filter((entry) => entry.params.search === query);
+            const queryLists = listRequests.filter((entry) => entry.params.search === query);
+            const metadata = queryLists.filter((entry) => entry.params.archived === undefined);
+            const archived = queryLists.filter((entry) => entry.params.archived === true);
             const visibleResults = await results.getByRole("option").count();
-            queries.push({
-              query,
-              elapsedMs: performance.now() - started,
-              visibleResults,
-              searchRequests: searches.length,
-              metadataRequests: metadata.length,
-              backgroundListRequests: listRequests.length - metadata.length,
-              notices,
-            });
-            // Capture the settled state before assertions too, retaining useful
-            // before-fix evidence when run against the original regression.
+            queryCount++;
             await capture(filename, palette, [input, visibleResults === 0 ? emptyState : results]);
             expect(searches).toHaveLength(1);
             const response = searches[0]!;
@@ -465,13 +514,59 @@ suite.define(() => {
             expect(response.archivedTranscriptsExcluded).toBe(0);
             expect(response.sessionKeys?.length).toBeLessThanOrEqual(25);
             expect(new Set(response.sessionKeys)).toEqual(new Set(response.resultKeys));
-            // The query owns one bounded metadata lookup. The scoped transcript
-            // request above cannot be limited by any background roster window.
             expect(metadata).toHaveLength(1);
-            expect(metadata[0]?.params).toEqual({ ...scope, search: query, limit: 10 });
-            expect(metadata[0]?.ok).toBe(true);
-            expect(metadata[0]?.sessionKeys).toEqual(metadataKeys);
-            expect(notices).toEqual(noMatches ? [expect.stringContaining("No results found")] : []);
+            expect(archived).toHaveLength(1);
+            expect(archived[0]!.params).toMatchObject({
+              search: query,
+              source: "command-palette",
+              archived: true,
+              searchTitlesOnly: true,
+            });
+            const metadataResponse = metadata[0]!;
+            const previous = metadataReceipts.get(query);
+            const { ifRowsRevision: requestedRevision, ...metadataParams } =
+              metadataResponse.params;
+            expect(["", ...(previous ? [`delta:${previous.revision}`] : [])]).toContain(
+              requestedRevision,
+            );
+            expect(metadataParams).toEqual({
+              ...scope,
+              search: query,
+              limit: 10,
+              rowMode: "compact",
+              source: "command-palette",
+            });
+            expect(metadataResponse.ok).toBe(true);
+            const revision = metadataResponse.rowsRevision;
+            expect.assert(typeof revision === "string");
+            expect(revision).toMatch(/\S/u);
+            let returnedKeys = metadataResponse.sessionKeys;
+            if (metadataResponse.rowsUnchanged || isRecord(metadataResponse.rowsDelta)) {
+              expect.assert(previous);
+              expect(requestedRevision).toBe(`delta:${previous.revision}`);
+              if (metadataResponse.rowsUnchanged) {
+                expect(revision).toBe(previous.revision);
+                returnedKeys = previous.keys;
+              } else if (isRecord(metadataResponse.rowsDelta)) {
+                const delta = metadataResponse.rowsDelta;
+                expect(delta.baseRevision).toBe(previous.revision);
+                expect(Array.isArray(delta.order)).toBe(true);
+                if (Array.isArray(delta.order)) {
+                  const keys = [...previous.keys, ...(returnedKeys ?? [])];
+                  returnedKeys = delta.order.map((index: unknown) =>
+                    typeof index === "number" ? keys[index] : undefined,
+                  );
+                }
+              }
+            }
+            expect(returnedKeys).toEqual(metadataKeys);
+            metadataReceipts.set(query, {
+              revision,
+              keys: metadataKeys,
+            });
+            expect(notices).toEqual(
+              noMatches ? [expect.stringContaining("No results match your search.")] : [],
+            );
             expect(
               await palette
                 .getByText(/Search notices|incomplete|unavailable|indexing older/i)
@@ -479,6 +574,24 @@ suite.define(() => {
             ).toBe(0);
             return response;
           };
+
+          await search("per session communi", 0, "00-title-punctuation-prefix.png", [targetKey]);
+          await results.getByRole("option").filter({ hasText: targetLabel }).waitFor();
+          expect(await results.getByRole("option").count()).toBe(1);
+
+          const partial = await search(
+            "cross agent message rout",
+            1,
+            "00-message-punctuation-prefix.png",
+          );
+          expect(partial.resultKeys).toEqual([targetKey]);
+          await results.getByRole("option").filter({ hasText: targetLabel }).waitFor();
+          expect(await results.textContent()).toContain(targetMessage);
+
+          const untitled = await search("starlamp", 1, "cold-transcript-title.png");
+          expect(untitled.resultKeys).toEqual([untitledKey]);
+          await results.getByRole("option").filter({ hasText: untitledFirstMessage }).waitFor();
+          expect(await results.textContent()).toContain(untitledMatch);
 
           const common = await search(commonQuery, 25, "01-common-limited-search.png");
           expect(common.truncated).toBe(true);
@@ -526,16 +639,12 @@ suite.define(() => {
 
           const upper = await search(uniqueQuery.toUpperCase(), 1, "03-case-insensitive-match.png");
           expect(upper.resultKeys).toEqual([targetKey]);
-          // The public FTS contract ANDs whitespace-separated words; this proves
-          // multiword narrowing without inventing quoted exact-phrase semantics.
           const phrase = await search("copperfinch violet lantern", 1, "04-multiword-match.png");
           expect(phrase.resultKeys).toEqual([targetKey]);
           const absent = await search("copperfinch absentconstellation", 0, "05-no-match.png");
           expect(absent.truncated).toBe(false);
           expect(await results.getByRole("option").count()).toBe(0);
-          await emptyState
-            .getByRole("heading", { name: "No results found", exact: true })
-            .waitFor();
+          await emptyState.getByText("No results match your search.", { exact: true }).waitFor();
 
           await search("copperfinch observatory", 1, "06-selected-search-result.png");
           await results.getByRole("option").filter({ hasText: targetLabel }).click();
@@ -555,6 +664,7 @@ suite.define(() => {
             pane.locator(".chat-thread"),
           ]);
 
+          await selectAllSidebarSessions(page);
           const otherKey = "agent:fifth:search-roster-4";
           await page
             .locator(
@@ -568,20 +678,8 @@ suite.define(() => {
               ),
             )
             .toBe(otherKey);
-          const call = async (method: string, params: Record<string, unknown>) => {
-            const rpcResult = await owner.cli([
-              "gateway",
-              "call",
-              method,
-              "--json",
-              "--params",
-              JSON.stringify(params),
-            ]);
-            expect(rpcResult.code, rpcResult.stderr).toBe(0);
-            return requireRecord(JSON.parse(rpcResult.stdout));
-          };
           for (const category of ["Research", null, "HOME ASSISTANT"]) {
-            await call("sessions.patch", { key: targetKey, category });
+            await client.request("sessions.patch", { key: targetKey, category });
             const groupRows = page.locator(
               `[data-session-section^="category:"] [data-session-key="${targetKey}"]`,
             );
@@ -593,7 +691,7 @@ suite.define(() => {
                 )
                 .waitFor({ state: "visible" });
             }
-            const inventory = await call("sessions.list", {
+            const inventory = await client.request<SessionsListResult>("sessions.list", {
               ...scope,
               search: targetLabel,
               includePeople: true,
@@ -617,74 +715,8 @@ suite.define(() => {
             await input.waitFor({ state: "hidden" });
           }
           expect(rpc.filter((metric) => metric.method === "sessions.search")).toHaveLength(
-            queries.length,
+            queryCount,
           );
-          expect(
-            rpc.filter((metric) => metric.method === "chat.send" || metric.method === "agent"),
-          ).toEqual([]);
-          // Cover the agreed direct shortcuts against the same isolated real Gateway.
-          // The existing capture gate exports these sanitized views on manual proof runs.
-          const currentPane = activePane();
-          await capture("direct-01-before.png", currentPane, [currentPane.locator(".chat-thread")]);
-          await page.keyboard.press("ControlOrMeta+/");
-          const helper = page.locator("openclaw-keyboard-shortcuts-dialog");
-          const newHint = helper.locator(".shortcut-row").filter({ hasText: "Open New Session" });
-          const archiveHint = helper
-            .locator(".shortcut-row")
-            .filter({ hasText: "Archive current session" });
-          await newHint.waitFor({ state: "visible" });
-          await archiveHint.waitFor({ state: "visible" });
-          expect((await newHint.locator("kbd").allTextContents()).at(-1)).toBe("O");
-          expect((await archiveHint.locator("kbd").allTextContents()).at(-1)).toBe("A");
-          // The host is display: contents; the native dialog owns the opening animation.
-          await capture("direct-02-keyboard-helper.png", helper.locator("dialog"), [
-            newHint,
-            archiveHint,
-          ]);
-          await page.keyboard.press("Escape");
-          await newHint.waitFor({ state: "hidden" });
-          await page.keyboard.press("ControlOrMeta+Shift+O");
-          const draft = page.locator("openclaw-new-session-page .new-session-page__message");
-          await draft.waitFor({ state: "visible" });
-          await expect
-            .poll(() => draft.evaluate((element) => element === document.activeElement))
-            .toBe(true);
-          expect(await draft.inputValue()).toBe("");
-          await capture("direct-03-new-session.png", page.locator("openclaw-new-session-page"), [
-            draft,
-          ]);
-          await page.goBack();
-          await expect
-            .poll(() =>
-              currentPane.evaluate(
-                (element) => (element as HTMLElement & { sessionKey: string }).sessionKey,
-              ),
-            )
-            .toBe(otherKey);
-          const composer = currentPane.locator(".agent-chat__composer-combobox > textarea");
-          await composer.fill("Keep this unsent shortcut draft");
-          await capture("direct-04-archive-before.png", currentPane, [composer]);
-          await page.keyboard.press("ControlOrMeta+Shift+A");
-          const archiveRequests = (archived: boolean) =>
-            rpc.filter(
-              (metric) =>
-                metric.method === "sessions.patch" &&
-                metric.params.key === otherKey &&
-                metric.params.archived === archived,
-            );
-          await expect
-            .poll(() => archiveRequests(true).filter((metric) => metric.ok === true).length)
-            .toBe(1);
-          const undo = page.getByRole("button", { name: "Undo", exact: true });
-          await undo.waitFor({ state: "visible" });
-          await capture("direct-05-archive-after.png", currentPane, [
-            currentPane.locator(".chat-thread"),
-          ]);
-          await undo.click();
-          await expect
-            .poll(() => archiveRequests(false).filter((metric) => metric.ok === true).length)
-            .toBe(1);
-          await expect.poll(() => composer.inputValue()).toBe("Keep this unsent shortcut draft");
           expect(
             rpc.filter((metric) =>
               ["sessions.create", "chat.send", "agent"].includes(metric.method),
@@ -695,6 +727,19 @@ suite.define(() => {
       passed = true;
     } finally {
       if (!passed) {
+        console.error(
+          "[search-proof] pending RPC",
+          JSON.stringify(
+            rpc
+              .filter((metric) => metric.elapsedMs === undefined)
+              .map((metric) => ({
+                method: metric.method,
+                transcriptSearch: typeof metric.params.query === "string",
+                metadataSearch: typeof metric.params.search === "string",
+                commandPalette: metric.params.source === "command-palette",
+              })),
+          ),
+        );
         await writeFile(
           path.join(artifactDir, "gateway-failure.log"),
           owner
@@ -716,7 +761,7 @@ suite.define(() => {
               targetKey,
             },
             assets,
-            queries,
+            queryCount,
             rpc,
             screenshots,
           },

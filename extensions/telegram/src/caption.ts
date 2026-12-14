@@ -1,7 +1,6 @@
 import { countTelegramHtmlVisibleCharacters, resolveTelegramHtmlVisibleText } from "./format.js";
 
 export const TELEGRAM_MAX_CAPTION_LENGTH = 1024;
-// Accepted metadata identity survives result wrappers without expanding the public contract.
 export const telegramCaptionDeliveryMetadata = new WeakSet<object>();
 
 export function splitTelegramCaption(
@@ -17,10 +16,9 @@ export function splitTelegramCaption(
   }
   const visibleLength =
     renderedHtml === undefined ? trimmed.length : countTelegramHtmlVisibleCharacters(renderedHtml);
-  if (visibleLength > TELEGRAM_MAX_CAPTION_LENGTH) {
-    return { caption: undefined, followUpText: trimmed };
-  }
-  return { caption: trimmed, followUpText: undefined };
+  return visibleLength > TELEGRAM_MAX_CAPTION_LENGTH
+    ? { caption: undefined, followUpText: trimmed }
+    : { caption: trimmed, followUpText: undefined };
 }
 
 export function resolveTelegramPlainCaption(
@@ -34,6 +32,5 @@ export function resolveTelegramPlainCaption(
   ) {
     return caption;
   }
-  // A markup-heavy source can fit only after parsing; its plain retry must fit too.
   return resolveTelegramHtmlVisibleText(renderedHtml);
 }

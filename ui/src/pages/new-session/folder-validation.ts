@@ -1,9 +1,8 @@
 import type { FsListDirResult } from "../../../../packages/gateway-protocol/src/index.js";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 
-/** fs.listDir uses INVALID_REQUEST for host filesystem errors; only stable errno markers prove stale input. */
-function isMissingRestoredFolderError(error: unknown): boolean {
+export function isMissingFolderError(error: unknown): boolean {
   return (
     error instanceof GatewayRequestError &&
     error.gatewayCode === "INVALID_REQUEST" &&
@@ -11,7 +10,6 @@ function isMissingRestoredFolderError(error: unknown): boolean {
   );
 }
 
-/** Owns folder validation and approved roots; the draft chooses replacement folders. */
 export class DraftRestoredFolderValidation {
   private state: "none" | "checking" | "failed" = "none";
   private requestToken = 0;
@@ -99,7 +97,7 @@ export class DraftRestoredFolderValidation {
         if (!isCurrent()) {
           return;
         }
-        if (!this.read().isAdmin || isMissingRestoredFolderError(error)) {
+        if (!this.read().isAdmin || isMissingFolderError(error)) {
           this.restore();
           return;
         }

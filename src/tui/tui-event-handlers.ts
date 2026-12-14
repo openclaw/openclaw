@@ -1,12 +1,9 @@
 import {
   hasSessionProjectionAcceptedFinal,
   reduceSessionProjectionRunEvent,
-  type SessionProjectionRunStatus,
 } from "../../packages/gateway-client/src/session-projection.js";
-// Handles TUI keyboard, paste, backend, and command events.
 import type { ChatLogOperations } from "./components/chat-log.js";
 import {
-  formatPrimitiveString,
   extractTextFromMessage,
   extractTuiAbortedText,
   formatTuiAbortDiagnostic,
@@ -14,11 +11,16 @@ import {
 } from "./tui-formatters.js";
 import { extractTuiImageSources } from "./tui-images.js";
 import { createTuiRunLifecycle } from "./tui-run-lifecycle.js";
-import { matchesSelectedTuiSession, readTuiSessionUserMessage } from "./tui-session-events.js";
+import {
+  captureTuiSessionSelection,
+  matchesSelectedTuiSession,
+  readTuiSessionUserMessage,
+} from "./tui-session-events.js";
 import {
   getTuiSessionProjection,
   hasDisplayableTuiSessionFinal,
   isIdentityOnlyTuiSessionInvalidation,
+  isFailedTuiRunStatus,
   projectTuiSessionMessage,
   projectTuiSessionFinal,
   readTuiSessionProjectionScope,
@@ -30,7 +32,7 @@ import {
   getPendingSubmitAcceptedRunId,
   hasPendingSubmit,
 } from "./tui-submit-state.js";
-import { renderTuiActivityItem } from "./tui-tool-activity.js";
+import { renderTuiActivityItem, renderTuiToolEvent } from "./tui-tool-activity.js";
 import type {
   AgentEvent,
   BtwEvent,
@@ -38,37 +40,26 @@ import type {
   SessionChangedEvent,
   SessionMessageEvent,
   TuiHistoryLoadResult,
-  TuiStateAccess,
+  TuiSessionRow,
 } from "./tui-types.js";
 
-type EventHandlerTui = { requestRender: (force?: boolean) => void };
+const ACTIVITY_PHASES = new Set(["start", "finishing", "end", "error"]);
 
-function isFailedTuiRunStatus(status: SessionProjectionRunStatus | undefined): boolean {
-  return status === "aborted" || status === "error" || status === "timeout";
-}
-
-type EventHandlerContext = {
+type EventHandlerContext = Omit<
+  Parameters<typeof createTuiRunLifecycle>[0],
+  "runCoordinator" | "chatLog" | "btw"
+> & {
   chatLog: ChatLogOperations;
   btw: {
     showResult: (params: { question: string; text: string; isError?: boolean }) => void;
     clear: () => void;
   };
-  tui: EventHandlerTui;
-  state: TuiStateAccess;
-  setActivityStatus: (text: string) => void;
   updateFooter: () => void;
-  refreshSessionInfo?: () => Promise<void>;
   loadHistory: () => Promise<TuiHistoryLoadResult>;
+  applySessionEventRow?: (row: TuiSessionRow) => boolean;
   noteLocalRunId?: (runId: string) => void;
-  isLocalRunId?: (runId: string) => boolean;
-  forgetLocalRunId?: (runId: string) => void;
-  clearLocalRunIds?: () => void;
   isLocalBtwRunId?: (runId: string) => boolean;
   forgetLocalBtwRunId?: (runId: string) => void;
-  clearLocalBtwRunIds?: () => void;
-  /** Reset `streaming` after this much delta silence. Set to 0 to disable. */
-  streamingWatchdogMs?: number;
-  localMode?: boolean;
 };
 
 export function createEventHandlers(context: EventHandlerContext) {
@@ -79,14 +70,12 @@ export function createEventHandlers(context: EventHandlerContext) {
     state,
     setActivityStatus,
     refreshSessionInfo,
+    applySessionEventRow,
     loadHistory,
     noteLocalRunId,
     isLocalRunId,
-    forgetLocalRunId,
-    clearLocalRunIds,
     isLocalBtwRunId,
     forgetLocalBtwRunId,
-    clearLocalBtwRunIds,
     localMode,
   } = context;
   const runCoordinator = new TuiSessionRunCoordinator({
@@ -95,13 +84,17 @@ export function createEventHandlers(context: EventHandlerContext) {
     restoreTerminalError: (message) => chatLog.addSystem(message),
     requestRender: (force) => tui.requestRender(force),
     finalizeHistoryOwnedRun: ({ runId, result, previouslyDisplayed }) => {
-      // Persisted history owns the final row; retain the previous display fact
-      // after a failed rebuild so delayed finals never duplicate or disappear.
+      const outcome = isTrackedRun(runId) && result.loaded ? result.runOutcome.state : undefined;
+      clearPendingSubmit(state, runId);
       finalizeRun({
         runId,
-        wasActiveRun: state.activeChatRunId === runId,
-        status: "idle",
+        wasActiveRun:
+          state.activeChatRunId === runId || (!state.activeChatRunId && !hasPendingSubmit(state)),
+        status: outcome === "failed" ? "error" : "idle",
+        runOutcome:
+          outcome === "completed" ? "completed" : outcome === "interrupted" ? "aborted" : undefined,
         displayedFinal: result.loaded || previouslyDisplayed,
+        reconcileIdle: false,
       });
     },
     replayHistoryRunEvent: (event) => handleChatEvent(event),
@@ -124,11 +117,9 @@ export function createEventHandlers(context: EventHandlerContext) {
     clearStreamingWatchdog,
     clearStaleStreamingIfNoTrackedRunRemains,
     clearTrackedRunState,
-    dispose,
     finalizeRun,
     flushPendingHistoryRefreshIfIdle,
     hasConcurrentActiveRun,
-    markSubmittedRunRegistered,
     maybeRefreshHistoryForRun,
     pauseStreamingWatchdog,
     reconnectStreamingWatchdog,
@@ -136,43 +127,41 @@ export function createEventHandlers(context: EventHandlerContext) {
     scheduleTerminalLifecycleError,
     syncSessionKey,
     terminateRun,
-  } = createTuiRunLifecycle({
-    state,
-    runCoordinator,
-    chatLog,
-    btw,
-    tui,
-    setActivityStatus,
-    refreshSessionInfo,
-    isLocalRunId,
-    forgetLocalRunId,
-    clearLocalRunIds,
-    clearLocalBtwRunIds,
-    streamingWatchdogMs: context.streamingWatchdogMs,
-    localMode,
-  });
+  } = createTuiRunLifecycle({ ...context, runCoordinator });
 
-  const handleChatEvent = (payload: unknown) => {
-    if (!payload || typeof payload !== "object") {
-      return;
-    }
-    const evt = payload as ChatEvent;
-    syncSessionKey();
+  const isTrackedRun = (runId: string) =>
+    state.activeChatRunId === runId ||
+    getPendingSubmitAcceptedRunId(state) === runId ||
+    sessionRuns.has(runId);
+
+  const hasAbortedText = (evt: ChatEvent) =>
+    Boolean(extractTuiAbortedText(evt.message, state.showThinking).trim()) ||
+    streamAssembler.hasDisplayText(evt.runId);
+
+  const eventHandler =
+    <T extends object>(handle: (event: T) => void) =>
+    (payload: unknown) => {
+      if (!payload || typeof payload !== "object") {
+        return;
+      }
+      syncSessionKey();
+      handle(payload as T);
+    };
+
+  const handleChatEvent = eventHandler((evt: ChatEvent) => {
     if (!matchesSelectedTuiSession(state, evt)) {
       return;
     }
     if (runCoordinator.isHistoryTerminalDiagnosticRun(evt.runId)) {
       return;
     }
-    const isSequencedGatewayEvent = Number.isSafeInteger(evt.seq) && (evt.seq ?? -1) >= 0;
-    const isOwnedLocalPendingRun =
-      localMode && state.pendingSubmit?.runId === evt.runId && isLocalRunId?.(evt.runId) === true;
-    if (
-      runCoordinator.isRetiredOrphanRun(evt.runId) &&
-      !isSequencedGatewayEvent &&
-      !isOwnedLocalPendingRun &&
-      evt.runId !== getPendingSubmitAcceptedRunId(state)
-    ) {
+    const isPendingChatRun = getPendingSubmitAcceptedRunId(state) === evt.runId;
+    const protectStream =
+      (Number.isSafeInteger(evt.seq) && (evt.seq ?? -1) >= 0) ||
+      (localMode === true &&
+        state.pendingSubmit?.runId === evt.runId &&
+        isLocalRunId?.(evt.runId) === true);
+    if (!protectStream && !isPendingChatRun && runCoordinator.isRetiredOrphanRun(evt.runId)) {
       return;
     }
     if (runCoordinator.isHistoryReloadingRun(evt.runId)) {
@@ -189,18 +178,12 @@ export function createEventHandlers(context: EventHandlerContext) {
     }
     const previousProjectedRun = reducedRun.previousRun;
     state.sessionProjection = reducedRun.projection;
-    if (evt.state === "final" && isFailedTuiRunStatus(previousProjectedRun?.status)) {
-      const hasRecoverableFinalText =
-        Boolean(extractTuiAbortedText(evt.message, state.showThinking).trim()) ||
-        streamAssembler.hasDisplayText(evt.runId);
-      if (!hasRecoverableFinalText) {
-        // The shared projection keeps failure precedence while allowing a real
-        // recovered reply. Attachment fallback alone cannot turn failure into completion.
-        clearStaleStreamingIfNoTrackedRunRemains();
-        return;
-      }
-    }
-    if (evt.state === "aborted" && previousProjectedRun?.status === "aborted") {
+    if (
+      (evt.state === "final" &&
+        isFailedTuiRunStatus(previousProjectedRun?.status) &&
+        !hasAbortedText(evt)) ||
+      (evt.state === "aborted" && previousProjectedRun?.status === "aborted")
+    ) {
       clearStaleStreamingIfNoTrackedRunRemains();
       return;
     }
@@ -215,8 +198,6 @@ export function createEventHandlers(context: EventHandlerContext) {
           !runCoordinator.liveTerminalErrorMessages.has(evt.runId) &&
           state.sessionProjection.runs[evt.runId]?.errorMessage === lateError
         ) {
-          // A completed reply remains authoritative; a later provider failure
-          // is one diagnostic and must not clear a newer run or replay the reply.
           renderTerminalRunError({ runId: evt.runId, errorMessage: lateError });
           tui.requestRender(true);
           return;
@@ -235,146 +216,128 @@ export function createEventHandlers(context: EventHandlerContext) {
         }
       }
     }
-    // Gateway events are sequenced; early embedded events are trustworthy only
-    // when their exact provisional run belongs to the selected local viewport.
-    acknowledgeChatRun(evt.runId, {
-      protectStream: isSequencedGatewayEvent || isOwnedLocalPendingRun,
-    });
-    const isPendingChatRun = getPendingSubmitAcceptedRunId(state) === evt.runId;
-    const isLocalChatRun = isLocalRunId?.(evt.runId) ?? false;
+    acknowledgeChatRun(evt.runId, { protectStream });
     const isLocalBtwRun = isLocalBtwRunId?.(evt.runId) ?? false;
+    const isLocalChatRun = isLocalRunId?.(evt.runId) ?? false;
     const isNewOptimisticRun =
       hasPendingSubmit(state) &&
       !isLocalBtwRun &&
       (isPendingChatRun || (isLocalChatRun && evt.runId !== state.activeChatRunId));
     if (isNewOptimisticRun) {
       noteLocalRunId?.(evt.runId);
+    }
+    if (isNewOptimisticRun || isPendingChatRun) {
       clearPendingSubmit(state, evt.runId);
     }
     if (!state.activeChatRunId && !isLocalBtwRun) {
       state.activeChatRunId = evt.runId;
     }
-    if (isPendingChatRun) {
-      clearPendingSubmit(state, evt.runId);
-    }
-    if (evt.state === "delta") {
-      // Arm watchdog and mark streaming on every delta, even when the visible
-      // text hasn't changed yet (e.g. first commentary-only or tool-call delta).
-      // Without this, the watchdog never fires and the status bar stays stale.
-      setActivityStatus("streaming");
-      if (state.activeChatRunId === evt.runId) {
-        armStreamingWatchdog(evt.runId);
-      }
-      const displayText = streamAssembler.ingestDelta(evt.runId, evt.message, state.showThinking);
-      if (!displayText) {
-        return;
-      }
-      chatLog.updateAssistant(displayText, evt.runId);
-    }
-    if (evt.state === "final") {
-      const isLocalBtwRunLocal = isLocalBtwRunId?.(evt.runId) ?? false;
-      const wasActiveRun = state.activeChatRunId === evt.runId;
-      if (!evt.message && isLocalBtwRunLocal) {
-        forgetLocalBtwRunId?.(evt.runId);
-        runCoordinator.noteFinalizedRun(evt.runId);
-        clearStaleStreamingIfNoTrackedRunRemains();
-        tui.requestRender(true);
-        return;
-      }
-      if (!evt.message) {
-        maybeRefreshHistoryForRun(evt.runId, {
-          allowLocalWithoutDisplayableFinal: true,
-          wasPendingChatRun: isPendingChatRun,
-        });
-        chatLog.dropAssistant(evt.runId);
-        finalizeRun({ runId: evt.runId, wasActiveRun, status: "idle" });
-        tui.requestRender(true);
-        return;
-      }
-      if (isCommandMarkedMessage(evt.message)) {
-        maybeRefreshHistoryForRun(evt.runId, { wasPendingChatRun: isPendingChatRun });
-        const text = extractTextFromMessage(evt.message);
-        if (text) {
-          chatLog.addSystem(text);
+    switch (evt.state) {
+      case "delta": {
+        setActivityStatus("streaming");
+        if (state.activeChatRunId === evt.runId) {
+          armStreamingWatchdog(evt.runId);
         }
-        finalizeRun({ runId: evt.runId, wasActiveRun, status: "idle", displayedFinal: true });
-        tui.requestRender(true);
-        return;
+        if (evt.replace === true) {
+          streamAssembler.drop(evt.runId);
+        }
+        const displayText = streamAssembler.ingestDelta(evt.runId, evt.message, state.showThinking);
+        if (displayText === null && evt.replace !== true) {
+          return;
+        }
+        chatLog.updateAssistant(displayText ?? "", evt.runId);
+        break;
       }
-      const terminalStopReason = state.sessionProjection.runs[evt.runId]?.stopReason;
-
-      const hasStreamedText = streamAssembler.hasDisplayText(evt.runId);
-      const finalText = streamAssembler.finalize(
-        evt.runId,
-        evt.message,
-        state.showThinking,
-        evt.errorMessage,
-      );
-      const suppressEmptyExternalPlaceholder =
-        finalText === "(no output)" && !isLocalRunId?.(evt.runId);
-      if (!suppressEmptyExternalPlaceholder) {
-        projectTuiSessionFinal(state, evt, finalText, hasStreamedText);
-      }
-      // Skip history reload for displayable output: loadHistory() rebuilds from
-      // server data that may not contain the final yet, making it vanish (#87922).
-      maybeRefreshHistoryForRun(evt.runId, {
-        hasDisplayableFinal: !suppressEmptyExternalPlaceholder,
-        wasPendingChatRun: isPendingChatRun,
-      });
-      if (suppressEmptyExternalPlaceholder) {
-        chatLog.dropAssistant(evt.runId);
-      } else {
-        const images = extractTuiImageSources(evt.message);
-        if (images.length > 0) {
-          chatLog.finalizeAssistant(finalText, evt.runId, images);
+      case "final": {
+        const wasActiveRun = state.activeChatRunId === evt.runId;
+        const failed = state.sessionProjection.runs[evt.runId]?.stopReason === "error";
+        if (!evt.message && isLocalBtwRun) {
+          forgetLocalBtwRunId?.(evt.runId);
+          runCoordinator.noteFinalizedRun(evt.runId);
+          clearStaleStreamingIfNoTrackedRunRemains();
+          tui.requestRender(true);
+          return;
+        }
+        const command = isCommandMarkedMessage(evt.message);
+        const forceRender = !evt.message || command;
+        let displayedFinal = command;
+        if (forceRender) {
+          maybeRefreshHistoryForRun(evt.runId, {
+            allowLocalWithoutDisplayableFinal: !evt.message,
+            wasPendingChatRun: isPendingChatRun,
+          });
+          if (command) {
+            const text = extractTextFromMessage(evt.message);
+            if (text) {
+              chatLog.addSystem(text);
+            }
+          } else {
+            chatLog.dropAssistant(evt.runId);
+          }
         } else {
-          chatLog.finalizeAssistant(finalText, evt.runId);
+          const hasStreamedText = streamAssembler.hasDisplayText(evt.runId);
+          const finalText = streamAssembler.finalize(
+            evt.runId,
+            evt.message,
+            state.showThinking,
+            evt.errorMessage,
+          );
+          displayedFinal = finalText !== "(no output)" || Boolean(isLocalRunId?.(evt.runId));
+          if (displayedFinal) {
+            projectTuiSessionFinal(state, evt, finalText, hasStreamedText);
+          }
+          maybeRefreshHistoryForRun(evt.runId, {
+            hasDisplayableFinal: displayedFinal,
+            wasPendingChatRun: isPendingChatRun,
+          });
+          if (displayedFinal) {
+            chatLog.finalizeAssistant(finalText, evt.runId, extractTuiImageSources(evt.message));
+          } else {
+            chatLog.dropAssistant(evt.runId);
+          }
         }
+        finalizeRun({
+          runId: evt.runId,
+          wasActiveRun,
+          status: failed ? "error" : "idle",
+          runOutcome: failed ? undefined : "completed",
+          displayedFinal,
+        });
+        tui.requestRender(forceRender);
+        return;
       }
-      finalizeRun({
-        runId: evt.runId,
-        wasActiveRun,
-        status: terminalStopReason === "error" ? "error" : "idle",
-        displayedFinal: !suppressEmptyExternalPlaceholder,
-      });
-    }
-    if (evt.state === "aborted") {
-      forgetLocalBtwRunId?.(evt.runId);
-      const wasActiveRun = state.activeChatRunId === evt.runId;
-      // Determine content from the message and stream, not the user-visible
-      // fallbacks: attachment-only aborts remain cancellation diagnostics.
-      const hasDisplayableAbortedText =
-        Boolean(extractTuiAbortedText(evt.message, state.showThinking).trim()) ||
-        streamAssembler.hasDisplayText(evt.runId);
-      // Abort envelopes carry the complete buffered reply, including text
-      // suppressed by Gateway delta throttling; finalize it before run cleanup.
-      const abortedText = streamAssembler.finalize(evt.runId, evt.message, state.showThinking);
-      if (hasDisplayableAbortedText) {
-        chatLog.finalizeAssistant(abortedText, evt.runId);
+      case "aborted": {
+        forgetLocalBtwRunId?.(evt.runId);
+        const wasActiveRun = state.activeChatRunId === evt.runId;
+        const hasDisplayableAbortedText = hasAbortedText(evt);
+        const abortedText = streamAssembler.finalize(evt.runId, evt.message, state.showThinking);
+        if (hasDisplayableAbortedText) {
+          chatLog.finalizeAssistant(abortedText, evt.runId);
+        }
+        const diagnostic = formatTuiAbortDiagnostic(evt.errorMessage);
+        chatLog.addSystem(diagnostic ? `run aborted: ${diagnostic}` : "run aborted");
+        terminateRun({
+          runId: evt.runId,
+          wasActiveRun,
+          status: "aborted",
+          localModelMayStillBeFinishing: evt.localModelMayStillBeFinishing,
+        });
+        maybeRefreshHistoryForRun(evt.runId, {
+          hasDisplayableFinal: hasDisplayableAbortedText,
+        });
+        break;
       }
-      const diagnostic = formatTuiAbortDiagnostic(evt.errorMessage);
-      chatLog.addSystem(diagnostic ? `run aborted: ${diagnostic}` : "run aborted");
-      terminateRun({ runId: evt.runId, wasActiveRun, status: "aborted" });
-      maybeRefreshHistoryForRun(evt.runId, {
-        hasDisplayableFinal: hasDisplayableAbortedText,
-      });
-    }
-    if (evt.state === "error") {
-      forgetLocalBtwRunId?.(evt.runId);
-      renderTerminalRunError({
-        runId: evt.runId,
-        errorMessage: evt.errorMessage ?? "unknown",
-      });
+      case "error":
+        forgetLocalBtwRunId?.(evt.runId);
+        renderTerminalRunError({
+          runId: evt.runId,
+          errorMessage: evt.errorMessage ?? "unknown",
+        });
     }
     tui.requestRender();
-  };
+  });
 
-  const handleSessionsChangedEvent = (payload: unknown) => {
-    if (!payload || typeof payload !== "object") {
-      return;
-    }
-    const evt = payload as SessionChangedEvent;
-    syncSessionKey();
+  const handleSessionsChangedEvent = eventHandler((evt: SessionChangedEvent) => {
     if (!matchesSelectedTuiSession(state, evt, { requireAliasOwnership: true })) {
       return;
     }
@@ -387,8 +350,6 @@ export function createEventHandlers(context: EventHandlerContext) {
       if (!matchesCurrentSessionId || !isIdentityOnlyTuiSessionInvalidation(evt)) {
         return;
       }
-      // Legacy atomic batches expose no replayable message identity. Refresh
-      // their authoritative history without resetting the current run or stream.
       void runCoordinator.queueHistoryReload();
       return;
     }
@@ -396,11 +357,12 @@ export function createEventHandlers(context: EventHandlerContext) {
     const persistedRunId = evt.clientRunId || evt.runId;
     if (persistedRunId && (evt.phase === "end" || evt.phase === "error")) {
       runCoordinator.notePersistedRun(persistedRunId);
-      if (pendingNewSessionRunIds.delete(persistedRunId)) {
+      if (pendingNewSessionRunIds.delete(persistedRunId) || isTrackedRun(persistedRunId)) {
         if (evt.phase === "end") {
           const displayedRunIds = finalizedRunsWithDisplay.has(persistedRunId)
             ? [persistedRunId]
             : [];
+          runCoordinator.pendingHistoryRefresh = false;
           void runCoordinator.queueHistoryReload(
             [persistedRunId],
             [persistedRunId],
@@ -422,58 +384,47 @@ export function createEventHandlers(context: EventHandlerContext) {
       state.currentSessionId !== null &&
       nextSessionId !== null &&
       state.currentSessionId !== nextSessionId;
-    if (evt.reason === "new" && !replacesKnownSession) {
-      const { runIds, displayedRunIds } = runCoordinator.collectTrackedSessionRunIds();
-      if (runIds.size > 0) {
-        if (nextSessionId) {
-          state.currentSessionId = nextSessionId;
-        }
-        if (typeof evt.updatedAt === "number" || evt.updatedAt === null) {
-          state.sessionInfo.updatedAt = evt.updatedAt;
-        }
-        const persistedRunIds: string[] = [];
-        for (const runId of runIds) {
-          if (persistedTerminalRunIds.has(runId)) {
-            persistedRunIds.push(runId);
-          } else {
-            pendingNewSessionRunIds.add(runId);
-          }
-        }
-        void runCoordinator.queueHistoryReload(persistedRunIds, persistedRunIds, displayedRunIds);
-        tui.requestRender();
-        return;
-      }
-    }
-
     const { runIds, finalizedRunIds, displayedRunIds } =
       runCoordinator.collectTrackedSessionRunIds();
-    state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
-    // Reduce the old epoch before adopting its replacement ID; otherwise the
-    // canonical reducer correctly rejects the reset as a foreign session.
-    reduceTuiSessionProjection(state, {
-      type: "sessionReset",
-      scope: readTuiSessionProjectionScope(state),
-    });
-    clearTrackedRunState();
-    state.activeChatRunId = null;
-    state.activityStatus = "idle";
-    setActivityStatus("idle");
+    const preserveRuns = evt.reason === "new" && !replacesKnownSession && runIds.size > 0;
+    if (!preserveRuns) {
+      state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
+      reduceTuiSessionProjection(state, {
+        type: "sessionReset",
+        scope: readTuiSessionProjectionScope(state),
+      });
+      clearTrackedRunState();
+      state.activeChatRunId = null;
+      state.activityStatus = "idle";
+      setActivityStatus("idle");
+    }
     if (nextSessionId) {
       state.currentSessionId = nextSessionId;
     }
     if (typeof evt.updatedAt === "number" || evt.updatedAt === null) {
       state.sessionInfo.updatedAt = evt.updatedAt;
     }
+    if (preserveRuns) {
+      const persistedRunIds: string[] = [];
+      for (const runId of runIds) {
+        if (persistedTerminalRunIds.has(runId)) {
+          persistedRunIds.push(runId);
+        } else {
+          pendingNewSessionRunIds.add(runId);
+        }
+      }
+      void runCoordinator.queueHistoryReload(persistedRunIds, persistedRunIds, displayedRunIds);
+      tui.requestRender();
+      return;
+    }
     getTuiSessionProjection(state);
-    const selection = { sessionKey: state.currentSessionKey, agentId: state.currentAgentId };
+    const selection = captureTuiSessionSelection(state);
     const generation = state.sessionGeneration;
     const historyReload = runCoordinator.queueHistoryReload(
       runIds.size > 0 ? runIds : undefined,
       finalizedRunIds,
       displayedRunIds,
     );
-    // The reset event can retire its own RPC acknowledgement. Its authoritative
-    // receipt belongs after the last queued history rebuild, which clears chat.
     void historyReload.then((current) => {
       if (
         current &&
@@ -487,14 +438,9 @@ export function createEventHandlers(context: EventHandlerContext) {
       }
     });
     tui.requestRender();
-  };
+  });
 
-  const handleSessionMessageEvent = (payload: unknown) => {
-    if (!payload || typeof payload !== "object") {
-      return;
-    }
-    const evt = payload as SessionMessageEvent;
-    syncSessionKey();
+  const handleSessionMessageEvent = eventHandler((evt: SessionMessageEvent) => {
     const currentUpdatedAt = state.sessionInfo.updatedAt;
     const priorSession =
       evt.sessionId && state.currentSessionId && evt.sessionId !== state.currentSessionId;
@@ -532,184 +478,137 @@ export function createEventHandlers(context: EventHandlerContext) {
       }
     }
 
-    if (runCoordinator.routeSessionMessageRefresh(Boolean(liveUserMessage || authoritativeRunId))) {
+    if (
+      runCoordinator.routeSessionMessageRefresh(Boolean(liveUserMessage || authoritativeRunId)) &&
+      !(evt.session && applySessionEventRow?.(evt.session))
+    ) {
       void refreshSessionInfo?.();
     }
-  };
+  });
 
-  const handleAgentEvent = (payload: unknown) => {
-    if (!payload || typeof payload !== "object") {
+  const handleAgentEvent = eventHandler((evt: AgentEvent) => {
+    const { runId, stream, data } = evt;
+    const phase = typeof data?.phase === "string" ? data.phase : "";
+    const tracked = isTrackedRun(runId);
+    const finalized = finalizedRuns.has(runId);
+    const starting =
+      stream === "lifecycle" &&
+      phase === "start" &&
+      !finalized &&
+      !isLocalBtwRunId?.(runId) &&
+      matchesSelectedTuiSession(state, evt);
+    if (!starting && !tracked && !finalized) {
       return;
     }
-    const evt = payload as AgentEvent;
-    syncSessionKey();
-    // System-injected runs (bridge-notify, webhook, cron) never go through the
-    // TUI submit path, so no active/pending run id exists when their lifecycle
-    // "start" arrives — leaving the status bar idle until the response lands.
-    // Adopt such a run for the current session (lifecycle events always carry
-    // sessionKey) so the activity indicator shows work is happening, mirroring
-    // how chat deltas adopt runs in handleChatEvent. Only claim the active slot
-    // when none is held, so a concurrent user run keeps the indicator.
-    const isUntrackedRun =
-      evt.runId !== state.activeChatRunId &&
-      evt.runId !== getPendingSubmitAcceptedRunId(state) &&
-      !sessionRuns.has(evt.runId) &&
-      !finalizedRuns.has(evt.runId);
-    if (
-      evt.stream === "lifecycle" &&
-      formatPrimitiveString(evt.data?.phase, "") === "start" &&
-      !finalizedRuns.has(evt.runId) &&
-      !(isLocalBtwRunId?.(evt.runId) ?? false) &&
-      matchesSelectedTuiSession(state, evt)
-    ) {
-      // Lifecycle start distinguishes another genuine live run from the
-      // bounded orphan-delta pool while the current run owns the status bar.
-      runCoordinator.noteSessionRun(evt.runId, { protectStream: true });
-      // Mirror handleChatEvent: side-question (btw) runs never claim the active
-      // slot, so a concurrent btw run cannot hijack the main activity indicator.
-      if (isUntrackedRun && !state.activeChatRunId) {
-        state.activeChatRunId = evt.runId;
-      }
-    }
-    // Agent events (tool streaming, lifecycle) are emitted per-run. Filter against the
-    // active chat run id, not the session id. Tool results can arrive after the chat
-    // final event, so accept finalized runs for tool updates.
-    const isActiveRun = evt.runId === state.activeChatRunId;
-    const isPendingRun = evt.runId === getPendingSubmitAcceptedRunId(state);
-    const isSessionRun = sessionRuns.has(evt.runId);
-    if ((isActiveRun || isPendingRun || isSessionRun) && applyFallbackStepModelUpdate(evt)) {
+    const isActiveRun = runId === state.activeChatRunId;
+    if (tracked && applyFallbackStepModelUpdate(evt)) {
       if (isActiveRun) {
-        armStreamingWatchdog(evt.runId);
+        armStreamingWatchdog(runId);
       }
       context.updateFooter();
       tui.requestRender();
       return;
     }
-    const isKnownRun = isActiveRun || isPendingRun || isSessionRun || finalizedRuns.has(evt.runId);
-    if (!isKnownRun) {
-      return;
-    }
-    if (evt.stream === "item") {
-      if (
-        renderTuiActivityItem({ chatLog, event: evt, verboseLevel: state.sessionInfo.verboseLevel })
-      ) {
-        tui.requestRender();
-      }
-      return;
-    }
-    if (evt.stream === "tool") {
-      if (isActiveRun) {
-        armStreamingWatchdog(evt.runId);
-      }
-      const verbose = state.sessionInfo.verboseLevel ?? "off";
-      const allowToolEvents = verbose !== "off";
-      const allowToolOutput = verbose === "full";
-      if (!allowToolEvents) {
+    if (stream === "run_status" && isActiveRun) {
+      if (phase === "waiting_for_model") {
+        pauseStreamingWatchdog();
+        setActivityStatus(
+          data?.reason === "slot"
+            ? "Waiting for a free model slot"
+            : "Waiting for the local model to respond",
+        );
+      } else if (phase === "starting_model") {
+        armStreamingWatchdog(runId);
+        setActivityStatus("running");
+      } else {
         return;
-      }
-      const data = evt.data ?? {};
-      const phase = formatPrimitiveString(data.phase, "");
-      const toolCallId = formatPrimitiveString(data.toolCallId, "");
-      const toolName = formatPrimitiveString(data.name, "tool");
-      if (!toolCallId) {
-        return;
-      }
-      if (phase === "start") {
-        chatLog.startTool(toolCallId, toolName, data.args, evt.runId);
-      } else if (phase === "update") {
-        if (!allowToolOutput) {
-          return;
-        }
-        chatLog.updateToolResult(toolCallId, data.partialResult, {
-          partial: true,
-        });
-      } else if (phase === "result") {
-        if (allowToolOutput) {
-          chatLog.updateToolResult(toolCallId, data.result, {
-            isError: Boolean(data.isError),
-          });
-        } else {
-          chatLog.updateToolResult(toolCallId, { content: [] }, { isError: Boolean(data.isError) });
-        }
       }
       tui.requestRender();
       return;
     }
-    if (evt.stream === "lifecycle") {
-      if (isPendingRun) {
-        // Exact run ownership matters: concurrent clients share this event stream.
-        runCoordinator.noteSessionRun(evt.runId, { protectStream: true });
-        markSubmittedRunRegistered(evt.runId);
-        state.activeChatRunId = evt.runId;
-        noteLocalRunId?.(evt.runId);
-        clearPendingSubmit(state, evt.runId);
+    if (stream === "item" || stream === "tool") {
+      if (stream === "tool" && isActiveRun) {
+        armStreamingWatchdog(runId);
       }
-      const phase = typeof evt.data?.phase === "string" ? evt.data.phase : "";
-      if (phase && phase !== "error") {
-        clearPendingTerminalLifecycleError(evt.runId);
+      const render = stream === "tool" ? renderTuiToolEvent : renderTuiActivityItem;
+      if (render({ chatLog, event: evt, verboseLevel: state.sessionInfo.verboseLevel })) {
+        tui.requestRender();
       }
-      const isPostFinalizingRun = postFinalizingRuns.has(evt.runId);
-      const isPostFinalTerminalPhase =
-        isPostFinalizingRun && (phase === "end" || phase === "error");
-      if (!isActiveRun && !isPendingRun && phase !== "finishing" && !isPostFinalTerminalPhase) {
-        return;
-      }
-      const canUpdateActivityStatus = !hasConcurrentActiveRun(evt.runId);
-      if (phase && phase !== "end" && phase !== "error" && phase !== "finishing") {
-        armStreamingWatchdog(evt.runId);
-      }
-      if (phase === "start") {
-        if (!canUpdateActivityStatus) {
-          return;
-        }
-        setActivityStatus("running");
-      }
-      if (phase === "finishing") {
-        runCoordinator.notePostFinalizingRun(evt.runId);
-        if (!canUpdateActivityStatus) {
-          return;
-        }
-        clearStreamingWatchdog();
-        setActivityStatus("finishing context");
-      }
-      let forceRender = phase === "end";
-      if (phase === "end") {
-        postFinalizingRuns.delete(evt.runId);
-        if (!canUpdateActivityStatus) {
-          return;
-        }
-        if (!localMode || !isLocalRunId?.(evt.runId) || finalizedRuns.has(evt.runId)) {
-          setActivityStatus("idle"); // Local chat.final proves post-turn maintenance finished.
-        }
-      }
-      if (phase === "error") {
-        postFinalizingRuns.delete(evt.runId);
-        if (!canUpdateActivityStatus) {
-          return;
-        }
-        const isTerminalLifecycleError = typeof evt.data?.endedAt === "number";
-        if (isTerminalLifecycleError && (isActiveRun || isPendingRun)) {
-          const errorMessage =
-            typeof evt.data?.error === "string"
-              ? evt.data.error
-              : typeof evt.data?.errorMessage === "string"
-                ? evt.data.errorMessage
-                : "unknown";
-          scheduleTerminalLifecycleError(evt.runId, errorMessage);
-        }
-        setActivityStatus("error");
-        forceRender = true;
-      }
-      tui.requestRender(forceRender);
-    }
-  };
-
-  const handleBtwEvent = (payload: unknown) => {
-    if (!payload || typeof payload !== "object") {
       return;
     }
-    const evt = payload as BtwEvent;
-    syncSessionKey();
+    if (stream === "lifecycle") {
+      const isPendingRun = runId === getPendingSubmitAcceptedRunId(state);
+      if (starting || isPendingRun) {
+        runCoordinator.noteSessionRun(runId, { protectStream: true });
+        if (isPendingRun) {
+          state.activeChatRunId = runId;
+          noteLocalRunId?.(runId);
+          clearPendingSubmit(state, runId);
+        } else if (!tracked && !state.activeChatRunId) {
+          state.activeChatRunId = runId;
+        }
+      }
+      if (phase && phase !== "error") {
+        clearPendingTerminalLifecycleError(runId);
+      }
+      const terminal = phase === "end" || phase === "error";
+      const foreground = state.activeChatRunId === runId;
+      if (phase === "finishing") {
+        runCoordinator.notePostFinalizingRun(runId);
+      } else if (terminal) {
+        const wasFinalizing = postFinalizingRuns.delete(runId);
+        if (!foreground && !wasFinalizing) {
+          return;
+        }
+      } else if (!foreground) {
+        return;
+      } else if (phase) {
+        armStreamingWatchdog(runId);
+      }
+      if (
+        ACTIVITY_PHASES.has(phase) &&
+        (hasConcurrentActiveRun(runId) || hasPendingSubmit(state))
+      ) {
+        return;
+      }
+      switch (phase) {
+        case "start":
+          if (localMode && data?.explicitFollowup === true) {
+            chatLog.addSystem("Your followup has started.");
+          }
+          setActivityStatus("running");
+          break;
+        case "finishing":
+          clearStreamingWatchdog();
+          setActivityStatus("finishing context");
+          break;
+        case "end":
+          if (!localMode || !isLocalRunId?.(runId) || finalized) {
+            const runStatus = state.sessionProjection?.runs[runId]?.status;
+            if (runStatus === "error" || runStatus === "timeout") {
+              setActivityStatus("error");
+            } else {
+              setActivityStatus("idle", runStatus === "aborted" ? "aborted" : "completed");
+            }
+          }
+          break;
+        case "error":
+          if (typeof data?.endedAt === "number" && foreground) {
+            const errorMessage =
+              typeof data.error === "string"
+                ? data.error
+                : typeof data.errorMessage === "string"
+                  ? data.errorMessage
+                  : "unknown";
+            scheduleTerminalLifecycleError(runId, errorMessage);
+          }
+          setActivityStatus("error");
+      }
+      tui.requestRender(terminal);
+    }
+  });
+
+  const handleBtwEvent = eventHandler((evt: BtwEvent) => {
     if (
       evt.kind !== "btw" ||
       !matchesSelectedTuiSession(state, evt) ||
@@ -723,7 +622,7 @@ export function createEventHandlers(context: EventHandlerContext) {
     }
     btw.showResult({ question, text, isError: evt.isError });
     tui.requestRender();
-  };
+  });
 
   const reconcileHistoryAfterGap = () => {
     reduceTuiSessionProjection(state, {
@@ -731,12 +630,6 @@ export function createEventHandlers(context: EventHandlerContext) {
       scope: readTuiSessionProjectionScope(state),
     });
     const { runIds, displayedRunIds } = runCoordinator.collectTrackedSessionRunIds();
-    if (runIds.size === 0) {
-      void runCoordinator.queueHistoryReload();
-      return;
-    }
-    // A dropped final cannot distinguish a finished run from a still-streaming
-    // one; authoritative history must either finalize it or restore it.
     runCoordinator.queueGapHistoryReload(runIds, displayedRunIds);
   };
 
@@ -749,11 +642,10 @@ export function createEventHandlers(context: EventHandlerContext) {
     pauseStreamingWatchdog,
     reconnectStreamingWatchdog,
     consumeCompletedRunForPendingSend: (runId: string) => completedRuns.delete(runId),
-    // Events can register before sendChat resolves; do not re-arm their draft.
     isRunObserved: (runId: string) => sessionRuns.has(runId),
     captureHistoryRunMembership: () => runCoordinator.captureHistoryRunMembership(),
     reconcileHistoryAfterGap,
     flushPendingHistoryRefreshIfIdle,
-    dispose,
+    dispose: clearTrackedRunState,
   };
 }

@@ -1,4 +1,9 @@
-import { resolveConfigPath, resolveGatewayPort, resolveStateDir } from "../../config/paths.js";
+import {
+  isDefaultInstallIdentity,
+  resolveConfigPath,
+  resolveGatewayPort,
+  resolveStateDir,
+} from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js";
@@ -15,7 +20,6 @@ import { resolveGatewayRestartProbeContext } from "./restart-health-probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "./restart-health.constants.js";
 import { waitForGatewayHealthyRestart, type GatewayRestartSnapshot } from "./restart-health.js";
 
-/** Returns undefined when the original diagnostic path should probe without a startup wait. */
 export async function waitForGatewayDiagnosticReadiness(opts: {
   config?: OpenClawConfig;
   timeoutMs?: number;
@@ -25,8 +29,11 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
   password?: string;
   ignoreEnvUrlOverride?: boolean;
   localPortOverride?: number;
+  serviceMode?: "native" | "external";
   onProgress?: (phase: string) => void;
+  signal?: AbortSignal;
 }): Promise<GatewayRestartSnapshot | undefined> {
+  opts.signal?.throwIfAborted();
   if (!(await isImplicitLocalGatewayTarget(opts))) {
     return undefined;
   }
@@ -54,9 +61,12 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
   }
   const port = opts.localPortOverride ?? resolveGatewayPort(probeContext.config);
   const nativeService = resolveGatewayService();
+  const inspectNativeService =
+    opts.serviceMode !== "external" && isDefaultInstallIdentity(process.env);
   let nativeCommand: Promise<GatewayServiceCommandConfig | null> | undefined;
   let nativeServiceAbsent = false;
   const deadline = createGatewayRestartDeadline({
+    signal: opts.signal,
     timeoutMs: Math.max(
       0,
       Math.min(
@@ -75,7 +85,8 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
           deadlineOutcome: "snapshot",
           probeContext,
           probeHosts: LOOPBACK_PORT_PROBE_HOSTS,
-          requirePluginHealth: false,
+          requireOwnedListener: true,
+          allowUnattributedDiagnosticProbe: true,
           waitForMissingService: false,
           onProgress: opts.onProgress,
           service: {
@@ -86,7 +97,9 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
               );
               if (
                 owner?.state === "live" &&
-                (owner.mode === "foreground" || owner.supervisor?.kind === "external")
+                (opts.serviceMode === "external" ||
+                  owner.mode === "foreground" ||
+                  owner.supervisor?.kind === "external")
               ) {
                 return { status: "running", pid: owner.pid };
               }
@@ -97,24 +110,26 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
                   Math.min(options?.timeoutMs ?? Infinity, deadline.remainingMs()),
                 ),
               });
-              const command = await (nativeCommand ??= (async () => {
-                nativeServiceAbsent =
-                  (await deadline.read("diagnostic:service-absence", async () =>
-                    nativeService.isAbsent?.({
-                      env,
-                      timeoutMs: remainingReadOptions().timeoutMs,
-                    }),
-                  )) === true;
-                deadline.signal.throwIfAborted();
-                return nativeServiceAbsent
-                  ? null
-                  : deadline.read("diagnostic:service-command", () =>
-                      nativeService.readCommand(env, {
-                        ...remainingReadOptions(),
-                        requireEffective: true,
-                      }),
-                    );
-              })());
+              const command = !inspectNativeService
+                ? null
+                : await (nativeCommand ??= (async () => {
+                    nativeServiceAbsent =
+                      (await deadline.read("diagnostic:service-absence", async () =>
+                        nativeService.isAbsent?.({
+                          env,
+                          timeoutMs: remainingReadOptions().timeoutMs,
+                        }),
+                      )) === true;
+                    deadline.signal.throwIfAborted();
+                    return nativeServiceAbsent
+                      ? null
+                      : deadline.read("diagnostic:service-command", () =>
+                          nativeService.readCommand(env, {
+                            ...remainingReadOptions(),
+                            requireEffective: true,
+                          }),
+                        );
+                  })());
               deadline.signal.throwIfAborted();
               const readNativeRuntime = () =>
                 deadline.read("diagnostic:native-runtime", () =>
@@ -130,7 +145,6 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
                 resolveStateDir(serviceEnv) !== resolveStateDir(env) ||
                 resolveConfigPath(serviceEnv) !== resolveConfigPath(env)
               ) {
-                // Published Gateways before owner leases still record their verified process lock.
                 const legacyOwner = await deadline.read("diagnostic:legacy-owner", () =>
                   readActiveGatewayLockIdentity({
                     env,
@@ -142,9 +156,7 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
                 if (legacyOwner?.port === port) {
                   return { status: "running", pid: legacyOwner.pid };
                 }
-                // A strict command read can still omit a system-domain owner on macOS.
-                // The native runtime owns its missing-unit verdict.
-                return nativeServiceAbsent || command !== null
+                return !inspectNativeService || nativeServiceAbsent || command !== null
                   ? { status: "unknown", missingUnit: true }
                   : readNativeRuntime();
               }

@@ -1,4 +1,3 @@
-// Vitest scoped config helper builds test configs for scoped file patterns.
 import path from "node:path";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 import { diagnosticForksPool } from "./vitest.forks-pool.ts";
@@ -131,7 +130,6 @@ const SCOPED_PROJECT_GROUP_ORDER_BY_NAME = new Map(
     "runtime-config",
     "secrets",
     "shared-core",
-    "tasks",
     "tooling-docker",
     "tooling-isolated",
     "tooling",
@@ -197,8 +195,6 @@ export function createScopedVitestConfig(
     setupFiles?: string[];
     useNonIsolatedRunner?: boolean;
   },
-  // Explicit nameable return type: inference otherwise reaches vite-internal
-  // names (TS4058/TS4082) in every downstream scoped-config creator.
 ): ViteUserConfig {
   const base = sharedVitestConfig as Record<string, unknown>;
   const baseTest = sharedVitestConfig.test ?? {};

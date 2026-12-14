@@ -30,6 +30,7 @@ import { parseFeishuCommentTarget } from "./comment-target.js";
 import { resolveFeishuIdentityHeaderTitle } from "./identity-header.js";
 import {
   chunkFeishuMarkdown,
+  shouldUseFeishuCard,
   chunkFeishuPostMarkdown,
   materializeFeishuPostMarkdownSoftBreaks,
 } from "./markdown.js";
@@ -40,6 +41,7 @@ import {
   type SendMediaResult,
 } from "./media.js";
 import { readNativeFeishuCardJson } from "./native-card.js";
+import type { FeishuOutboundSendMedia } from "./outbound-types.js";
 import {
   assertFeishuCardWithinEnvelope,
   buildFeishuPresentationFallback,
@@ -67,31 +69,20 @@ import {
   type CardHeaderConfig,
 } from "./send.js";
 
-// Carries the direct-send upload-failure policy through the presentation
-// fallback delivery path. The normal `sendMedia` branch sets
-// `propagateMediaUploadFailure` directly; the presentation-fallback branch
-// routes through `sendPayload` (whose shared signature cannot carry the flag),
-// so the direct `send` action stamps this marker on `channelData.feishu` and
-// `sendFeishuFallbackPayload` reads it before calling `sendMedia`. This keeps
-// a direct-send attachment failure visible instead of degrading to a
-// fallback-text `ok:true` receipt (issue #112244, ClawSweeper P1).
 export const FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER = "__openclawPropagateMediaUploadFailure";
 const FEISHU_TEXT_CHUNK_LIMIT = 4000;
 
-function normalizePossibleLocalImagePath(text: string | undefined): string | null {
+export function normalizePossibleLocalImagePath(text: string | undefined): string | null {
   const raw = text?.trim();
   if (!raw) {
     return null;
   }
 
-  // Only auto-convert when the message is a pure path-like payload.
-  // Avoid converting regular sentences that merely contain a path.
   const hasWhitespace = /\s/.test(raw);
   if (hasWhitespace) {
     return null;
   }
 
-  // Ignore links/data URLs; those should stay in normal mediaUrl/text paths.
   if (/^(https?:\/\/|data:|file:\/\/)/i.test(raw)) {
     return null;
   }
@@ -128,32 +119,11 @@ function normalizePossibleLocalImagePath(text: string | undefined): string | nul
   return raw;
 }
 
-function shouldUseCard(text: string): boolean {
-  return /```[\s\S]*?```/.test(text) || /\|.+\|[\r\n]+\|[-:| ]+\|/.test(text);
-}
-
 type FeishuOutboundPayload = Parameters<
   NonNullable<ChannelOutboundAdapter["sendPayload"]>
 >[0]["payload"];
 type FeishuSendPayloadContext = Parameters<NonNullable<ChannelOutboundAdapter["sendPayload"]>>[0];
 type FeishuSendTextContext = Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0];
-
-// The Feishu sendMedia implementation accepts an optional flag the shared
-// ChannelOutboundAdapter contract does not: when true, a media-upload failure
-// is re-thrown to the caller instead of being converted to a fallback text
-// success. The direct `send` action sets this so an agent that requested an
-// attachment receives a visible failure when it cannot be delivered, rather
-// than an `ok:true` receipt for a text-only fallback (issue #112244).
-//
-// The return type mirrors the shared contract exactly — `ReturnType<...>` is
-// already `Promise<OutboundDeliveryResult>`, so wrapping it in another
-// `Promise` would produce `Promise<Promise<...>>` and break the `async`
-// implementation's single-Promise return (ClawSweeper P1).
-export type FeishuOutboundSendMedia = (
-  params: Parameters<NonNullable<ChannelOutboundAdapter["sendMedia"]>>[0] & {
-    propagateMediaUploadFailure?: boolean;
-  },
-) => ReturnType<NonNullable<ChannelOutboundAdapter["sendMedia"]>>;
 
 function toFeishuOutboundResult<T extends { chatId: string }>(result: T) {
   const { chatId, ...delivery } = result;
@@ -176,7 +146,6 @@ function aggregateFeishuSendResult<T extends FeishuReplyDeliverySource>(
     ...result,
     receipt: {
       ...createMessageReceiptFromOutboundResults({ results }),
-      // Keep the established edit/reply target while retaining every physical send.
       primaryPlatformMessageId: result.messageId,
     },
   };
@@ -196,10 +165,6 @@ function partialFeishuSendError(error: unknown, results: readonly FeishuReplyDel
   });
 }
 
-// Reads (without consuming) the direct-send upload-failure policy stamped on
-// the payload by the presentation-fallback branch. Unlike the presentation
-// fallback marker this is not consumed: a fallback payload may fan out
-// multiple `sendMedia` calls and each must honor the policy.
 function readFeishuPropagateMediaUploadFailure(payload: FeishuOutboundPayload): boolean {
   const feishuData = isRecord(payload.channelData?.feishu) ? payload.channelData.feishu : undefined;
   return feishuData?.[FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER] === true;
@@ -210,7 +175,6 @@ type FeishuReplyMode =
   | { normalizedReplyToId: undefined; replyToMessageId: string; replyInThread: true }
   | { normalizedReplyToId: undefined; replyToMessageId: undefined; replyInThread: false };
 
-// Target selection and thread mode are one decision; all payload parts reuse this result.
 export function resolveFeishuReplyMode(params: {
   replyToId?: string | null;
   threadId?: string | number | null;
@@ -228,6 +192,16 @@ export function resolveFeishuReplyMode(params: {
         replyToMessageId: undefined,
         replyInThread: false,
       };
+}
+
+function createFeishuReplyFanout(
+  ctx: Pick<FeishuSendTextContext, "replyToId" | "threadId" | "replyToIdSource" | "replyToMode">,
+) {
+  return createReplyToFanout({
+    replyToId: resolveFeishuReplyMode(ctx).normalizedReplyToId,
+    replyToIdSource: ctx.replyToIdSource,
+    replyToMode: ctx.replyToMode,
+  });
 }
 
 async function sendOutboundText(params: {
@@ -257,22 +231,15 @@ async function sendOutboundText(params: {
   const account = resolveFeishuAccount({ cfg, accountId });
   const renderMode = account.config?.renderMode ?? "auto";
 
-  // Decide card routing on the original text so card content is never
-  // modified by post-md newline normalization. Only the post path below
-  // materializes CommonMark soft breaks for Feishu rendering.
   const useCard =
-    (renderMode === "card" || (renderMode === "auto" && shouldUseCard(text))) &&
+    (renderMode === "card" || (renderMode === "auto" && shouldUseFeishuCard(text))) &&
     withinCardTableLimit(text);
 
-  // Tables need contiguous source rows, so convert them before the parser
-  // materializes prose soft breaks for Feishu post rendering.
   const tableMode = resolveMarkdownTableMode({ cfg, channel: "feishu" });
   const normalizedText = useCard
     ? text
     : materializeFeishuPostMarkdownSoftBreaks(convertMarkdownTables(text, tableMode));
 
-  // Core chunks raw text before channel rendering. Re-chunk after expansion
-  // and keep each fenced-code chunk independently valid Markdown.
   const postLimit = resolveTextChunkLimit(cfg, "feishu", accountId, {
     fallbackLimit: FEISHU_TEXT_CHUNK_LIMIT,
   });
@@ -292,7 +259,6 @@ async function sendOutboundText(params: {
     replyToMode: params.replyToMode ?? "first",
   });
   for (const [i, chunk] of (subChunks.length ? subChunks : [normalizedText]).entries()) {
-    // Explicit replies and native topic roots stay sticky; implicit first replies do not.
     try {
       const sendParams = {
         cfg,
@@ -305,7 +271,6 @@ async function sendOutboundText(params: {
       const result = useCard
         ? await sendStructuredCardFeishu({ ...sendParams, header: params.header })
         : await sendMessageFeishu({ ...sendParams, preparedPostText: true });
-      // Record acceptance before a callback or later chunk can fail.
       results.push(result);
       await reportFeishuOutboundDelivery(result, onDeliveryResult);
     } catch (error) {
@@ -320,13 +285,6 @@ async function sendFeishuFallbackPayload(params: {
   payload: FeishuOutboundPayload;
   separateMediaAndText?: boolean;
 }) {
-  // The direct `send` action stamps this marker when it routes an attachment
-  // through the presentation-fallback path; honor it so an upload failure is
-  // re-thrown instead of degrading to a fallback-text `ok:true` receipt
-  // (issue #112244, ClawSweeper P1). The shared `sendTextMediaPayload` helper
-  // cannot carry the flag, so when propagation is requested and there is media
-  // to deliver, force the explicit fan-out path that calls `sendMedia` with
-  // the flag set.
   const propagateMediaUploadFailure = readFeishuPropagateMediaUploadFailure(params.payload);
   const ctx = { ...params.ctx, payload: params.payload };
   const mediaUrls = normalizeStringEntries(resolvePayloadMediaUrls(params.payload));
@@ -343,27 +301,13 @@ async function sendFeishuFallbackPayload(params: {
     });
   }
 
-  const { normalizedReplyToId } = resolveFeishuReplyMode({
-    replyToId: ctx.replyToId,
-    threadId: ctx.threadId,
-  });
-  const nextReplyToId = createReplyToFanout({
-    replyToId: normalizedReplyToId,
-    replyToIdSource: ctx.replyToIdSource,
-    replyToMode: ctx.replyToMode,
-  });
-  // Narrow the optional shared `sendMedia` to the Feishu-specific contract so
-  // the `propagateMediaUploadFailure` flag can be carried on direct-send
-  // fallback delivery (the shared `ChannelOutboundAdapter["sendMedia"]`
-  // signature does not declare it).
+  const nextReplyToId = createFeishuReplyFanout(ctx);
   const sendMedia: FeishuOutboundSendMedia | undefined = feishuOutbound.sendMedia;
   const sendText = feishuOutbound.sendText;
   if (!sendMedia || !sendText) {
     throw new Error("Feishu fallback delivery is not available.");
   }
 
-  // Card fallbacks can exceed media-caption limits. Deliver attachments first,
-  // then preserve the complete fallback through the normal 4k text fanout.
   let lastResult: Awaited<ReturnType<typeof sendText>> | undefined;
   for (const mediaUrl of mediaUrls) {
     lastResult = await sendMedia({
@@ -400,20 +344,10 @@ async function sendFeishuTtsSupplementPayload(params: {
     throw new Error("Feishu TTS supplement delivery is not available.");
   }
 
-  const { normalizedReplyToId } = resolveFeishuReplyMode({
-    replyToId: params.ctx.replyToId,
-    threadId: params.ctx.threadId,
-  });
-  const nextReplyToId = createReplyToFanout({
-    replyToId: normalizedReplyToId,
-    replyToIdSource: params.ctx.replyToIdSource,
-    replyToMode: params.ctx.replyToMode,
-  });
+  const nextReplyToId = createFeishuReplyFanout(params.ctx);
   const ctx = { ...params.ctx, payload: params.payload };
   let lastResult: Awaited<ReturnType<typeof sendText>> | undefined;
 
-  // Structured payloads still need their actions. Plain text follows the TTS
-  // visibility marker so an existing streamed reply is not duplicated.
   if (params.sendVisiblePayload) {
     lastResult = await params.sendVisiblePayload(nextReplyToId());
     await ctx.onDeliveryResult?.(lastResult);
@@ -459,14 +393,6 @@ function withFeishuOutboundSendContext(adapter: ChannelOutboundAdapter): Channel
   };
 }
 
-// `feishuOutbound` keeps the shared `ChannelOutboundAdapter` shape (whose
-// `sendMedia` is optional) so the object literal — which spreads
-// `createAttachedChannelResultAdapter` (returning `sendMedia?: ... | undefined`)
-// — type-checks without a `sendMedia: ... | undefined` mismatch. Callers that
-// need the Feishu-specific `propagateMediaUploadFailure` flag narrow the
-// optional `sendMedia` to `FeishuOutboundSendMedia` at the use site
-// (channel.ts direct-send branch, sendFeishuFallbackPayload) instead of
-// forcing a required property here (ClawSweeper P1).
 export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendContext({
   deliveryMode: "direct",
   chunker: chunkFeishuMarkdown,
@@ -479,8 +405,6 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
     const ttsSupplement = getReplyPayloadTtsSupplement(payload);
     if (parseFeishuCommentTarget(ctx.to)) {
       const { presentation } = resolveFeishuRichReply(payload);
-      // Document comments cannot render cards. Resolve the text path before
-      // validating card limits so unused native card data cannot block delivery.
       const textCard = readNativeFeishuCardJson(payload.text);
       const fallbackSourceText = textCard ? undefined : payload.text;
       const { commentText: text, fallbackText } = buildFeishuPresentationFallback({
@@ -539,7 +463,6 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
           ctx,
           payload: fallbackPayload,
           supplement: ttsSupplement,
-          // Empty structural presentations must not replay already-streamed prose.
           hasVisiblePresentationFallback:
             presentationFallback?.hasVisibleContent ??
             Boolean(renderFeishuPresentationFallbackText({ presentation }).trim()),
@@ -579,17 +502,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
       });
     }
 
-    const { normalizedReplyToId } = resolveFeishuReplyMode({
-      replyToId: ctx.replyToId,
-      threadId: ctx.threadId,
-    });
-    // Media and the final card are separate payloads: consume an implicit
-    // first-reply id once, while an explicit thread remains sticky for both.
-    const nextReplyToId = createReplyToFanout({
-      replyToId: normalizedReplyToId,
-      replyToIdSource: ctx.replyToIdSource,
-      replyToMode: ctx.replyToMode,
-    });
+    const nextReplyToId = createFeishuReplyFanout(ctx);
     const nextReplyMode = () =>
       resolveFeishuReplyMode({
         replyToId: nextReplyToId(),
@@ -644,58 +557,41 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
   },
   ...createAttachedChannelResultAdapter({
     channel: "feishu",
-    sendText: async ({
-      cfg,
-      to,
-      text,
-      accountId,
-      replyToId,
-      replyToIdSource,
-      replyToMode,
-      threadId,
-      mediaAccess,
-      mediaLocalRoots,
-      mediaReadFile,
-      identity,
-      onDeliveryResult,
-    }) => {
-      const { replyToMessageId, replyInThread } = resolveFeishuReplyMode({
-        replyToId,
-        threadId,
-      });
-      const deliveryOptions = { replyToIdSource, replyToMode, onDeliveryResult };
-      // Scheme A compatibility shim:
-      // when upstream accidentally returns a local image path as plain text,
-      // auto-upload and send as Feishu image message instead of leaking path text.
+    sendText: async (ctx) => {
+      const { cfg, to, text, identity, onDeliveryResult } = ctx;
+      const { replyToMessageId, replyInThread } = resolveFeishuReplyMode(ctx);
+      const sendParams = {
+        cfg,
+        to,
+        accountId: ctx.accountId ?? undefined,
+        replyToMessageId,
+        replyInThread,
+      };
+      const deliveryOptions = {
+        replyToIdSource: ctx.replyToIdSource,
+        replyToMode: ctx.replyToMode,
+        onDeliveryResult,
+      };
       const localImagePath = normalizePossibleLocalImagePath(text);
       if (localImagePath) {
         let mediaResult: Awaited<ReturnType<typeof sendMediaFeishu>>;
         try {
           mediaResult = await sendMediaFeishu({
-            cfg,
-            to,
+            ...sendParams,
             mediaUrl: localImagePath,
-            accountId: accountId ?? undefined,
-            replyToMessageId,
-            replyInThread,
-            mediaAccess,
-            mediaLocalRoots,
-            mediaReadFile,
+            mediaAccess: ctx.mediaAccess,
+            mediaLocalRoots: ctx.mediaLocalRoots,
+            mediaReadFile: ctx.mediaReadFile,
           });
         } catch (err) {
           if (isChannelPartialDeliveryError(err)) {
-            // The image already reached Feishu; fallback text would duplicate a visible send.
             throw err;
           }
           console.error(`[feishu] local image path auto-send failed:`, err);
           return toFeishuOutboundResult(
             await sendOutboundText({
-              cfg,
-              to,
+              ...sendParams,
               text: await buildFeishuMediaFallbackText({}),
-              accountId: accountId ?? undefined,
-              replyToMessageId,
-              replyInThread,
               ...deliveryOptions,
             }),
           );
@@ -708,12 +604,8 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
       if (parseFeishuCommentTarget(to)) {
         return toFeishuOutboundResult(
           await sendOutboundText({
-            cfg,
-            to,
+            ...sendParams,
             text,
-            accountId: accountId ?? undefined,
-            replyToMessageId,
-            replyInThread,
             ...deliveryOptions,
           }),
         );
@@ -721,16 +613,12 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
 
       const card = readNativeFeishuCardJson(text);
       if (card) {
-        assertFeishuCardWithinEnvelope(card, "Feishu native card");
+        assertFeishuCardWithinEnvelope(card);
         return toFeishuOutboundResult(
           await reportFeishuOutboundDelivery(
             await sendCardFeishu({
-              cfg,
-              to,
+              ...sendParams,
               card: markRenderedFeishuCard(card),
-              accountId: accountId ?? undefined,
-              replyToMessageId,
-              replyInThread,
             }),
             onDeliveryResult,
           ),
@@ -740,50 +628,29 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
       const title = identity ? resolveFeishuIdentityHeaderTitle(identity) : undefined;
       return toFeishuOutboundResult(
         await sendOutboundText({
-          cfg,
-          to,
+          ...sendParams,
           text,
-          accountId: accountId ?? undefined,
-          replyToMessageId,
-          replyInThread,
           header: title ? { title, template: "blue" } : undefined,
           ...deliveryOptions,
         }),
       );
     },
-    sendMedia: async ({
-      cfg,
-      to,
-      text,
-      mediaUrl,
-      audioAsVoice,
-      accountId,
-      mediaAccess,
-      mediaLocalRoots,
-      mediaReadFile,
-      replyToId,
-      replyToIdSource,
-      replyToMode,
-      threadId,
-      onDeliveryResult,
-      propagateMediaUploadFailure = false,
-    }: Parameters<NonNullable<ChannelOutboundAdapter["sendMedia"]>>[0] & {
-      /** When true, a media-upload failure is re-thrown to the caller instead of
-       * being converted to a fallback text success. The direct `send` action
-       * sets this so an agent that requested an attachment receives a visible
-       * failure when the attachment cannot be delivered, rather than an `ok:true`
-       * receipt for a text-only fallback (issue #112244). */
-      propagateMediaUploadFailure?: boolean;
-    }) => {
-      const { normalizedReplyToId } = resolveFeishuReplyMode({
-        replyToId,
+    sendMedia: async (ctx: Parameters<FeishuOutboundSendMedia>[0]) => {
+      const {
+        cfg,
+        to,
+        text,
+        mediaUrl,
+        audioAsVoice,
+        onDeliveryResult,
         threadId,
-      });
-      const nextReplyToId = createReplyToFanout({
-        replyToId: normalizedReplyToId,
-        replyToIdSource,
-        replyToMode,
-      });
+        mediaAccess,
+        mediaLocalRoots,
+        mediaReadFile,
+        propagateMediaUploadFailure,
+      } = ctx;
+      const sendParams = { cfg, to, accountId: ctx.accountId ?? undefined };
+      const nextReplyToId = createFeishuReplyFanout(ctx);
       const nextReplyMode = () => {
         const { replyToMessageId, replyInThread } = resolveFeishuReplyMode({
           replyToId: nextReplyToId(),
@@ -791,10 +658,14 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
         });
         return { replyToMessageId, replyInThread };
       };
-      const deliveryOptions = { replyToIdSource, replyToMode, onDeliveryResult };
+      const deliveryOptions = {
+        replyToIdSource: ctx.replyToIdSource,
+        replyToMode: ctx.replyToMode,
+        onDeliveryResult,
+      };
+      const sendText = (value: string, replyMode = nextReplyMode()) =>
+        sendOutboundText({ ...sendParams, text: value, ...replyMode, ...deliveryOptions });
       if (parseFeishuCommentTarget(to)) {
-        // Document comments deliver media as visible links; they never enter
-        // the upload path or use its failure-propagation policy.
         const commentText = mediaUrl?.trim()
           ? await buildFeishuMediaFallbackText({
               text,
@@ -802,29 +673,11 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
               mediaLinkStyle: "plain",
             })
           : (text?.trim() ?? "");
-        return toFeishuOutboundResult(
-          await sendOutboundText({
-            cfg,
-            to,
-            text: commentText,
-            accountId: accountId ?? undefined,
-            ...nextReplyMode(),
-            ...deliveryOptions,
-          }),
-        );
+        return toFeishuOutboundResult(await sendText(commentText));
       }
 
       if (!mediaUrl) {
-        return toFeishuOutboundResult(
-          await sendOutboundText({
-            cfg,
-            to,
-            text: text ?? "",
-            accountId: accountId ?? undefined,
-            ...nextReplyMode(),
-            ...deliveryOptions,
-          }),
-        );
+        return toFeishuOutboundResult(await sendText(text ?? ""));
       }
 
       const suppressTextForVoiceMedia = shouldSuppressFeishuTextForVoiceMedia({
@@ -833,16 +686,8 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
       });
       let captionResult: Awaited<ReturnType<typeof sendOutboundText>> | undefined;
 
-      // Send text first if provided, except for Feishu native voice bubbles.
       if (text?.trim() && !suppressTextForVoiceMedia) {
-        captionResult = await sendOutboundText({
-          cfg,
-          to,
-          text,
-          accountId: accountId ?? undefined,
-          ...nextReplyMode(),
-          ...deliveryOptions,
-        });
+        captionResult = await sendText(text);
       }
 
       const results: FeishuReplyDeliverySource[] = captionResult ? [captionResult] : [];
@@ -850,30 +695,20 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
       const mediaReplyMode = nextReplyMode();
       try {
         mediaResult = await sendMediaFeishu({
-          cfg,
-          to,
+          ...sendParams,
           mediaUrl,
-          accountId: accountId ?? undefined,
           mediaAccess,
           mediaLocalRoots,
           mediaReadFile,
+          fileName: ctx.filename,
           ...mediaReplyMode,
           ...(audioAsVoice === true ? { audioAsVoice: true } : {}),
         });
       } catch (err) {
         if (isChannelPartialDeliveryError(err)) {
-          // Accepted media is not an upload failure and must never trigger a second send.
           throw partialFeishuSendError(err, results);
         }
         if (propagateMediaUploadFailure) {
-          // The direct `send` action requested a controlled failure when the
-          // attachment cannot be delivered, so the agent receives a visible
-          // error instead of an `ok:true` receipt for a text-only fallback
-          // (issue #112244). When the caption was already delivered, preserve
-          // its receipt as the existing partial-delivery outcome so the caller
-          // knows the text is visible and does not retry it (which would
-          // duplicate the caption); only a send with no delivered caption is a
-          // wholly failed send.
           if (captionResult) {
             throw partialFeishuSendError(err, results);
           }
@@ -890,15 +725,10 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
           mediaUrl,
         });
         try {
-          const fallbackResult = await sendOutboundText({
-            cfg,
-            to,
-            text: fallbackText,
-            accountId: accountId ?? undefined,
-            // A rejected upload never delivered its attempted reply target.
-            ...(captionResult ? nextReplyMode() : mediaReplyMode),
-            ...deliveryOptions,
-          });
+          const fallbackResult = await sendText(
+            fallbackText,
+            captionResult ? nextReplyMode() : mediaReplyMode,
+          );
           return toFeishuOutboundResult(
             aggregateFeishuSendResult(fallbackResult, [...results, fallbackResult]),
           );
@@ -907,21 +737,11 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
         }
       }
 
-      // Persist the accepted attachment before any later fallible text action.
       results.push(mediaResult);
       try {
         await reportFeishuOutboundDelivery(mediaResult, onDeliveryResult);
         if (mediaResult.voiceIntentDegradedToFile && text?.trim()) {
-          results.push(
-            await sendOutboundText({
-              cfg,
-              to,
-              text,
-              accountId: accountId ?? undefined,
-              ...nextReplyMode(),
-              ...deliveryOptions,
-            }),
-          );
+          results.push(await sendText(text));
         }
       } catch (error) {
         throw partialFeishuSendError(error, results);
@@ -930,4 +750,3 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
     },
   }),
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

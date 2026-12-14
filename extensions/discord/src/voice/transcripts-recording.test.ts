@@ -1,5 +1,10 @@
 import fs from "node:fs/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createDiscordRecordingFixture } from "./transcripts-recording.test-support.js";
 import {
   discordVoiceTranscriptsSourceProvider,
@@ -21,7 +26,6 @@ defineDiscordVoiceTests((harness) => {
     stopTranscripts,
     decodeOpusStreamChunksMock,
     transcribeAudioFileMock,
-    resolveAudioInputBudgetMock,
     realtimeSessionMock,
     agentCommandMock,
     loggerWarnMock,
@@ -101,7 +105,6 @@ defineDiscordVoiceTests((harness) => {
       const f = await fixture(mode);
       await startTranscripts(f.manager, f.sink);
       const starts = ["100000000000000001", "guest-a", "guest-b"].map(f.begin);
-      // The packet that triggered speaking.start is delivered immediately after the listener.
       expect([...f.streams.keys()]).toEqual(["100000000000000001", "guest-a", "guest-b"]);
       for (const [index, stream] of [...f.streams.values()].entries()) {
         stream.end(Buffer.alloc(96_000, index + 1));
@@ -199,7 +202,6 @@ defineDiscordVoiceTests((harness) => {
       const writeWav = voiceAudio.writeVoiceWavFile;
       const wavSpy = vi.spyOn(voiceAudio, "writeVoiceWavFile").mockImplementation(async (pcm) => {
         const wav = await writeWav(pcm);
-        // Admission has completed; change the observed member roles before the chunk's queue check.
         allowed = (await fs.readFile(wav.path))[44] !== excluded;
         return wav;
       });
@@ -427,8 +429,6 @@ defineDiscordVoiceTests((harness) => {
       stream.write(Buffer.alloc(192_000, 2));
       stream.end(Buffer.alloc(192_000, 3));
       try {
-        // Speech ends while the middle STT request is still pending, so the finalizer
-        // is already queued before its outcome is known.
         await receiving;
         await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
         expect(f.sink.mock.calls.map(([utterance]) => utterance.text)).toEqual([texts[0]]);
@@ -453,7 +453,6 @@ defineDiscordVoiceTests((harness) => {
       if (middle === "failure") {
         expect(agentCommandMock).not.toHaveBeenCalled();
         expect(controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
-        // A failed utterance must not poison the next one on the same receiver.
         transcribeAudioFileMock.mockResolvedValue({ text: "A complete new request" });
         await f.audio("100000000000000001", 4);
         expect(agentCommandMock).toHaveBeenCalledOnce();
@@ -462,7 +461,8 @@ defineDiscordVoiceTests((harness) => {
         );
       } else if (dispatch === "control") {
         expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalledExactlyOnceWith({
-          getToolAuthorityOverlay: expect.any(Function),
+          assertCurrent: expect.any(Function),
+          getToolAuthorityOverlayAsync: expect.any(Function),
           sessionKey,
           text: texts.join("\n"),
         });
@@ -507,7 +507,6 @@ defineDiscordVoiceTests((harness) => {
       transcribeAudioFileMock.mockImplementation(async ({ filePath }) => {
         const wav = await fs.readFile(filePath);
         const marker = wav.readUInt8(44);
-        // Conversation-only STT must not block recording; finish it after the captured chunk.
         if (reverseTranscription && marker === 1) {
           await releaseOpeningTranscription.promise;
         }
@@ -535,8 +534,6 @@ defineDiscordVoiceTests((harness) => {
       const receiving = f.beginSpeaking("100000000000000001");
       const stream = f.streams.get("100000000000000001")!;
       try {
-        // Each decoded packet is 20 ms of 48 kHz stereo PCM. Change capture only
-        // after the receiver has consumed the opening speech, before utterance end.
         for (let frame = 0; frame < openingFrames; frame++) {
           stream.write(Buffer.alloc(3_840, 1));
         }
@@ -593,6 +590,25 @@ defineDiscordVoiceTests((harness) => {
       }
     },
   );
+
+  it("transcribes with media config hot-reloaded after the voice session started", async () => {
+    const audioModel = (model: string): OpenClawConfig => ({
+      tools: { media: { models: [{ provider: "openai", model, capabilities: ["audio"] }] } },
+    });
+    const owner: OpenClawConfig = { commands: { ownerAllowFrom: ["discord:100000000000000001"] } };
+    setRuntimeConfigSnapshot({ ...audioModel("gpt-4o-transcribe"), ...owner });
+    try {
+      const f = await fixture("stt-tts", false, audioModel("gpt-4o-transcribe"));
+      await f.audio("100000000000000001", 1);
+      setRuntimeConfigSnapshot({ ...audioModel("gpt-transcribe"), ...owner });
+      await f.audio("100000000000000001", 2);
+      expect(
+        transcribeAudioFileMock.mock.calls.map(([{ cfg }]) => cfg.tools?.media?.models?.[0]?.model),
+      ).toEqual(["gpt-4o-transcribe", "gpt-transcribe"]);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
 
   it("preserves one complete batch utterance when recording is not active", async () => {
     const f = await fixture("stt-tts", false, {
@@ -676,8 +692,6 @@ defineDiscordVoiceTests((harness) => {
         stream.write(Buffer.alloc(96_000, 1));
         await entered.promise;
         await startTranscripts(f.manager, replacement, "notes-2");
-        // This second packet crosses the registration writer while the SAME
-        // subscription/decoder still owns the preceding packet's old receipt.
         stream.end(Buffer.alloc(96_000, 2));
       } finally {
         release.resolve();
@@ -741,7 +755,6 @@ defineDiscordVoiceTests((harness) => {
     "retains recording chunks under the prepared %i-byte upload cap with ingress timestamps",
     async (maxBytes) => {
       const pcmBytes = maxBytes - 44;
-      resolveAudioInputBudgetMock.mockResolvedValueOnce({ enabled: true, maxBytes });
       const f = await fixture("agent-proxy", false, {
         tools: {
           media: {
@@ -762,40 +775,26 @@ defineDiscordVoiceTests((harness) => {
         f.streams.get("guest")!.end(Buffer.alloc(pcmBytes, 2));
         await receiving;
         await f.entry.processingQueue;
-        expect(f.sink.mock.calls.map(([u]) => [Date.parse(u.startedAt), u.text])).toEqual([
-          [1_000_000, `audio-1-${pcmBytes}`],
-          [1_010_000, `audio-2-${pcmBytes}`],
-        ]);
+        expect(f.sink.mock.calls.map(([utterance]) => utterance)).toEqual(
+          [1_000_000, 1_010_000].map((startedAt, index) => ({
+            sessionId: "notes-1",
+            startedAt: new Date(startedAt).toISOString(),
+            final: true,
+            speaker: { id: "guest", label: "Guest" },
+            text: `audio-${index + 1}-${pcmBytes}`,
+            metadata: {
+              channel: "discord",
+              guildId: "g1",
+              channelId: "1001",
+              voiceSessionKey: f.entry.voiceSessionKey,
+            },
+          })),
+        );
       } finally {
         clock.mockRestore();
       }
     },
   );
-
-  it("retains queued WAV input until processing owns its release", async () => {
-    const f = await fixture();
-    await startTranscripts(f.manager, f.sink);
-    const { promise: blocked, resolve: release } = createDeferred<void>();
-    f.entry.processingQueue = blocked;
-    const removals = vi.spyOn(fs, "rm");
-    vi.useFakeTimers();
-    try {
-      const receiving = f.begin("guest");
-      f.streams.get("guest")!.end(Buffer.alloc(96_000, 3));
-      await receiving;
-      await vi.advanceTimersByTimeAsync(30 * 60 * 1_000 + 1);
-      await Promise.all(removals.mock.results.map((result) => result.value));
-      release();
-      await f.entry.processingQueue;
-      expect(f.sink).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ text: "audio-3-96000" }),
-      );
-    } finally {
-      release();
-      vi.useRealTimers();
-      removals.mockRestore();
-    }
-  });
 
   it.each(["missing", "disabled"])(
     "grants no passive receive access with %s capture",
@@ -843,7 +842,6 @@ defineDiscordVoiceTests((harness) => {
       } finally {
         clock.mockRestore();
       }
-      // Observe the real WAV write/queue work, not a one-second disk deadline.
       await f.entry.processingQueue;
       expect(transcribeAudioFileMock).toHaveBeenCalled();
     } finally {

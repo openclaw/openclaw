@@ -1,22 +1,28 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-policy.js";
 import {
   CRON_MANAGEMENT_METHODS,
   createCronCreatorAuthorityRunScope,
-  hasCronChannelRequester,
+  hasCronAuthenticatedRequester,
+  isCronModelManagementAllowed,
   mintCronCreatorAuthorityGrant,
   revokeCronCreatorAuthorityRunScope,
-  type CronCreatorAuthorityRunScope,
-  type CronManagementEntitlement,
 } from "../gateway/cron-creator-authority-grant.js";
-import type { CronAuthenticatedChannelRequester } from "../gateway/cron-creator-authority-grant.types.js";
+import type {
+  CronAuthenticatedChannelRequester,
+  CronCreatorAuthorityCapability,
+  CronCreatorAuthorityRunScope,
+  CronManagementEntitlement,
+} from "../gateway/cron-creator-authority-grant.types.js";
 import {
   getAgentRunContext,
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { AsyncContext } from "../shared/async-context.js";
+import { requesterCreatorProfileId } from "./requester-origin.js";
 import type {
   CronCreatorToolAuthorityMaterialization,
   CronToolOptions,
@@ -33,17 +39,14 @@ type CronCreatorAuthorityResolverScope = {
   runId: string;
 };
 
-/** Opaque in-process capability minted only by an admitted exact run. */
-export type CronCreatorAuthorityCapability = CronCreatorAuthorityRunScope;
-
 export function createCronCreatorAuthorityCapability(
   runId: string,
   callerOrigin: CronScheduledToolCallerOrigin = { kind: "unknown" },
   managementEntitlement?: CronManagementEntitlement,
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
-  requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"],
   callerScopedCreation?: true,
+  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
 ): CronCreatorAuthorityCapability | undefined {
   const normalizedRunId = runId.trim();
   return normalizedRunId
@@ -53,36 +56,58 @@ export function createCronCreatorAuthorityCapability(
         managementEntitlement,
         isCurrent,
         channelRequester,
-        requesterOwner,
         callerScopedCreation,
+        personal,
       )
     : undefined;
 }
 
-const activeCronCreatorAuthority = new AsyncLocalStorage<CronCreatorAuthorityRunScope>();
-const activeCronCreatorAuthorityResolver =
-  new AsyncLocalStorage<CronCreatorAuthorityResolverScope>();
+const activeCronCreatorAuthority = new AsyncContext<CronCreatorAuthorityRunScope>(
+  Symbol("cronCreatorAuthority"),
+);
+const activeCronCreatorAuthorityResolver = new AsyncContext<CronCreatorAuthorityResolverScope>(
+  Symbol("cronCreatorAuthorityResolver"),
+);
 
-/** Retain the Cron-only fence when tools materialize outside their creator scope. */
-export function bindActiveCronAuthorityCurrentness(
-  runId: string | undefined,
-): (() => boolean) | undefined {
+function getCronManagementScope(runId: string | undefined) {
   const scope = activeCronCreatorAuthority.getStore();
-  return scope?.active && scope.runId === runId?.trim() ? scope.isCurrent : undefined;
+  return scope && (scope.managementEntitlement || scope.personalProfileId) && scope.runId === runId
+    ? scope
+    : undefined;
 }
 
-/** Retain the exact scope for callbacks invoked outside their creation context. */
+export function readPersonalCronGrant(runId: string | undefined) {
+  const scope = getCronManagementScope(runId);
+  return scope?.active && !scope.signal.aborted && scope.personalProfileId
+    ? {
+        profileId: scope.personalProfileId,
+        editsOnly: scope.personalEditsOnly,
+        callerScopedCreation: scope.callerScopedCreation,
+      }
+    : undefined;
+}
+
+export function bindCronManagementToolConstruction(
+  runId: string | undefined,
+): (<T>(run: () => T) => T) | undefined {
+  const scope = getCronManagementScope(runId?.trim());
+  if (!scope) {
+    return undefined;
+  }
+  return <T>(run: () => T): T => {
+    if (!scope.active || scope.signal.aborted || scope.isCurrent?.() === false) {
+      return activeCronCreatorAuthority.exit(run);
+    }
+    return activeCronCreatorAuthority.run(scope, run);
+  };
+}
+
 export function bindRequesterYieldCronAuthority(
   runId: string | undefined,
 ): (<T>(run: () => T) => T) | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
+  const scope = getCronManagementScope(runId);
   const authority = getGatewayToolCallerIdentity()?.approvalAuthority;
-  if (
-    !scope?.managementEntitlement ||
-    scope.runId !== runId ||
-    !authority ||
-    authority.operationalRunInstance.runId !== runId
-  ) {
+  if (!scope || !authority || authority.operationalRunInstance.runId !== runId) {
     return undefined;
   }
   return <T>(run: () => T): T => {
@@ -99,7 +124,6 @@ export function bindRequesterYieldCronAuthority(
   };
 }
 
-/** Capture live management and separately admitted owner identity before the requester yields. */
 export function captureActiveCronManagementAuthority(params: {
   runId: string;
   sessionKey: string;
@@ -108,19 +132,19 @@ export function captureActiveCronManagementAuthority(params: {
   | {
       sessionId: string;
       lifecycleGeneration: string;
-      managementEntitlement: CronManagementEntitlement;
-      requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"];
+      managementEntitlement?: CronManagementEntitlement;
+      personalProfileId?: string;
       isActive: () => boolean;
     }
   | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
+  const scope = getCronManagementScope(params.runId);
   const caller = getGatewayToolCallerIdentity();
   const authority = caller?.approvalAuthority;
   const context = getAgentRunContext(params.runId);
   const sessionId = context?.sessionId;
   if (
-    !scope?.managementEntitlement ||
-    scope.runId !== params.runId ||
+    !scope ||
+    scope.personalEditsOnly ||
     caller?.sessionKey !== params.sessionKey ||
     caller.agentId !== params.agentId ||
     context?.sessionKey !== params.sessionKey ||
@@ -133,14 +157,12 @@ export function captureActiveCronManagementAuthority(params: {
   }
   const isActive = () => {
     try {
+      caller.receiptAuthority?.();
       return (
         scope.active &&
         !scope.signal.aborted &&
         scope.isCurrent?.() !== false &&
-        (scope.managementEntitlement?.source !== "channel-owner" ||
-          scope.managementEntitlement.isCurrent()) &&
         !caller.approvalSignals?.some((signal) => signal.aborted) &&
-        caller.approvalAuthorityCheck?.() !== false &&
         getAgentRunContext(params.runId) === context &&
         validateAgentRunDelegatedAuthority(authority)
       );
@@ -153,84 +175,16 @@ export function captureActiveCronManagementAuthority(params: {
         sessionId,
         lifecycleGeneration: authority.lifecycleGeneration,
         managementEntitlement: scope.managementEntitlement,
-        requesterOwner: scope.requesterOwner,
+        personalProfileId: scope.personalProfileId,
         isActive,
       }
     : undefined;
 }
 
-/** Bind only the separately captured owner identity of an admitted requester continuation. */
-export function bindRequesterOwnerIdentity(params: {
-  runId?: string;
-  sessionKey?: string;
-  sessionId?: string;
-  agentId?: string;
-}):
-  | {
-      isCurrent: () => boolean;
-      assertCurrent: () => void;
-      senderId?: string;
-      channel?: string;
-      accountId?: string;
-    }
-  | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
-  const owner = scope?.requesterOwner;
-  const caller = getGatewayToolCallerIdentity();
-  const authority = caller?.approvalAuthority;
-  const context = params.runId ? getAgentRunContext(params.runId) : undefined;
-  if (
-    !scope ||
-    !owner ||
-    scope.callerOrigin.kind !== "unknown" ||
-    !scope.isCurrent ||
-    !params.runId ||
-    scope.runId !== params.runId ||
-    !params.sessionKey ||
-    !params.sessionId ||
-    !params.agentId ||
-    caller?.sessionKey !== params.sessionKey ||
-    caller.agentId !== params.agentId ||
-    context?.sessionKey !== params.sessionKey ||
-    context.sessionId !== params.sessionId ||
-    context.agentId !== params.agentId ||
-    !authority ||
-    authority.operationalRunInstance.runId !== params.runId
-  ) {
+export function bindCronManagementGrant(runId: string | undefined, config?: OpenClawConfig) {
+  if (!isCronModelManagementAllowed(config)) {
     return undefined;
   }
-  const runId = params.runId;
-  const isCurrent = () => {
-    try {
-      return (
-        scope.active &&
-        !scope.signal.aborted &&
-        scope.isCurrent?.() === true &&
-        owner.isCurrent() &&
-        !caller.approvalSignals?.some((signal) => signal.aborted) &&
-        caller.approvalAuthorityCheck?.() !== false &&
-        getAgentRunContext(runId) === context &&
-        validateAgentRunDelegatedAuthority(authority)
-      );
-    } catch {
-      return false;
-    }
-  };
-  return {
-    isCurrent,
-    senderId: owner.senderId,
-    channel: owner.channel,
-    accountId: owner.accountId,
-    assertCurrent: () => {
-      if (!isCurrent()) {
-        throw new Error("Requester owner identity is no longer active for this continuation");
-      }
-    },
-  };
-}
-
-/** Bind at tool construction, never rediscover authority from model arguments or routes. */
-export function bindCronManagementGrant(runId: string | undefined) {
   const scope = activeCronCreatorAuthority.getStore();
   const authority = getGatewayToolCallerIdentity()?.approvalAuthority;
   if (
@@ -238,8 +192,6 @@ export function bindCronManagementGrant(runId: string | undefined) {
     !scope.active ||
     scope.signal.aborted ||
     scope.isCurrent?.() === false ||
-    (scope.managementEntitlement.source === "channel-owner" &&
-      !scope.managementEntitlement.isCurrent()) ||
     scope.runId !== runId ||
     !authority ||
     authority.operationalRunInstance.runId !== runId ||
@@ -248,13 +200,18 @@ export function bindCronManagementGrant(runId: string | undefined) {
     return undefined;
   }
   const managementOnly = scope.callerOrigin.kind === "unknown" && !scope.callerScopedCreation;
+  const allowsMethod = (method: string) =>
+    !managementOnly ||
+    CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method) ||
+    (Boolean(scope.personalProfileId) && (method === "cron.plan" || method === "cron.add"));
   return {
     managementOnly,
+    allowsMethod,
     mint: (method: string, signal?: AbortSignal) => {
       if (!CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method)) {
-        if (managementOnly) {
+        if (!allowsMethod(method)) {
           throw new Error(
-            "This management-only turn can only list, get, update, run, or remove automations. Use the Automations page for other actions.",
+            "This management-only turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
           );
         }
         return undefined;
@@ -264,16 +221,12 @@ export function bindCronManagementGrant(runId: string | undefined) {
   };
 }
 
-/** Retains authenticated provenance before late CLI admission without execution authority. */
 export function captureCronRequesterGrantIssuer(runId: string | undefined) {
+  const creatorProfileId = requesterCreatorProfileId(
+    getGatewayToolCallerIdentity()?.requesterOrigin,
+  );
   const scope = activeCronCreatorAuthority.getStore();
-  if (
-    !scope ||
-    (scope.callerOrigin.kind !== "local" &&
-      !hasCronChannelRequester(scope) &&
-      !scope.callerScopedCreation) ||
-    scope.runId !== runId
-  ) {
+  if (!scope || !hasCronAuthenticatedRequester(scope) || scope.runId !== runId) {
     return undefined;
   }
   return (
@@ -292,11 +245,11 @@ export function captureCronRequesterGrantIssuer(runId: string | undefined) {
       undefined,
       "requester",
       isCurrent,
+      creatorProfileId,
     );
   };
 }
 
-/** Captures authenticated requester facts independently of full tool-surface materialization. */
 export function bindCronRequesterGrant(runId: string | undefined) {
   const issue = captureCronRequesterGrantIssuer(runId);
   const authority = getGatewayToolCallerIdentity()?.approvalAuthority;
@@ -311,7 +264,7 @@ export function bindCronRequesterGrant(runId: string | undefined) {
 export function isFreshChannelCronAuthorityTurn(params: {
   messageProvider?: string;
   senderId?: string;
-  isHeartbeat: boolean;
+  scheduledAutomation?: boolean;
   isRoomEvent: boolean;
   inputProvenance?: unknown;
   spawnedBy?: string;
@@ -320,14 +273,13 @@ export function isFreshChannelCronAuthorityTurn(params: {
   return (
     Boolean(params.messageProvider) &&
     Boolean(normalizeOptionalString(params.senderId)) &&
-    !params.isHeartbeat &&
+    !params.scheduledAutomation &&
     !params.isRoomEvent &&
     params.inputProvenance === undefined &&
     params.spawnedBy === undefined &&
     params.suppressNextUserMessagePersistence !== true
   );
 }
-/** Owns one explicitly transported creator-authority capability until run settlement. */
 export function runWithCronCreatorAuthorityCapability<T>(
   scope: CronCreatorAuthorityCapability,
   run: () => T,
@@ -356,49 +308,6 @@ export function runWithCronCreatorAuthorityCapability<T>(
   }
 }
 
-/** Combines an admitted capability with a late exact-thread tool-surface resolver. */
-function bindCronCreatorAuthorityResolver(params: {
-  capability: CronCreatorAuthorityCapability | undefined;
-  runId: string | undefined;
-  resolve: CronCreatorAuthorityMaterializer;
-}): CronCreatorAuthorityResolver | undefined {
-  const normalizedRunId = params.runId?.trim();
-  const authority = params.capability;
-  if (
-    !normalizedRunId ||
-    authority?.active !== true ||
-    authority.runId !== normalizedRunId ||
-    (authority.managementEntitlement && authority.callerOrigin.kind === "unknown")
-  ) {
-    return undefined;
-  }
-  return async (options) => {
-    // Tool callbacks can run after construction; retain the exact scope object
-    // and let its owner revoke it when the admitted run settles.
-    const operationSignal = options?.signal;
-    authority.signal.throwIfAborted();
-    operationSignal?.throwIfAborted();
-    if (authority.isCurrent?.() === false) {
-      throw new Error("Automation caller authority is no longer active.");
-    }
-    const signal = operationSignal
-      ? AbortSignal.any([authority.signal, operationSignal])
-      : authority.signal;
-    const snapshot = await params.resolve({ signal });
-    authority.signal.throwIfAborted();
-    operationSignal?.throwIfAborted();
-    if (!authority.active) {
-      authority.signal.throwIfAborted();
-    }
-    return Object.freeze({
-      tools: snapshot.tools,
-      provenance: snapshot.provenance,
-      grant: mintCronCreatorAuthorityGrant(authority, operationSignal, snapshot.runtimeAuthority),
-    });
-  };
-}
-
-/** Installs an explicitly transported capability only for synchronous tool construction. */
 export function runWithCronCreatorAuthorityCapabilityResolver<T>(params: {
   capability: CronCreatorAuthorityCapability | undefined;
   runId: string | undefined;
@@ -418,7 +327,6 @@ export function runWithCronCreatorAuthorityCapabilityResolver<T>(params: {
   );
 }
 
-/** Carries a bundled-Codex resolver through synchronous core tool construction. */
 export function runWithCronCreatorAuthorityResolver<T>(params: {
   runId: string;
   resolve: CronCreatorAuthorityMaterializer;
@@ -430,24 +338,61 @@ export function runWithCronCreatorAuthorityResolver<T>(params: {
   );
 }
 
-/** Binds the resolver to the exact active run and revokes retained callbacks at settlement. */
 export function bindActiveCronCreatorAuthorityResolver(
   runId: string | undefined,
 ): CronCreatorAuthorityResolver | undefined {
   const authority = activeCronCreatorAuthority.getStore();
   const resolver = activeCronCreatorAuthorityResolver.getStore();
   const normalizedRunId = runId?.trim();
-  if (!normalizedRunId || resolver?.runId !== normalizedRunId) {
+  if (
+    !normalizedRunId ||
+    resolver?.runId !== normalizedRunId ||
+    authority?.active !== true ||
+    authority.runId !== normalizedRunId ||
+    authority.personalEditsOnly ||
+    ((authority.managementEntitlement ||
+      (authority.personalProfileId && !authority.callerScopedCreation)) &&
+      authority.callerOrigin.kind === "unknown")
+  ) {
     return undefined;
   }
-  return bindCronCreatorAuthorityResolver({
-    capability: authority,
-    runId: normalizedRunId,
-    resolve: resolver.resolve,
-  });
+  const resolve = resolver.resolve;
+  const creatorProfileId = requesterCreatorProfileId(
+    getGatewayToolCallerIdentity()?.requesterOrigin,
+  );
+  return async (options) => {
+    const operationSignal = options?.signal;
+    authority.signal.throwIfAborted();
+    operationSignal?.throwIfAborted();
+    if (authority.isCurrent?.() === false) {
+      throw new Error("This agent run is no longer active. Start a new turn to retry.");
+    }
+    const signal = operationSignal
+      ? AbortSignal.any([authority.signal, operationSignal])
+      : authority.signal;
+    const snapshot = await resolve({ signal });
+    authority.signal.throwIfAborted();
+    operationSignal?.throwIfAborted();
+    if (!authority.active) {
+      authority.signal.throwIfAborted();
+    }
+    return Object.freeze({
+      tools: snapshot.tools,
+      provenance: snapshot.provenance,
+      grant: mintCronCreatorAuthorityGrant(
+        authority,
+        operationSignal,
+        snapshot.runtimeAuthority,
+        undefined,
+        "runtime",
+        undefined,
+        creatorProfileId,
+      ),
+      ...(snapshot.runtimeAuthority ? { holdsRuntimeAuthority: true as const } : {}),
+    });
+  };
 }
 
-/** Retains the exact admitted owner turn only while its run scope remains live. */
 export function bindActiveOperatorTurnAuthority(runId: string | undefined):
   | {
       source: "channel-owner" | "local";
@@ -468,9 +413,13 @@ export function bindActiveOperatorTurnAuthority(runId: string | undefined):
     source: authority.callerOrigin.kind === "local" ? "local" : "channel-owner",
     assertActive: () => {
       authority.signal.throwIfAborted();
-      if (!authority.active || authority.runId !== normalizedRunId) {
+      if (
+        !authority.active ||
+        authority.runId !== normalizedRunId ||
+        authority.isCurrent?.() === false
+      ) {
         authority.signal.throwIfAborted();
-        throw new Error("operator turn authority is no longer active");
+        throw new Error("The message turn has ended. Start a new turn to retry.");
       }
     },
   };

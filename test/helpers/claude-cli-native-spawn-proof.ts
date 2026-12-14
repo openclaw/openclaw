@@ -5,7 +5,13 @@ import { hasErrnoCode } from "../../src/infra/errno.js";
 import { runUtf8CommandWithTimeout } from "../../src/process/exec.js";
 import { createOpenClawTestInstance } from "./openclaw-test-instance.js";
 
-export type ClaudeCliSpawnProofKind = "native" | "node-leading" | "npm-shim";
+const CLAUDE_CLI_FIXTURE_VERSION = "2.1.299";
+
+type ClaudeCliSpawnProofKind = "native" | "node-leading" | "npm-shim";
+
+export type ClaudeCliSpawnProofLaunch =
+  | { kind: "native"; launcher: string }
+  | { kind: Exclude<ClaudeCliSpawnProofKind, "native"> };
 
 export type ClaudeCliSpawnProof = {
   kind: ClaudeCliSpawnProofKind;
@@ -18,8 +24,6 @@ export type ClaudeCliSpawnProof = {
   launches: unknown[];
 };
 
-// A controlled external CLI speaks the same initialize/user/result protocol as
-// the Anthropic transport fixtures. No provider request or real credential is used.
 const CLAUDE_CLI = String.raw`
 const fs = require("node:fs");
 const { createInterface } = require("node:readline");
@@ -30,7 +34,7 @@ fs.appendFileSync(process.env.CLAUDE_SPAWN_PROOF_LOG, JSON.stringify({
   phase, platform: process.platform, pid: process.pid, executable: process.execPath,
   entrypoint: process.argv[1], execArgv: process.execArgv,
 }) + "\n");
-if (phase === "version") { console.log("2.1.205 (Claude Code)"); process.exit(0); }
+if (phase === "version") { console.log("${CLAUDE_CLI_FIXTURE_VERSION} (Claude Code)"); process.exit(0); }
 if (phase === "auth") {
   console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "fixture@example.test" }));
   process.exit(0);
@@ -131,7 +135,6 @@ const PROCESS_ENV: Record<string, true> = {
   PROGRAMW6432: true,
   ALLUSERSPROFILE: true,
   CI: true,
-  // The shared state fixture replaces these; extraEnv must not erase its replacements.
   HOME: true,
   USERPROFILE: true,
   HOMEDRIVE: true,
@@ -143,10 +146,37 @@ const PROCESS_ENV: Record<string, true> = {
   PI_CODING_AGENT_DIR: true,
 };
 
-/** Run the ordinary shipped agent command, not the auth-binding/isolated-exec path. */
+const NATIVE_LAUNCHER_COMPILE_TIMEOUT_MS = 120_000;
+
+export async function compileClaudeCliNativeLauncher(outputDir: string): Promise<string> {
+  const windowsRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
+  if (!windowsRoot) {
+    throw new Error("Native Windows fixture requires SystemRoot");
+  }
+  const compiler = path.join(windowsRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+  const source = path.join(outputDir, "ClaudeFixture.cs");
+  const launcher = path.join(outputDir, "claude.exe");
+  await fs.writeFile(source, NATIVE_LAUNCHER);
+  const compiled = await runUtf8CommandWithTimeout(
+    [compiler, "/nologo", "/target:exe", `/out:${launcher}`, source],
+    { timeoutMs: NATIVE_LAUNCHER_COMPILE_TIMEOUT_MS, killProcessTree: true },
+  );
+  if (compiled.termination !== "exit" || compiled.code !== 0) {
+    throw new Error(
+      [
+        `Native fixture compilation failed: termination=${compiled.termination} code=${compiled.code} signal=${compiled.signal} timeoutMs=${NATIVE_LAUNCHER_COMPILE_TIMEOUT_MS}`,
+        `stdout: ${compiled.stdout}`,
+        `stderr: ${compiled.stderr}`,
+      ].join("\n"),
+    );
+  }
+  return launcher;
+}
+
 export async function runClaudeCliNativeSpawnProof(
-  kind: ClaudeCliSpawnProofKind,
+  launch: ClaudeCliSpawnProofLaunch,
 ): Promise<ClaudeCliSpawnProof> {
+  const { kind } = launch;
   const env: Record<string, string | undefined> = Object.fromEntries(
     Object.keys(process.env)
       .filter((key) => !Object.hasOwn(PROCESS_ENV, key.toUpperCase()))
@@ -154,7 +184,6 @@ export async function runClaudeCliNativeSpawnProof(
   );
   const instance = await createOpenClawTestInstance({
     name: `claude-cli-spawn-${kind}`,
-    entrypoint: ["scripts/run-node.mjs"],
     env: {
       ...env,
       OPENCLAW_SKIP_PROVIDERS: undefined,
@@ -179,7 +208,7 @@ export async function runClaudeCliNativeSpawnProof(
       path.join(packageDir, "package.json"),
       JSON.stringify({
         name: "@anthropic-ai/claude-code",
-        version: "2.1.205",
+        version: CLAUDE_CLI_FIXTURE_VERSION,
         bin: { claude: "cli.js" },
       }),
     );
@@ -202,29 +231,8 @@ export async function runClaudeCliNativeSpawnProof(
     instance.env.APPDATA = instance.state.path("appdata");
     instance.env.LOCALAPPDATA = instance.state.path("local-appdata");
     const command = "claude";
-    if (kind === "native") {
-      const windowsRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
-      if (!windowsRoot) {
-        throw new Error("Native Windows fixture requires SystemRoot");
-      }
-      const compiler = path.join(
-        windowsRoot,
-        "Microsoft.NET",
-        "Framework64",
-        "v4.0.30319",
-        "csc.exe",
-      );
-      const source = instance.state.path("ClaudeFixture.cs");
-      await fs.writeFile(source, NATIVE_LAUNCHER);
-      const compiled = await runUtf8CommandWithTimeout(
-        [compiler, "/nologo", "/target:exe", `/out:${path.join(prefix, "claude.exe")}`, source],
-        { baseEnv: instance.env, timeoutMs: 30_000, killProcessTree: true },
-      );
-      if (compiled.code !== 0) {
-        throw new Error(
-          `Native fixture compilation failed: ${compiled.stdout}\n${compiled.stderr}`,
-        );
-      }
+    if (launch.kind === "native") {
+      await fs.copyFile(launch.launcher, path.join(prefix, "claude.exe"));
     }
     await instance.state.writeConfig({
       plugins: { entries: { anthropic: { enabled: true } } },
@@ -236,13 +244,6 @@ export async function runClaudeCliNativeSpawnProof(
         },
       },
     });
-    const prepared = await instance.cli(["--version"], {
-      timeoutMs: 240_000,
-      execPath: process.execPath,
-    });
-    if (prepared.code !== 0) {
-      throw new Error(`CLI preparation failed: ${JSON.stringify(prepared)}`);
-    }
     const result = await instance.cli(
       [
         "agent",

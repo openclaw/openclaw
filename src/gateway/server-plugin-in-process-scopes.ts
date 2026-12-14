@@ -1,29 +1,53 @@
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { readPersonalCronGrant } from "../agents/cron-creator-authority-context.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
-import { projectOperatorScopesForMethod } from "./method-scopes.js";
+import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
+import { readParticipantPublicationAuthority } from "./github-publication-participation.js";
+import { isInProcessSessionRun } from "./in-process-session-run.js";
+import { projectOperatorScopesForMethod, resolveAgentRuntimeCronScope } from "./method-scopes.js";
 import {
   ADMIN_SCOPE,
+  CRON_SCOPE,
   READ_SCOPE,
   SESSION_READ_SCOPE,
   SESSION_WRITE_SCOPE,
   WRITE_SCOPE,
   isOperatorScope,
 } from "./operator-scopes.js";
+import type { DispatchGatewayMethodInProcessOptions } from "./server-plugin-in-process-dispatch.types.js";
 
-export function resolveInProcessGatewaySyntheticScopes(params: {
+export function resolveInProcessSyntheticScopes({
+  method,
+  params,
+  operatorScopes,
+  operatorAuthority,
+  options,
+  registeredScope,
+  allowOwnSessionScope,
+  clientScopes,
+  agentRuntimeIdentity,
+}: {
   method: string;
-  requestParams: unknown;
-  syntheticScopes?: string[];
-  syntheticScopeMode?: "minimum" | "exact";
+  params: unknown;
   operatorScopes?: readonly string[];
-  scopedClientScopes?: readonly string[];
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+  options?: DispatchGatewayMethodInProcessOptions;
   registeredScope?: string;
-}): string[] | undefined {
-  const { operatorScopes, syntheticScopeMode } = params;
+  allowOwnSessionScope?: boolean;
+  clientScopes?: string[];
+  agentRuntimeIdentity?: AgentRuntimeIdentity;
+}) {
+  const syntheticScopeMode = options?.syntheticScopeMode;
+  const cronScope = agentRuntimeIdentity && resolveAgentRuntimeCronScope(method);
+  const cronScopes = cronScope
+    ? ((method === "cron.add" || method === "cron.update" ? operatorScopes : undefined) ?? [
+        cronScope,
+      ])
+    : undefined;
   const requestedSyntheticScopes = (
-    params.syntheticScopes ??
-    (syntheticScopeMode === "exact"
-      ? (operatorScopes ?? params.scopedClientScopes)
-      : undefined) ?? [WRITE_SCOPE]
+    (syntheticScopeMode === "minimum" ? cronScopes : undefined) ??
+    options?.syntheticScopes ??
+    (syntheticScopeMode === "exact" ? (operatorScopes ?? clientScopes) : undefined) ?? [WRITE_SCOPE]
   ).map((requested) => {
     const broad =
       requested === SESSION_READ_SCOPE
@@ -38,8 +62,19 @@ export function resolveInProcessGatewaySyntheticScopes(params: {
       ? broad
       : requested;
   });
-  // Narrow by authority, not literal membership: write also authorizes reads
-  // and Talk, including tools called by a synthetic continuation.
+  const participantPublication = readParticipantPublicationAuthority(method, params);
+  const participantChild = isInProcessSessionRun(method, params)
+    ? operatorAuthority?.participationCeiling
+    : undefined;
+  const participantLaunch = Boolean(participantChild || participantPublication);
+  const parent =
+    participantChild && readPersonalCronGrant(agentRuntimeIdentity?.operationalRunInstance.runId);
+  const participantScopes =
+    parent?.callerScopedCreation &&
+    parent.profileId === participantChild?.profileId &&
+    !participantChild.personalAutomationEdits
+      ? [READ_SCOPE, CRON_SCOPE]
+      : [READ_SCOPE];
   const syntheticScopes = operatorScopes
     ? syntheticScopeMode === "exact"
       ? requestedSyntheticScopes.filter((requestedScope) =>
@@ -50,17 +85,26 @@ export function resolveInProcessGatewaySyntheticScopes(params: {
           }),
         )
       : projectOperatorScopesForMethod({
-          method: params.method,
-          requestParams: params.requestParams,
-          requestedScopes: requestedSyntheticScopes,
+          method,
+          requestParams: params,
+          requestedScopes: participantLaunch ? participantScopes : requestedSyntheticScopes,
           allowedScopes: operatorScopes,
-          ...(isOperatorScope(params.registeredScope)
-            ? { requiredScope: params.registeredScope }
+          ...(allowOwnSessionScope ||
+          isInProcessSessionRun(method, params) ||
+          participantPublication
+            ? {
+                sessionScope: participantLaunch ? SESSION_READ_SCOPE : SESSION_WRITE_SCOPE,
+              }
             : {}),
+          ...(participantLaunch
+            ? { requiredScope: READ_SCOPE }
+            : isOperatorScope(registeredScope)
+              ? { requiredScope: registeredScope }
+              : {}),
         })
     : syntheticScopeMode === "exact"
       ? requestedSyntheticScopes
-      : params.syntheticScopes;
+      : options?.syntheticScopes;
   if (
     syntheticScopeMode !== "exact" &&
     operatorScopes?.includes(ADMIN_SCOPE) &&

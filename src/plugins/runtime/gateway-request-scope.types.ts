@@ -8,17 +8,40 @@ import type { DeclaredProviderOwnerIndex } from "../provider-owner-index.js";
 import type { PluginRegistry } from "../registry-types.js";
 import type { OpenClawPluginNodeWorkspace } from "../types.node-host.js";
 
+export type GatewayRequestAuthorityV1 = Readonly<{
+  scopes: readonly string[];
+  clientIp?: string;
+  attributionProfileId?: string;
+  personProfileId?: string;
+  requiredGrantPluginId?: string;
+  assertCurrent(requiredGrantPluginId?: string): void;
+  revalidate(requiredGrantPluginId?: string): Promise<void>;
+}>;
+
 export type PluginRuntimeGatewayRequestScope = {
-  /** Recheck the admitted HTTP device or cookie grant before effects/disclosure; rejection sends HTTP 401 and throws. */
+  sessionSendCompletionOwner?: {
+    pluginId: string;
+    requesterSessionKey: unknown;
+    childSessionKey: unknown;
+  };
+  readRequestAuthority?: (
+    client: PluginRuntimeGatewayRequestScope["client"],
+  ) => GatewayRequestAuthorityV1 | undefined;
+  parentHttpRequestAuthority?: () => GatewayRequestAuthorityV1 | undefined;
+  canUseInteractiveStateReadCapacity?: () => boolean;
+  sessionResourceForFork?: Pick<
+    import("../../gateway/session-access-authority.js").GatewaySessionAccessAuthority,
+    "target" | "retainSession"
+  >;
+  assertSystemOwnerCurrent?: () => void;
   revalidate?: () => Promise<void>;
-  /** Exact placement owner captured before the local harness begins. */
+  trackWork?: <T>(work: Promise<T>) => Promise<T>;
   assertNodeExecutionCurrent?: (request: {
     runId: string;
     agentId: string;
     nodeId: string;
     workspace: OpenClawPluginNodeWorkspace;
   }) => void;
-  /** In-process admitted owner only; never projected into RPC parameters. */
   invokeWithSessionNodeAuthority?: <T>(
     request: {
       pluginId: string;
@@ -29,7 +52,6 @@ export type PluginRuntimeGatewayRequestScope = {
     },
     invoke: (assertCurrent: () => void, signal: AbortSignal) => Promise<T>,
   ) => Promise<T | undefined>;
-  /** Closure-bound admitted owner used to validate placement grant bindings. */
   nodePlacementGrantAuthority?: {
     agentId: string;
     sessionKey: string;
@@ -44,7 +66,6 @@ export type PluginRuntimeGatewayRequestScope = {
   context?: GatewayRequestContext;
   resolveGatewayContext?: GatewayContextResolver;
   client?: GatewayRequestOptions["client"];
-  /** Original request-owned cancellation and live transport authority, never wire data. */
   signal?: GatewayRequestOptions["signal"];
   hasCurrentClientAuthority?: GatewayRequestOptions["hasCurrentClientAuthority"];
   isWebchatConnect: GatewayRequestOptions["isWebchatConnect"];

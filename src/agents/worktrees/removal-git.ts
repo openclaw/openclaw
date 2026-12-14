@@ -2,31 +2,151 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { isMissingPathError } from "../../infra/errors.js";
-import { normalizeGitPathForFilesystem } from "../../infra/git-exec.js";
+import { withContentGitSlot } from "../../infra/git-content-budget.js";
+import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerUrl,
+} from "../../infra/runtime-worker-url.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { runCommandWithTimeout } from "../../process/exec-runner.js";
+import { runOutsideCommandProcessScope } from "../../process/exec-spawn.js";
+import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import type { WorktreeGitPolicy } from "./checkout-git-config.js";
-import { commandError, listGitWorktrees, requireGit, runGit } from "./git.js";
-import { canonicalPathKey } from "./orphan-paths.js";
+import {
+  commandError,
+  listGitWorktrees,
+  requireGit,
+  requireGitPath,
+  resolveGitMetadataPath,
+  runGit,
+  WORKTREE_CHECKOUT_TIMEOUT_MS,
+} from "./git.js";
+import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
+import { WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 type GitOptions = Parameters<typeof runGit>[2];
+const log = createSubsystemLogger("agents/worktrees");
+let checkoutDeletion = Promise.resolve();
+const deletingCheckouts = new Set<string>();
+
+export function isRetiredCheckoutDeletionPending(directory: string): boolean {
+  return deletingCheckouts.has(path.resolve(directory));
+}
+
+export async function deleteRetiredCheckout(
+  directory: string,
+  onMarkerRemoved?: () => void,
+): Promise<void> {
+  const retired = path.resolve(directory);
+  deletingCheckouts.add(retired);
+  try {
+    await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
+    onMarkerRemoved?.();
+    const argv = [
+      process.execPath,
+      ...resolveRuntimeWorkerArgv(
+        resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
+      ),
+      retired,
+    ];
+    let complete = false;
+    let firstPass = true;
+    while (!complete) {
+      const pass = checkoutDeletion.then(async () => {
+        const args = firstPass ? argv : [...argv, "resume"];
+        firstPass = false;
+        const deleted = await runOutsideCommandProcessScope(() =>
+          withChildProcessOperation("worktree.cleanup", () =>
+            runCommandWithTimeout(
+              process.platform === "win32" ? args : ["nice", "-n", "10", ...args],
+              { timeoutMs: 30 * 60_000, killProcessTree: true },
+            ),
+          ),
+        );
+        if (deleted.termination !== "exit" || (deleted.code !== 0 && deleted.code !== 75)) {
+          throw new Error(deleted.stderr || "Retired checkout deletion did not complete");
+        }
+        if (deleted.code === 75) {
+          await pause(30_000);
+        }
+        return deleted.code === 0;
+      });
+      checkoutDeletion = pass.then(
+        () => {},
+        () => {},
+      );
+      complete = await pass;
+    }
+  } finally {
+    deletingCheckouts.delete(retired);
+  }
+}
+
+function missingPathOrThrow(error: unknown): undefined {
+  if (!isMissingPathError(error)) {
+    throw error;
+  }
+  return undefined;
+}
 
 export async function requireManagedWorktreeHead(
   record: ManagedWorktreeRecord,
   options: GitOptions,
 ): Promise<string> {
-  const branch = await runGit(record.path, ["symbolic-ref", "--quiet", "HEAD"], options);
-  if (branch.code !== 0 || branch.stdout.trim() !== `refs/heads/${record.branch}`) {
-    throw new Error(
-      `Worktree HEAD no longer owns ${record.branch}; checkout and branch preserved.`,
+  const branchRef = `refs/heads/${record.branch}`;
+  const symbolic = await runGit(record.path, ["symbolic-ref", "--quiet", "HEAD"], options);
+  if (symbolic.code !== 0 && symbolic.code !== 1) {
+    throw commandError("git symbolic-ref --quiet HEAD", symbolic);
+  }
+  const head = await requireGit(record.path, ["rev-parse", "--verify", "HEAD^{commit}"], options);
+  if (symbolic.code === 0 && symbolic.stdout.trim() === branchRef) {
+    return head;
+  }
+  const entry = (
+    await requireGit(
+      record.repoRoot,
+      ["for-each-ref", "--format=%(refname)%09%(worktreepath)", branchRef],
+      options,
+    )
+  )
+    .split("\n")
+    .map((line) => line.split("\t"))
+    .find(([ref]) => ref === branchRef);
+  if (entry === undefined) {
+    const probe = await runGit(record.repoRoot, ["update-ref", "--stdin"], {
+      ...options,
+      input: `start\ncreate ${branchRef} ${head}\nprepare\nabort\n`,
+    });
+    if (probe.code !== 0) {
+      throw new WorktreeBranchMovedError(
+        `${record.branch} cannot be re-created next to an existing branch; checkout preserved.`,
+      );
+    }
+    return head;
+  }
+  const occupied = entry[1];
+  const diverged =
+    (await requireGit(
+      record.repoRoot,
+      ["for-each-ref", `--no-merged=${head}`, "--format=%(refname)", branchRef],
+      options,
+    )) === branchRef;
+  if (occupied || diverged) {
+    throw new WorktreeBranchMovedError(
+      occupied
+        ? `${record.branch} is checked out at ${occupied}; checkout and branch preserved.`
+        : `${record.branch} has commits the checkout HEAD lacks; checkout and branch preserved.`,
     );
   }
-  return await requireGit(record.path, ["rev-parse", "--verify", "HEAD^{commit}"], options);
+  return head;
 }
 
-/** Keep native branch deletion's ancestry and checked-out-elsewhere checks. */
 export async function prepareSnapshotBranchDeletion(
   record: ManagedWorktreeRecord,
   snapshotRef: string,
@@ -44,9 +164,6 @@ export async function prepareSnapshotBranchDeletion(
   const source = merges.code === 0 ? merges.stdout.split("\n")[0]! : snapshotRef;
   await requireGit(record.repoRoot, ["check-ref-format", source], options);
   const remote = `openclaw-removal-${randomUUID()}`;
-  // branch.merge is multi-valued; appending an upstream cannot replace it.
-  // A command-local fetch mapping resolves its first value to our snapshot.
-  // No fetch or config write occurs, and args[0] stays "branch" for ref admission.
   const config = [
     `branch.${record.branch}.remote=${remote}`,
     `remote.${remote}.fetch=+${source}:${snapshotRef}`,
@@ -56,7 +173,6 @@ export async function prepareSnapshotBranchDeletion(
     ...options,
     env: {
       ...options?.env,
-      // Replace inherited parameters: they must not undo hooks/fsmonitor policy.
       GIT_CONFIG_PARAMETERS: config.map((value) => `'${value.replaceAll("'", "'\\''")}'`).join(" "),
     },
   };
@@ -71,7 +187,71 @@ export async function prepareSnapshotBranchDeletion(
   return deletionOptions;
 }
 
-/** Explicit detached retirement never grants ownership of another symbolic branch. */
+export async function removeManagedCheckout(
+  record: ManagedWorktreeRecord,
+  git: WorktreeGitPolicy,
+  requireLossless: boolean | undefined,
+  budget: "bounded" | "recovery",
+  assertCurrent?: () => void,
+  queueSignal?: AbortSignal,
+): Promise<void> {
+  await withContentGitSlot(
+    () =>
+      runOutsideCommandProcessScope(async () => {
+        const options = {
+          beforeRun: assertCurrent,
+          killProcessTree: true,
+          lowerPriority: true,
+          ...(budget === "recovery"
+            ? { waitForExit: true }
+            : { timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS }),
+        };
+        const remove = async () => {
+          const result = await git.run(
+            record.repoRoot,
+            ["worktree", "remove", ...(requireLossless ? [] : ["--force"]), "--", record.path],
+            options,
+          );
+          if (result.termination !== "exit" || result.code !== 0) {
+            throw commandError("git worktree remove", result);
+          }
+        };
+        if (requireLossless || budget === "recovery") {
+          return await remove();
+        }
+        const link = await fs.readFile(path.join(record.path, ".git"));
+        const retired = path.join(path.dirname(record.path), retiredCheckoutName(record.id));
+        let renamed = false;
+        let stub = false;
+        try {
+          assertCurrent?.();
+          await fs.rename(record.path, retired);
+          renamed = true;
+          await fs.mkdir(record.path);
+          stub = true;
+          await fs.writeFile(path.join(record.path, ".git"), link, { flag: "wx" });
+          await remove();
+        } catch (error) {
+          if (renamed) {
+            if (stub) {
+              await fs.unlink(path.join(record.path, ".git")).catch(missingPathOrThrow);
+              await fs.rmdir(record.path).catch(missingPathOrThrow);
+            }
+            await fs.rename(retired, record.path);
+          }
+          throw error;
+        }
+        await new Promise<void>((resolve) => {
+          void deleteRetiredCheckout(retired, resolve).catch((error: unknown) => {
+            log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`);
+            resolve();
+          });
+        });
+      }),
+    queueSignal,
+  );
+}
+
 export async function requireExactManagedWorktreeHead(
   record: ManagedWorktreeRecord,
   expected: ExactStateRetirement,
@@ -109,11 +289,11 @@ export function assertExactStateOwner(
   }
 }
 
-/** Hold Git's own file-ref/index exclusion points through verification and deletion. */
 export async function withExactStateGitLocks<T>(
   record: ManagedWorktreeRecord,
   assertCurrent: () => void,
   run: () => Promise<T>,
+  additionalRefs: readonly string[] = [],
 ): Promise<T> {
   const options = { beforeRun: assertCurrent, killProcessTree: true };
   const storage = await runGit(
@@ -126,16 +306,8 @@ export async function withExactStateGitLocks<T>(
   }
   const held: { path: string; handle: FileHandle; dev: number; ino: number }[] = [];
   try {
-    for (const name of ["index", "HEAD", `refs/heads/${record.branch}`]) {
-      const target =
-        path.resolve(
-          record.path,
-          normalizeGitPathForFilesystem(
-            await requireGit(record.path, ["rev-parse", "--git-path", name], options),
-          ),
-        ) + ".lock";
-      // Packed branches can have no loose-ref parent yet. Git still locks this
-      // exact loose-ref path before updating or deleting a packed branch.
+    for (const name of ["index", "HEAD", `refs/heads/${record.branch}`, ...additionalRefs]) {
+      const target = (await resolveGitMetadataPath(record.path, name, options)) + ".lock";
       assertCurrent();
       await fs.mkdir(path.dirname(target), { recursive: true });
       assertCurrent();
@@ -148,14 +320,7 @@ export async function withExactStateGitLocks<T>(
   } finally {
     for (const lock of held.toReversed()) {
       await lock.handle.close();
-      const current = await fs.lstat(lock.path).catch((error: unknown) => {
-        if (isMissingPathError(error)) {
-          return undefined;
-        }
-        throw error;
-      });
-      // Native checkout deletion may have removed its own administrative files.
-      // Never unlink a lock whose incarnation has been replaced by another writer.
+      const current = await fs.lstat(lock.path).catch(missingPathOrThrow);
       if (current?.dev === lock.dev && current.ino === lock.ino) {
         await fs.unlink(lock.path);
       }
@@ -163,7 +328,6 @@ export async function withExactStateGitLocks<T>(
   }
 }
 
-/** Archive the original inode tree: Git locks cannot revoke pre-existing workfile writers. */
 export async function retireExactWorktree<T>(params: {
   record: ManagedWorktreeRecord;
   retirementName: string;
@@ -181,12 +345,7 @@ export async function retireExactWorktree<T>(params: {
   if (!source.isDirectory()) {
     throw new Error("Exact-state source is no longer a directory; source preserved");
   }
-  const occupied = await fs.lstat(destination).catch((error: unknown) => {
-    if (isMissingPathError(error)) {
-      return undefined;
-    }
-    throw error;
-  });
+  const occupied = await fs.lstat(destination).catch(missingPathOrThrow);
   if (occupied) {
     throw new Error("Exact-state retirement destination is occupied; source preserved");
   }
@@ -208,29 +367,21 @@ export async function retireExactWorktree<T>(params: {
       await params.verify(quarantined);
       params.signal?.throwIfAborted();
       params.assertCurrent();
-      // A process can still hold a cwd, directory handle, hard link or writable
-      // descriptor into this tree. Do not delete it. Native recovery retains the
-      // original checkout alongside the immutable snapshot for the retention period.
       retired = true;
       return await params.finalize(destination);
     });
   } catch (error) {
     if (!retired) {
       try {
-        // Caller cancellation cannot abandon a complete source at a temporary name.
-        // Allocation ownership, not the revoked caller, owns this joined rollback.
-        await requireGit(record.repoRoot, ["worktree", "move", "--", destination, record.path], {
-          beforeRun: params.assertRollbackCurrent,
-          killProcessTree: true,
-        });
-        await requireGit(
-          record.repoRoot,
+        for (const args of [
+          ["worktree", "move", "--", destination, record.path],
           ["update-ref", "-d", `refs/openclaw/removals/${record.id}`, params.snapshot],
-          {
+        ]) {
+          await requireGit(record.repoRoot, args, {
             beforeRun: params.assertRollbackCurrent,
             killProcessTree: true,
-          },
-        );
+          });
+        }
       } catch (rollbackError) {
         throw new AggregateError(
           [error, rollbackError],
@@ -243,7 +394,6 @@ export async function retireExactWorktree<T>(params: {
   }
 }
 
-/** Synchronous admission/finalization fence after asynchronous native checks. */
 export function assertExactStateSourceIdentity(
   target: string,
   metadata: Pick<ExactStateSnapshot, "sourceIdentity">,
@@ -265,12 +415,7 @@ export async function requireExactWorktreeRepository(
 ) {
   const commonAt = async (cwd: string) =>
     await canonicalPathKey(
-      path.resolve(
-        cwd,
-        normalizeGitPathForFilesystem(
-          await requireGit(cwd, ["rev-parse", "--git-common-dir"], options),
-        ),
-      ),
+      path.resolve(cwd, await requireGitPath(cwd, ["rev-parse", "--git-common-dir"], options)),
     );
   if ((await commonAt(sourcePath)) !== (await commonAt(record.repoRoot))) {
     throw new Error("Retained exact-state repository changed; source preserved");
@@ -282,18 +427,8 @@ export async function hasExactWorktreeIndex(
   metadata: ExactStateSnapshot,
   options: GitOptions,
 ): Promise<boolean> {
-  const index = path.resolve(
-    sourcePath,
-    normalizeGitPathForFilesystem(
-      await requireGit(sourcePath, ["rev-parse", "--git-path", "index"], options),
-    ),
-  );
-  const original = await fs.readFile(index).catch((error: unknown) => {
-    if (isMissingPathError(error)) {
-      return undefined;
-    }
-    throw error;
-  });
+  const index = await resolveGitMetadataPath(sourcePath, "index", options);
+  const original = await fs.readFile(index).catch(missingPathOrThrow);
   if (!original) {
     return false;
   }
@@ -303,12 +438,7 @@ export async function hasExactWorktreeIndex(
   if (metadata.sharedIndex) {
     const bytes = await fs
       .readFile(path.join(path.dirname(index), metadata.sharedIndex.name))
-      .catch((error: unknown) => {
-        if (isMissingPathError(error)) {
-          return undefined;
-        }
-        throw error;
-      });
+      .catch(missingPathOrThrow);
     const digest =
       bytes &&
       createHash(metadata.head.length === 64 ? "sha256" : "sha1")
@@ -322,23 +452,33 @@ export async function hasExactWorktreeIndex(
   return true;
 }
 
-/** Prefer the retained original tree, preserving even writes through old descriptors. */
+export async function withExactSnapshotRestore<T>(
+  record: ManagedWorktreeRecord,
+  metadata: ExactStateSnapshot,
+  options: GitOptions,
+  assertCurrent: () => void,
+  restore: () => Promise<T>,
+): Promise<T> {
+  await requireExactWorktreeRepository(record, record.path, options);
+  const live = { ...record, removedAt: undefined };
+  return await withExactStateGitLocks(live, assertCurrent, async () => {
+    await requireExactManagedWorktreeHead(live, { ...record, ...metadata }, options);
+    return await restore();
+  });
+}
+
 export async function restoreRetiredExactWorktree<T>(params: {
   record: ManagedWorktreeRecord;
   metadata: ExactStateSnapshot;
   options: GitOptions;
   assertCurrent: () => void;
+  admitCapacity: (requiredPaths: readonly string[]) => Promise<void>;
   finalize: () => Promise<T>;
 }): Promise<T | undefined> {
   const { record, metadata, options, assertCurrent } = params;
   const retained = path.join(path.dirname(record.path), metadata.retirementName);
   const statAt = async (target: string) =>
-    await fs.lstat(target, { bigint: true }).catch((error: unknown) => {
-      if (isMissingPathError(error)) {
-        return undefined;
-      }
-      throw error;
-    });
+    await fs.lstat(target, { bigint: true }).catch(missingPathOrThrow);
   const [retainedStat, liveStat, registrations] = await Promise.all([
     statAt(retained),
     statAt(record.path),
@@ -346,15 +486,11 @@ export async function restoreRetiredExactWorktree<T>(params: {
   ]);
   const retainedRegistered = registrations.some((entry) => entry.path === retained);
   const liveRegistered = registrations.some((entry) => entry.path === record.path);
-  if (!retainedStat && !retainedRegistered && !liveStat && !liveRegistered) {
-    return undefined;
-  }
   if (
     !retainedStat &&
     !retainedRegistered &&
-    liveStat?.isDirectory() &&
     !liveRegistered &&
-    (await fs.readdir(record.path)).length === 0
+    (!liveStat || (liveStat.isDirectory() && (await fs.readdir(record.path)).length === 0))
   ) {
     return undefined;
   }
@@ -375,41 +511,30 @@ export async function restoreRetiredExactWorktree<T>(params: {
       "Retained exact-state source identity or registration changed; source preserved",
     );
   }
-  await requireExactWorktreeRepository(record, sourcePath, options);
-  const archived = { ...record, path: sourcePath, removedAt: undefined };
-  return await withExactStateGitLocks(archived, assertCurrent, async () => {
-    await requireExactManagedWorktreeHead(
-      archived,
-      {
-        ownerKind: record.ownerKind,
-        ownerId: record.ownerId,
-        createdAt: record.createdAt,
-        lastActiveAt: record.lastActiveAt,
-        head: metadata.head,
-        branchHead: metadata.branchHead,
-        indexSha256: metadata.indexSha256,
-      },
-      options,
-    );
-    if (!(await hasExactWorktreeIndex(sourcePath, metadata, options))) {
-      throw new Error("Retained exact-state index missing; source and snapshot preserved");
-    }
-    const beforeMove = () => {
+  return await withExactSnapshotRestore(
+    { ...record, path: sourcePath },
+    metadata,
+    options,
+    assertCurrent,
+    async () => {
+      if (!(await hasExactWorktreeIndex(sourcePath, metadata, options))) {
+        throw new Error("Retained exact-state index missing; source and snapshot preserved");
+      }
+      const beforeMove = () => {
+        assertCurrent();
+        assertExactStateSourceIdentity(sourcePath, metadata);
+      };
+      await params.admitCapacity([record.repoRoot, record.path, sourcePath]);
+      beforeMove();
+      if (!alreadyMoved) {
+        await requireGit(record.repoRoot, ["worktree", "move", "--", retained, record.path], {
+          beforeRun: beforeMove,
+          killProcessTree: true,
+        });
+      }
       assertCurrent();
-      assertExactStateSourceIdentity(sourcePath, metadata);
-    };
-    beforeMove();
-    // Native move never overlays a recreated live path. Once admitted, join it;
-    // cancellation must not strand a partially completed filesystem rename.
-    if (!alreadyMoved) {
-      await requireGit(record.repoRoot, ["worktree", "move", "--", retained, record.path], {
-        beforeRun: beforeMove,
-        killProcessTree: true,
-      });
-    }
-    assertCurrent();
-    assertExactStateSourceIdentity(record.path, metadata);
-    // Native writers remain excluded until the registry publishes the restored lifecycle.
-    return await params.finalize();
-  });
+      assertExactStateSourceIdentity(record.path, metadata);
+      return await params.finalize();
+    },
+  );
 }

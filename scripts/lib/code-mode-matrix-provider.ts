@@ -45,6 +45,7 @@ export function matrixModelConfig(model: string, thinking: string): OpenClawConf
   return {
     defaults: {
       model: { primary: model, fallbacks: [] },
+      modelPolicy: { allow: [model] },
       fastModeDefault: false,
       models: {
         [model]: {
@@ -60,7 +61,6 @@ export function matrixModelConfig(model: string, thinking: string): OpenClawConf
   };
 }
 
-/** Copy only this provider's owner-declared credential inputs into the isolated run. */
 export function matrixProviderEnv(
   model: string,
   config: OpenClawConfig,

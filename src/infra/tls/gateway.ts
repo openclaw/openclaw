@@ -1,26 +1,39 @@
-// Public certificate inspection is read-only; server startup alone provisions TLS material.
 import { X509Certificate } from "node:crypto";
-import type { Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import tls from "node:tls";
+import { ensureDurableDirectory, publishFileExclusive } from "@openclaw/fs-safe/durability";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeTlsFingerprint } from "../../../packages/gateway-client/src/client-address-utils.js";
 import type { GatewayTlsConfig } from "../../config/types.gateway.js";
 import { runExec } from "../../process/exec.js";
 import { CONFIG_DIR, resolveUserPath, shortenHomeInString } from "../../utils.js";
 import { readFileDescriptorBounded } from "../boundary-file-read.js";
-import { ensureDurableDirectory, publishFileNoClobber } from "../directory-durability.js";
-import { sameFileIdentity } from "../fs-safe-advanced.js";
 import { canonicalPathFromExistingAncestor, pathExists } from "../fs-safe.js";
 import { resolveSystemBin } from "../resolve-system-bin.js";
 
 const GATEWAY_TLS_CERT_GENERATION_TIMEOUT_MS = 30_000;
-// Leaf material may include a certificate chain; CA bundles retain their separate contract.
 const MAX_TLS_LEAF_FILE_BYTES = 64 * 1024;
 
+const SERVER_AUTH_USAGES = new Set([
+  "1.3.6.1.5.5.7.3.1",
+  "1.3.6.1.4.1.311.10.3.3",
+  "2.16.840.1.113730.4.1",
+]);
+
+function permitsServerAuth(cert: X509Certificate): boolean {
+  return cert.keyUsage?.some((oid) => SERVER_AUTH_USAGES.has(oid)) ?? true;
+}
+
+function splitCertificateBundle(bundle: string): string[] {
+  const [, ...blocks] = bundle
+    .replace(/^\uFEFF/u, "")
+    .split(/^-----BEGIN (?=(?:TRUSTED |X509 )?CERTIFICATE-----)/mu);
+  return blocks.map((block) => `-----BEGIN ${block}`);
+}
+
 async function readTlsLeafFile(filePath: string): Promise<string> {
-  // Follow configured certificate/key symlinks, then bound reads on the opened descriptor.
   const file = await fs.open(filePath, "r");
   try {
     return (await readFileDescriptorBounded(file.fd, MAX_TLS_LEAF_FILE_BYTES)).toString("utf8");
@@ -34,75 +47,40 @@ type GatewayTlsLog = {
   warn?: (message: string, meta?: Record<string, unknown>) => void;
 };
 
-type GatewayTlsDegradation = {
-  event: "gateway.tls.degraded";
-  ownerKind: "gateway";
-  ownerId: "tls";
-  reason: "atomic hard-link publication unavailable" | "directory durability unavailable";
-  state: "best-effort";
-};
-
-function gatewayTlsDegradation(reason: GatewayTlsDegradation["reason"]): GatewayTlsDegradation {
-  return {
-    event: "gateway.tls.degraded",
-    ownerKind: "gateway",
-    ownerId: "tls",
-    reason,
-    state: "best-effort",
-  };
-}
-
-type PublishedGeneratedTlsOutput = {
-  degradationReasons: GatewayTlsDegradation["reason"][];
-  identity: Stats;
-};
+type GatewayTlsDegradationReason =
+  | "atomic hard-link publication unavailable"
+  | "directory durability unavailable";
 
 async function publishGeneratedTlsOutput(
   stagedPath: string,
   finalPath: string,
-): Promise<PublishedGeneratedTlsOutput> {
-  const degradationReasons: GatewayTlsDegradation["reason"][] = [];
+): Promise<GatewayTlsDegradationReason[]> {
+  const degradationReasons: GatewayTlsDegradationReason[] = [];
   const stagedHandle = await fs.open(stagedPath, "r+");
-  let stagedIdentity: Stats;
+  let stagedIdentity: BigIntStats;
   try {
     await stagedHandle.sync();
-    stagedIdentity = await stagedHandle.stat();
+    stagedIdentity = await stagedHandle.stat({ bigint: true });
   } finally {
     await stagedHandle.close();
   }
-  const publication = await publishFileNoClobber(stagedPath, finalPath, {
+  const publication = await publishFileExclusive({
+    sourcePath: stagedPath,
+    targetPath: finalPath,
+    expectedSourceIdentity: stagedIdentity,
     strategy: "link-or-copy",
-    durability: "degrade",
   });
   if (publication.method === "exclusive-copy") {
     degradationReasons.push("atomic hard-link publication unavailable");
   }
-  if (publication.durability === "degraded") {
+  if (publication.directorySync.status === "unsupported") {
     degradationReasons.push("directory durability unavailable");
   }
-  const [currentStagedIdentity, currentPublishedIdentity] = await Promise.all([
-    fs.lstat(stagedPath),
-    fs.lstat(finalPath),
-  ]);
-  const hardlinkChanged =
-    publication.method === "hardlink" && !sameFileIdentity(stagedIdentity, publication.identity);
-  if (
-    !currentStagedIdentity.isFile() ||
-    !currentPublishedIdentity.isFile() ||
-    !sameFileIdentity(stagedIdentity, currentStagedIdentity) ||
-    !sameFileIdentity(publication.identity, currentPublishedIdentity) ||
-    hardlinkChanged
-  ) {
-    throw new Error(`Generated TLS output changed during publication: ${finalPath}`);
-  }
-  return { degradationReasons, identity: publication.identity };
+  return degradationReasons;
 }
 
-// Gateway TLS runtime carries loaded cert material plus the normalized SHA-256
-// fingerprint advertised to clients.
 export type GatewayTlsRuntime = {
   enabled: boolean;
-  required: boolean;
   certPath?: string;
   keyPath?: string;
   caPath?: string;
@@ -134,16 +112,14 @@ async function generateSelfSignedCert(params: {
     keyStageDir = await fs.mkdtemp(path.join(keyDir, ".openclaw-gateway-tls-key-"));
     const stagedKeyPath = path.join(keyStageDir, "key.pem");
     await Promise.all([fs.chmod(certStageDir, 0o700), fs.chmod(keyStageDir, 0o700)]);
-    // OpenSSL never sees the configured final paths, so timeout and generation
-    // failures cannot strand a half-written certificate pair there.
     await runExec(
       opensslBin,
       [
         "req",
         "-x509",
         "-newkey",
-        "rsa:2048",
-        "-sha256",
+        "rsa:3072",
+        "-sha384",
         "-days",
         "3650",
         "-nodes",
@@ -165,26 +141,31 @@ async function generateSelfSignedCert(params: {
       fs.readFile(stagedKeyPath, "utf8"),
     ]);
     tls.createSecureContext({ cert, key, minVersion: "TLSv1.3" });
-    const degradationReasons = new Set<GatewayTlsDegradation["reason"]>();
+    const degradationReasons = new Set<GatewayTlsDegradationReason>();
     if (
       certDirectory.parentSync.status === "unsupported" ||
       keyDirectory.parentSync.status === "unsupported"
     ) {
       degradationReasons.add("directory durability unavailable");
     }
-    const certPublication = await publishGeneratedTlsOutput(
+    const certDegradationReasons = await publishGeneratedTlsOutput(
       stagedCertPath,
       path.join(certDirectory.path, path.basename(params.certPath)),
     );
-    certPublication.degradationReasons.forEach((reason) => degradationReasons.add(reason));
-    // Preserve the published certificate on key failure: conditional pathname removal is not atomic.
-    const keyPublication = await publishGeneratedTlsOutput(
+    certDegradationReasons.forEach((reason) => degradationReasons.add(reason));
+    const keyDegradationReasons = await publishGeneratedTlsOutput(
       stagedKeyPath,
       path.join(keyDirectory.path, path.basename(params.keyPath)),
     );
-    keyPublication.degradationReasons.forEach((reason) => degradationReasons.add(reason));
+    keyDegradationReasons.forEach((reason) => degradationReasons.add(reason));
     for (const reason of degradationReasons) {
-      const degradation = gatewayTlsDegradation(reason);
+      const degradation = {
+        event: "gateway.tls.degraded",
+        ownerKind: "gateway",
+        ownerId: "tls",
+        reason,
+        state: "best-effort",
+      };
       params.log?.warn?.(
         `[GATEWAY_TLS_DEGRADED] best-effort gateway:tls: ${degradation.reason}.`,
         degradation,
@@ -203,7 +184,6 @@ async function generateSelfSignedCert(params: {
 }
 
 function resolveGatewayTlsCertPath(certPath: string | undefined): string {
-  // Blank paths use the default; resolveUserPath owns trimming and home expansion.
   return resolveUserPath(
     typeof certPath === "string" && certPath.trim()
       ? certPath
@@ -211,7 +191,6 @@ function resolveGatewayTlsCertPath(certPath: string | undefined): string {
   );
 }
 
-/** Read only public certificate bytes. Inspection never provisions or requires server secrets. */
 export async function inspectGatewayTlsCertificate(
   cfg: Pick<GatewayTlsConfig, "enabled" | "certPath"> | undefined,
 ): Promise<Result<{ cert: string; fingerprintSha256: string }, string>> {
@@ -229,21 +208,22 @@ export async function inspectGatewayTlsCertificate(
   }
 }
 
-/** Server lifecycle only: load TLS material; startup may also provision a missing pair. */
 export async function loadGatewayTlsServerRuntime(
   cfg: GatewayTlsConfig | undefined,
   log?: GatewayTlsLog,
-): Promise<GatewayTlsRuntime> {
+): Promise<
+  GatewayTlsRuntime &
+    (
+      | { enabled: false }
+      | { enabled: true; validFrom: Date; validTo: Date; permitsServerAuth: boolean }
+    )
+> {
   if (!cfg || cfg.enabled !== true) {
-    return { enabled: false, required: false };
+    return { enabled: false };
   }
 
   const autoGenerate = cfg.autoGenerate !== false;
   const baseDir = path.join(CONFIG_DIR, "gateway", "tls");
-  // Only blank/whitespace values fall back to the default. Any non-empty path is
-  // passed through verbatim so resolveUserPath owns all normalization (it trims
-  // and expands ~); trimming here would duplicate it and silently rewrite paths
-  // that contain leading/trailing spaces.
   const certPath = resolveGatewayTlsCertPath(cfg.certPath);
   const keyPath = resolveUserPath(
     typeof cfg.keyPath === "string" && cfg.keyPath.trim()
@@ -251,6 +231,7 @@ export async function loadGatewayTlsServerRuntime(
       : path.join(baseDir, "gateway-key.pem"),
   );
   const caPath = cfg.caPath ? resolveUserPath(cfg.caPath) : undefined;
+  const runtime = { enabled: false, certPath, keyPath } as const;
 
   const hasCert = await pathExists(certPath);
   const hasKey = await pathExists(keyPath);
@@ -260,10 +241,7 @@ export async function loadGatewayTlsServerRuntime(
       await generateSelfSignedCert({ certPath, keyPath, log });
     } catch (error) {
       return {
-        enabled: false,
-        required: true,
-        certPath,
-        keyPath,
+        ...runtime,
         error: `gateway tls: failed to generate cert (${String(error)})`,
       };
     }
@@ -271,10 +249,7 @@ export async function loadGatewayTlsServerRuntime(
 
   if (!(await pathExists(certPath)) || !(await pathExists(keyPath))) {
     return {
-      enabled: false,
-      required: true,
-      certPath,
-      keyPath,
+      ...runtime,
       error: "gateway tls: cert/key missing",
     };
   }
@@ -283,38 +258,59 @@ export async function loadGatewayTlsServerRuntime(
     const cert = await readTlsLeafFile(certPath);
     const key = await readTlsLeafFile(keyPath);
     const ca = caPath ? await fs.readFile(caPath, "utf8") : undefined;
-    const x509 = new X509Certificate(cert);
+    if (ca !== undefined) {
+      const certificates = splitCertificateBundle(ca);
+      if (certificates.length === 0) {
+        throw new Error("CA bundle contains no certificates");
+      }
+      for (const pem of certificates) {
+        void new X509Certificate(pem);
+      }
+    }
+    const [leaf, ...issuers] = splitCertificateBundle(cert);
+    if (!leaf) {
+      throw new Error("server certificate bundle contains no certificates");
+    }
+    const x509 = new X509Certificate(leaf);
+    let validFromMs = x509.validFromDate.getTime();
+    let validToMs = x509.validToDate.getTime();
+    let chainPermitsServerAuth = permitsServerAuth(x509);
+    let child = x509;
+    for (const pem of issuers) {
+      const issuer = new X509Certificate(pem);
+      if (!issuer.ca || !child.checkIssued(issuer) || !child.verify(issuer.publicKey)) {
+        throw new Error("server certificate chain: next certificate is not the issuing CA");
+      }
+      validFromMs = Math.max(validFromMs, issuer.validFromDate.getTime());
+      validToMs = Math.min(validToMs, issuer.validToDate.getTime());
+      chainPermitsServerAuth &&= permitsServerAuth(issuer);
+      child = issuer;
+    }
     const fingerprintSha256 = normalizeTlsFingerprint(x509.fingerprint256 ?? "");
 
     if (!fingerprintSha256) {
       return {
-        enabled: false,
-        required: true,
-        certPath,
-        keyPath,
+        ...runtime,
         caPath,
         error: "gateway tls: unable to compute certificate fingerprint",
       };
     }
 
     const tlsOptions: tls.TlsOptions = { cert, key, ca, minVersion: "TLSv1.3" };
-    // Reject incomplete renewals before any listener can adopt mismatched material.
     tls.createSecureContext(tlsOptions);
     return {
+      ...runtime,
       enabled: true,
-      required: true,
-      certPath,
-      keyPath,
       caPath,
       fingerprintSha256,
+      permitsServerAuth: chainPermitsServerAuth,
+      validFrom: new Date(validFromMs),
+      validTo: new Date(validToMs),
       tlsOptions,
     };
   } catch (error) {
     return {
-      enabled: false,
-      required: true,
-      certPath,
-      keyPath,
+      ...runtime,
       caPath,
       error: `gateway tls: failed to load cert (${String(error)})`,
     };

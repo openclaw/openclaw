@@ -1,4 +1,3 @@
-// The canonical survivor runner owns Doctor, update, Gateway, and shutdown.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,6 +9,7 @@ import {
   readSqliteTranscriptPayload,
   sqliteTranscriptPayloadColumns,
 } from "../../../lib/sqlite-transcript-payload.mjs";
+import { childOf, retainedSnapshots, sqliteFamily } from "./fixture-files.mjs";
 import {
   resolveWorkerCellExport,
   resolveWorkerCellFunctionBinding,
@@ -72,15 +72,6 @@ function digest(file) {
 function writeJson(file, value) {
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n", { flag: "wx" });
 }
-function childOf(root, file) {
-  const relative = path.relative(root, file);
-  return (
-    relative !== "" &&
-    relative !== ".." &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative)
-  );
-}
 function context() {
   const get = (name) => {
     assert(path.isAbsolute(process.env[name] ?? ""), `Missing isolated ${name}`);
@@ -103,31 +94,6 @@ function context() {
     fixture: path.join(artifacts, "project-worktree-fixture.json"),
     importReceipt: path.join(artifacts, "project-worktree-import.json"),
   };
-}
-function sqliteFamily(file) {
-  return Object.fromEntries(
-    ["", "-wal", "-shm", "-journal"].flatMap((suffix) =>
-      fs.existsSync(file + suffix) ? [[suffix || "main", digest(file + suffix)]] : [],
-    ),
-  );
-}
-function retainedSnapshots(roots) {
-  const results = [];
-  function visit(dir) {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const file = path.join(dir, entry.name);
-      if (/^openclaw-(sqlite-readonly-|doctor-lint-state-)/.test(entry.name)) {
-        results.push(file);
-      }
-      if (entry.isDirectory()) {
-        visit(file);
-      }
-    }
-  }
-  for (const root of new Set(roots)) {
-    visit(root);
-  }
-  return results.toSorted((a, b) => a.localeCompare(b));
 }
 function loadFixture(ctx) {
   const f = readJson(ctx.fixture);
@@ -206,41 +172,69 @@ async function prepareSchema(ctx, packageRoot, bindings) {
     owner.agentSchema > BASELINE_AGENT_SCHEMA,
     "Expected a published-to-candidate schema upgrade",
   );
-  const require = createRequire(path.join(packageRoot, "package.json"));
-  const parserPath = fs.realpathSync(require.resolve("typescript"));
-  assert(childOf(fs.realpathSync(packageRoot), parserPath), "Use the installed package's parser");
-  const ts = require(parserPath);
-  assert.equal(
-    ts.version,
-    readJson(path.join(packageRoot, "package.json")).dependencies.typescript,
-  );
+  const require = createRequire(import.meta.url);
+  const parserPath = fs.realpathSync(require.resolve("typescript/sync"));
+  const { version: parserVersion } = readJson(require.resolve("typescript/package.json"));
+  const { createNativeTypeScriptParser } = await import("../../../lib/native-typescript.mts");
+  const parser = createNativeTypeScriptParser({ cwd: packageRoot });
   const doctorBindings = {};
-  for (const [role, prefix, symbol] of [
-    ["lock", "doctor-sqlite-maintenance-lock", "withDoctorSqliteMaintenanceLock"],
-    ["migrate", "state-migrations.media-persistence", "migrateLegacyMediaPersistence"],
-    ["drain", "global-singleton", "drainGlobalSingletonLifecycleState"],
-    ["close", "openclaw-state-db-cache", "closeOpenClawStateDatabaseByPathAsync"],
-  ]) {
-    doctorBindings[role] = resolveWorkerCellFunctionBinding(
-      owner.identity,
-      packageRoot,
-      prefix,
-      symbol,
-      ts,
-    );
+  try {
+    for (const [role, prefix, symbol] of [
+      ["lock", "doctor-sqlite-maintenance-lock", "withDoctorSqliteMaintenanceLock"],
+      ["backup", "doctor-migration-backup", "captureFreshDoctorMigrationTables"],
+      ["withBackup", "update-doctor-migration-attribution", "runWithDoctorMigrationBackup"],
+      ["migrate", "state-migrations.media-persistence", "migrateLegacyMediaPersistence"],
+      ["readConfig", "io.runtime", "readConfigFileSnapshot"],
+      ["planConfig", "automatic-config-repair", "planAutomaticConfigRepair"],
+      ["commitConfig", "automatic-config-repair", "commitAutomaticConfigRepair"],
+      ["drain", "global-singleton", "drainGlobalSingletonLifecycleState"],
+      ["close", "openclaw-state-db-cache", "closeOpenClawStateDatabaseByPathAsync"],
+    ]) {
+      doctorBindings[role] = await resolveWorkerCellFunctionBinding(
+        owner.identity,
+        packageRoot,
+        prefix,
+        symbol,
+        parser,
+      );
+    }
+  } finally {
+    parser.close();
   }
   const doctor = await loadBindings(owner.identity, packageRoot, doctorBindings);
   const { agentDb } = readJson(ctx.importReceipt);
   const errors = [];
   let result;
+  let configChanges;
   try {
     result = await doctor.api.lock({
       env: process.env,
       operation: "project worktree fixture schema preparation",
       run: () =>
-        doctor.api.migrate({
-          env: process.env,
-          configuredAgentDatabaseTargets: [{ agentId: "main", path: agentDb }],
+        doctor.api.withBackup(doctor.api.backup, async () => {
+          const migrated = await doctor.api.migrate({
+            env: process.env,
+            configuredAgentDatabaseTargets: [{ agentId: "main", path: agentDb }],
+          });
+          const configSnapshot = await doctor.api.readConfig();
+          const repair = await doctor.api.planConfig(configSnapshot);
+          assert(repair, "Expected the independent fixture's legacy roster repair");
+          assert.deepEqual(repair.changes, [
+            "Moved agents.list → keyed agents.entries.",
+            "Removed retired agents.entries default marker.",
+          ]);
+          await doctor.api.commitConfig(repair, configSnapshot);
+          const configured = await doctor.api.readConfig();
+          assert.equal(configured.valid, true, "Fixture config repair did not admit startup");
+          for (const key of ["gateway", "session", "plugins"]) {
+            assert.equal(
+              hash(JSON.stringify(configured.parsed[key])),
+              hash(JSON.stringify(configSnapshot.parsed[key])),
+              `Fixture config repair changed ${key}`,
+            );
+          }
+          configChanges = repair.changes;
+          return migrated;
         }),
     });
   } catch (error) {
@@ -261,9 +255,10 @@ async function prepareSchema(ctx, packageRoot, bindings) {
   }
   writeJson(path.join(ctx.artifacts, "worktree-schema-doctor.json"), {
     ownerBindings: doctor.evidence,
-    parser: { version: ts.version, sha256: digest(parserPath) },
+    parser: { source: "harness", version: parserVersion, sha256: digest(parserPath) },
     fromSchema: before.agent.schema,
     targetSchema: owner.agentSchema,
+    configChanges,
     result,
   });
   assert.deepEqual(
@@ -279,7 +274,7 @@ async function prepareSchema(ctx, packageRoot, bindings) {
 }
 
 async function inspectDatabase(owner, file, read) {
-  const before = sqliteFamily(file);
+  const before = sqliteFamily(file, digest);
   const prepared = owner.api.prepare(file);
   assert.notEqual(
     prepared.location,
@@ -300,7 +295,6 @@ async function inspectDatabase(owner, file, read) {
   } catch (error) {
     errors.push(error);
   }
-  // A failed native close retains the prepared files; never delete beneath it.
   if (db?.isOpen !== true) {
     try {
       const cleaned = owner.baseline ? prepared.cleanup() : await prepared.cleanupAsync();
@@ -312,7 +306,7 @@ async function inspectDatabase(owner, file, read) {
   if (errors.length) {
     throw new AggregateError(errors, "Project startup observer did not settle");
   }
-  assert.deepEqual(sqliteFamily(file), before, "Observer modified source SQLite files");
+  assert.deepEqual(sqliteFamily(file, digest), before, "Observer modified source SQLite files");
   return value;
 }
 
@@ -348,7 +342,6 @@ async function seed(ctx, packageRoot) {
     GIT_COMMITTER_NAME: "OpenClaw Synthetic Proof",
     GIT_COMMITTER_EMAIL: "proof@example.invalid",
   };
-  // Published worktree Git helpers read the one-shot process environment.
   Object.assign(process.env, gitEnv);
   const owner = await owners(ctx, packageRoot, true);
   const git = (...args) =>
@@ -411,7 +404,6 @@ async function seed(ctx, packageRoot) {
     throw new AggregateError(errors, "Published fixture owners did not settle");
   }
   const spawnedCwd = path.join(worktree.path, "packages/app");
-  // Keep Doctor's title repair separate from workspace preservation.
   const entries = {
     [KEY]: {
       sessionId: SESSION,
@@ -488,7 +480,6 @@ export function assertProjectWorktreeImportReport(report, legacyStore, dryRun, m
   assert.equal(target.sqliteEntries, 2);
   assert.equal(target.importedEntries, 2);
   assert.equal(target.importedTranscriptEvents, 4);
-  // Fresh imports record pre-archive validation in the manifest, not these counters.
   assert.equal(target.validatedEntries, 0);
   assert.equal(target.validatedTranscriptEvents, 0);
   assert.deepEqual(target.issues, []);
@@ -575,7 +566,11 @@ export function assertProjectWorktreeStartupLog(log, start) {
 }
 
 export function assertProjectWorktreeStartupPreservation(actual, original, expectedWorkspace) {
-  assert.deepEqual(actual.shared, original.shared);
+  const withWorktreeDefaults = (shared) => ({
+    ...shared,
+    worktrees: shared.worktrees.map((row) => Object.assign({ gc_protection_json: null }, row)),
+  });
+  assert.deepEqual(withWorktreeDefaults(actual.shared), withWorktreeDefaults(original.shared));
   assert.deepEqual(actual.agent.transcript, original.agent.transcript);
   assert.equal(actual.agent.sessions.length, original.agent.sessions.length);
   for (const row of actual.agent.sessions) {

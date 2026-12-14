@@ -1,3 +1,4 @@
+import type { ParsedCodexPluginConfig } from "./app-server/config-parsing.js";
 import { CODEX_PLUGINS_MARKETPLACE_NAME } from "./app-server/config.js";
 import { isOpenAiCuratedMarketplaceName } from "./app-server/plugin-inventory.js";
 import { formatCodexDisplayText } from "./command-formatters.js";
@@ -6,24 +7,11 @@ import {
   type CodexAvailablePlugin,
 } from "./plugin-marketplace-discovery.js";
 
-export type CodexPluginConfigEntry = {
-  enabled?: boolean;
-  marketplaceName?: string;
-  pluginName?: string;
-  allow_destructive_actions?: boolean | "auto" | "ask";
-};
+export type CodexPluginsConfigBlock = NonNullable<ParsedCodexPluginConfig["codexPlugins"]>;
+export type CodexPluginConfigEntry = NonNullable<CodexPluginsConfigBlock["plugins"]>[string];
 
-export type CodexPluginsConfigBlock = {
-  enabled?: boolean;
-  plugins?: Record<string, CodexPluginConfigEntry>;
-};
-
-/** Config IO shared by command handlers and their scoped runtime. */
 export type CodexPluginsManagementIO = {
-  readConfig: () => Promise<{
-    enabled?: boolean;
-    plugins?: Record<string, CodexPluginConfigEntry>;
-  }>;
+  readConfig: () => Promise<CodexPluginsConfigBlock>;
   mutate: (
     update: (block: CodexPluginsConfigBlock) => void,
     assertCurrent?: () => void,
@@ -36,7 +24,6 @@ type ConfiguredPluginKeyResolution =
   | { status: "ambiguous" }
   | { status: "mismatched" };
 
-/** Merge historical curated wire aliases only when they identify the same install source. */
 export function resolveCuratedMarketplaceAliases(
   plugins: readonly CodexAvailablePlugin[],
   requestedMarketplaceName: string,
@@ -189,7 +176,7 @@ export function matchesConfiguredPluginIdentity(
     ? parseCodexPluginMarketplaceId(entry.pluginName)
     : undefined;
   return (
-    typeof entry.marketplaceName === "string" &&
+    entry.marketplaceName !== undefined &&
     marketplaceNamesRepresentSameCatalog(entry.marketplaceName, requested.marketplaceName) &&
     (entry.pluginName === requested.pluginName ||
       entry.pluginName === target ||

@@ -8,12 +8,14 @@ import { emitHeartbeatEvent } from "./heartbeat-events.js";
 
 const stores = resolveGlobalSingleton<{
   resolve?: (sessionKey: string, agentId?: string) => string;
+  prepare?: (sessionKey: string, agentId?: string) => Promise<string>;
   owners: Map<symbol, () => void>;
 }>(
   Symbol.for("openclaw.systemEventStores"),
   () => ({ owners: new Map() }),
   () => {
     stores.resolve = undefined;
+    stores.prepare = undefined;
   },
   "close-only",
 );
@@ -24,6 +26,25 @@ export function getSystemEventStorePath(sessionKey: string, agentId?: string): s
   } catch {
     return undefined;
   }
+}
+
+export function prepareSystemEventStorePath(
+  sessionKey: string,
+  agentId?: string,
+): Promise<string> | undefined {
+  const resolve = stores.resolve;
+  if (!resolve) {
+    return undefined;
+  }
+  const preparing = stores.prepare
+    ? stores.prepare(sessionKey, agentId)
+    : Promise.resolve(resolve(sessionKey, agentId));
+  return preparing.then((pathname) => {
+    if (stores.resolve !== resolve) {
+      throw new Error("System-event store owner changed during path preparation");
+    }
+    return pathname;
+  });
 }
 
 export function isSystemEventStoreCurrent(
@@ -39,9 +60,18 @@ export function isSystemEventStoreCurrent(
   );
 }
 
-/** The accepted Gateway store selection owns retirement; same-store handoff retains its facts. */
-export function publishSystemEventStoreResolver(resolve: typeof stores.resolve): void {
+export function captureSystemEventStoreCurrentCheck(sessionKey: string, agentId?: string) {
+  const resolve = stores.resolve;
+  return (storePath: string | null | undefined) =>
+    stores.resolve === resolve && isSystemEventStoreCurrent(sessionKey, storePath, agentId);
+}
+
+export function publishSystemEventStoreResolver(
+  resolve: typeof stores.resolve,
+  prepare?: typeof stores.prepare,
+): void {
   stores.resolve = resolve;
+  stores.prepare = prepare;
   for (const retire of stores.owners.values()) {
     retire();
   }
@@ -59,7 +89,6 @@ export function recordSystemEventStoreReplaced(): void {
   });
 }
 
-/** Queue identity is scoped without rewriting the caller's persisted session key. */
 export function resolveSystemEventQueueKey(sessionKey: string, agentId?: string): string {
   if (!sessionKey.trim()) {
     throw new Error("system events require a sessionKey");

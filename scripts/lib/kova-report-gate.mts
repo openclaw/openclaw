@@ -23,7 +23,6 @@ const ROLE_VIOLATION = /^resourceByRole\.([^.]+)\.(maxCpuPercent|peakRssMb)$/u;
 type JsonRecord = Record<string, unknown>;
 type KovaReportGateOptions = { requireInstrumentedPerformanceContract?: boolean };
 
-// This gate is copied into standalone report fixtures without workspace packages.
 function isRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -120,6 +119,25 @@ function validateCommandResult(value: unknown, label: string) {
 }
 
 function validateCollectorOnlyPhase(phase: JsonRecord) {
+  if (phase.id === "pre-cleanup-timeline") {
+    check(
+      phase.driverKind === "kova" && phase.measurementScope === "cleanup",
+      "historical timeline phase identity was invalid",
+    );
+    const timeline = object(
+      object(phase.metrics, "historical timeline metrics").timeline,
+      "historical timeline",
+    );
+    check(
+      timeline.schemaVersion === "kova.timelineCollector.v1" &&
+        timeline.commandStatus === 0 &&
+        typeof timeline.available === "boolean",
+      "historical timeline collector was invalid",
+    );
+    array(timeline.openSpans, "historical timeline open spans");
+    object(timeline.keySpans, "historical timeline key spans");
+    return;
+  }
   check(
     phase.driverKind === "none" && phase.collectionIntent === "post-ready-health",
     "commandless phase was not a collector-only phase",
@@ -171,11 +189,18 @@ function validateRecord(recordValue: unknown) {
   check(profiling.schemaVersion === SCHEMA.profiling, "wrong profiling schema");
   const phases = array(record.phases, "record phases");
   check(phases.length > 0, "record had no phases");
+  let scenarioPhaseCount = 0;
   for (const phaseValue of phases) {
     const phase = object(phaseValue, "phase");
     const commands = array(phase.commands, "phase commands");
     const results = array(phase.results, "phase results");
     check(commands.length === results.length, "phase command/result counts did not match");
+    if (phase.id === "pre-cleanup-timeline") {
+      check(commands.length === 0, "historical timeline phase contained commands");
+      validateCollectorOnlyPhase(phase);
+      continue;
+    }
+    scenarioPhaseCount += 1;
     if (commands.length === 0) {
       validateCollectorOnlyPhase(phase);
       continue;
@@ -190,6 +215,7 @@ function validateRecord(recordValue: unknown) {
       validateCommandResult(result, `phase result ${index}`);
     });
   }
+  check(scenarioPhaseCount > 0, "record had no scenario phases");
   validateCleanup(
     record.cleanup,
     record.cleanupResult,
@@ -332,7 +358,6 @@ function validatePerformance(report: JsonRecord, records: ValidatedRecord[], rep
     );
     const rss = sampledMetric(metrics, RSS_METRICS, sampleCount, "group RSS");
     const cpu = sampledMetric(metrics, CPU_METRICS, sampleCount, "group CPU");
-    // Repeated measurements each need a sample; membership alone loses multiplicity.
     exactValues(
       rss.samples.toSorted((a, b) => a - b),
       matching.map((entry) => measured(entry, RSS_METRICS, "record RSS")).toSorted((a, b) => a - b),

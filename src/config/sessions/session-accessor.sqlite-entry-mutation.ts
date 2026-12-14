@@ -1,17 +1,20 @@
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { assertConversationAuthority } from "./conversation-authority.js";
 import type { SessionEntryPatchOptions } from "./session-accessor.sqlite-contract.js";
+import { resolveConversationInDatabase } from "./session-accessor.sqlite-conversation-read.js";
 import {
   assertLifecycleTargetSnapshotUnchanged,
   type SqliteLifecycleTargetSnapshot,
 } from "./session-accessor.sqlite-entry-equality.js";
 import {
-  collectSessionEntryLookupKeys,
   readSessionIdentitySnapshot,
-  readUnchangedLifecycleTargetSnapshot,
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-store.js";
-import { cloneSessionEntry } from "./session-accessor.sqlite-scope.js";
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
+import type { SessionEntryPatchWriteIntent } from "./session-entry-patch-operation.js";
+import type { SessionEntryPatchGuard } from "./session-entry-patch.types.js";
+import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
+import { collectSessionEntryLookupKeys } from "./store-entry.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 type SessionEntryIdentityChange = {
@@ -19,23 +22,31 @@ type SessionEntryIdentityChange = {
   current: Map<string, SessionEntry>;
 };
 
-/** The caller owns transaction admission and publication after the durable commit. */
+type SessionEntryPatchMutation = {
+  applied: boolean;
+  entry: SessionEntry;
+  identity?: SessionEntryIdentityChange;
+  postimages?: SessionEntryWritePostimages;
+};
+
 export function replaceSessionEntryInDatabase(
   database: OpenClawAgentDatabase,
   sessionKey: string,
   entry: SessionEntry,
 ): SessionEntryIdentityChange {
-  const identityKeys = collectSessionEntryLookupKeys(database, sessionKey);
+  const identityKeys = collectSessionEntryLookupKeys(sessionKey);
   const previous = readSessionIdentitySnapshot(database, identityKeys);
-  writeSessionEntry(database, sessionKey, entry);
-  const current = readSessionIdentitySnapshot(database, identityKeys);
+  const written = writeSessionEntry(database, sessionKey, entry, {
+    archiveUndo: { kind: "invalidate" },
+  });
+  const current = new Map(previous);
+  current.set(sessionKey, written);
   return { previous, current };
 }
 
-/** Revalidate prepared rows and apply the patch on the already-admitted connection. */
 export function applySessionEntryPatchInDatabase(
   database: OpenClawAgentDatabase,
-  params: {
+  params: SessionEntryPatchWriteIntent & {
     operationLabel: "session-entry.patch" | "session-entry-target.patch";
     validateCanonicalKeys: boolean;
     readSnapshot: (database: OpenClawAgentDatabase) => SqliteLifecycleTargetSnapshot;
@@ -46,37 +57,63 @@ export function applySessionEntryPatchInDatabase(
     options: Pick<
       SessionEntryPatchOptions,
       "consumePendingReset" | "assertCommitAllowed" | "providerReviewMutation"
-    >;
+    > & { workerGuard?: Pick<SessionEntryPatchGuard, "conversation"> };
   },
-): { entry: SessionEntry; identity?: SessionEntryIdentityChange } {
-  // Canonical validation belongs to the current connection, not the captured rows.
+): SessionEntryPatchMutation {
   if (params.validateCanonicalKeys) {
     assertCanonicalSqliteSessionKeysCurrent(database);
   }
-  // Unchanged raw rows decode identically; only a changed row pays the hydrated
-  // re-read and deep comparison that owns the conflict error.
-  let fresh = readUnchangedLifecycleTargetSnapshot(database, params.prepared);
-  if (!fresh) {
-    fresh = params.readSnapshot(database);
-    assertLifecycleTargetSnapshotUnchanged(params.prepared, fresh, params.operationLabel);
-  }
+  const fresh = params.readSnapshot(database);
+  assertLifecycleTargetSnapshotUnchanged(params.prepared, fresh, params.operationLabel);
+  return writeSessionEntryPatchInDatabase(database, { ...params, fresh });
+}
+
+export function writeSessionEntryPatchInDatabase(
+  database: OpenClawAgentDatabase,
+  params: Pick<
+    Parameters<typeof applySessionEntryPatchInDatabase>[1],
+    "sessionKey" | "writeBase" | "next" | "options" | keyof SessionEntryPatchWriteIntent
+  > & { fresh: SqliteLifecycleTargetSnapshot },
+): SessionEntryPatchMutation {
+  const { fresh } = params;
   params.options.assertCommitAllowed?.();
-  if (!params.next) {
-    return { entry: cloneSessionEntry(params.writeBase) };
+  const conversation = params.options.workerGuard?.conversation;
+  if (conversation) {
+    assertConversationAuthority(
+      resolveConversationInDatabase(database, conversation.conversationRef),
+      conversation,
+    );
   }
-  // Commit reads own these entries; update callbacks only receive detached copies.
+  if (!params.next) {
+    return { applied: false, entry: structuredClone(params.writeBase) };
+  }
   const previous = new Map(fresh.map((row) => [row.sessionKey, row.entry]));
   const selectedPreviousEntry = fresh[0]?.entry ?? params.writeBase;
+  const postimages: SessionEntryWritePostimages = new Map();
   const persisted = writeSessionEntry(database, params.sessionKey, params.next, {
+    shellCallMutation: params.shellCallMutation,
+    authoringPresentationMutation: params.authoringPresentationMutation,
+    archiveUndo: params.invalidateArchiveUndo ? { kind: "invalidate" } : undefined,
     ...(params.options.consumePendingReset ? { consumePendingReset: true } : {}),
     ...(params.options.providerReviewMutation ? { providerReviewMutation: true } : {}),
     previousEntry: selectedPreviousEntry,
-    // The validated snapshot already owns this canonical row's decode.
+    postimages,
+    canonicalPreviousEntry: fresh[0]?.sessionKey === params.sessionKey ? fresh[0].entry : null,
     ...(fresh[0]?.sessionKey === params.sessionKey
-      ? { canonicalPreviousEntry: fresh[0].entry }
+      ? {
+          canonicalPreviousRow: fresh[0].row,
+          canonicalPreviousWindow: fresh[0].window,
+          canonicalPreviousSideTables: fresh[0].sideTables,
+        }
       : {}),
   });
-  // Identity publication borrows session and lifecycle facts owned by this canonical write.
-  const current = new Map([[params.sessionKey, persisted]]);
-  return { entry: cloneSessionEntry(persisted), identity: { previous, current } };
+  if (postimages.get(params.sessionKey)?.changed === false) {
+    return { applied: true, entry: persisted };
+  }
+  return {
+    applied: true,
+    entry: persisted,
+    identity: { previous, current: new Map([[params.sessionKey, persisted]]) },
+    postimages,
+  };
 }

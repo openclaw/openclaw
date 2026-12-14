@@ -1,37 +1,23 @@
-/** Durable manifest owner shared by session migration, restoration, and startup verification. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { assertNoSymlinkParentsSync } from "@openclaw/fs-safe/advanced";
+import * as replaceFile from "@openclaw/fs-safe/atomic";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
+import { classifyDoctorMigrationBackupPath } from "../commands/doctor-migration-backup-names.js";
 import { resolveStateDir } from "../config/paths.js";
 import { VERSION } from "../version.js";
 import { requireDirectorySync, syncDirectorySync } from "./directory-durability.js";
-import { assertNoSymlinkParentsSync } from "./fs-safe-advanced.js";
-import * as replaceFile from "./replace-file.js";
-import {
-  MigrationArtifactSchema,
-  type MigrationArtifact,
-} from "./session-sqlite-migration-artifact.js";
+import { MigrationArtifactSchema } from "./session-sqlite-migration-artifact.js";
 import {
   isSessionSqliteMigrationWarning,
   type DoctorSessionSqliteIssue,
-  type DoctorSessionSqliteRestoreConflict,
 } from "./session-sqlite-migration-issues.js";
+import { UPDATE_RUN_ID_PATTERN } from "./update-displaced-database-receipt.js";
 
-export type SessionSqliteMigrationMoveKind =
-  | "legacy-store"
-  | "transcript"
-  | "trajectory"
-  | "unreferenced-jsonl";
-
-export type SessionSqliteMigrationMove = {
-  archivePath: string;
-  artifact?: MigrationArtifact;
-  kind: SessionSqliteMigrationMoveKind;
-  sessionKey?: string;
-  sourcePath: string;
-};
+export type SessionSqliteMigrationMove = z.infer<typeof MigrationMoveSchema>;
+export type SessionSqliteMigrationMoveKind = SessionSqliteMigrationMove["kind"];
 
 export type SessionSqliteMigrationTargetInput = {
   agentId: string;
@@ -39,41 +25,9 @@ export type SessionSqliteMigrationTargetInput = {
   storePath: string;
 };
 
-export type SessionSqliteMigrationTargetManifest = SessionSqliteMigrationTargetInput & {
-  completedMoves: SessionSqliteMigrationMove[];
-  issues: DoctorSessionSqliteIssue[];
-  plannedMoves: SessionSqliteMigrationMove[];
-  validationBeforeArchive: "not_run" | "passed" | "failed";
-};
-
-export type SessionSqliteMigrationGithubIssue = {
-  marker: string;
-  status: "attempted";
-  title: string;
-};
-
-export type SessionSqliteMigrationManifest = {
-  completedAt?: string;
-  failedAt?: string;
-  failureReports?: {
-    githubIssue?: SessionSqliteMigrationGithubIssue;
-    jsonPath: string;
-    markdownPath: string;
-  };
-  manifestVersion: 1 | 2 | 3 | 4;
-  openClawVersion: string;
-  restore?: {
-    attemptedAt: string;
-    consumedArchives?: string[];
-    conflicts: DoctorSessionSqliteRestoreConflict[];
-    restoredFiles: string[];
-    skippedFiles: string[];
-    status: "restored" | "partial" | "conflicts" | "failed" | "noop";
-  };
-  runId: string;
-  startedAt: string;
-  targets: SessionSqliteMigrationTargetManifest[];
-};
+export type SessionSqliteMigrationTargetManifest = z.infer<typeof MigrationTargetSchema>;
+export type SessionSqliteMigrationGithubIssue = z.infer<typeof MigrationGithubIssueSchema>;
+export type SessionSqliteMigrationManifest = z.infer<typeof MigrationManifestSchema>;
 
 export type ActiveSessionSqliteMigrationRun = {
   manifest: SessionSqliteMigrationManifest;
@@ -93,7 +47,13 @@ const MigrationMoveSchema = z
   .object({
     archivePath: AbsolutePathSchema,
     artifact: MigrationArtifactSchema.optional(),
-    kind: z.enum(["legacy-store", "transcript", "trajectory", "unreferenced-jsonl"]),
+    kind: z.enum([
+      "legacy-store",
+      "transcript",
+      "trajectory",
+      "unreferenced-jsonl",
+      "database-backup",
+    ]),
     sessionKey: z.string().optional(),
     sourcePath: AbsolutePathSchema,
   })
@@ -129,6 +89,16 @@ const MigrationGithubIssueSchema = z.object({
 const MigrationTargetSchema = z
   .object({
     agentId: z.string().min(1),
+    databaseIdentity: z
+      .object({
+        dev: z.string(),
+        ino: z.string(),
+        sha256: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional(),
+      })
+      .optional(),
     completedMoves: z.array(MigrationMoveSchema),
     issues: z.array(MigrationIssueSchema),
     plannedMoves: z.array(MigrationMoveSchema),
@@ -137,6 +107,14 @@ const MigrationTargetSchema = z
     validationBeforeArchive: z.enum(["not_run", "passed", "failed"]),
   })
   .superRefine((target, context) => {
+    if (
+      (target.databaseIdentity && target.storePath !== target.sqlitePath) ||
+      [...target.plannedMoves, ...target.completedMoves].some(
+        (move) => (move.kind === "database-backup") !== Boolean(target.databaseIdentity),
+      )
+    ) {
+      context.addIssue({ code: "custom", message: "invalid database backup target" });
+    }
     const plannedMoveKeys = new Set<string>();
     for (const move of target.plannedMoves) {
       if (!isRestoreMoveWithinTarget(move, target)) {
@@ -197,6 +175,7 @@ const MigrationManifestSchema = z
     runId: z.string().min(1),
     startedAt: z.string().min(1),
     targets: z.array(MigrationTargetSchema),
+    updateRunId: z.string().regex(UPDATE_RUN_ID_PATTERN).optional(),
   })
   .superRefine((manifest, context) => {
     if (manifest.failureReports?.githubIssue && manifest.manifestVersion !== 4) {
@@ -245,8 +224,6 @@ export function createSessionSqliteMigrationRun(
 }
 
 export function resolveSessionSqliteMigrationRunsDir(env: NodeJS.ProcessEnv): string {
-  // Normalize the selected root, not the directory leaf: substituted recovery directories
-  // must still fail alias checks, while platform root aliases must not hide recorded runs.
   return canonicalMigrationFilePath(
     path.join(resolveStateDir(env), SESSION_SQLITE_MIGRATION_RUNS_DIR),
   );
@@ -257,6 +234,7 @@ export function writeSessionSqliteMigrationManifest(
 ): void {
   fs.mkdirSync(path.dirname(activeRun.manifestPath), { recursive: true, mode: 0o700 });
   replaceFile.replaceFileAtomicSync({
+    allowDrvfsRenameRecovery: true,
     filePath: activeRun.manifestPath,
     content: `${JSON.stringify(activeRun.manifest, null, 2)}\n`,
     dirMode: 0o700,
@@ -265,8 +243,6 @@ export function writeSessionSqliteMigrationManifest(
     copyFallbackOnPermissionError: false,
     syncTempFile: true,
   });
-  // Atomic replacement only offers best-effort parent sync. Recovery receipts must be
-  // durable before their recorded original can be published, consumed, or retired.
   requireDirectorySync(
     syncDirectorySync(path.dirname(activeRun.manifestPath)),
     "Session SQLite migration manifest",
@@ -351,26 +327,16 @@ export function findLatestFailedSessionSqliteMigrationManifest(
     }
   | undefined {
   return listSessionSqliteMigrationManifestPaths(env)
-    .map((manifestPath) => {
+    .flatMap((manifestPath) => {
       const manifest = readSessionSqliteMigrationManifest(manifestPath);
-      return {
-        manifest,
-        manifestPath,
-        targets: manifest ? filterRestoreManifestTargets(manifest, trustedTargets) : [],
-      };
+      if (!manifest) {
+        return [];
+      }
+      const targets = filterRestoreManifestTargets(manifest, trustedTargets);
+      return isFailedSessionSqliteMigrationManifest(manifest) && targets.length > 0
+        ? [{ manifest, manifestPath, targets }]
+        : [];
     })
-    .filter(
-      (
-        item,
-      ): item is {
-        manifest: SessionSqliteMigrationManifest;
-        manifestPath: string;
-        targets: SessionSqliteMigrationTargetManifest[];
-      } =>
-        item.manifest !== undefined &&
-        isFailedSessionSqliteMigrationManifest(item.manifest) &&
-        item.targets.length > 0,
-    )
     .toSorted(
       (left, right) => manifestSortTime(right.manifest) - manifestSortTime(left.manifest),
     )[0];
@@ -431,7 +397,6 @@ export function hasSymbolicLinkInDirectoryPath(
 ): boolean {
   const resolvedPath = path.resolve(directoryPath);
   const root = path.parse(resolvedPath).root;
-  // Node can drop the trailing separator from an exact Windows extended drive root.
   const rootDir = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
   try {
     assertNoSymlinkParentsSync({
@@ -460,8 +425,9 @@ export function filterRestoreManifestTargets(
   );
   return manifest.targets.filter(
     (target) =>
+      !target.databaseIdentity &&
       trustedSqlitePaths.get(sessionSqliteMigrationTargetKey(target)) ===
-      canonicalMigrationFilePath(target.sqlitePath),
+        canonicalMigrationFilePath(target.sqlitePath),
   );
 }
 
@@ -503,8 +469,6 @@ export function readSessionSqliteMigrationManifest(
       const normalizedResult = MigrationManifestSchema.safeParse(normalized);
       return normalizedResult.success ? normalizedResult.data : undefined;
     }
-    // New manifests are canonicalized when written. Do not realpath retained entries here:
-    // a symlink inserted after the write must remain visible to the restore safety checks.
     return result.data;
   } catch {
     return undefined;
@@ -513,7 +477,7 @@ export function readSessionSqliteMigrationManifest(
 
 function isRestoreMoveWithinTarget(
   move: SessionSqliteMigrationMove,
-  target: Pick<SessionSqliteMigrationTargetManifest, "storePath">,
+  target: Pick<SessionSqliteMigrationTargetInput, "storePath">,
 ): boolean {
   const sourcePath = path.resolve(move.sourcePath);
   const archivePath = path.resolve(move.archivePath);
@@ -521,6 +485,10 @@ function isRestoreMoveWithinTarget(
     return false;
   }
   const storePath = path.resolve(target.storePath);
+  if (move.kind === "database-backup") {
+    const format = classifyDoctorMigrationBackupPath(sourcePath, archivePath);
+    return sourcePath === storePath && (format === "full" || format === "scoped");
+  }
   const sessionsDir = path.dirname(storePath);
   const archiveDir = path.join(path.dirname(sessionsDir), "session-sqlite-import-archive");
   if (path.dirname(archivePath) !== archiveDir) {
@@ -566,16 +534,11 @@ function hasUnsupportedV1DirectorySymlink(manifest: SessionSqliteMigrationManife
   const directoryPaths = manifest.targets.flatMap((target) => [
     path.dirname(target.sqlitePath),
     path.dirname(target.storePath),
-    ...target.plannedMoves.flatMap((move) => [
-      path.dirname(move.archivePath),
-      path.dirname(move.sourcePath),
-    ]),
-    ...target.completedMoves.flatMap((move) => [
+    ...[...target.plannedMoves, ...target.completedMoves].flatMap((move) => [
       path.dirname(move.archivePath),
       path.dirname(move.sourcePath),
     ]),
   ]);
-  // Version 1 predates canonical paths; only filesystem-root aliases may normalize.
   return directoryPaths.some((directoryPath) =>
     hasSymbolicLinkInDirectoryPath(directoryPath, true),
   );
@@ -674,9 +637,7 @@ function pruneCompletedSessionSqliteMigrationRuns(env: NodeJS.ProcessEnv): void 
   for (const item of completed.slice(COMPLETED_MIGRATION_RUN_RETENTION)) {
     try {
       fs.rmSync(item.manifestPath, { force: true });
-    } catch {
-      // Retention is best-effort and must not block startup import.
-    }
+    } catch {}
   }
 }
 
@@ -685,7 +646,7 @@ export function uniqueRestoreMoves(
 ): SessionSqliteMigrationMove[] {
   const moves = new Map<string, SessionSqliteMigrationMove>();
   for (const move of [...target.completedMoves, ...target.plannedMoves]) {
-    moves.set(`${move.sourcePath}\u0000${move.archivePath}`, move);
+    moves.set(migrationMoveKey(move), move);
   }
   return [...moves.values()];
 }
@@ -706,8 +667,6 @@ export function collectRecordedConsumedArchives(
       movesBySource.set(move.sourcePath, moves);
     }
   }
-  // Older shipped manifests only recorded restored source paths. Preserve that evidence when the
-  // source identifies exactly one archive, then persist the explicit archive path on this run.
   for (const sourcePath of restoredSources) {
     const moves = movesBySource.get(sourcePath);
     const move = moves?.length === 1 ? moves[0] : undefined;

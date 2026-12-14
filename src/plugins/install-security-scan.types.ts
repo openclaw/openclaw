@@ -1,6 +1,8 @@
-// Defines plugin install security scan result types.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InstallPolicyFinding } from "../security/install-policy.js";
+import type { SkillInstallSpec } from "../skills/types.js";
+
+export type SkillInstallSpecMetadata = SkillInstallSpec;
 
 export type InstallPolicyWarningDetails = {
   targetName: string;
@@ -14,7 +16,6 @@ export type InstallPolicyWarningAcknowledgementRequest = InstallPolicyWarningDet
 
 type InstallPolicyWarningAcknowledgementResult = { status: "approved" } | { status: "declined" };
 
-/** Overrides that intentionally loosen install safety policy for trusted/operator paths. */
 export type InstallSafetyOverrides = {
   config?: OpenClawConfig;
   onInstallPolicyWarning?: (

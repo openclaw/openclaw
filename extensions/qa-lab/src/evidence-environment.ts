@@ -1,4 +1,3 @@
-// Qa Lab plugin module resolves evidence runtime metadata.
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -6,11 +5,9 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { QaEvidenceIdentity } from "./evidence-summary-schema.js";
 
-// Best-effort metadata uses a short probe; strict producers can budget for a cold checkout.
 const QA_EVIDENCE_GIT_PROBE_TIMEOUT_MS = 5_000;
 const execFileAsync = promisify(execFile);
 
-/** The source owner captures the actual checkout, including uncommitted inputs. */
 export async function captureQaEvidenceSourceIdentity(
   repoRoot: string,
   params: { gitTimeoutMs?: number } = {},
@@ -45,8 +42,6 @@ export async function captureQaEvidenceSourceIdentity(
   if (!patch.length && !untracked.length) {
     return { gitSha, sourceDirty: false, sourcePatchSha256: null };
   }
-  // Frame the patch and each file independently so binary contents cannot
-  // impersonate another file's path/mode header in the source identity.
   const hash = createHash("sha256").update(createHash("sha256").update(patch).digest());
   for (const relativePath of untracked) {
     const filePath = path.join(repoRoot, relativePath);
@@ -87,8 +82,6 @@ export function resolveQaEvidenceEnvironment(params: {
   repoRoot?: string;
 }) {
   return {
-    // GitHub's GITHUB_SHA describes the workflow event, not necessarily the
-    // checked-out ref selected by a manual or remote QA run.
     ref:
       params.env?.OPENCLAW_QA_REF?.trim() ||
       resolveQaEvidenceCheckoutRef(params.repoRoot) ||
@@ -99,14 +92,12 @@ export function resolveQaEvidenceEnvironment(params: {
   };
 }
 
-/** The harness process is distinct from any runtime it launches or observes. */
 export function captureQaEvidenceRuntimeIdentity(): QaEvidenceIdentity["runtime"] {
   return process.versions.bun
     ? { id: "bun", version: process.versions.bun }
     : { id: "node", version: process.version };
 }
 
-/** Capture the launching checkout/process, never a reporter's inherited label. */
 export async function captureQaEvidenceLaunchIdentity(
   repoRoot: string,
 ): Promise<QaEvidenceIdentity> {
@@ -119,7 +110,6 @@ export async function captureQaEvidenceLaunchIdentity(
         : null,
     },
     runtime: captureQaEvidenceRuntimeIdentity(),
-    // Installed target/package/protocol facts need their own producer receipt.
     package: null,
     protocol: null,
     accountRef: null,

@@ -140,6 +140,9 @@ async function handle(method, params) {
           return;
         }
         state.pendingElicitationRequestId = null;
+        if (Object.keys(answers.answers).length === 0) {
+          return;
+        }
         const text = JSON.stringify(answers);
         const item = { type: "agentMessage", id: "message-process", text };
         state.turn = { ...turn, items: [item], status: "completed" };
@@ -170,7 +173,6 @@ async function handle(method, params) {
     const pendingElicitationRequestId = state.pendingElicitationRequestId;
     const interruptedTurn = { ...state.turn, items: [], status: "interrupted" };
 
-    // Fence the elicitation continuation before settling it or admitting a successor turn.
     state.terminalStatus = "interrupted";
     state.turn = interruptedTurn;
     state.pendingElicitationRequestId = null;
@@ -193,7 +195,6 @@ async function handle(method, params) {
   throw new Error(`unsupported fixture method: ${method}`);
 }
 
-// Finish each response and its cleanup before admitting the next request.
 for await (const line of readline.createInterface({ input: process.stdin })) {
   let message;
   try {

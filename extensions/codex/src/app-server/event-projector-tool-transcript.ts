@@ -1,19 +1,29 @@
 import path from "node:path";
 import {
+  createAgentHarnessToolCallMessage,
+  createAgentHarnessToolResultMessage,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
   embeddedAgentLog,
   runAgentHarnessAfterToolCallHook,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { Usage } from "openclaw/plugin-sdk/llm";
+import { withToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
+import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
+  codeModeCommandFailed,
+  readCodeModeNativeCall,
+  type CodeModeNativeCall,
+} from "./event-projector-code-mode.js";
+import {
+  auditNativeToolTerminalStatus,
   isMutatingNativeToolItem,
   isNonSuccessItemStatus,
+  isProjectedNativeToolItem,
   itemName,
   itemStatus,
-  shouldRecordNativeToolTranscript,
-  shouldSynthesizeToolProgressForItem,
 } from "./event-projector-items.js";
 import {
   isNativePostToolUseRelayItem,
@@ -23,12 +33,10 @@ import {
   itemToolError,
   itemToolResult,
   itemTranscriptResultText,
-  readCodeModeNativePatchInput,
   readInterceptedNativePatchInput,
 } from "./event-projector-tool-items.js";
 import {
   collectDynamicToolContentText,
-  normalizeToolTranscriptArguments,
   readCodexResponseOutput,
 } from "./event-projector-tool-output.js";
 import {
@@ -42,27 +50,18 @@ import {
   type CodexDynamicToolCallOutputContentItem,
   type CodexThreadItem,
   type JsonObject,
-  type JsonValue,
 } from "./protocol.js";
 import { readCodexMirroredSessionHistoryMessages } from "./session-history.js";
-import { sanitizeCodexToolArguments } from "./tool-progress-normalization.js";
 import type { CodexTrajectoryRecorder } from "./trajectory.js";
 import type { CodexTranscriptCheckpointEntry } from "./transcript-checkpoint.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
-const ZERO_USAGE: Usage = {
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 0,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
-
 const MISSING_TOOL_RESULT_ERROR =
   "OpenClaw recorded a native Codex tool.call without a matching tool.result before the turn completed.";
 const NATIVE_PATCH_REJECTION_RE =
-  /^\s*patch rejected:\s*writing outside of the project;\s*rejected by user approval settings\s*$/iu;
+  /^\s*(?:patch rejected:\s*writing outside of the project;\s*rejected by user approval settings|apply_patch verification failed:\s*\S[\s\S]*)\s*$/iu;
+const NATIVE_COMMAND_WORKSPACE_REJECTION_RE =
+  /^\s*command rejected:\s*writing outside of the project;\s*rejected by user approval settings\s*$/iu;
 const CODE_MODE_RESULT_RE =
   /^\s*Script (completed|failed)\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
 const MAX_TOOL_APPROVAL_REVIEWS = 16;
@@ -72,7 +71,6 @@ type ToolApprovalReviewOutcome = "approved" | "denied" | "reviewing";
 type ToolApprovalReviewState = {
   reviews: JsonObject[];
   denied: boolean;
-  /** `null` means more unresolved IDs existed than the bounded set could retain. */
   unresolvedReviewIds: Set<string> | null;
 };
 
@@ -86,24 +84,27 @@ function toolApprovalReviewOutcome(state: ToolApprovalReviewState): ToolApproval
 
 export class CodexToolTranscriptProjection {
   private readonly messages: AgentMessage[] = [];
-  private readonly callIds = new Set<string>();
   private readonly resultIds = new Set<string>();
   private readonly namesById = new Map<string, string>();
-  private readonly trajectoryCallIds = new Set<string>();
   private readonly trajectoryResultIds = new Set<string>();
   private readonly trajectoryNamesById = new Map<string, string>();
   private readonly trajectoryItemsById = new Map<string, CodexThreadItem>();
   private readonly afterToolCallObservedItemIds = new Set<string>();
   private readonly nativeMcpAppResultDetails = new Map<string, unknown>();
-  private readonly nativeMcpAppResultDetailsAttempted = new Set<string>();
   private readonly approvalReviewsByCallId = new Map<string, ToolApprovalReviewState>();
   private readonly rawNativeToolOutputByCallId = new Map<string, string>();
   private readonly pendingRawOutputIds = new Set<string>();
   private readonly rawCallsById = new Map<string, ToolTranscriptCallInput>();
-  private readonly codeModeNativePatchInputsByCallId = new Map<string, string>();
+  private readonly codeModeNativeCallsByCallId = new Map<
+    string,
+    {
+      call: CodeModeNativeCall;
+      nativeItemObserved: boolean;
+    }
+  >();
 
   constructor(
-    private readonly params: EmbeddedRunAttemptParams,
+    private readonly params: CodexRunAttemptParams,
     private readonly threadId: string,
     private readonly turnId: string,
     private readonly progress: CodexToolProgressProjection,
@@ -118,6 +119,10 @@ export class CodexToolTranscriptProjection {
 
   get transcriptMessages(): readonly AgentMessage[] {
     return this.messages;
+  }
+
+  rawToolName(callId: string): string | undefined {
+    return this.rawCallsById.get(callId)?.name;
   }
 
   recordToolApprovalReview(
@@ -158,14 +163,6 @@ export class CodexToolTranscriptProjection {
     return toolApprovalReviewOutcome(state);
   }
 
-  recordDynamicToolCall(params: { callId: string; tool: string; arguments?: JsonValue }): void {
-    this.recordToolCall({
-      id: params.callId,
-      name: params.tool,
-      arguments: sanitizeCodexToolArguments(params.arguments),
-    });
-  }
-
   recordDynamicToolResult(
     params: {
       callId: string;
@@ -174,7 +171,7 @@ export class CodexToolTranscriptProjection {
       contentItems: CodexDynamicToolCallOutputContentItem[];
       details?: unknown;
     },
-    resultContentSource?: "network",
+    resultContentSource?: ToolTranscriptResultInput["resultContentSource"],
   ): void {
     this.recordToolResult({
       id: params.callId,
@@ -187,51 +184,68 @@ export class CodexToolTranscriptProjection {
   }
 
   recordNativeToolCall(item: CodexThreadItem | undefined): void {
-    if (!item || !shouldRecordNativeToolTranscript(item)) {
-      return;
-    }
-    const name = itemName(item);
-    if (name) {
-      this.recordToolCall({ id: item.id, name, arguments: itemToolArgs(item) });
+    if (item) {
+      const call = this.nativeTranscriptCall(item);
+      if (!call) {
+        return;
+      }
+      const name = call.name;
+      for (const pending of this.codeModeNativeCallsByCallId.values()) {
+        if (pending.call.name === name) {
+          pending.nativeItemObserved = true;
+        }
+      }
+      this.recordToolCall(call);
     }
   }
 
   recordNativeToolResult(item: CodexThreadItem | undefined, details?: unknown): void {
-    if (!item || !shouldRecordNativeToolTranscript(item) || this.resultIds.has(item.id)) {
+    if (!item || this.resultIds.has(item.id)) {
       return;
     }
-    const name = itemName(item);
-    if (name) {
-      const status = itemStatus(item);
-      const approvalTimeoutExplanation = this.progress.approvalTimeoutExplanation(item.id, status);
-      this.recordToolResult({
-        id: item.id,
-        name,
-        text:
-          approvalTimeoutExplanation ??
-          this.rawNativeToolOutputByCallId.get(item.id) ??
-          itemTranscriptResultText(item, this.progress.outputTextByItem),
-        isError: isNonSuccessItemStatus(status),
-        ...(item.type === "commandExecution" &&
-        item.aggregatedOutput == null &&
-        this.progress.isOutputTruncated(item.id)
-          ? { captureTruncated: true }
-          : {}),
-        details,
-        ...(item.type === "webSearch" ? { resultContentSource: "network" } : {}),
-      });
-      this.progress.approvalTimeoutKinds.delete(item.id);
+    const name =
+      item.type === "collabAgentToolCall" || item.type === "subAgentActivity"
+        ? this.rawCallsById.get(item.id)?.name
+        : isProjectedNativeToolItem(item)
+          ? itemName(item)
+          : undefined;
+    if (!name) {
+      return;
     }
+    const status = itemStatus(item);
+    const approvalTimeoutExplanation = this.progress.approvalTimeoutExplanation(item.id, status);
+    this.recordToolResult({
+      id: item.id,
+      name,
+      text:
+        approvalTimeoutExplanation ??
+        this.rawNativeToolOutputByCallId.get(item.id) ??
+        itemTranscriptResultText(item, this.progress.outputTextByItem),
+      isError: isNonSuccessItemStatus(status),
+      ...(item.type === "commandExecution" &&
+      item.aggregatedOutput == null &&
+      this.progress.isOutputTruncated(item.id)
+        ? { captureTruncated: true }
+        : {}),
+      details,
+      ...(item.type === "webSearch" ? { resultContentSource: "network" } : {}),
+    });
+    this.progress.approvalTimeoutKinds.delete(item.id);
+  }
+
+  private nativeTranscriptCall(item: CodexThreadItem): ToolTranscriptCallInput | undefined {
+    if (item.type === "collabAgentToolCall" || item.type === "subAgentActivity") {
+      return this.rawCallsById.get(item.id);
+    }
+    const name = itemName(item);
+    return isProjectedNativeToolItem(item) && name
+      ? { id: item.id, name, arguments: itemToolArgs(item) }
+      : undefined;
   }
 
   recordRawNativeToolItem(item: JsonObject): void {
-    const type = typeof item.type === "string" ? item.type : undefined;
-    const callId =
-      typeof item.call_id === "string"
-        ? item.call_id
-        : typeof item.callId === "string"
-          ? item.callId
-          : undefined;
+    const type = readString(item, "type");
+    const callId = readString(item, "call_id") ?? readString(item, "callId");
     if (!callId) {
       return;
     }
@@ -259,35 +273,22 @@ export class CodexToolTranscriptProjection {
       ) {
         args = { input: item.input };
       } else if (type === "custom_tool_call" && item.name === "exec") {
-        const input = readCodeModeNativePatchInput(item.input);
-        if (input) {
-          // Successful code-mode patches already emit their own FileChange;
-          // retain only the outer call so a pre-emission denial can be linked.
-          this.codeModeNativePatchInputsByCallId.set(callId, input);
+        const call = readCodeModeNativeCall(item.input);
+        if (call) {
+          this.codeModeNativeCallsByCallId.set(callId, { call, nativeItemObserved: false });
         }
         return;
       } else if (type === "function_call" && typeof item.arguments === "string") {
         try {
           const parsed: unknown = JSON.parse(item.arguments);
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            const parsedArguments = parsed as Record<string, unknown>;
+          if (isJsonObject(parsed)) {
             if (item.name === "apply_patch") {
-              args = parsedArguments;
+              args = parsed;
             } else {
-              const command =
-                typeof parsedArguments.cmd === "string"
-                  ? parsedArguments.cmd
-                  : typeof parsedArguments.command === "string"
-                    ? parsedArguments.command
-                    : undefined;
+              const command = readString(parsed, "cmd") ?? readString(parsed, "command");
               const patch = readInterceptedNativePatchInput(command);
               if (patch) {
-                const workdir =
-                  typeof parsedArguments.workdir === "string"
-                    ? parsedArguments.workdir
-                    : typeof parsedArguments.cwd === "string"
-                      ? parsedArguments.cwd
-                      : undefined;
+                const workdir = readString(parsed, "workdir") ?? readString(parsed, "cwd");
                 const cwd = patch.cwd
                   ? workdir && !path.isAbsolute(patch.cwd)
                     ? path.join(workdir, patch.cwd)
@@ -302,7 +303,6 @@ export class CodexToolTranscriptProjection {
         }
       }
       if (args) {
-        this.pendingRawOutputIds.add(callId);
         this.recordToolCall({ id: callId, name: "apply_patch", arguments: args });
       }
       return;
@@ -321,45 +321,74 @@ export class CodexToolTranscriptProjection {
       typeof item.output === "string"
         ? item.output
         : collectDynamicToolContentText(item.output as CodexThreadItem["contentItems"]);
-    const execution = rawCall?.name === "exec" ? CODE_MODE_RESULT_RE.exec(responseText) : null;
-    const codeModePatchInput = this.codeModeNativePatchInputsByCallId.get(callId);
-    if (codeModePatchInput) {
-      this.codeModeNativePatchInputsByCallId.delete(callId);
-      if (execution?.[1]?.toLowerCase() === "failed") {
-        const failure = execution[2]?.replace(/^Script error:\s*/iu, "").trim() || text;
+    const execution =
+      rawCall?.name === "exec" || rawCall?.name === "wait"
+        ? CODE_MODE_RESULT_RE.exec(responseText)
+        : null;
+    const codeModeCall = this.codeModeNativeCallsByCallId.get(callId);
+    this.codeModeNativeCallsByCallId.delete(callId);
+    if (codeModeCall && !codeModeCall.nativeItemObserved) {
+      const commandExecuted =
+        execution?.[1]?.toLowerCase() === "completed" && codeModeCall.call.name === "bash";
+      const failed =
+        execution?.[1]?.toLowerCase() === "failed" ||
+        (commandExecuted && codeModeCommandFailed(execution[2] ?? ""));
+      if (failed) {
+        const failure = execution?.[2]?.replace(/^Script error:\s*/iu, "").trim() || text;
+        this.progress.recordToolFailure(callId, codeModeCall.call.name, commandExecuted);
         this.recordToolCall({
           id: callId,
-          name: "apply_patch",
-          arguments: { input: codeModePatchInput },
+          ...codeModeCall.call,
         });
-        this.recordToolResult({ id: callId, name: "apply_patch", text: failure, isError: true });
+        this.recordToolResult({
+          id: callId,
+          name: codeModeCall.call.name,
+          text: failure,
+          isError: true,
+        });
         return;
       }
-      // The nested FileChange owns patch success. Keep every outer response
-      // as exec, including unknown formats, without inventing patch success.
     }
     const result = this.messages.find(
       (message): message is Extract<AgentMessage, { role: "toolResult" }> =>
         message.role === "toolResult" && message.toolCallId === callId,
     );
     if (!result) {
-      if (!this.callIds.has(callId) && rawCall) {
-        // Code-mode calls can have no matching command item. Keep the outer
-        // response under its own call ID, never under a nested process ID.
-        this.recordToolCall(rawCall);
+      if (!this.namesById.has(callId) && rawCall) {
+        const isCommandFallback =
+          type === "function_call_output" && rawCall.name === "exec_command";
+        const name = isCommandFallback ? "bash" : rawCall.name;
+        let args = rawCall.arguments;
+        if (isCommandFallback && isJsonObject(args) && typeof args.arguments === "string") {
+          try {
+            const parsed: unknown = JSON.parse(args.arguments);
+            if (isJsonObject(parsed)) {
+              const cwd = readString(parsed, "workdir") ?? readString(parsed, "cwd");
+              args = {
+                command: readString(parsed, "cmd") ?? readString(parsed, "command"),
+                ...(cwd !== undefined ? { cwd } : {}),
+              };
+            }
+          } catch {}
+        }
+        const commandWorkspaceRejected =
+          isCommandFallback && NATIVE_COMMAND_WORKSPACE_REJECTION_RE.test(text);
+        if (commandWorkspaceRejected) {
+          this.progress.recordToolFailure(callId, name);
+        }
+        this.recordToolCall({ ...rawCall, name, arguments: args });
         this.recordToolResult({
           id: callId,
-          name: rawCall.name,
+          name,
           text,
-          isError: execution?.[1]?.toLowerCase() === "failed",
-          ...(!execution ? { outcomeUnknown: true } : {}),
+          isError: commandWorkspaceRejected || execution?.[1]?.toLowerCase() === "failed",
+          ...(!execution && !commandWorkspaceRejected ? { outcomeUnknown: true } : {}),
         });
       } else if (
         this.namesById.get(callId) === "apply_patch" &&
         NATIVE_PATCH_REJECTION_RE.test(text)
       ) {
-        // Only the upstream's explicit rejection can settle without a native
-        // FileChange status; unknown outcomes must remain failed-closed.
+        this.progress.recordToolFailure(callId, "apply_patch");
         this.recordToolResult({
           id: callId,
           name: "apply_patch",
@@ -369,8 +398,6 @@ export class CodexToolTranscriptProjection {
       }
       return;
     }
-    // Terminal items describe execution; the response arrives separately.
-    // Enrich the pending checkpoint without replacing status, details or identity.
     const replacement = this.createToolResultMessage({
       id: callId,
       name: result.toolName,
@@ -385,12 +412,12 @@ export class CodexToolTranscriptProjection {
     });
   }
 
-  // Preparation can outlive finalization; the projector owns recording after its close guard.
   async prepareNativeToolResultDetails(item: CodexThreadItem | undefined): Promise<unknown> {
-    const preparedDetails = await this.prepareNativeMcpAppResultDetails(item);
+    const preparedDetails =
+      item?.type === "commandExecution" && typeof item.exitCode === "number"
+        ? { exitCode: item.exitCode }
+        : await this.prepareNativeMcpAppResultDetails(item);
     const approvalReviewState = item ? this.approvalReviewsByCallId.get(item.id) : undefined;
-    // The terminal tool result is the durable owner for its reviews. Live
-    // review events disappear with the run snapshot; details survive history.
     const reviewDetails = approvalReviewState
       ? {
           approvalReviews: approvalReviewState.reviews,
@@ -416,13 +443,10 @@ export class CodexToolTranscriptProjection {
     if (this.nativeMcpAppResultDetails.has(item.id)) {
       return this.nativeMcpAppResultDetails.get(item.id);
     }
-    if (
-      this.nativeMcpAppResultDetailsAttempted.has(item.id) ||
-      !this.options.prepareNativeMcpAppResultDetails
-    ) {
+    if (!this.options.prepareNativeMcpAppResultDetails) {
       return undefined;
     }
-    this.nativeMcpAppResultDetailsAttempted.add(item.id);
+    this.nativeMcpAppResultDetails.set(item.id, undefined);
     try {
       const details = await this.options.prepareNativeMcpAppResultDetails(item);
       if (details !== undefined) {
@@ -446,7 +470,6 @@ export class CodexToolTranscriptProjection {
     status: ReturnType<typeof itemStatus>;
   }): void {
     if (params.phase === "start") {
-      this.trajectoryCallIds.add(params.item.id);
       this.trajectoryNamesById.set(params.item.id, params.name);
       this.trajectoryItemsById.set(params.item.id, params.item);
       this.options.trajectoryRecorder?.recordEvent("tool.call", {
@@ -460,25 +483,35 @@ export class CodexToolTranscriptProjection {
       return;
     }
     this.trajectoryResultIds.add(params.item.id);
-    const toolResult = itemToolResult(params.item).result;
+    if (!this.options.trajectoryRecorder) {
+      return;
+    }
+    const toolResult = itemToolResult(params.item);
     const output =
       this.progress.approvalTimeoutExplanation(params.item.id, params.status) ??
       itemOutputText(params.item, this.progress.outputTextByItem);
-    this.options.trajectoryRecorder?.recordEvent("tool.result", {
+    const status =
+      params.status === "running" ? "running" : auditNativeToolTerminalStatus(params.item);
+    this.options.trajectoryRecorder.recordEvent("tool.result", {
       threadId: this.threadId,
       turnId: this.turnId,
       itemId: params.item.id,
       toolCallId: params.item.id,
       name: params.name,
-      status: params.status,
+      status,
       isError: isNonSuccessItemStatus(params.status),
+      ...(status === "running" || status === "unknown" ? {} : { success: status === "completed" }),
       ...(toolResult ? { result: toolResult } : {}),
       ...(output ? { output } : {}),
     });
   }
 
   emitAfterToolCallObservation(item: CodexThreadItem): void {
-    if (!this.shouldEmitAfterToolCallObservation(item)) {
+    if (
+      !isProjectedNativeToolItem(item) ||
+      this.afterToolCallObservedItemIds.has(item.id) ||
+      (this.options.nativePostToolUseRelayEnabled && isNativePostToolUseRelayItem(item))
+    ) {
       return;
     }
     const name = itemName(item);
@@ -487,7 +520,7 @@ export class CodexToolTranscriptProjection {
       return;
     }
     this.afterToolCallObservedItemIds.add(item.id);
-    const result = itemToolResult(item).result;
+    const result = itemToolResult(item);
     const error =
       this.progress.approvalTimeoutExplanation(item.id, status) ??
       itemToolError(item, status, this.progress.outputTextByItem);
@@ -512,56 +545,66 @@ export class CodexToolTranscriptProjection {
   synthesizeMissingToolResults(params: {
     synthesize: boolean;
     terminalDisposition: "prompt_error" | "tool_error" | "diagnostic_only";
+    retainedCommands?: ReadonlyMap<string, string>;
   }): string | undefined {
     if (!params.synthesize) {
       return undefined;
     }
-    const missingTranscriptIds = [...this.callIds].filter((id) => !this.resultIds.has(id));
-    const missingTrajectoryIds = [...this.trajectoryCallIds].filter(
-      (id) => !this.trajectoryResultIds.has(id),
+    const missingTranscript = [...this.namesById].filter(([id]) => !this.resultIds.has(id));
+    const missingTrajectory = [...this.trajectoryNamesById].filter(
+      ([id]) => !this.trajectoryResultIds.has(id),
     );
-    if (missingTranscriptIds.length === 0 && missingTrajectoryIds.length === 0) {
+    if (missingTranscript.length === 0 && missingTrajectory.length === 0) {
       return undefined;
     }
-    for (const id of missingTranscriptIds) {
-      const name = this.namesById.get(id) ?? this.trajectoryNamesById.get(id);
-      if (name) {
-        this.recordToolResult({
-          id,
-          name,
-          text: formatMissingToolResultError({ id, name }),
-          isError: true,
-          details: { reason: "missing_tool_result" },
-        });
-      }
+    for (const [id, name] of missingTranscript) {
+      const processId = params.retainedCommands?.get(id);
+      this.recordToolResult({
+        id,
+        name,
+        text: processId
+          ? formatRetainedCommandResult(processId)
+          : formatMissingToolResultError({ id, name }),
+        isError: !processId,
+        ...(processId ? { outcomeUnknown: true as const } : {}),
+        details: processId ? { status: "running", processId } : { reason: "missing_tool_result" },
+      });
     }
-    for (const id of missingTrajectoryIds) {
-      const name = this.trajectoryNamesById.get(id) ?? this.namesById.get(id);
-      if (!name) {
-        continue;
-      }
+    for (const [id, name] of missingTrajectory) {
       this.trajectoryResultIds.add(id);
-      const text = formatMissingToolResultError({ id, name });
+      const processId = params.retainedCommands?.get(id);
+      const text = processId
+        ? formatRetainedCommandResult(processId)
+        : formatMissingToolResultError({ id, name });
       this.options.trajectoryRecorder?.recordEvent("tool.result", {
         threadId: this.threadId,
         turnId: this.turnId,
         itemId: id,
         toolCallId: id,
         name,
-        status: "failed",
-        isError: true,
-        result: { status: "failed", reason: "missing_tool_result" },
+        status: processId ? "running" : "failed",
+        isError: !processId,
+        ...(!processId ? { success: false } : {}),
+        result: processId
+          ? { status: "running", processId }
+          : { status: "failed", reason: "missing_tool_result" },
         output: text,
       });
     }
+    const missingResults = [...missingTranscript, ...missingTrajectory].filter(
+      ([id]) => !params.retainedCommands?.get(id),
+    );
+    if (missingResults.length === 0) {
+      return undefined;
+    }
     if (params.terminalDisposition === "tool_error") {
-      this.recordMissingToolError(missingTranscriptIds, missingTrajectoryIds);
+      this.recordMissingToolError(missingResults);
       return undefined;
     }
     if (params.terminalDisposition === "diagnostic_only") {
       return undefined;
     }
-    const missingCount = new Set([...missingTranscriptIds, ...missingTrajectoryIds]).size;
+    const missingCount = new Set(missingResults.map(([id]) => id)).size;
     return missingCount === 1
       ? MISSING_TOOL_RESULT_ERROR
       : `${MISSING_TOOL_RESULT_ERROR} missingToolResultCount=${missingCount}`;
@@ -579,16 +622,14 @@ export class CodexToolTranscriptProjection {
         },
         undefined,
         signal,
-        this.params.contextTokenBudget,
       )) ?? []
     );
   }
 
   recordToolCall(params: ToolTranscriptCallInput): void {
-    if (!params.id || !params.name || this.callIds.has(params.id)) {
+    if (!params.id || !params.name || this.namesById.has(params.id)) {
       return;
     }
-    this.callIds.add(params.id);
     this.namesById.set(params.id, params.name);
     this.progress.recordTranscriptCall(params);
     const message = attachCodexMirrorIdentity(
@@ -605,35 +646,27 @@ export class CodexToolTranscriptProjection {
     }
     this.resultIds.add(params.id);
     this.progress.recordTranscriptResult(params);
-    const message = attachCodexMirrorIdentity(
-      this.createToolResultMessage(params),
-      `${this.turnId}:tool:${params.id}:result`,
+    const message = withToolResultContentSource(
+      attachCodexMirrorIdentity(
+        this.createToolResultMessage(params),
+        `${this.turnId}:tool:${params.id}:result`,
+      ),
+      params.resultContentSource,
     );
     this.messages.push(message);
     this.options.checkpointMessage?.({
       read: () => message,
-      // A raw model call promises a separate response; nested execution items
-      // have no such response ID and must not block later checkpoints.
       ready: () => !this.pendingRawOutputIds.has(params.id),
     });
   }
 
-  private recordMissingToolError(
-    missingTranscriptIds: string[],
-    missingTrajectoryIds: string[],
-  ): void {
-    const firstMissingId =
-      missingTranscriptIds.find((id) => Boolean(this.namesById.get(id))) ??
-      missingTrajectoryIds.find((id) =>
-        Boolean(this.trajectoryNamesById.get(id) ?? this.namesById.get(id)),
-      );
-    if (!firstMissingId) {
+  private recordMissingToolError(missing: Array<[string, string]>): void {
+    const first = missing.find(([, name]) => Boolean(name));
+    if (!first || !first[0]) {
       return;
     }
-    const name = this.namesById.get(firstMissingId) ?? this.trajectoryNamesById.get(firstMissingId);
-    if (!name) {
-      return;
-    }
+    const [firstMissingId, recordedName] = first;
+    const name = this.namesById.get(firstMissingId) ?? recordedName;
     const item = this.trajectoryItemsById.get(firstMissingId);
     const meta = item
       ? itemMeta(item, this.progress.toolProgressDetailMode())
@@ -646,49 +679,28 @@ export class CodexToolTranscriptProjection {
     });
   }
 
-  private shouldEmitAfterToolCallObservation(item: CodexThreadItem): boolean {
-    if (
-      !shouldSynthesizeToolProgressForItem(item) ||
-      this.afterToolCallObservedItemIds.has(item.id)
-    ) {
-      return false;
-    }
-    return !(this.options.nativePostToolUseRelayEnabled && isNativePostToolUseRelayItem(item));
-  }
-
   private createToolCallMessage(params: ToolTranscriptCallInput): AgentMessage {
-    const args = normalizeToolTranscriptArguments(params.arguments);
     const attribution = resolveCodexLocalRuntimeAttribution(this.params);
-    return {
-      role: "assistant",
-      content: [{ type: "toolCall", id: params.id, name: params.name, arguments: args }],
-      api: attribution.api ?? "openai-chatgpt-responses",
-      provider: attribution.provider,
-      model: this.params.modelId,
-      usage: ZERO_USAGE,
-      stopReason: "toolUse",
-      timestamp: this.nextTranscriptTimestamp(),
-    };
+    return createAgentHarnessToolCallMessage(
+      {
+        ...attribution,
+        api: attribution.api ?? "openai-chatgpt-responses",
+        modelId: this.params.modelId,
+      },
+      params,
+      this.nextTranscriptTimestamp(),
+    );
   }
 
   private createToolResultMessage(params: ToolTranscriptResultInput) {
     const response = this.rawNativeToolOutputByCallId.get(params.id);
-    const text = response ?? params.text ?? toolResultStatusText(params);
-    const message = {
-      role: "toolResult",
-      toolCallId: params.id,
-      toolName: params.name,
-      isError: params.isError,
-      content: [{ type: "text", text }],
-      ...(params.details !== undefined ? { details: params.details } : {}),
-      timestamp: this.nextTranscriptTimestamp(),
-    } satisfies Extract<AgentMessage, { role: "toolResult" }>;
+    const message = createAgentHarnessToolResultMessage(
+      { ...params, text: response ?? params.text },
+      this.nextTranscriptTimestamp(),
+    );
     return {
       ...message,
       __openclaw: {
-        ...(params.resultContentSource ? { resultContentSource: params.resultContentSource } : {}),
-        // rawResponseItem precedes Codex history normalization/truncation. It is
-        // better evidence than stdout, but not an exact model-request receipt.
         toolOutput: {
           source: response === undefined ? "execution" : "provider-response",
           modelInput: "unverified",
@@ -700,12 +712,12 @@ export class CodexToolTranscriptProjection {
   }
 }
 
-function formatMissingToolResultError(params: { id: string; name: string }): string {
-  return `${MISSING_TOOL_RESULT_ERROR} toolCallId=${params.id}; toolName=${params.name}`;
+function formatRetainedCommandResult(processId: string): string {
+  return `Native command is still running with session handle ${processId}. Its final outcome is not yet available; use the native process-wait tool to collect it.`;
 }
 
-function toolResultStatusText(params: ToolTranscriptResultInput): string {
-  return params.isError ? `${params.name} failed` : `${params.name} completed`;
+function formatMissingToolResultError(params: { id: string; name: string }): string {
+  return `${MISSING_TOOL_RESULT_ERROR} toolCallId=${params.id}; toolName=${params.name}`;
 }
 
 function resolveStartedAtFromDurationMs(durationMs: unknown): number | undefined {

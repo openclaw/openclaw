@@ -1,8 +1,15 @@
+import { formatCliCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { parseClawHubPluginSpec } from "../../../infra/clawhub-spec.js";
-import { parseRegistryNpmSpec } from "../../../infra/npm-registry-spec.js";
-import { expectedIntegrityForUpdate } from "../../../infra/package-update-utils.js";
+import {
+  parseRegistryNpmSpec,
+  resolveOpenClawReleaseCohortVersion,
+} from "../../../infra/npm-registry-spec.js";
+import {
+  expectedIntegrityForUpdate,
+  isPackageVersionDowngrade,
+} from "../../../infra/package-update-utils.js";
 import type { UpdateChannel } from "../../../infra/update-channels.js";
 import {
   normalizePluginsConfig,
@@ -19,7 +26,12 @@ import {
   resolveOfficialExternalPluginInstall,
 } from "../../../plugins/official-external-plugin-catalog.js";
 import { isPayloadMissing } from "../../../plugins/payload-verification.js";
+import {
+  detectPluginVersionDrift,
+  resolveOfficialPluginCohortNpmSpecs,
+} from "../../../plugins/plugin-version-drift.js";
 import { resolveNpmUpdateTarget } from "../../../plugins/update-source.js";
+import { resolveCompatibilityHostVersion } from "../../../version.js";
 import {
   collectDownloadableInstallCandidates,
   resolveConfiguredPluginInstallContext,
@@ -31,9 +43,87 @@ import {
   collectConfiguredPluginIds,
 } from "./missing-configured-plugin-install.ids.js";
 import { isTrustedOfficialInstallRecordForCandidate } from "./missing-configured-plugin-install.records.js";
+import { shouldDeferConfiguredPluginInstallRepair } from "./update-phase.js";
 
-export type InstallCandidateRepairReason = "stale-version-bound-runtime";
+export type InstallCandidateRepairReason =
+  | "stale-version-bound-runtime"
+  | "source-checkout-replacement";
 type InstallContext = Awaited<ReturnType<typeof resolveConfiguredPluginInstallContext>>;
+
+export function resolveConfiguredPluginRepairVersions(params: {
+  cfg: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+  context: Pick<
+    InstallContext,
+    | "records"
+    | "updateChannel"
+    | "operatorManagedPluginIds"
+    | "bundledPluginsById"
+    | "officialReplacementPluginIds"
+  >;
+  repairVersionDrift?: boolean;
+  onWarning: (message: string, pluginId: string) => void;
+}) {
+  const { env } = params;
+  const {
+    records,
+    updateChannel,
+    operatorManagedPluginIds,
+    bundledPluginsById,
+    officialReplacementPluginIds,
+  } = params.context;
+  const coreVersion = resolveCompatibilityHostVersion(env);
+  const cohortSpecs = resolveOfficialPluginCohortNpmSpecs({
+    gatewayVersion: coreVersion,
+    installRecords: records,
+    config: params.cfg,
+  });
+  const newerRecordedPluginIds = new Set(
+    updateChannel === "stable" || updateChannel === "beta"
+      ? Object.keys(cohortSpecs).filter((pluginId) => {
+          const version = records[pluginId]?.resolvedVersion ?? records[pluginId]?.version;
+          return (
+            version &&
+            isPackageVersionDowngrade(
+              resolveOpenClawReleaseCohortVersion(version),
+              resolveOpenClawReleaseCohortVersion(coreVersion),
+            )
+          );
+        })
+      : [],
+  );
+  const driftedPluginIds = new Set(
+    params.repairVersionDrift && !shouldDeferConfiguredPluginInstallRepair(env)
+      ? detectPluginVersionDrift({
+          gatewayVersion: coreVersion,
+          installRecords: records,
+          config: params.cfg,
+        }).drifts.flatMap(({ pluginId }) => {
+          const record = records[pluginId];
+          if (
+            !record ||
+            !cohortSpecs[pluginId] ||
+            operatorManagedPluginIds.has(pluginId) ||
+            bundledPluginsById.has(pluginId) ||
+            officialReplacementPluginIds.has(pluginId)
+          ) {
+            return [];
+          }
+          if (
+            resolveTrustedSourceLinkedOfficialNpmInstall({ pluginId, record })?.replacementPluginId
+          ) {
+            params.onWarning(
+              `Plugin "${pluginId}" needs a package-id migration. Run ${formatCliCommand(`openclaw plugins update ${cohortSpecs[pluginId]}`, env)}.`,
+              pluginId,
+            );
+            return [];
+          }
+          return [pluginId];
+        })
+      : [],
+  );
+  return { coreVersion, cohortSpecs, newerRecordedPluginIds, driftedPluginIds };
+}
 
 export function resolveRecordedInstallCandidate(params: {
   candidate: DownloadableInstallCandidate;
@@ -54,18 +144,18 @@ export function resolveRecordedInstallCandidate(params: {
             packageName,
       );
     if (officialReleasePackage) {
-      // Formerly bundled plugins have no recorded selector; restore the core's release cohort.
       return { ...params.candidate, versionBoundToOpenClaw: true };
     }
   }
   const recordedSource =
     record?.source === "npm" || record?.source === "clawhub" ? record.source : undefined;
+  const parseSpec = recordedSource === "npm" ? parseRegistryNpmSpec : parseClawHubPluginSpec;
+  const candidateSpec =
+    recordedSource === "npm" ? params.candidate.npmSpec : params.candidate.clawhubSpec;
   const staleRuntimeRepair = params.repairReason === "stale-version-bound-runtime";
   const declaredSource = recordedSource
     ? resolvePluginInstallSources(params.candidate, recordedSource)[0]
     : undefined;
-  // Only the admitted cohort repair replaces a recorded target. Its new artifact
-  // uses the declared source's integrity; ordinary payload repair retains both pins.
   const recordedSpec = staleRuntimeRepair
     ? declaredSource?.spec
     : (record?.spec ?? declaredSource?.spec);
@@ -81,17 +171,11 @@ export function resolveRecordedInstallCandidate(params: {
           : expectedIntegrityForUpdate(record.spec, record.integrity),
         trustedSourceLinkedOfficialInstall:
           params.candidate.trustedSourceLinkedOfficialInstall &&
-          (!record.spec ||
-            (recordedSource === "npm"
-              ? parseRegistryNpmSpec(record.spec)?.name ===
-                parseRegistryNpmSpec(params.candidate.npmSpec ?? "")?.name
-              : parseClawHubPluginSpec(record.spec)?.name ===
-                parseClawHubPluginSpec(params.candidate.clawhubSpec ?? "")?.name)),
+          (!record.spec || parseSpec(record.spec)?.name === parseSpec(candidateSpec ?? "")?.name),
       }
     : params.candidate;
 }
 
-/** Keep stale-runtime pin replacement behind the same repair admission as doctor. */
 export function resolveConfiguredPluginCandidateRepair(params: {
   candidate: DownloadableInstallCandidate;
   records: Record<string, PluginInstallRecord>;
@@ -104,6 +188,7 @@ export function resolveConfiguredPluginCandidateRepair(params: {
     | "installedPluginIdsWithStaleVersionBoundRuntimePackages"
     | "installedPluginIdsWithRepairablePackageDiagnostics"
     | "configuredPluginIdsWithStaleDescriptors"
+    | "sourceCheckoutReplacements"
   >;
 }):
   | { shouldReplaceBrokenOfficialInstall: boolean; repairReason?: InstallCandidateRepairReason }
@@ -111,6 +196,12 @@ export function resolveConfiguredPluginCandidateRepair(params: {
   const { candidate, context } = params;
   if (context.bundledPluginsById.has(candidate.pluginId)) {
     return undefined;
+  }
+  if (context.sourceCheckoutReplacements.has(candidate.pluginId)) {
+    return {
+      shouldReplaceBrokenOfficialInstall: false,
+      repairReason: "source-checkout-replacement",
+    };
   }
   const shouldReplaceBrokenOfficialInstall = context.officialReplacementPluginIds.has(
     candidate.pluginId,
@@ -146,7 +237,6 @@ type ConfiguredNpmPluginTarget = Parameters<typeof resolveNpmInstallSpecsForUpda
   pluginId: string;
 };
 
-/** Metadata-only inventory for the same npm targets used by post-core sync and repair. */
 export async function collectConfiguredNpmPluginTargets(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;

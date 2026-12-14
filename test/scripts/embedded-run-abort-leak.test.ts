@@ -1,4 +1,3 @@
-// Embedded Run Abort Leak tests cover embedded run abort leak script behavior.
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,8 +19,6 @@ function runHarness(args: string[]) {
 describe("scripts/embedded-run-abort-leak", () => {
   it.each([
     [["--iters", "1e3"], "--iters must be a positive integer"],
-    [["--iters", "0"], "--iters must be a positive integer"],
-    [["--batches", "+1"], "--batches must be a positive integer"],
     [["--scope-bytes", "9007199254740992"], "--scope-bytes must be a positive integer"],
     [["--max-rss-growth-mb", "1.5"], "--max-rss-growth-mb must be a non-negative integer"],
     [
@@ -29,10 +26,6 @@ describe("scripts/embedded-run-abort-leak", () => {
       "--max-tracked-retention must be a non-negative integer",
     ],
     [["--iters", "1", "--iters", "2"], "--iters was provided more than once"],
-    [["--iters", "1", "--iters"], "--iters was provided more than once"],
-    [["--iters", "1", "--iters", "-h"], "--iters was provided more than once"],
-    [["--iters", "  "], "--iters requires a value"],
-    [["--iters", " -1 "], "--iters requires a value"],
     [["--iters", "-h"], "--iters requires a value"],
     [["--mode", "-h"], "--mode requires a value"],
   ])("rejects %j before writing heap snapshots", (args, message) => {

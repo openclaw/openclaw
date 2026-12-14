@@ -1,12 +1,4 @@
-// Owns private, short-lived environment transport for Docker and Podman commands.
 import { normalizeEnvVarKey } from "./host-env-security.js";
-import { tempWorkspace } from "./private-temp-workspace.js";
-import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
-
-type ContainerEnvFile = {
-  path: string;
-  cleanup: () => Promise<void>;
-};
 
 export function getContainerEnvFileEntryIssue(
   key: string,
@@ -21,7 +13,9 @@ export function getContainerEnvFileEntryIssue(
   return value.includes("\0") ? "nul" : undefined;
 }
 
-function serializeContainerEnv(env: Readonly<Record<string, string>>): string {
+export async function createContainerEnvFile(
+  env: Readonly<Record<string, string>>,
+): Promise<{ path: string; cleanup: () => Promise<void> }> {
   let content = "";
   const entries = Object.entries(env).toSorted(([left], [right]) => left.localeCompare(right));
   for (const [key, value] of entries) {
@@ -41,36 +35,10 @@ function serializeContainerEnv(env: Readonly<Record<string, string>>): string {
     }
     content += `${key}=${value}\n`;
   }
-  return content;
+  const { stageContainerEnvFile } = await import("./container-env-file-staging.js");
+  return await stageContainerEnvFile(content);
 }
 
-/** Stages engine environment values outside process arguments until the caller-owned cleanup. */
-export async function createContainerEnvFile(
-  env: Readonly<Record<string, string>>,
-): Promise<ContainerEnvFile> {
-  const content = serializeContainerEnv(env);
-  const workspace = await tempWorkspace({
-    rootDir: resolvePreferredOpenClawTmpDir(),
-    prefix: "openclaw-container-env-",
-    dirMode: 0o700,
-    mode: 0o600,
-  });
-
-  try {
-    const filePath = await workspace.write("container.env", content);
-    return {
-      path: filePath,
-      cleanup: async () => {
-        await workspace.cleanup();
-      },
-    };
-  } catch (error) {
-    await workspace.cleanup().catch(() => undefined);
-    throw error;
-  }
-}
-
-/** Keeps a private container environment file alive only while its engine operation runs. */
 export async function withContainerEnvFile<T>(
   env: Readonly<Record<string, string>>,
   run: (filePath: string) => Promise<T>,

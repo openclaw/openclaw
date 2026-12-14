@@ -1,4 +1,3 @@
-// Question gateway methods create, inspect, wait for, and resolve transient prompts.
 import {
   ErrorCodes,
   errorShape,
@@ -14,6 +13,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../../agents/embedded-agent-runner/run-state.js";
+import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import {
   handleQuestionChannelRequested,
   handleQuestionChannelResolved,
@@ -21,21 +21,25 @@ import {
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import {
   listSecretStoreEntries,
+  normalizeSecretAllowedHosts,
   SecretStoreValidationError,
 } from "../../secrets/store/secret-store.js";
+import { QUESTION_COMPOSER_REPLACEMENT } from "../../shared/question-composer-replacement.js";
+import { OperatorRefusalError } from "../operator-refusal.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { authorizeGatewaySessionCreation, hasOperatorBoundary } from "../operator-role-policy.js";
 import { canSelectQuestion, usesOwnRunQuestionAccess } from "../question-access.js";
+import { questionForClient, supportsQuestionRequester } from "../question-client-presentation.js";
+import { QuestionManager, type QuestionObservation } from "../question-manager.js";
 import {
-  QuestionManager,
-  QuestionManagerError,
-  type QuestionObservation,
-} from "../question-manager.js";
-import {
+  prepareQuestionProducer,
+  prepareQuestionRequester,
   withQuestionSessionAccess,
   withPreparedQuestionSessions,
   type PreparedQuestionSession,
   questionNotFound,
   prepareQuestionAuthorization,
+  prepareQuestionCommitAuthority,
   questionBroadcastOptions,
 } from "../question-session-access.js";
 import type { QuestionSessionAccess } from "../question-session-access.types.js";
@@ -43,28 +47,19 @@ import { questionShapeError } from "../question-validation.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { isGatewayAdmin } from "../session-sharing.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
+import { managerError, QuestionRequestValidationError } from "./question.errors.js";
+import { respondError } from "./response.js";
 import type { SecretStoreWriteService } from "./secrets.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestHandlers, RespondFn } from "./types.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 const DEFAULT_QUESTION_TIMEOUT_MS = 15 * 60 * 1_000;
 
-class QuestionRequestValidationError extends Error {}
-
-function managerError(error: unknown, respond: RespondFn): boolean {
-  if (!(error instanceof QuestionManagerError)) {
-    return false;
-  }
-  respond(
-    false,
-    undefined,
-    errorShape(ErrorCodes.INVALID_REQUEST, error.message, { details: { reason: error.code } }),
-  );
-  return true;
-}
-
-function normalizeQuestions(params: QuestionRequestParams): Question[] {
+async function normalizeQuestions(
+  params: QuestionRequestParams,
+  assertCurrent: () => void,
+): Promise<Question[]> {
   const error = questionShapeError(params.questions, {
     allowPlainSecretQuestions: false,
     validateUrls: true,
@@ -72,15 +67,16 @@ function normalizeQuestions(params: QuestionRequestParams): Question[] {
   if (error) {
     throw new QuestionRequestValidationError(error);
   }
+  const entries = params.questions.some((question) => question.secretStore)
+    ? await listSecretStoreEntries({ scope: { kind: "team" }, assertCurrent })
+    : [];
+  assertCurrent();
   return params.questions.map((question) => {
     const binding = question.secretStore;
     if (binding) {
-      const existing = listSecretStoreEntries({ scope: { kind: "team" } }).find(
-        (entry) => entry.name === binding.name,
-      );
+      const existing = entries.find((entry) => entry.name === binding.name);
       return {
         ...question,
-        // Save the policy shown for consent, never inherit unseen hosts at submission.
         secretStore: {
           ...binding,
           allowedHosts: binding.allowedHosts ?? existing?.allowedHosts ?? [],
@@ -99,64 +95,105 @@ function normalizeQuestions(params: QuestionRequestParams): Question[] {
   });
 }
 
-/** Creates the lazily loaded question RPC surface for one Gateway lifetime. */
+function questionForReader(
+  options: GatewayRequestHandlerOptions,
+  observation: QuestionObservation,
+  worker?: PreparedQuestionSession,
+) {
+  const { client } = options;
+  const caps = client?.connect.caps;
+  return questionForClient(
+    observation.record,
+    caps,
+    client && supportsQuestionRequester(caps)
+      ? prepareQuestionRequester(options.context, observation, worker)?.(client)
+      : undefined,
+  );
+}
+
 export function createQuestionHandlers(
   manager: QuestionManager,
   storeWriteService: SecretStoreWriteService,
+  scheduler: GatewayScheduler,
 ): GatewayRequestHandlers {
+  const prepareSelectedQuestion = (
+    options: GatewayRequestHandlerOptions,
+    id: string,
+    access: "read" | "mutate",
+  ) => {
+    readGatewayRequestMutationAuthority(options).assertCurrent();
+    const question = canSelectQuestion(manager, id, options.client) ? manager.get(id) : null;
+    if (!question) {
+      options.respond(false, undefined, questionNotFound(id));
+      return undefined;
+    }
+    const observation = manager.observe(id, question);
+    const authorize = prepareQuestionAuthorization(options, observation, id, access);
+    return {
+      question,
+      observation,
+      authorize,
+      withCurrent<T>(consume: (worker?: PreparedQuestionSession) => T) {
+        return withPreparedQuestionSessions(
+          options,
+          [authorize.target],
+          ([prepared]) => {
+            const error = authorize.authorize(prepared);
+            if (error) {
+              options.respond(false, undefined, error);
+              return undefined;
+            }
+            return consume(prepared);
+          },
+          {
+            assertCurrent: authorize.assertCurrent,
+          },
+        );
+      },
+    };
+  };
   return {
     "question.request": async (options) => {
       const { params, respond, context, client } = options;
       if (!assertValidParams(params, validateQuestionRequestParams, "question.request", respond)) {
         return;
       }
-      let request = params as QuestionRequestParams;
+      let request = params;
       const storeBound = request.questions.some((question) => question.secretStore);
       const authority = readGatewayRequestMutationAuthority(options);
       authority.assertCurrent();
       const narrow = usesOwnRunQuestionAccess(client);
       let sessionAccess: QuestionSessionAccess | undefined;
+      let producer: Awaited<ReturnType<typeof prepareQuestionProducer>>;
       let accepted = false;
       const requiresSharing = () =>
         !isGatewayAdmin(client) && hasOperatorBoundary(client, context.getRuntimeConfig());
-      // Store-bound questions end in a secret-store write on resolve. Without
-      // this gate any operator.questions client could mint and self-answer one,
-      // bypassing the operator.admin requirement on secrets.store.set.
       if (storeBound && !isGatewayAdmin(client)) {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            "secret store questions require an operator.admin client",
-          ),
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "secret store questions require an operator.admin client",
         );
         return;
       }
       const identity = client?.internal?.agentRuntimeIdentity;
       const validateAuthority = context.validateAgentRuntimeApprovalAuthority;
       if ((storeBound || narrow) && (!identity || !validateAuthority)) {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            storeBound
-              ? "secret store questions require trusted agent runtime authority"
-              : "question creation requires trusted agent runtime authority",
-          ),
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          storeBound
+            ? "secret store questions require trusted agent runtime authority"
+            : "question creation requires trusted agent runtime authority",
         );
         return;
       }
-      // Capture the admitted identity privately, not the caller's correlation fields.
-      // Revalidate this exact claim even if another execution reuses its runId.
       const requester = identity ? structuredClone(identity) : undefined;
       const operatorAuthority = client?.internal?.operatorRunAuthority;
       const isRequesterActive =
         requester && validateAuthority
           ? () => {
               try {
-                operatorAuthority?.assertCurrent();
                 sessionAccess?.assertSourceCurrent();
                 return validateAuthority(requester);
               } catch {
@@ -171,13 +208,10 @@ export function createQuestionHandlers(
           request.questions.some((question) => question.isSecret) ||
           isRequesterActive?.() !== true)
       ) {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            "Session-scoped questions require an ordinary question and a live agent requester.",
-          ),
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "Session-scoped questions require an ordinary question and a live agent requester.",
         );
         return;
       }
@@ -190,9 +224,6 @@ export function createQuestionHandlers(
         };
       }
       try {
-        if (narrow && operatorAuthority) {
-          assertAdmittedRunOperatorAuthority(operatorAuthority);
-        }
         const requestedSession = request.sessionKey
           ? resolveRequestedSessionAgentId(
               context.getRuntimeConfig(),
@@ -204,11 +235,18 @@ export function createQuestionHandlers(
           respond(false, undefined, requestedSession.error);
           return;
         }
+        producer = await prepareQuestionProducer(
+          options,
+          requestedSession?.ok ? requestedSession.agentId : request.agentId,
+        );
+        const questions = await normalizeQuestions(request, authority.assertCurrent);
+        if (narrow && operatorAuthority) {
+          assertAdmittedRunOperatorAuthority(operatorAuthority);
+        }
         if (narrow && requestedSession?.ok) {
-          // Starting a prompt retains the admitted producer's agent ceiling.
           const agentError = authorizeGatewaySessionCreation({
             cfg: context.getRuntimeConfig(),
-            client,
+            ...(producer ? { authority: producer.authority } : { client }),
             agentId: requestedSession.agentId,
           });
           if (agentError) {
@@ -238,14 +276,11 @@ export function createQuestionHandlers(
           }
           if (narrow) {
             authority.assertCurrent();
-            if (!sessionAccess || !prepared?.canAccess(client, "mutate", true, sessionAccess)) {
-              respond(
-                false,
-                undefined,
-                errorShape(
-                  ErrorCodes.FORBIDDEN,
-                  "Session-scoped questions require your own materialized ordinary session.",
-                ),
+            if (!sessionAccess || !prepared?.canAccess(client, true, sessionAccess)) {
+              respondError(
+                respond,
+                ErrorCodes.FORBIDDEN,
+                "Session-scoped questions require your own materialized ordinary session.",
               );
               return;
             }
@@ -258,7 +293,7 @@ export function createQuestionHandlers(
             expectedRecord?: QuestionRecord,
           ) => {
             const scoped =
-              sessionKey && context.getRuntimeConfig().gateway?.roles
+              sessionKey && isNamedOperatorRoleEnforcementEnabled(context.getRuntimeConfig())
                 ? {
                     sessionKeys: [sessionKey],
                     ...(requestedSession?.ok ? { agentId: requestedSession.agentId } : {}),
@@ -272,9 +307,15 @@ export function createQuestionHandlers(
               cfg: context.getRuntimeConfig(),
               isPublishing: () => publishing,
             });
+            const questionRequesterSessionKey =
+              expectedRecord && prepareQuestionRequester(context, observation, current);
             try {
-              if (scoped || retained) {
-                context.broadcast(event, payload, { ...scoped, ...retained });
+              if (scoped || retained || questionRequesterSessionKey) {
+                context.broadcast(event, payload, {
+                  ...scoped,
+                  ...retained,
+                  ...(questionRequesterSessionKey ? { questionRequesterSessionKey } : {}),
+                });
               } else {
                 context.broadcast(event, payload);
               }
@@ -282,12 +323,11 @@ export function createQuestionHandlers(
               publishing = false;
             }
           };
-          // Preparation yielded; every caller must still own this initial mutation.
           authority.assertCurrent();
-          // The manager awaits returned promises while its public callback type stays void.
           const managerRequest = {
             ...(request.id ? { id: request.id } : {}),
-            questions: normalizeQuestions(request),
+            message: request.message,
+            questions,
             ...(requestedSession?.ok
               ? { agentId: requestedSession.agentId }
               : request.agentId
@@ -297,6 +337,10 @@ export function createQuestionHandlers(
             ...(request.runId ? { runId: request.runId } : {}),
             timeoutMs: request.timeoutMs ?? DEFAULT_QUESTION_TIMEOUT_MS,
             isRequesterActive,
+            requesterLifetime: producer && {
+              signal: producer.authority.signal,
+              release: producer.release,
+            },
             sessionAccess,
             requesterRun: requester?.operationalRunInstance,
             registerHumanInputWait:
@@ -335,15 +379,13 @@ export function createQuestionHandlers(
                 if (consumed || !observation.isCurrent()) {
                   throw error;
                 }
-                // A failed optional read grants no narrow access. Publish only to
-                // recipients the sharing owner admits with unknown session facts.
                 broadcastQuestion("question.resolved", event, observation, undefined);
               }
             },
           };
           const record = manager.request(managerRequest);
           accepted = true;
-          handleQuestionChannelRequested(record);
+          handleQuestionChannelRequested(record, scheduler);
           broadcastQuestion(
             "question.requested",
             record,
@@ -377,12 +419,10 @@ export function createQuestionHandlers(
               },
               {
                 assertCurrent: authority.assertCurrent,
-                includeMembers: !narrow && requiresSharing(),
+                operatorAuthority: producer?.authority,
               },
             );
           } catch (error) {
-            // Broad/system workflows do not acquire narrow grants when optional facts fail.
-            // A required sharing check or a started mutation cannot use this outcome.
             if (consumed || narrow || requiresSharing()) {
               throw error;
             }
@@ -392,16 +432,20 @@ export function createQuestionHandlers(
           create();
         }
       } catch (error) {
+        if (error instanceof OperatorRefusalError) {
+          respondError(respond, ErrorCodes.FORBIDDEN, error.message);
+          return;
+        }
         if (error instanceof QuestionRequestValidationError) {
-          respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
+          respondError(respond, ErrorCodes.INVALID_REQUEST, error.message);
           return;
         }
         if (!managerError(error, respond)) {
           if (storeBound) {
-            respond(
-              false,
-              undefined,
-              errorShape(ErrorCodes.UNAVAILABLE, "Secret store entry metadata is unavailable."),
+            respondError(
+              respond,
+              ErrorCodes.UNAVAILABLE,
+              "Secret store entry metadata is unavailable.",
             );
             return;
           }
@@ -410,6 +454,7 @@ export function createQuestionHandlers(
       } finally {
         if (!accepted) {
           sessionAccess?.release();
+          producer?.release();
         }
       }
     },
@@ -422,54 +467,20 @@ export function createQuestionHandlers(
       }
       const request = params;
       try {
-        readGatewayRequestMutationAuthority(options).assertCurrent();
-        const question = canSelectQuestion(manager, request.id, options.client)
-          ? manager.get(request.id)
-          : null;
-        if (!question) {
-          respond(false, undefined, questionNotFound(request.id));
+        const selected = prepareSelectedQuestion(options, request.id, "read");
+        if (!selected) {
           return;
         }
-        const observation = question ? manager.observe(request.id, question) : null;
-        const authorize = prepareQuestionAuthorization(options, observation, request.id, "read");
-        const target = authorize.target;
-        const waiting = await withPreparedQuestionSessions(
-          options,
-          [target],
-          ([prepared]) => {
-            const error = authorize.authorize(prepared);
-            if (error) {
-              respond(false, undefined, error);
-              return undefined;
-            }
-            // Register without yielding between final authorization and the exact-entry waiter.
-            return {
-              answer: manager.waitAnswer(
-                request.id,
-                request.timeoutMs,
-                request.includeResolutionId,
-              ),
-            };
-          },
-          { assertCurrent: authorize.assertCurrent },
-        );
+        const waiting = await selected.withCurrent(() => ({
+          answer: manager.waitAnswer(request.id, request.timeoutMs, request.includeResolutionId),
+        }));
         if (!waiting) {
           return;
         }
         const answer = await waiting.answer;
-        await withPreparedQuestionSessions(
-          options,
-          [target],
-          ([prepared]) => {
-            const error = authorize.authorize(prepared);
-            if (error) {
-              respond(false, undefined, error);
-              return;
-            }
-            respond(true, answer, undefined);
-          },
-          { assertCurrent: authorize.assertCurrent },
-        );
+        await selected.withCurrent(() => {
+          respond(true, answer, undefined);
+        });
       } catch (error) {
         if (!managerError(error, respond)) {
           throw error;
@@ -483,137 +494,127 @@ export function createQuestionHandlers(
       }
       const request = params;
       try {
-        readGatewayRequestMutationAuthority(options).assertCurrent();
-        const question = canSelectQuestion(manager, request.id, options.client)
-          ? manager.get(request.id)
-          : null;
-        if (!question) {
-          respond(false, undefined, questionNotFound(request.id));
+        const selected = prepareSelectedQuestion(options, request.id, "mutate");
+        if (!selected) {
           return;
         }
-        const observation = question ? manager.observe(request.id, question) : null;
-        const authorize = prepareQuestionAuthorization(options, observation, request.id, "mutate");
+        const { question, observation, authorize } = selected;
         let reload: { name: string; result: ReturnType<QuestionManager["resolve"]> } | undefined;
-        await withPreparedQuestionSessions(
-          options,
-          [authorize.target],
-          ([prepared]) => {
-            const authorizationError = authorize.authorize(prepared);
-            if (authorizationError) {
-              respond(false, undefined, authorizationError);
-              return;
-            }
-            if ("cancel" in request) {
-              respond(true, manager.cancel(request.id, request.resolvedBy), undefined);
-              return;
-            }
-            const secretQuestion = question?.questions[0];
-            const binding = secretQuestion?.secretStore;
-            if (!binding || !question) {
-              if (request.secretStoreAllowedHosts !== undefined) {
-                respond(
-                  false,
-                  undefined,
-                  errorShape(
-                    ErrorCodes.INVALID_REQUEST,
-                    "Secret store allowed hosts require a store-bound question.",
-                  ),
-                );
-                return;
-              }
-              respond(
-                true,
-                manager.resolve(request.id, request.answers, request.resolvedBy, {
-                  resolutionId: request.resolutionId,
-                }),
-                undefined,
+        let save: Promise<void> | undefined;
+        await selected.withCurrent(() => {
+          if ("cancel" in request) {
+            authorize.assertCurrent();
+            const resolvedBy =
+              request.resolvedBy === QUESTION_COMPOSER_REPLACEMENT ? undefined : request.resolvedBy;
+            respond(true, manager.cancel(request.id, resolvedBy), undefined);
+            return;
+          }
+          const secretQuestion = question.questions[0];
+          const binding = secretQuestion?.secretStore;
+          if (!binding) {
+            if (request.secretStoreAllowedHosts !== undefined) {
+              respondError(
+                respond,
+                ErrorCodes.INVALID_REQUEST,
+                "Secret store allowed hosts require a store-bound question.",
               );
               return;
             }
-            const submittedAnswers = request.answers.answers;
-            const values = Object.hasOwn(submittedAnswers, secretQuestion.questionId)
-              ? submittedAnswers[secretQuestion.questionId]
-              : undefined;
-            const value = values?.[0];
-            if (
-              Object.keys(submittedAnswers).length !== 1 ||
-              values?.length !== 1 ||
-              value === undefined
-            ) {
-              respond(
-                false,
-                undefined,
-                errorShape(
-                  ErrorCodes.INVALID_REQUEST,
-                  `question '${secretQuestion.questionId}' requires exactly one secret value`,
-                ),
-              );
-              return;
-            }
-            registerSecretValueForRedaction(value);
-            const allowedHosts = request.secretStoreAllowedHosts ?? binding.allowedHosts;
+            authorize.assertCurrent();
+            respond(
+              true,
+              manager.resolve(request.id, request.answers, request.resolvedBy, {
+                resolutionId: request.resolutionId,
+              }),
+              undefined,
+            );
+            return;
+          }
+          const submittedAnswers = request.answers.answers;
+          const values = Object.hasOwn(submittedAnswers, secretQuestion.questionId)
+            ? submittedAnswers[secretQuestion.questionId]
+            : undefined;
+          const value = values?.[0];
+          if (
+            Object.keys(submittedAnswers).length !== 1 ||
+            values?.length !== 1 ||
+            value === undefined
+          ) {
+            respondError(
+              respond,
+              ErrorCodes.INVALID_REQUEST,
+              `question '${secretQuestion.questionId}' requires exactly one secret value`,
+            );
+            return;
+          }
+          registerSecretValueForRedaction(value);
+          save = (async () => {
             let saved = false;
+            let authority: Awaited<ReturnType<typeof prepareQuestionCommitAuthority>> | undefined;
             try {
-              // Only the synthetic marker enters state, fanout, and waiting agents.
-              // The manager validates liveness and settles before refresh can yield.
-              const result = manager.resolve(
+              const hosts = request.secretStoreAllowedHosts ?? binding.allowedHosts;
+              const allowedHosts =
+                hosts === undefined ? undefined : normalizeSecretAllowedHosts(hosts);
+              const currentAuthority = await prepareQuestionCommitAuthority(
+                options,
+                observation,
+                request.id,
+              );
+              authority = currentAuthority;
+              const result = await manager.resolveWithCommit(
                 request.id,
                 { answers: { [secretQuestion.questionId]: ["stored"] } },
                 request.resolvedBy,
                 {
                   resolutionId: request.resolutionId,
-                  commit: () => {
-                    storeWriteService.write({
+                  commit: async (assertQuestionCurrent) => {
+                    await storeWriteService.write({
                       name: binding.name,
                       value,
                       kind: "secret",
                       ...(allowedHosts !== undefined ? { allowedHosts } : {}),
                       updatedBy: storeWriteService.resolveUpdatedBy(client),
+                      assertCurrent: () => {
+                        currentAuthority.assertCurrent();
+                        assertQuestionCurrent();
+                      },
                     });
                     saved = true;
                   },
                 },
               );
+              currentAuthority.assertCurrent();
               reload = { name: binding.name, result };
             } catch (error) {
-              if (managerError(error, respond)) {
+              if (!saved && managerError(error, respond)) {
                 return;
               }
-              respond(
-                false,
-                undefined,
-                errorShape(
-                  !saved && error instanceof SecretStoreValidationError
-                    ? ErrorCodes.INVALID_REQUEST
-                    : ErrorCodes.UNAVAILABLE,
-                  saved
-                    ? "Secret store entry was saved, but runtime refresh failed. Resolve provider errors and retry secrets.reload; do not resubmit this answer."
-                    : error instanceof SecretStoreValidationError
-                      ? error.message
-                      : "Secret store entry could not be saved.",
-                ),
+              respondError(
+                respond,
+                !saved && error instanceof SecretStoreValidationError
+                  ? ErrorCodes.INVALID_REQUEST
+                  : ErrorCodes.UNAVAILABLE,
+                saved
+                  ? "Secret store entry was saved, but runtime refresh failed. Resolve provider errors and retry secrets.reload; do not resubmit this answer."
+                  : error instanceof SecretStoreValidationError
+                    ? error.message
+                    : "Secret store entry could not be saved.",
               );
+            } finally {
+              authority?.release();
             }
-          },
-          {
-            assertCurrent: authorize.assertCurrent,
-            includeMembers:
-              !readGatewayRequestMutationAuthority(options).sessionScope &&
-              hasOperatorBoundary(client, options.context.getRuntimeConfig()),
-          },
-        );
+          })();
+        });
+        await save;
         if (reload) {
           try {
             await storeWriteService.reloadReference(reload.name);
             respond(true, reload.result, undefined);
           } catch {
-            respond(
-              false,
-              undefined,
-              errorShape(
-                ErrorCodes.UNAVAILABLE,
-                "Secret store entry was saved, but runtime refresh failed. Resolve provider errors and retry secrets.reload; do not resubmit this answer.",
-              ),
+            respondError(
+              respond,
+              ErrorCodes.UNAVAILABLE,
+              "Secret store entry was saved, but runtime refresh failed. Resolve provider errors and retry secrets.reload; do not resubmit this answer.",
             );
           }
         }
@@ -628,32 +629,23 @@ export function createQuestionHandlers(
       if (!assertValidParams(params, validateQuestionGetParams, "question.get", respond)) {
         return;
       }
-      const id = (params as { id: string }).id;
-      readGatewayRequestMutationAuthority(options).assertCurrent();
-      const question = canSelectQuestion(manager, id, options.client) ? manager.get(id) : null;
-      if (!question) {
-        respond(false, undefined, questionNotFound(id));
+      const selected = prepareSelectedQuestion(options, params.id, "read");
+      if (!selected) {
         return;
       }
-      const observation = manager.observe(id, question);
-      const authorize = prepareQuestionAuthorization(options, observation, id, "read");
-      await withPreparedQuestionSessions(
-        options,
-        [authorize.target],
-        ([prepared]) => {
-          const error = authorize.authorize(prepared);
-          if (error) {
-            respond(false, undefined, error);
-            return;
+      await selected
+        .withCurrent((worker) => {
+          respond(
+            true,
+            { question: questionForReader(options, selected.observation!, worker) },
+            undefined,
+          );
+        })
+        .catch((error: unknown) => {
+          if (!managerError(error, respond)) {
+            throw error;
           }
-          respond(true, { question: observation!.record }, undefined);
-        },
-        { assertCurrent: authorize.assertCurrent },
-      ).catch((error: unknown) => {
-        if (!managerError(error, respond)) {
-          throw error;
-        }
-      });
+        });
     },
     "question.list": async (options) => {
       const { params, respond } = options;
@@ -683,7 +675,7 @@ export function createQuestionHandlers(
             observation?.record === question &&
             question.status === "pending" &&
             !authorize.authorize(prepared[index])
-              ? [question]
+              ? [questionForReader(options, observation, prepared[index])]
               : [],
           );
           respond(true, { questions }, undefined);

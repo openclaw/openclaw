@@ -35,7 +35,6 @@ const LAUNCHERS: QaConvexLauncher[] = [
   },
 ];
 
-// Preserve CLI login/cache and network routing, not unrelated provider or app credentials.
 const CLI_ENV_KEYS = [
   "PATH",
   "HOME",
@@ -81,7 +80,6 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-/** The caller supplies its existing process owner; this module owns discovery and diagnostics. */
 export async function runQaConvexLookup(
   args: string[],
   options: QaConvexLookupOptions,
@@ -130,22 +128,19 @@ export async function runQaConvexLookup(
         ? "AUTH_REQUIRED"
         : /project|deployment|forbidden|permission|403/iu.test(diagnostic)
           ? "PROJECT_ACCESS"
-          : /not found|not installed|missing packages|could not determine executable|ENOTCACHED|ENOENT/iu.test(
+          : /not found|not installed|missing packages|could not determine executable|could not find an existing 'convex' binary to run|ENOTCACHED|ENOENT/iu.test(
                 diagnostic,
               )
             ? "UNAVAILABLE"
             : "LOOKUP_FAILED";
-    // CLI output may contain the requested secret or private project metadata.
     throw Object.assign(new Error("Convex credential lookup failed."), { code });
   }
   return result.stdout.trim();
 }
 
 function parseConnection(siteUrl: string, secret: string, allowInsecureHttp?: string) {
-  let parsed: URL;
-  try {
-    parsed = new URL(siteUrl);
-  } catch {
+  const parsed = URL.parse(siteUrl);
+  if (!parsed) {
     throw new Error("OPENCLAW_QA_CONVEX_SITE_URL must be a valid URL.");
   }
   const loopback =

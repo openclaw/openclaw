@@ -1,7 +1,19 @@
+import {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord, readStringValue as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ClawdbotConfig, HistoryEntry, PluginRuntime, RuntimeEnv } from "../runtime-api.js";
-import { claimUnprocessedFeishuMessage, type FeishuMessageProcessingClaim } from "./dedup.js";
+import type { handleFeishuMessage } from "./bot.js";
+import {
+  claimUnprocessedFeishuMessage,
+  type FeishuMessageProcessingClaim,
+  type hasProcessedFeishuMessage,
+} from "./dedup.js";
 import { resolveFeishuMessageDedupeKey } from "./dedupe-key.js";
 import type { FeishuMessageEvent } from "./event-types.js";
 import {
@@ -10,6 +22,9 @@ import {
   type FeishuIngressLifecycle,
 } from "./feishu-ingress.js";
 import { isMentionForwardRequest } from "./mention.js";
+import { normalizeFeishuCommandProbeBody, projectFeishuCommandSource } from "./message-content.js";
+import { parsePostContent } from "./post.js";
+import type { getFeishuSequentialKey } from "./sequential-key.js";
 import { createSequentialQueue } from "./sequential-queue.js";
 import { normalizeFeishuEventChatType } from "./types.js";
 
@@ -22,45 +37,14 @@ type FeishuMessageReceiveHandlerContext = {
   fireAndForget?: boolean;
   isAccountActive?: () => boolean;
   trackTask?: (task: Promise<void>) => void;
-  handleMessage: (params: {
-    cfg: ClawdbotConfig;
-    event: FeishuMessageEvent;
-    preparedContent?: string;
-    botOpenId?: string;
-    botName?: string;
-    runtime?: RuntimeEnv;
-    channelRuntime?: PluginRuntime["channel"];
-    chatHistories?: Map<string, HistoryEntry[]>;
-    accountId?: string;
-    processingClaim?: FeishuMessageProcessingClaim;
-    messageDedupeKey?: string;
-    turnAdoptionLifecycle?: FeishuIngressLifecycle;
-    trackTask?: (task: Promise<void>) => void;
-  }) => Promise<void>;
+  handleMessage: typeof handleFeishuMessage;
   resolveDebounceText: (params: {
     event: FeishuMessageEvent;
     botOpenId?: string;
-    botName?: string;
-  }) => string;
-  hasProcessedMessage: (
-    messageId: string | undefined | null,
-    namespace: string,
-    log?: (...args: unknown[]) => void,
-  ) => Promise<boolean>;
+  }) => string | ChannelCommandSource;
+  hasProcessedMessage: typeof hasProcessedFeishuMessage;
   getBotOpenId?: (accountId: string) => string | undefined;
-  getBotName?: (accountId: string) => string | undefined;
-  resolveSequentialKey?: (params: {
-    accountId: string;
-    event: FeishuMessageEvent;
-    preparedContent?: string;
-    botOpenId?: string;
-    botName?: string;
-  }) => string;
-  /**
-   * Optional status sink. When provided, the handler will publish `lastEventAt`
-   * on every inbound message for message recency. Transport liveness is
-   * published by the transport layer.
-   */
+  resolveSequentialKey?: typeof getFeishuSequentialKey;
   statusSink?: import("./monitor.js").FeishuStatusSink;
   resolveIngressLifecycle?: (data: unknown) => FeishuIngressLifecycle | undefined;
 };
@@ -82,8 +66,6 @@ function parseFeishuMessageEventPayload(value: unknown): FeishuMessageEvent | nu
   const chatId = readString(message.chat_id);
   const chatType = normalizeFeishuEventChatType(message.chat_type);
   const messageType = readString(message.message_type);
-  // Feishu can deliver a legitimately empty message body; keep absent or
-  // non-string bodies malformed instead of inventing fallback content.
   if (!messageId || !chatId || !chatType || !messageType || typeof message.content !== "string") {
     return null;
   }
@@ -119,26 +101,6 @@ type FeishuMessageDebounceEntry = {
   turnAdoptionLifecycle?: FeishuIngressLifecycle;
   abandoned?: boolean;
 };
-
-function dedupeFeishuDebounceEntriesByDedupeKey(
-  entries: FeishuMessageDebounceEntry[],
-): FeishuMessageDebounceEntry[] {
-  const seen = new Set<string>();
-  const deduped: FeishuMessageDebounceEntry[] = [];
-  for (const entry of entries) {
-    const dedupeKey = entry.messageDedupeKey;
-    if (!dedupeKey) {
-      deduped.push(entry);
-      continue;
-    }
-    if (seen.has(dedupeKey)) {
-      continue;
-    }
-    seen.add(dedupeKey);
-    deduped.push(entry);
-  }
-  return deduped;
-}
 
 function resolveFeishuDebounceMentions(params: {
   entries: FeishuMessageEvent[];
@@ -180,7 +142,6 @@ export function createFeishuMessageReceiveHandler({
   resolveDebounceText: resolveText,
   hasProcessedMessage,
   getBotOpenId = () => undefined,
-  getBotName = () => undefined,
   resolveSequentialKey = ({ accountId: accountIdLocal, event }) =>
     `feishu:${accountIdLocal}:${event.message.chat_id?.trim() || "unknown"}`,
   statusSink,
@@ -202,78 +163,87 @@ export function createFeishuMessageReceiveHandler({
   });
 
   const dispatchFeishuMessage = async (
-    event: FeishuMessageEvent,
-    messageDedupeKey?: string,
-    processingClaim?: FeishuMessageProcessingClaim,
+    { event, messageDedupeKey, processingClaim }: FeishuMessageDebounceEntry,
     turnAdoptionLifecycle?: FeishuIngressLifecycle,
     preparedContent?: string,
+    preparedCommandSource?: ChannelCommandSource,
   ) => {
     const sequentialKey = resolveSequentialKey({
       accountId,
       event,
       preparedContent,
+      preparedCommandSource,
       botOpenId: getBotOpenId(accountId),
-      botName: getBotName(accountId),
+      isControlCommandMessage: (text) =>
+        channelRuntime.commands.isControlCommandMessage(text, readConfig()),
     });
+    let admittedHandling: Promise<void> | undefined;
     const task = async () => {
       if (turnAdoptionLifecycle?.abortSignal.aborted) {
         await turnAdoptionLifecycle.onAbandoned();
         return;
       }
+      const admitted = createDeferred<void>();
       const handling = handleMessage({
         trackTask,
         cfg,
         event,
         preparedContent,
+        preparedCommandSource,
         botOpenId: getBotOpenId(accountId),
-        botName: getBotName(accountId),
         runtime,
         channelRuntime,
         chatHistories,
         accountId,
         processingClaim,
         messageDedupeKey,
-        turnAdoptionLifecycle,
+        turnAdoptionLifecycle: turnAdoptionLifecycle && {
+          ...turnAdoptionLifecycle,
+          onAdopted: async () => {
+            await turnAdoptionLifecycle.onAdopted();
+            admitted.resolve();
+          },
+          onDeferred: () => {
+            turnAdoptionLifecycle.onDeferred();
+            admitted.resolve();
+          },
+        },
       });
       trackTask?.(handling);
-      await handling;
+      await Promise.race([
+        handling,
+        admitted.promise.then(() => {
+          admittedHandling = handling;
+        }),
+      ]);
     };
     await enqueue(sequentialKey, task);
+    await admittedHandling;
   };
 
-  const resolveSenderDebounceId = (event: FeishuMessageEvent): string | undefined => {
-    const senderId =
-      event.sender.sender_id.open_id?.trim() || event.sender.sender_id.user_id?.trim();
-    return senderId || undefined;
+  const resolveDebounceSource = (event: FeishuMessageEvent): ChannelCommandSource => {
+    const source = resolveText({ event, botOpenId: getBotOpenId(accountId) });
+    return trimChannelCommandSource(
+      typeof source === "string" ? createChannelCommandSource(source) : source,
+    );
   };
-
-  const resolveDebounceText = (event: FeishuMessageEvent): string => {
-    return resolveText({
-      event,
-      botOpenId: getBotOpenId(accountId),
-      botName: getBotName(accountId),
-    }).trim();
-  };
+  const resolveDebounceText = (event: FeishuMessageEvent) =>
+    projectFeishuCommandSource(resolveDebounceSource(event));
 
   const recordSuppressedMessageIds = async (
     entries: FeishuMessageDebounceEntry[],
     dispatchDedupeKey?: string,
   ) => {
     const keepDedupeKey = dispatchDedupeKey?.trim();
-    const suppressedIds = new Set(
-      entries
-        .map((entry) => ({
-          id: entry.messageDedupeKey,
-          claim: entry.processingClaim,
-        }))
-        .filter(({ id }) => Boolean(id) && (!keepDedupeKey || id !== keepDedupeKey)),
-    );
-    for (const suppressed of suppressedIds) {
+    for (const { messageDedupeKey, processingClaim } of entries) {
+      if (!messageDedupeKey || messageDedupeKey === keepDedupeKey) {
+        continue;
+      }
       try {
-        await suppressed.claim?.commit();
+        await processingClaim?.commit();
       } catch (err) {
         error(
-          `feishu[${accountId}]: failed to record merged dedupe id ${suppressed.id}: ${String(err)}`,
+          `feishu[${accountId}]: failed to record merged dedupe id ${messageDedupeKey}: ${String(err)}`,
         );
       }
     }
@@ -284,8 +254,18 @@ export function createFeishuMessageReceiveHandler({
       debounceMs: resolveDebounceMs(),
       resolveDebounceMs,
       buildKey: ({ event }) => {
+        if (
+          event.message.message_type === "text" &&
+          channelRuntime.commands.isControlCommandMessage(
+            normalizeFeishuCommandProbeBody(resolveDebounceText(event)),
+            readConfig(),
+          )
+        ) {
+          return null;
+        }
         const chatId = event.message.chat_id?.trim();
-        const senderId = resolveSenderDebounceId(event);
+        const senderId =
+          event.sender.sender_id.open_id?.trim() || event.sender.sender_id.user_id?.trim();
         if (!chatId || !senderId) {
           return null;
         }
@@ -298,7 +278,7 @@ export function createFeishuMessageReceiveHandler({
           return false;
         }
         const text = resolveDebounceText(event);
-        return Boolean(text) && !channelRuntime.commands.isControlCommandMessage(text, cfg);
+        return Boolean(text);
       },
       onFlush: (entries, createFlush) => {
         const activeEntries = entries.filter((entry) => !entry.abandoned);
@@ -326,51 +306,40 @@ export function createFeishuMessageReceiveHandler({
             }
             try {
               if (activeEntries.length === 1) {
-                await dispatchFeishuMessage(
-                  last.event,
-                  last.messageDedupeKey,
-                  last.processingClaim,
-                  admissionLifecycle,
-                );
+                await dispatchFeishuMessage(last, admissionLifecycle);
                 await settle();
                 return;
               }
-              const dedupedEntries = dedupeFeishuDebounceEntriesByDedupeKey(activeEntries);
-              const freshEntries: FeishuMessageDebounceEntry[] = [];
-              for (const entry of dedupedEntries) {
-                if (!(await hasProcessedMessage(entry.messageDedupeKey, accountId, log))) {
-                  freshEntries.push(entry);
-                }
-              }
-              const dispatchEntry = freshEntries.at(-1);
-              if (!dispatchEntry) {
-                await settle();
-                return;
-              }
+              const dispatchEntry = last;
               const dispatchDedupeKey = dispatchEntry.messageDedupeKey;
               if (!lifecycle) {
-                await recordSuppressedMessageIds(dedupedEntries, dispatchDedupeKey);
+                await recordSuppressedMessageIds(activeEntries, dispatchDedupeKey);
               }
-              const combinedText = freshEntries
-                .map((entry) => resolveDebounceText(entry.event))
-                .filter(Boolean)
-                .join("\n");
+              const combinedSource = joinChannelCommandSources(
+                activeEntries
+                  .map((entry) => resolveDebounceSource(entry.event))
+                  .filter((source) => source.text),
+                "\n",
+              );
+              const combinedText = combinedSource.text;
               const mergedMentions = resolveFeishuDebounceMentions({
-                entries: freshEntries.map((entry) => entry.event),
+                entries: activeEntries.map((entry) => entry.event),
                 botOpenId: getBotOpenId(accountId),
               });
               await dispatchFeishuMessage(
                 {
-                  ...dispatchEntry.event,
-                  message: {
-                    ...dispatchEntry.event.message,
-                    mentions: mergedMentions ?? dispatchEntry.event.message.mentions,
+                  ...dispatchEntry,
+                  event: {
+                    ...dispatchEntry.event,
+                    message: {
+                      ...dispatchEntry.event.message,
+                      mentions: mergedMentions ?? dispatchEntry.event.message.mentions,
+                    },
                   },
                 },
-                dispatchDedupeKey,
-                dispatchEntry.processingClaim,
                 admissionLifecycle,
                 combinedText,
+                combinedSource,
               );
               await settle();
             } catch (err) {
@@ -414,8 +383,6 @@ export function createFeishuMessageReceiveHandler({
       turnAdoptionLifecycle.onAdoptionFinalizing();
       await turnAdoptionLifecycle.onAdopted();
     };
-    // Publish message recency before dedupe/debounce; transport liveness is
-    // owned by the WebSocket/Webhook lifecycle monitors.
     const inboundAt = Date.now();
     statusSink?.({
       lastEventAt: inboundAt,
@@ -436,13 +403,20 @@ export function createFeishuMessageReceiveHandler({
     const botOpenId = getBotOpenId(accountId)?.trim();
     const senderOpenId = event.sender.sender_id.open_id?.trim();
     if (botOpenId && senderOpenId === botOpenId) {
-      // Feishu bot receive events identify their sender by open_id. Drop this
-      // account's bot before it can consume a claim or debounce slot.
-      log(`feishu[${accountId}]: dropping self-authored message ${messageId ?? "unknown"}`);
       await completeSuppressedIngress();
       return undefined;
     }
     const messageDedupeKey = resolveFeishuMessageDedupeKey(event);
+    if (
+      event.message.message_type.trim() === "post" &&
+      messageDedupeKey !== messageId &&
+      (await hasProcessedMessage(messageId, accountId, log)) &&
+      parsePostContent(event.message.content, { includeTopLevelFiles: false }).attachments
+        .length === 0
+    ) {
+      await completeSuppressedIngress();
+      return undefined;
+    }
     const claim = await claimUnprocessedFeishuMessage({
       messageId: messageDedupeKey,
       namespace: accountId,
@@ -457,7 +431,6 @@ export function createFeishuMessageReceiveHandler({
       return { kind: "failed-retryable", error: stoppedError };
     }
     if (claim.kind === "duplicate" || claim.kind === "inflight") {
-      log(`feishu[${accountId}]: dropping ${claim.kind} event for message ${messageId}`);
       await completeSuppressedIngress();
       return undefined;
     }
@@ -468,19 +441,14 @@ export function createFeishuMessageReceiveHandler({
       ...(turnAdoptionLifecycle ? { turnAdoptionLifecycle } : {}),
     };
     if (claim.kind === "claimed" && turnAdoptionLifecycle) {
-      // The durable drain can abandon before the debounce timer flushes. Tie
-      // the logical claim and queued entry to that earlier lifecycle.
-      turnAdoptionLifecycle.registerAbandonHandler?.(() => {
+      turnAdoptionLifecycle.onBeforeAbandon = () => {
         debounceEntry.abandoned = true;
         claim.handle.release({ error: new Error("feishu-ingress-abandoned-before-flush") });
-      });
+      };
     }
-    const processMessage = async () => {
-      await inboundDebouncer.enqueue(debounceEntry);
-    };
     if (turnAdoptionLifecycle) {
       try {
-        await processMessage();
+        await inboundDebouncer.enqueue(debounceEntry);
         return { kind: "deferred" };
       } catch (err) {
         if (claim.kind === "claimed") {
@@ -489,22 +457,14 @@ export function createFeishuMessageReceiveHandler({
         return { kind: "failed-retryable", error: err };
       }
     }
-    if (fireAndForget) {
-      void processMessage().catch((err: unknown) => {
-        if (claim.kind === "claimed") {
-          claim.handle.release({ error: err });
-        }
-        error(`feishu[${accountId}]: error handling message: ${String(err)}`);
-      });
-      return undefined;
-    }
-    try {
-      await processMessage();
-    } catch (err) {
+    const processing = inboundDebouncer.enqueue(debounceEntry).catch((err: unknown) => {
       if (claim.kind === "claimed") {
         claim.handle.release({ error: err });
       }
       error(`feishu[${accountId}]: error handling message: ${String(err)}`);
+    });
+    if (!fireAndForget) {
+      await processing;
     }
     return undefined;
   };

@@ -32,13 +32,11 @@ metadata:
 
 Use `xurl` for X API work. Shortcut commands return JSON; raw mode works for any v2 endpoint.
 
-## Secret safety
+## Auth
 
-- Never read, print, summarize, upload, or inspect `~/.xurl`.
-- Never ask user to paste tokens/secrets into chat.
-- Do not run auth commands with inline secrets.
-- Do not use `--verbose` in agent sessions; it can expose auth headers.
-- Check auth with `xurl auth status`.
+- `~/.xurl` holds tokens; check auth with `xurl auth status` instead of reading it.
+- Have the operator enter credentials in the local CLI prompt, not chat, captured tool input, or shell arguments.
+- `--verbose` prints auth headers into tool output.
 
 ## Common shortcuts
 
@@ -82,7 +80,7 @@ xurl media status MEDIA_ID
 xurl post "caption" --media-id MEDIA_ID
 ```
 
-Videos may need processing; poll `media status`.
+For video, wait for successful processing before posting. Stop and report a failed status or timeout instead of posting an unready upload.
 
 ## Auth/app management
 

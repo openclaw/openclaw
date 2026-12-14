@@ -1,11 +1,10 @@
-// Resolves Windows process identity and listening-port ownership.
 import { spawnSync } from "node:child_process";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { splitArgsPreservingQuotes } from "../daemon/arg-split.js";
+import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
 import { parseWindowsNetstatListeners } from "./ports-netstat.js";
+import type { PortUsageStatus } from "./ports-types.js";
 import { resolveDiagnosticProcessEnv } from "./process-env.js";
+import { assertAppContainerSpawnSupported } from "./windows-appcontainer-spawn.js";
 import {
   getWindowsPowerShellExePath,
   getWindowsSystem32ExePath,
@@ -22,10 +21,6 @@ export type WindowsListeningPidsResult =
 export type WindowsProcessArgsResult =
   | { ok: true; args: string[] | null }
   | { ok: false; permanent: boolean };
-
-// ---------------------------------------------------------------------------
-// Windows listening-PID discovery (PowerShell → netstat fallback)
-// ---------------------------------------------------------------------------
 
 function readListeningPidsViaPowerShell(port: number, timeoutMs: number): number[] | null {
   const ps = spawnSync(
@@ -52,11 +47,8 @@ function parseListeningPidsFromNetstat(stdout: string, port: number): number[] {
   return [...new Set(parseWindowsNetstatListeners(stdout, port).map((listener) => listener.pid))];
 }
 
-export function readWindowsListeningPidsOnPortSync(
-  port: number,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-): number[] {
-  const result = readWindowsListeningPidsResultSync(port, timeoutMs);
+export function readWindowsListeningPidsOnPortSync(port: number): number[] {
+  const result = readWindowsListeningPidsResultSync(port);
   return result.ok ? result.pids : [];
 }
 
@@ -64,6 +56,7 @@ export function readWindowsListeningPidsResultSync(
   port: number,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): WindowsListeningPidsResult {
+  assertAppContainerSpawnSupported();
   const powershellPids = readListeningPidsViaPowerShell(port, timeoutMs);
   if (powershellPids != null) {
     return { ok: true, pids: powershellPids };
@@ -84,20 +77,47 @@ export function readWindowsListeningPidsResultSync(
   return { ok: true, pids: parseListeningPidsFromNetstat(netstat.stdout, port) };
 }
 
-// ---------------------------------------------------------------------------
-// Windows process identity reading (PowerShell → WMIC fallback)
-// ---------------------------------------------------------------------------
+export function readWindowsPortUsageSync(port: number, timeoutMs: number): PortUsageStatus {
+  if (
+    process.platform !== "win32" ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65_535 ||
+    !Number.isFinite(timeoutMs) ||
+    timeoutMs < 1
+  ) {
+    return "unknown";
+  }
+  assertAppContainerSpawnSupported();
+  const result = spawnSync(
+    getWindowsPowerShellExePath(),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$ErrorActionPreference = 'Stop'; " +
+        `@(Get-NetTCPConnection -ErrorAction Stop | Where-Object { $_.LocalPort -eq ${port} -and $_.State -eq 'Listen' }).Count`,
+    ],
+    {
+      env: resolveDiagnosticProcessEnv(),
+      encoding: "utf8",
+      timeout: Math.min(Math.floor(timeoutMs), DEFAULT_TIMEOUT_MS),
+      windowsHide: true,
+    },
+  );
+  if (result.error || result.status !== 0) {
+    return "unknown";
+  }
+  const count = result.stdout.trim();
+  return /^\d+$/.test(count) ? (Number(count) === 0 ? "free" : "busy") : "unknown";
+}
 
 function extractWindowsCommandLine(raw: Buffer | string): string | null {
-  const lines = normalizeStringEntries(decodeWindowsProcessOutput(raw).split(/\r?\n/));
-  for (const line of lines) {
-    if (!normalizeLowercaseStringOrEmpty(line).startsWith("commandline=")) {
-      continue;
-    }
-    const value = line.slice("commandline=".length).trim();
-    return value || null;
-  }
-  return lines.find((line) => normalizeLowercaseStringOrEmpty(line) !== "commandline") ?? null;
+  const output = decodeWindowsProcessOutput(raw).trim();
+  const command = (
+    /^CommandLine=(.*)$/is.exec(output)?.[1] ?? output.replace(/^CommandLine\r?\n/i, "")
+  ).trim();
+  return command && command.toLowerCase() !== "commandline" ? command : null;
 }
 
 export function readWindowsProcessArgsSync(
@@ -123,6 +143,7 @@ export function readWindowsProcessArgsResultSync(
   if (remainingTimeoutMs() <= 0) {
     return { ok: false, permanent: false };
   }
+  assertAppContainerSpawnSupported();
   const powershellPath = getWindowsPowerShellExePath(env, deadlineMs);
   const powershellTimeoutMs = remainingTimeoutMs();
   if (powershellTimeoutMs <= 0) {
@@ -133,7 +154,11 @@ export function readWindowsProcessArgsResultSync(
     [
       "-NoProfile",
       "-Command",
-      `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" | Select-Object -ExpandProperty CommandLine)`,
+      [
+        `$command = (Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" | Select-Object -ExpandProperty CommandLine)`,
+        "$bytes = [Text.Encoding]::UTF8.GetBytes([string]$command)",
+        "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
+      ].join("; "),
     ],
     {
       env: resolveDiagnosticProcessEnv(env),
@@ -143,14 +168,9 @@ export function readWindowsProcessArgsResultSync(
     },
   );
   if (!powershell.error && powershell.status === 0) {
-    const command = powershell.stdout.trim();
-    // Native process argv has already passed through any batch-script escaping.
-    return {
-      ok: true,
-      args: command
-        ? splitArgsPreservingQuotes(command, { escapeMode: "backslash-quote-only" })
-        : null,
-    };
+    const command = powershell.stdout;
+    const args = command ? parseWindowsNativeCommandLine(command) : null;
+    return command && args === null ? { ok: false, permanent: false } : { ok: true, args };
   }
   if (remainingTimeoutMs() <= 0) {
     return { ok: false, permanent: false };
@@ -172,12 +192,8 @@ export function readWindowsProcessArgsResultSync(
   );
   if (!wmic.error && wmic.status === 0) {
     const command = extractWindowsCommandLine(wmic.stdout);
-    return {
-      ok: true,
-      args: command
-        ? splitArgsPreservingQuotes(command, { escapeMode: "backslash-quote-only" })
-        : null,
-    };
+    const args = command ? parseWindowsNativeCommandLine(command) : null;
+    return command && args === null ? { ok: false, permanent: false } : { ok: true, args };
   }
   const code = ((wmic.error ?? powershell.error) as NodeJS.ErrnoException | undefined)?.code;
   return { ok: false, permanent: code === "ENOENT" || code === "EACCES" || code === "EPERM" };

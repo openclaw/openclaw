@@ -1,14 +1,16 @@
-// Provider owners record lifecycle facts here so short-lived CLI teardown can
-// avoid loading heavyweight provider modules when they never created resources.
-let managedProviderLocalServicesActive = false;
+let managedProviderLocalServicesStop: (() => Promise<void>) | undefined;
 let providerTransportDispatcherPoolActive = false;
 
-export function setManagedProviderLocalServicesActive(active: boolean): void {
-  managedProviderLocalServicesActive = active;
+export function setManagedProviderLocalServicesStop(stop: (() => Promise<void>) | undefined): void {
+  managedProviderLocalServicesStop = stop;
 }
 
 export function hasManagedProviderLocalServices(): boolean {
-  return managedProviderLocalServicesActive;
+  return managedProviderLocalServicesStop !== undefined;
+}
+
+export async function stopActiveManagedProviderLocalServices(): Promise<void> {
+  await managedProviderLocalServicesStop?.();
 }
 
 export function setProviderTransportDispatcherPoolActive(active: boolean): void {

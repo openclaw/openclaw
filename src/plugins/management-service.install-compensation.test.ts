@@ -2,18 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  installPackageDir,
-  requestDeferredPackageDirInstall,
-  resolvePackageDirInstallTransaction,
-} from "../infra/install-package-dir.js";
 import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
+import { installPluginFromPath } from "./install-package.js";
 import {
   attachPluginInstallTransaction,
-  resolvePluginInstallTransaction,
-  resolvePluginInstallTransactionRequest,
+  takePluginInstallTransaction,
 } from "./install-transaction.js";
-import type { PluginInstallArtifactConsentHandler } from "./install-types.js";
 import {
   PluginInstallPersistedError,
   PluginRuntimeApplicationError,
@@ -21,6 +15,7 @@ import {
 } from "./lifecycle.js";
 import type { ManagedPluginSourceInstallRequest } from "./management-install.js";
 import { recordPluginManifestInstallOwner } from "./manifest-install-owner.js";
+import { createEmptyPluginMetadataSnapshot } from "./plugin-metadata-empty.test-support.js";
 import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js";
 import { invokePluginArtifactInstallMock } from "./test-helpers/install-fixtures.js";
 
@@ -41,7 +36,8 @@ vi.mock("./install.js", async (importOriginal) => ({
 vi.mock("./marketplace.js", () => ({
   installPluginFromMarketplace: (...args: unknown[]) => mocks.install(...args),
 }));
-vi.mock("./install-record-commit.js", () => ({
+vi.mock("./install-record-commit.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./install-record-commit.js")>()),
   commitPluginInstallRecordsWithConfig: (...args: unknown[]) => mocks.commit(...args),
 }));
 vi.mock("./installed-plugin-index-records.js", async (importOriginal) => ({
@@ -84,33 +80,45 @@ vi.mock("./manifest-registry.js", async (importOriginal) => {
 });
 vi.mock("./plugin-metadata-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./plugin-metadata-snapshot.js")>()),
-  loadPluginMetadataSnapshot: () => ({ index: { plugins: [] }, byPluginId: new Map() }),
+  loadPluginMetadataSnapshot: () => createEmptyPluginMetadataSnapshot(),
 }));
 vi.mock("./slot-selection.js", () => ({
-  applySlotSelectionForPlugin: (config: unknown) => ({ config, warnings: [] }),
+  applySlotSelectionForPlugin: (config: unknown) => config,
 }));
 vi.mock("./registry-refresh.js", () => ({
   refreshPluginRegistryAfterConfigMutation: async () => undefined,
 }));
-vi.mock("./status.js", () => ({ buildPluginSnapshotReport: () => ({ plugins: [] }) }));
+// mock-isolation: Keep status discovery and its persistent state outside the install fixture.
+vi.mock("./status.js", () => ({
+  buildPluginSnapshotReport: () => ({ plugins: [] }),
+  buildPluginSnapshotReportAsync: async () => ({ plugins: [] }),
+}));
 const { installManagedPluginSource } = await import("./management-install.js");
 const snapshot = { config: {}, baseHash: "base-hash", writeOptions: {} };
 const acceptCapabilities: PluginCapabilityConsentHandler = async (review) => ({
   reviewToken: review.reviewToken,
 });
-const requests = [
-  { source: "local", path: "/incoming", recordSource: "path", mode: "update" },
-  { source: "npm", spec: "demo@2.0.0", mode: "update" },
-  { source: "npm-pack", archivePath: "/incoming.tgz", mode: "update" },
-  { source: "git", spec: "git:example/demo", mode: "update" },
-  { source: "clawhub", spec: "clawhub:community/demo", mode: "update" },
+const settlements = [
   {
-    source: "marketplace",
-    marketplace: "local/repo",
-    plugin: "demo",
-    mode: "update",
+    failure: "authority-closed",
+    request: { source: "local", path: "/incoming", recordSource: "path", mode: "update" },
   },
-] satisfies ManagedPluginSourceInstallRequest[];
+  {
+    failure: "before-commit",
+    request: { source: "npm-pack", archivePath: "/incoming.tgz", mode: "update" },
+  },
+  {
+    failure: "runtime-apply",
+    request: { source: "git", spec: "git:example/demo", mode: "update" },
+  },
+  {
+    failure: "none",
+    request: { source: "marketplace", marketplace: "local/repo", plugin: "demo", mode: "update" },
+  },
+] satisfies {
+  failure: "authority-closed" | "before-commit" | "runtime-apply" | "none";
+  request: ManagedPluginSourceInstallRequest;
+}[];
 
 describe("managed plugin install transactions", () => {
   beforeEach(() => {
@@ -172,15 +180,9 @@ describe("managed plugin install transactions", () => {
     expect(mocks.commit).not.toHaveBeenCalled();
   });
 
-  it.each(requests)("settles $source payloads at the config commit boundary", async (request) => {
-    for (const failure of [
-      "authority-closed",
-      "before-commit",
-      "after-commit",
-      "runtime-apply",
-      "none",
-    ] as const) {
-      mocks.commit.mockReset();
+  it.each(settlements)(
+    "settles $request.source payloads after $failure",
+    async ({ request, failure }) => {
       const home = await fs.realpath(tempDirs.make("openclaw-managed-upgrade-"));
       const sourceDir = path.join(home, "incoming");
       const targetDir = path.join(home, "extensions", "demo");
@@ -210,72 +212,26 @@ describe("managed plugin install transactions", () => {
             )
           : new Error(failure);
       let active = true;
-      mocks.commit.mockImplementation(async ({ nextConfig }) => {
-        if (failure === "before-commit") {
-          throw conflict;
-        }
-        return {
-          configWrite: {
-            path: path.join(home, "openclaw.json"),
-            nextConfig,
-            persistedHash: "committed",
-            persistedSourceConfig: nextConfig,
-          },
-        };
-      });
+      if (failure === "before-commit") {
+        mocks.commit.mockRejectedValueOnce(conflict);
+      }
       mocks.install.mockImplementation(
-        async (params: {
-          onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
-          beforePersistentApply?: () => void;
-        }) => {
-          const copy = {
-            sourceDir,
-            targetDir,
-            mode: "update" as const,
-            timeoutMs: 1000,
-            copyErrorPrefix: "copy failed",
-            hasDeps: false,
-            depsLogMessage: "",
-            beforePersistentApply: params.beforePersistentApply,
-            afterInstall: async (stagedArtifactDir: string) => {
-              await params.onBeforePluginArtifactCommit?.({
-                pluginId: "demo",
-                stagedArtifactDir,
-                currentArtifactDir: targetDir,
-                mode: "update",
-              });
-              return { ok: true as const };
-            },
-          };
-          const transactionRequest = resolvePluginInstallTransactionRequest(params);
-          const copied = await installPackageDir(
-            transactionRequest
-              ? requestDeferredPackageDirInstall(copy, transactionRequest.assertOwned)
-              : copy,
-          );
-          if (!copied.ok) {
-            throw new Error(copied.error);
+        async (params: Omit<Parameters<typeof installPluginFromPath>[0], "path">) => {
+          const result = await installPluginFromPath({
+            ...params,
+            path: sourceDir,
+            extensionsDir: path.dirname(targetDir),
+          });
+          if (!result.ok) {
+            throw new Error(result.error);
           }
-          const result = {
-            ok: true,
-            pluginId: "demo",
-            targetDir,
-            version: "2.0.0",
-            extensions: [],
+          return {
+            ...result,
             marketplaceName: "Local",
             marketplaceSource: "local/repo",
             marketplacePlugin: "demo",
             git: { url: "https://example.test/demo.git" },
-            packageName: "community/demo",
-            clawhub: {
-              source: "clawhub",
-              clawhubUrl: "https://clawhub.ai",
-              clawhubPackage: "community/demo",
-              clawhubFamily: "code-plugin",
-            },
           };
-          const transaction = resolvePackageDirInstallTransaction(copied);
-          return transaction ? attachPluginInstallTransaction(result, transaction) : result;
         },
       );
       const onCapabilityConsent = vi.fn<PluginCapabilityConsentHandler>(async (review) => {
@@ -287,15 +243,6 @@ describe("managed plugin install transactions", () => {
         request,
         snapshot,
         env: { HOME: home, OPENCLAW_STATE_DIR: path.join(home, "state") },
-        ...(failure === "after-commit"
-          ? {
-              runtime: {
-                log: () => {
-                  throw conflict;
-                },
-              },
-            }
-          : {}),
         ...(failure === "runtime-apply"
           ? {
               applyRuntime: async () => {
@@ -312,11 +259,11 @@ describe("managed plugin install transactions", () => {
       });
       if (failure === "none") {
         await expect(installed).resolves.toMatchObject({ ok: true });
-        expect(resolvePluginInstallTransaction({ ...(await installed) })).toBeUndefined();
+        expect(takePluginInstallTransaction({ ...(await installed) })).toBeUndefined();
       } else if (failure === "authority-closed") {
         await expect(installed).rejects.toThrow("authority-closed");
         expect(mocks.commit).not.toHaveBeenCalled();
-      } else if (failure === "after-commit" || failure === "runtime-apply") {
+      } else if (failure === "runtime-apply") {
         const rejected = await installed.catch((error: unknown) => error);
         expect(rejected).toBeInstanceOf(PluginInstallPersistedError);
         expect(rejected).toMatchObject({ pluginId: "demo", cause: conflict });
@@ -326,9 +273,7 @@ describe("managed plugin install transactions", () => {
         const projected = projectPluginRuntimeFailure(rejected);
         expect(projected.persistence).toEqual({ operation: "install", pluginId: "demo" });
         expect(projected.message).toContain(conflict.message);
-        if (failure === "runtime-apply") {
-          expect(projected.message).toContain("service startup failed");
-        }
+        expect(projected.message).toContain("service startup failed");
         expect(projected.runtime).toEqual(
           conflict instanceof PluginRuntimeApplicationError ? conflict.details : undefined,
         );
@@ -355,8 +300,8 @@ describe("managed plugin install transactions", () => {
       expect(await fs.readdir(path.join(home, "extensions", ".openclaw-install-backups"))).toEqual(
         [],
       );
-    }
-  });
+    },
+  );
 
   it("leaves linked operator source untouched when persistence fails", async () => {
     const sourcePath = tempDirs.make("openclaw-managed-link-");
@@ -387,6 +332,8 @@ describe("managed plugin install transactions", () => {
   it.each(["rollback", "commit"] as const)(
     "reports %s failure without reversing committed state",
     async (settlement) => {
+      const targetDir = await fs.realpath(tempDirs.make("openclaw-managed-settlement-"));
+      createColdPluginFixture({ rootDir: targetDir, pluginId: "demo" });
       const conflict = new Error("config write rejected");
       const settlementError = new Error(`${settlement} failed`);
       const transaction = { commit: vi.fn(), rollback: vi.fn() };
@@ -396,7 +343,7 @@ describe("managed plugin install transactions", () => {
           invokePluginArtifactInstallMock(
             async () =>
               attachPluginInstallTransaction(
-                { ok: true, pluginId: "demo", targetDir: "/managed/demo" },
+                { ok: true, pluginId: "demo", targetDir },
                 transaction,
               ),
             params,
@@ -407,7 +354,7 @@ describe("managed plugin install transactions", () => {
       }
       const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
       const installed = installManagedPluginSource({
-        request: { source: "local", path: "/incoming", recordSource: "path", mode: "update" },
+        request: { source: "npm", spec: "demo@2.0.0", mode: "update" },
         snapshot,
         runtime,
         onCapabilityConsent: acceptCapabilities,

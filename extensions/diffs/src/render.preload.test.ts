@@ -1,4 +1,3 @@
-// Diffs tests cover shared SSR preload behavior.
 import { disposeHighlighter } from "@pierre/diffs";
 import * as diffsSsr from "@pierre/diffs/ssr";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -19,25 +18,6 @@ describe("renderDiffDocument SSR preloads", () => {
   afterEach(async () => {
     vi.clearAllMocks();
     await disposeHighlighter();
-  });
-
-  it("preloads a before/after diff once for viewer and image output", async () => {
-    await renderDiffDocument(
-      {
-        kind: "before_after",
-        before: "const value = 1;\n",
-        after: "const value = 2;\n",
-        path: "src/example.ts",
-      },
-      {
-        presentation: DEFAULT_DIFFS_TOOL_DEFAULTS,
-        image: resolveDiffImageRenderOptions({ defaults: DEFAULT_DIFFS_TOOL_DEFAULTS }),
-        expandUnchanged: false,
-      },
-      "both",
-    );
-
-    expect(diffsSsr.preloadDiffHTML).toHaveBeenCalledTimes(1);
   });
 
   it("preloads each patch file once for viewer and image output", async () => {

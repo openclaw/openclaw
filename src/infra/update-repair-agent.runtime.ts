@@ -13,7 +13,17 @@ import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "../agents/tool-policy.js";
 import { buildExecRunConfig } from "../commands/agent-exec-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createLegacyPluginSdkReplyDispatch } from "../plugins/legacy-sdk-reply-dispatch.js";
+import {
+  getBoundLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
+import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import type { SystemAgentConfiguredRoute } from "../system-agent/inference-route.js";
+import { settleWithCleanup } from "./error-graph-internal.js";
+import { GatewayScheduler } from "./gateway-scheduler.js";
 import { sanitizeHostExecEnv, withHostExecInheritedEnvOmitted } from "./host-env-security.js";
 import {
   installationTargetEnv,
@@ -31,7 +41,6 @@ const repairRuntime = {
   },
 };
 
-/** The orchestrator serializes this phase; restore every config-load env effect. */
 export async function withUpdateRepairEnvironment<T>(
   target: UpdateRepairTarget,
   run: () => Promise<T>,
@@ -40,8 +49,6 @@ export async function withUpdateRepairEnvironment<T>(
   const previousConfig = io.getRuntimeConfigSnapshot();
   const previousEnv = io.snapshotEnv(process.env);
   if (target.environment) {
-    // Rehearsal may clear live selectors, but only its isolation paths can
-    // override the host environment. Keep executable lookup and credentials host-owned.
     const environment: NodeJS.ProcessEnv = {};
     for (const key of Object.keys(process.env)) {
       if (target.environment[key] !== undefined) {
@@ -85,6 +92,7 @@ export async function withUpdateRepairEnvironment<T>(
       serviceRepairPolicy: "external",
       deferConfiguredPluginInstallRepair: Boolean(target.environment),
     }),
+    { OPENCLAW_SUPERVISOR_MODE: "external" },
   );
   io.clearRuntimeConfigSnapshot();
   paths.pinRuntimePaths();
@@ -105,19 +113,74 @@ export async function withUpdateRepairEnvironment<T>(
   }
 }
 
-export async function prepareUpdateRepairInference(signal: AbortSignal, timeoutMs: number) {
-  signal.throwIfAborted();
-  const { getRuntimeConfig } = await import("../config/io.js");
-  signal.throwIfAborted();
-  const config = getRuntimeConfig();
-  const { selectUpdateRepairInference } = await import("./update-repair-inference.js");
-  signal.throwIfAborted();
-  return await selectUpdateRepairInference({ config, runtime: repairRuntime, signal, timeoutMs });
+async function withRepairResources<T>(run: () => Promise<T>): Promise<T> {
+  const existingHost = getBoundLegacyPluginSdkResourceHost();
+  const scheduler = existingHost ? existingHost.scheduler : new GatewayScheduler();
+  const host =
+    existingHost ?? new LegacyPluginSdkResourceHost(createLegacyPluginSdkReplyDispatch());
+  if (!existingHost) {
+    host.bindScheduler(scheduler);
+  }
+  const resources = createOpenClawDatabaseMaintenanceScope();
+  return settleWithCleanup(
+    Promise.resolve().then(() => {
+      host.assertOpen();
+      scheduler.signal.throwIfAborted();
+      return host.run(() =>
+        resources.run(async () => {
+          const { captureRuntimeConfigAsyncReader } = await import("../config/io.js");
+          await captureRuntimeConfigAsyncReader()();
+          return run();
+        }),
+      );
+    }),
+    async () => {
+      try {
+        const [sdkCleanup] = await Promise.allSettled([
+          existingHost ? Promise.resolve() : scheduler.stop().then(() => host.close()),
+        ]);
+        if (
+          sdkCleanup.status === "rejected" &&
+          hasRetainedPluginRuntimeCloseError(sdkCleanup.reason)
+        ) {
+          throw sdkCleanup.reason;
+        }
+        try {
+          await resources.close();
+        } catch (error) {
+          if (sdkCleanup.status === "rejected") {
+            throw new AggregateError(
+              [sdkCleanup.reason, error],
+              "Repair SDK and database resource cleanup failed.",
+              { cause: error },
+            );
+          }
+          throw error;
+        }
+        if (sdkCleanup.status === "rejected") {
+          throw sdkCleanup.reason;
+        }
+      } catch (error) {
+        recordAgentCleanupFailure();
+        throw error;
+      }
+    },
+    "Repair turn and database resource cleanup failed.",
+  );
 }
 
-// Operator-owned updates permit prompt-free exec, never past an explicit deny.
-// The repair workspace and filesystem tools stay within the install/candidate root;
-// host commands must follow that same scope contract.
+export async function prepareUpdateRepairInference(signal: AbortSignal, timeoutMs: number) {
+  return withRepairResources(async () => {
+    signal.throwIfAborted();
+    const { getRuntimeConfig } = await import("../config/io.js");
+    signal.throwIfAborted();
+    const config = getRuntimeConfig();
+    const { selectUpdateRepairInference } = await import("./update-repair-inference.js");
+    signal.throwIfAborted();
+    return await selectUpdateRepairInference({ config, runtime: repairRuntime, signal, timeoutMs });
+  });
+}
+
 function repairRunConfig(
   route: SystemAgentConfiguredRoute,
   fallbacks: string[],
@@ -159,8 +222,6 @@ function repairRunConfig(
   if (exec.security === "deny" || !permitsRepair(allowedTools)) {
     return err("exec-denied-by-policy");
   }
-  // Inference selection supplies canonical provider/model refs. A fallback must
-  // pass the same repair gate before it can inherit prompt-free host execution.
   const modelFallbacks = fallbacks.filter((ref) => {
     const slash = ref.indexOf("/");
     return permitsRepair(allowedToolsForModel(ref.slice(0, slash), ref.slice(slash + 1)));
@@ -219,7 +280,7 @@ function repairRunConfig(
   });
 }
 
-export async function runUpdateRepairTurn(params: {
+type UpdateRepairTurnParams = {
   target: UpdateRepairTarget;
   route: Extract<SystemAgentConfiguredRoute, { runner: "embedded" }>;
   modelFallbacks: string[];
@@ -228,7 +289,14 @@ export async function runUpdateRepairTurn(params: {
   maxToolCalls: number;
   signal: AbortSignal;
   isCurrent?: () => boolean;
-}) {
+  isLive?: () => boolean;
+};
+
+export async function runUpdateRepairTurn(params: UpdateRepairTurnParams) {
+  return withRepairResources(() => runScopedUpdateRepairTurn(params));
+}
+
+async function runScopedUpdateRepairTurn(params: UpdateRepairTurnParams) {
   params.signal.throwIfAborted();
   const { route, target } = params;
   const config = repairRunConfig(route, params.modelFallbacks);
@@ -239,12 +307,14 @@ export async function runUpdateRepairTurn(params: {
   const runConfig = buildExecRunConfig({ base: config.value.runConfig, cwd: target.installRoot });
   const controller = new AbortController();
   const signal = AbortSignal.any([params.signal, controller.signal]);
-  const assertCurrent = () => {
+  const isLive = params.isLive ?? params.isCurrent;
+  const assertAuthority = (isCurrent: (() => boolean) | undefined) => {
     signal.throwIfAborted();
-    if (params.isCurrent?.() === false) {
+    if (isCurrent?.() === false) {
       throw new Error("Repair no longer owns the failed update.");
     }
   };
+  const assertCurrent = () => assertAuthority(params.isCurrent);
   const runId = `update-repair-${randomUUID()}`;
   const sessionKey = `agent:${route.agentId}:update-repair:${runId}`;
   const preparedRunAdmission = prepareSystemAgentRunAdmission(
@@ -252,7 +322,7 @@ export async function runUpdateRepairTurn(params: {
     runId,
     route.agentId,
     "update.repair",
-    assertCurrent,
+    () => assertAuthority(isLive),
   );
   const toolBudget = createAgentToolExecutionBudget({
     maxToolCalls: params.maxToolCalls,
@@ -260,7 +330,7 @@ export async function runUpdateRepairTurn(params: {
     abort: (reason) => controller.abort(reason),
     isCurrent: params.isCurrent,
   });
-  const deadline = Date.now() + params.timeoutMs;
+  const deadline = monotonicDeadlineAfter(params.timeoutMs);
   let timedOut = false;
   const timeout = setTimeout(() => {
     timedOut = true;
@@ -326,6 +396,7 @@ export async function runUpdateRepairTurn(params: {
                   assertCurrent();
                   return runEmbeddedAgent({
                     ...options,
+                    ...(options.authProfileId ? { authProfileIdSource: "user" as const } : {}),
                     preparedRunAdmission,
                     runId,
                     sessionId: runId,
@@ -334,8 +405,6 @@ export async function runUpdateRepairTurn(params: {
                     sessionManager,
                     sessionPersistence: "detached",
                     agentId: route.agentId,
-                    // Keep the credential owner durable; temporary agent-exec state
-                    // intentionally excludes shared OAuth to avoid duplicate refresh owners.
                     agentDir: route.agentDir,
                     workspaceDir: target.installRoot,
                     cwd: target.installRoot,
@@ -348,9 +417,10 @@ export async function runUpdateRepairTurn(params: {
                       : {}),
                     modelFallbacksOverride: modelFallbacks,
                     codeModeOverride: false,
+                    cleanupBundleMcpOnRunEnd: true,
                     disableTrajectory: true,
                     trigger: "manual",
-                    timeoutMs: Math.max(1, deadline - Date.now()),
+                    timeoutMs: Math.max(1, remainingMonotonicMs(deadline)),
                     abortSignal: signal,
                     lane: sessionKey,
                   });
@@ -386,5 +456,9 @@ export async function runUpdateRepairTurn(params: {
     recordAgentCleanupFailure();
     throw error;
   }
-  return { status: "completed" as const, toolCalls: toolBudget.toolCalls, envelope };
+  return {
+    status: "completed" as const,
+    toolCalls: toolBudget.toolCalls,
+    envelope,
+  };
 }

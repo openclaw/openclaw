@@ -1,7 +1,6 @@
 import type { ProviderDefaultThinkingPolicyContext } from "openclaw/plugin-sdk/core";
-import type { ProviderNormalizeResolvedModelContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  normalizeOpenAIServiceTier,
+  normalizeModelCatalog,
   supportsOpenAIResponsesFastMode,
 } from "openclaw/plugin-sdk/provider-model-metadata";
 import type {
@@ -16,9 +15,9 @@ import type {
   ProviderResolveModelRoutesContext,
 } from "openclaw/plugin-sdk/provider-model-types";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_PRE_GPT5_MODEL_ID_PATTERN } from "./account-models.js";
 import {
   classifyOpenAIBaseUrl,
-  isOpenAICodexBaseUrl,
   OPENAI_API_BASE_URL,
   OPENAI_CODEX_RESPONSES_BASE_URL,
 } from "./base-url.js";
@@ -30,15 +29,25 @@ import {
   OPENAI_GPT_56_MODEL_ID,
   OPENAI_GPT_56_SOL_MODEL_ID,
 } from "./model-route-contract.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { isOpenAIGptLiveModel, isSupportedOpenAIGptLiveModel } from "./realtime-quicksilver.js";
+import { resolveOpenAIServiceTierPolicy } from "./service-tier-policy.js";
 import { resolveUnifiedOpenAIThinkingProfile } from "./thinking-policy.js";
+
+export { resolveModelAuthPolicy } from "./model-auth-policy.js";
+
+export function resolveServiceTiers(
+  ctx: ProviderFastModePolicyContext,
+): readonly string[] | undefined {
+  return ctx.runtimeId === "openclaw" ? resolveOpenAIServiceTierPolicy(ctx)?.tiers : undefined;
+}
 
 export function resolveFastModeSupport(ctx: ProviderFastModePolicyContext): boolean | undefined {
   if (!ctx.api || !ctx.baseUrl || ctx.runtimeId !== "openclaw") {
     return undefined;
   }
   return (
-    normalizeOpenAIServiceTier(ctx.params?.serviceTier ?? ctx.params?.service_tier) === undefined &&
+    (resolveOpenAIServiceTierPolicy(ctx)?.tiers.includes("priority") ?? true) &&
     supportsOpenAIResponsesFastMode(ctx)
   );
 }
@@ -47,38 +56,38 @@ const OPENAI_RESPONSES_API = "openai-responses";
 const OPENAI_COMPLETIONS_API = "openai-completions";
 const OPENAI_CHATGPT_RESPONSES_API = "openai-chatgpt-responses";
 const OPENAI_PROVIDER_ID = "openai";
+const OPENAI_MODEL_CATALOG = normalizeModelCatalog(manifest.modelCatalog, {
+  ownedProviders: new Set([OPENAI_PROVIDER_ID]),
+});
 const OPENAI_AGENT_RUNTIME_ID = "openclaw";
 const CODEX_AGENT_RUNTIME_ID = "codex";
 const OPENCLAW_RUNTIME_COMPATIBLE_IDS = [OPENAI_AGENT_RUNTIME_ID] as const;
 const CODEX_RUNTIME_COMPATIBLE_IDS = [OPENAI_AGENT_RUNTIME_ID, CODEX_AGENT_RUNTIME_ID] as const;
 
-type OpenAIResolveSingleModelRouteContext = Omit<
-  ProviderResolveModelRoutesContext,
-  "observedRoutes"
-> & {
-  observed?: ProviderModelRouteSource;
-};
-
 function normalizeOptionalRouteApi(value: ModelApi | null | undefined): ModelApi | undefined {
   return normalizeOptionalString(value) as ModelApi | undefined;
 }
 
-/** Canonical logical id for OpenAI catalog projection. */
 export function normalizeModelCatalogId(params: ProviderNormalizeModelCatalogIdContext) {
   return params.provider.trim().toLowerCase() === OPENAI_PROVIDER_ID
     ? normalizeOpenAIModelRouteId(params.modelId)
     : null;
 }
 
+const OPENAI_RELEASE_DATE_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
+
 export function isResponseModelEquivalent(params: ProviderResponseModelEquivalenceContext) {
+  if (params.provider.trim().toLowerCase() !== OPENAI_PROVIDER_ID) {
+    return false;
+  }
+  const responseRoute = params.responseModelId.replace(OPENAI_RELEASE_DATE_SUFFIX, "");
   return (
-    params.provider.trim().toLowerCase() === OPENAI_PROVIDER_ID &&
-    params.requestedModelId === OPENAI_GPT_56_MODEL_ID &&
-    params.responseModelId === OPENAI_GPT_56_SOL_MODEL_ID
+    responseRoute === params.requestedModelId ||
+    (params.requestedModelId === OPENAI_GPT_56_MODEL_ID &&
+      responseRoute === OPENAI_GPT_56_SOL_MODEL_ID)
   );
 }
 
-/** Resolves authored OpenAI provider config without activating the runtime plugin. */
 export function resolveAuthoredOpenAIProviderConfig(params: {
   provider: string;
   config?: { models?: { providers?: Record<string, ModelProviderConfig | undefined> } };
@@ -109,31 +118,6 @@ export function resolveAuthoredOpenAIProviderConfig(params: {
   return providerConfig;
 }
 
-/**
- * Skips full runtime loading only when OpenAI normalization is provably a no-op.
- * Transport-sensitive routes and legacy model aliases still use the runtime hook.
- */
-export function projectConfiguredModelRow(ctx: ProviderNormalizeResolvedModelContext) {
-  if (ctx.provider.trim().toLowerCase() !== OPENAI_PROVIDER_ID) {
-    return undefined;
-  }
-  const configuredProvider = resolveAuthoredOpenAIProviderConfig(ctx);
-  const configuredApi = normalizeOptionalRouteApi(configuredProvider?.api);
-  const modelId = ctx.model.id;
-  const canonicalModelId = normalizeOpenAIModelRouteId(modelId);
-  const canonicalRouteId = normalizeOpenAIModelRouteId(ctx.modelId);
-  if (
-    (configuredApi !== undefined && configuredApi !== OPENAI_RESPONSES_API) ||
-    ctx.model.api !== OPENAI_RESPONSES_API ||
-    isOpenAICodexBaseUrl(ctx.model.baseUrl) ||
-    canonicalModelId !== modelId ||
-    canonicalRouteId !== ctx.modelId
-  ) {
-    return undefined;
-  }
-  return null;
-}
-
 export function projectRealtimeVoicePublicProjection(ctx: {
   providerConfig: Record<string, unknown>;
   config: Record<string, unknown>;
@@ -147,14 +131,12 @@ export function projectRealtimeVoicePublicProjection(ctx: {
     return { config: ctx.config };
   }
   if (isSupportedOpenAIGptLiveModel(modelId)) {
-    // Advertise model/transport support, not credential readiness. Session creation
-    // still resolves the selected agent's auth and validates the relay launch.
     return {
       config: ctx.config,
-      // GPT-Live owns delegation; forced consult and Azure configs require native Talk.
       clientHints: {
         gatewayRelaySupported:
           ctx.config.consultRouting !== "force-agent-consult" &&
+          !normalizeOptionalString(ctx.providerConfig.baseUrl) &&
           !normalizeOptionalString(ctx.providerConfig.azureEndpoint) &&
           !normalizeOptionalString(ctx.providerConfig.azureDeployment),
       },
@@ -189,30 +171,8 @@ function concreteBaseUrl(value: unknown, fallback: string): string {
   return normalizeOptionalString(value) ?? fallback;
 }
 
-function resolveOpenAIEnvironmentBaseUrl(
-  context: Pick<ProviderResolveModelRoutesContext, "env">,
-): string | undefined {
-  return (context.env ?? process.env).OPENAI_BASE_URL;
-}
-
-function isHttpBaseUrl(baseUrl: unknown): boolean {
-  if (typeof baseUrl !== "string") {
-    return false;
-  }
-  try {
-    return new URL(baseUrl.trim()).protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
-function codexCanReproduceRoute(
-  candidate: ProviderModelRouteCandidate,
-  sourceBaseUrl: unknown = candidate.baseUrl,
-): boolean {
-  // Official HTTP ChatGPT input normalizes to the native HTTPS candidate. Retain the source
-  // protocol here so normalization cannot silently make an unreproducible route Codex-compatible.
-  if (isHttpBaseUrl(sourceBaseUrl) || candidate.requestTransportOverrides === "present") {
+function codexCanReproduceRoute(candidate: ProviderModelRouteCandidate): boolean {
+  if (candidate.requestTransportOverrides === "present") {
     return false;
   }
   const endpointKind = classifyOpenAIBaseUrl(candidate.baseUrl);
@@ -224,52 +184,84 @@ function codexCanReproduceRoute(
 
 function withRuntimePolicy(
   candidate: ProviderModelRouteCandidate,
-  sourceBaseUrl: unknown = candidate.baseUrl,
+  modelId?: string,
 ): ProviderModelRouteCandidate {
+  const compatibleIds = codexCanReproduceRoute(candidate)
+    ? candidate.authRequirement === "api-key"
+      ? [...CODEX_RUNTIME_COMPATIBLE_IDS, "agentsapi"]
+      : CODEX_RUNTIME_COMPATIBLE_IDS
+    : OPENCLAW_RUNTIME_COMPATIBLE_IDS;
+  const requiresFunctionTools = OPENAI_PRE_GPT5_MODEL_ID_PATTERN.test(
+    (modelId ?? "").toLowerCase().replace(/^openai\//, ""),
+  );
   return {
     ...candidate,
     runtimePolicy: {
-      compatibleIds: codexCanReproduceRoute(candidate, sourceBaseUrl)
-        ? candidate.authRequirement === "api-key"
-          ? [...CODEX_RUNTIME_COMPATIBLE_IDS, "agentsapi"]
-          : CODEX_RUNTIME_COMPATIBLE_IDS
-        : OPENCLAW_RUNTIME_COMPATIBLE_IDS,
+      compatibleIds: requiresFunctionTools
+        ? compatibleIds.filter((id) => id !== CODEX_AGENT_RUNTIME_ID)
+        : compatibleIds,
     },
   };
 }
 
-function defaultRuntimeIdForRoute(
-  candidate: ProviderModelRouteCandidate,
-  sourceBaseUrl: unknown = candidate.baseUrl,
-): string {
-  return codexCanReproduceRoute(candidate, sourceBaseUrl)
+function defaultRuntimeIdForRoute(candidate: ProviderModelRouteCandidate): string {
+  return candidate.runtimePolicy?.compatibleIds.includes(CODEX_AGENT_RUNTIME_ID)
     ? CODEX_AGENT_RUNTIME_ID
     : OPENAI_AGENT_RUNTIME_ID;
 }
 
 function route(
   candidate: ProviderModelRouteCandidate,
-  sourceBaseUrl?: unknown,
 ): ProviderModelRouteResolution & { kind: "routes" } {
-  const compatibleCandidate = candidate.runtimePolicy
-    ? candidate
-    : withRuntimePolicy(candidate, sourceBaseUrl);
+  const compatibleCandidate = candidate.runtimePolicy ? candidate : withRuntimePolicy(candidate);
   return {
     kind: "routes",
     routes: [compatibleCandidate],
-    defaultRuntimeId: defaultRuntimeIdForRoute(compatibleCandidate, sourceBaseUrl),
+    defaultRuntimeId: defaultRuntimeIdForRoute(compatibleCandidate),
   };
 }
 
-/**
- * Resolves OpenAI transport policy in provider-default order.
- *
- * Candidate order is not credential order. Callers must honor a locked profile,
- * provider auth, then auth.order before choosing a compatible candidate. Unknown
- * models without route facts remain indeterminate until a catalog row is observed.
- */
+function resolveAuthoredModelRoute(context: ProviderResolveModelRoutesContext) {
+  const modelApi = normalizeOptionalRouteApi(context.configuredModel?.api);
+  const providerApi = normalizeOptionalRouteApi(context.configuredProvider?.api);
+  const modelBaseUrl = firstRouteBaseUrl(context.configuredModel?.baseUrl);
+  const providerBaseUrl = firstRouteBaseUrl(context.configuredProvider?.baseUrl);
+  const environmentBaseUrl = firstRouteBaseUrl((context.env ?? process.env).OPENAI_BASE_URL);
+  const hasModelRoute = modelApi !== undefined || modelBaseUrl !== undefined;
+  const hasProviderRoute = providerApi !== undefined || providerBaseUrl !== undefined;
+  if (!hasModelRoute && !hasProviderRoute && environmentBaseUrl === undefined) {
+    return undefined;
+  }
+  const api = modelApi ?? providerApi;
+  let baseUrl = hasModelRoute
+    ? modelBaseUrl
+    : hasProviderRoute
+      ? providerBaseUrl
+      : environmentBaseUrl;
+  if (baseUrl === undefined) {
+    const lowerBaseUrl = hasModelRoute
+      ? (providerBaseUrl ?? environmentBaseUrl)
+      : environmentBaseUrl;
+    const lowerEndpointKind = classifyOpenAIBaseUrl(lowerBaseUrl);
+    if (lowerEndpointKind === "custom" || lowerEndpointKind === "invalid") {
+      baseUrl = lowerBaseUrl;
+    }
+  }
+  return {
+    api,
+    baseUrl,
+    chatGPTApi:
+      modelApi?.toLowerCase() === OPENAI_CHATGPT_RESPONSES_API ||
+      providerApi?.toLowerCase() === OPENAI_CHATGPT_RESPONSES_API,
+    customDefaultApi:
+      hasModelRoute || hasProviderRoute ? OPENAI_COMPLETIONS_API : OPENAI_RESPONSES_API,
+  };
+}
+
 function resolveSingleObservedModelRoute(
-  context: OpenAIResolveSingleModelRouteContext,
+  context: ProviderResolveModelRoutesContext,
+  authored: ReturnType<typeof resolveAuthoredModelRoute>,
+  observed?: ProviderModelRouteSource,
 ): ProviderModelRouteResolution {
   if (context.provider.trim().toLowerCase() !== "openai") {
     return {
@@ -278,53 +270,13 @@ function resolveSingleObservedModelRoute(
       message: `OpenAI route policy cannot resolve provider ${context.provider || "(empty)"}.`,
     };
   }
-  const modelApi = normalizeOptionalRouteApi(context.configuredModel?.api);
   const requestTransportOverrides = context.requestTransportOverrides ?? "none";
-  const providerApi = normalizeOptionalRouteApi(context.configuredProvider?.api);
-  const modelBaseUrl = firstRouteBaseUrl(context.configuredModel?.baseUrl);
-  const providerBaseUrl = firstRouteBaseUrl(context.configuredProvider?.baseUrl);
-  const environmentBaseUrl = firstRouteBaseUrl(resolveOpenAIEnvironmentBaseUrl(context));
-  const observedApi = normalizeOptionalRouteApi(context.observed?.api);
-  const observedBaseUrl = firstRouteBaseUrl(context.observed?.baseUrl);
+  const observedApi = normalizeOptionalRouteApi(observed?.api);
+  const observedBaseUrl = firstRouteBaseUrl(observed?.baseUrl);
   const hasObservedRoute = observedApi !== undefined || observedBaseUrl !== undefined;
-  let effectiveApi: ModelApi | undefined;
-  let effectiveBaseUrl: unknown;
-  let configuredRoute = false;
-  let customDefaultApi: ModelApi = OPENAI_COMPLETIONS_API;
-
-  // Model facts override provider facts field-by-field, which override the environment.
-  // Observed rows are atomic fallback only; custom bases may inherit a lower
-  // authored adapter without combining contradictory official transports.
-  if (modelApi !== undefined || modelBaseUrl !== undefined) {
-    configuredRoute = true;
-    effectiveApi = modelApi ?? providerApi;
-    effectiveBaseUrl = modelBaseUrl;
-    if (modelBaseUrl === undefined) {
-      const lowerBaseUrl = providerBaseUrl ?? environmentBaseUrl;
-      const lowerEndpointKind = classifyOpenAIBaseUrl(lowerBaseUrl);
-      effectiveBaseUrl =
-        lowerEndpointKind === "custom" || lowerEndpointKind === "invalid"
-          ? lowerBaseUrl
-          : undefined;
-    }
-  } else if (providerApi !== undefined || providerBaseUrl !== undefined) {
-    configuredRoute = true;
-    effectiveApi = providerApi;
-    effectiveBaseUrl = providerBaseUrl;
-    if (providerBaseUrl === undefined) {
-      const environmentEndpointKind = classifyOpenAIBaseUrl(environmentBaseUrl);
-      if (environmentEndpointKind === "custom" || environmentEndpointKind === "invalid") {
-        effectiveBaseUrl = environmentBaseUrl;
-      }
-    }
-  } else if (environmentBaseUrl !== undefined) {
-    configuredRoute = true;
-    effectiveBaseUrl = environmentBaseUrl;
-    customDefaultApi = OPENAI_RESPONSES_API;
-  } else {
-    effectiveApi = observedApi;
-    effectiveBaseUrl = observedBaseUrl;
-  }
+  const configuredRoute = authored !== undefined;
+  const effectiveApi = authored ? authored.api : observedApi;
+  const effectiveBaseUrl = authored ? authored.baseUrl : observedBaseUrl;
   const endpointKind = classifyOpenAIBaseUrl(effectiveBaseUrl);
   if (endpointKind === "invalid") {
     return {
@@ -334,29 +286,32 @@ function resolveSingleObservedModelRoute(
     };
   }
   const chatGPTApi = effectiveApi?.toLowerCase() === OPENAI_CHATGPT_RESPONSES_API;
-  const authoredChatGPTApi =
-    modelApi?.toLowerCase() === OPENAI_CHATGPT_RESPONSES_API ||
-    providerApi?.toLowerCase() === OPENAI_CHATGPT_RESPONSES_API;
+  const modelId = normalizeOpenAIModelRouteId(context.modelId);
+  const knownRouteContract =
+    isOpenAIDualRouteModelId(modelId) ||
+    isOpenAIPlatformOnlyRouteModelId(modelId) ||
+    isOpenAISubscriptionOnlyRouteModelId(modelId);
 
-  // A custom endpoint owns its protocol contract. Subscription egress always
-  // requires authored ChatGPT intent; observed Platform adapters remain safe
-  // API-key fallbacks for otherwise unspecified custom routes.
-  if (endpointKind === "custom") {
-    if (chatGPTApi && !authoredChatGPTApi) {
+  const staleCustomChatGPTCatalog =
+    endpointKind === "custom" &&
+    chatGPTApi &&
+    !authored?.chatGPTApi &&
+    !configuredRoute &&
+    knownRouteContract;
+  if (endpointKind === "custom" && !staleCustomChatGPTCatalog) {
+    if (chatGPTApi && !authored?.chatGPTApi) {
       return {
         kind: "incompatible",
         code: "custom-chatgpt-relay-requires-configuration",
         message: "Custom ChatGPT relays require an explicitly configured ChatGPT adapter.",
       };
     }
-    // An independently authored custom endpoint may reuse only observed
-    // Platform adapters. Requiring authored ChatGPT intent prevents a stale
-    // catalog row from redirecting a subscription bearer to that endpoint.
     const observedPlatformApi =
       observedApi === OPENAI_RESPONSES_API || observedApi === OPENAI_COMPLETIONS_API
         ? observedApi
         : undefined;
-    const customApi = effectiveApi ?? observedPlatformApi ?? customDefaultApi;
+    const customApi =
+      effectiveApi ?? observedPlatformApi ?? authored?.customDefaultApi ?? OPENAI_COMPLETIONS_API;
     if (
       customApi !== OPENAI_RESPONSES_API &&
       customApi !== OPENAI_COMPLETIONS_API &&
@@ -370,15 +325,12 @@ function resolveSingleObservedModelRoute(
     }
     const customAuthRequirement =
       customApi.toLowerCase() === OPENAI_CHATGPT_RESPONSES_API ? "subscription" : "api-key";
-    return route(
-      {
-        api: customApi,
-        baseUrl: concreteBaseUrl(effectiveBaseUrl, OPENAI_API_BASE_URL),
-        authRequirement: customAuthRequirement,
-        requestTransportOverrides,
-      },
-      effectiveBaseUrl,
-    );
+    return route({
+      api: customApi,
+      baseUrl: concreteBaseUrl(effectiveBaseUrl, OPENAI_API_BASE_URL),
+      authRequirement: customAuthRequirement,
+      requestTransportOverrides,
+    });
   }
 
   if (
@@ -405,10 +357,6 @@ function resolveSingleObservedModelRoute(
     };
   }
 
-  const modelId = normalizeOpenAIModelRouteId(context.modelId);
-  const sourceBaseUrl = effectiveBaseUrl;
-  // Retain Completions for API-key callers; older configs also used this
-  // adapter while Codex selected subscription credentials independently.
   const platformApi =
     configuredRoute && effectiveApi === OPENAI_COMPLETIONS_API
       ? OPENAI_COMPLETIONS_API
@@ -416,14 +364,11 @@ function resolveSingleObservedModelRoute(
   const platformRoute = withRuntimePolicy(
     {
       api: platformApi,
-      baseUrl:
-        classifyOpenAIBaseUrl(sourceBaseUrl) === "platform" && isHttpBaseUrl(sourceBaseUrl)
-          ? concreteBaseUrl(sourceBaseUrl, OPENAI_API_BASE_URL)
-          : OPENAI_API_BASE_URL,
+      baseUrl: OPENAI_API_BASE_URL,
       authRequirement: "api-key",
       requestTransportOverrides,
     },
-    sourceBaseUrl,
+    modelId,
   );
   const chatGPTRoute = withRuntimePolicy(
     {
@@ -432,7 +377,7 @@ function resolveSingleObservedModelRoute(
       authRequirement: "subscription",
       requestTransportOverrides,
     },
-    sourceBaseUrl,
+    modelId,
   );
   const platformOnly = isOpenAIPlatformOnlyRouteModelId(modelId);
   const subscriptionOnly = isOpenAISubscriptionOnlyRouteModelId(modelId);
@@ -443,19 +388,17 @@ function resolveSingleObservedModelRoute(
   if (dualRoute && (!configuredRoute || legacyCompletionsDefault)) {
     return {
       kind: "routes",
-      defaultRuntimeId: defaultRuntimeIdForRoute(platformRoute, sourceBaseUrl),
+      defaultRuntimeId: defaultRuntimeIdForRoute(platformRoute),
       routes: [platformRoute, chatGPTRoute],
     };
   }
 
-  // Observed catalog transport is not authored route intent. Known model
-  // contracts stay stable regardless of which official sibling row was seen.
   if (!configuredRoute) {
     if (subscriptionOnly) {
-      return route(chatGPTRoute, sourceBaseUrl);
+      return route(chatGPTRoute);
     }
     if (platformOnly) {
-      return route(platformRoute, sourceBaseUrl);
+      return route(platformRoute);
     }
   }
 
@@ -467,7 +410,7 @@ function resolveSingleObservedModelRoute(
         message: `${modelId} is available only through OpenAI Platform API-key authentication.`,
       };
     }
-    return route(chatGPTRoute, sourceBaseUrl);
+    return route(chatGPTRoute);
   }
 
   if (subscriptionOnly) {
@@ -481,45 +424,13 @@ function resolveSingleObservedModelRoute(
   if (!configuredRoute && !hasObservedRoute) {
     return {
       kind: "indeterminate",
-      defaultRuntimeId:
-        requestTransportOverrides === "present" ? OPENAI_AGENT_RUNTIME_ID : CODEX_AGENT_RUNTIME_ID,
+      defaultRuntimeId: defaultRuntimeIdForRoute(platformRoute),
     };
   }
-  return route(platformRoute, sourceBaseUrl);
-}
-
-function hasAuthoredRouteFacts(context: ProviderResolveModelRoutesContext): boolean {
-  return (
-    normalizeOptionalRouteApi(context.configuredModel?.api) !== undefined ||
-    firstRouteBaseUrl(context.configuredModel?.baseUrl) !== undefined ||
-    normalizeOptionalRouteApi(context.configuredProvider?.api) !== undefined ||
-    firstRouteBaseUrl(context.configuredProvider?.baseUrl) !== undefined ||
-    firstRouteBaseUrl(resolveOpenAIEnvironmentBaseUrl(context)) !== undefined
-  );
-}
-
-function authoredRouteNeedsObservedPlatformApi(
-  context: ProviderResolveModelRoutesContext,
-): boolean {
-  // Observations may fill only the missing protocol for an authored custom
-  // endpoint. Complete authored routes must stay isolated from catalog rows.
-  if (
-    normalizeOptionalRouteApi(context.configuredModel?.api) !== undefined ||
-    normalizeOptionalRouteApi(context.configuredProvider?.api) !== undefined
-  ) {
-    return false;
-  }
-  const authoredBaseUrl = firstRouteBaseUrl(
-    context.configuredModel?.baseUrl,
-    context.configuredProvider?.baseUrl,
-    resolveOpenAIEnvironmentBaseUrl(context),
-  );
-  return classifyOpenAIBaseUrl(authoredBaseUrl) === "custom";
+  return route(platformRoute);
 }
 
 function canonicalRouteCandidateBaseUrl(baseUrl: string): string {
-  // Catalog rows may spell one endpoint differently. A canonical grouping key
-  // prevents observation order from creating a false route ambiguity.
   try {
     const url = new URL(baseUrl);
     url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
@@ -556,12 +467,11 @@ function ambiguousObservedRouteGroup(
   return { kind: "incompatible", code: "ambiguous-openai-route-group", message };
 }
 
-function resolveAuthoredObservedFallback(observedRoutes: readonly ProviderModelRouteSource[]):
+function resolveAuthoredObservedFallback(
+  observedRoutes: readonly ProviderModelRouteSource[],
+):
   | { kind: "observed"; route?: ProviderModelRouteSource }
-  | {
-      kind: "incompatible";
-      resolution: Extract<ProviderModelRouteResolution, { kind: "incompatible" }>;
-    } {
+  | Extract<ProviderModelRouteResolution, { kind: "incompatible" }> {
   const platformApis = new Set<ModelApi>();
   for (const observed of observedRoutes) {
     const api = normalizeOptionalRouteApi(observed.api);
@@ -571,50 +481,44 @@ function resolveAuthoredObservedFallback(observedRoutes: readonly ProviderModelR
     if (api !== OPENAI_RESPONSES_API && api !== OPENAI_COMPLETIONS_API) {
       return {
         kind: "incompatible",
-        resolution: {
-          kind: "incompatible",
-          code: "unsupported-custom-openai-api",
-          message: `${api} is not an OpenAI-compatible model adapter.`,
-        },
+        code: "unsupported-custom-openai-api",
+        message: `${api} is not an OpenAI-compatible model adapter.`,
       };
     }
     platformApis.add(api);
   }
   if (platformApis.size > 1) {
-    return {
-      kind: "incompatible",
-      resolution: ambiguousObservedRouteGroup(
-        "Observed OpenAI routes disagree on the Platform adapter for an authored endpoint.",
-      ),
-    };
+    return ambiguousObservedRouteGroup(
+      "Observed OpenAI routes disagree on the Platform adapter for an authored endpoint.",
+    );
   }
   const api = [...platformApis][0];
   return { kind: "observed", ...(api ? { route: { api } } : {}) };
 }
 
-/** Resolves every physical row for one logical OpenAI model in provider order. */
 function resolveModelRouteCandidates(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution {
   const observedRoutes = (context.observedRoutes ?? []).filter(
     (observed) => observed.api != null || observed.baseUrl != null,
   );
-  if (hasAuthoredRouteFacts(context)) {
-    if (authoredRouteNeedsObservedPlatformApi(context)) {
+  const authored = resolveAuthoredModelRoute(context);
+  if (authored) {
+    if (authored.api === undefined && classifyOpenAIBaseUrl(authored.baseUrl) === "custom") {
       const fallback = resolveAuthoredObservedFallback(observedRoutes);
       if (fallback.kind === "incompatible") {
-        return fallback.resolution;
+        return fallback;
       }
-      return resolveSingleObservedModelRoute({ ...context, observed: fallback.route });
+      return resolveSingleObservedModelRoute(context, authored, fallback.route);
     }
-    return resolveSingleObservedModelRoute(context);
+    return resolveSingleObservedModelRoute(context, authored);
   }
   if (observedRoutes.length <= 1) {
-    return resolveSingleObservedModelRoute({ ...context, observed: observedRoutes[0] });
+    return resolveSingleObservedModelRoute(context, authored, observedRoutes[0]);
   }
 
   const resolutions = observedRoutes.map((observed) =>
-    resolveSingleObservedModelRoute({ ...context, observed }),
+    resolveSingleObservedModelRoute(context, authored, observed),
   );
   const incompatible = resolutions
     .filter((resolution) => resolution.kind === "incompatible")
@@ -645,7 +549,7 @@ function resolveModelRouteCandidates(
   }
   const firstRoute = routes[0];
   if (!firstRoute) {
-    return resolveSingleObservedModelRoute(context);
+    return resolveSingleObservedModelRoute(context, authored);
   }
   return {
     kind: "routes",
@@ -658,10 +562,48 @@ function resolveModelRouteCandidates(
   };
 }
 
-/** Apply billing intent independently of which runtimes can execute each candidate. */
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution {
+  if (context.capability === "decision") {
+    const baseUrl =
+      firstRouteBaseUrl(context.configuredModel?.baseUrl) ??
+      firstRouteBaseUrl(context.configuredProvider?.baseUrl) ??
+      firstRouteBaseUrl((context.env ?? process.env).OPENAI_BASE_URL) ??
+      OPENAI_API_BASE_URL;
+    const kind = classifyOpenAIBaseUrl(baseUrl);
+    const model = OPENAI_MODEL_CATALOG?.providers?.openai?.models.find(
+      (entry) => entry.id === context.modelId,
+    );
+    if (
+      context.provider !== OPENAI_PROVIDER_ID ||
+      kind === "chatgpt" ||
+      kind === "invalid" ||
+      !model?.inference?.decision
+    ) {
+      return {
+        kind: "incompatible",
+        code: "unsupported-openai-decision-route",
+        message:
+          "OpenAI Decisions requires a supported model and a Platform or custom API endpoint.",
+      };
+    }
+    return {
+      kind: "routes",
+      routes: [
+        {
+          api: OPENAI_RESPONSES_API,
+          baseUrl:
+            kind === "platform"
+              ? OPENAI_API_BASE_URL
+              : concreteBaseUrl(baseUrl, OPENAI_API_BASE_URL),
+          authRequirement: "api-key",
+          requestTransportOverrides: context.requestTransportOverrides ?? "none",
+          inference: model.inference,
+        },
+      ],
+    };
+  }
   const resolution = resolveModelRouteCandidates(context);
   if (resolution.kind !== "routes" || resolution.routes.length < 2) {
     return resolution;
@@ -699,10 +641,6 @@ export function resolveModelRoutes(
   };
 }
 
-export function normalizeConfig(params: { provider: string; providerConfig: ModelProviderConfig }) {
-  return params.providerConfig;
-}
-
 export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyContext) {
   switch (params.provider.trim().toLowerCase()) {
     case "openai":
@@ -719,3 +657,8 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
 }
 
 export { resolveNativeWebSearch } from "./native-web-search-policy.js";
+
+export {
+  resolveModelProfileClasses,
+  prepareModelProfileExtraParams,
+} from "./model-profile-policy.js";

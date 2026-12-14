@@ -1,3 +1,4 @@
+import type { CronAgentScope } from "../types-shared.js";
 export type CronRunReceiptStatus =
   | "running"
   | "ok"
@@ -19,6 +20,7 @@ export type CronRunReceipt = {
   startedAtMs: number;
   finishedAtMs: number | null;
   error?: string;
+  deliveryNotStarted?: true;
 };
 
 export type CronRunReceiptHandle = Pick<
@@ -32,4 +34,40 @@ export type CronRunReceiptHandle = Pick<
   | "startedAtMs"
   | "storeKey"
 >;
+export type CronRunDeliveryReceipt = Pick<
+  CronRunReceiptHandle,
+  "receiptId" | "storeKey" | "jobId" | "startedAtMs"
+> &
+  Partial<Pick<CronRunReceiptHandle, "configRevision">> & {
+    scheduleActivatedAtMs?: number | null;
+    directDelivery?: true;
+    resolvedTarget?: { requestedTo: string; canonicalTo: string };
+  };
 export type CronRunReceiptRecoveryCandidate = CronRunReceiptHandle;
+
+export type CronRunReceiptCurrentReadCommand = {
+  type: "cron.currentReceipt";
+  handle: Pick<
+    CronRunReceiptHandle,
+    "receiptId" | "storeKey" | "jobId" | "agentId" | "ownerPid" | "ownerStartTime"
+  >;
+  includeJob: boolean;
+  includeAvailability: boolean;
+};
+
+export type CronRunReceiptCurrentFacts = {
+  receipt: CronRunReceiptHandle | undefined;
+  job: (CronAgentScope & { hasCanonicalDeliveryMode: boolean }) | undefined;
+  deletionBlocked: boolean;
+};
+
+export class CronRunReceiptRevisionError extends Error {
+  constructor(
+    readonly receiptId: string,
+    message = "cron run configuration changed",
+    readonly reason: "revision-changed" | "owner-unavailable" = "revision-changed",
+  ) {
+    super(message);
+    this.name = "CronRunReceiptRevisionError";
+  }
+}

@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { expect, vi, type Mock } from "vitest";
 import { writePackageDistInventory } from "../../../scripts/lib/package-dist-inventory.ts";
+import { resolveGatewayTaskScriptPath } from "../../daemon/paths.js";
 import type { runCommandWithTimeout as RunCommandWithTimeout } from "../../process/exec.js";
+import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { createCommandResult as commandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 
@@ -30,6 +31,7 @@ export const writeOpenClawPackageFixture = async (
     git?: boolean;
     builtSha?: string;
     inventory?: boolean;
+    databaseEngines?: string[];
   } = {},
 ) => {
   const entryPath = options.entryPath ?? path.join(root, "dist", "index.js");
@@ -39,7 +41,17 @@ export const writeOpenClawPackageFixture = async (
   if (options.git) {
     await fs.mkdir(path.join(root, ".git"), { recursive: true });
   }
-  await writeJsonFixture(path.join(root, "package.json"), { name: "openclaw", version }, false);
+  await writeJsonFixture(
+    path.join(root, "package.json"),
+    {
+      name: "openclaw",
+      version,
+      ...(options.databaseEngines
+        ? { openclaw: { databaseEngines: options.databaseEngines } }
+        : {}),
+    },
+    false,
+  );
   if (options.entrySource !== undefined) {
     await fs.writeFile(entryPath, options.entrySource, "utf-8");
   }
@@ -83,6 +95,9 @@ export const writeNpmPackageInstall = async (
         "openclaw",
       )
     : packageRoot;
+  if (stagePrefix) {
+    await fs.mkdir(path.join(stagePrefix, "bin"), { recursive: true });
+  }
   await writeOpenClawPackageFixture(installedRoot, version, {
     entrySource: "export {};\n",
     inventory: true,
@@ -91,14 +106,12 @@ export const writeNpmPackageInstall = async (
 
 export const packageTargetStatus = (
   overrides: Partial<{
-    target: string;
     version: string | null;
     nodeEngine: string | null;
     schemaVersions: { state: number; agent: number };
     error: string;
   }> = {},
 ) => ({
-  target: "9999.0.0",
   version: "9999.0.0",
   nodeEngine: ">=22.19.0",
   ...overrides,
@@ -117,7 +130,10 @@ type PackageFixtureDependencies = {
   mockPackageInstallStatus: (root: string) => void;
 };
 
-/** Package bytes, command transport and service lifecycle used by the CLI scenarios. */
+export function newerAgentSchemaFixture(databasePath: string) {
+  return { kind: "agent" as const, path: databasePath, foundVersion: 999, supportedVersion: 11 };
+}
+
 export function createUpdateCliPackageFixtures({
   runCommandWithTimeout,
   serviceStop,
@@ -219,12 +235,12 @@ export function createUpdateCliPackageFixtures({
       sqliteHostPlatform === "win32" ? "node.exe" : "node",
     );
     const serviceNpm = path.join(params.prefix, "bin", "npm");
+    const nodeExecutable = resolveTestNodeExecPath();
     await fs.mkdir(path.dirname(serviceNode), { recursive: true });
-    // Metadata sizing executes the selected path outside the CLI transport mock.
     if (sqliteHostPlatform === "win32") {
-      await fs.copyFile(process.execPath, serviceNode);
+      await fs.copyFile(nodeExecutable, serviceNode);
     } else {
-      await fs.writeFile(serviceNode, `#!/bin/sh\nexec ${quoteCliArg(process.execPath)} "$@"\n`, {
+      await fs.writeFile(serviceNode, `#!/bin/sh\nexec ${quoteCliArg(nodeExecutable)} "$@"\n`, {
         mode: 0o755,
       });
     }
@@ -242,7 +258,6 @@ export function createUpdateCliPackageFixtures({
   const mockPackageGatewayLifecycle = () => {
     serviceStop.mockImplementation(async () => {
       serviceReadRuntime.mockResolvedValue({ status: "stopped", state: "stopped" });
-      // macOS stop boots out the job; systemd enablement and task registration remain.
       if (process.platform === "darwin") {
         serviceLoaded.mockResolvedValue(false);
       }
@@ -251,8 +266,6 @@ export function createUpdateCliPackageFixtures({
       if (argv[2] !== "gateway" || (argv[3] !== "install" && argv[3] !== "restart")) {
         return;
       }
-      // Native activation starts the installed package. Changing the probe only
-      // here keeps a missing restart or wrong package visible to real health checks.
       const entrypoint = requireValue(argv[1], "gateway activation entrypoint");
       await fs.access(entrypoint);
       const manifest = JSON.parse(
@@ -314,6 +327,9 @@ export function createUpdateCliPackageFixtures({
   ) => {
     serviceReadCommand.mockResolvedValue({
       programArguments,
+      ...(process.platform === "win32"
+        ? { sourcePath: resolveGatewayTaskScriptPath(process.env) }
+        : {}),
       environment: {
         OPENCLAW_SERVICE_MARKER: "openclaw",
         OPENCLAW_SERVICE_KIND: "gateway",
@@ -350,19 +366,6 @@ export function createUpdateCliPackageFixtures({
     });
   };
 
-  const mockPackageReplacementFailure = (message: string, beforeFailure?: () => Promise<void>) => {
-    vi.mocked(runCommandWithTimeout).mockImplementation(async (argv) => {
-      if (argv[1] === "--version") {
-        return commandResult({ stdout: "12.0.0\n" });
-      }
-      if (argv[0] === "npm" && argv[1] === "i" && argv[2] === "-g") {
-        await beforeFailure?.();
-        throw new Error(message);
-      }
-      return commandResult();
-    });
-  };
-
   const mockGatewayInstallFailure = (entrypoint: string, stderr = "launchctl bootstrap failed") => {
     const message =
       "Service definition refresh failed; the previous definition was restored: Error: launchctl bootstrap failed";
@@ -393,12 +396,10 @@ export function createUpdateCliPackageFixtures({
     mockRunningManagedGateway,
     mockStoppedManagedGitGateway,
     mockNpmGlobalRoot,
-    mockPackageReplacementFailure,
     mockGatewayInstallFailure,
   };
 }
 
-/** Stage the package/fresh-process entrypoint responses without depending on a built repository. */
 export function createCurrentProcessFreshDoctorFixture(
   resolveGatewayInstallEntrypoint: typeof import("../../daemon/gateway-entrypoint.js").resolveGatewayInstallEntrypoint,
   freshEntrypoint: string,
@@ -407,25 +408,38 @@ export function createCurrentProcessFreshDoctorFixture(
     params: {
       postCoreResumeAttempt?: boolean;
       packageRoot?: string;
-      candidateAdmission?: boolean;
     } = {},
   ) => {
-    // Package Doctor precedes the fresh-process decision; it must have a real entrypoint.
+    const installedEntrypoint = params.packageRoot
+      ? vi.fn<typeof resolveGatewayInstallEntrypoint>()
+      : vi.mocked(resolveGatewayInstallEntrypoint);
     if (params.packageRoot) {
-      vi.mocked(resolveGatewayInstallEntrypoint).mockReset();
-      if (params.candidateAdmission) {
-        // Native capability admission resolves the staged candidate before package Doctor.
-        vi.mocked(resolveGatewayInstallEntrypoint).mockImplementationOnce(async (root) =>
-          path.join(expectDefined(root, "capability candidate root"), "dist", "index.js"),
-        );
-      }
-      vi.mocked(resolveGatewayInstallEntrypoint).mockResolvedValueOnce(
-        path.join(params.packageRoot, "dist", "index.js"),
-      );
+      vi.mocked(resolveGatewayInstallEntrypoint)
+        .mockReset()
+        .mockImplementation(async (root) => {
+          if (root && root !== params.packageRoot) {
+            const actual = await vi.importActual<
+              typeof import("../../daemon/gateway-entrypoint.js")
+            >("../../daemon/gateway-entrypoint.js");
+            return actual.findFirstAccessibleGatewayEntrypoint(
+              actual.buildGatewayInstallEntrypointCandidates(root),
+              async (candidate) => {
+                try {
+                  await fs.access(candidate);
+                  return true;
+                } catch {
+                  return false;
+                }
+              },
+            );
+          }
+          return installedEntrypoint(root);
+        });
+      installedEntrypoint.mockResolvedValueOnce(path.join(params.packageRoot, "dist", "index.js"));
     }
     if (params.postCoreResumeAttempt !== false) {
-      vi.mocked(resolveGatewayInstallEntrypoint).mockResolvedValueOnce(undefined);
+      installedEntrypoint.mockResolvedValueOnce(undefined);
     }
-    vi.mocked(resolveGatewayInstallEntrypoint).mockResolvedValueOnce(freshEntrypoint);
+    installedEntrypoint.mockResolvedValueOnce(freshEntrypoint);
   };
 }

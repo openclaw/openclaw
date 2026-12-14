@@ -1,4 +1,3 @@
-// Memory Core plugin module classifies indexed workspace paths by provenance owner.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isPathStrictlyInside } from "openclaw/plugin-sdk/file-access-runtime";
@@ -78,8 +77,5 @@ export async function resolveMemoryPathClassification(params: {
   if (recorded) {
     return { curatedRoot, originClass: recorded.originClass };
   }
-  // Workspace memory Markdown is owner-controlled. Flush-recorded provenance
-  // still downgrades machine-written untrusted material during ingestion; the
-  // index default must not fail closed the entire workspace.
   return { curatedRoot, originClass: isWorkspaceMemory ? "agent" : "untrusted" };
 }

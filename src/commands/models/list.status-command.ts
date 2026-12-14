@@ -1,4 +1,3 @@
-/** Implementation of `openclaw models status`. */
 import path from "node:path";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
@@ -6,26 +5,27 @@ import {
   parseStrictPositiveInteger,
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
+import {
+  resolveUsableAgentCredentialModes,
+  type AgentCredentialMap,
+} from "../../agents/agent-auth-credentials.js";
 import {
   resolveAgentNativeModelPrimary,
   resolveAgentModelFallbacksOverride,
   resolveAgentWorkspaceDir,
 } from "../../agents/agent-scope.js";
-import {
-  buildAuthHealthSummary,
-  DEFAULT_OAUTH_WARN_MS,
-  formatRemainingShort,
-} from "../../agents/auth-health.js";
+import { buildAuthHealthSummary, formatRemainingShort } from "../../agents/auth-health.js";
+import { prepareOAuthRefreshConfigured } from "../../agents/auth-profiles/oauth-provider-operations.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
-import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths.js";
+import { resolveAuthStorePathForDisplayAsync } from "../../agents/auth-profiles/paths.js";
 import {
-  ensureAuthProfileStore,
-  ensureAuthProfileStoreWithoutExternalProfiles,
+  ensureAuthProfileStoreAsync,
+  ensureAuthProfileStoreWithoutExternalProfilesAsync,
 } from "../../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../../agents/auth-profiles/store.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
-import { resolveProfileUnusableUntilForDisplay } from "../../agents/auth-profiles/usage.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import {
   resolveAgentHarnessOwnerPluginIds,
@@ -42,6 +42,7 @@ import {
   resolveProviderEnvAuthLookupMaps,
 } from "../../agents/model-auth-env-vars.js";
 import { resolveEnvApiKey } from "../../agents/model-auth.js";
+import { resolveNativeCommandAuthRoute } from "../../agents/model-native-command-auth.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
 import {
@@ -57,89 +58,77 @@ import { resolveModelCatalogIdentityKey } from "../../agents/openai-model-routes
 import { OPENAI_PROVIDER_ID } from "../../agents/openai-routing.js";
 import { loadPreparedModelCatalogSnapshot } from "../../agents/prepared-model-catalog.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
-import { readUtilityModelSetting } from "../../agents/utility-model-setting.js";
-import { resolveUtilityModelRefForAgent } from "../../agents/utility-model.js";
-import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { requestExitAfterOneShotOutput } from "../../cli/one-shot-exit.js";
 import { createConfigIO } from "../../config/config.js";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../../config/model-input.js";
-import { parseModelPolicyWildcardRef } from "../../config/model-policy-ref.js";
+import {
+  modelPolicyWildcardMatches,
+  parseModelPolicyWildcardRef,
+} from "../../config/model-policy-ref.js";
 import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import { getShellEnvAppliedKeys, shouldEnableShellEnvFallback } from "../../infra/shell-env.js";
 import type { ProviderModelRouteCandidate } from "../../plugin-sdk/provider-model-types.js";
-import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
+import {
+  runOutsidePluginMetadataSnapshotScope,
+  withPluginMetadataSnapshotScope,
+} from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
-import type { ProviderSyntheticAuthResult } from "../../plugins/provider-external-auth.types.js";
 import { prepareProviderSyntheticAuthWithPlugin } from "../../plugins/provider-runtime.js";
-import { resolveRuntimeSyntheticAuthProviderRefs } from "../../plugins/synthetic-auth.runtime.js";
+import {
+  listManifestSyntheticAuthProviderRefs,
+  resolveRuntimeSyntheticAuthProviderRefs,
+} from "../../plugins/synthetic-auth.runtime.js";
 import { type RuntimeEnv, writeRuntimeJson, writeRuntimeStdout } from "../../runtime.js";
+import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { resolveUserPath, shortenHomePath } from "../../utils.js";
+import { listUnavailableAuthProfiles } from "./auth-unavailability.js";
 import {
+  getModelCatalogWarnings,
+  readModelCatalog,
+  runModelCatalogReadCommand,
+} from "./catalog-warnings.js";
+import {
+  collectProviderAuthOverviews,
+  formatAuthProfileStatus,
   formatProviderAuthProfileCounts,
-  resolveProviderAuthOverview,
 } from "./list.auth-overview.js";
-import { isRich } from "./list.format.js";
-import type { AuthProbeSummary } from "./list.probe.js";
-import type { ProviderAuthOverview } from "./list.types.js";
+import { groupByProvider, isRich } from "./list.format.js";
+import type { runAuthProbes } from "./list.probe.js";
+import { formatStatusUtilityModel, resolveStatusUtilityModel } from "./list.status-utility.js";
+import type {
+  ModelsStatusOptions,
+  ProviderAuthOverview,
+  StatusRuntimeAuthRoute,
+  StatusSyntheticAuth,
+} from "./list.types.js";
 import { loadModelsConfig } from "./load-config.js";
 import {
-  DEFAULT_MODEL,
   DEFAULT_PROVIDER,
   ensureFlagCompatibility,
+  formatMs,
   resolveModelsTargetAgent,
 } from "./shared.js";
 
-type ProviderUsageRuntime = typeof import("../../infra/provider-usage.js");
-type ProgressRuntime = typeof import("../../cli/progress.js");
-
-function resolveEnvAgentDirOverride(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const override = env.OPENCLAW_AGENT_DIR?.trim() || env.PI_CODING_AGENT_DIR?.trim();
-  return override ? resolveUserPath(override, env) : undefined;
-}
-type TerminalTableRuntime = typeof import("../../../packages/terminal-core/src/table.js");
-type ListProbeRuntime = typeof import("./list.probe.js");
-
-const providerUsageRuntimeLoader = createLazyImportLoader<ProviderUsageRuntime>(
-  () => import("../../infra/provider-usage.js"),
-);
-const progressRuntimeLoader = createLazyImportLoader<ProgressRuntime>(
-  () => import("../../cli/progress.js"),
-);
-const terminalTableRuntimeLoader = createLazyImportLoader<TerminalTableRuntime>(
-  () => import("../../../packages/terminal-core/src/table.js"),
-);
-const listProbeRuntimeLoader = createLazyImportLoader<ListProbeRuntime>(
-  () => import("./list.probe.js"),
-);
+const listProbeRuntimeLoader = createLazyImportLoader(() => import("./list.probe.js"));
 
 const DISPLAY_MODEL_PARSE_OPTIONS = { allowPluginNormalization: false } as const;
-
-type StatusSyntheticAuth = {
-  value: string;
-  source: string;
-  credential?: string;
-  mode?: ProviderSyntheticAuthResult["mode"];
-  expiresAt?: number;
-};
 
 type StatusProviderUseRef = {
   provider: string;
   model: string;
   allowCodexRuntimeFallback: boolean;
-  /** Text uses get per-model route analysis; image auth stays provider-wide. */
   routeScope: "text" | "image";
 };
 
-type StatusProviderUse = {
-  provider: string;
-  model: string;
-  allowCodexRuntimeFallback: boolean;
+type StatusProviderUse = Pick<StatusProviderUseRef, "provider" | "model"> & {
   evaluation: ModelAuthAvailabilityEvaluation;
   usesCodexRuntimeAuth: boolean;
+  runtime?: string;
   runtimeAvailability?: AgentHarnessRuntimeAvailability;
   runtimeIncompatibility?: { code: string; message: string };
 };
@@ -149,69 +138,38 @@ function resolveStatusProviderUseIncompatibility(usage: StatusProviderUse) {
   return routeResolution?.kind === "incompatible" ? routeResolution : usage.runtimeIncompatibility;
 }
 
-type StatusRuntimeAuthStatus = "usable" | "missing" | "indeterminate";
-
-type StatusRuntimeAuthRouteBase = {
+type StatusModelRouteIssue = {
   provider: string;
-  runtime: string;
-  authProvider: string;
-  effective: ProviderAuthOverview["effective"];
-};
-
-type StatusRuntimeAuthRoute =
-  | (StatusRuntimeAuthRouteBase & {
-      status: StatusRuntimeAuthStatus;
-    })
-  | (StatusRuntimeAuthRouteBase & {
-      status: "unavailable";
-      authStatus: StatusRuntimeAuthStatus;
-      runtimeStatus: "unavailable";
-      runtimeReason: Extract<AgentHarnessRuntimeAvailability, { status: "unavailable" }>["reason"];
-      runtimeDetail: string;
-      runtimePluginIds: string[];
-    });
-
-type StatusModelRouteIssue =
+  model: string;
+  message: string;
+} & (
   | {
       kind: "incompatible";
-      provider: string;
-      model: string;
       code: string;
-      message: string;
     }
   | {
       kind: "indeterminate";
-      provider: string;
-      model: string;
       evidence?: ModelAuthAvailabilityEvaluation["evidence"];
-      message: string;
     }
   | {
       kind: "missing-auth";
-      provider: string;
-      model: string;
       authRequirement: ProviderModelRouteCandidate["authRequirement"];
-      message: string;
-    };
+    }
+);
 
-function parseOptionalPositiveFiniteOption(raw: unknown, label: string, fallback: number): number {
+function parseProbeOption(
+  raw: unknown,
+  label: string,
+  fallback: number,
+  kind: "number" | "integer" = "number",
+): number {
   if (raw === undefined || raw === null) {
     return fallback;
   }
-  const parsed = parseStrictFiniteNumber(raw);
+  const parsed =
+    kind === "integer" ? parseStrictPositiveInteger(raw) : parseStrictFiniteNumber(raw);
   if (parsed === undefined || parsed <= 0) {
-    throw new Error(`${label} must be a positive number.`);
-  }
-  return parsed;
-}
-
-function parseOptionalPositiveIntegerOption(raw: unknown, label: string, fallback: number): number {
-  if (raw === undefined || raw === null) {
-    return fallback;
-  }
-  const parsed = parseStrictPositiveInteger(raw);
-  if (parsed === undefined) {
-    throw new Error(`${label} must be a positive integer.`);
+    throwExpectedCliError(`${label} must be a positive ${kind}.`);
   }
   return parsed;
 }
@@ -220,9 +178,6 @@ function syntheticAuthCredential(
   provider: string,
   auth: StatusSyntheticAuth,
 ): AuthProfileCredential | undefined {
-  if (!auth.mode) {
-    return undefined;
-  }
   if (auth.mode === "api-key") {
     return {
       type: "api_key",
@@ -231,8 +186,6 @@ function syntheticAuthCredential(
     };
   }
   if (auth.mode === "token" || auth.mode === "oauth") {
-    // Plugin synthetic OAuth is already materialized as a bearer token. Keep
-    // it token-shaped so non-expiring credentials do not require refresh data.
     return {
       type: "token",
       provider,
@@ -248,34 +201,19 @@ function finishModelsStatusOutput(
   check: boolean | undefined,
   checkStatus: number,
 ): void {
-  if (check) {
-    if (!requestExitAfterOneShotOutput(runtime, checkStatus)) {
-      runtime.exit(checkStatus);
-    }
-    return;
+  if (!requestExitAfterOneShotOutput(runtime, check ? checkStatus : undefined) && check) {
+    runtime.exit(checkStatus);
   }
-  requestExitAfterOneShotOutput(runtime);
 }
 
-/** Prints model default, auth, provider, and optional probe status. */
-export async function modelsStatusCommand(
-  opts: {
-    json?: boolean;
-    plain?: boolean;
-    check?: boolean;
-    probe?: boolean;
-    probeProvider?: string;
-    probeProfile?: string | string[];
-    probeTimeout?: string;
-    probeConcurrency?: string;
-    probeMaxTokens?: string;
-    agent?: string;
-  },
+async function runModelsStatusCommand(
+  opts: ModelsStatusOptions,
   runtime: RuntimeEnv,
+  signal?: AbortSignal,
 ) {
   ensureFlagCompatibility(opts);
   if (opts.plain && opts.probe) {
-    throw new Error("--probe cannot be used with --plain output.");
+    throwExpectedCliError("--probe cannot be used with --plain output.");
   }
   const configPath = createConfigIO().configPath;
   const cfg = await loadModelsConfig({
@@ -284,15 +222,18 @@ export async function modelsStatusCommand(
     skipPluginValidation: opts.probe !== true,
   });
   const explicitAgentId = opts.agent?.trim();
+  const envAgentDir =
+    process.env.OPENCLAW_AGENT_DIR?.trim() || process.env.PI_CODING_AGENT_DIR?.trim();
   const { agentId: workspaceAgentId, agentDir } = resolveModelsTargetAgent(cfg, opts.agent, {
-    agentDirOverride: explicitAgentId ? undefined : resolveEnvAgentDirOverride(),
+    agentDirOverride: !explicitAgentId && envAgentDir ? resolveUserPath(envAgentDir) : undefined,
     kind: "read",
   });
-  // Only an explicit --agent narrows the reported model/fallback overrides; an inferred
-  // system-agent target still reports unscoped defaults, matching this command's shipped output.
+  const gatewayCatalog = await readModelCatalog(cfg, workspaceAgentId, signal);
+  for (const warning of getModelCatalogWarnings(gatewayCatalog)) {
+    runtime.error(terminalText`${warning.message} ${warning.fixHint}`);
+  }
   const agentId = explicitAgentId ? workspaceAgentId : undefined;
-  const workspaceDir =
-    resolveAgentWorkspaceDir(cfg, workspaceAgentId) ?? resolveDefaultAgentWorkspaceDir();
+  const workspaceDir = resolveAgentWorkspaceDir(cfg, workspaceAgentId);
   const agentModelPrimary = agentId ? resolveAgentNativeModelPrimary(cfg, agentId) : undefined;
   const agentFallbacksOverride = agentId
     ? resolveAgentModelFallbacksOverride(cfg, agentId)
@@ -348,43 +289,32 @@ export async function modelsStatusCommand(
   return withPluginMetadataSnapshotScope(
     metadataSnapshot,
     async () => {
-      // agentId, not a synthetic config carrying the agent's primary into global
-      // defaults: the canonical resolvers merge per-agent model rows themselves, so
-      // the synthetic route resolved a bare per-agent alias against global defaults
-      // and reported a different provider than runtime selects.
       const resolved = resolveConfiguredModelRef({
         cfg,
         agentId,
         defaultProvider: DEFAULT_PROVIDER,
-        defaultModel: DEFAULT_MODEL,
         ...DISPLAY_MODEL_PARSE_OPTIONS,
       });
 
+      type ModelConfigSource = "agent" | "defaults";
+      const modelConfig:
+        | Record<"defaultSource" | "fallbacksSource", ModelConfigSource>
+        | undefined = agentId
+        ? {
+            defaultSource: agentModelPrimary ? "agent" : "defaults",
+            fallbacksSource: agentFallbacksOverride !== undefined ? "agent" : "defaults",
+          }
+        : undefined;
       const rawDefaultsModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model) ?? "";
       const rawModel = agentModelPrimary ?? rawDefaultsModel;
-      const resolvedLabel = modelKey(resolved.provider, resolved.model);
+      const resolvedLabel = resolved && modelKey(resolved.provider, resolved.model);
       const defaultLabel = rawModel || resolvedLabel;
       const defaultsFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
       const fallbacks = agentFallbacksOverride ?? defaultsFallbacks;
+      const textModelRefs = [...(defaultLabel ? [defaultLabel] : []), ...fallbacks];
       const imageModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.imageModel) ?? "";
       const imageFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.imageModel);
-      // Narration/titles ride the utility model on a plain API auth path that can
-      // differ from the primary's (e.g. OAuth primary, api_key utility); show the
-      // resolved ref so a broken utility credential is inspectable here.
-      const utilitySetting = readUtilityModelSetting(cfg, workspaceAgentId);
-      const utilityModelRef = resolveUtilityModelRefForAgent({ cfg, agentId: workspaceAgentId });
-      // resolveUtilityModelRefForAgent never falls back to the primary model: an
-      // unset setting yields the provider-declared default or undefined, so a
-      // non-null auto result really is a provider default (unlike the runtime's
-      // simple-completion selection, which does fall back to the primary).
-      const utilityModelSource =
-        utilitySetting.kind === "explicit"
-          ? "config"
-          : utilitySetting.kind === "disabled"
-            ? "disabled"
-            : utilityModelRef
-              ? "provider-default"
-              : "none";
+      const utility = resolveStatusUtilityModel({ cfg, agentId: workspaceAgentId, gatewayCatalog });
       const configuredAllowRefs = [
         ...resolveConfiguredModelPolicyAllow({ cfg, agentId: workspaceAgentId }).refs,
       ];
@@ -396,9 +326,6 @@ export async function modelsStatusCommand(
         defaultProvider: DEFAULT_PROVIDER,
         ...DISPLAY_MODEL_PARSE_OPTIONS,
       });
-      // The index is the same effective alias set the resolvers use, so per-agent
-      // rows that replace or empty-disable a default alias are reflected here
-      // instead of being read straight off `agents.defaults.models`.
       const aliases = Object.fromEntries(
         [...aliasIndex.byAlias.values()].map((match) => [
           match.alias,
@@ -419,21 +346,30 @@ export async function modelsStatusCommand(
           ...DISPLAY_MODEL_PARSE_OPTIONS,
         })?.ref;
       };
-      const textUsesOpenAI = [defaultLabel, ...fallbacks].some(
+      const textUsesOpenAI = textModelRefs.some(
         (raw) =>
           normalizeProviderId(resolveStatusModelRef(raw)?.provider ?? "") === OPENAI_PROVIDER_ID,
       );
-      // Match execution's read-only, provider-scoped Codex CLI overlay. This lets
-      // status select the same OpenAI subscription profile without scanning
-      // unrelated external CLIs or prompting the keychain.
       const store = textUsesOpenAI
-        ? ensureAuthProfileStore(agentDir, {
+        ? await ensureAuthProfileStoreAsync(agentDir, {
             allowKeychainPrompt: false,
             config: cfg,
             externalCliProviderIds: [OPENAI_PROVIDER_ID],
             readOnly: true,
           })
-        : ensureAuthProfileStoreWithoutExternalProfiles(agentDir);
+        : await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+      const runtimeAuthStore = getRuntimeAuthProfileStoreSnapshot(agentDir);
+      const healthStore = runtimeAuthStore
+        ? {
+            ...store,
+            profiles: { ...store.profiles, ...runtimeAuthStore.profiles },
+          }
+        : store;
+      const oauthRefreshConfigured = await prepareOAuthRefreshConfigured(
+        Object.entries(healthStore.profiles),
+        cfg,
+        workspaceDir,
+      );
       const providersFromStore = new Set(
         Object.values(store.profiles)
           .map((profile) => normalizeProviderId(profile.provider))
@@ -441,63 +377,43 @@ export async function modelsStatusCommand(
       );
       const providersFromConfig = new Set(
         Object.keys(cfg.models?.providers ?? {})
-          .map((p) => (typeof p === "string" ? normalizeProviderId(p) : ""))
+          .map(normalizeProviderId)
           .filter(Boolean),
       );
       const providersFromModels = new Set<string>();
+      const modelCandidates: string[] = [];
       const providerUseRefs: StatusProviderUseRef[] = [];
-      const addProviderUse = (
-        raw: string | undefined,
-        allowCodexRuntimeFallback: boolean,
-        routeScope: StatusProviderUseRef["routeScope"],
-      ) => {
-        const ref = resolveStatusModelRef(raw);
-        if (ref?.provider) {
-          const provider = normalizeProviderId(ref.provider);
-          providerUseRefs.push({
-            provider,
-            model: ref.model,
-            allowCodexRuntimeFallback,
-            routeScope,
-          });
-        }
-      };
-      for (const raw of [
-        defaultLabel,
-        ...fallbacks,
-        imageModel,
-        ...imageFallbacks,
-        utilityModelRef ?? "",
-        ...configuredAllowRefs,
-      ]) {
-        const ref = resolveStatusModelRef(raw);
-        if (ref?.provider) {
-          providersFromModels.add(normalizeProviderId(ref.provider));
+      for (const [refs, routeScope, allowCodexRuntimeFallback] of [
+        [textModelRefs, "text", true],
+        [[imageModel, ...imageFallbacks], "image", false],
+        [[utility.ref, ...utility.fallbacks], "text", false],
+        [configuredAllowRefs, undefined, false],
+      ] as const) {
+        for (const raw of refs) {
+          const ref = resolveStatusModelRef(raw);
+          if (!ref) {
+            continue;
+          }
+          modelCandidates.push(`${ref.provider}/${ref.model}`);
+          if (ref.provider) {
+            const provider = normalizeProviderId(ref.provider);
+            providersFromModels.add(provider);
+            if (routeScope) {
+              providerUseRefs.push({
+                provider,
+                model: ref.model,
+                allowCodexRuntimeFallback,
+                routeScope,
+              });
+            }
+          }
         }
       }
-      for (const raw of [defaultLabel, ...fallbacks]) {
-        addProviderUse(raw, true, "text");
-      }
-      for (const raw of [imageModel, ...imageFallbacks]) {
-        addProviderUse(raw, false, "image");
-      }
-      // Utility completions (narration/titles) are a text-route auth consumer in
-      // their own right: an OAuth-healthy primary does not prove the utility's
-      // plain API path, so the ref gets full route analysis without inheriting
-      // the primary's codex-runtime fallback.
-      addProviderUse(utilityModelRef, false, "text");
-      // Display the canonical provider/model: utilityModel accepts aliases, and
-      // route issues/probes always report the resolved ref.
-      const resolvedUtilityRef = utilityModelRef
-        ? resolveStatusModelRef(utilityModelRef)
-        : undefined;
+      const resolvedUtilityRef = utility.ref ? resolveStatusModelRef(utility.ref) : undefined;
       const utilityModelDisplayRef = resolvedUtilityRef
         ? modelKey(normalizeProviderId(resolvedUtilityRef.provider), resolvedUtilityRef.model)
-        : (utilityModelRef ?? null);
+        : (utility.ref ?? null);
 
-      const providersFromEnv = new Set<string>();
-      // Use the shared provider-env registry so `models status` stays aligned with
-      // env-backed providers beyond the text-model defaults (for example image-gen).
       const envLookupParams = {
         config: cfg,
         workspaceDir,
@@ -506,29 +422,34 @@ export async function modelsStatusCommand(
       };
       const { aliasMap, envCandidateMap, authEvidenceMap } =
         resolveProviderEnvAuthLookupMaps(envLookupParams);
-      for (const provider of listProviderEnvAuthLookupKeys({ envCandidateMap, authEvidenceMap })) {
-        if (
-          resolveEnvApiKey(provider, process.env, {
-            config: cfg,
-            workspaceDir,
-            aliasMap,
-            candidateMap: envCandidateMap,
-            authEvidenceMap,
-            skipSetupProviderFallback: true,
-          })
-        ) {
-          providersFromEnv.add(provider);
-        }
-      }
+      const providersFromEnv = listProviderEnvAuthLookupKeys({
+        envCandidateMap,
+        authEvidenceMap,
+      }).filter((provider) =>
+        resolveEnvApiKey(provider, process.env, {
+          config: cfg,
+          workspaceDir,
+          aliasMap,
+          candidateMap: envCandidateMap,
+          authEvidenceMap,
+          skipSetupProviderFallback: true,
+        }),
+      );
       const syntheticAuthProviderRefs = new Set(
         resolveRuntimeSyntheticAuthProviderRefs({
           index: metadataSnapshot.index,
           registryDiagnostics: metadataSnapshot.registryDiagnostics,
         }).map((provider) => normalizeProviderId(provider)),
       );
+      for (const ref of listManifestSyntheticAuthProviderRefs(metadataSnapshot.index)) {
+        const provider = normalizeProviderId(ref);
+        if (metadataSnapshot.owners.cliBackends.has(provider)) {
+          syntheticAuthProviderRefs.add(provider);
+        }
+      }
+      const nativeCredentials: AgentCredentialMap = {};
       const createStatusAuthResolver = (
         authStore: Parameters<typeof createModelAuthAvailabilityResolver>[0]["authStore"],
-        nativeMode?: "api_key" | "oauth" | "token",
       ) =>
         createModelAuthAvailabilityResolver({
           cfg,
@@ -537,16 +458,11 @@ export async function modelsStatusCommand(
           agentDir,
           workspaceDir,
           env: process.env,
-          // Native mode chooses a harness route without becoming a host credential.
           syntheticAuthProviderRefs: [...syntheticAuthProviderRefs],
-          preparedRuntimeAuthModes: nativeMode
-            ? { codex: { source: "native", mode: nativeMode } }
-            : {},
+          preparedRuntimeAuthModes: resolveUsableAgentCredentialModes(nativeCredentials),
           metadataSnapshot,
         });
       let authResolver = createStatusAuthResolver(store);
-      // Status already owns the complete provider/auth use set. Carry it into the
-      // catalog owner so a read-only status does not discover every provider plugin.
       const probedProvider = normalizeOptionalString(opts.probeProvider);
       const providerDiscoveryProviderIds = [
         ...new Set([
@@ -565,8 +481,8 @@ export async function modelsStatusCommand(
       const visibilityPolicy = createModelVisibilityPolicy({
         cfg,
         catalog: catalog.entries,
-        defaultProvider: resolved.provider,
-        defaultModel: resolved,
+        defaultProvider: resolved?.provider ?? DEFAULT_PROVIDER,
+        ...(resolved ? { defaultModel: resolved } : {}),
         agentId: workspaceAgentId,
         ...DISPLAY_MODEL_PARSE_OPTIONS,
       });
@@ -576,15 +492,9 @@ export async function modelsStatusCommand(
             ...new Set([
               ...visibilityPolicy.allowedCatalog.map((entry) => modelKey(entry.provider, entry.id)),
               ...configuredAllowRefs.flatMap((raw) => {
-                const wildcard = parseModelPolicyWildcardRef(raw);
-                if (!wildcard) {
-                  return [];
-                }
-                const prefix = wildcard.key.slice(0, -1);
-                const hasCatalogMatch = catalog.entries.some((entry) =>
-                  modelKey(entry.provider, entry.id).startsWith(prefix),
-                );
-                return hasCatalogMatch ? [] : [wildcard.key];
+                const key = parseModelPolicyWildcardRef(raw)?.key;
+                const keys = catalog.entries.map((entry) => modelKey(entry.provider, entry.id));
+                return key && !keys.some((k) => modelPolicyWildcardMatches(key, k)) ? [key] : [];
               }),
             ]),
           ].toSorted();
@@ -594,8 +504,6 @@ export async function modelsStatusCommand(
       >();
       const resolveStatusRouteIdentityKey = (entry: { provider: string; id: string }) => {
         const provider = normalizeProviderId(entry.provider);
-        // Physical catalog rows may repeat their provider in the model id.
-        // Collapse only that prefix; the remaining model id stays case-sensitive.
         return resolveModelCatalogIdentityKey({
           provider,
           id: stripSelfProviderModelPrefix(provider, modelKey(provider, entry.id)),
@@ -622,8 +530,6 @@ export async function modelsStatusCommand(
               modelId: usage.model,
               ...(observedRoutes ? { observedRoutes } : {}),
             };
-            // Image tools own their provider auth behavior. The text-route artifact
-            // must not reinterpret image auth as an OpenAI text transport.
             const rawEvaluation: ModelAuthAvailabilityEvaluation =
               usage.routeScope === "text"
                 ? usage.allowCodexRuntimeFallback
@@ -653,7 +559,15 @@ export async function modelsStatusCommand(
             const runtimeIncompatibility =
               requestedCodexRuntimeAuth &&
               usage.provider !== OPENAI_PROVIDER_ID &&
-              usage.provider !== "codex"
+              usage.provider !== "codex" &&
+              !resolveNativeCommandAuthRoute({
+                config: cfg,
+                provider: usage.provider,
+                modelId: usage.model,
+                agentId: workspaceAgentId,
+                workspaceDir,
+                metadataSnapshot,
+              })?.supported
                 ? {
                     code: "unsupported-codex-runtime-provider",
                     message: `The Codex runtime does not support provider ${usage.provider}.`,
@@ -664,10 +578,20 @@ export async function modelsStatusCommand(
             const runtimeAvailability = usesCodexRuntimeAuth
               ? await resolveCodexRuntimeAvailability(usage.provider)
               : undefined;
+            const cliRuntime =
+              usage.allowCodexRuntimeFallback && !usesCodexRuntimeAuth
+                ? (rawEvaluation.runtimeAuth?.id ??
+                  resolveCliRuntimeExecutionProvider({
+                    provider: usage.provider,
+                    modelId: usage.model,
+                    cfg,
+                    agentId: workspaceAgentId,
+                  }))
+                : undefined;
             return {
               provider: usage.provider,
               model: usage.model,
-              allowCodexRuntimeFallback: usage.allowCodexRuntimeFallback,
+              runtime: cliRuntime && cliRuntime !== usage.provider ? cliRuntime : undefined,
               evaluation: rawEvaluation,
               usesCodexRuntimeAuth,
               runtimeAvailability,
@@ -677,39 +601,14 @@ export async function modelsStatusCommand(
         );
       let providerUses = await resolveProviderUses(authResolver);
       const syntheticAuthByProvider = new Map<string, StatusSyntheticAuth>();
-      const runtimeSyntheticAuthByProvider = new Map<string, StatusSyntheticAuth>();
-      const cliRuntimeAuthUsages = providerUses
-        // Codex harness auth is already modeled by the selected OpenAI route.
-        // CLI-runtime aliases are only for distinct backends such as Gemini CLI.
-        .filter((usage) => usage.allowCodexRuntimeFallback && !usage.usesCodexRuntimeAuth)
-        .map((usage) => {
-          const runtimeProvider = resolveCliRuntimeExecutionProvider({
-            provider: usage.provider,
-            modelId: usage.model,
-            cfg,
-            agentId: workspaceAgentId,
-          });
-          const normalizedRuntime = runtimeProvider
-            ? normalizeProviderId(runtimeProvider)
-            : undefined;
-          return normalizedRuntime && normalizedRuntime !== usage.provider
-            ? {
-                provider: usage.provider,
-                model: usage.model,
-                allowCodexRuntimeFallback: usage.allowCodexRuntimeFallback,
-                runtime: normalizedRuntime,
-              }
-            : undefined;
-        })
-        .filter((usage): usage is NonNullable<typeof usage> => Boolean(usage));
-
+      const runtimeCredentialsByProvider = new Map<string, AuthProfileCredential>();
       const providers = Array.from(
         new Set([
           ...providersFromStore,
           ...providersFromConfig,
           ...providersFromModels,
           ...providersFromEnv,
-          ...cliRuntimeAuthUsages.map((usage) => usage.runtime),
+          ...providerUses.flatMap((usage) => usage.runtime ?? []),
         ]),
       )
         .map((p) => normalizeOptionalString(p) ?? "")
@@ -752,36 +651,52 @@ export async function modelsStatusCommand(
           expiresAt: resolvedLocal.expiresAt,
         };
         syntheticAuthByProvider.set(normalized, syntheticAuth);
-        // The generic Codex token authenticates the local harness, not an
-        // OpenAI model route. Only provider-owned synthetic credentials may
-        // become concrete evaluator profiles.
-        if (normalized !== "codex") {
-          runtimeSyntheticAuthByProvider.set(normalized, syntheticAuth);
+        if (resolvedLocal.nativeAuth || normalized === "codex") {
+          nativeCredentials[normalized] = {
+            type: "api_key",
+            key: resolvedLocal.apiKey,
+            nativeAuth: resolvedLocal.nativeAuth ?? {
+              runtime: normalized,
+              mode: resolvedLocal.mode,
+            },
+          };
+        } else {
+          const credential = syntheticAuthCredential(normalized, syntheticAuth);
+          if (credential) {
+            runtimeCredentialsByProvider.set(normalized, credential);
+          }
         }
         if (normalized !== "codex" && normalized === codexProviderAlias) {
           syntheticAuthByProvider.set(codexProvider, syntheticAuth);
         }
       }
-      const runtimeCredentialsByProvider = new Map(
-        Array.from(runtimeSyntheticAuthByProvider.entries())
-          .map(([provider, auth]) => [provider, syntheticAuthCredential(provider, auth)] as const)
-          .filter((entry): entry is readonly [string, AuthProfileCredential] => Boolean(entry[1])),
+      const runtimeHealthProfiles = Object.entries(healthStore.profiles).flatMap(
+        ([profileId, credential]) => {
+          const runtimeCredential = runtimeCredentialsByProvider.get(
+            normalizeProviderId(credential.provider),
+          );
+          if (runtimeCredential) {
+            oauthRefreshConfigured.delete(profileId);
+          }
+          return runtimeCredential ? [[profileId, runtimeCredential] as const] : [];
+        },
       );
-      const nativeCodexMode = syntheticAuthByProvider.get("codex")?.mode;
-      if (runtimeCredentialsByProvider.size > 0 || nativeCodexMode) {
+      for (const [profileId, configured] of await runOutsidePluginMetadataSnapshotScope(() =>
+        prepareOAuthRefreshConfigured(runtimeHealthProfiles, cfg, workspaceDir),
+      )) {
+        oauthRefreshConfigured.set(profileId, configured);
+      }
+      if (runtimeCredentialsByProvider.size > 0 || Object.keys(nativeCredentials).length > 0) {
         const syntheticProfiles = Object.fromEntries(
           Array.from(runtimeCredentialsByProvider.entries()).map(([provider, credential]) => [
             `${provider}:runtime-synthetic`,
             credential,
           ]),
         );
-        authResolver = createStatusAuthResolver(
-          {
-            ...store,
-            profiles: { ...store.profiles, ...syntheticProfiles },
-          },
-          nativeCodexMode === "api-key" ? "api_key" : nativeCodexMode,
-        );
+        authResolver = createStatusAuthResolver({
+          ...store,
+          profiles: { ...store.profiles, ...syntheticProfiles },
+        });
         providerUses = await resolveProviderUses(authResolver);
         codexRuntimeAuthUsages = providerUses.filter((usage) => usage.usesCodexRuntimeAuth);
       }
@@ -789,61 +704,39 @@ export async function modelsStatusCommand(
       const applied = getShellEnvAppliedKeys();
       const shellFallbackEnabled =
         shouldEnableShellEnvFallback(process.env) || cfg.env?.shellEnv?.enabled === true;
-      const providerAuth = Array.from(
+      const providerAuthProviders = Array.from(
         new Set([
           ...providers,
           ...(codexRuntimeAuthUsages.length > 0 && syntheticAuthByProvider.has(codexProvider)
             ? [codexProvider]
             : []),
         ]),
-      )
-        .toSorted((a, b) => a.localeCompare(b))
-        .map((provider) =>
-          resolveProviderAuthOverview({
-            provider,
-            cfg,
-            store,
-            modelsPath,
-            agentDir,
-            workspaceDir,
-            syntheticAuth: syntheticAuthByProvider.get(provider),
-            aliasMap,
-            envCandidateMap,
-            authEvidenceMap,
-          }),
-        )
-        .filter((entry) => {
-          const hasAny =
-            entry.profiles.count > 0 ||
-            Boolean(entry.env) ||
-            Boolean(entry.modelsJson) ||
-            Boolean(entry.syntheticAuth);
-          return hasAny;
-        });
+      ).toSorted((a, b) => a.localeCompare(b));
+      const providerAuth = await collectProviderAuthOverviews(providerAuthProviders, {
+        cfg,
+        store,
+        modelsPath,
+        agentDir,
+        workspaceDir,
+        aliasMap,
+        envCandidateMap,
+        authEvidenceMap,
+        syntheticAuthByProvider,
+      });
       const providerAuthMap = new Map(providerAuth.map((entry) => [entry.provider, entry]));
       const missingProviderAuthEffective: ProviderAuthOverview["effective"] = {
         kind: "missing",
         detail: "missing",
       };
-      const runtimeAuthStore = getRuntimeAuthProfileStoreSnapshot(agentDir);
-      const healthStore = runtimeAuthStore
-        ? {
-            ...store,
-            profiles: { ...store.profiles, ...runtimeAuthStore.profiles },
-          }
-        : store;
       const authHealth = buildAuthHealthSummary({
         store: healthStore,
         cfg,
-        warnAfterMs: DEFAULT_OAUTH_WARN_MS,
         runtimeCredentialsByProvider,
-        allowKeychainPrompt: false,
+        oauthRefreshConfigured,
       });
       const authProfileHealthById = new Map(
         authHealth.profiles.map((profile) => [profile.profileId, profile]),
       );
-      const resolveProviderAuthHealthId = (provider: string): string =>
-        resolveProviderIdForAuth(provider, envLookupParams);
       const resolveRuntimeAuthRouteEffective = (
         provider: string,
         evaluation?: ModelAuthAvailabilityEvaluation,
@@ -851,24 +744,30 @@ export async function modelsStatusCommand(
         if (!evaluation) {
           return providerAuthMap.get(provider)?.effective ?? missingProviderAuthEffective;
         }
-        if (evaluation?.availability === false) {
+        if (evaluation.availability === false) {
           return missingProviderAuthEffective;
         }
         if (evaluation.runtimeAuth?.source === "native") {
           return {
             kind: "synthetic",
             detail:
-              syntheticAuthByProvider.get(evaluation.runtimeAuth.id)?.source ?? "native login",
+              evaluation.selectedAuthMode === "native-command"
+                ? "native command"
+                : (syntheticAuthByProvider.get(evaluation.runtimeAuth.id)?.source ??
+                  "native login"),
           };
         }
         const candidates = Array.from(
-          new Set([normalizeProviderId(provider), resolveProviderAuthHealthId(provider)]),
+          new Set([
+            normalizeProviderId(provider),
+            resolveProviderIdForAuth(provider, envLookupParams),
+          ]),
         );
         const profileId = evaluation.selectedProfileId;
         if (profileId) {
           const credentialProvider = store.profiles[profileId]?.provider ?? provider;
           const source = providerAuthMap.get(
-            resolveProviderAuthHealthId(credentialProvider),
+            resolveProviderIdForAuth(credentialProvider, envLookupParams),
           )?.effective;
           return source && source.kind !== "missing"
             ? source
@@ -895,71 +794,59 @@ export async function modelsStatusCommand(
         const direct = providerAuthMap.get(provider)?.effective;
         return direct ?? missingProviderAuthEffective;
       };
-      const resolveCliRuntimeAuthProvider = (usage: (typeof providerUses)[number]) =>
-        cliRuntimeAuthUsages.find(
-          (candidate) =>
-            candidate.provider === usage.provider &&
-            candidate.model === usage.model &&
-            candidate.allowCodexRuntimeFallback === usage.allowCodexRuntimeFallback,
-        )?.runtime;
-      const hasUsableAuthForProviderInUse = (usage: (typeof providerUses)[number]): boolean => {
-        const cliRuntimeAuthProvider = resolveCliRuntimeAuthProvider(usage);
-        if (cliRuntimeAuthProvider) {
-          return authResolver.resolveProviderAuthAvailability(cliRuntimeAuthProvider) !== false;
-        }
-        if (resolveStatusProviderUseIncompatibility(usage)) {
-          // Route contract failures are reported separately from missing auth.
-          return true;
-        }
-        // Unknown evidence is reported as indeterminate, not missing auth.
-        return usage.evaluation.availability !== false;
-      };
-      const codexRuntimeUsagesByProvider = new Map<string, StatusProviderUse[]>();
-      for (const usage of codexRuntimeAuthUsages) {
-        const usages = codexRuntimeUsagesByProvider.get(usage.provider) ?? [];
-        usages.push(usage);
-        codexRuntimeUsagesByProvider.set(usage.provider, usages);
-      }
+      const cliRuntimeAuthUsages = providerUses.filter(
+        (usage): usage is StatusProviderUse & { runtime: string } => Boolean(usage.runtime),
+      );
+      const evaluateProviderUseAuth = (usage: StatusProviderUse) =>
+        usage.runtime && !nativeCredentials[usage.runtime]
+          ? authResolver.evaluateModelAuth(usage.runtime)
+          : usage.evaluation;
+      const runtimeAuthStatus = (
+        availabilities: ModelAuthAvailabilityEvaluation["availability"][],
+      ): Exclude<StatusRuntimeAuthRoute["status"], "unavailable"> =>
+        availabilities.every((availability) => availability === true)
+          ? "usable"
+          : availabilities.some((availability) => availability === false)
+            ? "missing"
+            : "indeterminate";
       const runtimeAuthRouteEntries: Array<readonly [string, StatusRuntimeAuthRoute]> = [
-        ...Array.from(codexRuntimeUsagesByProvider.entries()).map(([provider, usages]) => {
+        ...Array.from(groupByProvider(codexRuntimeAuthUsages)).map(([provider, usages]) => {
           const representative =
             usages.find((usage) => usage.evaluation.availability === true) ?? usages[0];
+          const authProvider =
+            representative?.evaluation.selectedAuthMode === "native-command"
+              ? provider
+              : codexProvider;
           const effective = resolveRuntimeAuthRouteEffective(
-            codexProvider,
+            authProvider,
             representative?.evaluation,
           );
           const availabilities = usages.map((usage) => usage.evaluation.availability);
-          const authStatus = availabilities.every((availability) => availability === true)
-            ? "usable"
-            : availabilities.some((availability) => availability === false)
-              ? "missing"
-              : "indeterminate";
+          const authStatus = runtimeAuthStatus(availabilities);
           const runtimeAvailability = representative?.runtimeAvailability;
+          const base: StatusRuntimeAuthRoute = {
+            provider,
+            runtime: "codex",
+            authProvider,
+            status: authStatus,
+            effective,
+          };
           const route: StatusRuntimeAuthRoute =
             runtimeAvailability?.status === "unavailable"
               ? {
-                  provider,
-                  runtime: "codex",
-                  authProvider: codexProvider,
+                  ...base,
                   status: "unavailable",
-                  effective,
                   authStatus,
                   runtimeStatus: runtimeAvailability.status,
                   runtimeReason: runtimeAvailability.reason,
                   runtimeDetail: runtimeAvailability.detail,
                   runtimePluginIds: runtimeAvailability.ownerPluginIds,
                 }
-              : {
-                  provider,
-                  runtime: "codex",
-                  authProvider: codexProvider,
-                  status: authStatus,
-                  effective,
-                };
-          return [`${provider}:codex:${codexProvider}`, route] as const;
+              : base;
+          return [`${provider}:codex:${authProvider}`, route] as const;
         }),
         ...cliRuntimeAuthUsages.map((usage) => {
-          const evaluation = authResolver.evaluateModelAuth(usage.runtime);
+          const evaluation = evaluateProviderUseAuth(usage);
           const effective = resolveRuntimeAuthRouteEffective(usage.runtime, evaluation);
           return [
             `${usage.provider}:${usage.runtime}:${usage.runtime}`,
@@ -967,12 +854,7 @@ export async function modelsStatusCommand(
               provider: usage.provider,
               runtime: usage.runtime,
               authProvider: usage.runtime,
-              status:
-                evaluation.availability === true
-                  ? "usable"
-                  : evaluation.availability === false
-                    ? "missing"
-                    : "indeterminate",
+              status: runtimeAuthStatus([evaluation.availability]),
               effective,
             },
           ] as const;
@@ -982,64 +864,50 @@ export async function modelsStatusCommand(
         new Map<string, StatusRuntimeAuthRoute>(runtimeAuthRouteEntries).values(),
       ).toSorted((a, b) => a.provider.localeCompare(b.provider));
       const modelRouteIssues = providerUses.flatMap<StatusModelRouteIssue>((usage) => {
-        const cliRuntimeAuthProvider = resolveCliRuntimeAuthProvider(usage);
-        const evaluation = cliRuntimeAuthProvider
-          ? authResolver.evaluateModelAuth(cliRuntimeAuthProvider)
-          : usage.evaluation;
+        const evaluation = evaluateProviderUseAuth(usage);
         const incompatibility = resolveStatusProviderUseIncompatibility(usage);
         if (incompatibility) {
-          return [
-            {
-              kind: "incompatible" as const,
-              provider: usage.provider,
-              model: usage.model,
-              code: incompatibility.code,
-              message: incompatibility.message,
-            },
-          ];
+          return {
+            kind: "incompatible" as const,
+            provider: usage.provider,
+            model: usage.model,
+            code: incompatibility.code,
+            message: incompatibility.message,
+          };
         }
         if (evaluation.availability === undefined) {
-          return [
-            {
-              kind: "indeterminate" as const,
-              provider: usage.provider,
-              model: usage.model,
-              ...(evaluation.evidence ? { evidence: evaluation.evidence } : {}),
-              message: `Auth readiness could not be confirmed for ${usage.provider}/${usage.model}.`,
-            },
-          ];
+          return {
+            kind: "indeterminate" as const,
+            provider: usage.provider,
+            model: usage.model,
+            ...(evaluation.evidence ? { evidence: evaluation.evidence } : {}),
+            message: `Auth readiness could not be confirmed for ${usage.provider}/${usage.model}.`,
+          };
         }
         if (!usage.evaluation.selectedRoute || evaluation.availability) {
           return [];
         }
         const authRequirement = usage.evaluation.selectedRoute.authRequirement;
-        return [
-          {
-            kind: "missing-auth" as const,
-            provider: usage.provider,
-            model: usage.model,
-            authRequirement,
-            message: `No usable ${authRequirement} authentication is available for ${usage.provider}/${usage.model}.`,
-          },
-        ];
+        return {
+          kind: "missing-auth" as const,
+          provider: usage.provider,
+          model: usage.model,
+          authRequirement,
+          message: `No usable ${authRequirement} authentication is available for ${usage.provider}/${usage.model}.`,
+        };
       });
-      // Utility (or duplicate fallback) refs can repeat a configured model;
-      // identical diagnostics collapse while genuinely different evaluations
-      // for the same model (e.g. codex-fallback vs plain route) stay separate.
-      const seenRouteIssues = new Set<string>();
-      const dedupedModelRouteIssues = modelRouteIssues.filter((issue) => {
-        const key = JSON.stringify(issue);
-        if (seenRouteIssues.has(key)) {
-          return false;
-        }
-        seenRouteIssues.add(key);
-        return true;
-      });
+      const dedupedModelRouteIssues = dedupeByKey(modelRouteIssues, (issue) =>
+        JSON.stringify(issue),
+      );
       const missingProvidersInUse = Array.from(
         new Set(
           providerUses
-            .filter((usage) => !hasUsableAuthForProviderInUse(usage))
-            .map((usage) => resolveCliRuntimeAuthProvider(usage) ?? usage.provider),
+            .filter(
+              (usage) =>
+                !resolveStatusProviderUseIncompatibility(usage) &&
+                evaluateProviderUseAuth(usage).availability === false,
+            )
+            .map((usage) => usage.runtime ?? usage.provider),
         ),
       )
         .filter(
@@ -1049,65 +917,31 @@ export async function modelsStatusCommand(
         )
         .toSorted((a, b) => a.localeCompare(b));
 
-      const probeProfileIds = (() => {
-        if (!opts.probeProfile) {
-          return [];
-        }
-        const raw = Array.isArray(opts.probeProfile) ? opts.probeProfile : [opts.probeProfile];
-        return raw
-          .flatMap((value) => (value ?? "").split(","))
-          .map((value) => value.trim())
-          .filter(Boolean);
-      })();
-      const probeTimeoutMs = parseOptionalPositiveFiniteOption(
-        opts.probeTimeout,
-        "--probe-timeout",
-        8000,
-      );
-      const probeConcurrency = parseOptionalPositiveIntegerOption(
+      const probeProfileIds = [opts.probeProfile ?? []]
+        .flat()
+        .flatMap((value) => (value ?? "").split(","))
+        .map((value) => value.trim())
+        .filter(Boolean);
+      const probeTimeoutMs = parseProbeOption(opts.probeTimeout, "--probe-timeout", 8000);
+      const probeConcurrency = parseProbeOption(
         opts.probeConcurrency,
         "--probe-concurrency",
         2,
+        "integer",
       );
-      const probeMaxTokens = parseOptionalPositiveIntegerOption(
-        opts.probeMaxTokens,
-        "--probe-max-tokens",
-        8,
-      );
+      const probeMaxTokens =
+        opts.probeMaxTokens === undefined || opts.probeMaxTokens === null
+          ? undefined
+          : parseProbeOption(opts.probeMaxTokens, "--probe-max-tokens", 1, "integer");
 
-      const rawCandidates = [
-        rawModel || resolvedLabel,
-        ...fallbacks,
-        imageModel,
-        ...imageFallbacks,
-        // Probe the configured utility model itself; an arbitrary catalog model
-        // from the same provider can sit on a different auth route.
-        utilityModelRef ?? "",
-        ...configuredAllowRefs,
-      ].filter(Boolean);
-      const resolvedCandidates = rawCandidates
-        .map(
-          (raw) =>
-            resolveModelRefFromString({
-              cfg,
-              agentId,
-              raw: raw ?? "",
-              defaultProvider: DEFAULT_PROVIDER,
-              aliasIndex,
-              ...DISPLAY_MODEL_PARSE_OPTIONS,
-            })?.ref,
-        )
-        .filter((ref): ref is { provider: string; model: string } => Boolean(ref));
-      const modelCandidates = resolvedCandidates.map((ref) => `${ref.provider}/${ref.model}`);
-
-      let probeSummary: AuthProbeSummary | undefined;
+      let probeSummary: Awaited<ReturnType<typeof runAuthProbes>> | undefined;
       if (opts.probe) {
         const [{ withProgressTotals }, { runAuthProbes }] = await Promise.all([
-          progressRuntimeLoader.load(),
+          import("../../cli/progress.js"),
           listProbeRuntimeLoader.load(),
         ]);
         probeSummary = await withProgressTotals(
-          { label: "Probing auth profiles…", total: 1 },
+          { label: "Checking auth profiles…", total: 1 },
           async (update) => {
             return await runAuthProbes({
               cfg,
@@ -1123,8 +957,6 @@ export async function modelsStatusCommand(
                 concurrency: probeConcurrency,
                 maxTokens: probeMaxTokens,
               },
-              // Direct CLI probes create hidden sessions in the canonical agent DB.
-              // Gateway RPC probes omit this because the Gateway already owns the lock.
               stateOwnership: { mode: "exclusive" },
               onProgress: update,
             });
@@ -1132,68 +964,36 @@ export async function modelsStatusCommand(
         );
       }
 
-      const providersWithOauth = providerAuth
-        .filter(
-          (entry) =>
-            entry.profiles.oauth > 0 ||
-            entry.profiles.token > 0 ||
-            entry.env?.value === "OAuth (env)",
-        )
-        .map((entry) => {
-          const count =
-            entry.profiles.oauth +
-            entry.profiles.token +
-            (entry.env?.value === "OAuth (env)" ? 1 : 0);
-          return `${entry.provider} (${count})`;
-        });
+      const providersWithOauth = providerAuth.flatMap((entry) => {
+        const count =
+          entry.profiles.oauth +
+          entry.profiles.token +
+          (entry.env?.value === "OAuth (env)" ? 1 : 0);
+        return count > 0 ? [`${entry.provider} (${count})`] : [];
+      });
 
       const oauthProfiles = authHealth.profiles.filter(
         (profile) => profile.type === "oauth" || profile.type === "token",
       );
 
-      const unusableProfiles = (() => {
-        const now = Date.now();
-        const out: Array<{
-          profileId: string;
-          provider?: string;
-          kind: "cooldown" | "disabled";
-          reason?: string;
-          classification?: string;
-          recoveryHint: string;
-          until: number;
-          remainingMs: number;
-        }> = [];
-        for (const profileId of Object.keys(store.usageStats ?? {})) {
-          const unusableUntil = resolveProfileUnusableUntilForDisplay(store, profileId);
-          if (!unusableUntil || now >= unusableUntil) {
-            continue;
-          }
-          const stats = store.usageStats?.[profileId];
-          const kind =
-            typeof stats?.disabledUntil === "number" && now < stats.disabledUntil
-              ? "disabled"
-              : "cooldown";
-          const reason = kind === "disabled" ? stats?.disabledReason : stats?.cooldownReason;
-          const classification = kind === "cooldown" ? stats?.cooldownClassification : undefined;
-          const provider = store.profiles[profileId]?.provider;
-          out.push({
-            profileId,
-            provider,
-            kind,
-            reason,
-            ...(classification ? { classification } : {}),
-            recoveryHint: buildAuthProfileUnusableHint({
-              kind,
-              reason,
-              provider: provider ?? profileId,
-              profileId,
-            }),
-            until: unusableUntil,
-            remainingMs: unusableUntil - now,
-          });
-        }
-        return out.toSorted((a, b) => a.remainingMs - b.remainingMs);
-      })();
+      const unusableProfiles = listUnavailableAuthProfiles(store)
+        .map(({ profileId, provider, kind, reason, classification, until, remainingMs }) =>
+          Object.assign(
+            { profileId, provider, kind, reason },
+            classification ? { classification } : {},
+            {
+              recoveryHint: buildAuthProfileUnusableHint({
+                kind,
+                reason,
+                provider: provider ?? profileId,
+                profileId,
+              }),
+              until,
+              remainingMs,
+            },
+          ),
+        )
+        .toSorted((a, b) => a.remainingMs - b.remainingMs);
 
       const checkStatus = (() => {
         type RequirementHealth = "ok" | "expiring" | "missing" | "indeterminate";
@@ -1201,10 +1001,7 @@ export async function modelsStatusCommand(
           if (resolveStatusProviderUseIncompatibility(usage)) {
             return "missing";
           }
-          const cliRuntimeAuthProvider = resolveCliRuntimeAuthProvider(usage);
-          const evaluation = cliRuntimeAuthProvider
-            ? authResolver.evaluateModelAuth(cliRuntimeAuthProvider)
-            : usage.evaluation;
+          const evaluation = evaluateProviderUseAuth(usage);
           if (evaluation.availability === undefined) {
             return "indeterminate";
           }
@@ -1248,24 +1045,18 @@ export async function modelsStatusCommand(
           configPath,
           ...(agentId ? { agentId } : {}),
           agentDir,
-          defaultModel: defaultLabel,
-          resolvedDefault: resolvedLabel,
+          defaultModel: defaultLabel || null,
+          resolvedDefault: resolvedLabel ?? null,
           fallbacks,
           imageModel: imageModel || null,
           imageFallbacks,
-          utilityModel: { ref: utilityModelDisplayRef, source: utilityModelSource },
-          ...(agentId
-            ? {
-                modelConfig: {
-                  defaultSource: agentModelPrimary ? "agent" : "defaults",
-                  fallbacksSource: agentFallbacksOverride !== undefined ? "agent" : "defaults",
-                },
-              }
-            : {}),
+          utilityModel: { ref: utilityModelDisplayRef, source: utility.source },
+          utilityFallbacks: utility.fallbacks,
+          ...(modelConfig ? { modelConfig } : {}),
           aliases,
           allowed,
           auth: {
-            storePath: resolveAuthStorePathForDisplay(agentDir),
+            storePath: await resolveAuthStorePathForDisplayAsync(agentDir),
             shellEnvFallback: {
               enabled: shellFallbackEnabled,
               appliedKeys: applied,
@@ -1289,181 +1080,131 @@ export async function modelsStatusCommand(
       }
 
       if (opts.plain) {
-        writeRuntimeStdout(runtime, resolvedLabel);
+        writeRuntimeStdout(runtime, terminalText`${resolvedLabel ?? ""}`);
         finishModelsStatusOutput(runtime, opts.check, checkStatus);
         return;
       }
 
       const rich = isRich(opts);
-      type ModelConfigSource = "agent" | "defaults";
       const label = (value: string) => colorize(rich, theme.accent, value.padEnd(14));
-      const labelWithSource = (value: string, source?: ModelConfigSource) =>
-        label(source ? `${value} (${source})` : value);
-      const displayDefault =
-        rawModel && rawModel !== resolvedLabel
+      const logRow = (name: string, value: string, source?: ModelConfigSource) =>
+        runtime.log(
+          `${label(source ? `${name} (${source})` : name)}${colorize(rich, theme.muted, ":")} ${value}`,
+        );
+      const logField = (
+        name: string,
+        value: string,
+        style: (value: string) => string,
+        source?: ModelConfigSource,
+      ) => logRow(name, colorize(rich, style, terminalText`${value}`), source);
+      const logList = (
+        name: string,
+        values: string[],
+        style: (value: string) => string,
+        source?: ModelConfigSource,
+        empty = "-",
+      ) =>
+        logField(
+          `${name} (${values.length})`,
+          values.length ? values.join(", ") : empty,
+          values.length ? style : theme.muted,
+          source,
+        );
+      const logSection = (heading: string) => {
+        runtime.log("");
+        runtime.log(colorize(rich, theme.heading, heading));
+      };
+      const displayDefault = !resolvedLabel
+        ? "not configured"
+        : rawModel && rawModel !== resolvedLabel
           ? `${resolvedLabel} (from ${rawModel})`
           : resolvedLabel;
 
-      runtime.log(
-        `${label("Config")}${colorize(rich, theme.muted, ":")} ${colorize(rich, theme.info, shortenHomePath(configPath))}`,
+      logField("Config", shortenHomePath(configPath), theme.info);
+      logField("Agent dir", shortenHomePath(agentDir), theme.info);
+      logField("Default", displayDefault, theme.success, modelConfig?.defaultSource);
+      logList("Fallbacks", fallbacks, theme.warn, modelConfig?.fallbacksSource);
+      logField(
+        "Utility model",
+        formatStatusUtilityModel(utilityModelDisplayRef, utility),
+        utilityModelDisplayRef ? theme.success : theme.muted,
       );
-      runtime.log(
-        `${label("Agent dir")}${colorize(rich, theme.muted, ":")} ${colorize(
-          rich,
-          theme.info,
-          shortenHomePath(agentDir),
-        )}`,
+      logList("Utility fallbacks", utility.fallbacks, theme.warn);
+      logField(
+        "Image model",
+        imageModel || "-",
+        imageModel ? theme.accentBright : theme.muted,
+        agentId ? "defaults" : undefined,
       );
-      runtime.log(
-        `${labelWithSource("Default", agentId ? (agentModelPrimary ? "agent" : "defaults") : undefined)}${colorize(
-          rich,
-          theme.muted,
-          ":",
-        )} ${colorize(rich, theme.success, displayDefault)}`,
+      logList(
+        "Image fallbacks",
+        imageFallbacks,
+        theme.accentBright,
+        agentId ? "defaults" : undefined,
       );
-      runtime.log(
-        `${labelWithSource(
-          `Fallbacks (${fallbacks.length || 0})`,
-          agentId ? (agentFallbacksOverride !== undefined ? "agent" : "defaults") : undefined,
-        )}${colorize(rich, theme.muted, ":")} ${colorize(
-          rich,
-          fallbacks.length ? theme.warn : theme.muted,
-          fallbacks.length ? fallbacks.join(", ") : "-",
-        )}`,
+      const aliasEntries = Object.entries(aliases).map(([alias, target]) => {
+        return rich
+          ? `${theme.accentDim(terminalText`${alias}`)} ${theme.muted("->")} ${theme.info(terminalText`${target}`)}`
+          : terminalText`${alias} -> ${target}`;
+      });
+      logRow(
+        `Aliases (${aliasEntries.length})`,
+        aliasEntries.length
+          ? colorize(rich, theme.accent, aliasEntries.join(", "))
+          : colorize(rich, theme.muted, "-"),
       );
-      runtime.log(
-        `${label("Utility model")}${colorize(rich, theme.muted, ":")} ${colorize(
-          rich,
-          utilityModelDisplayRef ? theme.success : theme.muted,
-          utilityModelDisplayRef
-            ? `${utilityModelDisplayRef}${utilityModelSource === "provider-default" ? " (provider default)" : ""}`
-            : utilityModelSource === "disabled"
-              ? "off"
-              : "-",
-        )}`,
-      );
-      runtime.log(
-        `${labelWithSource("Image model", agentId ? "defaults" : undefined)}${colorize(
-          rich,
-          theme.muted,
-          ":",
-        )} ${colorize(rich, imageModel ? theme.accentBright : theme.muted, imageModel || "-")}`,
-      );
-      runtime.log(
-        `${labelWithSource(
-          `Image fallbacks (${imageFallbacks.length || 0})`,
-          agentId ? "defaults" : undefined,
-        )}${colorize(rich, theme.muted, ":")} ${colorize(
-          rich,
-          imageFallbacks.length ? theme.accentBright : theme.muted,
-          imageFallbacks.length ? imageFallbacks.join(", ") : "-",
-        )}`,
-      );
-      runtime.log(
-        `${label(`Aliases (${Object.keys(aliases).length || 0})`)}${colorize(rich, theme.muted, ":")} ${colorize(
-          rich,
-          Object.keys(aliases).length ? theme.accent : theme.muted,
-          Object.keys(aliases).length
-            ? Object.entries(aliases)
-                .map(([alias, target]) =>
-                  rich
-                    ? `${theme.accentDim(alias)} ${theme.muted("->")} ${theme.info(target)}`
-                    : `${alias} -> ${target}`,
-                )
-                .join(", ")
-            : "-",
-        )}`,
-      );
-      runtime.log(
-        `${label(`Allowed models (${allowed.length || 0})`)}${colorize(rich, theme.muted, ":")} ${colorize(
-          rich,
-          allowed.length ? theme.info : theme.muted,
-          allowed.length ? allowed.join(", ") : "all",
-        )}`,
-      );
+      logList("Allowed models", allowed, theme.info, undefined, "all");
 
-      runtime.log("");
-      runtime.log(colorize(rich, theme.heading, "Auth overview"));
-      runtime.log(
-        `${label("Auth store")}${colorize(rich, theme.muted, ":")} ${colorize(
-          rich,
-          theme.info,
-          shortenHomePath(resolveAuthStorePathForDisplay(agentDir)),
-        )}`,
-      );
+      logSection("Auth overview");
+      const authStoreDisplayPath = await resolveAuthStorePathForDisplayAsync(agentDir);
+      logField("Auth store", shortenHomePath(authStoreDisplayPath), theme.info);
       runtime.log(
         `${label("Shell env")}${colorize(rich, theme.muted, ":")} ${colorize(
           rich,
           shellFallbackEnabled ? theme.success : theme.muted,
           shellFallbackEnabled ? "on" : "off",
-        )}${applied.length ? colorize(rich, theme.muted, ` (applied: ${applied.join(", ")})`) : ""}`,
+        )}${applied.length ? colorize(rich, theme.muted, terminalText` (applied: ${applied.join(", ")})`) : ""}`,
       );
-      runtime.log(
-        `${label(`Providers w/ OAuth/tokens (${providersWithOauth.length || 0})`)}${colorize(
-          rich,
-          theme.muted,
-          ":",
-        )} ${colorize(
-          rich,
-          providersWithOauth.length ? theme.info : theme.muted,
-          providersWithOauth.length ? providersWithOauth.join(", ") : "-",
-        )}`,
-      );
+      logList("Providers w/ OAuth/tokens", providersWithOauth, theme.info);
 
-      const formatKey = (key: string) => colorize(rich, theme.warn, key);
+      const formatKey = (key: string) => colorize(rich, theme.warn, terminalText`${key}`);
       const formatKeyValue = (key: string, value: string) =>
-        `${formatKey(key)}=${colorize(rich, theme.info, value)}`;
+        `${formatKey(key)}=${colorize(rich, theme.info, terminalText`${value}`)}`;
       const formatSeparator = () => colorize(rich, theme.muted, " | ");
+      const formatEffective = (effective: ProviderAuthOverview["effective"]) =>
+        `${formatKey("effective")}=${colorize(
+          rich,
+          theme.info,
+          `${colorize(rich, theme.accentBright, terminalText`${effective.kind}`)}:${colorize(rich, theme.muted, terminalText`${effective.detail}`)}`,
+        )}`;
 
       for (const entry of providerAuth) {
         const separator = formatSeparator();
-        const bits: string[] = [];
-        bits.push(
-          formatKeyValue(
-            "effective",
-            `${colorize(rich, theme.accentBright, entry.effective.kind)}:${colorize(
-              rich,
-              theme.muted,
-              entry.effective.detail,
-            )}`,
-          ),
-        );
+        const bits = [formatEffective(entry.effective)];
         if (entry.profiles.count > 0) {
           bits.push(formatKeyValue("profiles", formatProviderAuthProfileCounts(entry.profiles)));
           if (entry.profiles.labels.length > 0) {
-            bits.push(colorize(rich, theme.info, entry.profiles.labels.join(", ")));
+            bits.push(
+              colorize(rich, theme.info, terminalText`${entry.profiles.labels.join(", ")}`),
+            );
           }
         }
-        if (entry.env) {
-          bits.push(
-            formatKeyValue(
-              "env",
-              `${entry.env.value}${separator}${formatKeyValue("source", entry.env.source)}`,
-            ),
-          );
+        for (const [key, auth] of [
+          ["env", entry.env],
+          ["models.json", entry.modelsJson],
+          ["synthetic", entry.syntheticAuth],
+        ] as const) {
+          if (auth) {
+            bits.push(
+              `${formatKeyValue(key, auth.value)}${separator}${formatKeyValue("source", auth.source)}`,
+            );
+          }
         }
-        if (entry.modelsJson) {
-          bits.push(
-            formatKeyValue(
-              "models.json",
-              `${entry.modelsJson.value}${separator}${formatKeyValue("source", entry.modelsJson.source)}`,
-            ),
-          );
-        }
-        if (entry.syntheticAuth) {
-          bits.push(
-            formatKeyValue(
-              "synthetic",
-              `${entry.syntheticAuth.value}${separator}${formatKeyValue("source", entry.syntheticAuth.source)}`,
-            ),
-          );
-        }
-        runtime.log(`- ${theme.heading(entry.provider)} ${bits.join(separator)}`);
+        runtime.log(`- ${theme.heading(terminalText`${entry.provider}`)} ${bits.join(separator)}`);
       }
 
       if (runtimeAuthRoutes.length > 0) {
-        runtime.log("");
-        runtime.log(colorize(rich, theme.heading, "Runtime auth"));
+        logSection("Runtime auth");
         for (const route of runtimeAuthRoutes) {
           const runtimeAvailability =
             route.status === "unavailable"
@@ -1472,51 +1213,42 @@ export async function modelsStatusCommand(
                   route.authStatus,
                 )}${formatSeparator()}${formatKeyValue("runtime", route.runtimeStatus)}${
                   route.runtimeDetail
-                    ? `${formatSeparator()}${colorize(rich, theme.muted, route.runtimeDetail)}`
+                    ? `${formatSeparator()}${colorize(rich, theme.muted, terminalText`${route.runtimeDetail}`)}`
                     : ""
                 }`
               : "";
           runtime.log(
-            `- ${theme.heading(route.provider)} via ${colorize(
+            `- ${theme.heading(terminalText`${route.provider}`)} via ${colorize(
               rich,
               theme.accentBright,
-              route.runtime,
-            )} uses ${theme.heading(route.authProvider)} ${formatKeyValue(
-              "effective",
-              `${colorize(rich, theme.accentBright, route.effective.kind)}:${colorize(
-                rich,
-                theme.muted,
-                route.effective.detail,
-              )}`,
-            )}${formatSeparator()}${formatKeyValue("status", route.status)}${runtimeAvailability}`,
+              terminalText`${route.runtime}`,
+            )} uses ${theme.heading(terminalText`${route.authProvider}`)} ${formatEffective(route.effective)}${formatSeparator()}${formatKeyValue("status", route.status)}${runtimeAvailability}`,
           );
         }
       }
 
       if (dedupedModelRouteIssues.length > 0) {
-        runtime.log("");
-        runtime.log(colorize(rich, theme.heading, "Model route issues"));
-        for (const issue of dedupedModelRouteIssues) {
+        logSection("Model route issues");
+        const lines = dedupedModelRouteIssues.map((issue) => {
           const modelRef = `${issue.provider}/${issue.model}`;
-          if (issue.kind === "incompatible") {
-            runtime.log(`- ${theme.heading(modelRef)} [${issue.code}] ${issue.message}`);
-            continue;
-          }
-          if (issue.kind === "indeterminate") {
-            runtime.log(`- ${theme.heading(modelRef)} [indeterminate] ${issue.message}`);
-            continue;
-          }
-          runtime.log(
-            `- ${theme.heading(modelRef)} requires ${issue.authRequirement} auth: ${issue.message}`,
+          const requirement =
+            issue.kind === "missing-auth"
+              ? `requires ${issue.authRequirement} auth:`
+              : `[${issue.kind === "incompatible" ? issue.code : "indeterminate"}]`;
+          return (
+            `- ${theme.heading(terminalText`${modelRef}`)}` +
+            terminalText` ${requirement} ${issue.message}`
           );
+        });
+        for (const line of new Set(lines)) {
+          runtime.log(line);
         }
       }
 
       if (missingProvidersInUse.length > 0) {
         const { buildProviderAuthRecoveryHint } =
           await import("../../agents/provider-auth-recovery-hint.js");
-        runtime.log("");
-        runtime.log(colorize(rich, theme.heading, "Missing auth"));
+        logSection("Missing auth");
         for (const provider of missingProvidersInUse) {
           const requiresSubscription = dedupedModelRouteIssues.some(
             (issue) =>
@@ -1529,30 +1261,29 @@ export async function modelsStatusCommand(
             config: cfg,
             includeEnvVar: !requiresSubscription,
           });
-          runtime.log(`- ${theme.heading(provider)} ${hint}`);
+          runtime.log(`- ${theme.heading(terminalText`${provider}`)}` + terminalText` ${hint}`);
         }
       }
 
       if (unusableProfiles.length > 0) {
-        runtime.log("");
-        runtime.log(colorize(rich, theme.heading, "Unavailable auth profiles"));
+        logSection("Unavailable auth profiles");
         for (const profile of unusableProfiles) {
           const diagnostic = profile.classification ?? profile.reason;
           const reason = diagnostic ? `:${diagnostic}` : "";
           const provider = profile.provider ? ` (${profile.provider})` : "";
           runtime.log(
-            `- ${theme.heading(profile.profileId)}${provider} ${profile.kind}${reason} (${formatRemainingShort(profile.remainingMs)}) — ${profile.recoveryHint}`,
+            `- ${theme.heading(terminalText`${profile.profileId}`)}` +
+              terminalText`${provider} ${profile.kind}${reason} (${formatRemainingShort(profile.remainingMs)}) — ${profile.recoveryHint}`,
           );
         }
       }
 
-      runtime.log("");
-      runtime.log(colorize(rich, theme.heading, "OAuth/token status"));
+      logSection("OAuth/token status");
       if (oauthProfiles.length === 0) {
         runtime.log(colorize(rich, theme.muted, "- none"));
       } else {
         const { formatUsageWindowSummary, loadProviderUsageSummary, resolveUsageProviderId } =
-          await providerUsageRuntimeLoader.load();
+          await import("../../infra/provider-usage.js");
         const usageByProvider = new Map<string, string>();
         const usageProviders = Array.from(
           new Set(
@@ -1571,114 +1302,73 @@ export async function modelsStatusCommand(
               timeoutMs: 3500,
             });
             for (const snapshot of usageSummary.providers) {
-              const formatted = formatUsageWindowSummary(snapshot, {
-                now: Date.now(),
-                maxWindows: 2,
-                includeResets: true,
-              });
+              const formatted = formatUsageWindowSummary(snapshot);
               if (formatted) {
                 usageByProvider.set(snapshot.provider, formatted);
               }
             }
-          } catch {
-            // ignore usage failures
-          }
+          } catch {}
         }
 
-        const formatStatus = (status: string) => {
-          if (status === "ok") {
-            return colorize(rich, theme.success, "ok");
-          }
-          if (status === "static") {
-            return colorize(rich, theme.muted, "static");
-          }
-          if (status === "expiring") {
-            return colorize(rich, theme.warn, "expiring");
-          }
-          if (status === "missing") {
-            return colorize(rich, theme.warn, "unknown");
-          }
-          return colorize(rich, theme.error, "expired");
-        };
-
-        const profilesByProvider = new Map<string, typeof oauthProfiles>();
-        for (const profile of oauthProfiles) {
-          const current = profilesByProvider.get(profile.provider);
-          if (current) {
-            current.push(profile);
-          } else {
-            profilesByProvider.set(profile.provider, [profile]);
-          }
-        }
-
-        for (const [provider, profiles] of profilesByProvider) {
-          const usageProfile = profiles.find(
-            (profile) => profile.type === "oauth" || profile.type === "token",
-          );
+        for (const [provider, profiles] of groupByProvider(oauthProfiles)) {
           const usageKey = resolveUsageProviderId(provider, {
-            credentialType: usageProfile?.type,
+            credentialType: profiles[0]?.type,
           });
           const usage = usageKey ? usageByProvider.get(usageKey) : undefined;
-          const usageSuffix = usage ? colorize(rich, theme.muted, ` usage: ${usage}`) : "";
-          runtime.log(`- ${colorize(rich, theme.heading, provider)}${usageSuffix}`);
+          const usageSuffix = usage
+            ? colorize(rich, theme.muted, terminalText` usage: ${usage}`)
+            : "";
+          runtime.log(
+            `- ${colorize(rich, theme.heading, terminalText`${provider}`)}${usageSuffix}`,
+          );
           for (const profile of profiles) {
             const labelText = profile.label || profile.profileId;
-            const labelLocal = colorize(rich, theme.accent, labelText);
-            const status = formatStatus(profile.status);
-            const expiry =
-              profile.status === "static"
-                ? ""
-                : profile.expiresAt
-                  ? ` expires in ${formatRemainingShort(profile.remainingMs)}`
-                  : " expires unknown";
-            runtime.log(`  - ${labelLocal} ${status}${expiry}`);
+            const labelLocal = colorize(rich, theme.accent, terminalText`${labelText}`);
+            const status = formatAuthProfileStatus(profile, rich);
+            runtime.log(`  - ${labelLocal} ${status}`);
           }
         }
       }
 
       if (probeSummary) {
-        const [
-          { getTerminalTableWidth, renderTable },
-          { describeProbeSummary, formatProbeLatency, sortProbeResults },
-        ] = await Promise.all([terminalTableRuntimeLoader.load(), listProbeRuntimeLoader.load()]);
-        runtime.log("");
-        runtime.log(colorize(rich, theme.heading, "Auth probes"));
+        const [{ getTerminalTableWidth, renderTable }, { describeProbeSummary, sortProbeResults }] =
+          await Promise.all([
+            import("../../../packages/terminal-core/src/table.js"),
+            listProbeRuntimeLoader.load(),
+          ]);
+        logSection("Auth checks");
         if (probeSummary.results.length === 0) {
           runtime.log(colorize(rich, theme.muted, "- none"));
         } else {
           const tableWidth = getTerminalTableWidth();
           const sorted = sortProbeResults(probeSummary.results);
-          const statusColor = (status: string) => {
-            if (status === "ok") {
-              return theme.success;
-            }
-            if (status === "rate_limit") {
-              return theme.warn;
-            }
-            if (status === "timeout" || status === "billing") {
-              return theme.warn;
-            }
-            if (status === "auth" || status === "format") {
-              return theme.error;
-            }
-            if (status === "no_model") {
-              return theme.muted;
-            }
-            return theme.muted;
-          };
+          const statusColors = new Map([
+            ["ok", theme.success],
+            ["rate_limit", theme.warn],
+            ["timeout", theme.warn],
+            ["billing", theme.warn],
+            ["auth", theme.error],
+            ["format", theme.error],
+          ]);
           const rows = sorted.map((result) => {
-            const status = colorize(rich, statusColor(result.status), result.status);
-            const latency = formatProbeLatency(result.latencyMs);
+            const status = colorize(
+              rich,
+              statusColors.get(result.status) ?? theme.muted,
+              result.status,
+            );
+            const latency = formatMs(result.latencyMs);
             const modelLabel = result.model ?? `${result.provider}/-`;
             const modeLabel = result.mode
-              ? ` ${colorize(rich, theme.muted, `(${result.mode})`)}`
+              ? ` ${colorize(rich, theme.muted, terminalText`(${result.mode})`)}`
               : "";
-            const profile = `${colorize(rich, theme.accent, result.label)}${modeLabel}`;
+            const profile = `${colorize(rich, theme.accent, terminalText`${result.label}`)}${modeLabel}`;
             const detail = result.error?.trim();
-            const detailLabel = detail ? `\n${colorize(rich, theme.muted, `↳ ${detail}`)}` : "";
+            const detailLabel = detail
+              ? `\n${colorize(rich, theme.muted, terminalText`↳ ${detail}`)}`
+              : "";
             const statusLabel = `${status}${colorize(rich, theme.muted, ` · ${latency}`)}${detailLabel}`;
             return {
-              Model: colorize(rich, theme.heading, modelLabel),
+              Model: colorize(rich, theme.heading, terminalText`${modelLabel}`),
               Profile: profile,
               Status: statusLabel,
             };
@@ -1702,4 +1392,7 @@ export async function modelsStatusCommand(
     { config: cfg, workspaceDir, env: process.env },
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
+
+export async function modelsStatusCommand(opts: ModelsStatusOptions, runtime: RuntimeEnv) {
+  await runModelCatalogReadCommand((signal) => runModelsStatusCommand(opts, runtime, signal));
+}

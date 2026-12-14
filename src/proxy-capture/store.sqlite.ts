@@ -1,23 +1,28 @@
-// Proxy capture SQLite store persists capture metadata and replayable exchanges.
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { StringDecoder } from "node:string_decoder";
+import { collectSynchronousErrors } from "../infra/error-graph-internal.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
+import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
+import {
+  getSqliteDatabaseAdmission,
+  publishSqliteDatabaseAdmission,
+  type SqliteDatabaseAdmissionKey,
+} from "../infra/sqlite-database-admission.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { migrateSqliteSchemaToStrict } from "../infra/sqlite-strict.js";
 import {
   configureSqliteConnectionPragmas,
-  registerSqliteCacheExitClose,
   type SqliteWalMaintenance,
 } from "../infra/sqlite-wal.js";
+import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { retainOpenClawStateDatabaseForIdle } from "../state/openclaw-state-db-cache.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
-  type OpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { finalizeCaptureStore } from "./store-lifecycle.js";
 import {
   DEBUG_PROXY_CAPTURE_DIR_MODE,
@@ -26,7 +31,8 @@ import {
 } from "./store.kernel.js";
 import type { CaptureBlobRecord, SharedCaptureBlobRecord } from "./types.js";
 
-// Capture rows and compressed payload BLOBs live in the shared global state DB.
+export { persistEventPayload } from "./store.kernel.js";
+
 type DebugProxyCaptureStoreOptions = {
   env?: NodeJS.ProcessEnv;
 };
@@ -37,6 +43,11 @@ type PathBasedDebugProxyCaptureStore = {
 };
 
 const DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION = 1;
+const legacySchemaAdmission: SqliteDatabaseAdmissionKey<true> = {
+  name: "openclaw.proxyCapture.legacySchema",
+  schemaDependent: true,
+  read: (value) => (value === true ? true : undefined),
+};
 const DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS capture_sessions (
     id TEXT PRIMARY KEY,
@@ -91,9 +102,7 @@ function isInMemoryDatabasePath(dbPath: string): boolean {
     if (decodeURIComponent(uriPath.slice("file:".length)) === ":memory:") {
       return true;
     }
-  } catch {
-    // Malformed escapes cannot identify a memory URI; retain file-backed handling.
-  }
+  } catch {}
   return (
     queryIndex !== -1 &&
     new URLSearchParams(uriWithoutFragment.slice(queryIndex + 1)).get("mode") === "memory"
@@ -134,21 +143,24 @@ function openPathBasedDebugProxyCaptureStore(
       ...(fileBackedPath ? { databasePath: fileBackedPath } : {}),
       foreignKeys: true,
     });
-    const versionRow = db.prepare("PRAGMA user_version").get() as
-      | { user_version?: unknown }
-      | undefined;
-    const schemaVersion = Number(versionRow?.user_version ?? 0);
-    if (schemaVersion > DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION) {
-      throw new Error(
-        `Legacy debug proxy capture database uses newer schema version ${schemaVersion}; this build supports ${DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION}`,
-      );
-    }
-    db.exec(DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL);
-    if (schemaVersion < DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION) {
-      migrateSqliteSchemaToStrict(db, DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL, {
-        databaseLabel: fileBackedPath ?? dbPath,
-      });
-      db.exec(`PRAGMA user_version = ${DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION};`);
+    if (!getSqliteDatabaseAdmission(db, legacySchemaAdmission)) {
+      const versionRow = db.prepare("PRAGMA user_version").get() as
+        | { user_version?: unknown }
+        | undefined;
+      const schemaVersion = Number(versionRow?.user_version ?? 0);
+      if (schemaVersion > DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION) {
+        throw new Error(
+          `Legacy debug proxy capture database uses newer schema version ${schemaVersion}; this build supports ${DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION}`,
+        );
+      }
+      db.exec(DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL);
+      if (schemaVersion < DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION) {
+        migrateSqliteSchemaToStrict(db, DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL, {
+          databaseLabel: fileBackedPath ?? dbPath,
+        });
+        db.exec(`PRAGMA user_version = ${DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION};`);
+      }
+      publishSqliteDatabaseAdmission(db, legacySchemaAdmission, true);
     }
     if (fileBackedPath) {
       hardenLegacyDatabaseFiles(fileBackedPath);
@@ -167,28 +179,6 @@ function openPathBasedDebugProxyCaptureStore(
   }
 }
 
-function serializeJson(value: unknown): string | null {
-  return value == null ? null : JSON.stringify(value);
-}
-
-type SharedDebugProxyCaptureState = {
-  database: OpenClawStateDatabase;
-  env?: NodeJS.ProcessEnv;
-};
-
-const sharedDebugProxyCaptureStates = new WeakMap<object, SharedDebugProxyCaptureState>();
-
-function runSharedDebugProxyCaptureWrite<T>(owner: object, operation: () => T): T {
-  const shared = sharedDebugProxyCaptureStates.get(owner);
-  if (!shared) {
-    throw new Error("shared debug proxy capture state is unavailable");
-  }
-  return runOpenClawStateWriteTransaction(() => operation(), {
-    database: shared.database,
-    env: shared.env ?? process.env,
-  });
-}
-
 class DebugProxyCaptureStoreImpl extends DebugProxyCaptureKernel {
   private readonly pathBased?: PathBasedDebugProxyCaptureStore;
   private readonly releaseIdleReference?: () => void;
@@ -199,6 +189,11 @@ class DebugProxyCaptureStoreImpl extends DebugProxyCaptureKernel {
     optionsOrDbPath: DebugProxyCaptureStoreOptions | string = {},
     legacyBlobDir?: string,
   ) {
+    warnPluginSdkDeprecation({
+      family: "proxy-capture-store",
+      method: "DebugProxyCaptureStore",
+      replacement: "await acquireDebugProxyCaptureStoreAsync()",
+    });
     if (typeof optionsOrDbPath === "string") {
       if (!legacyBlobDir) {
         throw new TypeError("legacy debug proxy capture store requires a blob directory");
@@ -209,25 +204,27 @@ class DebugProxyCaptureStoreImpl extends DebugProxyCaptureKernel {
         dbPath: optionsOrDbPath,
         blobDir: legacyBlobDir,
         pathBased: opened.pathBased,
-        runWrite: (operation) => runSharedDebugProxyCaptureWrite(this, operation),
+        runWrite: () => {
+          throw new Error("shared debug proxy capture state is unavailable");
+        },
       });
       this.pathBased = opened.pathBased;
       this.closed = false;
       this.closing = false;
       return;
     }
-    const database = openOpenClawStateDatabase({ env: optionsOrDbPath.env });
+    const env = optionsOrDbPath.env;
+    const database = openOpenClawStateDatabase({ env });
     super({
       db: database.db,
       dbPath: database.path,
-      // Retain the shipped public property while shared-state blobs live in this DB.
       blobDir: database.path,
-      runWrite: (operation) => runSharedDebugProxyCaptureWrite(this, operation),
+      runWrite: (operation) =>
+        runOpenClawStateWriteTransaction(operation, { database, env: env ?? process.env }),
     });
     this.closed = false;
     this.closing = false;
     this.releaseIdleReference = retainOpenClawStateDatabaseForIdle(database);
-    sharedDebugProxyCaptureStates.set(this, { database, env: optionsOrDbPath.env });
   }
 
   close(): void {
@@ -235,23 +232,19 @@ class DebugProxyCaptureStoreImpl extends DebugProxyCaptureKernel {
       return;
     }
     this.closing = true;
-    const errors: unknown[] = [];
-    for (const close of [
-      () => finalizeCaptureStore(this),
-      () => this.releaseIdleReference?.(),
-      () => this.pathBased?.walMaintenance.close(),
-      () => {
-        if (this.pathBased && this.db.isOpen) {
-          this.db.close();
-        }
-      },
-    ]) {
-      try {
-        close();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
+    const errors = collectSynchronousErrors(
+      [
+        () => finalizeCaptureStore(this),
+        () => this.releaseIdleReference?.(),
+        () => this.pathBased?.walMaintenance.close(),
+        () => {
+          if (this.pathBased && this.db.isOpen) {
+            this.db.close();
+          }
+        },
+      ],
+      (close) => close(),
+    );
     this.closed = true;
     this.closing = false;
     if (errors.length) {
@@ -260,13 +253,11 @@ class DebugProxyCaptureStoreImpl extends DebugProxyCaptureKernel {
   }
 
   get isClosed(): boolean {
-    // A store dies with the DatabaseSync it wraps: the shared-path handle can
-    // be closed underneath us (exit-time cache close), and the cache must then
-    // rebind a fresh store instead of handing out a dead connection.
     return this.closed || !this.db.isOpen;
   }
 }
 
+/** @deprecated Use AsyncDebugProxyCaptureStore for worker-backed shared-state access. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export type DebugProxyCaptureStore = Omit<DebugProxyCaptureStoreImpl, "persistPayload"> & {
   persistPayload(data: Buffer, contentType?: string): CaptureBlobRecord | SharedCaptureBlobRecord;
 };
@@ -284,8 +275,7 @@ type DebugProxyCaptureStoreConstructor = {
   new (options?: DebugProxyCaptureStoreOptions): SharedDebugProxyCaptureStore;
 };
 
-// The runtime implementation branches on constructor arguments; expose the
-// corresponding result type so both shipped constructor contracts stay exact.
+/** @deprecated Acquire shared-state storage with acquireDebugProxyCaptureStoreAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export const DebugProxyCaptureStore =
   DebugProxyCaptureStoreImpl as unknown as DebugProxyCaptureStoreConstructor;
 
@@ -303,7 +293,7 @@ function resolveDebugProxyCaptureStoreKey(
 ): string {
   return typeof optionsOrDbPath === "string"
     ? `legacy:${optionsOrDbPath}:${legacyBlobDir ?? ""}`
-    : `shared:${openOpenClawStateDatabase({ env: optionsOrDbPath.env }).path}`;
+    : `shared:${resolveOpenClawStateSqlitePath(optionsOrDbPath.env ?? process.env)}`;
 }
 
 function getDebugProxyCaptureStoreImpl(
@@ -317,16 +307,16 @@ function getDebugProxyCaptureStoreImpl(
   }
   const store = new DebugProxyCaptureStoreImpl(optionsOrDbPath, legacyBlobDir);
   cachedStores.set(key, { store, leases: 0 });
-  // Safety net for legacy path-based stores that own their DatabaseSync;
-  // shared-path stores only flip their closed flag here, never the shared DB.
-  unregisterExitClose ??= registerSqliteCacheExitClose(closeDebugProxyCaptureStore);
+  unregisterExitClose ??= registerProcessExitCleanup(closeDebugProxyCaptureStore);
   return store;
 }
 
+/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function getDebugProxyCaptureStore(
   dbPath: string,
   blobDir: string,
 ): LegacyDebugProxyCaptureStore;
+/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function getDebugProxyCaptureStore(
   options?: DebugProxyCaptureStoreOptions,
 ): SharedDebugProxyCaptureStore;
@@ -334,29 +324,32 @@ export function getDebugProxyCaptureStore(
   optionsOrDbPath: DebugProxyCaptureStoreOptions | string = {},
   legacyBlobDir?: string,
 ): DebugProxyCaptureStore {
+  warnPluginSdkDeprecation({
+    family: "proxy-capture-store",
+    method: "getDebugProxyCaptureStore",
+    replacement: "await acquireDebugProxyCaptureStoreAsync() and await lease.release() in finally",
+  });
   return getDebugProxyCaptureStoreImpl(optionsOrDbPath, legacyBlobDir);
 }
 
+/** @deprecated Await each async capture lease's release instead. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function closeDebugProxyCaptureStore(): void {
+  warnPluginSdkDeprecation({
+    family: "proxy-capture-store",
+    method: "closeDebugProxyCaptureStore",
+    replacement: "await each async capture lease.release() in finally",
+  });
   unregisterExitClose?.();
   unregisterExitClose = null;
   const stores = [...cachedStores.values()];
   cachedStores.clear();
-  const errors: unknown[] = [];
-  for (const cached of stores) {
-    try {
-      cached.store.close();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
+  const errors = collectSynchronousErrors(stores, (cached) => cached.store.close());
   if (errors.length) {
     throw new AggregateError(errors, "Capture stores failed to close.");
   }
 }
 
-// Lease API keeps one cached capture-store wrapper alive across related
-// operations, then releases it without closing the shared state database.
+/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function acquireDebugProxyCaptureStore(
   dbPath: string,
   blobDir: string,
@@ -364,6 +357,7 @@ export function acquireDebugProxyCaptureStore(
   store: LegacyDebugProxyCaptureStore;
   release: () => void;
 };
+/** @deprecated Use acquireDebugProxyCaptureStoreAsync for shared-state access. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function acquireDebugProxyCaptureStore(options?: DebugProxyCaptureStoreOptions): {
   store: SharedDebugProxyCaptureStore;
   release: () => void;
@@ -375,6 +369,11 @@ export function acquireDebugProxyCaptureStore(
   store: DebugProxyCaptureStore;
   release: () => void;
 } {
+  warnPluginSdkDeprecation({
+    family: "proxy-capture-store",
+    method: "acquireDebugProxyCaptureStore",
+    replacement: "await acquireDebugProxyCaptureStoreAsync() and await lease.release() in finally",
+  });
   const key = resolveDebugProxyCaptureStoreKey(optionsOrDbPath, legacyBlobDir);
   const store = getDebugProxyCaptureStoreImpl(optionsOrDbPath, legacyBlobDir);
   const cached = cachedStores.get(key);
@@ -403,29 +402,6 @@ export function acquireDebugProxyCaptureStore(
   };
 }
 
-export function persistEventPayload(
-  store: {
-    persistPayload(data: Buffer, contentType?: string): CaptureBlobRecord | SharedCaptureBlobRecord;
-  },
-  params: { data?: Buffer | string | null; contentType?: string; previewLimit?: number },
-): { dataText?: string; dataBlobId?: string; dataSha256?: string } {
-  if (params.data == null) {
-    return {};
-  }
-  const buffer = Buffer.isBuffer(params.data) ? params.data : Buffer.from(params.data);
-  const previewLimit = params.previewLimit ?? 8192;
-  // Store the whole payload as a blob but keep a small UTF-8 preview inline for
-  // fast CLI listings and query output. write(), unlike end(), omits an incomplete
-  // trailing code point introduced by the byte cap instead of injecting U+FFFD.
-  const blob = store.persistPayload(buffer, params.contentType);
-  return {
-    dataText: new StringDecoder("utf8").write(buffer.subarray(0, previewLimit)),
-    dataBlobId: blob.blobId,
-    dataSha256: blob.sha256,
-  };
-}
-
 export function safeJsonString(value: unknown): string | undefined {
-  const raw = serializeJson(value);
-  return raw ?? undefined;
+  return value == null ? undefined : JSON.stringify(value);
 }

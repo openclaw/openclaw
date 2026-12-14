@@ -1,8 +1,7 @@
 import process from "node:process";
+import { deserialize } from "node:v8";
 
-process.on("SIGTERM", () => {
-  // Force the parent test through its SIGKILL path.
-});
+process.on("SIGTERM", () => {});
 
 let buffered = "";
 process.stdin.on("data", (chunk) => {
@@ -12,11 +11,19 @@ process.stdin.on("data", (chunk) => {
   }
   const input = JSON.parse(buffered);
   buffered = "";
-  const mode = input.request.providerModels[0]?.startsWith("fixture:")
-    ? input.request.providerModels[0]
-    : input.databasePath;
+  const request = deserialize(Buffer.from(input.request, "base64"));
+  const mode =
+    request.query.parameters.find(
+      (value) => typeof value === "string" && value.startsWith("fixture:"),
+    ) ?? input.databasePath;
   if (mode === "fixture:malformed") {
     process.stdout.write("not-json\n");
+    return;
+  }
+  if (mode === "fixture:invalid-row") {
+    process.stdout.write(
+      JSON.stringify({ status: "ok", value: { rows: [{}], fallbackScanRequired: false } }) + "\n",
+    );
     return;
   }
   if (mode === "fixture:oversized") {
@@ -28,18 +35,14 @@ process.stdin.on("data", (chunk) => {
     return;
   }
   if (mode === "fixture:early-exit") {
-    // Flush pipe output before exiting so the test cannot lose its own diagnostic.
     process.stderr.write("fixture KNN failure\n", () => process.exit(7));
     return;
   }
   process.stderr.write("ready\n");
-  const deadline = performance.now() + Math.max(0, Number(input.request?.limit ?? 0));
-  while (performance.now() < deadline) {
-    // Model a synchronous native SQLite call that cannot service messages.
-  }
+  const deadline = performance.now() + Math.max(0, Number(request.limit ?? 0));
+  while (performance.now() < deadline) {}
   const response =
     JSON.stringify({
-      id: mode === "fixture:wrong-id" ? input.id - 1 : input.id,
       status: "ok",
       value: { rows: [], fallbackScanRequired: false },
     }) + "\n";

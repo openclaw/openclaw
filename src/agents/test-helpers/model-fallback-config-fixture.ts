@@ -1,9 +1,16 @@
-/**
- * Model fallback config fixture.
- *
- * Builds a minimal config with primary and fallback models for model-selection tests.
- */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+
+export function createFixtureRouteModels(): OpenClawConfig["models"] {
+  return {
+    providers: {
+      "fixture-route": {
+        api: "openai-responses",
+        baseUrl: "https://fixture.invalid/v1",
+        models: [],
+      },
+    },
+  };
+}
 
 export function makeModelFallbackCfg(overrides: Partial<OpenClawConfig> = {}): OpenClawConfig {
   return {
@@ -27,4 +34,8 @@ export function createModelFallbackConfig(primary: string, fallbacks: string[]):
       },
     },
   };
+}
+
+export function createFixtureProviderModels(baseUrl: string): OpenClawConfig["models"] {
+  return { providers: { fixture: { api: "openai-completions", baseUrl, models: [] } } };
 }

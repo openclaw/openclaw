@@ -1,37 +1,31 @@
-/**
- * Minimal browser route HTTP types.
- *
- * Keeps route modules decoupled from Express-specific request/response types so
- * the same handlers can run through HTTP and in-process dispatch.
- */
-/** Request shape consumed by browser route handlers. */
 import type { ResolvedBrowserProfile } from "../config.js";
 
 export type BrowserRequest = {
   params: Record<string, string>;
   query: Record<string, unknown>;
   body?: unknown;
-  /**
-   * Optional abort signal for in-process dispatch. This lets callers enforce
-   * timeouts and (where supported) cancel long-running operations.
-   */
   signal?: AbortSignal;
-  /** Gateway authority, including invalidation before transport retirement; independent of request timeout. */
-  requester?: { connId?: string; signal: AbortSignal; isCurrent: () => boolean };
-  /** In-process owner assertion rerun after profile admission and before tab actions. */
-  assertCurrent?: (profile?: ResolvedBrowserProfile) => Promise<void>;
+  requester?: {
+    connId?: string;
+    signal: AbortSignal;
+    isCurrent: () => boolean;
+    operatorUi?: true;
+  };
+  assertCurrent?: (profile?: ResolvedBrowserProfile) => void | Promise<void>;
+  screencastAuthority?: {
+    signal: AbortSignal;
+    assertCurrent: () => void;
+    retainRequester: () => { signal: AbortSignal; isCurrent: () => boolean; release: () => void };
+  };
 };
 
-/** Response shape used by browser route handlers. */
 export type BrowserResponse = {
   status: (code: number) => BrowserResponse;
   json: (body: unknown) => void;
 };
 
-/** Async route handler signature shared by HTTP and in-process dispatch. */
 type BrowserRouteHandler = (req: BrowserRequest, res: BrowserResponse) => void | Promise<void>;
 
-/** Minimal registrar interface implemented by HTTP and test dispatchers. */
 export type BrowserRouteRegistrar = {
   get(path: string, handler: BrowserRouteHandler): void;
   post(path: string, handler: BrowserRouteHandler): void;

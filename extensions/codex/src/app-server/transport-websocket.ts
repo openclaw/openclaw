@@ -1,22 +1,34 @@
-/**
- * Adapts a remote Codex app-server WebSocket endpoint to the shared stdio-like
- * transport interface.
- */
+import { X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { Agent as HttpsAgent } from "node:https";
 import net from "node:net";
 import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { type ClientOptions, type RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import { checkServerIdentity } from "node:tls";
+import { type ClientOptions, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { resolveCodexAppServerUserHomeDir, type CodexAppServerStartOptions } from "./config.js";
 import type { CodexAppServerTransport } from "./transport.js";
+import { codexWebSocketDataToBuffer } from "./websocket-data.js";
 
 const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 10_000;
 const WEBSOCKET_PING_INTERVAL_MS = 20_000;
 const WEBSOCKET_PONG_TIMEOUT_MS = 20_000;
 const MAX_CONSECUTIVE_MISSED_WEBSOCKET_PONGS = 5;
 
-/** Opens a WebSocket app-server transport and maps newline-delimited frames to stdout/stdin. */
+export function isCodexWebSocketOpenFailure(error: unknown): boolean {
+  const seen = new Set<Error>();
+  let current = error;
+  while (current instanceof Error && !seen.has(current)) {
+    seen.add(current);
+    if ("code" in current && current.code === "CODEX_APP_SERVER_WEBSOCKET_OPEN_FAILED") {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
+}
+
 export function createWebSocketTransport(
   options: CodexAppServerStartOptions,
 ): CodexAppServerTransport {
@@ -34,12 +46,35 @@ export function createWebSocketTransport(
   };
   const websocketOptions: ClientOptions = {
     headers,
-    // Codex app-server closes Unix upgrade handshakes that offer compression.
     perMessageDeflate: false,
     ...(options.transport === "websocket"
       ? { handshakeTimeout: WEBSOCKET_HANDSHAKE_TIMEOUT_MS }
       : {}),
   };
+  if (options.tlsPeerCertificate !== undefined) {
+    const pem = options.tlsPeerCertificate.trim();
+    if (
+      options.transport !== "websocket" ||
+      new URL(options.url).protocol !== "wss:" ||
+      pem.length > 16384 ||
+      !/^-----BEGIN CERTIFICATE-----[\r\n]+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----$/u.test(pem)
+    ) {
+      throw new Error("tlsPeerCertificate requires a WSS endpoint and one PEM certificate");
+    }
+    const admitted = new X509Certificate(pem);
+    websocketOptions.agent = new HttpsAgent({
+      ca: pem,
+      keepAlive: false,
+      maxCachedSessions: 0,
+      allowPartialTrustChain: true,
+      rejectUnauthorized: true,
+      checkServerIdentity: (host, peer) =>
+        checkServerIdentity(host, peer) ??
+        (admitted.raw.equals(peer.raw)
+          ? undefined
+          : new Error("Codex app-server TLS peer changed")),
+    });
+  }
   const unixSocketPath = resolveCodexAppServerUnixSocketPath(options);
   const socket = unixSocketPath
     ? new WebSocket("ws://localhost/", {
@@ -50,6 +85,7 @@ export function createWebSocketTransport(
   const pendingFrames: string[] = [];
   const stdinDecoder = new StringDecoder("utf8");
   let pendingLine = "";
+  let opened = false;
   let killed = false;
   let exitCode: number | null = null;
   let pingTimeout: NodeJS.Timeout | undefined;
@@ -59,14 +95,10 @@ export function createWebSocketTransport(
   let heartbeatSequence = 0;
 
   const clearConnectionHealthTimers = () => {
-    if (pingTimeout) {
-      clearTimeout(pingTimeout);
-      pingTimeout = undefined;
-    }
-    if (pongTimeout) {
-      clearTimeout(pongTimeout);
-      pongTimeout = undefined;
-    }
+    clearTimeout(pingTimeout);
+    pingTimeout = undefined;
+    clearTimeout(pongTimeout);
+    pongTimeout = undefined;
     expectedPong = undefined;
   };
 
@@ -113,10 +145,8 @@ export function createWebSocketTransport(
 
   const recordConnectionActivity = () => {
     consecutiveMissedPongs = 0;
-    if (pongTimeout) {
-      clearTimeout(pongTimeout);
-      pongTimeout = undefined;
-    }
+    clearTimeout(pongTimeout);
+    pongTimeout = undefined;
     expectedPong = undefined;
     scheduleHeartbeatPing();
   };
@@ -133,9 +163,8 @@ export function createWebSocketTransport(
     pendingFrames.push(trimmed);
   };
 
-  // `initialize` can be written before the WebSocket open event fires. Buffer
-  // whole JSON-RPC frames so stdio and websocket transports share call timing.
   socket.once("open", () => {
+    opened = true;
     for (const frame of pendingFrames.splice(0)) {
       socket.send(frame);
     }
@@ -148,6 +177,23 @@ export function createWebSocketTransport(
   });
   socket.once("error", (error) => {
     clearConnectionHealthTimers();
+    const code = "code" in error ? error.code : undefined;
+    if (
+      options.transport === "websocket" &&
+      !opened &&
+      (code === "ECONNREFUSED" ||
+        code === "ECONNRESET" ||
+        code === "ETIMEDOUT" ||
+        error.message === "Opening handshake has timed out")
+    ) {
+      events.emit(
+        "error",
+        Object.assign(new Error(error.message, { cause: error }), {
+          code: "CODEX_APP_SERVER_WEBSOCKET_OPEN_FAILED",
+        }),
+      );
+      return;
+    }
     events.emit("error", error);
   });
   socket.once("close", (code, reason) => {
@@ -160,7 +206,7 @@ export function createWebSocketTransport(
     if (options.transport === "websocket") {
       recordConnectionActivity();
     }
-    const frame = websocketFrameToBuffer(data);
+    const frame = codexWebSocketDataToBuffer(data);
     const writable = stdout.write(frame);
     const delimited = frame.at(-1) === 10 || stdout.write(Buffer.from("\n"));
     if (!writable || !delimited) {
@@ -185,10 +231,7 @@ export function createWebSocketTransport(
       callback();
     },
     final(callback) {
-      pendingLine += stdinDecoder.end();
-      if (pendingLine) {
-        sendFrame(pendingLine);
-      }
+      sendFrame(pendingLine + stdinDecoder.end());
       pendingLine = "";
       callback();
     },
@@ -203,7 +246,6 @@ export function createWebSocketTransport(
   stdin.once("close", closeSocket);
 
   return {
-    // Codex uses tungstenite defaults: one uncompressed frame is limited to 16 MiB.
     maxFrameBytes: 16 * 1024 * 1024,
     stdin,
     stdout,
@@ -228,13 +270,11 @@ export function createWebSocketTransport(
   };
 }
 
-/** Opens the owner-scoped Codex control socket used by the WebSocket upgrade. */
 function connectCodexAppServerUnixSocket(socketPath: string): net.Socket {
   return net.createConnection(socketPath);
 }
 
-/** Resolves the canonical or explicitly configured Codex control socket. */
-function resolveCodexAppServerUnixSocketPath(
+export function resolveCodexAppServerUnixSocketPath(
   options: Pick<CodexAppServerStartOptions, "env" | "transport" | "url">,
 ): string | undefined {
   if (options.transport !== "unix") {
@@ -256,17 +296,4 @@ function resolveCodexAppServerUnixSocketPath(
       "app-server-control.sock",
     )
   );
-}
-
-function websocketFrameToBuffer(data: RawData): Buffer {
-  if (typeof data === "string") {
-    return Buffer.from(data);
-  }
-  if (Buffer.isBuffer(data)) {
-    return data;
-  }
-  if (Array.isArray(data)) {
-    return Buffer.concat(data);
-  }
-  return Buffer.from(data);
 }

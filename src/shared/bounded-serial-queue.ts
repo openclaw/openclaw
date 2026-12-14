@@ -1,3 +1,12 @@
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import { createDeferredCore } from "./deferred.js";
+import { runInDetachedAsyncContext } from "./detached-async-context.js";
+
+const asyncLocalStorage =
+  typeof process === "undefined"
+    ? undefined
+    : process.getBuiltinModule("node:async_hooks").AsyncLocalStorage;
+
 type BoundedSerialQueueAdmission<T> =
   | { accepted: true; completion: Promise<T> }
   | { accepted: false; reason: "capacity" | "overflow" | "sealed" };
@@ -10,12 +19,6 @@ type BoundedSerialQueueTask = {
   reject: (reason: unknown) => void;
 };
 
-/**
- * Single-worker FIFO with bounded waiting work.
- *
- * The active task is owned separately from the waiting budget. Overflow seals
- * admission but preserves the already accepted prefix for flush and close.
- */
 export class BoundedSerialQueue {
   private readonly pending: BoundedSerialQueueTask[] = [];
   private pendingWeight = 0;
@@ -72,16 +75,11 @@ export class BoundedSerialQueue {
       return { accepted: false, reason: "overflow" };
     }
 
-    let resolve!: (value: T | PromiseLike<T>) => void;
-    let reject!: (reason: unknown) => void;
-    const completion = new Promise<T>((accept, fail) => {
-      resolve = accept;
-      reject = fail;
-    });
+    const { promise: completion, resolve, reject } = createDeferredCore<T>();
     const task: BoundedSerialQueueTask = {
       sequence: ++this.acceptedSequence,
       weight,
-      run,
+      run: asyncLocalStorage ? asyncLocalStorage.bind(run) : run,
       resolve: (value) => resolve(value as T),
       reject,
     };
@@ -94,7 +92,7 @@ export class BoundedSerialQueue {
       this.pendingWeight += weight;
     } else {
       this.active = true;
-      this.startTask(task);
+      runInDetachedAsyncContext(() => void this.runTask(task));
     }
     return { accepted: true, completion };
   }
@@ -103,13 +101,6 @@ export class BoundedSerialQueue {
     this.sealed = true;
   }
 
-  /**
-   * Waits for the accepted prefix visible at call time.
-   *
-   * Later admissions do not extend this barrier, which keeps consult flushes
-   * finite while close can seal first to drain the entire accepted prefix.
-   * Success checks exclude later tasks that fail before this barrier resumes.
-   */
   flush(options: { requireSuccess?: boolean } = {}): Promise<void> {
     const prefix = this.settledPrefix;
     const sequence = this.acceptedSequence;
@@ -123,21 +114,20 @@ export class BoundedSerialQueue {
     });
   }
 
-  private startTask(task: BoundedSerialQueueTask): void {
-    void this.runTask(task);
-  }
-
   private async runTask(task: BoundedSerialQueueTask): Promise<void> {
     try {
       task.resolve(await task.run());
     } catch (error) {
-      this.firstFailure ??= { sequence: task.sequence, error };
+      if (!this.firstFailure) {
+        materializeErrorStack(error);
+        this.firstFailure = { sequence: task.sequence, error };
+      }
       task.reject(error);
     } finally {
       const next = this.pending.shift();
       if (next) {
         this.pendingWeight -= next.weight;
-        queueMicrotask(() => this.startTask(next));
+        queueMicrotask(() => void this.runTask(next));
       } else {
         this.active = false;
       }

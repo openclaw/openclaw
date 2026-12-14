@@ -1,37 +1,30 @@
-// Production seams plus synthetic-package filesystem regression.
-// Needs the repository-pinned @openclaw/fs-safe; no service or full CLI runtime.
-// Node >=24: node --experimental-vm-modules --test this-file.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
-import ts from "typescript";
+import { transformSync } from "esbuild";
+import { z } from "zod";
+import {
+  collectNestedErrorCandidates,
+  toErrorObject,
+} from "../../packages/normalization-core/src/error-coercion.ts";
+import { expectDefined } from "../../packages/normalization-core/src/expect.ts";
+import { MAX_TIMER_TIMEOUT_MS } from "../../packages/normalization-core/src/number-coercion.ts";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "../../packages/normalization-core/src/string-coerce.ts";
+import {
+  sliceUtf16Safe,
+  truncateUtf16Safe,
+} from "../../packages/normalization-core/src/utf16-slice.ts";
 import { createDiskSwap } from "./update-restart-swap-fixture.mjs";
 
-const sourceRoot = path.resolve(
-  process.env.RESTART_SOURCE_ROOT ??
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."),
-);
-// Load canonical source helpers without requiring a compiled workspace package.
-const normalizationRoot = process.env.RESTART_DEPENDENCY_ROOT ?? sourceRoot;
-const { z } = createRequire(path.join(normalizationRoot, "package.json"))("zod");
-const { normalizeOptionalString } = await import(
-  pathToFileURL(path.join(normalizationRoot, "packages/normalization-core/src/string-coerce.ts"))
-    .href
-);
-const { collectNestedErrorCandidates } = await import(
-  pathToFileURL(path.join(normalizationRoot, "packages/normalization-core/src/error-coercion.ts"))
-    .href
-);
-const { sliceUtf16Safe, truncateUtf16Safe } = await import(
-  pathToFileURL(path.join(normalizationRoot, "packages/normalization-core/src/utf16-slice.ts")).href
-);
-const main = process.env.RESTART_VARIANT !== "pr";
-const root = "/fixture/openclaw"; // Identifier only; never accessed.
+const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const root = "/fixture/openclaw";
 const result = () => ({
   status: "ok",
   mode: "npm",
@@ -84,6 +77,7 @@ async function fixture({
     },
   };
   const opts = { json: true, yes: true, run };
+  const reportingRow = { status: "running", origin: {}, verification: {}, steps: [] };
   const assertCurrent = () => run.executorFence.assertCurrent();
   const restartContext = {
     refreshGatewayServiceEnv: false,
@@ -115,8 +109,6 @@ async function fixture({
       verifiedCalls++;
     },
   };
-  // This transaction double observes the *real caller's* retirement authorization.
-  // It does not claim to exercise actual package deletion or a native restart.
   const transaction = packageTransaction ?? {
     backupRoot: "/fixture/previous-package",
     async complete(options, fence) {
@@ -151,6 +143,8 @@ async function fixture({
   const values = {
     theme: new Proxy({}, { get: () => (value) => value }),
     normalizeOptionalString,
+    normalizeLowercaseStringOrEmpty,
+    expectDefined,
     resolveServiceRefreshEnv: (env) => env,
     resolveGatewayServiceManagementBlockMessageForUpdate: () => undefined,
     isPackageManagerUpdateMode: (mode) => ["npm", "pnpm", "bun"].includes(mode),
@@ -168,19 +162,29 @@ async function fixture({
     DEFINITION_DENIAL: /fixture-definition-denial/,
     resolveGatewayService: () => service,
     getUpdateRun: () => undefined,
-    recordUpdateRunPhase: (_id, phase) => phases.push(phase),
+    getUpdateRunAsync: async () => undefined,
+    isContainerEnvironment: () => false,
+    resolveStateDir: () => "/fixture/state",
+    mutateRun: (runId, update, options) => {
+      assert.equal(runId, run.runId);
+      assert.equal(options.env, run.env);
+      update(reportingRow);
+      return reportingRow;
+    },
+    recordUpdateRunPhaseAsync: async (_id, phase) => phases.push(phase),
     recordUpdateRunVerification: (_id, record) => records.push(record),
     recordUpdateRunDiagnostics: (_id, readResult) => {
       const observed = readResult();
       return { verification: { ...observed.verification, recovery: observed.recovery } };
     },
     recordUpdateRunStep: () => {},
-    async runUpdatedInstallGatewayCommand(activation, command, preserve) {
+    readOwedUpdateSteps: () => [],
+    async runUpdatedInstallGatewayCommand(activation, command) {
       commandCalls++;
       events.push("command:" + command);
       assert.equal(command, "restart");
-      assert.equal(preserve, main ? undefined : true);
       activation.assertCurrent?.();
+      activation.onGatewayStartAttempted?.();
       if (commandFailure) {
         throw commandFailure;
       }
@@ -200,17 +204,18 @@ async function fixture({
       }
       if (error) {
         throw error;
-      } // The rejection reaches the real outer catch, not child stdout.
+      }
       if (verification.ok) {
         params.onVerified?.(Date.now());
       }
       return verification;
     },
     withOwnedManagedUpdateEnv: async (_env, action) => action(),
+    withUpdateStateReleasedAcrossRestart: async (_run, restart) => restart(),
+    acquireWithWait: ({ acquire }) => acquire(),
     readConfigFileSnapshot: async () => ({}),
     prepareUpdateRestart: async () => restartContext,
     convergeUpdatePlugins: async (params) => ({ resultWithPostUpdate: params.result }),
-    maybeResumeWindowsTaskAutoStartAfterPackageUpdate: async () => {},
     createWindowsTaskAutoStartGuard: () => ({}),
     rollbackFailedUpdate: async (params) => {
       events.push("rollback-unverified");
@@ -218,6 +223,12 @@ async function fixture({
     },
     resolveUpdateResultNextAction: () => "Retain recovery material until health is verified.",
     completeUpdateCommandRun: (value) => value,
+    automaticallyCleanUpdateRecovery: async () => undefined,
+    commitVerifiedUpdatePluginCohort: async () => {},
+    assertUpdatePluginCohortReportingContinuation: () => {},
+    assertUpdatePluginCohortReportingAdmission: async () => {},
+    failedUpdateCanCleanUp: () => false,
+    prepareResult: async (value) => () => printed.push(value),
     printResult: (value) => printed.push(value),
     writeControlPlaneUpdateRestartSentinel: async () => {},
     markControlPlaneUpdateRestartSentinelFailure: async () => {},
@@ -230,68 +241,132 @@ async function fixture({
     normalizeControlPlaneUpdateResult: (value) => value,
     isUpdateGatewayReadinessPending: (value) => value.reason === "gateway-readiness-pending",
     collectNestedErrorCandidates,
+    toErrorObject,
+    MAX_TIMER_TIMEOUT_MS,
     sliceUtf16Safe,
     truncateUtf16Safe,
     withCommandProcessScope: async (action) => action(),
+    getCliPluginInvocationResources: () => undefined,
     readPackageVersion: async (packageRoot) => {
       assert.equal(packageRoot, installRoot);
       return "2026.9.4";
     },
     readBuiltGatewayBuildId: async () => undefined,
     readActiveGatewayLockPort: async () => 19305,
-    createUpdateFailureFact: (fact) => fact,
     resolveOpenClawStateSqlitePath: () => "/fixture/state.sqlite",
     assertUpdateRecoveryAdmission: async () => {},
     readGatewayOwnerLease: async () => undefined,
   };
   const context = vm.createContext({
-    process: { env: {}, stdin: { isTTY: false }, platform: "linux" },
+    process: { env: {}, stdin: { isTTY: false }, platform: "linux", execPath: process.execPath },
     Date,
     Error,
     AggregateError,
+    AbortController,
+    performance,
+    setTimeout,
+    clearTimeout,
     console,
   });
   const realNames = [
     "update-command-service",
     "update-command-post-update",
+    "update-command-mutable-signals",
+    "update-command-execution-guards",
     "update-command-result",
+    "../../infra/acquire-with-wait",
+    "../../infra/update-failure-result",
+    "../../infra/package-update-refusal",
+    "../../infra/update-failure-public-codes",
+    "../../infra/update-run-step-key",
+    "../../infra/update-preflight-details",
+    "../../infra/update-recovery",
+    "../daemon-cli/restart-health.types",
+    "../../daemon/service-inspection-error",
+    "../../plugins/clawhub-error-codes",
+    "../../plugins/install-types",
+    "../../logging/diagnostic-support-redaction",
+    "../../logging/diagnostic-support-causes",
+    "../../infra/sqlite-snapshot-diagnostics",
+    "../../logging/diagnostic-support-key-check",
+    "../../logging/redact",
+    "../../logging/redact-linear-matchers",
+    "../../logging/redact-pairing",
+    "../../logging/redact-pem",
+    "../../pairing/join-code",
+    "../../security/config-regex",
+    "../../security/safe-regex",
+    "../../infra/map-size",
+    "../../../packages/acp-core/src/structured-auth-redaction",
+    "../../logging/redact-patterns",
+    "../../logging/redact-pattern-runtime",
     "../../infra/update-run-step",
-    ...(main
-      ? [
-          "update-command-verification",
-          "update-command-terminal",
-          "update-command-terminal-publication",
-          "update-command-post-update-maintenance",
-          // Recovery and reporting stay real; only their I/O uses finite fixture facts.
-          "update-command-failure-recovery",
-          "update-command-plugins-internals",
-          "../../process/exec-result",
-          "../../shared/update-outcome",
-          "../../infra/update-run-report",
-          "../../infra/update-run-record",
-          "../../infra/update-run-limits",
-          "../../infra/update-doctor-config",
-          "../../infra/update-failure-facts-format",
-          "../../../packages/gateway-protocol/src/update-run-vocabulary",
-        ]
-      : ["update-restart-module-error"]),
+    "update-command-verification",
+    "update-command-terminal",
+    "update-command-admission-report",
+    "update-command-terminal-publication",
+    "../daemon-cli/restart-health-deadline",
+    "../../../packages/retry/src/index",
+    "../daemon-cli/restart-health-probe",
+    "../../utils/absolute-deadline",
+    "update-command-post-update-maintenance",
+    "update-command-owed",
+    "../../infra/update-run-owed-step",
+    "../../infra/update-candidate-predecessor-stop",
+    "update-command-failure-recovery",
+    "update-command-service-recovery",
+    "update-command-plugins-internals",
+    "../../process/exec-result",
+    "../../shared/null-writer",
+    "../../shared/state-lease-loss",
+    "../../shared/state-lease-loss-format",
+    "../../shared/update-outcome",
+    "../../state/openclaw-state-lease-error",
+    "../../infra/update-run-notice",
+    "../quote-cli-arg",
+    "../../infra/update-run-record",
+    "../../infra/update-run-limits",
+    "../../../packages/terminal-core/src/ansi-sequences",
+    "../../../packages/terminal-core/src/ansi-strip",
+    "../../logging/redact-performance",
+    "../../logging/redact-prefilter",
+    "../../logging/redact-bounded",
+    "../../../packages/net-policy/src/redact-sensitive-url",
+    "../../logging/redact-mask",
+    "../../logging/redact-edit-composition",
+    "../../logging/redact-json",
+    "../../logging/redact-json-tokens",
+    "../../logging/secret-redaction-registry",
+    "../../shared/global-singleton",
+    "../../shared/regexp",
+    "../../infra/acquire-with-wait",
+    "../../infra/update-doctor-result",
+    "../../infra/update-doctor-scan-receipts",
+    "../../infra/update-doctor-config-schema",
+    "../../infra/update-doctor-lint-schema",
+    "../../infra/update-run-schema",
+    "../../infra/update-recovery-receipt-schema",
+    "../../infra/update-run-driver-schema",
+    "../../infra/update-snapshot-capacity-schema",
+    "../../infra/update-failure-facts",
+    "../../infra/update-doctor-config",
+    "../../infra/update-failure-facts-format",
+    "../../../packages/gateway-protocol/src/update-run-vocabulary",
   ];
   const modules = new Map(),
     requests = new Map();
-  // Evaluate complete production files. Only TypeScript syntax is transformed;
-  // no function extraction, production-body rewrites, or replacement outcome logic.
   for (const name of realNames) {
     const filename = path.join(sourceRoot, "src/cli/update-cli", name + ".ts");
-    const code = ts.transpileModule(await fs.readFile(filename, "utf8"), {
-      fileName: filename,
-      compilerOptions: {
-        target: ts.ScriptTarget.ESNext,
-        module: ts.ModuleKind.ESNext,
-        verbatimModuleSyntax: true,
-      },
-    }).outputText;
+    const code = transformSync(await fs.readFile(filename, "utf8"), {
+      sourcefile: filename,
+      loader: "ts",
+      target: "esnext",
+      format: "esm",
+      tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
+    }).code;
     const mod = new vm.SourceTextModule(code, { context, identifier: filename });
     modules.set(path.basename(name) + ".js", mod);
+    modules.set(path.basename(name), mod);
     const imports = new Map();
     for (const match of code.matchAll(
       /(?:import|export)\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']/gs,
@@ -302,7 +377,6 @@ async function fixture({
         .filter(Boolean);
       imports.set(match[2], [...new Set([...(imports.get(match[2]) ?? []), ...names])]);
     }
-    // The historical classifier uses builtin path/url imports only.
     for (const match of code.matchAll(/import\s+(\w+)\s+from\s*["']([^"']+)["']/g)) {
       imports.set(match[2], ["default"]);
     }
@@ -353,16 +427,13 @@ async function fixture({
     path.basename(specifier) === "update-command-verification.js"
       ? stubs.get(specifier)
       : (modules.get(path.basename(specifier)) ?? stubs.get(specifier));
-  if (main) {
-    // The recorder moved out of the restart owner; keep its real ledger writes
-    // while injecting only the Gateway verification seam.
-    const verificationOwner = modules.get("update-command-verification.js");
-    await verificationOwner.link(link);
-    await verificationOwner.evaluate();
-    values.recordFailedUpdateGatewayState =
-      verificationOwner.namespace.recordFailedUpdateGatewayState;
-    values.readFailedUpdateGatewayState = verificationOwner.namespace.readFailedUpdateGatewayState;
-  }
+  const verificationOwner = modules.get("update-command-verification.js");
+  await verificationOwner.link(link);
+  await verificationOwner.evaluate();
+  values.recordFailedUpdateGatewayState =
+    verificationOwner.namespace.recordFailedUpdateGatewayState;
+  values.readFailedUpdateGatewayState = verificationOwner.namespace.readFailedUpdateGatewayState;
+  values.releaseLaunchedState = verificationOwner.namespace.releaseLaunchedState;
   const entry = modules.get("update-command-post-update.js");
   await entry.link(link);
   await entry.evaluate();
@@ -442,20 +513,26 @@ for (const [name, makeError] of thrownCases) {
   void test(`production finishUpdate: ${name} retains transaction backup`, async () => {
     const f = await fixture({ error: makeError() });
     await assert.rejects(f.finish(), (error) => {
-      assert.ok(error instanceof f.failureClass);
+      assert.ok(error instanceof f.failureClass, error.stack);
       assert.equal(error.result.status, "error");
       assert.equal(error.result.recovery.serviceRestartSafe, false);
       assert.equal(error.result.reason, "restart-unhealthy");
+      assert.ok(
+        error.result.steps.some((step) =>
+          step.failureFacts?.some(
+            (fact) => fact.check === "gateway-recovery" && fact.code === "gateway-probe-failed",
+          ),
+        ),
+        JSON.stringify(error.result.steps),
+      );
       return true;
     });
-    assert.equal(f.counts().verifyCalls, main ? 2 : 1);
+    assert.equal(f.counts().verifyCalls, 2);
     assert.equal(f.counts().commandCalls, 1);
     assert.deepEqual(f.completion, [false]);
     assert.equal(f.printed.at(-1).status, "error");
     assert.ok(f.events.includes("rollback-unverified"));
-    if (main) {
-      assert.ok(f.events.indexOf("complete:false") < f.events.indexOf("recovery-verification"));
-    }
+    assert.ok(f.events.indexOf("complete:false") < f.events.indexOf("recovery-verification"));
     assert.deepEqual(f.unexpected, []);
   });
 }
@@ -482,77 +559,65 @@ void test("accepted restart without healthy successor cannot authorize retiremen
     (error) => error instanceof f.failureClass && error.result.reason === "successor-not-healthy",
   );
   assert.deepEqual(f.completion, [false]);
-  assert.equal(f.counts().verifyCalls, main ? 2 : 1);
+  assert.equal(f.counts().verifyCalls, 2);
   assert.deepEqual(f.unexpected, []);
 });
-if (main) {
-  for (const mutateExecutor of ["verification", "native-state"]) {
-    void test(`current-main cannot publish after executor replacement during ${mutateExecutor}`, async () => {
-      const f = await fixture({ error: thrownCases[0][1](), mutateExecutor });
-      await assert.rejects(f.direct(), /lost its original update executor/);
-      assert.equal(f.counts().verifyCalls, 1);
-      assert.deepEqual(f.records, []);
-      assert.deepEqual(f.unexpected, []);
-    });
-  }
-  void test("current-main readiness pending remains distinct from verified success", async () => {
-    const f = await fixture({
-      verification: { ok: false, stopReason: "gateway-readiness-pending" },
-    });
-    assert.equal(await f.direct(), "readiness-pending");
-    assert.equal(f.counts().verifiedCalls, 0);
-    assert.deepEqual(f.unexpected, []);
-  });
-  void test("current-main health error observes successor without a second restart", async () => {
-    const f = await fixture({
-      commandError: new GatewayRestartHealthError("not ready at child exit"),
-    });
-    assert.equal(await f.direct(), "ok");
-    assert.equal(f.counts().commandCalls, 1);
+for (const mutateExecutor of ["verification", "native-state"]) {
+  void test(`current-main cannot publish after executor replacement during ${mutateExecutor}`, async () => {
+    const f = await fixture({ error: thrownCases[0][1](), mutateExecutor });
+    await assert.rejects(f.direct(), /lost its original update executor/);
     assert.equal(f.counts().verifyCalls, 1);
-    assert.equal(f.counts().verifiedCalls, 1);
+    assert.deepEqual(f.records, []);
     assert.deepEqual(f.unexpected, []);
   });
 }
-
-if (main) {
-  void test("current-main still-starting keeps the restart unverified and records the reason", async () => {
-    const f = await fixture({ verification: { ok: false, stopReason: "still-starting" } });
-    const update = result();
-    assert.equal(await f.direct({ result: update }), "readiness-pending");
-    assert.equal(update.reason, "still-starting");
-    assert.equal(f.counts().verifiedCalls, 0);
-    assert.deepEqual(f.unexpected, []);
+void test("current-main readiness pending remains distinct from verified success", async () => {
+  const f = await fixture({
+    verification: { ok: false, stopReason: "gateway-readiness-pending" },
   });
-}
+  assert.equal(await f.direct(), "readiness-pending");
+  assert.equal(f.counts().verifiedCalls, 0);
+  assert.deepEqual(f.unexpected, []);
+});
+void test("current-main health error observes successor without a second restart", async () => {
+  const f = await fixture({
+    commandError: new GatewayRestartHealthError("not ready at child exit"),
+  });
+  assert.equal(await f.direct(), "ok");
+  assert.equal(f.counts().commandCalls, 1);
+  assert.equal(f.counts().verifyCalls, 1);
+  assert.equal(f.counts().verifiedCalls, 1);
+  assert.deepEqual(f.unexpected, []);
+});
 
-// Synthetic tiny package bytes, real production transaction/filesystem owners.
-// This is not authenticated Gateway health or published-driver artifact proof.
-for (const failure of ["ERR_MODULE_NOT_FOUND", "ENOENT", "verified-result-control"]) {
+void test("current-main still-starting keeps the restart unverified and records the reason", async () => {
+  const f = await fixture({ verification: { ok: false, stopReason: "still-starting" } });
+  const update = result();
+  assert.equal(await f.direct({ result: update }), "readiness-pending");
+  assert.equal(update.reason, "still-starting");
+  assert.equal(f.counts().verifiedCalls, 0);
+  assert.deepEqual(f.unexpected, []);
+});
+
+for (const failure of ["missing-module", "ENOENT", "verified-result-control"]) {
   void test(`filesystem swap: ${failure} cannot retire an unverified backup`, async (t) => {
     const base = await fs.mkdtemp(path.join(os.tmpdir(), "restart-142102-"));
     t.after(() => fs.rm(base, { recursive: true, force: true }));
-    const disk = await createDiskSwap(
-      process.env.RESTART_TRANSACTION_SOURCE_ROOT ?? sourceRoot,
-      base,
-    );
+    const disk = await createDiskSwap(sourceRoot, base);
     let observed;
     const f = await fixture({
       installRoot: disk.root,
-      // Historical callers predate the explicit executor callback. Adapt only
-      // that signature; the real transaction still owns retirement decisions.
-      packageTransaction: main
-        ? disk.transaction
-        : {
-            ...disk.transaction,
-            complete: (options) => disk.transaction.complete(options, () => {}),
-          },
+      packageTransaction: disk.transaction,
       verifyOnDisk: async () => {
-        if (failure === "ERR_MODULE_NOT_FOUND") {
+        if (failure === "missing-module") {
           try {
             await disk.oldEntry.late();
           } catch (error) {
-            observed = error.code;
+            assert.ok(error instanceof Error);
+            assert.match(error.message, /^(?:Cannot find module|ENOENT reading) /);
+            const missingChunk = path.join(await fs.realpath(disk.root), "dist/old-142102.mjs");
+            assert.ok(error.message.includes(missingChunk));
+            observed = failure;
             throw error;
           }
           assert.fail("old hashed chunk unexpectedly survived the swap");

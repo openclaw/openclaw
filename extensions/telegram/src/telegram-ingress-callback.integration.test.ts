@@ -1,37 +1,36 @@
-// Real grammY command handling and SQLite ingress, with a loopback Telegram API.
-import { once } from "node:events";
-import fs from "node:fs/promises";
-import { createServer, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
-import os from "node:os";
+import type { ServerResponse } from "node:http";
 import path from "node:path";
 import type { Message } from "grammy/types";
-import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { closeOpenClawStateDatabaseForTest } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { OpenAsyncKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-  createPluginStateKeyedStoreForTests,
-  resetPluginStateStoreForTests,
-} from "openclaw/plugin-sdk/plugin-state-test-runtime";
+  clearPluginInteractiveHandlers,
+  registerPluginInteractiveHandler,
+} from "openclaw/plugin-sdk/plugin-runtime";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
-import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { expect, it, vi } from "vitest";
-import { defaultTelegramBotDeps } from "./bot-deps.js";
 import {
-  enqueueTelegramMenuSync,
-  resolveTelegramMenuRemoteOwner,
-} from "./bot-native-command-menu-state.js";
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import {
+  closeOpenClawStateDatabaseAsync,
+  useSessionStoreTempDirs,
+} from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { captureEnv } from "openclaw/plugin-sdk/test-env";
+import { afterAll, expect, it, vi } from "vitest";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { createTelegramBot } from "./bot.js";
-import { runTelegramChannelInboundEventWithHarness } from "./bot.test-helpers.js";
-import * as callbackQueryAnswerState from "./callback-query-answer-state.js";
-import { setTelegramRuntime } from "./runtime.js";
+import { runTelegramChannelInboundEventWithHarness as runInbound } from "./bot.test-helpers.js";
+import * as callbackAnswers from "./callback-query-answer-state.js";
+import type { TelegramInteractiveHandlerContext } from "./interactive-dispatch.js";
+import { installTelegramIngressQueueRuntime } from "./runtime-state.test-support.js";
 import {
   clearTelegramRuntimeForTest,
   resetTelegramAccountThrottlersForTest,
 } from "./runtime.test-support.js";
+import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import { createTelegramTransportIngressMonitor } from "./telegram-ingress-drain-factory.js";
 import { openTelegramIngressQueue } from "./telegram-ingress-spool.js";
 
@@ -41,43 +40,333 @@ const downstream = vi.hoisted(() =>
     counts: { block: 0, final: 0, tool: 0 },
   })),
 );
+const sessionDirs = useSessionStoreTempDirs(afterAll, "telegram-native-admission-");
+const menuSyncs = vi.hoisted(() => new Set<Promise<void>>());
+const fixture = useTelegramHttpFixture();
+
+vi.mock("./bot-native-command-menu.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./bot-native-command-menu.js")>();
+  return {
+    ...actual,
+    syncTelegramMenuCommands: (params: Parameters<typeof actual.syncTelegramMenuCommands>[0]) => {
+      const pending = actual.syncTelegramMenuCommands(params);
+      menuSyncs.add(pending);
+      return pending;
+    },
+  };
+});
+vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/conversation-runtime")>()),
+  readChannelAllowFromStore: vi.fn(async () => []),
+}));
 
 vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>();
   return {
     ...actual,
-    runChannelInboundEvent: async (params: Parameters<typeof actual.runChannelInboundEvent>[0]) =>
-      await runTelegramChannelInboundEventWithHarness(
-        actual,
-        params,
-        async (dispatchParams) => await downstream(dispatchParams.ctx),
-      ),
+    runChannelInboundEvent: (params: Parameters<typeof actual.runChannelInboundEvent>[0]) =>
+      runInbound(actual, params, ({ ctx }) => downstream(ctx)),
   };
 });
+
+const longCallbackText = `${"a".repeat(3997)}🦊 ${"b".repeat(3998)}\n\n${"c".repeat(1000)}`;
+const longCallbackChunks = [`${"a".repeat(3997)}🦊`, "b".repeat(3998), "c".repeat(1000)];
+
+it.each(
+  (["reply", "editMessage"] as const).flatMap((operation) =>
+    [
+      { rejectSend: undefined, rejectCode: 503 },
+      { rejectSend: 1, rejectCode: 503 },
+      { rejectSend: 2, rejectCode: 503 },
+      { rejectSend: 1, rejectCode: 403 },
+      { rejectSend: 2, rejectCode: 403 },
+    ]
+      .map(({ rejectSend, rejectCode }) => ({
+        operation,
+        rejectSend,
+        rejectCode,
+        name: "long text",
+        text: longCallbackText,
+        expectedChunks: longCallbackChunks,
+        empty: false,
+        inPlace: false,
+      }))
+      .concat(
+        [true, false].map((leading) => ({
+          operation,
+          rejectSend: undefined,
+          rejectCode: 503,
+          name: leading ? "leading blank chunk" : "trailing blank chunk",
+          text: leading
+            ? `${" ".repeat(4096)}${"A".repeat(100)}`
+            : `${"A".repeat(100)}${" ".repeat(4096)}`,
+          expectedChunks: ["A".repeat(100)],
+          empty: false,
+          inPlace: operation === "editMessage",
+        })),
+        {
+          operation,
+          rejectSend: undefined,
+          rejectCode: 503,
+          name: "blank text",
+          text: " \n".repeat(3000),
+          expectedChunks: [],
+          empty: true,
+          inPlace: false,
+        },
+      ),
+  ),
+)(
+  "settles callback $operation with $name and next same-chat message (rejected send=$rejectSend, code=$rejectCode)",
+  async ({ operation, rejectSend, rejectCode, text, expectedChunks, empty, inPlace }) => {
+    downstream.mockClear();
+    const stateDir = sessionDirs.make();
+    const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+    resetPluginStateStoreForTests({ closeDatabase: false });
+    resetTelegramAccountThrottlersForTest();
+    installTelegramIngressQueueRuntime(() => stateDir);
+    clearPluginInteractiveHandlers();
+    const handlerFinished = Promise.withResolvers<void>();
+    const buttons = [[{ text: "Continue", callback_data: "oversized:continue" }]];
+    registerPluginInteractiveHandler("oversized", {
+      channel: "telegram",
+      namespace: "oversized",
+      handler: async (context) => {
+        const { respond } = context as TelegramInteractiveHandlerContext;
+        await respond[operation]({ text, buttons });
+        handlerFinished.resolve();
+        return { handled: true };
+      },
+    });
+    let sendAttempts = 0;
+    const rejectionDescription =
+      rejectCode === 403 ? "Forbidden: bot was blocked by the user" : "Service Unavailable";
+    fixture.handleRequest = (method, fields, response) => {
+      if (method === "sendMessage" && ++sendAttempts === rejectSend) {
+        response.writeHead(rejectCode);
+        response.end(
+          JSON.stringify({ ok: false, error_code: rejectCode, description: rejectionDescription }),
+        );
+        return true;
+      }
+      if (
+        (method === "sendMessage" || method === "editMessageText") &&
+        !String(fields.text).trim()
+      ) {
+        response.writeHead(400);
+        response.end(
+          JSON.stringify({
+            ok: false,
+            error_code: 400,
+            description: "Bad Request: message text is empty",
+          }),
+        );
+        return true;
+      }
+      if (
+        (method === "sendMessage" || method === "editMessageText") &&
+        String(fields.text).trim().length > 4096
+      ) {
+        response.writeHead(400);
+        response.end(
+          JSON.stringify({
+            ok: false,
+            error_code: 400,
+            description: "Bad Request: message is too long",
+          }),
+        );
+        return true;
+      }
+      return false;
+    };
+    let monitor: ReturnType<typeof createTelegramTransportIngressMonitor> | undefined;
+    const runtimeErrors: unknown[] = [];
+    try {
+      const cfg: OpenClawConfig = {
+        commands: { native: false, nativeSkills: false },
+        channels: {
+          telegram: {
+            apiRoot: fixture.cfg.channels.telegram.apiRoot,
+            dmPolicy: "open",
+            allowFrom: ["*"],
+          },
+        },
+        session: { store: path.join(stateDir, "sessions.json") },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const bot = await createTelegramBot({
+        buildContext: buildChannelInboundEventContext,
+        token: "123456:loopback-token",
+        botInfo: telegramBotInfoForTest,
+        config: cfg,
+        telegramTransport: { fetch, sourceFetch: fetch, close: async () => {} },
+        runtime: { ...fixture.runtime, error: (error) => runtimeErrors.push(error) },
+      });
+      await Promise.all(menuSyncs);
+      const makeMonitor = () =>
+        createTelegramTransportIngressMonitor({
+          stateDir,
+          bot,
+          accountId: "default",
+          botInfo: telegramBotInfoForTest,
+          pollIntervalMs: 10,
+          onError: (error) => runtimeErrors.push(error),
+        });
+      monitor = makeMonitor();
+      const chat = { id: 111, type: "private", first_name: "Ada" } as const;
+      const actor = { id: 111, is_bot: false, first_name: "Ada" };
+      const message = { message_id: 80, date: 1_736_380_800, chat, from: actor, text: "Choose" };
+      const callback = {
+        update_id: 1,
+        callback_query: {
+          id: "oversized-callback",
+          chat_instance: "oversized-chat",
+          from: actor,
+          message,
+          data: "oversized:choice",
+        },
+      };
+      monitor.start();
+      await monitor.admit(callback);
+      await monitor.admit({
+        update_id: 2,
+        message: { ...message, message_id: 81, text: "Next message" },
+      });
+      await monitor.waitForIdle();
+      await monitor.waitForDeferredClaims();
+      const queue = openTelegramIngressQueue({ stateDir });
+      if (rejectSend === 1 && rejectCode === 503) {
+        expect(downstream).not.toHaveBeenCalled();
+        expect(await queue.listPending({ limit: "all" })).toMatchObject([
+          { attempts: 1 },
+          { attempts: 0 },
+        ]);
+        expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
+        // Wait for the real ingress backoff and account throttle to deliver the retry.
+        await handlerFinished.promise;
+        await monitor.waitForIdle();
+        await monitor.waitForDeferredClaims();
+      }
+      if (rejectSend === 2 || empty || (rejectSend === 1 && rejectCode === 403)) {
+        expect(downstream).toHaveBeenCalledOnce();
+        const acceptedIndex = fixture.requests.findIndex(({ method }) => method === "sendMessage");
+        expect(await queue.listFailed?.({ limit: "all" })).toEqual([
+          expect.objectContaining({
+            reason: empty
+              ? "callback-message-rejected"
+              : rejectSend === 1
+                ? "recipient-unreachable"
+                : "callback-partial-delivery",
+            message: expect.stringContaining(
+              empty
+                ? "has no visible text"
+                : rejectSend === 1
+                  ? rejectionDescription
+                  : `confirmed message IDs: ${acceptedIndex + 1};`,
+            ),
+          }),
+        ]);
+        expect((await queue.listFailed?.({ limit: "all" }))?.[0]?.message).toContain(
+          empty ? "has no visible text" : rejectionDescription,
+        );
+        expect(await queue.listPending({ limit: "all" })).toEqual([]);
+        expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(
+          empty ? 0 : rejectSend === 1 ? 1 : 2,
+        );
+        expect(fixture.requests.some(({ method }) => method === "deleteMessage")).toBe(false);
+        if (empty) {
+          expect(fixture.requests.some(({ method }) => method === "editMessageText")).toBe(false);
+        }
+        await monitor.stop();
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+        monitor = makeMonitor();
+        monitor.start();
+        expect(await monitor.admit(callback)).toMatchObject({
+          kind: "durable",
+          queueResult: { kind: "failed" },
+        });
+        await monitor.admit({
+          update_id: 3,
+          message: { ...message, message_id: 82, text: "After restart" },
+        });
+        await monitor.waitForIdle();
+        await monitor.waitForDeferredClaims();
+        expect(downstream).toHaveBeenCalledTimes(2);
+        expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(
+          empty ? 0 : rejectSend === 1 ? 1 : 2,
+        );
+        return;
+      }
+      if (rejectSend === undefined) {
+        expect(runtimeErrors).toEqual([]);
+      }
+      expect(downstream).toHaveBeenCalledOnce();
+      const attempts = fixture.requests.filter(({ method }) => method === "sendMessage");
+      const sends = rejectSend === 1 ? attempts.slice(1) : attempts;
+      if (inPlace) {
+        expect(sends).toEqual([]);
+        expect(fixture.requests.filter(({ method }) => method === "editMessageText")).toMatchObject(
+          [{ fields: { chat_id: chat.id, message_id: message.message_id, text } }],
+        );
+        expect(fixture.requests.some(({ method }) => method === "deleteMessage")).toBe(false);
+      } else {
+        expect(sends.map(({ fields }) => fields.text)).toEqual(expectedChunks);
+        expect(sends.every(({ fields }) => String(fields.text).length <= 4096)).toBe(true);
+        expect(sends.slice(0, -1).every(({ fields }) => fields.reply_markup === undefined)).toBe(
+          true,
+        );
+        expect(sends.at(-1)?.fields.reply_markup).toEqual({ inline_keyboard: buttons });
+      }
+      if (operation === "editMessage" && !inPlace) {
+        const deletionIndex = fixture.requests.findIndex(
+          ({ method, fields }) =>
+            method === "deleteMessage" &&
+            fields.chat_id === chat.id &&
+            fields.message_id === message.message_id,
+        );
+        expect(deletionIndex).toBeGreaterThan(
+          fixture.requests.findLastIndex(({ method }) => method === "sendMessage"),
+        );
+      }
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+      expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
+      await monitor.admit(callback);
+      await monitor.waitForIdle();
+      expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toEqual(attempts);
+      expect(downstream).toHaveBeenCalledOnce();
+    } finally {
+      await monitor?.stop();
+      await Promise.all(menuSyncs);
+      menuSyncs.clear();
+      clearPluginInteractiveHandlers();
+      clearRuntimeConfigSnapshot();
+      clearTelegramRuntimeForTest();
+      resetTelegramAccountThrottlersForTest();
+      resetPluginStateStoreForTests({ closeDatabase: false });
+      env.restore();
+    }
+  },
+);
 
 it.each(["none", "middleware", "handler"] as const)(
   "answers a callback during a native menu request with %s ACK recovery",
   async (recovery) => {
     downstream.mockClear();
-    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "telegram-native-admission-"));
-    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
+    const stateDir = sessionDirs.make();
+    const env = captureEnv(["OPENCLAW_STATE_DIR"]);
     process.env.OPENCLAW_STATE_DIR = stateDir;
     resetPluginStateStoreForTests({ closeDatabase: false });
     resetTelegramAccountThrottlersForTest();
-    setTelegramRuntime(
-      createPluginRuntimeMock({
-        state: {
-          openChannelIngressQueue: (
-            options?: Omit<Parameters<typeof createChannelIngressQueueForTests>[0], "channelId">,
-          ) => createChannelIngressQueueForTests({ ...options, channelId: "telegram" }),
-          openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) =>
-            createPluginStateKeyedStoreForTests<T>("telegram", options),
-        },
-      }),
-    );
+    installTelegramIngressQueueRuntime(() => stateDir);
 
-    const requests: Array<{ method: string; payload: Record<string, unknown> }> = [];
+    const waitFor = (assertion: () => void) => vi.waitFor(assertion, { interval: 10 });
+    const callbackRequests = () =>
+      fixture.requests.filter(({ method }) => method === "answerCallbackQuery");
     const runtimeErrors: unknown[] = [];
+    const actor = { id: 111, is_bot: false, first_name: "Ada" };
+    const chat = { id: 111, type: "private", first_name: "Ada" } as const;
     let menu: Message.TextMessage | undefined;
     let heldMenuResponse: ServerResponse | undefined;
     const heldAnswerResponses: ServerResponse[] = [];
@@ -86,100 +375,90 @@ it.each(["none", "middleware", "handler"] as const)(
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ ok: true, result }));
     };
-    const server = createServer((request, response) => {
-      void (async () => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of request) {
-          chunks.push(Buffer.from(chunk));
-        }
-        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
-          string,
-          unknown
-        >;
-        const method = request.url?.split("/").at(-1) ?? "";
-        requests.push({ method, payload });
-        if (method === "answerCallbackQuery" && !releaseAnswers) {
-          const answerCount = requests.filter((entry) => entry.method === method).length;
-          if (recovery === "middleware" && answerCount === 1) {
-            response.writeHead(503, { "content-type": "application/json" });
-            response.end(
-              JSON.stringify({ ok: false, error_code: 503, description: "ACK unavailable" }),
-            );
-          } else {
-            heldAnswerResponses.push(response);
-          }
-          return;
-        }
-        if (method === "sendMessage" && payload.reply_markup) {
-          menu = {
-            message_id: 80,
-            date: 1_736_380_800,
-            chat: { id: 111, type: "private", first_name: "Ada" },
-            from: telegramBotInfoForTest,
-            text: String(payload.text),
-            reply_markup: payload.reply_markup as Message.TextMessage["reply_markup"],
-          };
-          heldMenuResponse = response;
-          return;
-        }
+    const failAnswer = (response: ServerResponse) => {
+      response.writeHead(503, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ok: false, error_code: 503, description: "ACK unavailable" }));
+    };
+    const releaseHeldAnswers = () => {
+      releaseAnswers = true;
+      for (const response of heldAnswerResponses.splice(0)) {
         sendResult(response, true);
-      })().catch((error: unknown) =>
-        response.destroy(error instanceof Error ? error : new Error(String(error))),
-      );
-    });
+      }
+    };
+    fixture.handleRequest = (method, payload, response) => {
+      if (method === "answerCallbackQuery" && !releaseAnswers) {
+        const answerCount = callbackRequests().length;
+        if (recovery === "middleware" && answerCount === 1) {
+          failAnswer(response);
+        } else {
+          heldAnswerResponses.push(response);
+        }
+        return true;
+      }
+      if (method === "sendMessage" && payload.reply_markup) {
+        menu = {
+          message_id: 80,
+          date: 1_736_380_800,
+          chat,
+          from: telegramBotInfoForTest,
+          text: String(payload.text),
+          reply_markup: payload.reply_markup as Message.TextMessage["reply_markup"],
+        };
+        heldMenuResponse = response;
+        return true;
+      }
+      sendResult(response, true);
+      return true;
+    };
+    const apiRoot = fixture.cfg.channels.telegram.apiRoot;
     const telegramTransport = { fetch, sourceFetch: fetch, close: async () => {} };
     let monitor: ReturnType<typeof createTelegramTransportIngressMonitor> | undefined;
-    const readHandlerAnswer = vi.spyOn(
-      callbackQueryAnswerState,
-      "getTelegramCallbackQueryAnswerPromise",
-    );
+    const handlerAnswerRead = Promise.withResolvers<void>();
+    const getHandlerAnswer = callbackAnswers.getTelegramCallbackQueryAnswerPromise;
+    const readHandlerAnswer = vi
+      .spyOn(callbackAnswers, "getTelegramCallbackQueryAnswerPromise")
+      .mockImplementation((ctx) => {
+        const answer = getHandlerAnswer(ctx);
+        handlerAnswerRead.resolve();
+        return answer;
+      });
     try {
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-      const apiRoot = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       const cfg: OpenClawConfig = {
         commands: { native: true, nativeSkills: false },
         channels: { telegram: { apiRoot, dmPolicy: "open", allowFrom: ["*"] } },
         session: { store: path.join(stateDir, "sessions.json") },
       };
-      const bot = createTelegramBot({
+      setRuntimeConfigSnapshot(cfg);
+      const bot = await createTelegramBot({
+        buildContext: buildChannelInboundEventContext,
         token: "123456:loopback-token",
         botInfo: telegramBotInfoForTest,
         config: cfg,
         telegramTransport,
-        telegramDeps: {
-          ...defaultTelegramBotDeps,
-          getRuntimeConfig: () => cfg,
-          listSkillCommandsForAgents: () => [],
-          readChannelAllowFromStore: async () => [],
-        },
-        runtime: {
-          log: () => {},
-          error: (error) => runtimeErrors.push(error),
-          exit: () => {
-            throw new Error("unexpected runtime exit");
-          },
-        },
+        runtime: { ...fixture.runtime, error: (error) => runtimeErrors.push(error) },
       });
       const answerRequests = vi.spyOn(bot.api, "answerCallbackQuery");
-      const spoolDir = path.join(stateDir, "telegram", "ingress-spool-default");
+      const expectAdmissionConsumed = () => {
+        expect(
+          callbackAnswers.takeTelegramCallbackQueryAdmissionAnswer(bot, "native-menu-callback"),
+        ).toBeUndefined();
+      };
       monitor = createTelegramTransportIngressMonitor({
-        spoolDir,
+        stateDir,
         bot,
         accountId: "default",
         botInfo: telegramBotInfoForTest,
         pollIntervalMs: 10,
         onError: (error) => runtimeErrors.push(error),
       });
-      const queue = openTelegramIngressQueue(spoolDir);
-      const actor = { id: 111, is_bot: false, first_name: "Ada" };
+      const queue = openTelegramIngressQueue({ stateDir });
       monitor.start();
       await monitor.admit({
         update_id: 1,
         message: {
           message_id: 1,
           date: 1_736_380_800,
-          chat: { id: 111, type: "private", first_name: "Ada" },
+          chat,
           from: actor,
           text: "/usage",
           entities: [{ type: "bot_command", offset: 0, length: 6 }],
@@ -205,12 +484,17 @@ it.each(["none", "middleware", "handler"] as const)(
           data: button && "callback_data" in button ? button.callback_data : undefined,
         },
       };
+      const settleDuplicates = async () => {
+        await monitor!.admit(callbackUpdate);
+        await monitor!.admit(callbackUpdate);
+        releaseHeldAnswers();
+        await Promise.allSettled(answerRequests.mock.results.map((result) => result.value));
+      };
       await monitor.admit(callbackUpdate);
-      await vi.waitFor(
-        () =>
-          expect(requests.filter(({ method }) => method === "answerCallbackQuery")).toHaveLength(1),
-        { timeout: 1_000, interval: 10 },
-      );
+      await vi.waitFor(() => expect(callbackRequests()).toHaveLength(1), {
+        timeout: 1_000,
+        interval: 10,
+      });
       expect(await queue.listClaims()).toHaveLength(1);
       expect(await queue.listPending({ limit: "all" })).toHaveLength(1);
       expect(downstream).not.toHaveBeenCalled();
@@ -223,37 +507,34 @@ it.each(["none", "middleware", "handler"] as const)(
         expect(heldMenuResponse).toBeDefined();
         sendResult(heldMenuResponse!, menu);
         heldMenuResponse = undefined;
+        await handlerAnswerRead.promise;
         if (recovery === "handler") {
-          // Let the real router consume the pending admission answer before rejecting it.
-          await vi.waitFor(() => expect(readHandlerAnswer).toHaveBeenCalled(), { interval: 10 });
           const firstResponse = heldAnswerResponses.shift();
           expect(firstResponse).toBeDefined();
-          firstResponse!.writeHead(503, { "content-type": "application/json" });
-          firstResponse!.end(
-            JSON.stringify({ ok: false, error_code: 503, description: "ACK unavailable" }),
-          );
+          failAnswer(firstResponse!);
         }
-        await vi.waitFor(() => expect(answerRequests).toHaveBeenCalledTimes(2), { interval: 10 });
-        await monitor.admit(callbackUpdate);
-        await monitor.admit(callbackUpdate);
-        releaseAnswers = true;
-        for (const response of heldAnswerResponses) {
-          sendResult(response, true);
-        }
-        await Promise.allSettled(answerRequests.mock.results.map((result) => result.value));
-        const callbackRequests = requests.filter(({ method }) => method === "answerCallbackQuery");
-        console.log(
-          "CALLBACK_RECOVERY_HTTP_PROOF",
-          JSON.stringify({ recovery, requests: callbackRequests.length }),
-        );
-        expect(callbackRequests).toHaveLength(2);
-        expect(
-          callbackQueryAnswerState.takeTelegramCallbackQueryAdmissionAnswer(
-            bot,
-            "native-menu-callback",
-          ),
-        ).toBeUndefined();
+        await waitFor(() => expect(answerRequests).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(heldAnswerResponses).toHaveLength(1));
+        await settleDuplicates();
+        expect(callbackRequests()).toHaveLength(2);
+        expectAdmissionConsumed();
       }
+      if (heldMenuResponse) {
+        sendResult(heldMenuResponse, menu);
+        heldMenuResponse = undefined;
+      }
+      await monitor.waitForIdle();
+      expect(downstream).toHaveBeenCalledOnce();
+
+      const completedAnswerCount = callbackRequests().length;
+      releaseAnswers = false;
+      await monitor.admit(callbackUpdate);
+      await waitFor(() => expect(heldAnswerResponses).toHaveLength(1));
+      await settleDuplicates();
+      await monitor.waitForIdle();
+      expect(callbackRequests()).toHaveLength(completedAnswerCount + 1);
+      expect(downstream).toHaveBeenCalledOnce();
+      expectAdmissionConsumed();
     } finally {
       releaseAnswers = true;
       for (const response of heldAnswerResponses) {
@@ -266,31 +547,14 @@ it.each(["none", "middleware", "handler"] as const)(
       }
       await monitor?.waitForIdle();
       await monitor?.stop();
-      // Menu sync has its own queue; finish it before closing the loopback API.
-      await new Promise<void>((resolve, reject) => {
-        enqueueTelegramMenuSync({
-          ownerKey: resolveTelegramMenuRemoteOwner({ botId: telegramBotInfoForTest.id }).queueKey,
-          sync: async () => resolve(),
-          onError: reject,
-        });
-      });
+      await Promise.all(menuSyncs);
+      menuSyncs.clear();
       readHandlerAnswer.mockRestore();
-      await telegramTransport.close();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
+      clearRuntimeConfigSnapshot();
       clearTelegramRuntimeForTest();
       resetTelegramAccountThrottlersForTest();
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
       resetPluginStateStoreForTests({ closeDatabase: false });
-      if (previousStateDir === undefined) {
-        delete process.env.OPENCLAW_STATE_DIR;
-      } else {
-        process.env.OPENCLAW_STATE_DIR = previousStateDir;
-      }
-      await fs.rm(stateDir, { recursive: true, force: true });
+      env.restore();
     }
     expect(runtimeErrors).toEqual([]);
     expect(downstream).toHaveBeenCalledOnce();

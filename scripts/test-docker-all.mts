@@ -1,21 +1,21 @@
-// Docker E2E aggregate scheduler.
-// Builds shared Docker images, prepares one OpenClaw npm tarball, assigns lanes
-// to bare/functional images, and runs lanes through weighted resource pools.
-
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { mkdir, open, readFile } from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import {
+  clampPositiveTimerTimeoutMs,
+  resolveTimerTimeoutMs,
+} from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   DEFAULT_E2E_BARE_IMAGE,
   DEFAULT_E2E_FUNCTIONAL_IMAGE,
-  DEFAULT_LIVE_RETRIES,
   DEFAULT_PARALLELISM,
   DEFAULT_PROFILE,
   DEFAULT_RESOURCE_LIMITS,
@@ -62,10 +62,7 @@ export const SHELL_CAPTURE_MAX_CHARS = 1024 * 1024;
 export const LOG_TAIL_MAX_BYTES = 1024 * 1024;
 const SHELL_TIMEOUT_KILL_GRACE_MS = 10_000;
 const SHELL_POST_FORCE_KILL_WAIT_MS = 1_000;
-// Private QA subprocess contract. Ordinary lane/CLI failures remain 1; 130/143
-// acknowledge joined signal cleanup. Only failed owner cleanup uses 2.
 const CLEANUP_FAILURE_EXIT_CODE = 2;
-const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 const DEFAULT_TIMINGS_FILE = path.join(ROOT_DIR, ".artifacts/docker-tests/lane-timings.json");
 const DEFAULT_GITHUB_WORKFLOW = "openclaw-live-and-e2e-checks-reusable.yml";
 const CANDIDATE_ENV_KEYS =
@@ -78,6 +75,7 @@ const REGISTRY_ENV_KEYS =
   );
 
 type SchedulerLimits = ReturnType<typeof parseSchedulerOptions>;
+type PreparedDockerLane = DockerE2eLane & { bundledPluginSweepIds?: string };
 type DockerCandidatePlan = ReturnType<typeof resolveDockerE2ePlan>["plan"];
 
 type SchedulerActiveState = {
@@ -111,6 +109,7 @@ type ShellCommandOptions = {
   env: NodeJS.ProcessEnv;
   label: string;
   logFile?: string;
+  captureUpgradeFailure?: boolean;
   noOutputTimeoutMs?: number;
   timeoutKillGraceMs?: number;
   timeoutMs?: number;
@@ -146,11 +145,10 @@ type ForegroundEntry = {
   command: string;
   env?: NodeJS.ProcessEnv;
   label: string;
-  phaseDetails?: Record<string, unknown>;
-  phases?: Array<Record<string, unknown>>;
+  phaseDetails: Record<string, unknown>;
 };
 
-type ShutdownSignal = "SIGINT" | "SIGKILL" | "SIGTERM";
+type ShutdownSignal = "SIGHUP" | "SIGINT" | "SIGKILL" | "SIGTERM";
 
 const IS_MAIN = (() => {
   const entrypoint = process.argv[1];
@@ -158,7 +156,6 @@ const IS_MAIN = (() => {
     return false;
   }
   try {
-    // Node resolves ESM URLs through symlinks, but argv keeps the invoked path.
     return fs.realpathSync(entrypoint) === fs.realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
@@ -167,9 +164,10 @@ const IS_MAIN = (() => {
 
 function dockerAllUsage() {
   return [
-    "Usage: node scripts/test-docker-all.mjs [--plan-json | --prepare-only=<manifest> | --prepare-plugin-registry]",
+    "Usage: node scripts/test-docker-all.mjs [--lanes=<names>] [--plan-json | --prepare-only=<manifest> | --prepare-plugin-registry]",
     "",
     "Options:",
+    "  --lanes=<names>          Select comma-separated lanes instead of the lane-selection env vars.",
     "  --plan-json              Print the resolved Docker E2E plan as JSON and exit.",
     "  --prepare-only=<manifest> Prepare one immutable candidate manifest and exit.",
     "  --prepare-plugin-registry Prepare only the selected lanes' plugin registry.",
@@ -182,6 +180,7 @@ function dockerAllUsage() {
 export function parseDockerAllCliArgs(argv: readonly string[]) {
   const options: {
     help: boolean;
+    lanes?: string;
     planJson: boolean;
     prepareOnly?: string;
     preparePluginRegistry: boolean;
@@ -191,7 +190,12 @@ export function parseDockerAllCliArgs(argv: readonly string[]) {
     preparePluginRegistry: false,
   };
   for (const arg of argv) {
-    if (arg === "--plan-json") {
+    if (arg.startsWith("--lanes=")) {
+      options.lanes = arg.slice("--lanes=".length);
+      if (parseLaneSelection(options.lanes).length === 0) {
+        throw new Error(`--lanes requires at least one lane name\n\n${dockerAllUsage()}`);
+      }
+    } else if (arg === "--plan-json") {
       options.planJson = true;
     } else if (arg.startsWith("--prepare-only=")) {
       options.prepareOnly = arg.slice("--prepare-only=".length);
@@ -232,32 +236,16 @@ if (IS_MAIN) {
   }
 }
 
-function parsePositiveInt(raw: string | undefined, fallback: number, label: string) {
+function parseInteger(raw: string | undefined, fallback: number, label: string, min: 0 | 1 = 1) {
   if (raw === undefined || raw === "") {
     return fallback;
   }
   const text = raw.trim();
-  if (!/^\d+$/u.test(text)) {
-    throw new Error(`${label} must be a positive integer. Got: ${JSON.stringify(raw)}`);
-  }
   const parsed = Number(text);
-  if (!Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new Error(`${label} must be a positive integer. Got: ${JSON.stringify(raw)}`);
-  }
-  return parsed;
-}
-
-function parseNonNegativeInt(raw: string | undefined, fallback: number, label: string) {
-  if (raw === undefined || raw === "") {
-    return fallback;
-  }
-  const text = raw.trim();
-  if (!/^\d+$/u.test(text)) {
-    throw new Error(`${label} must be a non-negative integer. Got: ${JSON.stringify(raw)}`);
-  }
-  const parsed = Number(text);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    throw new Error(`${label} must be a non-negative integer. Got: ${JSON.stringify(raw)}`);
+  if (!/^\d+$/u.test(text) || !Number.isSafeInteger(parsed) || parsed < min) {
+    throw new Error(
+      `${label} must be a ${min === 0 ? "non-negative" : "positive"} integer. Got: ${JSON.stringify(raw)}`,
+    );
   }
   return parsed;
 }
@@ -269,38 +257,8 @@ function parseBool(raw: string | undefined, fallback: boolean) {
   return !/^(?:0|false|no)$/i.test(raw);
 }
 
-function normalizeReleaseProfileEnv(raw: string | undefined) {
-  const profile = raw?.trim();
-  if (!profile) {
-    return normalizeReleaseProfile(undefined);
-  }
-  if (profile === "minimum" || profile === "beta" || profile === "stable" || profile === "full") {
-    return normalizeReleaseProfile(profile);
-  }
-  throw new Error(
-    `release profile must be one of: beta, stable, full. Got: ${JSON.stringify(raw)}`,
-  );
-}
-
-function numericTimerValueMs(valueMs: unknown) {
-  const value = Number(valueMs);
-  return Number.isFinite(value) ? Math.floor(value) : undefined;
-}
-
-function resolveDockerSchedulerTimeoutMs(
-  valueMs: unknown,
-  fallbackMs: unknown = MAX_TIMER_TIMEOUT_MS,
-) {
-  const value = numericTimerValueMs(valueMs) ?? numericTimerValueMs(fallbackMs);
-  return Math.min(Math.max(value ?? MAX_TIMER_TIMEOUT_MS, 1), MAX_TIMER_TIMEOUT_MS);
-}
-
 function resolveOptionalTimerTimeoutMs(valueMs: unknown) {
-  const value = numericTimerValueMs(valueMs);
-  if (value === undefined || value <= 0) {
-    return undefined;
-  }
-  return resolveDockerSchedulerTimeoutMs(value);
+  return clampPositiveTimerTimeoutMs(Math.floor(Number(valueMs)));
 }
 
 function resourceLimitsSummary(resourceLimits: Record<string, number>) {
@@ -309,14 +267,14 @@ function resourceLimitsSummary(resourceLimits: Record<string, number>) {
     .join(" ");
 }
 
-export function describeDockerSchedulerLimits(parallelism: number, options: SchedulerLimits) {
+function describeDockerSchedulerLimits(parallelism: number, options: SchedulerLimits) {
   return `parallelism=${parallelism} weightLimit=${options.weightLimit} resources=${resourceLimitsSummary(
     options.resourceLimits,
   )}`;
 }
 
 function parseSchedulerOptions(env: NodeJS.ProcessEnv, parallelism: number) {
-  const weightLimit = parsePositiveInt(
+  const weightLimit = parseInteger(
     env.OPENCLAW_DOCKER_ALL_WEIGHT_LIMIT,
     parallelism,
     "OPENCLAW_DOCKER_ALL_WEIGHT_LIMIT",
@@ -324,11 +282,7 @@ function parseSchedulerOptions(env: NodeJS.ProcessEnv, parallelism: number) {
   const resourceLimits: Record<string, number> = {};
   for (const [resource, fallback] of Object.entries(DEFAULT_RESOURCE_LIMITS)) {
     const envName = `OPENCLAW_DOCKER_ALL_${resource.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_LIMIT`;
-    resourceLimits[resource] = parsePositiveInt(
-      env[envName],
-      Math.min(parallelism, fallback),
-      envName,
-    );
+    resourceLimits[resource] = parseInteger(env[envName], Math.min(parallelism, fallback), envName);
   }
   return {
     resourceLimits,
@@ -526,29 +480,16 @@ export function githubWorkflowRerunCommand(
   if (allowUnreleasedChangelog) {
     fields.push("-f", "allow_unreleased_changelog=true");
   }
-  if (env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC) {
-    fields.push(
-      "-f",
-      `published_upgrade_survivor_baseline=${shellQuote(env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC)}`,
-    );
-  }
-  if (env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS) {
-    fields.push(
-      "-f",
-      `published_upgrade_survivor_baselines=${shellQuote(env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS)}`,
-    );
-  }
-  if (env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS) {
-    fields.push(
-      "-f",
-      `published_upgrade_survivor_scenarios=${shellQuote(env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS)}`,
-    );
-  }
-  if (bareImage) {
-    fields.push("-f", `docker_e2e_bare_image=${shellQuote(bareImage)}`);
-  }
-  if (functionalImage) {
-    fields.push("-f", `docker_e2e_functional_image=${shellQuote(functionalImage)}`);
+  for (const [name, value] of [
+    ["published_upgrade_survivor_baseline", env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC],
+    ["published_upgrade_survivor_baselines", env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS],
+    ["published_upgrade_survivor_scenarios", env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS],
+    ["docker_e2e_bare_image", bareImage],
+    ["docker_e2e_functional_image", functionalImage],
+  ]) {
+    if (value) {
+      fields.push("-f", `${name}=${shellQuote(value)}`);
+    }
   }
   if (bareImage || functionalImage) {
     fields.push("-f", "shared_image_policy=existing-only");
@@ -598,11 +539,7 @@ function prepareHarnessCommand(command: string, env: NodeJS.ProcessEnv, envPrefi
     /(^|\s)pnpm(?=\s)/g,
     (_, prefix: string) => `${prefix}${executable ? shellQuote(executable) : "pnpm"}`,
   );
-  // Quoted environment values may themselves contain " pnpm ". Substitute only
-  // the catalog invocation, then add the already-quoted rerun assignments.
   const prepared = envPrefix ? `${envPrefix} ${invocation}` : invocation;
-  // Corepack selects the package-manager pin before pnpm parses --dir. Enter
-  // the harness first; candidate paths have already been prepared as absolute.
   return HARNESS_ROOT_DIR === ROOT_DIR
     ? prepared
     : `(cd ${shellQuote(HARNESS_ROOT_DIR)} && ${prepared})`;
@@ -644,9 +581,6 @@ async function writeTimingStore(timingStore: TimingStore, results: LaneResult[])
     version: 1,
   };
   for (const result of results) {
-    if (!result || typeof result.elapsedSeconds !== "number") {
-      continue;
-    }
     next.lanes[result.name] = {
       durationSeconds: result.elapsedSeconds,
       status: result.status,
@@ -680,7 +614,6 @@ function githubRunSummary(env: NodeJS.ProcessEnv) {
 function runSummaryPayload(summary: RunSummary, env: NodeJS.ProcessEnv) {
   return {
     ...summary,
-    // Summary reruns do not carry failure-index commands, so preserve this exact package intent.
     allowUnreleasedChangelog:
       env.OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG === "true" ? true : undefined,
     packageArtifactName: env.OPENCLAW_DOCKER_E2E_PACKAGE_ARTIFACT_NAME || undefined,
@@ -697,7 +630,6 @@ export async function writeRunSummary(
 ) {
   const file = path.join(logDir, "summary.json");
   const payload = runSummaryPayload(summary, env);
-  // Keep raw evidence even when the required failure index cannot be published.
   await fs.promises
     .writeFile(file, `${JSON.stringify(payload, null, 2)}\n`)
     .catch(recordPublicationFailure);
@@ -705,70 +637,24 @@ export async function writeRunSummary(
   console.log(`==> Docker run summary: ${file}`);
 }
 
-async function commitJoinedSummary(
-  logDir: string,
-  summary: () => RunSummary,
-  env: NodeJS.ProcessEnv,
-) {
+function commitJoinedSummary(logDir: string, summary: RunSummary, env: NodeJS.ProcessEnv) {
   const temporary = path.join(logDir, `.summary-${randomUUID()}.tmp`);
-  const payload = { ...runSummaryPayload(summary(), env), cleanup: { joined: true } };
-  let owned = false;
-  let failure: { error: unknown } | undefined;
+  const payload = { ...runSummaryPayload(summary, env), cleanup: { joined: true } };
+  const descriptor = fs.openSync(temporary, "wx");
   try {
-    const handle = await open(temporary, "wx");
-    owned = true;
-    const errors: unknown[] = [];
-    await handle.writeFile(`${JSON.stringify(payload, null, 2)}\n`).catch((error: unknown) => {
-      errors.push(error);
-    });
-    await handle.close().catch((error: unknown) => {
-      errors.push(error);
-    });
-    if (errors.length > 0) {
-      throw errors.length === 1
-        ? errors[0]
-        : new AggregateError(errors, "Docker summary staging failed", { cause: errors[0] });
-    }
-    await activeChildrenShutdownPromise;
-    if (!requiredPublicationFailed && cleanupFailures.length === 0 && activeChildren.size === 0) {
-      // Include every handled signal before promotion without yielding between the
-      // final verdict and rename. Later signals affect exit, not the committed report.
-      const latest = runSummaryPayload(summary(), env);
-      fs.writeFileSync(
-        path.join(logDir, "failures.json"),
-        `${JSON.stringify(failureIndexPayload(latest, env), null, 2)}\n`,
-      );
-      if (latest.status !== payload.status) {
-        fs.writeFileSync(
-          temporary,
-          `${JSON.stringify({ ...latest, cleanup: { joined: true } }, null, 2)}\n`,
-        );
-      }
-      fs.renameSync(temporary, path.join(logDir, "summary.json"));
-      owned = false;
-    }
-  } catch (error) {
-    requiredPublicationFailed = true;
-    failure = { error };
-  }
-  if (owned) {
     try {
-      await fs.promises.rm(temporary, { force: true });
-    } catch (cleanupError) {
-      requiredPublicationFailed = true;
-      failure = {
-        error: failure
-          ? new AggregateError(
-              [failure.error, cleanupError],
-              "Docker summary staging cleanup failed",
-              { cause: failure.error },
-            )
-          : cleanupError,
-      };
+      fs.writeFileSync(descriptor, `${JSON.stringify(payload, null, 2)}\n`);
+    } finally {
+      fs.closeSync(descriptor);
     }
-  }
-  if (failure) {
-    throw failure.error;
+    fs.writeFileSync(
+      path.join(logDir, "failures.json"),
+      `${JSON.stringify(failureIndexPayload(payload, env), null, 2)}\n`,
+    );
+    fs.renameSync(temporary, path.join(logDir, "summary.json"));
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
   }
 }
 
@@ -884,8 +770,7 @@ async function runPhase<T>(
   let status: "failed" | "passed" = "passed";
   let errorMessage: string | undefined;
   try {
-    const result = await fn();
-    return result;
+    return await fn();
   } catch (error) {
     status = "failed";
     errorMessage = error instanceof Error ? error.message : String(error);
@@ -937,33 +822,58 @@ export function dockerPreflightSmokeCommand(arch: NodeJS.Architecture = process.
   return `docker run --rm --platform ${shellQuote(platform)} alpine:3.24 true`;
 }
 
-export function runShellCommand({
+export function runShellCommand(options: ShellCommandOptions) {
+  if (activeChildrenShutdownPromise) {
+    return activeChildrenShutdownPromise.then(() => shellCommandSkippedForShutdown());
+  }
+  return runOwnedShellCommand(options);
+}
+
+function runOwnedShellCommand({
   command,
   env,
   label,
   logFile,
+  captureUpgradeFailure = false,
   timeoutMs,
   noOutputTimeoutMs,
   timeoutKillGraceMs = SHELL_TIMEOUT_KILL_GRACE_MS,
 }: ShellCommandOptions) {
-  if (activeChildrenShutdownPromise) {
-    return activeChildrenShutdownPromise.then(() => shellCommandSkippedForShutdown());
-  }
   return new Promise<ShellCommandResult>((resolve, reject) => {
     const resolvedTimeoutMs = resolveOptionalTimerTimeoutMs(timeoutMs);
     const resolvedNoOutputTimeoutMs = resolveOptionalTimerTimeoutMs(noOutputTimeoutMs);
-    const resolvedTimeoutKillGraceMs = resolveDockerSchedulerTimeoutMs(
+    const resolvedTimeoutKillGraceMs = resolveTimerTimeoutMs(
       timeoutKillGraceMs,
       SHELL_TIMEOUT_KILL_GRACE_MS,
     );
-    const pipeOutput = Boolean(logFile || resolvedNoOutputTimeoutMs);
+    const pipeOutput = Boolean(logFile || resolvedNoOutputTimeoutMs || captureUpgradeFailure);
     const child = spawn("bash", ["-c", command], {
       cwd: ROOT_DIR,
       detached: process.platform !== "win32",
-      env,
-      stdio: pipeOutput ? ["ignore", "pipe", "pipe"] : "inherit",
+      env: captureUpgradeFailure ? { ...env, OPENCLAW_DOCKER_FAILURE_METADATA_FD: "3" } : env,
+      stdio: captureUpgradeFailure
+        ? ["ignore", "pipe", "pipe", "pipe"]
+        : pipeOutput
+          ? ["ignore", "pipe", "pipe"]
+          : "inherit",
     });
+    let failureMetadata: Buffer | undefined = Buffer.alloc(0);
+    const metadataPipe = captureUpgradeFailure ? child.stdio[3] : undefined;
+    if (metadataPipe instanceof Readable) {
+      metadataPipe.on("data", (chunk: Buffer) => {
+        failureMetadata =
+          failureMetadata && failureMetadata.length + chunk.length <= 1024
+            ? Buffer.concat([failureMetadata, chunk])
+            : undefined;
+      });
+      metadataPipe.on("error", () => {
+        failureMetadata = undefined;
+      });
+    }
     activeChildren.set(child, resolvedTimeoutKillGraceMs);
+    if (activeChildrenShutdownPromise) {
+      shutdownChildren.push(child);
+    }
     let timedOut = false;
     let noOutputTimedOut = false;
     let cancelled: boolean | undefined;
@@ -976,14 +886,11 @@ export function runShellCommand({
       if (!logErrors.includes(error)) {
         logErrors.push(error);
       }
-      // Failed required output closes admission now; command ownership still joins the log.
       void (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
         () => undefined,
       );
     };
     stream?.on("error", recordLogError);
-    // error:false waits for the native fs close callback even after a write
-    // failure. Observe rejection now; an open error can precede child exit.
     const logSettled = stream
       ? finished(stream, { error: false, cleanup: true }).catch(recordLogError)
       : undefined;
@@ -997,7 +904,6 @@ export function runShellCommand({
       }
     };
     let noOutputTimer: ReturnType<typeof setTimeout> | undefined;
-    // Exit can precede stdio/group drain; later signals cannot rewrite its origin.
     child.once("exit", () => {
       cancelled ??= Boolean(activeChildrenShutdownPromise);
     });
@@ -1069,7 +975,6 @@ export function runShellCommand({
           clearTimeout(killTimer);
         }
         killAt = undefined;
-        // Process custody ends at the group join, independently of pending log I/O.
         if (error === undefined) {
           activeChildren.delete(child);
         }
@@ -1097,10 +1002,13 @@ export function runShellCommand({
                 cause: errors[0],
               });
         }
+        if (env.GITHUB_ACTIONS === "true") {
+          printUpgradeFailureMetadata(failureMetadata);
+        }
         resolve({
           signal,
           status: exitCode,
-          timedOut,
+          timedOut: timedOut || exitCode === 124,
           noOutputTimedOut,
           ...(cancelled ? { cancelled: true as const } : {}),
         });
@@ -1141,7 +1049,7 @@ export function runShellCaptureCommand({
   }
   return new Promise<ShellCaptureResult>((resolve, reject) => {
     const resolvedTimeoutMs = resolveOptionalTimerTimeoutMs(timeoutMs);
-    const resolvedTimeoutKillGraceMs = resolveDockerSchedulerTimeoutMs(
+    const resolvedTimeoutKillGraceMs = resolveTimerTimeoutMs(
       timeoutKillGraceMs,
       SHELL_TIMEOUT_KILL_GRACE_MS,
     );
@@ -1160,7 +1068,6 @@ export function runShellCaptureCommand({
     let cancelled: boolean | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let killAt: number | undefined;
-    // Preserve terminal order even while a descendant still holds captured stdio.
     child.once("exit", () => {
       cancelled ??= Boolean(activeChildrenShutdownPromise);
     });
@@ -1217,7 +1124,7 @@ export function runShellCaptureCommand({
           stderrTruncated,
           stdout,
           stdoutTruncated,
-          timedOut,
+          timedOut: timedOut || exitCode === 124,
           ...(cancelled ? { cancelled: true as const } : {}),
         });
       };
@@ -1274,19 +1181,17 @@ export async function runCleanupSmokePhase(
   return failure;
 }
 
-async function runForegroundGroup(entries: ForegroundEntry[], env: NodeJS.ProcessEnv) {
+async function runForegroundGroup(
+  entries: ForegroundEntry[],
+  env: NodeJS.ProcessEnv,
+  phases: Array<Record<string, unknown>>,
+) {
   const failures: Array<{ entry: ForegroundEntry; error: unknown }> = [];
   for (const entry of entries) {
     try {
-      const { command, label, phaseDetails = {}, phases } = entry;
-      const entryEnv = { ...env, ...entry.env };
-      if (phases) {
-        await runPhase(phases, `build:${label}`, phaseDetails, async () => {
-          await runForeground(label, command, entryEnv);
-        });
-      } else {
-        await runForeground(label, command, entryEnv);
-      }
+      await runPhase(phases, `build:${entry.label}`, entry.phaseDetails, () =>
+        runForeground(entry.label, entry.command, { ...env, ...entry.env }),
+      );
     } catch (error) {
       if (hasUnjoinedWork(error) && failures.length === 0) {
         throw error;
@@ -1384,27 +1289,21 @@ async function runDockerPreflight(
 
 async function prepareOpenClawPackage(baseEnv: NodeJS.ProcessEnv, logDir: string) {
   const existing = baseEnv.OPENCLAW_CURRENT_PACKAGE_TGZ;
+  let packageTgz: string;
   if (existing) {
-    const packageTgz = path.resolve(existing);
-    baseEnv.OPENCLAW_CURRENT_PACKAGE_TGZ = packageTgz;
-    baseEnv.OPENCLAW_BUNDLED_CHANNEL_HOST_BUILD = "0";
-    baseEnv.OPENCLAW_NPM_ONBOARD_HOST_BUILD = "0";
-    console.log(`==> OpenClaw package: ${packageTgz}`);
-    return;
+    packageTgz = path.resolve(existing);
+  } else {
+    const packDir = path.join(logDir, "openclaw-package");
+    await mkdir(packDir, { recursive: true });
+    packageTgz = path.join(packDir, "openclaw-current.tgz");
+    await runForeground(
+      "Prepare OpenClaw package once",
+      `node ${shellQuote(path.join(HARNESS_ROOT_DIR, "scripts/package-openclaw-for-docker.mjs"))} --source-dir ${shellQuote(ROOT_DIR)} --allow-unreleased-changelog --output-dir ${shellQuote(packDir)} --output-name openclaw-current.tgz`,
+      baseEnv,
+    );
+    await fs.promises.access(packageTgz);
+    baseEnv.OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG = "true";
   }
-
-  const packDir = path.join(logDir, "openclaw-package");
-  await mkdir(packDir, { recursive: true });
-  const packageTgz = path.join(packDir, "openclaw-current.tgz");
-  await runForeground(
-    "Prepare OpenClaw package once",
-    `node ${shellQuote(path.join(HARNESS_ROOT_DIR, "scripts/package-openclaw-for-docker.mjs"))} --source-dir ${shellQuote(ROOT_DIR)} --allow-unreleased-changelog --output-dir ${shellQuote(packDir)} --output-name openclaw-current.tgz`,
-    baseEnv,
-  );
-  await fs.promises.access(packageTgz);
-  // Preserve current-tree package intent in generated GitHub reruns; otherwise a local QA
-  // failure would retry through the strict release path and fail before reaching its lane.
-  baseEnv.OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG = "true";
   baseEnv.OPENCLAW_CURRENT_PACKAGE_TGZ = packageTgz;
   baseEnv.OPENCLAW_BUNDLED_CHANNEL_HOST_BUILD = "0";
   baseEnv.OPENCLAW_NPM_ONBOARD_HOST_BUILD = "0";
@@ -1471,7 +1370,10 @@ async function prepareDockerCandidate(
   }
 }
 
-function e2eImageForLane(poolLane: DockerE2eLane, baseEnv: NodeJS.ProcessEnv) {
+function e2eImageForLane(
+  poolLane: Pick<DockerE2eLane, "e2eImageKind">,
+  baseEnv: NodeJS.ProcessEnv,
+) {
   if (poolLane.e2eImageKind === "bare") {
     return baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE;
   }
@@ -1487,14 +1389,55 @@ type DockerLaneEnv = {
   OPENCLAW_DOCKER_CLI_TOOLS_DIR: string;
 };
 
+async function prepareBundledPluginSweepInventory(
+  lanes: PreparedDockerLane[],
+  baseEnv: NodeJS.ProcessEnv,
+) {
+  const configured = baseEnv.OPENCLAW_BUNDLED_PLUGIN_SWEEP_IDS?.trim();
+  delete baseEnv.OPENCLAW_BUNDLED_PLUGIN_SWEEP_IDS;
+  const sweepLanes = lanes.filter(({ name }) =>
+    name.startsWith("bundled-plugin-install-uninstall-"),
+  );
+  if (sweepLanes.length === 0) {
+    return;
+  }
+  let sweepIds =
+    configured
+      ?.split(/[,\s]+/u)
+      .filter(Boolean)
+      .join(",") || undefined;
+  if (sweepIds === undefined) {
+    const { listBundledPluginPackArtifacts } =
+      await import("./lib/bundled-plugin-build-entries.mjs");
+    const artifacts = listBundledPluginPackArtifacts({
+      cwd: ROOT_DIR,
+      env: {
+        ...baseEnv,
+        OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS: undefined,
+        OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS: undefined,
+      },
+    });
+    const expectedIds = artifacts.flatMap((artifact) => {
+      const match = /^dist\/extensions\/([^/]+)\/openclaw\.plugin\.json$/u.exec(artifact);
+      return match?.[1] ? [match[1]] : [];
+    });
+    if (expectedIds.length === 0) {
+      throw new Error("frozen target has no packaged bundled plugin manifests to verify");
+    }
+    sweepIds = expectedIds.join(",");
+  }
+  for (const lane of sweepLanes) {
+    lane.bundledPluginSweepIds = sweepIds;
+  }
+}
+
 function laneEnv(
-  poolLane: DockerE2eLane,
+  poolLane: PreparedDockerLane,
   baseEnv: NodeJS.ProcessEnv,
   logDir: string,
-  cacheKey: string | undefined,
 ): DockerLaneEnv {
   const name = poolLane.name;
-  const cacheName = cacheKey || name;
+  const cacheName = poolLane.cacheKey || name;
   const env: DockerLaneEnv = {
     ...baseEnv,
     OPENCLAW_DOCKER_CACHE_HOME_DIR: path.resolve(
@@ -1505,6 +1448,9 @@ function laneEnv(
     ),
   };
   env.OPENCLAW_DOCKER_ALL_LANE_NAME = name;
+  if (poolLane.bundledPluginSweepIds !== undefined) {
+    env.OPENCLAW_BUNDLED_PLUGIN_SWEEP_IDS = poolLane.bundledPluginSweepIds;
+  }
   const image = e2eImageForLane(poolLane, baseEnv);
   if (image) {
     env.OPENCLAW_DOCKER_E2E_IMAGE = image;
@@ -1525,7 +1471,8 @@ async function runLane(
   const timeoutMs = lane.timeoutMs ?? fallbackTimeoutMs;
   const noOutputTimeoutMs = lane.noOutputTimeoutMs;
   const logFile = path.join(logDir, `${name}.log`);
-  const env = laneEnv(lane, baseEnv, logDir, lane.cacheKey);
+  const env = laneEnv(lane, baseEnv, logDir);
+  delete env.DOCKER_E2E_CONTAINER_CIDFILE;
   const command = prepareHarnessCommand(lane.command, env);
   await mkdir(env.OPENCLAW_DOCKER_CLI_TOOLS_DIR, { recursive: true });
   await mkdir(env.OPENCLAW_DOCKER_CACHE_HOME_DIR, { recursive: true });
@@ -1537,7 +1484,6 @@ async function runLane(
         `==> [${name}] cache dir: ${env.OPENCLAW_DOCKER_CACHE_HOME_DIR}`,
         `==> [${name}] timeout: ${timeoutMs}ms`,
         `==> [${name}] no output timeout: ${noOutputTimeoutMs ?? 0}ms`,
-        `==> [${name}] retries: ${lane.retries ?? 0}`,
         `==> [${name}] e2e image kind: ${lane.e2eImageKind ?? "none"}`,
         `==> [${name}] e2e image: ${env.OPENCLAW_DOCKER_E2E_IMAGE ?? ""}`,
         `==> [${name}] trusted harness: ${HARNESS_ROOT_DIR}`,
@@ -1549,44 +1495,28 @@ async function runLane(
   console.log(`==> [${name}] start`);
   const startedAt = Date.now();
   const startedAtIso = new Date(startedAt).toISOString();
-  let result: ShellCommandResult;
-  const attempts: ReturnType<typeof laneAttempt>[] = [];
-  const maxAttempts = 1 + Math.max(0, lane.retries ?? 0);
-  for (let attempt = 1; ; attempt += 1) {
-    const attemptStartedAt = Date.now();
-    if (attempt > 1) {
-      await fs.promises
-        .appendFile(logFile, `\n==> [${name}] retry attempt ${attempt}\n`)
-        .catch(recordPublicationFailure);
-      console.log(`==> [${name}] retry ${attempt}/${maxAttempts}`);
-    }
-    result = await runShellCommand({
-      command,
-      env,
-      label: name,
-      logFile,
-      timeoutMs,
-      noOutputTimeoutMs,
-    });
-    attempts.push(laneAttempt(attempt, attemptStartedAt, result));
-    if (activeChildrenShutdownPromise || result.status === 0 || attempt >= maxAttempts) {
-      break;
-    }
-    // An exhausted lane deadline alone does not diagnose a transient failure.
-    if (!(await laneLogMatchesRetryPattern(logFile, lane.retryPatterns))) {
-      break;
-    }
-  }
+  const result = await runShellCommand({
+    command,
+    env,
+    label: name,
+    logFile,
+    captureUpgradeFailure:
+      env.GITHUB_ACTIONS === "true" && lane.stateScenario === "upgrade-survivor",
+    timeoutMs,
+    noOutputTimeoutMs,
+  });
+  const attempts = [laneAttempt(1, startedAt, result)];
+  const status = result.status;
   const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
-  if (result.status === 0) {
+  if (status === 0) {
     console.log(`==> [${name}] pass ${elapsedSeconds}s`);
   } else {
     const timeoutLabel = result.timedOut ? " timeout" : "";
     console.error(
-      `==> [${name}] fail${timeoutLabel} status=${result.status} ${elapsedSeconds}s log=${logFile}`,
+      `==> [${name}] fail${timeoutLabel} status=${status} ${elapsedSeconds}s log=${logFile}`,
     );
   }
-  return {
+  const completed = {
     command,
     attempts,
     ...(result.cancelled ? { cancelled: true as const } : {}),
@@ -1598,10 +1528,11 @@ async function runLane(
     elapsedSeconds,
     rerunCommand: buildLaneRerunCommand(name, baseEnv),
     startedAt: startedAtIso,
-    status: result.status,
+    status,
     noOutputTimedOut: result.noOutputTimedOut,
     timedOut: result.timedOut,
   };
+  return completed;
 }
 
 async function runLanePool(
@@ -1646,7 +1577,6 @@ async function runLanePool(
     }
     const waitMs = Math.max(0, lastLaneStartAt + options.startStaggerMs - Date.now());
     if (waitMs > 0) {
-      // Admission is serial. Its sole timer must not outlive a stopped pool.
       await new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);
@@ -1658,10 +1588,6 @@ async function runLanePool(
       });
     }
     lastLaneStartAt = Date.now();
-  }
-
-  function canStartLane(candidate: DockerE2eLane) {
-    return canStartSchedulerLane(candidate, active, parallelism, options);
   }
 
   function reserve(candidate: DockerE2eLane) {
@@ -1698,26 +1624,25 @@ async function runLanePool(
     reserve(poolLane);
     activeLanes.set(poolLane.name, Date.now());
     const id = Symbol(poolLane.name);
+    const recordResult = (result: LaneResult) => {
+      results.push(result);
+      if (result.status !== 0) {
+        failures.push(result);
+        schedulerFailed ||= !result.cancelled;
+        if (options.failFast) {
+          cancelLaneStartWait?.();
+        }
+      }
+    };
     const promise = runLane(poolLane, baseEnv, logDir, options.timeoutMs)
       .then((result) => {
-        // Main retains every completed row, even when a sibling rejects before
-        // Promise.race consumes it or the pool is draining after that rejection.
-        results.push(result);
-        if (result.status !== 0) {
-          failures.push(result);
-          schedulerFailed ||= !result.cancelled;
-          if (options.failFast) {
-            cancelLaneStartWait?.();
-          }
-        }
+        recordResult(result);
         return id;
       })
       .finally(() => {
         activeLanes.delete(poolLane.name);
         release(poolLane);
       });
-    // A rejection can arrive while another lane is still waiting in the stagger.
-    // Close admission immediately, but keep the rejected task in the join set.
     void promise.catch((error: unknown) => {
       firstError ??= { error };
       void (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
@@ -1739,7 +1664,7 @@ async function runLanePool(
           if (!candidate) {
             break;
           }
-          if (!canStartLane(candidate)) {
+          if (!canStartSchedulerLane(candidate, active, parallelism, options)) {
             index += 1;
             continue;
           }
@@ -1778,7 +1703,6 @@ async function runLanePool(
     await (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
       () => undefined,
     );
-    // Keep the first observed failure first without dropping independent drain failures.
     const errors = [primaryError];
     for (const result of await Promise.allSettled(running.values())) {
       if (result.status === "rejected" && !errors.includes(result.reason)) {
@@ -1816,17 +1740,46 @@ export async function tailFile(file: string, lines: number, maxBytes = LOG_TAIL_
   return tail.trimEnd();
 }
 
-async function laneLogMatchesRetryPattern(logFile: string, patterns: RegExp[]) {
-  if (!patterns || patterns.length === 0) {
-    return false;
+function printUpgradeFailureMetadata(bytes: Buffer | undefined) {
+  if (!bytes?.length) {
+    return;
   }
-  const tail = await tailFile(logFile, 160);
-  return patterns.some((pattern) => pattern.test(tail));
+  let failure: unknown;
+  try {
+    failure = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    return;
+  }
+  if (
+    !isRecord(failure) ||
+    Object.keys(failure).length !== 3 ||
+    typeof failure.phase !== "string" ||
+    !/^[a-z0-9-]{1,80}$/u.test(failure.phase) ||
+    typeof failure.exitStatus !== "number" ||
+    !Number.isInteger(failure.exitStatus) ||
+    failure.exitStatus < 0 ||
+    failure.exitStatus > 255 ||
+    (failure.signal !== null &&
+      failure.signal !== "SIGHUP" &&
+      failure.signal !== "SIGINT" &&
+      failure.signal !== "SIGTERM")
+  ) {
+    return;
+  }
+  console.error(
+    `::error title=Upgrade survivor failure::phase=${failure.phase}; exitStatus=${failure.exitStatus}; signal=${failure.signal ?? "none"}`,
+  );
 }
 
 async function printFailureSummary(failures: LaneResult[], tailLines: number) {
   console.error(`ERROR: ${failures.length} Docker lane(s) failed.`);
   for (const failure of failures) {
+    if (process.env.GITHUB_ACTIONS === "true") {
+      const status = Number.isInteger(failure.status) ? failure.status : "unknown";
+      console.error(
+        `::error title=Docker lane failure::status=${status}; timedOut=${failure.timedOut}; noOutputTimedOut=${failure.noOutputTimedOut}`,
+      );
+    }
     console.error(`---- ${failure.name} failed (status=${failure.status}): ${failure.logFile}`);
     const tail = await tailFile(failure.logFile, tailLines);
     if (tail) {
@@ -1841,7 +1794,6 @@ const cleanupFailures: unknown[] = [];
 let activeChildrenShutdownPromise: Promise<number> | undefined;
 let shutdownChildren: ChildProcess[] = [];
 let cancelLaneStartWait: (() => void) | undefined;
-// A later signal may join cleanup, but cannot replace an observed ordinary failure.
 let schedulerFailed = false;
 let requiredPublicationFailed = false;
 let finalizeRunSummary: (() => Promise<void>) | undefined;
@@ -1858,21 +1810,21 @@ function throwIfSchedulerStopping(result?: Pick<ShellCommandResult, "status" | "
   }
 }
 
-function shellCommandSkippedForShutdown(signal: ShutdownSignal | null = null) {
+function shellCommandSkippedForShutdown() {
   return {
     cancelled: true as const,
     noOutputTimedOut: false,
-    signal,
+    signal: null,
     status: 143,
     timedOut: false,
   };
 }
 
-function shellCaptureSkippedForShutdown(label: string, signal: ShutdownSignal | null = null) {
+function shellCaptureSkippedForShutdown(label: string) {
   return {
     cancelled: true as const,
     label,
-    signal,
+    signal: null,
     status: 143,
     stderr: "",
     stderrTruncated: false,
@@ -1884,7 +1836,6 @@ function shellCaptureSkippedForShutdown(label: string, signal: ShutdownSignal | 
 
 const shellProcessGroupOptions = {
   errorPolicy: "alive-on-eperm",
-  // Windows has no POSIX group probe; still require the owned leader to exit.
   inspectLeaderWhenNoGroup: true,
 } as const;
 
@@ -1906,8 +1857,6 @@ function finishShellProcessTree(
   if (existing) {
     return existing;
   }
-  // Leader close is not group completion. Command return and scheduler signals
-  // join the same retained cleanup, including descendants that ignore stdio.
   const cleanup = (async () => {
     if (!shellProcessGroupAlive(child)) {
       return;
@@ -1948,7 +1897,6 @@ function recordShellCleanupFailure(error: unknown, child: ChildProcess) {
         processTreeState: "indeterminate",
       });
   cleanupFailures.push(failure);
-  // Fatal cleanup cannot leave admission open while the command joins pending log I/O.
   void (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
     () => undefined,
   );
@@ -1967,8 +1915,6 @@ function terminateChild(child: ChildProcess, signal: ShutdownSignal) {
 function shutdownActiveChildren(signal: ShutdownSignal, exitCode: number) {
   cancelLaneStartWait?.();
   if (activeChildrenShutdownPromise) {
-    // Standalone second-signal escalation targets captured, still-owned groups.
-    // Only positively joined commands have been released from activeChildren.
     for (const child of shutdownChildren) {
       if (!activeChildren.has(child)) {
         continue;
@@ -1991,7 +1937,6 @@ function shutdownActiveChildren(signal: ShutdownSignal, exitCode: number) {
     if (cleanupFailures.length > 0) {
       throw new AggregateError(cleanupFailures, "Docker process cleanup failed");
     }
-    // 130/143 acknowledge joined signal cleanup, never merely receipt of a signal.
     return schedulerFailed ? 1 : exitCode;
   });
   return activeChildrenShutdownPromise;
@@ -2009,8 +1954,6 @@ function setSchedulerExitCode(exitCode?: number) {
 let signalDisposition: Promise<void> | undefined;
 function handleShutdownSignal(signal: ShutdownSignal, exitCode: number) {
   const shutdown = shutdownActiveChildren(signal, exitCode);
-  // Every signal may escalate cleanup, but only an actual signal owns process
-  // disposition for imported helpers. Caught command failures belong to callers.
   signalDisposition ??= shutdown.then(
     (result) => {
       setSchedulerExitCode(result);
@@ -2030,41 +1973,46 @@ process.on("SIGINT", () => {
 process.on("SIGTERM", () => {
   handleShutdownSignal("SIGTERM", 143);
 });
+process.on("SIGHUP", () => {
+  handleShutdownSignal("SIGHUP", 129);
+});
 
 async function main() {
   const runStartedAt = new Date().toISOString();
   const phases: Array<Record<string, unknown>> = [];
-  const parallelism = parsePositiveInt(
+  const parallelism = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_PARALLELISM,
     DEFAULT_PARALLELISM,
     "OPENCLAW_DOCKER_ALL_PARALLELISM",
   );
-  const tailParallelism = parsePositiveInt(
+  const tailParallelism = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_TAIL_PARALLELISM,
     Math.min(parallelism, DEFAULT_TAIL_PARALLELISM),
     "OPENCLAW_DOCKER_ALL_TAIL_PARALLELISM",
   );
-  const tailLines = parsePositiveInt(
+  const tailLines = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_FAILURE_TAIL_LINES,
     DEFAULT_FAILURE_TAIL_LINES,
     "OPENCLAW_DOCKER_ALL_FAILURE_TAIL_LINES",
   );
-  const laneTimeoutMs = parsePositiveInt(
+  const laneTimeoutMs = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_LANE_TIMEOUT_MS,
     DEFAULT_LANE_TIMEOUT_MS,
     "OPENCLAW_DOCKER_ALL_LANE_TIMEOUT_MS",
   );
-  const laneStartStaggerMs = parseNonNegativeInt(
+  const laneStartStaggerMs = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_START_STAGGER_MS,
     DEFAULT_LANE_START_STAGGER_MS,
     "OPENCLAW_DOCKER_ALL_START_STAGGER_MS",
+    0,
   );
-  const statusIntervalMs = parseNonNegativeInt(
+  const statusIntervalMs = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_STATUS_INTERVAL_MS,
     DEFAULT_STATUS_INTERVAL_MS,
     "OPENCLAW_DOCKER_ALL_STATUS_INTERVAL_MS",
+    0,
   );
-  const preflightRunTimeoutMs = parsePositiveInt(
+  const preflightRunTimeoutMs = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_PREFLIGHT_RUN_TIMEOUT_MS,
     DEFAULT_PREFLIGHT_RUN_TIMEOUT_MS,
     "OPENCLAW_DOCKER_ALL_PREFLIGHT_RUN_TIMEOUT_MS",
@@ -2083,7 +2031,7 @@ async function main() {
     cliOptions.planJson || parseBool(process.env.OPENCLAW_DOCKER_ALL_PLAN_JSON, false);
   const planReleaseAll = parseBool(process.env.OPENCLAW_DOCKER_ALL_PLAN_RELEASE_ALL, false);
   const profile = parseProfile(process.env.OPENCLAW_DOCKER_ALL_PROFILE);
-  const releaseProfile = normalizeReleaseProfileEnv(
+  const releaseProfile = normalizeReleaseProfile(
     process.env.OPENCLAW_DOCKER_ALL_RELEASE_PROFILE || process.env.OPENCLAW_RELEASE_PROFILE,
   );
   const releaseChunk = process.env.OPENCLAW_DOCKER_ALL_CHUNK || process.env.DOCKER_E2E_CHUNK || "";
@@ -2092,17 +2040,13 @@ async function main() {
     true,
   );
   const selectedLaneNamesRaw =
-    process.env.OPENCLAW_DOCKER_ALL_LANES || process.env.DOCKER_E2E_LANES || "";
+    cliOptions.lanes ??
+    (process.env.OPENCLAW_DOCKER_ALL_LANES || process.env.DOCKER_E2E_LANES || "");
   const selectedLaneNames = parseLaneSelection(selectedLaneNamesRaw);
   if (selectedLaneNamesRaw && selectedLaneNames.length === 0) {
     throw new Error("OPENCLAW_DOCKER_ALL_LANES must include at least one lane name");
   }
   const liveMode = parseLiveMode(process.env.OPENCLAW_DOCKER_ALL_LIVE_MODE);
-  const liveRetries = parseNonNegativeInt(
-    process.env.OPENCLAW_DOCKER_ALL_LIVE_RETRIES,
-    DEFAULT_LIVE_RETRIES,
-    "OPENCLAW_DOCKER_ALL_LIVE_RETRIES",
-  );
   const timingsFile = path.resolve(
     process.env.OPENCLAW_DOCKER_ALL_TIMINGS_FILE || DEFAULT_TIMINGS_FILE,
   );
@@ -2130,7 +2074,6 @@ async function main() {
   let summaryAttempted = false;
   const writeSummary = (summary: RunSummary) => {
     summaryAttempted = true;
-    // Only final atomic promotion may publish a passing verdict.
     return writeRunSummary(logDir, { ...summary, status: "failed", runId }, baseEnv);
   };
   appendExtension(baseEnv, "matrix");
@@ -2142,7 +2085,6 @@ async function main() {
     resolveDockerE2ePlan({
       includeOpenWebUI,
       liveMode,
-      liveRetries,
       orderLanes,
       planReleaseAll: planJson && planReleaseAll,
       profile,
@@ -2224,8 +2166,9 @@ async function main() {
         await mkdir(logDir, { recursive: true }).catch(recordPublicationFailure);
         await writeSummary(summary());
       }
+      await activeChildrenShutdownPromise;
       if (!requiredPublicationFailed && cleanupFailures.length === 0 && activeChildren.size === 0) {
-        await commitJoinedSummary(logDir, summary, baseEnv);
+        commitJoinedSummary(logDir, summary(), baseEnv);
       }
     };
   }
@@ -2244,7 +2187,6 @@ async function main() {
   console.log(`==> Tail parallelism: ${tailParallelism}`);
   console.log(`==> Lane timeout: ${laneTimeoutMs}ms`);
   console.log(`==> Live mode: ${liveMode}`);
-  console.log(`==> Live retries: ${liveRetries}`);
   console.log(`==> Lane start stagger: ${laneStartStaggerMs}ms`);
   console.log(`==> Status interval: ${statusIntervalMs}ms`);
   console.log(`==> Fail fast: ${failFast ? "yes" : "no"}`);
@@ -2286,8 +2228,6 @@ async function main() {
   }
   validateDockerCandidateEnvironment(baseEnv, plan);
 
-  // An authorized frozen target can prove that a selected scenario did not exist yet.
-  // Preserve that explicit non-outcome instead of fabricating a failed execution.
   if (scheduledLanes.length === 0) {
     await writeSummary({
       chunk: releaseChunk || undefined,
@@ -2305,6 +2245,8 @@ async function main() {
     );
     return;
   }
+
+  await prepareBundledPluginSweepInventory(scheduledLanes, baseEnv);
 
   await runPhase(
     phases,
@@ -2346,37 +2288,24 @@ async function main() {
         command: liveDockerScriptCommand("test-live-build-docker.sh", "", { skipBuild: false }),
         label: "shared live-test image once",
         phaseDetails: { imageKind: "live" },
-        phases,
       });
     }
-    if (lanesNeedE2eImageKind(scheduledLanes, "bare")) {
+    for (const imageKind of ["bare", "functional"] as const) {
+      if (!lanesNeedE2eImageKind(scheduledLanes, imageKind)) {
+        continue;
+      }
+      const image = e2eImageForLane({ e2eImageKind: imageKind }, baseEnv);
       buildEntries.push({
         command: prepareHarnessCommand("pnpm test:docker:e2e-build", baseEnv),
         env: {
-          OPENCLAW_DOCKER_E2E_IMAGE: baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE,
-          OPENCLAW_DOCKER_E2E_TARGET: "bare",
+          OPENCLAW_DOCKER_E2E_IMAGE: image,
+          OPENCLAW_DOCKER_E2E_TARGET: imageKind,
         },
-        label: `shared bare Docker E2E image once: ${baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE}`,
-        phaseDetails: { image: baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE, imageKind: "bare" },
-        phases,
+        label: `shared ${imageKind} Docker E2E image once: ${image}`,
+        phaseDetails: { image, imageKind },
       });
     }
-    if (lanesNeedE2eImageKind(scheduledLanes, "functional")) {
-      buildEntries.push({
-        command: prepareHarnessCommand("pnpm test:docker:e2e-build", baseEnv),
-        env: {
-          OPENCLAW_DOCKER_E2E_IMAGE: baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
-          OPENCLAW_DOCKER_E2E_TARGET: "functional",
-        },
-        label: `shared functional Docker E2E image once: ${baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE}`,
-        phaseDetails: {
-          image: baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
-          imageKind: "functional",
-        },
-        phases,
-      });
-    }
-    await runForegroundGroup(buildEntries, baseEnv);
+    await runForegroundGroup(buildEntries, baseEnv, phases);
   } else {
     console.log(`==> Shared Docker image builds: skipped`);
   }
@@ -2408,8 +2337,6 @@ async function main() {
           }),
       );
     } catch (error) {
-      // A fatal lane has no result row. Preserve the completed prefix and drain
-      // results as raw failed-run evidence without acknowledging successful cleanup.
       const errors = [error];
       try {
         await writeLaneSummary("failed");
@@ -2483,8 +2410,6 @@ if (IS_MAIN) {
       reported.add(error);
     }
     console.error(coerceErrorMessage(error));
-    // Aggregate members preserve command order; causes may point back into
-    // that graph. Distinct errors with identical messages must remain visible.
     if (error instanceof AggregateError) {
       for (const member of error.errors) {
         reportFailure(member);
@@ -2510,13 +2435,10 @@ if (IS_MAIN) {
       failures.push(error);
     }
   } finally {
-    // Main may finish as soon as a lane leader exits. Retain the scheduler until
-    // its separately detached lane groups have actually stopped.
     const shutdownExitCode = await activeChildrenShutdownPromise?.catch((error: unknown) => {
       failures.push(error);
       return 1;
     });
-    // Diagnostic work precedes the summary's final affirmative publication.
     for (const error of failures) {
       reportFailure(error);
     }
@@ -2526,7 +2448,6 @@ if (IS_MAIN) {
       schedulerFailed = true;
       reportFailure(error);
     }
-    // Successful cleanup cannot erase an unrelated publication/preparation failure.
     setSchedulerExitCode(shutdownExitCode);
   }
 }

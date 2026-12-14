@@ -5,7 +5,6 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/users.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 
-// Connection invalidation must not eagerly load the profile request owner.
 export const userPreferenceReads = new WeakMap<
   GatewayBrowserClient,
   Map<string, Promise<UsersPrefsGetResult>>
@@ -25,4 +24,18 @@ export async function saveUserPreferences(
   } finally {
     invalidateUserPreferences(client);
   }
+}
+
+export function seedUserPreferences(
+  client: GatewayBrowserClient,
+  profileId: string,
+  keys: readonly string[],
+  entries: Record<string, unknown>,
+): void {
+  userPreferenceReads.set(
+    client,
+    new Map([
+      [JSON.stringify([profileId, keys.toSorted()]), Promise.resolve({ status: "ok", entries })],
+    ]),
+  );
 }

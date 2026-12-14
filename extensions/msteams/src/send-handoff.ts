@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Interceptor } from "@microsoft/teams.common";
+import type { Interceptor, Middleware } from "@microsoft/teams.common";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 
 export type MSTeamsSendHandoff = {
   assertDirectAdapterHandoff?: () => void;
@@ -30,8 +31,6 @@ export function withMSTeamsConnectorHandoff<T>(
   handoff: MSTeamsSendHandoff,
   send: (current: MSTeamsSendHandoff) => Promise<T>,
 ): Promise<T> {
-  // Replayed turn contexts enter the proactive helper again with routing options
-  // only. Keep their caller's operation; explicit callbacks start their own scope.
   const current =
     handoff.assertDirectAdapterHandoff || handoff.onPlatformSendDispatch
       ? handoff
@@ -39,7 +38,6 @@ export function withMSTeamsConnectorHandoff<T>(
   return connectorHandoff.run(current, () => send(current));
 }
 
-/** Called only by a Connector transport, after its asynchronous token preparation. */
 export async function prepareMSTeamsConnectorRequest(): Promise<(() => void) | undefined> {
   const handoff = connectorHandoff.getStore();
   if (!handoff) {
@@ -57,16 +55,16 @@ export async function prepareMSTeamsConnectorRequest(): Promise<(() => void) | u
   return assertCurrent;
 }
 
-// App clones this permanent interceptor into its API and per-reference clients.
-// Capture each operation at request time so concurrent sends never share authority.
+export const msteamsConnectorEffectMiddleware: Middleware = {
+  invoke: (_context, next) => captureEffectAuthority().initiate(next),
+};
+
 export const msteamsConnectorHandoffInterceptor: Interceptor = {
   request: async ({ config }) => {
     const assertCurrent = await prepareMSTeamsConnectorRequest();
     if (!assertCurrent) {
       return config;
     }
-    // Common's interceptors are asynchronous even when options.synchronous is set.
-    // Axios runs transforms synchronously immediately before its JSON HTTP adapter.
     const transforms = config.transformRequest;
     config.transformRequest = [
       ...(Array.isArray(transforms) ? transforms : transforms ? [transforms] : []),

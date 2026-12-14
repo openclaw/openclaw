@@ -1,10 +1,10 @@
 import path from "node:path";
 import { z } from "zod";
+import { parseStrictJsonObject } from "../../chrome-extension/modules/strict-json.js";
 import {
   BROWSER_NATIVE_HOST_NAME,
   BROWSER_NATIVE_HOST_DESCRIPTION,
 } from "./extension-native-host.constants.js";
-import { parseStrictJsonObject } from "./extension-relay/auth-v2.js";
 import { isValidProfileName } from "./profiles.js";
 
 export const WINDOWS_MANAGEMENT_LIMIT = 32768;
@@ -15,7 +15,6 @@ export const WINDOWS_MANIFEST = BROWSER_NATIVE_HOST_NAME + ".json";
 export const WINDOWS_OFFICIAL_ORIGIN = "chrome-extension://kcdjddhmeafeomebliikmbpblkmkfoig/";
 const windowsPathKey = (value: string) => value.replace(/[A-Z]/g, (c) => c.toLowerCase());
 export const sameWindowsPath = (a: string, b: string) => windowsPathKey(a) === windowsPathKey(b);
-// In Unicode mode, paired surrogates form a scalar and do not match this range.
 const wellFormed = (value: string) => !/[\uD800-\uDFFF]/u.test(value);
 export function isWindowsNativePath(value: string): boolean {
   if (
@@ -64,7 +63,7 @@ export const sidSchema = z
       !["S-1-5-18", "S-1-5-19", "S-1-5-20"].includes(value)
     );
   });
-export const originsSchema = z
+const originsSchema = z
   .array(z.string().regex(/^chrome-extension:\/\/[a-p]{32}\/$/))
   .min(1)
   .max(32)
@@ -194,7 +193,6 @@ export const windowsManifestSchema = z.strictObject({
   allowed_origins: originsSchema,
 });
 
-/** Reuse the browser's duplicate-key owner; version tokens and UTF-8 are ABI-specific. */
 export function parseWindowsJson(bytes: Buffer, compact = false): Record<string, unknown> {
   if (
     !bytes.length ||

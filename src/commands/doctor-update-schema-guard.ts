@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { statSync, type Stats } from "node:fs";
+import { lstatSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
 import { resolveStateDir } from "../config/paths.js";
+import { getGatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
+  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
@@ -14,6 +17,13 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import type { UpdateDoctorWriteAuthority } from "../infra/update-doctor-result.js";
 import { POST_CORE_UPDATE_ENV } from "../infra/update-post-core-context.js";
+import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
+import {
+  inspectUpdateRunDriver,
+  readUpdateRunDriver,
+  sameUpdateRunDriver,
+  type UpdateRunDriver,
+} from "../infra/update-run-driver.js";
 import { UpdateRunRecordSchema } from "../infra/update-run-schema.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -22,6 +32,7 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { readStateSchemaPublicationBlocker } from "../state/openclaw-state-schema-publication.js";
+import { assertGatewayServiceSchemaMigrationAllowed } from "../state/openclaw-state-service-installation.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
 import { VERSION } from "../version.js";
 import type { BackupSqliteSnapshotFact } from "./backup-resource-inventory.js";
@@ -29,28 +40,24 @@ import {
   prepareDoctorDatabasePreflight,
   type DoctorDatabasePreflight,
 } from "./doctor-database-preflight.js";
+import { resolveDoctorUpdateAdmission } from "./doctor-maintenance-admission.js";
+import { createDoctorRehearsalDatabaseCoverage } from "./doctor-rehearsal-databases.js";
 import {
   recordUpdateDoctorRefusal,
   resolveUpdateDoctorGitRecovery,
 } from "./doctor-update-refusal.js";
 import { isUpdatePackageSwapInProgress } from "./doctor/shared/update-phase.js";
 
-type DrivingUpdater = {
-  runId: string;
-  version: string;
-  canDeferStateSchema: boolean;
-  earlyDoctorRunning: boolean;
-  postCoreStarted: boolean;
-};
+type DrivingUpdater = NonNullable<Awaited<ReturnType<typeof readDrivingUpdater>>>;
 
-// Unknown file IDs cannot prove that a recovery image covers the pending live mutation.
-function sameSnapshotFile(left: Pick<Stats, "dev" | "ino">, right: Pick<Stats, "dev" | "ino">) {
-  return left.dev !== 0 && left.ino !== 0 && left.dev === right.dev && left.ino === right.ino;
+function sameSnapshotFile(
+  left: Pick<BigIntStats, "dev" | "ino">,
+  right: Pick<BigIntStats, "dev" | "ino">,
+) {
+  return left.dev !== 0n && left.ino !== 0n && left.dev === right.dev && left.ino === right.ino;
 }
 
-async function readDrivingUpdater(): Promise<DrivingUpdater | undefined> {
-  // The runtime ledger reader consults quarantine state. This diagnostic must
-  // not open any live database, including a quarantine store needing recovery.
+async function readDrivingUpdater(sharedContentUpgrade = false) {
   const snapshot = await prepareSqliteReadOnlyLocation(resolveOpenClawStateSqlitePath(), {
     preserveSourceArtifacts: true,
   });
@@ -59,6 +66,54 @@ async function readDrivingUpdater(): Promise<DrivingUpdater | undefined> {
     let closeSchemaReadAdmission: (() => void) | undefined;
     try {
       closeSchemaReadAdmission = openDoctorStateSchemaReadAdmission(database);
+      if (
+        sharedContentUpgrade &&
+        process.platform === "win32" &&
+        tableExists(database, "update_runs")
+      ) {
+        const rows = executeSqliteQuerySync(
+          database,
+          getNodeSqliteKysely<Pick<DB, "update_runs">>(database)
+            .selectFrom("update_runs")
+            .select(["run_id", "before_json", "origin_json", "steps_json"])
+            .where("status", "=", "running")
+            .orderBy("run_id"),
+        ).rows;
+        for (const row of rows) {
+          const before = UpdateRunRecordSchema.shape.before.safeParse(
+            safeParseJson(row.before_json),
+          );
+          if (!before.success || before.data.version !== "2026.9.4") {
+            continue;
+          }
+          const origin = UpdateRunRecordSchema.shape.origin.safeParse(
+            safeParseJson(row.origin_json),
+          );
+          const drivers = origin.success
+            ? [
+                ...(origin.data.driver ? [origin.data.driver] : []),
+                ...(origin.data.previousDrivers ?? []),
+              ]
+            : [];
+          const steps = UpdateRunRecordSchema.shape.steps.safeParse(safeParseJson(row.steps_json));
+          if (
+            steps.success &&
+            !steps.data.some((step) => step.step === "driver:identity-unavailable") &&
+            drivers.length > 0 &&
+            drivers.every((driver) => inspectUpdateRunDriver(driver) === "dead")
+          ) {
+            continue;
+          }
+          return {
+            runId: row.run_id,
+            version: before.data.version,
+            canDeferStateSchema: false,
+            earlyDoctorRunning: false,
+            postCoreStarted: false,
+            requiresReadableSharedContent: true as const,
+          };
+        }
+      }
       const blocker = readStateSchemaPublicationBlocker(database);
       if (!blocker) {
         return undefined;
@@ -99,32 +154,75 @@ async function readDrivingUpdater(): Promise<DrivingUpdater | undefined> {
   }
 }
 
-/** Prepare reusable fleet facts and refuse before CLI bootstrap or Doctor can write state. */
 export async function guardUpdateDoctorSchemaUpgrade(options: {
   schemas?: DoctorDatabasePreflight;
   runtime?: RuntimeEnv;
   json?: boolean;
+  signal?: AbortSignal;
+  entry?: "cli-bootstrap" | "package-lifecycle";
   postCoreSchemaRepair?: UpdateDoctorWriteAuthority["postCoreSchemaRepair"];
+  onVerifiedBackup?: (snapshots: readonly BackupSqliteSnapshotFact[]) => void;
+  statePublicationOnly?: boolean;
+  preserveSourceArtifacts?: true;
 }): Promise<DoctorDatabasePreflight | undefined> {
   if (process.env.OPENCLAW_UPDATE_IN_PROGRESS !== "1") {
     return undefined;
   }
-  const schemas = options.schemas ?? (await prepareDoctorDatabasePreflight());
+  const rehearsal = options.statePublicationOnly
+    ? undefined
+    : createDoctorRehearsalDatabaseCoverage(process.env);
+  const schemas =
+    options.schemas ??
+    (await prepareDoctorDatabasePreflight({
+      scope: options.statePublicationOnly ? "state" : undefined,
+      preserveSourceArtifacts: options.preserveSourceArtifacts,
+    }));
+  rehearsal?.assertCurrent();
   if (!schemas.pendingMigrations?.length) {
     return schemas;
   }
+  rehearsal?.admit([
+    ...schemas.pendingMigrations
+      .filter((database) => database.kind === "agent")
+      .map((database) => database.path),
+    ...(schemas.agentDatabaseMigrationDiscovery?.discovery.schemaTargets.map(
+      (database) => database.path,
+    ) ?? []),
+  ]);
   let updater: Awaited<ReturnType<typeof readDrivingUpdater>>;
+  const sharedContentUpgrade =
+    (options.entry !== undefined || options.statePublicationOnly === true) &&
+    schemas.pendingMigrations.some(
+      (database) => database.kind === "state" && database.supportedVersion > 17,
+    );
   try {
-    updater = await readDrivingUpdater();
-  } catch {
-    // A missing or unreadable run cannot prove that the driver writes the ledger.
+    updater = await readDrivingUpdater(sharedContentUpgrade);
+  } catch {}
+  rehearsal?.assertCurrent();
+  if (options.entry === "package-lifecycle" && !updater?.requiresReadableSharedContent) {
+    return schemas;
   }
   if (!updater) {
     return schemas;
   }
-  const blockedMigrations = schemas.pendingMigrations.filter(
-    (database) => database.kind === "agent" || !updater.canDeferStateSchema,
+  const earlyPackageDoctor =
+    updater.earlyDoctorRunning &&
+    !updater.postCoreStarted &&
+    isUpdatePackageSwapInProgress(process.env) &&
+    process.env.OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE === "1" &&
+    process.env[POST_CORE_UPDATE_ENV] !== "1" &&
+    process.env.OPENCLAW_UPDATE_PARENT_SUPPORTS_GATEWAY_RESTART === "1" &&
+    process.env.OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_SERVICE_REPAIR === "0" &&
+    process.env.OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION === "0" &&
+    process.env.OPENCLAW_SERVICE_REPAIR_POLICY === "external";
+  const blockedMigrations = schemas.pendingMigrations.filter((database) =>
+    updater.requiresReadableSharedContent
+      ? database.kind === "state" && database.supportedVersion > 17
+      : database.kind === "agent"
+        ? !options.statePublicationOnly && !rehearsal?.excludes(database.path)
+        : !updater.canDeferStateSchema || earlyPackageDoctor,
   );
+  rehearsal?.assertCurrent();
   if (blockedMigrations.length === 0) {
     return schemas;
   }
@@ -136,22 +234,26 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
   const recovery = updater.postCoreStarted
     ? postCoreRecovery
     : await resolveUpdateDoctorGitRecovery();
-  if (updater.canDeferStateSchema && blockedMigrations.every((entry) => entry.kind === "agent")) {
+  rehearsal?.assertCurrent();
+  if (
+    updater.canDeferStateSchema &&
+    (earlyPackageDoctor || blockedMigrations.every((entry) => entry.kind === "agent"))
+  ) {
     const capturePending = () =>
-      blockedMigrations.map((database) => ({
-        database,
-        identity: statSync(database.path),
-      }));
+      blockedMigrations
+        .filter((database) => database.kind === "agent")
+        .map((database) => ({
+          database,
+          identity: statSync(database.path, { bigint: true }),
+        }));
     const coverageRefusal = (uncovered: typeof blockedMigrations, detail: string) =>
       new UpdateSchemaRefusalError(uncovered, updater.version, {
         targetVersion: VERSION,
-        cause: new Error(`Missing recoverable canonical backup coverage: ${detail}`),
+        cause: new Error(`Missing recoverable database backup coverage: ${detail}`),
         recovery,
       });
     const authority = options.postCoreSchemaRepair;
     const maintenance = getOpenClawDatabaseMaintenanceScope();
-    // Phase flags are only facts: the fresh child must still own its current
-    // executor and schema-maintenance scope throughout backup and live repair.
     if (
       authority?.runId === updater.runId &&
       updater.postCoreStarted &&
@@ -162,7 +264,7 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
         authority.assertCurrent();
         maintenance.assertAdmission();
         const changed = pending.filter(({ database, identity }) => {
-          const current = statSync(database.path, { throwIfNoEntry: false });
+          const current = statSync(database.path, { bigint: true, throwIfNoEntry: false });
           return !current?.isFile() || !sameSnapshotFile(identity, current);
         });
         if (changed.length) {
@@ -182,6 +284,7 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
       assertCurrent();
       let snapshotFacts: readonly BackupSqliteSnapshotFact[] = [];
       const backup = await createBackupArchive({
+        signal: options.signal,
         output: path.join(
           resolveUpdateCaptureRoot(resolveStateDir()),
           `agent-schema-${updater.runId}-${randomUUID()}.tar.gz`,
@@ -210,10 +313,11 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
       if (uncovered.length) {
         throw coverageRefusal(
           uncovered.map(({ database }) => database),
-          `the retained archive at ${backup.archivePath} has no captured canonical image for these agent databases.`,
+          `the retained archive at ${backup.archivePath} has no captured database image for these agent databases.`,
         );
       }
-      await verifyBackupArchive(backup.archivePath, requiredSnapshots);
+      const migrationSnapshots = snapshotFacts.filter((snapshot) => snapshot.role === "agent");
+      await verifyBackupArchive(backup.archivePath, migrationSnapshots);
       assertCurrent();
       const current = await readDrivingUpdater();
       assertCurrent();
@@ -226,14 +330,12 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
           ),
         });
       }
-      // Carry verified coverage through later Doctor awaits to the canonical
-      // versioned-write/commit owner, without fencing ordinary cleanup or rebuilds.
       maintenance.addAgentSchemaMigrationCheck((migration) => {
         authority.assertCurrent();
-        const identity = statSync(migration.path, { throwIfNoEntry: false });
+        const identity = statSync(migration.path, { bigint: true, throwIfNoEntry: false });
         if (
           !identity?.isFile() ||
-          !requiredSnapshots.some(
+          !migrationSnapshots.some(
             (fact) =>
               fact.role === "agent" &&
               fact.agentId === migration.agentId &&
@@ -249,24 +351,10 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
       (options.runtime ?? defaultRuntime).log(
         `Verified agent-schema recovery backup retained at ${backup.archivePath}.`,
       );
+      options.onVerifiedBackup?.(requiredSnapshots);
       return schemas;
     }
-    // 2026.9.2 invokes this Doctor before discarding its package rollback.
-    // Returning a rehearsal decision prevents every subsequent live Doctor writer.
-    if (
-      !recovery &&
-      updater.earlyDoctorRunning &&
-      !updater.postCoreStarted &&
-      isUpdatePackageSwapInProgress(process.env) &&
-      process.env.OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE === "1" &&
-      process.env[POST_CORE_UPDATE_ENV] !== "1" &&
-      process.env.OPENCLAW_UPDATE_PARENT_SUPPORTS_GATEWAY_RESTART === "1" &&
-      process.env.OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_SERVICE_REPAIR === "0" &&
-      process.env.OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION === "0" &&
-      process.env.OPENCLAW_SERVICE_REPAIR_POLICY === "external"
-    ) {
-      // Refuse a known unsupported backup route while the shipped package driver
-      // can still restore its old package. Post-core requires actual archive proof.
+    if (!recovery && earlyPackageDoctor) {
       const pending = capturePending();
       const registered = schemas.agentDatabaseMigrationDiscovery?.registeredAgentDatabases ?? [];
       const uncovered = pending.filter(
@@ -275,14 +363,14 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
             if (entry.agentId !== database.agentId) {
               return false;
             }
-            const current = statSync(entry.path, { throwIfNoEntry: false });
+            const current = statSync(entry.path, { bigint: true, throwIfNoEntry: false });
             return current?.isFile() && sameSnapshotFile(identity, current);
           }),
       );
       if (uncovered.length) {
         throw coverageRefusal(
           uncovered.map(({ database }) => database),
-          "these pending agent databases have no registered canonical snapshot owner.",
+          "these pending agent databases have no registered snapshot owner.",
         );
       }
       return {
@@ -295,7 +383,7 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
     targetVersion: VERSION,
     recovery,
   });
-  if (recovery) {
+  if (recovery && !options.statePublicationOnly) {
     recordUpdateDoctorRefusal(error.message);
   }
   if (options.json) {
@@ -306,26 +394,105 @@ export async function guardUpdateDoctorSchemaUpgrade(options: {
   throw error;
 }
 
-/** Complete a private CLI validation before bootstrap can reach any live writer. */
-export async function preflightUpdateDoctorCli(options: { json?: boolean }) {
-  const schemas = await guardUpdateDoctorSchemaUpgrade(options);
+export async function preflightUpdateDoctorCli(options: {
+  json?: boolean;
+  fullIntegrityCheck?: boolean;
+}) {
+  const parent = readUpdateRunDriver(process.ppid);
+  if (resolveUpdateRehearsalRoot(process.env)) {
+    await guardUpdateDoctorSchemaUpgrade({
+      ...options,
+      entry: "cli-bootstrap",
+      statePublicationOnly: true,
+    });
+    return undefined;
+  }
+  const serviceSchemas = getGatewayServiceInstallation()
+    ? await prepareDoctorDatabasePreflight()
+    : undefined;
+  const schemas = await guardUpdateDoctorSchemaUpgrade({
+    ...options,
+    schemas: serviceSchemas,
+    entry: "cli-bootstrap",
+  });
   if (schemas?.updateSchemaRehearsal) {
-    await rehearseDeferredUpdateDoctorSchema(schemas);
-    // The existing one-shot owner joins cleanup and drains the warning before exit.
+    await rehearseDeferredUpdateDoctorSchemaForParent(
+      schemas,
+      defaultRuntime,
+      parent,
+      options.fullIntegrityCheck,
+    );
     exitCliAfterOutput(defaultRuntime, 0);
   }
-  return schemas;
+  const pending = serviceSchemas?.pendingMigrations?.find(
+    (database) => database.foundVersion > 0 && database.foundVersion < database.supportedVersion,
+  );
+  if (pending) {
+    const managedUpdate =
+      process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" &&
+      Boolean(process.env.OPENCLAW_UPDATE_RUN_ID?.trim()) &&
+      resolveDoctorUpdateAdmission(process.env).readContinuation() !== undefined;
+    if (!managedUpdate) {
+      assertGatewayServiceSchemaMigrationAllowed(
+        resolveOpenClawStateSqlitePath(),
+        pending.foundVersion,
+        pending.supportedVersion,
+      );
+    }
+  }
+  return schemas ?? serviceSchemas;
 }
 
-/** The shipped package validator may still roll back; it must never reach live Doctor writers. */
-export async function rehearseDeferredUpdateDoctorSchema(
+export async function preflightUpdatePackageLifecycle(): Promise<void> {
+  if (process.platform !== "win32" || process.env.OPENCLAW_UPDATE_IN_PROGRESS !== "1") {
+    return;
+  }
+  let updater: DrivingUpdater | undefined;
+  try {
+    updater = await readDrivingUpdater(true);
+  } catch {}
+  if (!updater?.requiresReadableSharedContent) {
+    return;
+  }
+  await guardUpdateDoctorSchemaUpgrade({
+    schemas: await prepareDoctorDatabasePreflight({ scope: "state" }),
+    entry: "package-lifecycle",
+  });
+}
+
+export function rehearseDeferredUpdateDoctorSchema(
   schemas: DoctorDatabasePreflight,
   runtime: RuntimeEnv = defaultRuntime,
+  fullIntegrityCheck?: boolean,
+): Promise<void> {
+  return rehearseDeferredUpdateDoctorSchemaForParent(
+    schemas,
+    runtime,
+    readUpdateRunDriver(process.ppid),
+    fullIntegrityCheck,
+  );
+}
+
+async function rehearseDeferredUpdateDoctorSchemaForParent(
+  schemas: DoctorDatabasePreflight,
+  runtime: RuntimeEnv,
+  parent: UpdateRunDriver | undefined,
+  fullIntegrityCheck?: boolean,
 ): Promise<void> {
   const selected = schemas.updateSchemaRehearsal;
   if (!selected) {
     throw new Error("Missing legacy update schema rehearsal admission.");
   }
+  if (!parent) {
+    throw new Error("The schema rehearsal parent identity is unavailable.");
+  }
+  const assertParent = () => {
+    const current = readUpdateRunDriver(process.ppid);
+    if (!current || !sameUpdateRunDriver(current, parent)) {
+      throw new Error("The schema rehearsal parent identity changed.");
+    }
+  };
+  assertParent();
   const [
     { createConfigIO },
     { resolveOpenClawPackageRoot },
@@ -360,6 +527,7 @@ export async function rehearseDeferredUpdateDoctorSchema(
       cause: new Error("The shipped package-validation handoff could not be verified."),
     });
   }
+  assertParent();
   const entry = await resolveGatewayInstallEntrypoint(root);
   if (!entry) {
     throw new Error("Candidate Doctor entrypoint is unavailable for private schema validation.");
@@ -368,39 +536,91 @@ export async function rehearseDeferredUpdateDoctorSchema(
     observe: false,
     pluginValidation: "core-only",
   }).readConfigFileSnapshot();
+  assertParent();
   const rehearsal = await prepareUpdateCandidateRehearsal({
     candidateRoot: root,
     config: snapshot.sourceConfig ?? snapshot.config,
     stateDir: resolveStateDir(),
   });
+  const cleanupRoots = new Map(
+    rehearsal.cleanupDirectories.map((directory) => {
+      const identity = lstatSync(directory, { bigint: true });
+      if (
+        !identity.isDirectory() ||
+        identity.isSymbolicLink() ||
+        realpathSync(directory) !== directory
+      ) {
+        throw new Error(`Private Doctor cleanup root is not physical; retained ${directory}.`);
+      }
+      return [directory, identity] as const;
+    }),
+  );
+  const assertCleanupDirectory = (directory: string) => {
+    const original = cleanupRoots.get(directory);
+    const current = lstatSync(directory, { bigint: true });
+    if (
+      !original ||
+      !sameSnapshotFile(original, current) ||
+      !current.isDirectory() ||
+      current.isSymbolicLink() ||
+      current.uid !== original.uid ||
+      realpathSync(directory) !== directory
+    ) {
+      throw new Error(`Private Doctor cleanup identity changed; inspect ${directory}.`);
+    }
+  };
+  let failure: { error: unknown } | undefined;
   let settled = false;
+  let writerStarted = false;
+  let resourceWarnings: import("../plugins/doctor-contract-module.js").PluginDoctorMigrationBackupWarning[] =
+    [];
   try {
+    await rehearsal.prepareRuntime(assertParent);
     const env = { ...rehearsal.env, OPENCLAW_UPDATE_IN_PROGRESS: "0" };
-    const result = await runUtf8CommandWithTimeout(
-      [
-        process.execPath,
-        entry,
+    const { inspectPreparedDoctorRehearsal } =
+      await import("./doctor-update-rehearsal-inventory.js");
+    const admitted = await inspectPreparedDoctorRehearsal({
+      stateDir: rehearsal.stateDir,
+      pluginCodeLinks: rehearsal.pluginCodeLinks,
+      env,
+      assertCurrent: assertParent,
+    });
+    const current = await readDrivingUpdater();
+    if (
+      current?.runId !== selected.runId ||
+      !current.earlyDoctorRunning ||
+      current.postCoreStarted
+    ) {
+      throw new Error("The schema rehearsal updater changed before Doctor launch.");
+    }
+    resourceWarnings = admitted.fact.warnings;
+    runtime.log(JSON.stringify(admitted.fact));
+    admitted.assertPrepared();
+    writerStarted = true;
+    const invocation = resolveOpenClawCliInvocation({
+      entryPath: entry,
+      execArgv: [],
+      args: [
         "doctor",
         "--fix",
         "--non-interactive",
         "--no-workspace-suggestions",
+        ...(fullIntegrityCheck ? ["--full-integrity-check"] : []),
       ],
-      {
-        cwd: root,
-        baseEnv: env,
-        timeoutMs: resolveSqliteInspectionBudget(
-          "legacy update schema rehearsal",
-          rehearsal.stateDir,
-          rehearsal.snapshotCapacity.sqliteBytes,
-        ).timeoutMs,
-        killProcessTree: true,
-        requireProcessTreeExtinction: true,
-        // Doctor's exit owns validation; verbose diagnostics must not turn a
-        // successful migration into an update refusal on a large agent fleet.
-        outputCapture: { stdout: "discard", stderr: "tail" },
-        maxOutputBytes: { stderr: 20_000 },
-      },
-    );
+    });
+    const result = await runUtf8CommandWithTimeout([invocation.command, ...invocation.args], {
+      cwd: root,
+      baseEnv: env,
+      timeoutMs: resolveSqliteInspectionBudget(
+        "legacy update schema rehearsal",
+        rehearsal.stateDir,
+        rehearsal.snapshotCapacity.sqliteBytes,
+      ).timeoutMs,
+      killProcessTree: true,
+      requireProcessTreeExtinction: true,
+      outputCapture: { stdout: "discard", stderr: "tail" },
+      maxOutputBytes: { stderr: 20_000 },
+    });
     settled = result.cleanup === "normal";
     if (!settled) {
       throw new Error(
@@ -413,20 +633,42 @@ export async function rehearseDeferredUpdateDoctorSchema(
         `Private Doctor schema validation failed (${result.termination}): ${redactSupportString(result.stderr, { env, stateDir: rehearsal.stateDir }, { maxLength: 2000 })}`,
       );
     }
-  } finally {
-    if (settled) {
-      await rehearsal.cleanup();
+  } catch (error) {
+    failure = { error };
+  }
+  if (settled || !writerStarted) {
+    try {
+      for (const directory of cleanupRoots.keys()) {
+        assertCleanupDirectory(directory);
+      }
+      await rehearsal.cleanup(assertCleanupDirectory);
+    } catch (cleanupError) {
+      if (failure) {
+        runtime.error(`Warning: Private Doctor cleanup was not completed: ${String(cleanupError)}`);
+      } else {
+        throw cleanupError;
+      }
     }
   }
-  const warning = `Validated schema repair on private copies for OpenClaw ${selected.updaterVersion}; live agent databases are unchanged. Repair is deferred to the fresh post-core updater.`;
+  if (failure) {
+    throw failure.error;
+  }
+  const warning = `Validated schema repair on private copies for OpenClaw ${selected.updaterVersion}; live databases are unchanged. Repair is deferred to the fresh post-core updater.`;
   const { UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV, writeUpdatePostInstallDoctorResult } =
     await import("../infra/update-doctor-result.js");
   const resultPath = process.env[UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV];
   if (resultPath) {
     await writeUpdatePostInstallDoctorResult({
       resultPath,
-      result: { status: "ok", configHash: "unchanged", warnings: [warning] },
+      result: {
+        status: "ok",
+        configHash: "unchanged",
+        warnings: [warning, ...resourceWarnings.map((resourceWarning) => resourceWarning.message)],
+      },
     });
+  }
+  for (const resourceWarning of resourceWarnings) {
+    runtime.error(`Warning: ${resourceWarning.message}`);
   }
   runtime.log(warning);
 }
