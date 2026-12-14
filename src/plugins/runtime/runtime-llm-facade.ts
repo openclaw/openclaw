@@ -22,7 +22,7 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
     acquireLocalService: loadAcquireLocalService,
     complete: (input) => {
       const params = { ...input };
-      const target = captureSessionActionModelTarget(params.agentId);
+      const target = captureSessionActionModelTarget();
       return loadLlm().then((llm) => llm.complete(params, target));
     },
   };

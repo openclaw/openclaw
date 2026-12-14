@@ -17,7 +17,7 @@ import type {
 } from "./runtime-llm.types.js";
 import {
   captureSessionActionModelTarget,
-  type SessionActionModelTarget,
+  type CapturedSessionActionModelTarget,
 } from "./session-action-model-target.js";
 
 type CompletionOperatorSource = {
@@ -45,7 +45,10 @@ export function bindLlmOperatorAuthority(
     params: LlmCompleteParams,
     source: CompletionOperatorSource,
   ) => Promise<LlmCompleteResult>,
-): (params: LlmCompleteParams, target?: SessionActionModelTarget) => Promise<LlmCompleteResult> {
+): (
+  params: LlmCompleteParams,
+  target?: CapturedSessionActionModelTarget,
+) => Promise<LlmCompleteResult> {
   return (input, capturedTarget) => {
     const params = { ...input };
     return runWithAsyncWorkResources(async (onAcquired) => {
@@ -59,10 +62,11 @@ export function bindLlmOperatorAuthority(
       }
       const borrowed = readPluginSessionWorkAuthority();
       const caller = getGatewayToolCallerIdentity();
-      const selected =
+      const action =
         !borrowed && !caller
-          ? (capturedTarget ?? captureSessionActionModelTarget(params.agentId, hostCaller?.id))
+          ? (capturedTarget ?? captureSessionActionModelTarget(hostCaller?.id))
           : undefined;
+      const selected = action?.agentId === params.agentId ? action : undefined;
       const target = borrowed?.target ?? caller ?? selected;
       const agentBinding = target
         ? {
@@ -72,6 +76,9 @@ export function bindLlmOperatorAuthority(
           }
         : undefined;
       withOperatorAuthorization(() => {
+        if (action && !action.active) {
+          throw new Error("Plugin LLM completion cannot use a settled session action.");
+        }
         borrowed?.assertCurrent();
         if (
           borrowed &&

@@ -753,7 +753,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
     sessionKey: "agent:work:main",
     assertCurrent: vi.fn(),
   };
-  const run = (agentId: string, agents = ["work"], after?: Promise<void>) =>
+  const run = (agentId: string | undefined, agents = ["work"], after?: Promise<void>) =>
     withPluginRuntimeGatewayRequestScope(
       {
         isWebchatConnect: () => true,
@@ -779,6 +779,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
       },
     );
   expect((await run("work")).agentId).toBe("work");
+  expect((await run(undefined, ["main"])).agentId).toBe("main");
   expect(target.assertCurrent).toHaveBeenCalled();
   await expect(run("other")).rejects.toThrow(/cannot override/);
   await expectDenied(run("work", ["main"]));
@@ -786,6 +787,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   const late = run("work", ["work"], settled.promise);
   await Promise.resolve();
   settled.resolve();
-  await expect(late).rejects.toThrow(/cannot override/);
-  expect(mocks.acquire).toHaveBeenCalledTimes(1);
+  await expectDenied(late);
+  await expectDenied(run(undefined, ["main"], settled.promise));
+  expect(mocks.acquire).toHaveBeenCalledTimes(2);
 });

@@ -10,6 +10,9 @@ export type SessionActionModelTarget = Readonly<{
   assertCurrent: () => void;
 }>;
 
+export type CapturedSessionActionModelTarget = SessionActionModelTarget &
+  Readonly<{ active: boolean }>;
+
 const targets = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionActionModelTarget"),
   () => new AsyncLocalStorage<(SessionActionModelTarget & { active: boolean }) | undefined>(),
@@ -34,16 +37,8 @@ export async function withSessionActionModelTarget<T>(
 }
 
 export function captureSessionActionModelTarget(
-  agentId: string | undefined,
   pluginId = getPluginRuntimeGatewayRequestScope()?.pluginId,
-): SessionActionModelTarget | undefined {
+): CapturedSessionActionModelTarget | undefined {
   const target = targets.getStore();
-  return target?.active && target.agentId === agentId && target.pluginId === pluginId
-    ? {
-        pluginId: target.pluginId,
-        agentId: target.agentId,
-        sessionKey: target.sessionKey,
-        assertCurrent: target.assertCurrent,
-      }
-    : undefined;
+  return target && target.pluginId === pluginId ? { ...target } : undefined;
 }

@@ -52,7 +52,7 @@ describe("plugin host hook registry ownership", () => {
               id: "describe",
               requiredScopes: [requiredScope],
               handler: async ({ client }) => {
-                const target = captureSessionActionModelTarget("main", pluginId);
+                const target = captureSessionActionModelTarget(pluginId);
                 expect(target?.agentId).toBe(scope === WRITE_SCOPE ? "main" : undefined);
                 getRuntimeConfig.mockClear();
                 target?.assertCurrent();
