@@ -43,9 +43,12 @@ and use skills, including selecting an existing accessible personal-library
 revision for the next turn. It cannot save or discard drafts or change skills. It can present an unsaved proposal in its reply for
 later authorized application. Background reviews retain this restriction even
 if the conversation's permission mode changes before the review starts. Direct
-operator administration keeps its existing permissions. A useful read-only
-background review appears in the conversation as a suggested improvement;
-nothing is saved to the Workshop or activated.
+operator administration keeps its existing permissions.
+
+Open the session in the Control UI to find a read-only background review's
+suggested improvement in its saved chat history. OpenClaw does not send these
+proposals to channels, even when `autonomous.channelNotices` is enabled. Nothing
+is saved to the Workshop or activated.
 
 ## How the agent learns
 
