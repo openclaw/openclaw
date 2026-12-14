@@ -16,10 +16,15 @@ const catalog = {
       inviteExistingMember:
         "{name} is already a member of this claw. Close this and mention them from the list instead, or create a new link anyway.",
       inviteAnyway: "Create a new link anyway",
-      inviteCreated: "Invite link for {email}",
+      inviteCreated: "Invitation for {email}",
       inviteCopy: "Copy link",
-      inviteShare:
-        "Send this link privately. Anyone with it can request access, but only you can approve them. It expires in 7 days.",
+      inviteShare: "Send this link privately so they can ask to join. It expires {expiry}.",
+      inviteWaiting: "Their request is waiting for approval.",
+      inviteApproved: "Their request was approved.",
+      inviteDenied: "This invitation was denied.",
+      inviteExpired: "This invitation has expired.",
+      inviteUnavailable: "This invitation is no longer available.",
+      inviteRefreshFailed: "Could not update this invitation. Try again.",
       inviteMention: "Mention them",
       inviteNotMentionable: "This person is not available to mention in this conversation.",
     },
