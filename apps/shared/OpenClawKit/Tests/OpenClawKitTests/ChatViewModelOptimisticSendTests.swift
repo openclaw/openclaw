@@ -186,7 +186,7 @@ struct ChatViewModelOptimisticSendTests {
         await vm.persistComposerDraft()
 
         #expect(await transport.state.sentMessages == (live ? ["x"] : []))
-        #expect(await store.loadCommands().map(.text) == (live ? [] : ["x"]))
+        #expect(await store.loadCommands().map(\.text) == (live ? [] : ["x"]))
         #expect(vm.input == "x")
         #expect(await store.loadComposerDraft(key: key)?.text == "x")
     }
