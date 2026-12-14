@@ -239,7 +239,6 @@ it.each([
         exports: { "./plugin-sdk/cron-store-runtime": "./cron-store-runtime.js" },
       }),
     );
-    // Keep real SQLite persistence behind the fixture's installed SDK boundary.
     symlinkSync(
       fileURLToPath(resolveRuntimeWorkerUrl(cronOwnerHardeningEntrypoints.store)),
       path.join(paths.packageRoot, "cron-store-runtime.js"),
@@ -374,7 +373,6 @@ phase() {
 }
 ${phases}
 `;
-  // The Darwin Bash guard must be able to replay this injected runner.
   const scriptPath = path.join(root, "runner.sh");
   writeFileSync(scriptPath, script);
   const result = spawnSync("bash", [scriptPath], {
@@ -428,8 +426,6 @@ it.each(["2026.9.2", "2026.9.4"])("preserves Cron ownership on %s", (version) =>
     );
   }
   const cliPath = join(bin, "openclaw");
-  // Model the shipped API boundary: ownerless creation needs an unambiguous
-  // roster, an explicit owner must exist, and global listing may fail later.
   writeFileSync(
     cliPath,
     `#!${process.execPath}

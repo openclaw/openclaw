@@ -1,4 +1,3 @@
-// Tsdown config tests protect package artifact build contracts.
 import { execFile, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
 import { createRequire, isBuiltin, SourceMap } from "node:module";
@@ -65,8 +64,6 @@ function hasWorkerEntry(config: TsdownConfig, name: string, source: string): boo
   return (entry as Record<string, unknown>)[name] === source;
 }
 
-// Renaming or dropping one of these entries would fail the catalog publish gate for
-// the release that ships it, long after this PR merged.
 it("ships the stable entries the catalog publish gate runs released readers from", async () => {
   for (const [reader, name] of Object.entries(RELEASED_READER_ENTRIES)) {
     const source = configs
@@ -106,8 +103,6 @@ it("keeps retirement reads outside the Doctor restoration graph", async () => {
   });
   try {
     const chunks = bundles.flatMap((bundle) => bundle.chunks);
-    // The rejected package emitted over 5,000 files through this read-only handler.
-    // Retain room for its query/engine dependencies without copying Doctor's restorers.
     expect(chunks.length).toBeLessThan(1_500);
     console.info(`Retirement read build: ${chunks.length} emitted files`);
   } finally {
@@ -160,7 +155,6 @@ it("keeps database-opening workers outside update migration attribution", async 
     ],
   });
   try {
-    // Opening a database must not copy update inspection into every private worker graph.
     expect(
       modules.filter((id) =>
         /^src\/infra\/update-(?:doctor-migration-attribution|candidate-state|database-generations)/u.test(
@@ -229,7 +223,6 @@ it("keeps the standalone launcher bootstrap within its measured profile-and-stat
         "src/infra/dotenv-global-core.ts",
       ]),
     );
-    // Keep profile and state selection within the existing standalone size budget.
     expect(
       fs.statSync(path.join(root, "node-host-launcher-bootstrap.js")).size,
     ).toBeLessThanOrEqual(64 * 1024);
@@ -682,7 +675,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         { cwd: relocated, timeout: 30_000 },
       );
       expect(result.error, result.stderr).toBeNull();
-      // Bound the source retained by the loader, including the required owner labels.
       expect(
         chunks.reduce((total, chunk) => total + Buffer.byteLength(chunk.code), 0),
       ).toBeLessThan(400);
@@ -752,7 +744,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           ),
         ).toBe(true);
         fs.rmSync(dependency, { recursive: true });
-        // No node_modules/openclaw: an installed release has none above it.
         const sdkEntry = "./dist/plugin-sdk/ssrf-runtime-internal.js";
         fs.mkdirSync(path.join(root, "dist/plugin-sdk"), { recursive: true });
         fs.writeFileSync(path.join(root, sdkEntry), "export const identity = Symbol();");
@@ -787,7 +778,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       const defaultConfig = configs.find((config) => config.name === TSDOWN_UNIFIED_CONFIG_GROUP);
       expect(defaultConfig?.entry).not.toHaveProperty(entryName);
       vi.stubEnv(DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV, "memory-lancedb");
-      // Selection is captured during config evaluation; keep the default graph untouched.
       const { default: selectedConfigs } = await importFreshModule<
         typeof import("../../tsdown.config.ts")
       >(import.meta.url, `../../tsdown.config.ts?docker-memory-lancedb=${verbose}`);
@@ -979,8 +969,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       throw new Error(`Missing worker build config: ${workerEntry}`);
     }
     const entries = selected.entry as Record<string, string>;
-    // Include sibling entrypoints where sharing is intentional; otherwise use
-    // the standalone graph. Both must keep host lifecycle outside bootstrap.
     const { bundles } = await build({
       ...selected,
       config: false,
@@ -1097,7 +1085,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           name: "test:retained-doctor-gateway-config-boundary",
           moduleParsed({ id, importedIds, dynamicallyImportedIds }) {
             if (id.replaceAll("\\", "/").endsWith("/src/plugin-sdk/gateway-config-runtime.ts")) {
-              // Check before tree-shaking and pruning can hide the runtime edge.
               const sessionRun = [...importedIds, ...dynamicallyImportedIds].find((dependency) =>
                 dependency.replaceAll("\\", "/").endsWith("/src/gateway/operator-session-run.ts"),
               );
@@ -1118,7 +1105,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
             .map((chunk) => [chunk.fileName, chunk] as const),
         ),
       );
-      // The updater counts every emitted chunk, even ones no repair imports.
       for (const chunk of chunks.values()) {
         expect(chunk.code, chunk.fileName).not.toContain("src/gateway/operator-session-run.ts");
       }
@@ -1297,8 +1283,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           ),
         ).toBe(true);
       } else {
-        // Install only the engine package. The grammar must come from emitted assets,
-        // even when the entrypoint is nested and the whole package has moved.
         const engineRoot = path.dirname(require.resolve("web-tree-sitter"));
         fs.cpSync(engineRoot, path.join(installed, "node_modules/web-tree-sitter"), {
           recursive: true,
@@ -1703,8 +1687,6 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
         if (!worker) {
           const dependencies = JSON.parse(fs.readFileSync("package.json", "utf8")).dependencies;
           const emittedFiles = new Set(chunks.map((chunk) => chunk.fileName));
-          // Preserve the copied fs-safe/native owner while providing the other
-          // production dependencies imported by the real SDK entrypoint.
           for (const specifier of new Set(
             chunks.flatMap((chunk) => [...chunk.imports, ...chunk.dynamicImports]),
           )) {
@@ -1795,7 +1777,6 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
           );
           expect(result.error, `${name}\n${result.stdout}\n${result.stderr}`).toBeNull();
         };
-        // Join every caller before removing its dependency tree, even after a failure.
         const join = async (probes: Promise<void>[]) => {
           const results = await Promise.allSettled(probes);
           const errors = results.flatMap((result) =>
@@ -1806,7 +1787,6 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
           }
         };
         if (worker) {
-          // Darwin workers require their bundled addon; other hosts retain the fallback.
           const mode = bundledNativeAsset ? "require" : "off";
           const outcome = bundledNativeAsset ? "native" : "fallback";
           await join([
@@ -1885,8 +1865,6 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
             .optionalDependencies,
         ),
       ];
-      // No manifest dependencies: only phantom/transitive copies are resolvable.
-      // Automatic manifest externalization must not hide a missing build boundary.
       fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ type: "module" }));
       const specifiers: string[] = [];
       const expectedImports: string[] = [];
@@ -1946,7 +1924,6 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
               module: "NodeNext",
               target: "ES2023",
               types: [],
-              // The fixture checks bundling of authored declarations, not their type surface.
               skipLibCheck: true,
             },
             files: ["entry.d.ts"],

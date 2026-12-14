@@ -8,7 +8,6 @@ function edit(path: string, before: string, from: string, to: string, inert = fa
 const importFoo = 'import type { Foo } from "./foo";';
 const returnValue = "function f() { return /* a */ x; }";
 
-// One snapshot amortizes native parser startup across syntax and ASI controls.
 it("ignores only ordinary trivia with unchanged token and line-break boundaries", () => {
   const cases: Change[] = [
     ["comment.ts", "// old\nlet x = 1;", "// new\nlet x = 1;", true],
