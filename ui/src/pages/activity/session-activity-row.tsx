@@ -38,7 +38,6 @@ import {
   sessionFacts,
   SessionStateSlot,
 } from "../sessions/session-row.tsx";
-import { activityRunInspectorHref } from "./run-inspector-model.ts";
 import { ActivitySessionGit } from "./session-activity-git.tsx";
 import { ActivitySessionImages } from "./session-activity-images.tsx";
 import { isUnresolvedPerson, UnknownPersonAvatar } from "./session-activity-people.tsx";
@@ -152,13 +151,14 @@ export function SessionLinkView(props: {
     const activityAt = sessionActivityTimestamp(props.row);
     return activityAt > 0 ? formatRelativeTimestamp(activityAt, { suffix: false }) : "";
   };
-  const activeObserverRunId = createMemo(() => {
-    const runId = props.row.observerDigest?.runId;
-    return props.row.hasActiveRun === true && runId && props.row.activeRunIds?.includes(runId)
-      ? runId
-      : undefined;
+  const headline = createMemo(() => {
+    const { hasActiveRun, activeRunIds, observerDigest } = props.row;
+    return hasActiveRun === true &&
+      observerDigest?.runId &&
+      activeRunIds?.includes(observerDigest.runId)
+      ? observerDigest.headline.trim()
+      : "";
   });
-  const headline = () => (activeObserverRunId() ? props.row.observerDigest?.headline.trim() : "");
   const summary = () => props.row.activitySummary;
   const state = () =>
     summary()?.state === "current" && !summary()?.text
@@ -331,16 +331,6 @@ export function SessionLinkView(props: {
           sessionKey={props.row.key}
           agentId={props.row.agentId ?? undefined}
         />
-      </Show>
-      <Show when={activeObserverRunId()}>
-        {(runId) => (
-          <a
-            class="activity-feed__inspect-run"
-            href={activityRunInspectorHref(runId(), context.basePath)}
-          >
-            {t("activityFeed.inspectRun")}
-          </a>
-        )}
       </Show>
     </div>
   );
