@@ -46,7 +46,7 @@ struct ChatInfoGallery: View {
 
     @ViewBuilder private var grid: some View {
         if self.media.isEmpty {
-            self.empty(String(localized: "No Images Yet"), systemImage: "photo.on.rectangle")
+            self.empty(String(localized: "No images yet"), systemImage: "photo.on.rectangle")
         } else {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 4), spacing: 3) {
                 ForEach(self.media, id: \.id) { item in
@@ -64,7 +64,7 @@ struct ChatInfoGallery: View {
 
     @ViewBuilder private var list: some View {
         if self.files.isEmpty {
-            self.empty(String(localized: "No Files Yet"), systemImage: "doc")
+            self.empty(String(localized: "No files yet"), systemImage: "doc")
         } else {
             LazyVStack(spacing: 0) {
                 ForEach(self.files, id: \.id) { item in
