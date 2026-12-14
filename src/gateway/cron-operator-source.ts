@@ -134,7 +134,7 @@ export async function assertCronOperatorSourceCanResume(
         (cause instanceof SessionParticipationUnavailableError ||
           (cause instanceof OperatorRefusalError && cause.refusal === "invitation-ended"))
       ) {
-        throw operatorRefusalTypeError("invitation-ended", "change this automation");
+        throw operatorRefusalTypeError(cause.refusal, "change this automation");
       }
       throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }

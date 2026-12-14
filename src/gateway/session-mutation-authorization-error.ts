@@ -3,7 +3,14 @@ import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/schema/error-codes.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 
-export class SessionParticipationUnavailableError extends Error {}
+export class SessionParticipationUnavailableError extends Error {
+  constructor(
+    message: string,
+    readonly refusal: "invitation-ended" | "session-send-required",
+  ) {
+    super(message);
+  }
+}
 
 export class SessionMutationAuthorizationChangedError extends Error {
   readonly error: ErrorShape;

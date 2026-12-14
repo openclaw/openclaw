@@ -101,11 +101,13 @@ export function createSessionParticipationAuthorization(
           ))
       ) {
         const denied = hiddenSessionNotFound(targetRef.sessionKey);
-        if (
-          params.assertPrincipalTargetCurrent &&
-          (!target || (access?.invitedAccessCeiling && access.access === "none"))
-        ) {
-          throw new SessionParticipationUnavailableError(denied.message);
+        if (params.assertPrincipalTargetCurrent) {
+          if (!target || (access?.invitedAccessCeiling && access.access === "none")) {
+            throw new SessionParticipationUnavailableError(denied.message, "invitation-ended");
+          }
+          if (access?.invitedAccessCeiling === "send" && !permitsMethod) {
+            throw new SessionParticipationUnavailableError(denied.message, "session-send-required");
+          }
         }
         return { error: denied };
       }

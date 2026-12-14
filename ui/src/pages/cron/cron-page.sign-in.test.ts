@@ -88,6 +88,7 @@ it("explains refused Resume and Save actions without exposing request syntax or 
     ["automation-agent-mismatch", /another agent.*original agent/i],
     ["automation-owner-enable-required", /ask the automation.s owner to enable it/i],
     ["invitation-ended", /access.*session.*session owner to invite you again/i],
+    ["session-send-required", /session owner to let you send messages again/i],
   ] as const) {
     details = { code };
     dom.click(page, toggle);

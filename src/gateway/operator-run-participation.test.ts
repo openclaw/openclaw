@@ -10,7 +10,11 @@ import {
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { captureSessionParticipationSource } from "../config/sessions/session-participation-source.js";
-import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
+import {
+  addSessionMember,
+  removeSessionMember,
+  setSessionMemberAccess,
+} from "../config/sessions/session-sharing-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { admitScheduledOccurrence } from "../cron/execution-context-admission.js";
 import { CronService } from "../cron/service.js";
@@ -295,6 +299,18 @@ const verifyParticipantAutomationRenewal = (enabled: boolean) =>
         );
         expect(retained.permission).toBe("read-only");
         expect(participationAllowsTool(retained, "exec")).toBe(false);
+        await setSessionMemberAccess(target, { identityId: profile.id, access: "read" });
+        const change = enabled ? edit(fresh.client) : update(fresh.client, { enabled: true });
+        await expect(change).rejects.toMatchObject({
+          details: { code: "session-send-required" },
+          message: expect.stringContaining("Ask the session owner to let you send messages again."),
+        });
+        if (!enabled) {
+          await expect(update(other.client, { enabled: true })).rejects.toMatchObject({
+            details: { code: "automation-edit-sign-in" },
+          });
+        }
+        expect(await cron.readJob(job.id)).toEqual(saved);
         await removeSessionMember(target, profile.id);
         await expect(restore()).rejects.toThrow(/was not found/i);
         const invitationEnded = {

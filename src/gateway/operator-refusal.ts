@@ -77,6 +77,10 @@ const refusalCauses = {
     why: "The invitation you joined this session with has ended.",
     nextStep: "Ask the session owner to invite you again.",
   },
+  "session-send-required": {
+    why: "You can read this session but can’t post there.",
+    nextStep: "Ask the session owner to let you send messages again.",
+  },
   "github-not-linked": {
     why: "Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours.",
     nextStep:

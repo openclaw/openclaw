@@ -508,6 +508,9 @@ async function updateCronJobDefinition(
         case "invitation-ended":
           reportFeedback(t("cron.invitationEnded"));
           return false;
+        case "session-send-required":
+          reportFeedback(t("cron.sessionSendRequired"));
+          return false;
         case "automation-agent-mismatch":
           reportFeedback(t("cron.agentMismatch"));
           return false;

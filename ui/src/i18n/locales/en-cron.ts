@@ -23,6 +23,8 @@ const enCron = {
     ownerEnableRequired: "Ask the automation’s owner to enable it.",
     invitationEnded:
       "You no longer have access to the session this automation uses. Ask the session owner to invite you again.",
+    sessionSendRequired:
+      "You can read the session this automation uses but can’t post there. Ask the session owner to let you send messages again.",
     hostSandboxRequired:
       "This command runs on the computer running OpenClaw, but this automation’s saved permissions require a sandbox. Create an automation that asks an agent to work in a sandboxed session instead.",
     changedOnGateway:

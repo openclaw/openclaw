@@ -147,6 +147,7 @@ export function respondInvalidCronParams(
         details:
           code === "automation-edit-sign-in" ||
           code === "invitation-ended" ||
+          code === "session-send-required" ||
           code === "automation-host-sandbox-required" ||
           code === "automation-agent-mismatch" ||
           code === "automation-owner-enable-required"
