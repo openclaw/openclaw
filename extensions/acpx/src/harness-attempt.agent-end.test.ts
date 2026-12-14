@@ -11,6 +11,7 @@ import {
   onAgentEvent as subscribeAgentEvent,
   type setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -5857,5 +5858,74 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(result.assistantTexts).toEqual([
       "Fixture ACP reported a failed tool operation and did not return an answer.",
     ]);
+  });
+
+  // Stops the turn while the hook still holds its verdict; the caller decides when it answers.
+  async function stopDuringVerdict(input: Record<string, unknown> = {}) {
+    replyStream("Draft answer.");
+    const verdict = createDeferred<Record<string, unknown>>();
+    const beforeFinalize = vi
+      .fn(async (): Promise<Record<string, unknown>> => ({ action: "continue" }))
+      .mockImplementationOnce(() => verdict.promise);
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_agent_finalize", handler: beforeFinalize }]),
+    );
+    const controller = new AbortController();
+    const settled = vi.fn();
+    const attempt = runAttempt(makeInput({ ...input, abortSignal: controller.signal }));
+    void attempt.then(settled, settled);
+    await vi.waitFor(() => expect(beforeFinalize, "hook is pending").toHaveBeenCalled(), 30_000);
+    controller.abort();
+    return { attempt, settled, verdict };
+  }
+
+  it("ends a stopped turn without waiting for a pending verdict", async () => {
+    const { attempt, settled, verdict } = await stopDuringVerdict();
+    try {
+      await vi.waitFor(
+        () => expect(settled, "settles before the verdict").toHaveBeenCalled(),
+        5_000,
+      );
+      expect((await attempt).terminal).toEqual({ kind: "aborted", source: "external" });
+      // The same session takes the next chat while the old handler is still pending.
+      expect((await runAttempt(makeInput({ runId: "run-2" }))).terminal).toEqual({ kind: "ok" });
+    } finally {
+      verdict.resolve({ action: "continue" });
+      await attempt;
+    }
+  });
+
+  it.each([
+    { action: "continue", finalPresentation: { blocks: [{ type: "text", text: "Late" }] } },
+    { action: "revise", reason: "Too late." },
+  ])("discards a $action verdict that arrives after a Stop", async (late) => {
+    const onAgentEvent = vi.fn();
+    const onPartialReply = vi.fn();
+    const { attempt, settled, verdict } = await stopDuringVerdict({
+      onAgentEvent,
+      onPartialReply,
+    });
+    try {
+      // The turn has already ended when the verdict arrives.
+      await vi.waitFor(
+        () => expect(settled, "settles before the verdict").toHaveBeenCalled(),
+        5_000,
+      );
+    } finally {
+      verdict.resolve(late);
+      await attempt;
+    }
+    const result = await attempt;
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+
+    expect(result.terminal.kind).toBe("aborted");
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.finalPresentation).toBeUndefined();
+    expect(result.assistantTranscriptOwned).toBeUndefined();
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    expect(onPartialReply).not.toHaveBeenCalled();
+    expect(onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant")).toEqual([]);
   });
 });

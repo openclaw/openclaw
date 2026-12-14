@@ -2195,28 +2195,33 @@ export async function runAcpHarnessAttempt(params: {
       toolMessages.push((await append(message, idempotencyKey, "tool")).message);
     }
     if (finalizeHookRunner && !cancelled && answer.trim() && !isSilentReplyText(answer)) {
-      const finalizeOutcome = await runAgentHarnessBeforeAgentFinalizeHook({
-        event: {
-          runId: input.runId,
-          supportsFinalPresentation: true,
-          sessionId: input.sessionId,
-          sessionKey,
-          provider: input.provider,
-          model: input.modelId,
-          ...(input.workspaceDir ? { cwd: input.workspaceDir } : {}),
-          ...(input.sessionFile ? { transcriptPath: input.sessionFile } : {}),
-          stopHookActive: false,
-          lastAssistantMessage: text,
-          messages: [
-            ...messages,
-            ...(admittedInput ? [admittedInput] : []),
-            ...toolMessages,
-            assistant,
-          ],
-        },
-        ctx: hookContext,
-        hookRunner: finalizeHookRunner,
-      });
+      // The hook runner takes no signal, so a Stop ends the wait here and drops the late verdict.
+      const finalizeOutcome = await racePromiseWithAbortSignal(
+        () =>
+          runAgentHarnessBeforeAgentFinalizeHook({
+            event: {
+              runId: input.runId,
+              supportsFinalPresentation: true,
+              sessionId: input.sessionId,
+              sessionKey,
+              provider: input.provider,
+              model: input.modelId,
+              ...(input.workspaceDir ? { cwd: input.workspaceDir } : {}),
+              ...(input.sessionFile ? { transcriptPath: input.sessionFile } : {}),
+              stopHookActive: false,
+              lastAssistantMessage: text,
+              messages: [
+                ...messages,
+                ...(admittedInput ? [admittedInput] : []),
+                ...toolMessages,
+                assistant,
+              ],
+            },
+            ctx: hookContext,
+            hookRunner: finalizeHookRunner,
+          }),
+        signal,
+      );
       assertActive();
       // A call that may write is the host's own only if the host ran that tool with those arguments.
       const hostRuns = [...(toolFacts?.executedToolCalls ?? [])];
