@@ -497,7 +497,7 @@ export function preparePluginCapabilityProviderResolution<K extends CapabilityPr
   params: {
     key: K;
     cfg?: OpenClawConfig;
-    additionalProviderIds?: readonly string[] | "all";
+    additionalProviderIds?: readonly string[];
   },
   onSelectedRegistry?: SelectedCapabilityRegistry<K>,
 ) {
@@ -512,19 +512,14 @@ export function preparePluginCapabilityProviderResolution<K extends CapabilityPr
     params,
     onSelectedRegistry,
   );
-  const includeAll = params.additionalProviderIds === "all";
-  const requested = includeAll
-    ? new Set<string>()
-    : (collectRequestedCapabilityProviderIds({
-        key: params.key,
-        cfg: params.cfg,
-        includeVoiceModel: activeProviders.length > 0,
-      }) ?? new Set<string>());
-  const mergeManifestProviders = includeAll || shouldMergeManifestProvidersWhenActive(params.key);
-  if (
-    params.additionalProviderIds !== "all" &&
-    (requested.size > 0 || (activeProviders.length > 0 && !mergeManifestProviders))
-  ) {
+  const requested =
+    collectRequestedCapabilityProviderIds({
+      key: params.key,
+      cfg: params.cfg,
+      includeVoiceModel: activeProviders.length > 0,
+    }) ?? new Set<string>();
+  const mergeManifestProviders = shouldMergeManifestProvidersWhenActive(params.key);
+  if (requested.size > 0 || (activeProviders.length > 0 && !mergeManifestProviders)) {
     for (const providerId of params.additionalProviderIds ?? []) {
       addStringValue(requested, providerId);
     }
@@ -584,7 +579,7 @@ export function preparePluginCapabilityProviderResolution<K extends CapabilityPr
 }
 
 export function resolvePluginCapabilityProviders<K extends CapabilityProviderRegistryKey>(
-  params: { key: K; cfg?: OpenClawConfig; additionalProviderIds?: readonly string[] | "all" },
+  params: { key: K; cfg?: OpenClawConfig; additionalProviderIds?: readonly string[] },
   onSelectedRegistry?: SelectedCapabilityRegistry<K>,
 ): CapabilityProviderFor<K>[] {
   const resolution = preparePluginCapabilityProviderResolution(params, onSelectedRegistry);

@@ -1,5 +1,13 @@
 import type { OpenClawConfig } from "../../../config/types.js";
-import { canonicalizeRealtimeTranscriptionProviderId } from "../../../realtime-transcription/provider-registry.js";
+import { createSubsystemLogger } from "../../../logging/subsystem.js";
+import {
+  listAvailableManifestContractValues,
+  loadManifestContractSnapshot,
+} from "../../../plugins/manifest-contract-eligibility.js";
+import {
+  canonicalizeRealtimeTranscriptionProviderId,
+  getRealtimeTranscriptionProvider,
+} from "../../../realtime-transcription/provider-registry.js";
 import { getVoiceProviderConfig } from "../../../tts/voice-models.js";
 import { resolveTalkFileTranscriptionConfig } from "../file-transcription.js";
 import {
@@ -7,6 +15,8 @@ import {
   listTalkTranscriptionProviders,
   resolveConfiguredRealtimeTranscriptionProvider,
 } from "../session-config.js";
+
+const log = createSubsystemLogger("gateway/talk");
 
 export async function settleTalkCatalogTasks<const T extends readonly Promise<unknown>[]>(
   tasks: T,
@@ -79,12 +89,32 @@ export async function buildTalkTranscriptionCatalog(
     streamingConfig.provider,
     config,
   );
+  const choices = listTalkTranscriptionProviders(config, [
+    streamingConfig.provider,
+    ...Object.keys(streamingConfig.providers),
+  ]);
+  const ids = listAvailableManifestContractValues({
+    snapshot: loadManifestContractSnapshot({ config }),
+    contract: "realtimeTranscriptionProviders",
+    config,
+  });
+  for (const id of ids) {
+    if (choices.some((provider) => provider.id === id)) {
+      continue;
+    }
+    try {
+      const provider = getRealtimeTranscriptionProvider(id, config);
+      if (provider && !choices.some((entry) => entry.id === provider.id)) {
+        choices.push(provider);
+      }
+    } catch {
+      log.warn(
+        `talk.catalog skipped transcription provider ${JSON.stringify(id)}: descriptor unavailable`,
+      );
+    }
+  }
   const streamingProviders = await settleTalkCatalogTasks(
-    listTalkTranscriptionProviders(
-      config,
-      [streamingConfig.provider, ...Object.keys(streamingConfig.providers)],
-      "all",
-    ).map(async (provider) => {
+    choices.map(async (provider) => {
       let configured =
         !useMedia && transcriptionSelection.ready && provider.id === activeTranscriptionProvider;
       if (!configured) {
