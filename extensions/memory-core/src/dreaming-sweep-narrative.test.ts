@@ -431,6 +431,17 @@ describe("dreaming sweep diary publication", () => {
       }),
     );
     expect(events).toContainEqual(expect.objectContaining({ phase: "deep", outcome: "completed" }));
+    expect(
+      events.filter((event) => event.type === "memory.dream.completed" && event.phase === "light"),
+    ).toHaveLength(1);
+    expect(logText(sweep.logger.warn)).toContain("failed=1");
+    const [last] = await readMemoryCoreDreamingRuns({
+      workspaceDir: sweep.workspaceDir,
+      dreamingEnabled: true,
+      cronEnabled: false,
+      readCronJobs: async () => [],
+    });
+    expect(last).toContain("(light, failed)");
   });
 
   it("keeps the bounded recall from an unchanged long note", async () => {

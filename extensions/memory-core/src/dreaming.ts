@@ -159,9 +159,9 @@ async function runShortTermDreamingPromotion(params: {
       continue;
     }
 
-    const { narratives, failed } = phaseResult;
+    const { narratives, failed, publicationFailures } = phaseResult;
     const workspaceErrors = sourceFiles.errors;
-    let workspaceFailed = failed;
+    let workspaceFailed = failed || publicationFailures.length > 0;
     if (!failed) {
       try {
         const reportLines: string[] = [];
@@ -318,6 +318,9 @@ async function runShortTermDreamingPromotion(params: {
           logger: params.logger,
         });
       }
+    }
+    for (const failure of publicationFailures) {
+      await appendFailedDreamingEvent(failure);
     }
     skippedMemoryFiles ||= workspaceErrors.size > 0;
     if (workspaceFailed) {

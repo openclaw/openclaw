@@ -203,7 +203,11 @@ export function createDreamingSourceFiles({
 
 export async function runDreamingSweepPhases(
   params: DreamingSweepParams & { sourceFiles?: ReturnType<typeof createDreamingSourceFiles> },
-): Promise<{ narratives: PreparedDreamNarrative[]; failed: boolean }> {
+): Promise<{
+  narratives: PreparedDreamNarrative[];
+  failed: boolean;
+  publicationFailures: Parameters<typeof appendFailedDreamingEvent>[0][];
+}> {
   const sweepNowMs =
     typeof params.nowMs === "number" && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
   const admissionPolicy = resolveAdmissionPolicy(params.pluginConfig);
@@ -211,6 +215,7 @@ export async function runDreamingSweepPhases(
   const sourceFiles = params.sourceFiles ?? createDreamingSourceFiles(params);
   const errors = sourceFiles.errors;
   const failures: Parameters<typeof appendFailedDreamingEvent>[0][] = [];
+  const publicationFailures: Parameters<typeof appendFailedDreamingEvent>[0][] = [];
   async function runPhase<TConfig extends LightDreamingConfig | RemDreamingConfig>(
     phase: "light" | "rem",
     config: TConfig,
@@ -220,6 +225,7 @@ export async function runDreamingSweepPhases(
       return true;
     }
     let published = false;
+    let publicationError: string | undefined;
     let operation = prepare ? "acquiring the workspace lock" : "ingesting signals";
     try {
       const phaseParams = { ...params, sourceFiles, config, nowMs: sweepNowMs, admissionPolicy };
@@ -253,6 +259,7 @@ export async function runDreamingSweepPhases(
           warn: (message) => params.logger.warn(message),
         });
         published = Boolean(report.inlinePath || report.reportPath);
+        publicationError = report.error;
         operation = "recording phase signals";
         if (prepared.consideredKeys?.length) {
           await recordRemConsideredPhaseSignals({ ...publication, keys: prepared.consideredKeys });
@@ -268,9 +275,21 @@ export async function runDreamingSweepPhases(
         narratives.push({ data, timezone: config.timezone, model: config.execution?.model });
       }
       params.reportProgress?.(`dreaming:${phase}:prepare`);
+      if (publicationError) {
+        publicationFailures.push({
+          workspaceDir: params.workspaceDir,
+          phase,
+          error: publicationError,
+          storageMode: config.storage.mode,
+          nowMs: sweepNowMs,
+          logger: params.logger,
+        });
+      }
       return true;
     } catch (err) {
-      const error = `${formatErrorMessage(err)} (while ${operation})`;
+      const error = [publicationError, `${formatErrorMessage(err)} (while ${operation})`]
+        .filter(Boolean)
+        .join("\n");
       failures.push({
         workspaceDir: params.workspaceDir,
         phase,
@@ -299,5 +318,5 @@ export async function runDreamingSweepPhases(
   for (const failure of failures) {
     await appendFailedDreamingEvent(failure);
   }
-  return { narratives, failed: failures.length > 0 };
+  return { narratives, failed: failures.length > 0, publicationFailures };
 }

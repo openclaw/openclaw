@@ -114,7 +114,7 @@ export async function writeSeparateDreamingReport(
 
 async function writeDreamingReport(
   params: DreamingReportParams & { phase: MemoryDreamingPhaseName },
-): Promise<{ inlinePath?: string; reportPath?: string }> {
+): Promise<{ inlinePath?: string; reportPath?: string; error?: string }> {
   const nowMs = resolveMemoryCoreNowMs(params.nowMs);
   let body =
     params.bodyLines.length > 0
@@ -178,12 +178,15 @@ async function writeDreamingReport(
     }
   }
 
+  if (reportError) {
+    return { error: reportError };
+  }
+
   await appendMemoryHostEvent(params.workspaceDir, {
     type: "memory.dream.completed",
     timestamp: resolveMemoryCoreTimestamp(nowMs),
     phase: params.phase,
-    outcome: reportError ? "failed" : "completed",
-    ...(reportError ? { error: reportError } : {}),
+    outcome: "completed",
     ...(params.phase === "deep" || inlinePath ? { inlinePath } : {}),
     ...(reportPath ? { reportPath } : {}),
     lineCount: params.bodyLines.length,
@@ -198,7 +201,7 @@ async function writeDreamingReport(
 
 export async function writeDailyDreamingPhaseBlock(
   params: DreamingReportParams & { phase: Exclude<MemoryDreamingPhaseName, "deep"> },
-): Promise<{ inlinePath?: string; reportPath?: string }> {
+): Promise<{ inlinePath?: string; reportPath?: string; error?: string }> {
   return await writeDreamingReport(params);
 }
 
