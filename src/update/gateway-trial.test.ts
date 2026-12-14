@@ -661,6 +661,22 @@ it("keeps the launcher's restart window when an earlier trial settles hours late
   });
 });
 
+it("leaves an unmeasured restart start unknown", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  await writes.recordUpdateRunPhaseAsync(run.runId, "activating", undefined, options);
+  const at = Date.now() - 60_000;
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", at },
+  });
+  const restarting = settled?.steps.find((step) => step.step === "restarting");
+  expect(restarting?.endedAtMs).toBe(at);
+  expect(restarting?.startedAtMs).toBeUndefined();
+});
+
 it("measures restart downtime from the Gateway fence when the launcher reports none", async () => {
   await useState("openclaw-trial-");
   const options = { env: process.env };

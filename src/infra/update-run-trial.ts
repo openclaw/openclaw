@@ -55,7 +55,7 @@ export async function settleTrialHistory(
       step: {
         step: "restarting",
         status: "completed",
-        ...(restartedAtMs === undefined ? {} : { startedAtMs: restartedAtMs }),
+        startedAtMs: restartedAtMs,
         endedAtMs: outcome.at,
       },
     },
