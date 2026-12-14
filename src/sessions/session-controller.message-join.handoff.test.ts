@@ -106,7 +106,10 @@ it.each([
     };
     const isCompletion = scenario !== "plain-owner";
     const scopes = ["operator.admin", "operator.read", "operator.write"];
-    const modelPolicy = prepareOperatorModelPolicy({ cfg: config, policy: {} });
+    const modelPolicy = prepareOperatorModelPolicy({
+      cfg: config,
+      policy: { allow: [`${route.provider}/${route.model}`] },
+    });
     const authority = (incoming = false) =>
       createTestOperatorAuthority({
         profileId: incoming && scenario === "other-profile" ? "synthetic-other" : "synthetic-owner",

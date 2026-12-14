@@ -303,7 +303,10 @@ it.each<[string, Outcome, JoinCase?]>([
         profileId: "join-owner",
         scopes: ["operator.admin"],
         gatewayAccessGrant: null,
-        modelPolicy: prepareOperatorModelPolicy({ cfg, policy: {} }),
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg,
+          policy: { allow: [`${run.run.provider}/${run.run.model}`] },
+        }),
       });
       const sharedRevocation = new AbortController();
       let sharedCapture: PreparedGatewayOperatorRunAuthority | undefined;
