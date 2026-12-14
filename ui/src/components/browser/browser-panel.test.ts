@@ -272,7 +272,7 @@ describe("Browser panel", () => {
       stubScreenshotMedia();
       const account = createBrowserPanelTestTab("account", "https://example.test/a", "Account");
       const other = createBrowserPanelTestTab("other", "https://example.test/b", "Other");
-      const tab = { target: "host", profile: "openclaw", targetId: account.targetId };
+      const tab = { target: "host" as const, profile: "openclaw", targetId: account.targetId };
       let tabs = [account, other];
       let pending = true;
       const status = createDeferred();
