@@ -269,10 +269,11 @@ export async function installExtractedSkillRoot(
           }
         : undefined;
     };
+    const beforeInstall: SkillInstallCheck = (mode) => review(mode, params.extractedRoot);
     const result = access?.applySkillRoot
       ? await access.applySkillRoot({
           ...request,
-          beforeInstall: (mode) => review(mode, params.extractedRoot),
+          beforeInstall,
           beforeNormalizedInstall: (mode) =>
             withTempWorkspace(
               { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-skill-policy-" },
@@ -290,7 +291,11 @@ export async function installExtractedSkillRoot(
               },
             ),
         })
-      : await applyExtractedSkillRoot({ ...request, reviewStage: review });
+      : await applyExtractedSkillRoot({
+          ...request,
+          beforeInstall,
+          beforeNormalizedInstall: review,
+        });
     if (!result.ok) {
       return result;
     }
@@ -340,12 +345,14 @@ export async function installExtractedSkillRoot(
 }
 
 export async function applyExtractedSkillRoot(
-  params: Parameters<WorkspaceSkillLifecycle["applyExtractedSkillRoot"]>[0] & {
+  params: Omit<
+    Parameters<WorkspaceSkillLifecycle["applyExtractedSkillRoot"]>[0],
+    "beforeNormalizedInstall"
+  > & {
     authorizeMutation?: () => Promise<void>;
-    reviewStage?: (
+    beforeNormalizedInstall?: (
       mode: SkillRootInstallFiles["mode"],
       stageDir: string,
-      normalized: boolean,
     ) => ReturnType<SkillInstallCheck>;
   },
 ): Promise<SkillRootApplyResult> {
@@ -416,18 +423,13 @@ export async function applyExtractedSkillRoot(
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
       afterCopy: async (stageDir) => {
-        const canReviewChange =
-          params.reviewStage || params.beforeNormalizedInstall || !params.beforeInstall;
         const normalized =
-          isClawHub === true &&
-          canReviewChange &&
+          isClawHub &&
+          (params.beforeNormalizedInstall || !params.beforeInstall) &&
           (await normalizeClawHubInstructions(stageDir, targetDir, params.discoveryLimits));
-        if (params.reviewStage) {
-          policyFailure = await params.reviewStage(effectiveMode, stageDir, normalized);
-        } else {
-          const review = normalized ? params.beforeNormalizedInstall : params.beforeInstall;
-          policyFailure = await review?.(effectiveMode);
-        }
+        policyFailure = normalized
+          ? await params.beforeNormalizedInstall?.(effectiveMode, stageDir)
+          : await params.beforeInstall?.(effectiveMode);
         if (policyFailure) {
           throw new Error(policyFailure.error);
         }

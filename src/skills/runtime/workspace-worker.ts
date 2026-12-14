@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createFileWatchNotifier } from "../../infra/file-watch-notifier.js";
 import type { applyExtractedSkillRoot } from "../lifecycle/archive-install.js";
 import type * as Uninstall from "../lifecycle/clawhub-uninstall.js";
+import type { SkillInstallCheck } from "../lifecycle/workspace-types.js";
 import { normalizeWorkspaceSkillRoots } from "../loading/workspace-skill-roots.js";
 import type { WorkspaceSkillSourceRequest } from "../loading/workspace-skill-sources.js";
 import {
@@ -15,13 +16,8 @@ import {
 
 type ApplyRequest = Omit<
   Parameters<typeof applyExtractedSkillRoot>[0],
-  | "workspaceDir"
-  | "logger"
-  | "beforeInstall"
-  | "beforeNormalizedInstall"
-  | "reviewStage"
-  | "authorizeMutation"
-> & { publicationCheckpoints?: boolean };
+  "workspaceDir" | "logger" | "beforeInstall" | "beforeNormalizedInstall" | "authorizeMutation"
+> & { publicationCheckpoints?: boolean; canReviewNormalized?: boolean };
 type RemovalRequest = { plan: Uninstall.ClawHubSkillUninstallPlan; reportChange?: boolean };
 type Decision = { decision: null | { error: string; failureKind?: unknown } };
 type WatchRequest = Pick<WorkspaceSkillSourceRequest, "sourcePlan" | "executionWorkspaceDir">;
@@ -47,6 +43,25 @@ export async function serveWorkspaceSkills(options: {
       ) {
         throw new Error("Skill source is outside the upload directory");
       }
+      const review = async (
+        mode: "install" | "update",
+        phase?: "normalized",
+      ): ReturnType<SkillInstallCheck> => {
+        await write({ type: "prepared", mode, phase });
+        const reply = await lines.read();
+        if (reply.decision === null) {
+          return undefined;
+        }
+        if (
+          !isRecord(reply.decision) ||
+          typeof reply.decision.error !== "string" ||
+          (reply.decision.failureKind !== "invalid-request" &&
+            reply.decision.failureKind !== "unavailable")
+        ) {
+          throw new Error("Invalid Gateway skill policy decision");
+        }
+        return { error: reply.decision.error, failureKind: reply.decision.failureKind };
+      };
       const result = await applyExtractedSkillRoot({
         ...request,
         workspaceDir: workspace,
@@ -73,22 +88,9 @@ export async function serveWorkspaceSkills(options: {
               }
             : undefined,
         logger: { info: console.error, warn: console.error },
-        reviewStage: async (mode, _stageDir, normalized) => {
-          await write({ type: "prepared", mode, phase: normalized ? "normalized" : undefined });
-          // SAFETY: The Gateway policy reply is checked for null or a valid error decision below.
-          const reply = (await lines.read()) as Decision;
-          if (reply.decision === null) {
-            return undefined;
-          }
-          if (
-            typeof reply.decision?.error !== "string" ||
-            (reply.decision.failureKind !== "invalid-request" &&
-              reply.decision.failureKind !== "unavailable")
-          ) {
-            throw new Error("Invalid Gateway skill policy decision");
-          }
-          return { error: reply.decision.error, failureKind: reply.decision.failureKind };
-        },
+        beforeInstall: (mode) => review(mode),
+        beforeNormalizedInstall:
+          request.canReviewNormalized === true ? (mode) => review(mode, "normalized") : undefined,
       });
       await write({ type: "result", result });
     } finally {

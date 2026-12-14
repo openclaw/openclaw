@@ -224,7 +224,14 @@ describe("installSkillFromSource", () => {
     const alias = path.join(root, "skill-alias");
     await fs.symlink(sourceDir, alias, "junction");
 
-    const { targetDir } = await install({ spec: alias });
+    const capture = path.join(root, "policy.json");
+    const { targetDir } = await install({
+      spec: alias,
+      config: await capturePolicyConfig(capture),
+    });
+    expect(JSON.parse(await fs.readFile(capture, "utf8"))).toMatchObject({
+      sourcePath: await fs.realpath(sourceDir),
+    });
 
     expect((await fs.lstat(targetDir)).isDirectory()).toBe(true);
     expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toBe(

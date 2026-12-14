@@ -174,7 +174,12 @@ export function createNodeWorkspaceSkills(options: NodeWorkspaceWorkerOptions): 
       } = params;
       return await interactive(
         "applyRoot",
-        { ...files, workspaceDir: options.remoteRoot, sourceArchive },
+        {
+          ...files,
+          workspaceDir: options.remoteRoot,
+          sourceArchive,
+          canReviewNormalized: Boolean(beforeNormalizedInstall),
+        },
         async (event) => {
           if (event.phase === "apply") {
             assertCurrent();
@@ -184,10 +189,10 @@ export function createNodeWorkspaceSkills(options: NodeWorkspaceWorkerOptions): 
             throw new Error("Invalid Skill installation mode");
           }
           assertCurrent();
-          const review =
-            event.phase === "normalized"
-              ? (beforeNormalizedInstall ?? beforeInstall)
-              : beforeInstall;
+          if (event.phase === "normalized" && !beforeNormalizedInstall) {
+            throw new Error("Cannot review the changed skill files before installation");
+          }
+          const review = event.phase === "normalized" ? beforeNormalizedInstall : beforeInstall;
           const decision = await review?.(event.mode);
           assertCurrent();
           return decision;

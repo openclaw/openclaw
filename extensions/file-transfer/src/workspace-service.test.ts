@@ -658,6 +658,24 @@ describe("workspace Skill lifecycle", () => {
     registerNodeWorkspaces(f.api);
   });
 
+  it("preserves the reviewed layout for a mode-only paired install", async () => {
+    const access = await startStream();
+    const source = local("download");
+    await put(path.join(source, "skills.md"), "Original instructions");
+    const review = vi.fn(async () => undefined);
+    const result = await access.applySkillRoot!({
+      workspaceDir: f.local,
+      extractedRoot: source,
+      slug,
+      mode: "install",
+      rootMarkers: ["SKILL.md", "skill.md", "skills.md", "SKILL.MD"],
+      beforeInstall: review,
+    });
+    expect(result.ok).toBe(true);
+    expect(review).toHaveBeenCalledExactlyOnceWith("install");
+    expect(await fs.readdir(remote("skills", slug))).toEqual(["skills.md"]);
+  });
+
   it("installs, tracks, updates and removes paired-host Skills", async () => {
     f.nodePolicy.maxBytes = 64 * 1024;
     f.nodePolicy.allowWritePaths.push(`${f.remote}/.clawhub/**`, `${f.remote}/.clawdhub/**`);
@@ -702,7 +720,7 @@ describe("workspace Skill lifecycle", () => {
     expect(denied).toMatchObject({ ok: false, error: "Policy denies this source" });
     await expectMissing(targetDir);
     const approved = vi.fn(async () => undefined);
-    const installed = await apply({ ...install, beforeInstall: approved });
+    const installed = await apply({ ...install, beforeNormalizedInstall: approved });
     expect(installed).toMatchObject({ ok: true, mode: "install", targetDir });
     expect(approved).toHaveBeenCalledWith("install");
     expect(await textFile(skillFile)).toBe(skill("v1"));
