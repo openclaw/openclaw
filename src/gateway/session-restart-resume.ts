@@ -485,8 +485,7 @@ async function resumeRestartStore(
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
       let authority: Awaited<ReturnType<typeof prepareSessionSystemTurnAuthority>> | undefined;
       let requesterSignal: AbortSignal | undefined;
-      let interrupted = false;
-      let stale = false;
+      let skipReason = "session-missing";
       try {
         await waitForAgentInputAdmission(agentId, {
           sessionKey,
@@ -563,10 +562,10 @@ async function resumeRestartStore(
               retained:
                 skip === "subagent" ? findRestartRetainedSubagentRun(sessionKey) : undefined,
             });
-            const { orphanedRun, marker } = resolved;
+            const { orphanedRun, marker, reason } = resolved;
             const childResume =
               skip === "subagent" && Boolean(parked || selected.resumeAfterRestart || orphanedRun);
-            stale = resolved.stale;
+            skipReason = reason ?? skipReason;
             const entry = {
               ...selected,
               resumeAfterRestart:
@@ -584,7 +583,6 @@ async function resumeRestartStore(
                   })
                 : {}),
             };
-            interrupted = Boolean(orphanedRun && !marker);
             return {
               result: marker ? { entry, marker, parked, skip, childResume } : undefined,
               replacements:
@@ -597,18 +595,11 @@ async function resumeRestartStore(
           },
         });
         if (!resumed) {
-          if (stale) {
+          if (skipReason === "scope-changed") {
             ended.add(sessionKey);
-            summary.record(agentId, sessionKey, "scope-changed");
-            await settleRestartRetainedSubagentRun(sessionKey);
-            return;
           }
-          summary.record(
-            agentId,
-            sessionKey,
-            interrupted ? "orphaned-run-interrupted" : "marker-not-current-or-legacy-ineligible",
-          );
-          if (interrupted) {
+          summary.record(agentId, sessionKey, skipReason);
+          if (skipReason === "scope-changed" || skipReason === "orphaned-run-interrupted") {
             await settleRestartRetainedSubagentRun(sessionKey);
           }
           return;

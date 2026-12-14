@@ -31,7 +31,6 @@ function parseIpLiteral(value: string | undefined): string | undefined {
   return undefined;
 }
 
-// Forwarding ports retain their auth-failure buckets; these addresses never grant Gateway authority.
 export function createTelegramLegacyWebhookAuthLimiter(config: OpenClawConfig | undefined) {
   const rateLimiter = createFixedWindowRateLimiter(WEBHOOK_RATE_LIMIT_DEFAULTS);
   const trusted = new net.BlockList();
@@ -68,8 +67,6 @@ export function createTelegramLegacyWebhookAuthLimiter(config: OpenClawConfig | 
       .map(parseIpLiteral)
       .filter((ip) => ip !== undefined);
     for (const hop of forwarded?.toReversed() ?? []) {
-      // Shipped Telegram ports count an untrusted loopback hop rather than
-      // applying the Gateway's stricter forwarded-identity selection.
       if (!isTrusted(hop)) {
         return hop;
       }

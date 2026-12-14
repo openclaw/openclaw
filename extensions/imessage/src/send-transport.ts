@@ -20,7 +20,6 @@ export function bindIMessageCliSend(
   const assertReadAuthority = captureChannelReadAuthority();
   return (args: readonly string[]) =>
     effect.initiate(() => {
-      // Lookup commands retain authority without recording visible dispatch.
       assertReadAuthority?.();
       handoff.assertDirectAdapterHandoff?.();
       return runIMessageCliJsonCommand({ ...options, args });

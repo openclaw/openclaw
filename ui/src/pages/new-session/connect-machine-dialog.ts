@@ -15,8 +15,6 @@ export type ConnectMachineRequest = {
   reportError: (error: unknown) => void;
 };
 
-// Closing, replacing the Gateway, or starting a newer request retires prior setup.
-// Both the request token and open state fence late replies.
 export class ConnectMachineSetupState {
   private openValue = false;
   private loadingValue = false;
@@ -53,7 +51,6 @@ export class ConnectMachineSetupState {
   }
 
   close(): void {
-    // Release presentation immediately; the admitted RPC still settles at its owner.
     this.retireRequest?.();
     this.retireRequest = undefined;
     this.request = null;

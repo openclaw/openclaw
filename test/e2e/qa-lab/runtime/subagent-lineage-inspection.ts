@@ -1,4 +1,3 @@
-// QA Lab producer proves persisted lineage through actual worker-hosted sessions_spawn turns.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -545,8 +544,6 @@ function assertPrivateValuesAbsent(
 }
 
 function executionIdentityLogLines(logs: string): string {
-  // Placement lifecycle logs legitimately identify their routing objects. This proof
-  // isolates the I3 audit surface so unrelated worker operations cannot mask a leak.
   return logs
     .split("\n")
     .filter((line) => /audit|execution.?identity|lineage/iu.test(line))

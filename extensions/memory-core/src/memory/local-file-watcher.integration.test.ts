@@ -32,7 +32,6 @@ it("restores shared subscriptions after a worker crash and joins its final exit"
   const state = await createOpenClawTestState({ label: "local-memory-worker" });
   const owners: LocalMemoryFileWatcher[] = [];
   const unavailable = vi.fn();
-  // fs-safe supports guarded scans on Bun, but native event callbacks require Node.
   const mode = process.versions.bun ? "poll" : "events";
   vi.stubEnv("CHOKIDAR_USEPOLLING", mode === "poll" ? "true" : "false");
   vi.stubEnv("CHOKIDAR_INTERVAL", "40");
@@ -117,7 +116,6 @@ it("restores shared subscriptions after a worker crash and joins its final exit"
 
     const originalWorker = workers[0]!;
     originalWorker.once("exit", () => {
-      // No replacement can start until this callback returns: these edits have no observer.
       writeFileSync(note, "outage");
       for (const [index, file] of extraFiles.entries()) {
         writeFileSync(file, `gap:${index}`);
@@ -155,7 +153,6 @@ it("restores shared subscriptions after a worker crash and joins its final exit"
     try {
       await wait(closing);
     } finally {
-      // Test cancellation must also retire workers if the lifecycle under test stalls.
       await Promise.all(workers.splice(0).map((worker) => worker.terminate()));
       await closing;
       vi.unstubAllEnvs();

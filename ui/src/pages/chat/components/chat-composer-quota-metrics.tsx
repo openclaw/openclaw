@@ -4,8 +4,6 @@ import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts"
 import { resetText } from "../../../lib/provider-usage-format.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 
-// Provider window labels arrive as compact data strings ("5h", "Week"); model
-// scoped labels (e.g. "Opus") pass through untranslated.
 function formatUsageWindowLabel(label: string): string {
   if (label === "5h") {
     return t("chat.composer.contextUsage.limitFiveHour");
@@ -31,9 +29,7 @@ function formatBudgetAmount(amount: number, unit: string): string {
         currency: unit.toUpperCase(),
         maximumFractionDigits: 2,
       }).format(amount);
-    } catch {
-      // Non-ISO currency codes fall through to plain unit suffix formatting.
-    }
+    } catch {}
   }
   return `${amount.toFixed(2)} ${unit}`;
 }

@@ -86,8 +86,6 @@ async function mountTalk(
   return { ...view, request, addEventListener };
 }
 
-// Safari AutoFill reads a field's label element; with only aria-label it guesses the
-// field type from nearby transcript text and offers AutoFill Contact on iPhone.
 it("names the composer with a label element", () => {
   const { textarea } = renderComposer({}, true);
   expect(Array.from(textarea.labels ?? [], (label) => label.textContent)).toEqual([
@@ -222,7 +220,6 @@ it("shows actionable connecting guidance in a visible status region", () => {
 });
 
 it("shows dictation starting at once and microphone guidance only when access is slow", async () => {
-  // Exercise the pending microphone phase with both lazy dictation modules already loaded.
   await import("./components/composer-dictation-status.tsx");
   await import("./composer-dictation-session.ts");
   const open = mockMicrophone().mockReturnValue(new Promise(() => {}));
@@ -615,7 +612,6 @@ it("does not discover microphones or start Talk when dictation is unavailable", 
 
 it("shows an actionable error status and returns the microphone to idle on startup failure", async () => {
   mockMicrophone().mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
-  // Dictation claims its Gateway session before the microphone opens.
   const { container, query } = await mountTalk(
     { realtime: { ready: true }, transcription: { ready: true } },
     {},
@@ -736,6 +732,5 @@ it("keeps fallback status in the composer without a compaction overlay", () => {
     },
   });
   expect(query(".compaction-indicator--active, .chat-compaction")).toBeNull();
-  // Localized text and accessible details belong to chat-composer-status.test.tsx.
   expect(query(".compaction-indicator--fallback")).not.toBeNull();
 });

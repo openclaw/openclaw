@@ -189,7 +189,6 @@ export async function buildContextEngineCompactionSessionTarget(params: {
   };
 }
 
-/** Best-effort identity lookup retains the agent that owns an unqualified stored key. */
 async function backfillSessionIdentity(
   params: Pick<
     RunEmbeddedAgentParams,
@@ -226,14 +225,12 @@ async function backfillSessionIdentity(
   }
 }
 
-/** Prepare canonical session identity without acquiring execution or placement ownership. */
 export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInternalParams) {
   const contextEngineAgentId =
     normalizeOptionalString(paramsInput.sessionTarget?.agentId) ??
     normalizeOptionalString(paramsInput.agentId);
   const queuedLifecycleGeneration = getAgentEventLifecycleGeneration();
   const supplied = applyAgentRunSessionTargetIdentity(paramsInput);
-  // Carry the lookup's owner into every admission; a bare stored key cannot encode it.
   const paramsBase = {
     ...supplied,
     ...(await backfillSessionIdentity(supplied)),
@@ -291,7 +288,6 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
   };
 }
 
-/** Reserves only a missing row's first writer; no row or claim exists until lazy persistence. */
 export async function prepareInitialSessionWriter(params: {
   runParams: RunEmbeddedAgentParams;
   target: ContextEngineSessionTarget | undefined;
@@ -346,8 +342,6 @@ export async function prepareInitialSessionWriter(params: {
       throw new SessionTranscriptWriterClaimReboundError();
     }
   };
-  // Existing-row callers can be inside their creation lifecycle; reject before
-  // attempting to acquire an admission that their enclosing mutation excludes.
   await assertAbsent();
   const admission = await beginSessionEffect({
     producer: "embedded-session-bootstrap",
@@ -562,8 +556,6 @@ async function claimPersistedAgentSessionWriter(
     throw new Error(`Session writer claim was not persisted: ${snapshot.sessionKey}`);
   }
   if (previousWriterRunId && previousWriterRunId !== params.runId) {
-    // The replacement must own the durable row before the incumbent is made
-    // terminal. A failed claim leaves the still-authoritative run untouched.
     const superseded = supersedeReplyRunByRunId(previousWriterRunId, () => {
       const previousLifecycleGeneration =
         getAgentRunContext(previousWriterRunId)?.lifecycleGeneration;
@@ -623,10 +615,6 @@ export async function claimAgentSessionWriter(
   return snapshot ? claimPersistedAgentSessionWriter(params, snapshot) : undefined;
 }
 
-/**
- * The run that writes the conversation owns its provider state (continuation, pooled sockets).
- * Detached runs (forks, memory flush) share its affinity but never write, so they own none.
- */
 export function claimRunProviderState(
   params: Pick<RunEmbeddedAgentParams, "sessionId" | "sessionPersistence">,
 ): ProviderStateScope | undefined {

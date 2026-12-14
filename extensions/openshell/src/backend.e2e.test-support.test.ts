@@ -149,7 +149,6 @@ it.runIf(process.platform !== "win32").each([
     const fixture = await createCleanupFixture({ mode, inventory });
     if (mode === "stuck") {
       const startedAt = Date.now();
-      // Expire only after the child operation starts, even on a loaded host.
       vi.spyOn(Date, "now").mockImplementation(
         () => startedAt + (fixture.deadlineExpired() ? 120_000 : 0),
       );
@@ -173,7 +172,6 @@ it.runIf(process.platform !== "win32").each([
 
 it("rejects raw/missing credentials before launch and carries broker auth, CA, and private pairing to the node", async () => {
   await withTempHome(async (tempHome) => {
-    // The worker needs a physical sandbox root even when the temp home is under the macOS /var symlink.
     const home = await fs.realpath(tempHome);
     const executable = path.join(home, "openclaw-fixture");
     await fs.writeFile(

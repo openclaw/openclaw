@@ -28,15 +28,10 @@ IMAGE = "node:24.22.1-trixie@sha256:e8bc2eedd0e82fb45a4d9a68aff03d1fbe478fc5794a
 LABEL = "org.openclaw.native-candidate"
 DOCKER = shutil.which("docker") or "/usr/bin/docker"
 ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8"}
-# Special-purpose IPv4: includes metadata, CGNAT, multicast and documentation.
 SPECIAL = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
            "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
            "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
            "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4")
-# Docker DNAT presents a bridge peer to the Gateway. Keep the published port
-# outside the Gateway socket so local Q backend calls retain loopback identity.
-# The private Docker bridge is the container's only non-loopback interface.
-# This relay has one fixed destination and shares C's existing private boundary.
 RUNTIME_INGRESS = r"""
 const net = require("node:net");
 const os = require("node:os");
@@ -132,8 +127,6 @@ def remove_container(name, owner):
 
 def firewall(data, build=False):
     _, bridge, incoming, forwarded = names(data)
-    # Replaced only after build container removal: its established connections
-    # and install-time daemons cannot survive into runtime.
     for chain in (incoming, forwarded):
         if iptables("-S", chain, check=False).returncode:
             iptables("-N", chain)
@@ -146,7 +139,6 @@ def firewall(data, build=False):
         iptables("-A", forwarded, "-i", bridge, "-m", "addrtype", "--dst-type", "LOCAL", "-j", "DROP")
         for block in SPECIAL:
             iptables("-A", forwarded, "-i", bridge, "-d", block, "-j", "DROP")
-        # Only default-route uplinks, never other bridges. DNS is public/pinned.
         uplinks = {route["dev"] for route in json.loads(command("ip", "-j", "-4", "route", "show", "default").stdout)}
         bridges = {link["ifname"] for link in json.loads(command("ip", "-j", "link", "show", "type", "bridge").stdout)}
         for uplink in sorted(uplinks - bridges):
@@ -204,17 +196,13 @@ def stream(*args, timeout=None, build=False):
                         selector.unregister(key.fd)
                     else:
                         if build:
-                            # Build bytes are forwarded to Actions; escape its command syntax.
                             print("[candidate] " + json.dumps(chunk.decode("utf-8", "replace")), flush=True)
                         else:
-                            # Runtime is captured by Q, including CLI JSON consumers.
                             key.data.write(chunk)
                             key.data.flush()
         return proc.wait()
     finally:
         if proc.poll() is None:
-            # Attached Docker clients can proxy TERM to C and then wait forever
-            # if C ignores it. Kill the client; the owner then removes C itself.
             proc.kill()
         proc.wait()
 
@@ -227,8 +215,6 @@ def stage_source(args, root, container):
                                     stdout=output, stderr=subprocess.PIPE, env=ENV)
             if result.returncode:
                 raise RuntimeError("git archive failed: " + result.stderr.decode("utf-8", "replace"))
-        # Never extract C paths on the host. Docker extracts this archive into
-        # its private volume; even C symlinks cannot point into the host.
         staged = root / "staged.tar"
         try:
             with tarfile.open(archive) as source, tarfile.open(staged, "w") as target:
@@ -272,7 +258,6 @@ def build(args):
     iptables("-S", "DOCKER-USER")
     data = {"version": 1, "owner": uuid.uuid4().hex[:24], "targetSha": args.target_sha}
     resource, bridge, _, _ = names(data)
-    # Q resource manifest, written before creating resources for failed-build cleanup.
     fd = os.open(root / "boundary.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w") as output:
         json.dump(data, output)
@@ -309,12 +294,10 @@ class Relay:
         self.listener.settimeout(0.2)
         self.port = self.listener.getsockname()[1]
         self.stopped = threading.Event()
-        # C can open sockets cheaply; do not create unbounded host threads.
         self.slots = threading.BoundedSemaphore(64)
         self.thread = threading.Thread(target=self.accept, daemon=True)
 
     def start(self):
-        # The listener becomes reachable only after its INPUT rules exist.
         self.listener.listen(32)
         self.thread.start()
 
@@ -359,7 +342,6 @@ def relay_rule(data, port, install):
     _, bridge, incoming, _ = names(data)
     allowed = ["-i", bridge, "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"]
     denied = ["-p", "tcp", "--dport", str(port), "-j", "DROP"]
-    # The gateway-address INPUT jump also denies other bridges access to Q relays.
     for rule in (denied, allowed) if install else (allowed, denied):
         iptables("-I" if install else "-D", incoming, *(["1"] if install else []), *rule)
 
@@ -405,8 +387,6 @@ def runtime(args):
     relays = []
     owner = False
     try:
-        # CLI calls share the active Gateway's network namespace and loopback.
-        # A short startup lock is Q-only; no lock is held while C runs.
         with (root / "runtime.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             existing = inspect("container", container)
@@ -431,7 +411,6 @@ def runtime(args):
                 docker("start", container)
                 docker("exec", "-i", container, "node", "-e", WRITE_CONFIG, home,
                        input=json.dumps(config).encode())
-        # Only the fixed ingress relay binds eth0; Gateway/CLI share loopback.
         cli = list(cli)
         for index, value in enumerate(cli):
             if value == "--bind" and index + 1 < len(cli):
@@ -459,8 +438,6 @@ def cleanup(args):
         root.rmdir()
         return 0
     data = metadata(root)
-    # Fail visibly if privilege/iptables access was lost; an unchecked -C error
-    # must never be mistaken for an already-removed rule.
     iptables("-S", "INPUT")
     resource, bridge, incoming, forwarded = names(data)
     containers = docker("ps", "--all", "--quiet", "--filter", "label=" + LABEL + "=" + data["owner"]).stdout.decode().split()
@@ -486,7 +463,6 @@ def cleanup(args):
             iptables("-X", chain)
             if not iptables("-S", chain, check=False).returncode:
                 raise RuntimeError("candidate firewall chain survived removal")
-    # No C content lives here. Remove only known Q-owned artifacts.
     for name in ("source.tar", "staged.tar", "runtime.lock", "boundary.json"):
         (root / name).unlink(missing_ok=True)
     root.rmdir()

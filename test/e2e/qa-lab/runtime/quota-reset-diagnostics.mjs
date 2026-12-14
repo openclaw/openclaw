@@ -43,9 +43,7 @@ export function createQuotaNativeAuthObserver(write) {
         let frame;
         try {
           frame = record(JSON.parse(pending));
-        } catch {
-          // Native diagnostics are not protocol frames; never copy their text.
-        }
+        } catch {}
         if (frame?.method === "account/chatgptAuthTokens/refresh" && frame.id !== undefined) {
           write({
             kind: "native-refresh",
@@ -120,7 +118,6 @@ export function quotaPublicDiagnostics(input) {
     return [{ kind: http ? "http" : "unknown", httpStatus: http ? Number(http[1]) : null }];
   });
   return {
-    // Test-artifact schema only; no product API or stored auth format changes.
     schemaVersion: 2,
     omitted: {
       requests: Math.max(0, (Array.isArray(source.requests) ? source.requests.length : 0) - 128),

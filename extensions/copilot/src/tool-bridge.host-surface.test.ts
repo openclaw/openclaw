@@ -37,8 +37,6 @@ it.each(
   const originalConfig = structuredClone(config);
   const name = arm === "file" ? "write" : "memory_store";
   const persistence = makeTool(name, "PERSISTED_MEMORY");
-  // The host has already projected the selected flush arm. This exercises
-  // the real bridge's later SDK presentation, not host persistence policy.
   const reader = makeTool("read");
   const bridge = await makeBridge({
     config,

@@ -317,7 +317,6 @@ it("retains the source after a failed replacement write", async () => {
 
   await submitQueuedEdit(host);
 
-  // Keep the original until its replacement is durably stored.
   expect(storedOrder(host)).toEqual(["message 1", "message 2", "message 3"]);
   expect(isEditing(host as never, "queued-2")).toBe(true);
   expect(host.chatQueuedEdit?.draftText).toBe("message 2, corrected");
@@ -413,7 +412,6 @@ it("preserves the prior global agent's queued row", async () => {
   const { host } = queueHost([{ agentId: "lily" }], selected);
   expect(beginEdit(host as never, "queued-1")).toBe("started");
 
-  // Global sessions keep their key across agent switches.
   host.assistantAgentId = "nova";
   expect(isEditing(host as never, "queued-1")).toBe(false);
 
@@ -471,7 +469,6 @@ it("keeps captured edit custody when main defaults change", async () => {
     expect(host.chatQueuedEdit).toBe(captured);
     expect.soft(cancelEdit(host)).toBe(false);
     expect.soft(host.chatQueuedEdit).toBe(captured);
-    // Returning the real routing facts restores the original owner, not a renamed token.
     applyChatAgentsList(host, agentsList, host.client!);
     host.sessionKey = SESSION_KEY;
     chatOutboxOwner(host).syncHost(host);

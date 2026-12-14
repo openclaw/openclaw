@@ -6,7 +6,6 @@ import { takeGraphemes } from "../graphemes.ts";
 const parser = createMarkdownParser();
 
 function htmlText(value: string): string {
-  // Template contents stay inert: pasted elements never enter the document.
   const template = document.createElement("template");
   template.innerHTML = value;
   template.content

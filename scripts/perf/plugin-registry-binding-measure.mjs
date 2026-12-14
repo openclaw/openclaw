@@ -1,10 +1,3 @@
-// From each revision, bundle the scope owner and its registry fixture:
-// echo 'export * from "./src/plugins/runtime/gateway-request-scope.ts"; export {createEmptyPluginRegistry} from "./src/plugins/registry-empty.ts";' | \
-//   node_modules/.bin/esbuild --bundle --platform=node --format=esm --outfile=<arm>.mjs
-// node --expose-gc scripts/perf/plugin-registry-binding-measure.mjs --base <base.mjs> --candidate <candidate.mjs>
-// Acceptance: lower allocation without repeatable CPU regression, 5 serial AB/BA
-// pairs, untraced timing separate from allocation sampling. Measures the scope
-// construction used by plugin access assertions, not whole-Gateway throughput.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

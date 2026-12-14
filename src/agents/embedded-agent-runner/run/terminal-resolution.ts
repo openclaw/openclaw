@@ -157,7 +157,6 @@ export async function resolveEmbeddedRunTerminal(input: {
   ) {
     retryState.pendingTextToolCallName = undefined;
   }
-  // A text-only acknowledgement does not settle the call requested by the corrective retry.
   const textToolCallAttempt =
     attempt.textToolCallAttempt || Boolean(retryState.pendingTextToolCallName);
   const completionAttempt =
@@ -186,8 +185,6 @@ export async function resolveEmbeddedRunTerminal(input: {
     !terminalAborted &&
     !terminalTimedOut &&
     resolveSettledToolBatchEvidence(attempt).intentionalTermination;
-  // A failed isolated finalization is terminal for this user turn. Do not let
-  // its settled side effects cascade into any ordinary retry family.
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
   const quietSettleWake =
     isOptionalTopLevelSettleWake(runParams) &&
@@ -208,11 +205,9 @@ export async function resolveEmbeddedRunTerminal(input: {
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
-  // A pending child or tool handoff still owes this turn's result, even after authored silence.
   const replyRecoverySuppressed =
     continuationPending ||
     (!authoredSilenceRequiresResult &&
-      // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
       ((replyExpectation === "optional" &&
         !textToolCallAttempt &&
         !isRejectedBeforeDispatch(attempt)) ||
@@ -304,8 +299,6 @@ export async function resolveEmbeddedRunTerminal(input: {
       !attempt.lastToolError
         ? MISSING_REPLY_NOTICE_TEXT
         : null));
-  // Both fallback-safe rules (incomplete turn here, failed terminal in completeEmbeddedRun)
-  // read this one list, so a new exclusion cannot miss either.
   const attemptReplaySafe =
     !terminalInterrupted &&
     !promptError &&
@@ -314,7 +307,6 @@ export async function resolveEmbeddedRunTerminal(input: {
     !terminalAssistantError &&
     !input.replayState.hadPotentialSideEffects;
   const incompleteTurnReplaySafe = Boolean(incompleteTurnText && attemptReplaySafe);
-  // Replay safety alone is not a model-capability failure; explicit harness failures retain fallback.
   const incompleteTurnFallbackSafe =
     incompleteTurnReplaySafe &&
     (input.attemptAssistant?.stopReason !== "stop" ||
@@ -344,7 +336,6 @@ export async function resolveEmbeddedRunTerminal(input: {
     );
     return { action: "retry" };
   }
-  // Invisible retries return above; visible and terminal paths release this retained constraint.
   sessionPromptState.clearCompactionContinuation();
 
   if (reasoningOnlyRetriesExhausted && !input.prepared.finalAssistantVisibleText) {
@@ -409,8 +400,6 @@ export async function resolveEmbeddedRunTerminal(input: {
     sessionPromptState.activateInternalPrompt(
       `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`,
     );
-    // Settlement excluded the rejected draft with a leaf control. Wait for its
-    // transcript projection to rebuild before reopening for the hidden pass.
     sessionPromptState.markOwnedTranscriptRetry();
     log.warn(
       `before_agent_finalize requested one more pass: ${runLogContext} ` +
@@ -472,9 +461,6 @@ async function completeEmbeddedRun(
       ? ((isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
         providerFailure?.rateLimitResetAt)
       : undefined;
-  // Warning suppression is presentation only: an unrecovered terminal failure
-  // must retain error metadata and must not enter successful auth/trace bookkeeping.
-  // Parent runs and lifecycle readers get the same user copy as the person, when one exists.
   const notice = renderAgentHarnessPreflightUserMessage(promptError);
   const error =
     input.incompleteTurnText !== undefined || terminalFailed
@@ -491,8 +477,6 @@ async function completeEmbeddedRun(
             : {}),
           fallbackSafe:
             input.incompleteTurnFallbackSafe === true ||
-            // A provider failure after partial text is not an answer; another model may
-            // still give one when nothing in this attempt can be repeated or was delivered.
             (terminalFailed &&
               input.attemptReplaySafe &&
               !storageFailureText &&
@@ -515,7 +499,6 @@ async function completeEmbeddedRun(
           attempt: input.attempt,
           incompleteTurnText,
         });
-  // The runtime owns interruption causes; a recovery answer does not replace them.
   const stopReason =
     terminalAborted ||
     terminalTimedOut ||
@@ -582,8 +565,6 @@ async function completeEmbeddedRun(
     input.runParams.onSuccessfulAuthProfile?.(input.authProfileId);
   }
   const continuationPending = !error && input.continuationPending;
-  // Label only partial assistant prose: terminal tool output already completes
-  // the reply, and a silent cron result must not gain a visible notice.
   const hasPartialAssistantText =
     input.attempt.assistantTexts.some((text) => text.trim().length > 0) ||
     resolveFinalAssistantVisibleText(input.attemptAssistant) !== undefined;
@@ -683,8 +664,6 @@ async function completeEmbeddedRun(
       (post) => post.text.trim() === visibleFinal,
     )
   ) {
-    // The final, not the progress send, completes this input. Keep the payload for normal
-    // route-aware delivery (including attachments); only the missing-answer notice is retired.
     sourceReplyDeliveryState = "delivered";
     if (input.prepared.agentMeta.terminalReceipt) {
       input.prepared.agentMeta.terminalReceipt.sourceReplyDelivered = true;

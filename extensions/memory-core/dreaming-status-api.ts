@@ -7,7 +7,6 @@ type DreamingCronJob = {
   state: { nextRunAtMs?: number };
 };
 
-/** Diagnostic reads do not register the plugin or initialize its memory runtime. */
 export async function readMemoryCoreDreamingRuns(params: {
   workspaceDir: string;
   dreamingEnabled: boolean;
@@ -22,7 +21,6 @@ export async function readMemoryCoreDreamingRuns(params: {
         type: "memory.dream.completed",
         limit: 1,
       });
-      // The bounded journal records phase outcomes, not every sweep or skipped attempt.
       const event = events.findLast((entry) => entry.type === "memory.dream.completed");
       return event
         ? `${new Date(event.timestamp).toISOString()} (${event.phase}, ${event.outcome ?? "completed"})`

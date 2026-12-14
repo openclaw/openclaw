@@ -267,7 +267,6 @@ it("switches Gateway hosting only when available and follows the native owner's 
   expect(hosting.querySelector('[role="alert"]')).toBeNull();
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(true));
   expect(row(page, title)).toBe(hosting);
-  // Native Cancel returns the accepted snapshot unchanged.
   settle(2, saved);
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(false));
   expect(toggleInput(hosting).checked).toBe(true);

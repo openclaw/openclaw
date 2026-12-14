@@ -22,7 +22,6 @@ const OPENAI_AUDIO_CHUNK_BYTES = 960;
 const OPENAI_AUDIO_CHUNK_DELAY_MS = 5;
 const OPENAI_AUDIO_ROUNDTRIP_TIMEOUT_MS = 60_000;
 const OPENAI_AUDIO_TRAILING_SILENCE_MS = 750;
-// Match the shared TalkAudioLevel meter's -50 dBFS floor (TalkPlaybackLevelMeters.swift).
 const OPENAI_BROWSER_SPEECH_MIN_RMS = 10 ** (-50 / 20);
 const OPENAI_BROWSER_SPEECH_MIN_SECONDS = 0.1;
 const GOOGLE_REALTIME_MODEL =
@@ -31,7 +30,6 @@ const GOOGLE_REALTIME_VOICE = process.env.OPENCLAW_REALTIME_GOOGLE_VOICE?.trim()
 const GOOGLE_LIVE_WS_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained";
 
-// Keep live stacks behind their owning smoke paths so help and safety helpers stay lightweight.
 type Browser = import("playwright").Browser;
 type RealtimeVoiceBridge = import("../../src/talk/provider-types.ts").RealtimeVoiceBridge;
 type ViteDevServer = Awaited<ReturnType<(typeof import("vite"))["createServer"]>>;
@@ -289,7 +287,6 @@ async function createOpenAIClientSecret(
             type: "realtime",
             model: OPENAI_REALTIME_MODEL,
             audio: {
-              // Synthetic microphone input must not compete with the requested spoken marker.
               input: { turn_detection: null },
               output: { voice: OPENAI_REALTIME_VOICE },
             },
@@ -492,7 +489,6 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
           timeoutMs: OPENAI_AUDIO_ROUNDTRIP_TIMEOUT_MS,
           run: () => roundtrip,
         });
-        // Observe failures immediately; the same promise is awaited after input streaming completes.
         void boundedRoundtrip.catch(() => undefined);
         chunksSent = await sendPcmAudioInChunks(bridge, inputAudio);
         const roundtripError = await boundedRoundtrip;
@@ -935,7 +931,6 @@ async function smokeGoogleLiveBrowserWs(browser: Browser, apiKey: string): Promi
               }
             })().catch((error: unknown) => {
               window.clearTimeout(timeout);
-              // This callback is serialized into the browser without module imports.
               if (error instanceof Error) {
                 reject(error);
               } else if (typeof error === "string") {
