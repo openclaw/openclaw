@@ -3559,7 +3559,8 @@ CLI
       git -C linked -c user.name=test -c user.email=test@example.invalid commit -qm older
       OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)"
       rm "$wrapper"
-      LEGACY_CHECKOUT=1 main
+      LEGACY_CHECKOUT=1 main > missing-wrapper.log || { cat missing-wrapper.log; exit 1; }
+      grep -Fq "[4/4] Verifying installation" missing-wrapper.log || { cat missing-wrapper.log; exit 1; }
       test "$(cat prepared)" = "$OPENCLAW_VERSION"
       grep -Fxq "$PWD/linked/dist/entry.js update" runtime-calls
       grep -Fxq "$prefix/openclaw-launcher.mjs update" runtime-calls
@@ -3796,7 +3797,6 @@ WRITER
     expect(result.stdout).not.toMatch(/accepted nested-only release|accepted missing entry/);
     expect(result.stdout).not.toContain("accepted incompatible pending trial");
     expect(result.stdout).not.toContain("lost service allowed publication");
-    expect(result.stdout).toContain("[4/4] Verifying installation");
   });
 
   it("prints a runnable status command when the missing wrapper cannot be rebuilt", () => {
