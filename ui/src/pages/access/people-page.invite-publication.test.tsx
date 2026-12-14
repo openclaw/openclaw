@@ -325,8 +325,15 @@ it("keeps the saved Access invitation across live changes and reconnect without 
     await vi.waitFor(() => expect(button(container, "Copy link")).toBeDefined());
     expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
   }
-  Object.assign(host.connection, { gatewayUrl: "wss://other.example.test" });
+  button(container, "Copy link")!.focus();
   connect(false);
+  flush();
+  expect(container.querySelector(".ocid-access__url")).toBeNull();
+  expect(button(container, "Invite someone")?.disabled).toBe(true);
+  expect(document.activeElement).toBe(
+    container.querySelector(".ocid-access__created [role=status]"),
+  );
+  Object.assign(host.connection, { gatewayUrl: "wss://other.example.test" });
   connect(true);
   flush();
   expect(container.querySelector(".ocid-access__url")).toBeNull();

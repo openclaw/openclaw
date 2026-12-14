@@ -47,6 +47,7 @@ export function InviteForm(props: {
   const [created, setCreated] = createSignal<(CreatedInvite & { role: MemberRole }) | null>(null);
   const [copied, setCopied] = createSignal(false);
   let emailInput!: HTMLInputElement;
+  let inviteStatus!: HTMLDivElement;
   let inviteAgain!: HTMLButtonElement;
   let inviteAction!: HTMLButtonElement;
   const link = createInviteLinkState(
@@ -95,7 +96,7 @@ export function InviteForm(props: {
   };
   const restoreCopyFocus = (element: HTMLElement) => () => {
     if (element.contains(document.activeElement)) {
-      inviteAgain.focus();
+      (props.disabled ? inviteStatus : inviteAgain).focus();
     }
   };
   const canCopy = (invite: CreatedInvite) =>
@@ -256,7 +257,12 @@ export function InviteForm(props: {
           {(made) => (
             <div class="ocid-access__created">
               <Avatar name={made.email} />
-              <div class="ocid-access__person" role="status">
+              <div
+                ref={(element) => (inviteStatus = element)}
+                class="ocid-access__person"
+                role="status"
+                tabindex="-1"
+              >
                 <div class="ocid-access__title">{made.email}</div>
                 <p class="ocid-access__hint">
                   {roleName(made.role)} invite
