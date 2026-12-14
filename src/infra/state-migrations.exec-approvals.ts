@@ -5,7 +5,10 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { z } from "zod";
-import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
+import {
+  withExistingOpenClawStateDatabaseArtifactPreservingReadOnly,
+  withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync,
+} from "../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   openOpenClawStateDatabaseForDoctor,
@@ -16,6 +19,7 @@ import {
   normalizeExecApprovalsInternal,
   parseLegacyExecApprovals,
   parsePersistedExecApprovals,
+  tryParsePersistedExecApprovals,
   resolveExecApprovalsPath,
 } from "./exec-approvals-config.js";
 import type { ExecApprovalsFile } from "./exec-approvals-core.js";
@@ -176,7 +180,7 @@ export async function detectStartupLegacyExecApprovals(params: {
       hardlinks: "reject",
       symlinks: "reject",
     });
-    const snapshot = await readLegacySourceSnapshot(stateRoot, stateDir, sourcePath);
+    const snapshot = await readLegacyExecApprovalsSourceSnapshot(stateRoot, stateDir, sourcePath);
     if (snapshot.sha256 === facts.receipt.sourceSha256) {
       const decision = decideLegacyExecApprovals({
         ...facts,
@@ -193,7 +197,7 @@ export async function detectStartupLegacyExecApprovals(params: {
   return detected;
 }
 
-async function readLegacySourceSnapshot(
+export async function readLegacyExecApprovalsSourceSnapshot(
   stateRoot: Root,
   stateDir: string,
   sourcePath: string,
@@ -351,7 +355,9 @@ export async function prepareLegacyExecApprovals(params: {
     } else {
       for (const candidate of [sourcePath, claimPath]) {
         if (await stateRoot.exists(path.relative(params.stateDir, candidate))) {
-          snapshots.push(await readLegacySourceSnapshot(stateRoot, params.stateDir, candidate));
+          snapshots.push(
+            await readLegacyExecApprovalsSourceSnapshot(stateRoot, params.stateDir, candidate),
+          );
         }
       }
     }
@@ -384,6 +390,7 @@ async function decideAndRecordMigration(params: {
   sourcePath: string;
   snapshot: LegacySourceSnapshot;
   emptyStub?: ArchivedEmptyLegacy;
+  canonicalArchivePath?: string;
 }): Promise<{
   message: string;
   removeSource: boolean;
@@ -394,7 +401,8 @@ async function decideAndRecordMigration(params: {
   const capturedLegacyFile =
     params.emptyStub?.file ?? (params.snapshot.legacy.ok ? params.snapshot.legacy.value : null);
   using credentials =
-    capturedLegacyFile?.socket?.path || capturedLegacyFile?.socket?.token
+    !params.canonicalArchivePath &&
+    (capturedLegacyFile?.socket?.path || capturedLegacyFile?.socket?.token)
       ? await openClientCredentialCustodyAsync(params.env, { createIfMissing: true })
       : undefined;
   const sourceKey = resolveLegacyMigrationSourceKey("exec-approvals-json", params.sourcePath);
@@ -404,12 +412,23 @@ async function decideAndRecordMigration(params: {
     runOpenClawStateWriteTransaction(
       ({ db }) => {
         const canonical = readExecApprovalsConfigRow(db);
-        const { legacy, legacyFile, decision, removeSource } = decideLegacyExecApprovals({
+        const facts = decideLegacyExecApprovals({
           canonical,
           receipt: readLegacyMigrationReceiptFromDatabase(db, sourceKey),
           snapshot: params.snapshot,
           emptyStub: params.emptyStub?.file,
         });
+        const { legacy, legacyFile } = facts;
+        let { decision, removeSource } = facts;
+        if (params.canonicalArchivePath) {
+          if (!canonical || !tryParsePersistedExecApprovals(canonical.raw_json)) {
+            throw new Error(
+              "Cannot keep current exec approvals: a valid canonical SQLite policy is required.",
+            );
+          }
+          decision = "canonical-preserved";
+          removeSource = true;
+        }
         if (
           legacyFile &&
           (decision === "legacy-imported" || decision === "invalid-canonical-repaired")
@@ -442,7 +461,9 @@ async function decideAndRecordMigration(params: {
           decision,
           sourceSha256: params.snapshot.sha256,
           sourceValid: legacyFile !== null,
-          ...(params.emptyStub ? { archivePath: params.emptyStub.archivePath } : {}),
+          ...(params.canonicalArchivePath || params.emptyStub
+            ? { archivePath: params.canonicalArchivePath ?? params.emptyStub?.archivePath }
+            : {}),
           importedRecordCount:
             decision === "legacy-imported" || decision === "invalid-canonical-repaired" ? 1 : 0,
           preservedSqliteRecordCount:
@@ -468,7 +489,9 @@ async function decideAndRecordMigration(params: {
           upsert: true,
         });
         const message = removeSource
-          ? decisionMessages[decision]
+          ? params.canonicalArchivePath
+            ? "Preserved current SQLite exec approvals and archived the legacy file."
+            : decisionMessages[decision]
           : legacy.ok
             ? "Conflicting legacy exec approvals remain"
             : `Invalid legacy exec approvals (${legacy.error})`;
@@ -504,7 +527,19 @@ async function migrateWithExclusiveStateOwnership(params: {
   stateRoot: Root;
   stateDir: string;
   env: NodeJS.ProcessEnv;
+  keepCanonical?: boolean;
 }): Promise<MigrationMessages> {
+  if (params.keepCanonical) {
+    const canonical = withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(
+      ({ db }) => (tableExists(db, TARGET_TABLE) ? readExecApprovalsConfigRow(db) : undefined),
+      { env: params.env },
+    );
+    if (!canonical || !tryParsePersistedExecApprovals(canonical.raw_json)) {
+      throw new Error(
+        "Cannot keep current exec approvals: a valid canonical SQLite policy is required.",
+      );
+    }
+  }
   const sourcePath = params.detected.sourcePath;
   const source = new LegacyMigrationSourceClaim<LegacySourceSnapshot>({
     stateRoot: params.stateRoot,
@@ -514,7 +549,7 @@ async function migrateWithExclusiveStateOwnership(params: {
     includeFilePath: false,
     claimSuffix: DOCTOR_CLAIM_SUFFIX,
     readSnapshot: (snapshotPath) =>
-      readLegacySourceSnapshot(params.stateRoot, params.stateDir, snapshotPath),
+      readLegacyExecApprovalsSourceSnapshot(params.stateRoot, params.stateDir, snapshotPath),
   });
   try {
     await source.recover("legacy exec approvals source and interrupted claim both exist");
@@ -553,9 +588,11 @@ async function migrateWithExclusiveStateOwnership(params: {
 
   let result: Awaited<ReturnType<typeof decideAndRecordMigration>>;
   let emptyStub: ArchivedEmptyLegacy | undefined;
+  let canonicalArchivePath: string | undefined;
+  let preservedArchivePath: string | undefined;
   try {
     const file = emptyLegacyFile(snapshot);
-    if (file) {
+    if (file || params.keepCanonical) {
       const archiveSuffix = `.migrated.${snapshot.sha256}.${randomUUID()}`;
       const archivePath = `${sourcePath}${archiveSuffix}`;
       await params.stateRoot.create(
@@ -563,7 +600,8 @@ async function migrateWithExclusiveStateOwnership(params: {
         snapshot.buffer,
         { mode: 0o600 },
       );
-      const archived = await readLegacySourceSnapshot(
+      preservedArchivePath = archivePath;
+      const archived = await readLegacyExecApprovalsSourceSnapshot(
         params.stateRoot,
         params.stateDir,
         archivePath,
@@ -571,23 +609,25 @@ async function migrateWithExclusiveStateOwnership(params: {
       if (archived.sha256 !== snapshot.sha256) {
         throw new Error("legacy exec approvals archive differs from the claimed source");
       }
-      emptyStub = {
-        archivePath,
-        file,
-      };
+      if (params.keepCanonical) {
+        canonicalArchivePath = archivePath;
+      } else if (file) {
+        emptyStub = { archivePath, file };
+      }
     }
     result = await decideAndRecordMigration({
       env: params.env,
       sourcePath,
       snapshot,
       emptyStub,
+      canonicalArchivePath,
     });
   } catch (error) {
     const restoreError = await source.restore();
     return {
       changes: [],
       warnings: [
-        `Failed migrating legacy exec approvals: ${String(error)}${restoreError ? `; restore failure: ${restoreError}` : ""}`,
+        `Failed migrating legacy exec approvals: ${String(error)}${restoreError ? `; restore failure: ${restoreError}` : ""}${preservedArchivePath ? `; recovery archive preserved at ${preservedArchivePath}` : ""}`,
       ],
     };
   }
@@ -633,6 +673,9 @@ async function migrateWithExclusiveStateOwnership(params: {
     changes: [result.message],
     warnings,
     notices: [
+      ...(canonicalArchivePath
+        ? [`Archived legacy exec approvals at ${canonicalArchivePath}.`]
+        : []),
       ...(emptyStub ? [`Archived empty legacy exec approvals at ${emptyStub.archivePath}.`] : []),
       "Removed retired exec approvals JSON after recording its migration decision.",
     ],
@@ -643,6 +686,7 @@ export async function migrateLegacyExecApprovals(params: {
   detected?: LegacyExecApprovalsDetection;
   stateDir: string;
   env?: NodeJS.ProcessEnv;
+  keepCanonical?: boolean;
 }): Promise<MigrationMessages> {
   const detected = params.detected;
   if (!detected?.hasLegacy) {
@@ -669,7 +713,9 @@ export async function migrateLegacyExecApprovals(params: {
         env,
         stateRoot,
       });
-      canonicalRepair = await repairLegacySqliteExecApprovals(env);
+      if (!params.keepCanonical) {
+        canonicalRepair = await repairLegacySqliteExecApprovals(env);
+      }
       return legacyResult;
     },
   });
