@@ -39,6 +39,7 @@ vi.mock("./embedded-agent-runner/skill-runtime.js", async (importOriginal) => {
 
 const model = "gpt-5.5";
 const profileId = "openai:default";
+const revisionInstruction = "Include the verification result in your answer.";
 
 function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig {
   const next = structuredClone(base);
@@ -53,7 +54,7 @@ function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig
 async function runWithPublicationDuringPreparation(params: {
   republishEveryPreparation: boolean;
   modelOnlyPrompt?: string;
-  publishDuringInPlaceRetry?: "silent-error" | "settled-tool";
+  publishDuringInPlaceRetry?: "silent-error" | "settled-tool" | "revision";
 }) {
   return await withOpenClawTestState({ label: "superseded-preparation" }, async (state) => {
     await bindSessionMcpRuntimeTestScheduler();
@@ -69,6 +70,11 @@ async function runWithPublicationDuringPreparation(params: {
       filename: "index.cjs",
       manifest: { activation: { onStartup: true }, contracts: { tools: ["preparation_probe"] } },
       body: `module.exports = { id: "preparation-proof", register(api) {
+        ${
+          params.publishDuringInPlaceRetry === "revision"
+            ? `api.on("before_agent_finalize", () => { if (!globalThis.openclawPreparationRevisionRuns) { globalThis.openclawPreparationRevisionRuns = 1; return { action: "revise", reason: ${JSON.stringify(revisionInstruction)} }; } });`
+            : ""
+        }
         api.registerTool({ name: "preparation_probe", label: "Preparation probe", description: "Return a synthetic record.", parameters: { type: "object", properties: {} }, execute: async () => { globalThis.openclawPreparationProbeRuns = (globalThis.openclawPreparationProbeRuns ?? 0) + 1; return { content: [{ type: "text", text: "synthetic tool result" }] }; } });
       }};`,
     });
@@ -102,8 +108,12 @@ async function runWithPublicationDuringPreparation(params: {
     await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
     const host = getAiTransportHost();
     const requests: Array<Record<string, unknown>> = [];
-    const probe = globalThis as { openclawPreparationProbeRuns?: number };
+    const probe = globalThis as {
+      openclawPreparationProbeRuns?: number;
+      openclawPreparationRevisionRuns?: number;
+    };
     probe.openclawPreparationProbeRuns = 0;
+    probe.openclawPreparationRevisionRuns = 0;
     const publish = async (label: string) => {
       const next = configWithModelName(config, `GPT publication ${label}`);
       setRuntimeConfigSnapshot(next);
@@ -313,4 +323,19 @@ it("reprepares a superseded in-place retry without replaying its settled tool", 
   expect(toolRuns).toBe(1);
   expect(requests).toHaveLength(3);
   expect(preparations).toBe(2);
+}, 120_000);
+
+it("preserves a pending finalize revision across a retry preparation supersede", async () => {
+  const { result, error, requests, attemptBootstraps } = await runWithPublicationDuringPreparation({
+    republishEveryPreparation: false,
+    publishDuringInPlaceRetry: "revision",
+  });
+  expect(error).toBeUndefined();
+  expect(result?.meta.error).toBeUndefined();
+  expect(JSON.stringify(requests[1])).toContain(revisionInstruction);
+  expect(attemptBootstraps).toBe(3);
+  expect(requests).toHaveLength(2);
+  expect(userTexts(requests[1]).filter((text) => text.includes("Children finished."))).toHaveLength(
+    1,
+  );
 }, 120_000);

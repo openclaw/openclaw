@@ -418,6 +418,7 @@ export async function runPreparedEmbeddedLoop(
                   params.promptMode !== "none",
                 includeToolFailureInstruction:
                   sessionPromptState.activePrompt.includeToolFailureInstruction,
+                prompt: sessionPromptState.activePrompt.override,
               },
             ),
           );
