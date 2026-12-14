@@ -221,9 +221,9 @@ function admitToolsBridgeToken(secret: Buffer, token: string): ToolsBridgeAuthor
   if (separator < 1 || mac.length !== expected.length || !timingSafeEqual(mac, expected)) {
     return undefined;
   }
-  const [server, agentId, sessionKey] = JSON.parse(
-    Buffer.from(payload, "base64url").toString("utf8"),
-  ) as [ToolsBridgeServer, string, string];
+  const parsed: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  // SAFETY: the verified HMAC proves mint() wrote this payload as [server, agentId, sessionKey].
+  const [server, agentId, sessionKey] = parsed as [ToolsBridgeServer, string, string];
   return { server, agentId, sessionKey };
 }
 
