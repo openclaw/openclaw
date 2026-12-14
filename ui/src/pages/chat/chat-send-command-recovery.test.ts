@@ -6,9 +6,12 @@ import {
   captureChatOutboxAdmission,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
+import { row } from "./chat-outbox-recovery.test-support.ts";
+import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { reconcileChatInputCustody, reduceChatSessionProjection } from "./history-merge.ts";
@@ -18,33 +21,61 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
 
-it("keeps a correction across a pane remount and consumption before the saved copy", async () => {
-  const runId = "steer-input";
-  const host = makeChatHost({
-    chatMessage: "/steer correction",
-    chatRunId: "original",
-    requestHandlers: { "chat.send": { runId, status: "started" } },
-  });
-  await handleSendChat(host);
-  const reopened = makeChatHost({ client: host.client, chatSubmissions: host.chatSubmissions });
-  reduceChatSessionProjection(reopened, {
-    type: "snapshotLoaded",
-    messages: host.chatMessages,
-  });
-  expect(readPendingSendStatus(reopened.chatMessages[0])?.state).toBe("sending");
-  reconcileChatInputCustody(reopened, undefined, [
-    { runId, state: "consumed", consumedByEventId: "saved" },
-  ]);
-  expect(reopened.chatMessages).toHaveLength(1);
-  expect(readPendingSendStatus(reopened.chatMessages[0])).toBeNull();
-  const saved = {
-    role: "user",
-    content: "correction",
-    __openclaw: { id: "saved", seq: 2, idempotencyKey: runId + ":user" },
-  };
-  reduceChatSessionProjection(reopened, { type: "messagePersisted", message: saved });
-  expect(reopened.chatMessages).toEqual([saved]);
-});
+it.each(["local", "history first", "session only"])(
+  "keeps a %s correction until the saved copy arrives",
+  async (mode) => {
+    const runId = "steer-input";
+    const host = makeChatHost({
+      chatMessage: "/steer correction",
+      chatRunId: mode === "session only" ? null : "original",
+      sessionsResult: {
+        ...sessionsResult([row("agent:main", { hasActiveRun: true, status: "running" })], 0),
+        path: "",
+      },
+      requestHandlers: {
+        "chat.send": () => {
+          if (mode === "history first") {
+            applyChatPendingInputs(host, {
+              items: [
+                {
+                  id: "correction",
+                  runId,
+                  acceptedAt: 1,
+                  state: "queued",
+                  message: { role: "user", content: "correction" },
+                  steerNow: { status: "blocked", tools: [] },
+                },
+              ],
+              total: 1,
+            });
+          }
+          return { runId, status: "started" };
+        },
+      },
+    });
+    await handleSendChat(host);
+    const reopened = makeChatHost({ client: host.client, chatSubmissions: host.chatSubmissions });
+    reduceChatSessionProjection(reopened, {
+      type: "snapshotLoaded",
+      messages: host.chatMessages,
+    });
+    expect(readPendingSendStatus(reopened.chatMessages[0])?.state).toBe(
+      mode === "history first" ? undefined : "sending",
+    );
+    reconcileChatInputCustody(reopened, undefined, [
+      { runId, state: "consumed", consumedByEventId: "saved" },
+    ]);
+    expect(reopened.chatMessages).toHaveLength(1);
+    expect(readPendingSendStatus(reopened.chatMessages[0])).toBeNull();
+    const saved = {
+      role: "user",
+      content: "correction",
+      __openclaw: { id: "saved", seq: 2, idempotencyKey: runId + ":user" },
+    };
+    reduceChatSessionProjection(reopened, { type: "messagePersisted", message: saved });
+    expect(reopened.chatMessages).toEqual([saved]);
+  },
+);
 
 describe.each(["steer", "redirect"] as const)("handleSendChat /%s recovery", (command) => {
   const draft = `/${command} correction`;

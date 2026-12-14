@@ -24,6 +24,7 @@ import {
 import { setChatError } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
+import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
@@ -133,7 +134,7 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
-  const steerTargetRunId = host.chatRunId ?? undefined;
+  const steering = name === "steer" && hasDirectSessionRun(host);
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
     const { executeSlashCommand } = await retryControlUiImport(
@@ -181,23 +182,23 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   const pendingRunId = result.pendingInputRunId;
-  if (
-    pendingRunId &&
-    targetIsCurrent() &&
-    !getChatPendingInputs(host)?.page.items.some((input) => input.runId === pendingRunId)
-  ) {
+  if (pendingRunId && targetIsCurrent()) {
+    const inputs = getChatPendingInputs(host)?.page.items;
+    const pending = inputs?.find((input) => input.runId === pendingRunId);
     const message = buildLocalUserMessage(
       {
         text: args,
         attachments,
         runId: pendingRunId,
-        steerTargetRunId,
-        pending: { state: "sending" },
+        pending: pending?.steerNow ? undefined : { state: "sending" },
         createdAt: Date.now(),
       },
       "available",
     );
     if (message && host.chatSubmissions) {
+      if (steering || pending?.steerNow) {
+        message.__openclaw.pendingSteer = true;
+      }
       const submission = host.chatSubmissions.retain({
         kind: "delivered",
         deliveryKey: chatOutboxDeliveryKey(host, target, pendingRunId),
@@ -208,7 +209,7 @@ export async function dispatchCapturedChatSlashCommand(
         pendingRunId,
         message,
       });
-      admitChatSubmission(host, undefined, submission);
+      admitChatSubmission(host, inputs, submission);
     }
   }
 

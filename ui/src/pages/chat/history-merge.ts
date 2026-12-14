@@ -90,6 +90,13 @@ function isInitialSubmissionReceipt(
   );
 }
 
+function awaitsSteerTranscript(message: unknown): boolean {
+  return (
+    Boolean(persistedSteerTargetRunId(message)) ||
+    asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.pendingSteer === true
+  );
+}
+
 function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: SessionProjectionScope) {
   const submissions = owner.chatSubmissions;
   if (!submissions) {
@@ -111,7 +118,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   };
   const retire = (runId: string, awaitTranscriptReceipt = false) => {
     const entry = deliveredInScope(runId);
-    if (entry && !(awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message))) {
+    if (entry && !(awaitTranscriptReceipt && awaitsSteerTranscript(entry.message))) {
       entry.pending = false;
     }
   };
@@ -132,7 +139,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
         identity.id === null &&
         identity.sequence === null &&
         entry?.pending &&
-        persistedSteerTargetRunId(entry.message),
+        awaitsSteerTranscript(entry.message),
       );
     },
     receive: (message: unknown, identity: SessionMessageIdentity | null, persisted = false) => {
@@ -449,7 +456,7 @@ export function selectChatInputDisplay(
         }
         if (identity.idempotencyKey) {
           identities.sendKeys.add(identity.idempotencyKey);
-          if (persistedSteerTargetRunId(message)) {
+          if (awaitsSteerTranscript(message)) {
             identities.steerSendKeys.add(identity.idempotencyKey);
           }
         }
@@ -550,7 +557,7 @@ function retirePendingUserEntries(
     ) {
       return entry;
     }
-    if (awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message)) {
+    if (awaitTranscriptReceipt && awaitsSteerTranscript(entry.message)) {
       const message = asNullableRecord(entry.message);
       const pending = asNullableRecord(message?.["__openclaw"]);
       if (pending?.kind !== "pending-send") {
@@ -596,8 +603,9 @@ export function admitChatSubmission(
     (pendingInputs?.some(
       (input) =>
         input.runId === submission.pendingRunId &&
-        (input.queued ||
-          !(submission.kind === "delivered" && persistedSteerTargetRunId(submission.message))),
+        (input.state !== "queued" ||
+          input.queued ||
+          !(submission.kind === "delivered" && awaitsSteerTranscript(submission.message))),
     ) ||
       (submission.kind === "initial" &&
         owner.chatMessages.some((message) =>
@@ -687,9 +695,7 @@ export function reduceChatSessionProjection(
     submissions?.accept(
       new Set(
         current.entries.flatMap((entry) =>
-          entry.pendingRunId && persistedSteerTargetRunId(entry.message)
-            ? [entry.pendingRunId]
-            : [],
+          entry.pendingRunId && awaitsSteerTranscript(entry.message) ? [entry.pendingRunId] : [],
         ),
       ),
     );
