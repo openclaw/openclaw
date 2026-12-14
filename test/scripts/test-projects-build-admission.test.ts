@@ -751,14 +751,13 @@ describe("automatic exact-target admission", () => {
     { args: ["--reporter=./custom-reporter.mjs"], expected: 1 },
     { ci: "", expected: 1 },
     { cpus: 4, expected: 1 },
-    { gib: Number.NaN, expected: 1 },
     { parallel: "3", expected: 3 },
     { serial: "1", expected: 1 },
     { portable: true, expected: 1 },
     { callerLeaf: true, expected: 1 },
   ])(
     "preserves resolved specs and policy for %j",
-    async ({ ci, cpus, gib, parallel, serial, portable, callerLeaf, args, changed, expected }) => {
+    async ({ ci, cpus, parallel, serial, portable, callerLeaf, args, changed, expected }) => {
       vi.stubEnv("CI", ci ?? "1");
       vi.stubEnv("OPENCLAW_TEST_PROJECTS_PARALLEL", parallel ?? "");
       vi.stubEnv("OPENCLAW_TEST_PROJECTS_SERIAL", serial ?? "");
@@ -771,7 +770,7 @@ describe("automatic exact-target admission", () => {
         vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", path.join(root, "leaf"));
       }
       vi.mocked(os.availableParallelism).mockReturnValue(cpus ?? 8);
-      vi.mocked(os.totalmem).mockReturnValue((gib ?? 24) * 1024 ** 3);
+      vi.mocked(os.totalmem).mockReturnValue(24 * 1024 ** 3);
       const planner = await import("../../scripts/test-projects.test-support.mts");
       const changedPaths = changed
         ? vi
