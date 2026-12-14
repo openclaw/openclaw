@@ -94,10 +94,15 @@ const fixtures = {
     header,
     assistant("first", null),
     { ...call, parentId: "first" },
-    assistant("reply", "call", {
+    assistant("ordinary", "call", {
       provider: "openclaw",
       model: "delivery-mirror",
       openclawDeliveryMirror: { kind: "subagent-completion-direct" },
+    }),
+    assistant("reply", "ordinary", {
+      provider: "openclaw",
+      model: "delivery-mirror",
+      openclawDeliveryMirror: { kind: "subagent-completion-direct", workflow: true },
     }),
   ],
   pendingTail: [header, assistant("first", null), pending],

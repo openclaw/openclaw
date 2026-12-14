@@ -233,7 +233,7 @@ async function sendSubagentAnnounceDirectlyBound(
         ...sessionEntryViewPrecondition(requesterEntry),
         idempotencyKey: params.directIdempotencyKey,
         text: trustedCompletionEvent.result,
-        deliveryMirror: { kind: SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND },
+        deliveryMirror: { kind: SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND, workflow: true },
         assertCurrent: () => {
           params.signal?.throwIfAborted();
           if (!isCompletionAdmissionAllowed()) {

@@ -88,7 +88,10 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
         "output",
       ]);
       if (isRecord(event.message.openclawDeliveryMirror)) {
-        message.openclawDeliveryMirror = pick(event.message.openclawDeliveryMirror, ["kind"]);
+        message.openclawDeliveryMirror = pick(event.message.openclawDeliveryMirror, [
+          "kind",
+          "workflow",
+        ]);
       }
       if (indexed && event.type === "message" && event.message.role === "assistant") {
         message.content = Array.isArray(event.message.content)

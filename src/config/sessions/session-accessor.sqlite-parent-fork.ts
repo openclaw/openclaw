@@ -14,8 +14,8 @@ import { derivePromptTokens, normalizeUsage } from "../../agents/usage.js";
 import { projectModelContextMessages } from "../../shared/model-context-message.js";
 import {
   isOpenClawDeliveryMirrorAssistantMessage,
-  isOpenClawSubagentCompletionMirrorAssistantMessage,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+  SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND,
 } from "../../shared/transcript-only-openclaw-assistant.js";
 import type {
   SessionParentForkDecision,
@@ -354,8 +354,11 @@ function selectCompletedForkEntries(entries: readonly TranscriptEvent[]) {
     if (
       isRecord(entry) &&
       entry.type === "message" &&
+      isRecord(entry.message) &&
       isOpenClawDeliveryMirrorAssistantMessage(entry.message) &&
-      isOpenClawSubagentCompletionMirrorAssistantMessage(entry.message)
+      isRecord(entry.message.openclawDeliveryMirror) &&
+      entry.message.openclawDeliveryMirror.kind === SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND &&
+      entry.message.openclawDeliveryMirror.workflow === true
     ) {
       const parent = completed.at(-1);
       const parentId = isRecord(parent) && typeof parent.id === "string" ? parent.id : null;
