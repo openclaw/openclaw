@@ -17,7 +17,9 @@ import {
   resolveStateDir,
 } from "../config/paths.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
@@ -26,8 +28,10 @@ import {
   NODE_SERVICE_KIND,
   resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
+import { detectGatewayLauncherMarker } from "./inspect-markers.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
+import { parseKeyValueOutput } from "./runtime-parse.js";
 import {
   getServiceInspectionClock,
   runServiceInspectionGuard,
@@ -40,14 +44,15 @@ import {
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
 import { resolveServiceEntrypointIndex, summarizeGatewayServiceLayout } from "./service-layout.js";
-import type {
-  GatewayServiceCommandConfig,
-  GatewayServiceEnv,
-  GatewayServiceReadOptions,
-  SystemdGatewayInstallation,
-  SystemdServiceReadTarget,
+import {
+  hasGatewayServiceLauncherOverride,
+  type GatewayServiceCommandConfig,
+  type GatewayServiceEnv,
+  type GatewayServiceReadOptions,
+  type SystemdGatewayInstallation,
+  type SystemdServiceReadTarget,
 } from "./service-types.js";
-import { execSystemctl, isSystemdUnitActive } from "./systemd-exec.js";
+import { execSystemctl, execSystemctlUser, isSystemdUnitActive } from "./systemd-exec.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -364,6 +369,83 @@ async function systemdInstallationIdentity(env: GatewayServiceEnv): Promise<stri
     }),
   );
   return JSON.stringify([normalizeProfileName(profile), ...paths]);
+}
+
+export async function resolveLegacySystemdUninstallTarget(
+  env: GatewayServiceEnv,
+  unitName: string,
+): Promise<SystemdServiceReadTarget | undefined> {
+  const result = await execSystemctlUser(
+    env,
+    [
+      "show",
+      unitName,
+      "--all",
+      "--property=FragmentPath,ConsistsOf,RequiredBy,RequisiteOf,BoundBy,PropagatesStopTo,SuccessAction,FailureAction",
+    ],
+    5000,
+  );
+  const unit = parseKeyValueOutput(result.stdout, "=");
+  const unitPath = unit.fragmentpath;
+  if (
+    result.code !== 0 ||
+    !unitPath?.endsWith(path.join(path.sep, "systemd", "user", unitName)) ||
+    unit.consistsof !== "" ||
+    unit.requiredby !== "" ||
+    unit.requisiteof !== "" ||
+    unit.boundby !== "" ||
+    unit.propagatesstopto ||
+    unit.successaction !== "none" ||
+    unit.failureaction !== "none"
+  ) {
+    return undefined;
+  }
+
+  const home = resolveDaemonHomeDir(env);
+  if (
+    !isPathInside(home, unitPath) ||
+    !(await fs.lstat(unitPath).catch(ignoreMissingPath))?.isFile() ||
+    (await fs.realpath(path.dirname(unitPath))) !==
+      path.resolve(await fs.realpath(home), path.relative(home, path.dirname(unitPath)))
+  ) {
+    return undefined;
+  }
+
+  const target: SystemdServiceReadTarget = { scope: "user", unitName, unitPath };
+  const command = await readSystemdGatewayCommand(env, target);
+  if (
+    command?.sourcePath !== unitPath ||
+    hasGatewayServiceLauncherOverride(command) ||
+    (await systemdInstallationIdentity({ HOME: home, ...command.environment })) !==
+      (await systemdInstallationIdentity(env))
+  ) {
+    return undefined;
+  }
+  const { programArguments, workingDirectory } = command;
+  const entry = resolveServiceEntrypointIndex(programArguments);
+  if (
+    entry === undefined ||
+    !isForegroundGatewayRunArgv(["node", ...programArguments.slice(entry)])
+  ) {
+    return undefined;
+  }
+  const identity = classifyOpenClawArgv(programArguments, {
+    command: "gateway",
+    cwd: workingDirectory,
+    requirePackageIdentity: true,
+  });
+  if (identity.kind === "openclaw") {
+    return target;
+  }
+  const script = programArguments[entry];
+  const runtime = programArguments[0] ?? "";
+  return (isNodeRuntime(runtime) || isBunRuntime(runtime)) &&
+    script &&
+    path.isAbsolute(script) &&
+    (await fs.stat(script).catch(ignoreMissingPath))?.isFile() &&
+    (await detectGatewayLauncherMarker("linux", programArguments, workingDirectory)) === "clawdbot"
+    ? target
+    : undefined;
 }
 
 export async function resolveLegacySystemdInstallUnit(

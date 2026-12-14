@@ -1,18 +1,10 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { classifyOpenClawArgv, readProcessPackageIdentity } from "../infra/gateway-process-argv.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
-import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
-import { hasGatewaySubcommandArg } from "./inspect-markers.js";
 import { formatLine } from "./output.js";
-import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
-import { hasGatewayServiceLauncherOverride } from "./service-types.js";
 import type {
-  GatewayServiceCommandConfig,
   GatewayServiceControlArgs,
-  GatewayServiceEnv,
   GatewayServiceManageArgs,
   GatewayServiceRestartResult,
   SystemdServiceReadTarget,
@@ -31,12 +23,7 @@ import {
   assertNoSystemGatewayOwnershipForActivation,
   findInstalledSystemdGatewayScope,
 } from "./systemd-scope.js";
-import {
-  readSystemdServiceExecStart,
-  resolveSystemdServiceName,
-  resolveSystemdUnitPath,
-  resolveSystemdUnitPathForName,
-} from "./systemd-service-files.js";
+import { resolveSystemdServiceName, resolveSystemdUnitPath } from "./systemd-service-files.js";
 import { activateSystemdServiceIdentity } from "./systemd-service-identity.js";
 import { readSystemdGatewayStopTimeout } from "./systemd-stop-policy.js";
 
@@ -151,100 +138,6 @@ export async function restartSystemdService(
 ): Promise<GatewayServiceRestartResult> {
   await runSystemdServiceAction(args, "restart");
   return { outcome: "completed" };
-}
-
-type LegacySystemdUnit = {
-  name: string;
-  unitPath: string;
-};
-
-async function isLegacyGatewayCommand(command: GatewayServiceCommandConfig): Promise<boolean> {
-  if (!hasGatewaySubcommandArg(command.programArguments)) {
-    return false;
-  }
-  if (
-    classifyOpenClawArgv(command.programArguments, {
-      command: "gateway",
-      cwd: command.workingDirectory,
-      requirePackageIdentity: true,
-    }).kind === "openclaw"
-  ) {
-    return true;
-  }
-  const { position } = resolveRuntimeScriptPosition(command.programArguments);
-  const entry = typeof position === "number" ? command.programArguments[position] : undefined;
-  if (!entry || !path.isAbsolute(entry)) {
-    return false;
-  }
-  const resolved = await fs.realpath(entry).catch(ignoreMissingPath);
-  if (
-    !resolved ||
-    path.basename(path.dirname(resolved)) !== "dist" ||
-    !["entry.js", "index.js"].includes(path.basename(resolved)) ||
-    !(await fs.stat(resolved)).isFile()
-  ) {
-    return false;
-  }
-  const identity = readProcessPackageIdentity(path.dirname(path.dirname(resolved)));
-  return identity.kind === "package" && identity.name === "clawdbot";
-}
-
-async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySystemdUnit[]> {
-  const results: LegacySystemdUnit[] = [];
-  if (!(await isSystemctlAvailable(env))) {
-    return results;
-  }
-  for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
-    const unitPath = resolveSystemdUnitPathForName(env, name);
-    const definition = await fs.lstat(unitPath).catch(ignoreMissingPath);
-    if (!definition?.isFile()) {
-      continue;
-    }
-    const command = await readSystemdServiceExecStart(env, {
-      systemdReadTarget: { scope: "user", unitName: `${name}.service`, unitPath },
-      requireEffective: true,
-    });
-    if (
-      command?.sourcePath === unitPath &&
-      !hasGatewayServiceLauncherOverride(command) &&
-      (await isLegacyGatewayCommand(command))
-    ) {
-      results.push({ name, unitPath });
-    }
-  }
-  return results;
-}
-
-export async function uninstallLegacySystemdUnits({
-  env,
-  stdout,
-}: GatewayServiceManageArgs): Promise<LegacySystemdUnit[]> {
-  const units = await findLegacySystemdUnits(env);
-  if (units.length === 0) {
-    return units;
-  }
-
-  let removedAny = false;
-  for (const unit of units) {
-    await disableSystemdUserUnitForRemoval(env, `${unit.name}.service`);
-
-    try {
-      await fs.unlink(unit.unitPath);
-      removedAny = true;
-      stdout.write(`${formatLine("Removed legacy systemd service", unit.unitPath)}\n`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-      stdout.write(`Legacy systemd unit not found at ${unit.unitPath}\n`);
-    }
-    await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
-  }
-  if (removedAny) {
-    await reloadSystemdUserManager(env);
-  }
-
-  return units;
 }
 
 type UninstallUserSystemdGatewayUnitResult = {

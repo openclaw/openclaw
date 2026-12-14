@@ -17,10 +17,7 @@ import {
   execSystemctlUser,
   systemdInspectionError,
 } from "./systemd-exec.js";
-import {
-  uninstallLegacySystemdUnits,
-  uninstallUserSystemdGatewayUnit as uninstallUser,
-} from "./systemd-lifecycle.js";
+import { uninstallUserSystemdGatewayUnit as uninstallUser } from "./systemd-lifecycle.js";
 import {
   classifySystemdUnavailableDetail as classify,
   isSystemctlMissingDetail,
@@ -231,11 +228,11 @@ esac`,
     }
   });
 
-  describe("openclaw-gateway.service cleanup", () => {
-    const unitName = "openclaw-gateway.service";
-    const uninstall = uninstallUser;
+  describe.each(["clawdbot", "openclaw"])("%s cleanup", (prefix) => {
+    const unitName = `${prefix}-gateway.service`;
     it.each(["failure", "success", "missing"])("cleanup %s", async (mode) => {
       const disableFails = mode === "failure";
+      env = { ...env, OPENCLAW_SYSTEMD_UNIT: unitName };
       const definition = "[Unit]\nDescription=Gateway cleanup fixture\n";
       const unitPath = await writeUnit(unitName, definition);
       const backup = "[Unit]\nDescription=Previous Gateway\n";
@@ -247,14 +244,19 @@ esac`,
         );
       }
       const { stdout, output } = captureOutput();
+      const removal = uninstallUser({
+        env,
+        stdout,
+        target: { scope: "user", unitName, unitPath },
+      });
       if (disableFails) {
-        await expect(uninstall({ env, stdout })).rejects.toThrow("systemctl disable failed:");
+        await expect(removal).rejects.toThrow("systemctl disable failed:");
         await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(definition);
         await expect(fs.readFile(`${unitPath}.bak`, "utf8")).resolves.toBe(backup);
         expect(output()).not.toContain("Removed");
       } else {
-        const result = await uninstall({ env, stdout });
-        if (unitName === "openclaw-gateway.service" && mode === "missing") {
+        const result = await removal;
+        if (mode === "missing") {
           expect(result).toMatchObject({ unitName, unitPath, removed: true, disabled: false });
         }
         await absent(unitPath);
@@ -271,17 +273,6 @@ esac`,
         expect(output()).not.toContain("systemctl unavailable");
       }
     });
-  });
-
-  it("keeps an unverifiable legacy unit without systemctl", async () => {
-    const definition = "[Service]\nExecStart=/usr/bin/sleep 3600\n";
-    const unitPath = await writeUnit("clawdbot-gateway.service", definition);
-    await fs.writeFile(`${unitPath}.bak`, definition);
-
-    expect(await uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout })).toEqual([]);
-    await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(definition);
-    await expect(fs.readFile(`${unitPath}.bak`, "utf8")).resolves.toBe(definition);
-    await absent(path.join(dir, "systemctl.calls"));
   });
 
   it.each([false, true])("requires matching profile discovery: %s", async (matches) => {

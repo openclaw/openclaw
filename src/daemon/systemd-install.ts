@@ -10,6 +10,7 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
+  LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES,
   resolveGatewayProfileSuffix,
   resolveGatewayServiceDescription,
   resolveLegacyGatewayProfileUnit,
@@ -55,12 +56,13 @@ import {
   reloadSystemdUserManager,
   systemdInspectionError,
 } from "./systemd-exec.js";
-import { uninstallLegacySystemdUnits } from "./systemd-lifecycle.js";
+import { uninstallUserSystemdGatewayUnit } from "./systemd-lifecycle.js";
 import {
   assertNoSystemGatewayOwnership,
   findSystemdGatewayScope,
   resolveLegacySystemdInstallEnvironment,
   resolveLegacySystemdInstallUnit,
+  resolveLegacySystemdUninstallTarget,
 } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
@@ -699,6 +701,19 @@ export async function uninstallSystemdService({
     !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE) &&
     !isNodeSystemdEnvironment(env)
   ) {
-    await uninstallLegacySystemdUnits({ env, stdout });
+    for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
+      const target = await resolveLegacySystemdUninstallTarget(env, `${name}.service`);
+      if (target) {
+        await uninstallUserSystemdGatewayUnit({
+          env: {
+            ...env,
+            OPENCLAW_SYSTEMD_UNIT: target.unitName,
+            XDG_CONFIG_HOME: path.resolve(target.unitPath, "../../.."),
+          },
+          stdout,
+          target,
+        });
+      }
+    }
   }
 }

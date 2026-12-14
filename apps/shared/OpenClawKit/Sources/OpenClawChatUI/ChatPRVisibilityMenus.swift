@@ -80,7 +80,7 @@ public struct ChatPRRestoreMenu: View {
                         Label("Show all", systemImage: "eye")
                     }
                 }
-            } label: { Label("Pull requests", systemImage: "arrow.triangle.branch") }
+            } label: { Label("Hidden Pull Requests", systemImage: "eye.slash") }
         }
     }
 }
