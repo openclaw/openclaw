@@ -449,10 +449,9 @@ describe("WhatsApp durable receive", () => {
       active = monitor(dispatch);
       await active.waitForIdle();
       if (scenario.uncheckpointed) {
-        await vi.advanceTimersByTimeAsync(10);
-        await replayed.promise;
         expect(beforeOwner).toEqual([]);
         expect(bodies).toEqual(replay);
+        await replayed.promise;
       }
       await debouncer.drain();
     } finally {
