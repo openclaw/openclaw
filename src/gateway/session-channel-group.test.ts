@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { projectSessionSharingDelivery } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveTelegramSessionGroup } from "./session-channel-group.js";
 
@@ -40,6 +41,45 @@ describe("Telegram session group provenance", () => {
       groupId,
     });
   });
+
+  it.each([undefined, "42", "1"])(
+    "reads a projected legacy group with exact channel evidence (topic %s)",
+    (topic) => {
+      const source = entry("-123456", topic);
+      if (source.delivery?.kind !== "external") throw new Error("expected external route");
+      const target = topic ? `-123456:topic:${topic}` : "-123456";
+      const key = `agent:main:telegram:group:${target}`;
+      const origin = source.delivery.origin;
+      delete origin.nativeChannelId;
+      origin.from = `telegram:group:${target}`;
+      origin.accountId = "default";
+      origin.to = topic === "1" ? "telegram:-123456" : `telegram:${target}`;
+      origin.threadId = topic;
+      source.delivery.route.target = { to: origin.to };
+      const projected = () =>
+        resolveTelegramSessionGroup(key, {
+          ...source,
+          delivery: projectSessionSharingDelivery(source.delivery),
+        });
+      expect(projected()).toEqual({ accountId: "default", groupId: "-123456" });
+      expect(
+        resolveTelegramSessionGroup(key, { ...source, access: { mode: "creator" } }),
+      ).toBeUndefined();
+      for (const change of [
+        { from: undefined },
+        { to: undefined },
+        { accountId: undefined },
+        { from: "telegram:group:-999" },
+        { to: "telegram:-999" },
+        { threadId: "99" },
+        { nativeChannelId: "-999" },
+        { nativeChannelId: "" },
+      ]) {
+        source.delivery.origin = { ...origin, ...change };
+        expect(projected()).toBeUndefined();
+      }
+    },
+  );
 
   it("rejects GUI provenance and explicit private ACL even with a Telegram-looking route", () => {
     const key = "agent:main:telegram:group:-123456:topic:42";

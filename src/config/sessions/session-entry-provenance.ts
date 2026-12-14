@@ -349,6 +349,13 @@ export function projectSessionSharingDelivery(
       provider: origin.provider,
       chatType: origin.chatType,
       accountId: origin.accountId,
+      // Older Telegram groups prove their origin through the exact channel
+      // addresses when no native id was recorded. Drop display metadata as usual.
+      ...(origin.provider === "telegram" &&
+      origin.chatType === "group" &&
+      origin.nativeChannelId === undefined
+        ? { from: origin.from, to: origin.to }
+        : {}),
       nativeChannelId: origin.nativeChannelId,
       nativeDirectUserId: origin.nativeDirectUserId,
       threadId: origin.threadId,

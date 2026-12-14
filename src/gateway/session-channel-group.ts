@@ -34,9 +34,20 @@ export function resolveTelegramSessionGroup(
   const groupId = match[1]!;
   const topic = match[2];
   const target = topic ? `${groupId}:topic:${topic}` : groupId;
+  const matchesDestination = (to: string | undefined) =>
+    to === `telegram:${target}` || (topic === "1" && to === `telegram:${groupId}`);
+  // Before nativeChannelId, a channel ingress row recorded both Telegram
+  // addresses. Never infer legacy ownership from the key or delivery target alone.
+  const legacy = origin.nativeChannelId === undefined;
+  const matchesOrigin = legacy
+    ? origin.accountId === accountId &&
+      origin.from === `telegram:group:${target}` &&
+      matchesDestination(origin.to) &&
+      String(origin.threadId ?? "") === (topic ?? "")
+    : origin.nativeChannelId === target;
   if (
-    route.target?.to !== `telegram:${target}` ||
-    origin.nativeChannelId !== target ||
+    !matchesOrigin ||
+    !(legacy ? matchesDestination(route.target?.to) : route.target?.to === `telegram:${target}`) ||
     (topic === undefined ? route.thread !== undefined : String(route.thread?.id) !== topic)
   ) {
     return undefined;

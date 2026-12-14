@@ -241,6 +241,12 @@ export function prepareSessionSharing(
   const directEntryFilter = guardChannel(originalDirectEntryFilter);
   const channelParticipant = (target: SessionSharingTarget) =>
     sessionCap === "none" &&
+    // Legacy group evidence is read-only. Participation requires native ingress.
+    !(
+      target.entry.delivery?.kind === "external" &&
+      target.entry.delivery.origin.chatType === "group" &&
+      target.entry.delivery.origin.nativeChannelId === undefined
+    ) &&
     (target.entry.visibility ?? "shared") === "shared" &&
     originalDirectEntryFilter?.(target.canonicalKey, target.entry) === false &&
     directEntryFilter?.(target.canonicalKey, target.entry) === true &&

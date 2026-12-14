@@ -48,6 +48,7 @@ function groupTarget(access?: SessionEntry["access"]): ReturnType<typeof sharing
 function authorize(params: {
   method: "chat.send" | "sessions.send";
   channelMember: boolean;
+  legacy?: boolean;
   scopes?: string[];
   access?: SessionEntry["access"];
   visibility?: SessionEntry["visibility"];
@@ -64,6 +65,17 @@ function authorize(params: {
   client.internal = { ...client.internal, authenticatedOperator: true };
   client.connect.scopes = params.scopes ?? ["operator.read", "operator.write"];
   const target = groupTarget(params.access);
+  if (params.legacy && target.entry.delivery?.kind === "external") {
+    const targetId = "-100123450001:topic:7641";
+    target.entry.delivery.origin = {
+      provider: "telegram",
+      chatType: "group",
+      accountId: "default",
+      from: `telegram:group:${targetId}`,
+      to: `telegram:${targetId}`,
+      threadId: "7641",
+    };
+  }
   if (params.creator) {
     target.entry.createdActor = {
       type: "human",
@@ -135,6 +147,7 @@ it.each(["chat.send", "sessions.send"] as const)(
       else expect(result).not.toBeNull();
       expect(authorize({ method, channelMember: true, visibility: "read-only" })).not.toBeNull();
       expect(authorize({ method, channelMember: true, visibility: "suggest" })).not.toBeNull();
+      expect(authorize({ method, channelMember: true, legacy: true })).not.toBeNull();
       expect(authorize({ method, channelMember: false })).not.toBeNull();
       expect(
         authorize({
