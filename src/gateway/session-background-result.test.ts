@@ -1,0 +1,99 @@
+import path from "node:path";
+import { expect, it, onTestFinished } from "vitest";
+import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import {
+  loadSessionEntry,
+  loadTranscriptEvents,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
+import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { bindWorkflowResult, saveWorkflowResult } from "./session-background-turn.js";
+import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+
+it("delivers a settled workflow once without making the original a child", async () => {
+  await withOpenClawTestState({}, async (state) => {
+    const agentId = "main";
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const cfg = { session: { store: storePath } };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:dashboard:source";
+    const key = "agent:main:dashboard:destination";
+    const runId = "active-workflow";
+    const source = { sessionId: "original", updatedAt: 1, lifecycleRunId: runId };
+    const entry = {
+      sessionId: "copy",
+      updatedAt: 2,
+      forkSource: { sessionKey, sessionId: source.sessionId },
+    };
+    const scope = { agentId, storePath, sessionKey };
+    const target = { ...scope, sessionKey: key };
+    await upsertSessionEntryCore(scope, source);
+    await upsertSessionEntryCore(target, entry);
+    registerAgentRunContext(runId, {
+      sessionKey,
+      sessionId: source.sessionId,
+      projectSessionActive: true,
+    });
+    recordRunSkillUsage({
+      runId,
+      name: "workflow",
+      source: "workspace",
+      activation: "read",
+      workflow: true,
+    });
+    onTestFinished(() => {
+      clearAgentRunContext(runId);
+      consumeRunSkillUsage(runId);
+    });
+    const bind = () =>
+      bindWorkflowResult({
+        cfg,
+        turn: { runId, sessionKey, skillName: "workflow" },
+        copy: { agentId, storePath, key, entry, isNew: true },
+        assertCurrent: () => {},
+      });
+    await bind();
+    await expect(bind()).rejects.toThrow("changed");
+    const read = () => loadSessionEntry({ ...scope, readConsistency: "latest" });
+    const original = read();
+    expect(original?.spawnedBy).toBeUndefined();
+    expect(original?.lifecycleRunId).toBe(runId);
+    expect(getSubagentRunByRunId(runId)).toBeUndefined();
+    const route = original?.$backgroundTurn;
+    if (!route) {
+      throw new Error("Missing workflow destination");
+    }
+    expect(route.key).toBe(key);
+    const settle = (id: string, text: string) =>
+      persistGatewaySessionLifecycleEvent({
+        sessionKey,
+        agentId,
+        event: {
+          ts: 200,
+          sessionId: source.sessionId,
+          runId: id,
+          data: { phase: "end", endedAt: 200, terminalReply: { disposition: "visible", text } },
+        },
+      });
+    const messages = async () =>
+      (await loadTranscriptEvents({ ...target, sessionId: entry.sessionId })).filter(
+        (event) => isIndexedSessionEntry(event) && event.type === "message",
+      );
+    await settle("another-run", "other");
+    expect(await messages()).toEqual([]);
+    await settle(runId, "complete");
+    expect(read()?.$backgroundTurn?.endedAt).toBe(200);
+    const result = await messages();
+    expect(result).toMatchObject([
+      { message: { role: "assistant", content: [{ type: "text", text: "complete" }] } },
+    ]);
+    await saveWorkflowResult(route, agentId, storePath, "complete");
+    expect(await messages()).toEqual(result);
+    await upsertSessionEntryCore(target, { sessionId: "replacement", updatedAt: 300 });
+    expect((await saveWorkflowResult(route, agentId, storePath, "complete")).ok).toBe(false);
+  });
+});

@@ -79,6 +79,7 @@ export function materializeSkillLibrarySelection(
       invocation,
       metadata: {
         skillKey: name,
+        kind: metadata?.kind,
         os: metadata?.os,
         requires: metadata?.requires,
       },

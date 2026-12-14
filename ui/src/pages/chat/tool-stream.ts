@@ -405,6 +405,10 @@ export function handleAgentEvent(
   if (sessionKey && !uiSessionEventMatches(host, sessionKey, toTrimmedString(payload.agentId))) {
     return false;
   }
+  if (payload.stream === "skill" && payload.data?.kind === "workflow" && sessionKey) {
+    host.workflowSkillRun = { runId: payload.runId, sessionKey };
+    return true;
+  }
   const toolStreamIdentity =
     payload.stream === "tool" &&
     typeof payload.data.toolCallId === "string" &&

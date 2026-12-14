@@ -1,4 +1,5 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
+import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -16,6 +17,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
+import { logWarn } from "../logger.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
@@ -273,6 +275,35 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     write,
     trace,
   );
+  const route = persisted?.$backgroundTurn;
+  if (
+    route &&
+    phase === "end" &&
+    persisted?.status === "done" &&
+    persisted.sessionId === route.sourceId &&
+    route.endedAt !== undefined &&
+    (route.runId === params.event.runId ||
+      route.runId === (params.clientRunId ?? params.event.clientRunId))
+  ) {
+    const reply = normalizeAgentRunTerminalReplySnapshot(params.event.data?.terminalReply);
+    if (reply?.disposition === "visible") {
+      try {
+        const { saveWorkflowResult } = await import("./session-background-turn.js");
+        const saved = await saveWorkflowResult(
+          route,
+          sessionEntry.agentId,
+          sessionEntry.storePath,
+          reply.text,
+          params.assertCommitAllowed,
+        );
+        if (!saved.ok) {
+          logWarn("The workflow finished but its copy could not receive the result.");
+        }
+      } catch {
+        logWarn("The workflow result remains in the original conversation.");
+      }
+    }
+  }
   const { failedRun } = effects ?? {};
   if (persisted && failedRun && params.recordFailureNotice !== false) {
     const {

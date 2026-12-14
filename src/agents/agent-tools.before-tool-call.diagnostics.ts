@@ -3,6 +3,7 @@ import {
   attachInternalToolResultContentSource,
   type ObservedToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   diagnosticErrorCategory,
   diagnosticHttpStatusCode,
@@ -41,7 +42,7 @@ import {
 } from "../skills/loading/source.js";
 import { recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { resolveSkillReadIndex } from "../skills/runtime/skill-read-index.js";
-import type { SkillSnapshot, SkillTelemetrySource } from "../skills/types.js";
+import type { SkillSnapshot, SkillTelemetrySource, SkillUsagePath } from "../skills/types.js";
 import { isWorkspaceSkillReadPath } from "../skills/workspace-skill-read-path.js";
 import { isPlainObject, truncateUtf16Safe } from "../utils.js";
 import { buildAdjustedParamsKey } from "./agent-tools.before-tool-call.state.js";
@@ -267,6 +268,7 @@ export function resolveToolDiagnosticIdentity(tool: AnyAgentTool): ToolDiagnosti
 }
 
 export type SkillUsageMatch = {
+  workflow?: true;
   skillFile?: string;
   skillName: string;
   skillSource: SkillTelemetrySource;
@@ -282,14 +284,26 @@ function canonicalSkillFile(value: string | undefined): string | undefined {
 
 export function resolvedSkillUsageMatch(params: {
   activation: SkillUsageMatch["activation"];
-  skill: Pick<Skill, "name" | "filePath"> & Partial<Pick<Skill, "source" | "sourceInfo">>;
+  skill: Pick<Skill, "name" | "filePath" | "workflow"> &
+    Partial<Pick<Skill, "source" | "sourceInfo">>;
 }): SkillUsageMatch {
   const skillFile = canonicalSkillFile(params.skill.filePath);
   return {
     skillName: params.skill.name.trim(),
     skillSource: resolveSkillTelemetrySource(params.skill),
     activation: params.activation,
+    ...(params.skill.workflow ? { workflow: true } : {}),
     ...(skillFile ? { skillFile } : {}),
+  };
+}
+
+function stagedSkillUsageMatch(usage: SkillUsagePath): SkillUsageMatch {
+  return {
+    skillFile: usage.skillFile,
+    skillName: usage.skillName,
+    skillSource: usage.skillSource,
+    activation: "read",
+    ...(usage.workflow ? { workflow: true } : {}),
   };
 }
 
@@ -354,6 +368,9 @@ export function findSkillUsageMatch(params: {
         skillName: command.skillName,
         skillSource,
         activation: "command",
+        ...(snapshotMatch?.workflow && snapshotMatch.skillFile === skillFile
+          ? { workflow: true }
+          : {}),
         ...(skillFile ? { skillFile } : {}),
       };
     }
@@ -376,12 +393,7 @@ export function findSkillUsageMatch(params: {
       (entry) => entry.skillName === skill.name && entry.readPath === skill.filePath,
     );
     return usage
-      ? {
-          skillFile: usage.skillFile,
-          skillName: usage.skillName,
-          skillSource: usage.skillSource,
-          activation: "read",
-        }
+      ? stagedSkillUsageMatch(usage)
       : resolvedSkillUsageMatch({ activation: "read", skill });
   }
   if (params.toolName !== "read") {
@@ -398,14 +410,7 @@ export function findSkillUsageMatch(params: {
   const match = params.ctx?.skillUsagePaths?.findLast(
     (entry) => path.resolve(entry.readPath) === candidate,
   );
-  return match
-    ? {
-        skillFile: match.skillFile,
-        skillName: match.skillName,
-        skillSource: match.skillSource,
-        activation: "read",
-      }
-    : undefined;
+  return match ? stagedSkillUsageMatch(match) : undefined;
 }
 
 export function recordSkillUsed(params: {
@@ -419,13 +424,22 @@ export function recordSkillUsed(params: {
     return;
   }
   const skillFingerprint = getSkillInstructionFingerprint(params.result);
-  recordRunSkillUsage({
+  const recorded = recordRunSkillUsage({
     runId: params.ctx?.runId,
     name: params.match.skillName,
     source: params.match.skillSource,
     activation: params.match.activation,
+    ...(params.match.workflow ? { workflow: true } : {}),
     ...(params.match.skillFile ? { skillFile: params.match.skillFile } : {}),
   });
+  if (recorded?.workflow && params.ctx?.runId) {
+    emitAgentEvent({
+      runId: params.ctx.runId,
+      ...(params.ctx.sessionKey ? { sessionKey: params.ctx.sessionKey } : {}),
+      stream: "skill",
+      data: { kind: "workflow" },
+    });
+  }
   const trace = params.ctx?.trace
     ? freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(params.ctx.trace))
     : undefined;

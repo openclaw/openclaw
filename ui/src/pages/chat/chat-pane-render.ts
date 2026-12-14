@@ -19,8 +19,12 @@ import {
   resolveChatPaneObserverRunId,
 } from "../../lib/observer-digest.ts";
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
+import { resolveChannelSessionInfo } from "../../lib/session-display.ts";
+import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
+  areUiSessionKeysEquivalent,
+  canArchiveSessionRow,
   resolveUiConversationIdentity,
   resolveUiConfiguredMainKey,
   scopedSessionArtifactKey,
@@ -95,6 +99,39 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? prTarget.store.get(prTarget.key)
         : undefined;
     const providerPaused = Boolean(selectedSession?.providerReview);
+    const gatewaySnapshot = this.context.gateway.snapshot;
+    const mainKey = resolveUiConfiguredMainKey({
+      agentsList: this.context.agents.state.agentsList,
+      hello: gatewaySnapshot.hello,
+    });
+    const incognito = selectedSession?.incognito || isIncognitoSessionKey(state.sessionKey);
+    const workflowRun = state.workflowSkillRun;
+    const onMoveToBackground =
+      workflowRun &&
+      !incognito &&
+      selectedSession &&
+      this.canForkHeaderSession(selectedSession) &&
+      readSessionMethodAccess(gatewaySnapshot, {
+        method: "sessions.create",
+        session: selectedSession,
+        sessionScope: true,
+        params: {
+          parentSessionKey: selectedSession.key,
+          fork: true,
+          forkFrom: "last-completed",
+          backgroundRunId: workflowRun.runId,
+        },
+      }).allowed &&
+      !selectedSession.spawnedBy &&
+      !selectedSession.channel &&
+      selectedSession.createdVia !== "channel" &&
+      !resolveChannelSessionInfo(selectedSession.key).channelSession &&
+      canArchiveSessionRow(selectedSession, mainKey) &&
+      areUiSessionKeysEquivalent(workflowRun.sessionKey, state.sessionKey) &&
+      (workflowRun.runId === state.chatRunId ||
+        selectedSession.activeRunIds?.includes(workflowRun.runId))
+        ? () => void this.forkConversation(undefined, workflowRun.runId)
+        : undefined;
     const childRoster = this.projectChildRoster(this.resolveChatReadTarget());
     const isHomeDock = this.inputRegion === "dock" && !this.subagentReader;
     const progressPresentation = this.progressCardPresentation;
@@ -170,11 +207,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       listLoading: state.sessionsLoading,
       sessionKey: `${currentAgentId ?? ""}\0${state.sessionKey}`,
       session: cachedSession ?? selectedSession,
-    });
-    const gatewaySnapshot = this.context.gateway.snapshot;
-    const mainKey = resolveUiConfiguredMainKey({
-      agentsList: this.context.agents.state.agentsList,
-      hello: gatewaySnapshot.hello,
     });
     const placementComposer = this.placementComposerPresentation(
       selectedSession,
@@ -415,6 +447,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       canAbort: !sessionParticipationBlocked && canAbortRun,
       onCancelScheduledRetry: !canAbortRun && retryTimer?.runId ? retryTimer.cancel : undefined,
       runActive,
+      onMoveToBackground,
       runStatus: state.chatRunStatus,
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
       environmentStartStatus:
@@ -558,7 +591,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...this.transcriptSessionProps(selectedSession),
       contextUsage: this.cachedSessionState()?.contextUsage,
       toolOverrides: selectedSession?.toolOverrides,
-      incognito: Boolean(selectedSession?.incognito) || isIncognitoSessionKey(state.sessionKey),
+      incognito,
       capabilityMenu: catalogKey
         ? undefined
         : this.composerCapabilityMenu(state, selectedSession, currentAgentId),

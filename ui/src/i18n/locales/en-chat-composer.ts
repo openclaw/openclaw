@@ -5,6 +5,7 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     view: {
+      runInBackground: "Run in background",
       workingDetails: "Agent is working. View details",
     },
     composer: {

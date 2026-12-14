@@ -488,6 +488,14 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   profileInvolvement?: { key: string; profiles: Record<string, SessionProfileInvolvement> };
   cliHistoryBoundary?: import("./cli-history-boundary.js").CliHistoryBoundary;
   publicShare?: { id: string; sessionId: string; createdAt: number };
+  $backgroundTurn?: {
+    runId: string;
+    sourceId: string;
+    key: string;
+    sessionId: string;
+    lifecycleRevision?: string;
+    endedAt?: number;
+  };
   lifecycleRunId?: string;
   lifecycleRestartScope?: string;
   lastRunId?: string;

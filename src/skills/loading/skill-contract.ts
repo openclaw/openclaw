@@ -21,6 +21,7 @@ export interface Skill {
   promptVersion?: string;
   sourceInfo: SourceInfo;
   disableModelInvocation: boolean;
+  workflow?: true;
   source: string;
 }
 
