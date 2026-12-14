@@ -4,8 +4,8 @@ import type {
   resolveMemoryRemDreamingConfig,
 } from "openclaw/plugin-sdk/memory-core-host-status";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import type { createDreamingSourceFiles } from "./dreaming-sweep-phases.js";
 import type { SessionAdmissionPolicy } from "./session-ingestion.js";
+import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";
 
 export type NarrativePhaseData = {
@@ -37,7 +37,10 @@ export type DreamingSweepParams = {
 };
 export type DreamingPhaseRunParams<TConfig extends LightDreamingConfig | RemDreamingConfig> =
   DreamingSweepParams & {
-    sourceFiles: ReturnType<typeof createDreamingSourceFiles>;
+    sourceFiles: {
+      readText: (file: string) => Promise<string | undefined>;
+      select<T extends ShortTermRecallEntry>(entries: T[], limit?: number): Promise<T[]>;
+    };
     config: TConfig;
     nowMs: number;
     admissionPolicy?: SessionAdmissionPolicy;
