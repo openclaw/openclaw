@@ -353,6 +353,26 @@ it.each(["content", "source-path"] as const)(
   },
 );
 
+it("keeps a warm native capture between children of the same preparation scope", async () => {
+  await withOpenClawTestState({ label: "worker-warm-custody" }, async (state) => {
+    await using cache = createPluginCache();
+    await withPluginCache(cache, async () => {
+      const fixture = createFixture(state.path("installed"), false);
+      const other = createFixture(state.path("other"), false);
+      await capturePluginGenerationArtifact(fixture.root).disposeAsync();
+      await withPluginGenerationSourceCustody(async () => {
+        await withPrepared(prepare(fixture), () => undefined);
+        await capturePluginGenerationArtifact(other.root).disposeAsync();
+        await withPrepared(prepare(fixture), (artifact) =>
+          expectBytes(artifact.resolve(fixture.filename), fixture.bytes),
+        );
+      });
+      await settlePluginNativeAdmissions(cache);
+      expect(nativeAdmissionStateFor(cache).roots.size).toBe(1);
+    });
+  });
+});
+
 it("bounds unindexed worker admission state across distinct roots while preserving a live sibling", async () => {
   await withWorkerFixture("worker-changed-roots", async ({ state, fixture, cache }) => {
     const sibling = await prepare(fixture);

@@ -580,6 +580,18 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       bundledReloadSource,
     });
     const entryFile = params.standalone && !bundledReloadSource ? params.source : entries;
+    const receipts: typeof admission.receipts = new Map();
+    for (const [key, receipt] of admission.receipts) {
+      if (!admissionPrefixes.some((prefix) => key.startsWith(prefix))) {
+        continue;
+      }
+      receipts.set(key, receipt);
+      admissionConsumer.trackReceipt(key);
+      for (const fact of Object.values(receipt.nativeArtifacts)) {
+        admissionConsumer.trackNamespace(fact.namespace);
+        admissionConsumer.trackPath(fact.capturedPath);
+      }
+    }
     const artifact = await request({
       operation: "capture",
       captureId,
@@ -601,11 +613,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       admission: {
         owners: new Map([...admission.owners].filter(([rootDir]) => admissionRoots.has(rootDir))),
         managedRoots: admission.managedRoots,
-        receipts: new Map(
-          [...admission.receipts].filter(([key]) =>
-            admissionPrefixes.some((prefix) => key.startsWith(prefix)),
-          ),
-        ),
+        receipts,
         files: admission.files,
         namespaces: admission.namespaces,
       },
