@@ -308,7 +308,7 @@ it("cancels execution settlement without releasing another run's custody", async
   await waitForSandboxContainerUsage(entry);
 });
 
-it("does not confuse a nested Gateway bind with the parent daemon mount", async () => {
+it("requires physical separation evidence for a nested Gateway bind", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   const gatewayRoot = path.join(state.root, "gateway-root");
@@ -321,7 +321,8 @@ it("does not confuse a nested Gateway bind with the parent daemon mount", async 
     { type: "bind", source: "/srv/sandboxes", destination: gatewayRoot, writable: true },
     { type: "bind", source: "/srv/private", destination: nested, writable: true },
   ]);
-  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
+  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
   expect(legacyExists).toBe(true);
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
@@ -928,6 +929,33 @@ it("confirms one unpinned legacy generation and preserves it before removal", as
   await recovery!.run();
   expect(legacyExists).toBe(false);
   expect((await readRegistry()).entries).toEqual([]);
+});
+
+it("settles its durable pause receipt after the requester cancels", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy("shared", "docker", false);
+  const controller = new AbortController();
+  vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
+    async ({ migration, recovered, resume }) => {
+      await recovered({ ...migration, pausedByMigration: true });
+      controller.abort();
+      await resume({ ...migration, pausedByMigration: false });
+      controller.signal.throwIfAborted();
+    },
+  );
+  const recovery = await prepareLegacySharedWorkspaceRecreation({
+    containerName: "legacy-shared",
+    browser: false,
+    signal: controller.signal,
+    assertCurrent: () => {
+      owner.assertCurrent();
+      controller.signal.throwIfAborted();
+    },
+  });
+  await expect(recovery!.run()).rejects.toThrow("aborted");
+  expect((await readSharedWorkspaceMigrations(root))[0]?.pausedByMigration).toBe(false);
+  expect(legacyExists).toBe(true);
 });
 
 it("refuses a different physical generation after the operator preview", async () => {

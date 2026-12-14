@@ -323,7 +323,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           return undefined;
         }
       };
-      return { sources, visibleSource, compareVisibleSource: namespace === undefined };
+      return { sources, visibleSource, namespaced: namespace !== undefined };
     };
     let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
     const listed = await execContainer(engine, [
@@ -351,8 +351,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       if (!state.exists || state.sharedWorkspaceCutover) {
         continue;
       }
-      const { sources, visibleSource, compareVisibleSource } = (comparison ??=
-        await loadComparison());
+      const { sources, visibleSource, namespaced } = (comparison ??= await loadComparison());
       const runtime = name ? owners.get(name) : undefined;
       const layoutOwner =
         runtime ??
@@ -455,28 +454,32 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           ) {
             return false;
           }
-          const overlaps =
-            sources.some(
-              (source) =>
-                isPathInside(
-                  getSandboxHostPathPolicyKey(mount.source),
-                  getSandboxHostPathPolicyKey(source),
-                ) ||
-                isPathInside(
-                  getSandboxHostPathPolicyKey(source),
-                  getSandboxHostPathPolicyKey(mount.source),
-                ),
-            ) ||
-            (compareVisibleSource &&
-              source !== undefined &&
-              (isPathInside(source, getSandboxHostPathPolicyKey(requestedWorkspace)) ||
-                isPathInside(getSandboxHostPathPolicyKey(requestedWorkspace), source)));
+          const overlaps = sources.some(
+            (candidateSource) =>
+              isPathInside(
+                getSandboxHostPathPolicyKey(mount.source),
+                getSandboxHostPathPolicyKey(candidateSource),
+              ) ||
+              isPathInside(
+                getSandboxHostPathPolicyKey(candidateSource),
+                getSandboxHostPathPolicyKey(mount.source),
+              ),
+          );
+          const visibleOverlap =
+            source !== undefined &&
+            (isPathInside(source, getSandboxHostPathPolicyKey(requestedWorkspace)) ||
+              isPathInside(getSandboxHostPathPolicyKey(requestedWorkspace), source));
+          if (!overlaps && namespaced && visibleOverlap) {
+            throw new Error(
+              `Cannot establish separation of legacy sandbox ${id} from the nested Gateway mount for ${requestedWorkspace}. Preserve the runtime and finish recovery through its original Gateway.`,
+            );
+          }
           if (!overlaps && source === undefined) {
             throw new Error(
               `Cannot resolve legacy sandbox ${id} bind source ${mount.source} in its original engine filesystem. Preserve the runtime and finish recovery through its original Gateway before preparing ${requestedWorkspace}.`,
             );
           }
-          return overlaps;
+          return overlaps || (!namespaced && visibleOverlap);
         })
       ) {
         continue;

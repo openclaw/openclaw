@@ -98,7 +98,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
   signal?: AbortSignal;
   recovered: (migration: SharedWorkspaceMigration) => Promise<void>;
   remove: () => Promise<void>;
-  resume: () => Promise<void>;
+  resume: (migration: SharedWorkspaceMigration) => Promise<void>;
 }): Promise<void> {
   const { engine, assertCurrent } = params;
   let migration = params.migration;
@@ -119,8 +119,9 @@ export async function preserveSharedWorkspaceRuntime(params: {
     await params.remove();
     return;
   }
-  if (state.paused && migration.pausedByMigration) {
-    await execContainer(engine, ["unpause", migration.id], { assertCurrent });
+  if (migration.pausedByMigration) {
+    migration = { ...migration, pausedByMigration: false };
+    await params.resume(migration);
     state = await containerState(engine, migration.id, { strict: true, includePaused: true });
     assertCurrent();
     if (!state.exists) {
@@ -246,16 +247,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
     throw cause;
   } finally {
     if (paused) {
-      await params.resume();
-      let current = true;
-      try {
-        assertCurrent();
-      } catch {
-        current = false;
-      }
-      if (current) {
-        await params.recovered({ ...migration, pausedByMigration: false });
-      }
+      await params.resume({ ...migration, pausedByMigration: false });
     }
   }
 }

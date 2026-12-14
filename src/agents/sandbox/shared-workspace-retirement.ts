@@ -258,7 +258,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                 migration,
                 assertCurrent,
                 signal: params.signal,
-                resume: async () => {
+                resume: async (next) => {
                   const assertCleanupCurrent = () => {
                     database.assertCurrent();
                     assertPruneCurrent();
@@ -277,6 +277,10 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                       assertCurrent: assertCleanupCurrent,
                     });
                   }
+                  migration = await writeSharedWorkspaceMigration(selected, next, {
+                    stateOwnerPath: guard.stateOwnerPath,
+                    assertHost: assertCleanupCurrent,
+                  });
                 },
                 recovered: record,
                 remove: async () => {

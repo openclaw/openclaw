@@ -184,6 +184,7 @@ it("restores a runtime paused by a cancelled recovery", async () => {
   controller.abort();
   await rejected;
   expect(resume).toHaveBeenCalledOnce();
+  expect(resume).toHaveBeenCalledWith(expect.objectContaining({ pausedByMigration: false }));
   expect(remove).not.toHaveBeenCalled();
   expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
 });
