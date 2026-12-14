@@ -58,9 +58,7 @@ import {
 } from "./local-workspace-incremental.test-support.js";
 import {
   checkpointLocalWorkspace,
-  resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
-  withSettledLocalWorkspace,
 } from "./local-workspace-projection.js";
 import { registerLocalWorkspaceReconciliationTests } from "./local-workspace-reconciliation.test-support.js";
 import { proveRejectedWorkspaceCheckpoint } from "./local-workspace-recovery.test-support.js";
