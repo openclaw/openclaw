@@ -20,7 +20,8 @@ import {
 } from "./plugin-generation-metrics.js";
 import { createPluginGenerationNativeRoots } from "./plugin-generation-native-roots.js";
 import {
-  createPreparationPool,
+  acquirePreparationPool,
+  livePreparationPools,
   preparationOwnerFor,
 } from "./plugin-generation-preparation-pool.js";
 import type {
@@ -269,19 +270,14 @@ export async function inspectPluginGenerationSourcesAsync(
 async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) {
   const nativeSource = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
   const owner = preparationOwnerFor(nativeSource);
-  const shared =
-    owner.pool && !owner.pool.retired
-      ? owner.pool
-      : await (owner.preparingPool ??= createPreparationPool(nativeSource)
-          .then((prepared) => (owner.pool = prepared))
-          .finally(() => {
-            owner.preparingPool = undefined;
-          }));
+  const captureId = ++owner.nextCaptureId;
+  const slot = await acquirePreparationPool(owner, nativeSource, captureId, params.sourceCustodyId);
+  const shared = slot.pool;
   if (owner.closing) {
+    await slot.release();
     throw new Error("Plugin preparation owner is closing");
   }
   const { pool } = shared;
-  const captureId = ++owner.nextCaptureId;
   const storage = resolvePluginSourceCaptureStorage();
   const installRoots = resolveActivePluginInstallRoots();
   const publishAdmission = createPluginSourceAdmissionPublisher({
@@ -326,10 +322,9 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
     try {
       if (message.kind === "native-root-reference") {
         let retainedRoot: ReturnType<typeof nativeRoots.retainByDirectory>;
-        for (const client of shared.clients.values()) {
-          retainedRoot = client.retainNativeRoot(message.directory);
-          if (retainedRoot) {
-            break;
+        for (const live of livePreparationPools(owner)) {
+          for (const client of live.clients.values()) {
+            retainedRoot ??= client.retainNativeRoot(message.directory);
           }
         }
         if (!retainedRoot) {
@@ -368,12 +363,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         await pool.closeResources(String(captureId));
         await releaseRoot();
         shared.clients.delete(captureId);
-        if (!shared.clients.size) {
-          if (owner.pool === shared) {
-            owner.pool = undefined;
-          }
-          await pool.close();
-        }
+        await slot.release();
         owner.clients.delete(close);
       } finally {
         port1.close();

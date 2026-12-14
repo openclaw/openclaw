@@ -2,6 +2,7 @@ import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { RetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
+import { resolveWorkerPoolSize } from "../infra/worker-pool-sizing.js";
 import { createOwnedWorkerTaskPool } from "../infra/worker-task-pool.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createPluginCaptureOwner } from "./plugin-capture-native-resource.client.js";
@@ -13,12 +14,17 @@ import type {
 import { resolvePluginPreparationExecArgv } from "./plugin-preparation-exec-argv.js";
 
 type PreparationPool = Awaited<ReturnType<typeof createPreparationPool>>;
+type PreparationSlot = {
+  assigned: number;
+  pool?: PreparationPool;
+  preparing?: Promise<PreparationPool>;
+};
 type PreparationOwner = {
   closing: boolean;
   clients: Set<() => Promise<void>>;
   nextCaptureId: number;
-  pool?: PreparationPool;
-  preparingPool?: Promise<PreparationPool>;
+  slots: PreparationSlot[];
+  captureSlots: Map<number, PreparationSlot>;
 };
 
 export async function createPreparationPool(nativeSource: RetainedNativeWorkerSource) {
@@ -117,20 +123,82 @@ const preparationOwners = resolveGlobalSingleton(
 export function preparationOwnerFor(source: RetainedNativeWorkerSource): PreparationOwner {
   let owner = preparationOwners.get(source);
   if (!owner) {
-    owner = { closing: false, clients: new Set(), nextCaptureId: 0 };
+    owner = {
+      closing: false,
+      clients: new Set(),
+      nextCaptureId: 0,
+      slots: Array.from({ length: resolveWorkerPoolSize("compute") }, () => ({ assigned: 0 })),
+      captureSlots: new Map(),
+    };
     preparationOwners.set(source, owner);
     const retained = owner;
     source.retain(owner, async () => {
       retained.closing = true;
-      const shared = await (retained.preparingPool ?? retained.pool);
+      const shared = await Promise.all(
+        retained.slots.map((slot) => slot.preparing ?? Promise.resolve(slot.pool)),
+      );
       const outcomes = await Promise.allSettled([...retained.clients].map((close) => close()));
       throwSettledAggregate(outcomes, "Plugin preparation workers failed to close");
-      await shared?.pool.close();
-      await shared?.captures.close();
+      for (const pool of shared) {
+        await pool?.pool.close();
+        await pool?.captures.close();
+      }
     });
   }
   if (owner.closing) {
     throw new Error("Plugin preparation owner is closing");
   }
   return owner;
+}
+
+export function livePreparationPools(owner: PreparationOwner): PreparationPool[] {
+  return owner.slots.flatMap((slot) => (slot.pool && !slot.pool.retired ? [slot.pool] : []));
+}
+
+export async function acquirePreparationPool(
+  owner: PreparationOwner,
+  nativeSource: RetainedNativeWorkerSource,
+  captureId: number,
+  sourceCustodyId?: number,
+) {
+  const slot =
+    (sourceCustodyId === undefined ? undefined : owner.captureSlots.get(sourceCustodyId)) ??
+    owner.slots.reduce((best, candidate) =>
+      candidate.assigned < best.assigned ? candidate : best,
+    );
+  slot.assigned++;
+  owner.captureSlots.set(captureId, slot);
+  let released = false;
+  const release = () => {
+    if (!released) {
+      released = true;
+      slot.assigned--;
+      owner.captureSlots.delete(captureId);
+    }
+  };
+  try {
+    const pool =
+      slot.pool && !slot.pool.retired
+        ? slot.pool
+        : await (slot.preparing ??= createPreparationPool(nativeSource)
+            .then((prepared) => (slot.pool = prepared))
+            .finally(() => {
+              slot.preparing = undefined;
+            }));
+    return {
+      pool,
+      async release() {
+        release();
+        if (!pool.clients.size) {
+          if (slot.pool === pool) {
+            slot.pool = undefined;
+          }
+          await pool.pool.close();
+        }
+      },
+    };
+  } catch (error) {
+    release();
+    throw error;
+  }
 }

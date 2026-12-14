@@ -43,6 +43,11 @@ import type { PluginSourceAdmissionReceipt } from "./plugin-source-admission.typ
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 import { writeArtifacts as writeTree } from "./public-surface.test-support.js";
 
+vi.mock("../infra/worker-pool-sizing.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/worker-pool-sizing.js")>()),
+  resolveWorkerPoolSize: () => 1,
+}));
+
 const temp = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 

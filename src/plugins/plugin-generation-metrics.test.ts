@@ -64,9 +64,9 @@ it.each(["host", "worker"] as const)(
               originalBytes: bytes,
               copiedBytes: bytes * capturePasses,
               receiptPasses: capturePasses,
-              receiptFileReads: files.length * capturePasses,
-              receiptReadBytes: bytes * capturePasses,
-              hashReadBytes: bytes * (capturePasses + 1),
+              receiptFileReads: files.length * (capturePasses - 1),
+              receiptReadBytes: bytes * (capturePasses - 1),
+              hashReadBytes: bytes * capturePasses,
             });
             if (location === "worker") {
               expect(metrics.workerMs).toBeGreaterThan(0);
@@ -146,9 +146,9 @@ it("accounts for retained custody copies separately from original bytes", async 
             originalBytes: bytes,
             copiedBytes: bytes * 2,
             receiptPasses: 2,
-            receiptFileReads: files.length * 2,
-            receiptReadBytes: bytes * 2,
-            hashReadBytes: bytes * 3,
+            receiptFileReads: files.length,
+            receiptReadBytes: bytes,
+            hashReadBytes: bytes * 2,
           });
           expect(metrics).toMatchObject({
             captures: 1,

@@ -24,6 +24,11 @@ import * as sourceReferences from "./plugin-source-references.js";
 import { capturePluginStateOperationModuleSource } from "./plugin-state-operation-source.js";
 import { loadValidatedPublicSurfaceModule } from "./public-surface-loader.js";
 
+vi.mock("../infra/worker-pool-sizing.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/worker-pool-sizing.js")>()),
+  resolveWorkerPoolSize: () => 1,
+}));
+
 afterEach(() => {
   vi.restoreAllMocks();
   resetPluginLoaderTestStateForTest();

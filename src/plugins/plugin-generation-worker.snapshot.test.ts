@@ -19,6 +19,11 @@ import { collectPluginSourceSnapshots } from "./plugin-source-snapshot-artifact.
 import { PluginSourceSnapshotValidationError } from "./plugin-source-snapshot-payload.js";
 import type { PluginSourceSnapshotDescriptor } from "./plugin-source-snapshot.types.js";
 
+vi.mock("../infra/worker-pool-sizing.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/worker-pool-sizing.js")>()),
+  resolveWorkerPoolSize: () => 1,
+}));
+
 const temp = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => closeDefaultRetainedNativeWorkerSource());
 afterEach(() => vi.restoreAllMocks());
