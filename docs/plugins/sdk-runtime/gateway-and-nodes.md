@@ -189,7 +189,23 @@ submit its notice through `system.enqueueSessionEvent` with a stable
 
 ### Session resource methods
 
-A plugin can declare `sessionAccess` when registering an additive Gateway method:
+For a viewer, register a read method and use the authenticated caller's existing
+session access. The Gateway checks the role, agent and session visibility,
+including invitation requirements.
+
+```typescript
+api.registerGatewayMethod("my-plugin.session.view", handleView, {
+  scope: "operator.read",
+  sessionAccess: { mode: "read" },
+});
+```
+
+Use `retain()` for ongoing reads, check it before sending each update and
+release it on disconnect. Read access cannot be detached with `retainSession()`
+or used to start a fork. Keep edits on a separately authorized write method.
+The plugin remains responsible for any external service permissions.
+
+For a writer:
 
 ```typescript
 api.registerGatewayMethod("my-plugin.session.open", handleOpen, {

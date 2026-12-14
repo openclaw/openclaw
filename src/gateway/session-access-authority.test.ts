@@ -32,6 +32,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
+import * as roles from "./operator-role-policy.js";
 import { runWithPluginSessionWorkAuthority } from "./plugin-session-work-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { createRequestGate } from "./server-methods.request-gate.test-support.js";
@@ -293,6 +294,78 @@ afterEach(() => {
 });
 
 describe("session resource admission", () => {
+  it("admits invited readers through the registered method and retires revoked access", async () => {
+    const test = fixture(["operator.read"]);
+    const role = vi.spyOn(roles, "resolveOperatorRolePolicy").mockReturnValue({
+      agents: ["main"],
+      scopes: ["operator.read"],
+      sessions: { others: "invited", maxInvitedAccess: "read" },
+    });
+    const member = vi.spyOn(test.projection, "hasMembership").mockReturnValue(false);
+    vi.spyOn(test.projection, "memberAccess").mockReturnValue("read");
+    const views: Borrow[] = [];
+    const handler: GatewayRequestHandler = ({ sessionAccessAuthority, respond }) => {
+      views.push(hold(expectDefined(sessionAccessAuthority, "read access").retain()));
+      respond(true, {});
+    };
+    const registry = createGatewayMethodRegistry([
+      createPluginGatewayMethodDescriptor({
+        name: method,
+        pluginId: "fixture",
+        scope: "operator.read",
+        sessionAccess: { mode: "read" },
+        handler,
+      }),
+    ]);
+    const read = () =>
+      handleGatewayRequest({
+        req: { type: "req", id: "read", method, params: { sessionKey: key } },
+        respond: vi.fn(),
+        client: test.client,
+        context: test.context,
+        methodRegistry: registry,
+        isWebchatConnect: () => false,
+      });
+    await read();
+    expect(views).toHaveLength(0);
+    member.mockReturnValue(true);
+    await read();
+    expect(views).toHaveLength(1);
+    views[0]!.assertCurrent();
+    const write = vi.fn();
+    await dispatchSession(test, write);
+    expect(write).not.toHaveBeenCalled();
+    member.mockReturnValue(false);
+    expect(() => views[0]!.assertCurrent()).toThrow();
+    member.mockReturnValue(true);
+    role.mockReturnValue({
+      agents: ["other"],
+      scopes: ["operator.read"],
+      sessions: { others: "invited" },
+    });
+    await read();
+    expect(views).toHaveLength(1);
+  });
+
+  it("binds retained reads to the viewer even after the handler returns", async () => {
+    const test = fixture(["operator.read"]);
+    const { authority } = await prepareGatewaySessionAccessAuthority({
+      policy: { mode: "read" },
+      requestParams: { sessionKey: key },
+      context: test.context,
+      client: test.client,
+      ownSessionOnly: false,
+    });
+    hold(authority);
+    const viewer = hold(authority.retain());
+    expect(() => hold(authority.retainSession())).toThrow();
+    authority.release();
+    viewer.assertCurrent();
+    test.setVisibility("draft");
+    expect(() => viewer.assertCurrent()).toThrow();
+    test.setVisibility("shared");
+    expect(() => viewer.assertCurrent()).toThrow();
+  });
   it("checks accepted service invocation while preserving retained actor lifetime", async () => {
     const test = fixture();
     test.client.internal = {

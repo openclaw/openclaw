@@ -22,6 +22,28 @@ const core = (
 });
 
 describe("gateway method registry", () => {
+  it("limits session readers to authenticated, unshared read methods", () => {
+    const reader = createPluginGatewayMethodDescriptor({
+      pluginId: "example",
+      name: "example.view",
+      handler,
+      scope: READ_SCOPE,
+      sessionAccess: { mode: "read" },
+    });
+    expect(createGatewayMethodRegistry([reader]).requiresAuthenticatedProfile(reader.name)).toBe(
+      true,
+    );
+    for (const invalid of [
+      { scope: WRITE_SCOPE },
+      { profileAccess: "independent" },
+      { controlPlaneWrite: true },
+    ] satisfies Partial<GatewayMethodDescriptorInput>[]) {
+      expect(() => createGatewayMethodRegistry([{ ...reader, ...invalid }])).toThrow(
+        "require operator.read",
+      );
+    }
+  });
+
   it("requires a profile for session-scoped plugin and core methods", () => {
     const sessionAccess = { mode: "write" as const, allowOwnSessionScope: true, requiredTool: "x" };
     const plugin = createPluginGatewayMethodDescriptor({

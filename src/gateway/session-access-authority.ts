@@ -332,6 +332,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
               projection.hasMembership(row.storePath, row.storeKey, identity),
           },
         );
+        if (params.policy.mode === "read") {
+          if (!sharing.canReadTarget(current) || !sharing.accessForTarget(current).canRead) {
+            denied();
+          }
+          return;
+        }
         if (
           (params.ownSessionOnly &&
             authorizeOwnSessionMutation({
@@ -364,6 +370,9 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     const assertPreparationCurrent = () => assertAccessCurrent(assertPreparationSourceCurrent);
     const retain = (sessionOnly: boolean): RetainedGatewaySessionAccess => {
       assertCurrent();
+      if (sessionOnly && params.policy.mode === "read") {
+        denied("Read access must stay bound to the viewer.");
+      }
       const assert = sessionOnly ? assertSession : assertActor;
       assert();
       const releaseSource = sessionOnly ? undefined : captured?.authority.retain?.();

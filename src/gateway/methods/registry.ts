@@ -36,12 +36,18 @@ function normalizeDescriptor(input: GatewayMethodDescriptorInput): GatewayMethod
   const profileAccess =
     input.profileAccess ??
     (input.sessionAccess || input.owner.kind !== "core" ? "required" : "independent");
+  const sessionScope = input.sessionAccess?.mode === "read" ? "operator.read" : "operator.write";
   if (
     input.sessionAccess &&
-    (normalizedScope !== "operator.write" || profileAccess === "independent")
+    (normalizedScope !== sessionScope ||
+      profileAccess === "independent" ||
+      (input.sessionAccess.mode === "read" &&
+        (input.sessionAccess.allowOwnSessionScope !== undefined ||
+          input.sessionAccess.requiredTool !== undefined ||
+          input.controlPlaneWrite)))
   ) {
     throw new Error(
-      `session-scoped gateway methods require operator.write and an authenticated profile: ${name}`,
+      `session-scoped gateway methods require ${sessionScope} and an authenticated profile: ${name}`,
     );
   }
   if (
