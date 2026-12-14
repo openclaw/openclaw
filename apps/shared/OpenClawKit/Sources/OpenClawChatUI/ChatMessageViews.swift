@@ -55,7 +55,7 @@ struct ChatSystemNoticeRow: View {
 /// chevron, 44 pt target) that never moves, with content easing in below it. A default
 /// DisclosureGroup there turns into an outline row that the label tap does not toggle.
 struct ChatInlineDisclosureStyle: DisclosureGroupStyle {
-    enum Header { case plain, toolGroup, systemNotice }
+    enum Header { case plain, toolGroup, activity, systemNotice }
 
     var header: Header = .plain
 
@@ -88,6 +88,7 @@ private struct ChatInlineDisclosure: View {
             } label: {
                 let label = ChatToolRowLabel(
                     asset: self.header == .toolGroup ? "wrench" : nil,
+                    symbol: self.header == .activity ? "rectangle.stack" : nil,
                     disclosure: .degrees(self.configuration.isExpanded ? 90 : 0))
                 {
                     self.configuration.label

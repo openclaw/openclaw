@@ -244,6 +244,12 @@ extension ChatToolActivityItem {
     func trailingStatus(attempts: Int) -> String? {
         if attempts > 1 { return String(format: String(localized: "%lld failed"), Int64(attempts)) }
         #if os(iOS)
+        if self.isError, let code = self.exitCode, code != 0 {
+            return String(format: String(localized: "Exit %lld"), Int64(code))
+        }
+        if self.receiptDetails?.dictionaryValue?["status"]?.stringValue == "timeout" {
+            return String(localized: "Timed out")
+        }
         if self.sessionLaunch?.phase == .failed || self
             .namesChatInTitle && (self.displayState == .finished || self.isPending)
         {
@@ -815,7 +821,12 @@ struct ChatToolActivityRowContent: View {
     }
 
     private var accessibilityValue: String {
+        #if os(iOS)
+        let edit = self.displayedDiffStat.map { "+\($0.added) −\($0.removed)" }
+        return [self.statusText, self.detailLine, edit].compactMap(\.self).joined(separator: ", ")
+        #else
         [self.statusText, self.detailLine].compactMap(\.self).joined(separator: ", ")
+        #endif
     }
 
     private var expandedLineCount: Int {
@@ -1035,13 +1046,14 @@ struct ChatToolActivityRowContent: View {
     }
 
     private var collapsedRow: some View {
-        HStack(alignment: self.collapsedAlignment, spacing: 7) {
+        HStack(alignment: self.collapsedAlignment, spacing: Self.collapsedSpacing) {
             #if os(iOS)
             ChatToolRowLabel(asset: ChatToolIcon.asset(
                 for: self.display.name, icon: self.display.icon, args: self.displayCall.args))
             {
                 Text(verbatim: self.title)
-                    .lineLimit(self.item.namesChatInTitle ? 1 : nil)
+                    .font(OpenClawChatTypography.callout)
+                    .lineLimit(self.dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     .truncationMode(.tail)
             }
             self.toolDetail
@@ -1081,11 +1093,13 @@ struct ChatToolActivityRowContent: View {
                 ChatDiffStatChips(stat: stat)
             }
 
+            #if !os(iOS)
             Spacer(minLength: 0)
+            #endif
 
             // Preserve the native collapsed cues when a local title replaces the Gateway warning;
             // a failure always says how it ended (web chat-tool-outcome-summary.solid.tsx:19-25).
-            if self.isDesktopLayout || self.item.displayState == .unavailable || self.item.isError,
+            if self.showsCollapsedOutcome,
                let statusText = self.statusText
             {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -1093,13 +1107,35 @@ struct ChatToolActivityRowContent: View {
                     if self.item.isError { self.failureMark }
                     #endif
                     Text(verbatim: statusText)
-                        .font(OpenClawChatTypography.caption)
+                        .font(Self.outcomeFont)
                         .foregroundStyle(self.item.isError ? self.failureTint : .secondary)
                 }
                 .fixedSize()
             }
         }
         .padding(.vertical, 3)
+    }
+
+    #if os(iOS)
+    private static let collapsedSpacing: CGFloat = 8
+    private static let detailMonoSize: CGFloat = 14
+    private static var outcomeFont: Font {
+        OpenClawChatTypography.footnote
+    }
+    #else
+    private static let collapsedSpacing: CGFloat = 7
+    private static let detailMonoSize: CGFloat = 12
+    private static var outcomeFont: Font {
+        OpenClawChatTypography.caption
+    }
+    #endif
+
+    private var showsCollapsedOutcome: Bool {
+        #if os(iOS)
+        [.failed, .unavailable, .skipped, .blocked].contains(self.item.displayState)
+        #else
+        self.isDesktopLayout || self.item.displayState == .unavailable || self.item.isError
+        #endif
     }
 
     private var collapsedAlignment: VerticalAlignment {
@@ -1123,7 +1159,7 @@ struct ChatToolActivityRowContent: View {
     private var toolDetail: some View {
         if let detailLine = self.detailLine {
             Text(detailLine)
-                .font(OpenClawChatTypography.mono(size: 12, relativeTo: .footnote))
+                .font(OpenClawChatTypography.mono(size: Self.detailMonoSize, relativeTo: .footnote))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -1280,8 +1316,7 @@ struct ChatToolActivityList: View {
                 if run.count > 1 {
                     #if os(iOS)
                     let items = run.map { shown[$0] }
-                    self.groupButton(items, asset: "bot", title: String(ChatSessionLaunch.title(
-                        items.compactMap(\.sessionLaunch), linksChildren: false).characters))
+                    self.groupButton(items)
                     #else
                     ChatSessionLaunchGroupRow(launches: run.compactMap { shown[$0].sessionLaunch })
                     #endif
@@ -1309,7 +1344,7 @@ struct ChatToolActivityList: View {
             if quiet.count == 1, let item = quiet.first {
                 ChatToolActivityRow(item: item).equatable()
             } else if !quiet.isEmpty {
-                self.groupButton(quiet, asset: "wrench", title: ChatCompletedWorkSummary.headline(quiet))
+                self.groupButton(quiet)
             }
             #else
             let quiet = self.items.indices.filter { !self.items[$0].isVisible }
@@ -1331,11 +1366,14 @@ struct ChatToolActivityList: View {
     }
 
     #if os(iOS)
-    private func groupButton(_ items: [ChatToolActivityItem], asset: String, title: String) -> some View {
+    private func groupButton(_ items: [ChatToolActivityItem]) -> some View {
         Button { self.openToolSheet?(items) } label: {
-            ChatToolRowLabel(asset: asset, disclosure: .zero) { Text(verbatim: title) }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+            ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
+                Text(verbatim: ChatCompletedWorkSummary.headline(items))
+                    .font(OpenClawChatTypography.callout)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("chat-tool-group")
