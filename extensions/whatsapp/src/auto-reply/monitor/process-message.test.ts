@@ -382,6 +382,25 @@ describe("processMessage inbound context", () => {
     expect(groupHistories.get(historyKey)).toEqual([later]);
   });
 
+  it("marks a forwarded note in pending group history without marking the mention", async () => {
+    const forwardedNote = {
+      sender: "Alice (+15550002222)",
+      body: "I sell custom jewellery",
+      forwarded: true as const,
+      timestamp: 1710000000,
+      id: "forwarded-msg-1",
+      senderJid: "15550002222@s.whatsapp.net",
+    };
+    const groupHistories = new Map([["whatsapp:default:group:123@g.us", [forwardedNote]]]);
+    await callProcessMessage({ groupHistories, msg: makeBaseMsg({ body: "@bot summarize" }) });
+
+    const combinedBody = prepareContext.mock.calls[0]?.[0].combinedBody as string;
+    expect(combinedBody).toContain(
+      "[Forwarded message, original sender unknown]\nI sell custom jewellery",
+    );
+    expect(combinedBody.split("[Forwarded message").length).toBe(2);
+  });
+
   it("keeps a failed turn's history without replaying it to an overlapping mention", async () => {
     const key = "whatsapp:default:group:123@g.us";
     const first = { sender: "Alice", body: "first quiet marker" };

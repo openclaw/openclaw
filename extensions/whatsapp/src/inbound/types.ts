@@ -8,7 +8,6 @@ import type { PollInput } from "openclaw/plugin-sdk/poll-runtime";
 import type { WhatsAppIdentity, WhatsAppReplyContext, WhatsAppSelfIdentity } from "../identity.js";
 import type { WhatsAppQuotedMessageKey } from "../quoted-message.js";
 import type { WhatsAppInboundAdmission } from "./admission.js";
-import type { WhatsAppForwardedInfo } from "./extract.js";
 import type { WhatsAppSendResult } from "./send-result.js";
 
 export type WebListenerCloseReason = {
@@ -111,7 +110,7 @@ export type WebInboundCallbackMessage = {
       options?: MiscMessageGenerationOptions,
     ) => Promise<WhatsAppSendResult>;
   };
-  forwarded?: WhatsAppForwardedInfo;
+  forwarded?: true;
   quote?: {
     context?: WhatsAppReplyContext;
     id?: string;

@@ -423,7 +423,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         reply,
         sendMedia,
       },
-      forwarded: enriched.forwarded,
+      forwarded: enriched.forwarded || undefined,
       quote: enriched.replyContext
         ? {
             context: enriched.replyContext,
