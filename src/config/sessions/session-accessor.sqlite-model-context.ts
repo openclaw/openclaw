@@ -286,14 +286,21 @@ export function readSessionTranscriptContextMessages<T>(
     version?: SessionTranscriptContextVersion,
   ) => T,
 ): T {
-  const result = withTranscriptContextSnapshot(scope, ({ header, readMessages, version }) => {
-    const messages = readMessages();
-    try {
-      return read(messages, header, version);
-    } finally {
-      messages.return(undefined);
-    }
-  });
+  const result = withTranscriptContextSnapshot(
+    scope,
+    ({ header, readMessages, version }) => {
+      const messages = readMessages();
+      try {
+        return read(messages, header, version);
+      } finally {
+        messages.return(undefined);
+      }
+    },
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
   return result.found ? result.value : read([], undefined);
 }
 
@@ -311,6 +318,7 @@ export function readSessionTranscriptContextSeed(
     undefined,
     undefined,
     seed,
+    true,
   );
   return result.found ? result.value : { ...readSessionContextSeed([], seed), header: undefined };
 }
@@ -321,6 +329,7 @@ function withTranscriptContextSnapshot<T>(
   through?: TranscriptEntryAnchor,
   limits?: SessionModelContextLimits,
   seed?: SessionContextSeedRequest,
+  allowCompacted = limits !== undefined,
 ): { found: true; value: T } | { found: false } {
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
@@ -422,8 +431,15 @@ function withTranscriptContextSnapshot<T>(
             ),
             readRows,
             readCompacted:
-              limits && !through && !fence && !isMainThread && !isPostgresSqlConnection(database.db)
-                ? () => readCompactedModelContextNavigation(database, resolved, readRows)
+              allowCompacted &&
+              !through &&
+              !fence &&
+              !isMainThread &&
+              !isPostgresSqlConnection(database.db)
+                ? () =>
+                    readCompactedModelContextNavigation(database, resolved, readRows, {
+                      includeObservedSeqs: limits !== undefined,
+                    })
                 : undefined,
           });
           if (!anchorFound) {
@@ -447,32 +463,42 @@ function withTranscriptContextSnapshot<T>(
               const key = jsonLastStringValue(database.db, source, ["message", "idempotencyKey"]);
               const role = jsonLastStringValue(database.db, source, ["message", "role"]);
               const bySeq = new Map(entries.map((entry) => [entry.seq, entry]));
-              for (const row of iterateSqliteQuerySync(
-                database.db,
-                base
-                  .select(["seq", native.as("native")])
-                  .where((eb) =>
-                    eb.or([
-                      eb.and([eb(key, "=", seed.admittedKey!), eb(role, "=", "user")]),
-                      eb.not(native),
-                    ]),
-                  ),
+              for (const batch of chunkItems(
+                entries.filter((entry) => entry.type === "message"),
+                MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
               )) {
-                const entry = bySeq.get(row.seq);
-                if (entry?.type === "message") {
-                  const full = row.native
-                    ? undefined
-                    : hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
-                  if (
-                    row.native ||
-                    (full?.type === "message" &&
-                      full.message.role === "user" &&
-                      Reflect.get(full.message, "idempotencyKey") === seed.admittedKey)
-                  ) {
-                    Object.assign(entry.message, {
-                      role: "user",
-                      idempotencyKey: seed.admittedKey,
-                    });
+                for (const row of iterateSqliteQuerySync(
+                  database.db,
+                  base
+                    .select(["seq", native.as("native")])
+                    .where(
+                      "seq",
+                      "in",
+                      batch.map((entry) => entry.seq),
+                    )
+                    .where((eb) =>
+                      eb.or([
+                        eb.and([eb(key, "=", seed.admittedKey!), eb(role, "=", "user")]),
+                        eb.not(native),
+                      ]),
+                    ),
+                )) {
+                  const entry = bySeq.get(row.seq);
+                  if (entry?.type === "message") {
+                    const full = row.native
+                      ? undefined
+                      : hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
+                    if (
+                      row.native ||
+                      (full?.type === "message" &&
+                        full.message.role === "user" &&
+                        Reflect.get(full.message, "idempotencyKey") === seed.admittedKey)
+                    ) {
+                      Object.assign(entry.message, {
+                        role: "user",
+                        idempotencyKey: seed.admittedKey,
+                      });
+                    }
                   }
                 }
               }

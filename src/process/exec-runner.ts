@@ -282,8 +282,8 @@ async function runCommandWithOutputEncoding(
   let sawDirectChildOutput = false;
   const startupCanceled = createDeferredCore<Exclude<CommandTerminationReason, "exit">>();
   let inputReleased = guardedInput ? false : undefined;
-  const failedProcess = (error: unknown, cleanup: SpawnResult["cleanup"] = "uncertain") => {
-    const failure = recordCommandProcessFailure(error, {
+  const failProcess = (error: unknown, cleanup: SpawnResult["cleanup"] = "uncertain"): never => {
+    let failure = recordCommandProcessFailure(error, {
       pid: pid(),
       code: childExitState?.code ?? nodeChild?.exitCode ?? null,
       cleanup,
@@ -294,10 +294,11 @@ async function runCommandWithOutputEncoding(
           : (termination ?? (nodeChild?.signalCode ? "signal" : "exit")),
     });
     try {
-      return Object.assign(failure, { cleanup });
+      Object.assign(failure, { cleanup });
     } catch {
-      return Object.assign(new Error(failure.message, { cause: failure }), { cleanup });
+      failure = Object.assign(new Error(failure.message, { cause: failure }), { cleanup });
     }
+    throw failure;
   };
   const resolvedNoOutputTimeoutMs = clampPositiveTimerTimeoutMs(noOutputTimeoutMs);
   const ownsOutputDeadline =
@@ -366,23 +367,23 @@ async function runCommandWithOutputEncoding(
     const deadline = reason === "timeout" || reason === "no-output-timeout";
     const exited =
       childExitState !== undefined || (deadline && nodeChild && hasChildProcessExited(nodeChild));
-    if (exited && reason !== "output-limit") {
+    if (exited) {
       const code = childExitState ? childExitState.code : nodeChild?.exitCode;
-      if (!ownsExitedProcessTree || code !== 0) {
+      if (reason !== "output-limit" && (!ownsExitedProcessTree || code !== 0)) {
         return;
       }
-    }
-    if (deadline && exited) {
-      const streams = supervisor ?? nodeChild;
-      if (
-        (!streams?.stdout || streams.stdout.readableEnded) &&
-        (!streams?.stderr || streams.stderr.readableEnded)
-      ) {
-        return;
-      }
-      if (!eofGraceElapsed) {
-        eofGraceTimer ??= setProcessTimeout(() => cancel(reason, true), EXIT_STDIO_GRACE_MS);
-        return;
+      if (deadline) {
+        const streams = supervisor ?? nodeChild;
+        if (
+          (!streams?.stdout || streams.stdout.readableEnded) &&
+          (!streams?.stderr || streams.stderr.readableEnded)
+        ) {
+          return;
+        }
+        if (!eofGraceElapsed) {
+          eofGraceTimer ??= setProcessTimeout(() => cancel(reason, true), EXIT_STDIO_GRACE_MS);
+          return;
+        }
       }
     }
     eofGraceTimer?.clear();
@@ -506,7 +507,7 @@ async function runCommandWithOutputEncoding(
         flushPreservedOutputLine({ capture, stream, ...lineOptions });
       }
     } catch (cause) {
-      throw failedProcess(toErrorObject(cause, "Command output observer failed"), cleanup);
+      failProcess(toErrorObject(cause, "Command output observer failed"), cleanup);
     }
 
     for (const { capture, buffer } of combinedTailChunks) {
@@ -523,16 +524,14 @@ async function runCommandWithOutputEncoding(
       preservedStderrLines:
         stderrCapture.preservedLines.length > 0 ? stderrCapture.preservedLines : undefined,
     };
+    const decodeOutput = (buffer: Buffer) =>
+      forceUtf8 ? buffer.toString("utf8") : decodeWindowsOutputBuffer({ buffer, windowsEncoding });
     return raw
       ? { ...captured, stdout, stderr, windowsEncoding }
       : {
           ...captured,
-          stdout: forceUtf8
-            ? stdout.toString("utf8")
-            : decodeWindowsOutputBuffer({ buffer: stdout, windowsEncoding }),
-          stderr: forceUtf8
-            ? stderr.toString("utf8")
-            : decodeWindowsOutputBuffer({ buffer: stderr, windowsEncoding }),
+          stdout: decodeOutput(stdout),
+          stderr: decodeOutput(stderr),
         };
   };
   const subscribeOutput = (streams: { stdout: Readable | null; stderr: Readable | null }) => {
@@ -583,7 +582,7 @@ async function runCommandWithOutputEncoding(
   }
   const throwOutputError = (cleanup: SpawnResult["cleanup"]) => {
     if (terminatingOutputError || outputObserverFailure) {
-      throw failedProcess(
+      failProcess(
         terminatingOutputError ??
           toErrorObject(outputObserverFailure?.cause, "Command output observer failed"),
         cleanup,
@@ -600,7 +599,7 @@ async function runCommandWithOutputEncoding(
     } catch (error) {
       clearTimers();
       release?.dispose();
-      throw failedProcess(
+      failProcess(
         supervised && isErrno(error) && /^(?:spawn|posix_spawn)(?: |$)/u.test(error.syscall ?? "")
           ? createSanitizedCommandError(error)
           : error,
@@ -672,17 +671,13 @@ async function runCommandWithOutputEncoding(
       clearTimers();
       release?.dispose();
     })
-    .catch((error: unknown) => {
-      throw failedProcess(error);
-    });
+    .catch(failProcess);
   const result = "failed" in completed ? completed : undefined;
   const exitCode = "failed" in completed ? completed.exitCode : completed.code;
   if (result?.timedOut) {
     termination ??= "timeout";
   }
-  let cleanup = await processCleanup.catch((error: unknown) => {
-    throw failedProcess(error);
-  });
+  let cleanup = await processCleanup.catch(failProcess);
   const resolvedSignal =
     completed.signal ?? childExitState?.signal ?? nodeChild?.signalCode ?? null;
   if (
@@ -693,7 +688,7 @@ async function runCommandWithOutputEncoding(
     cleanup = "uncertain";
   }
   if (inputAdmissionError) {
-    throw failedProcess(inputAdmissionError, cleanup);
+    failProcess(inputAdmissionError, cleanup);
   }
   throwOutputError(cleanup);
   const isCauseLessWindowsShimResult =
@@ -723,7 +718,7 @@ async function runCommandWithOutputEncoding(
     if (outputErrorStream) {
       Object.assign(error, { outputErrorStream });
     }
-    throw failedProcess(error, failedCleanup);
+    failProcess(error, failedCleanup);
   }
 
   const killIssuedByAbort = termination === "signal" || termination === "output-limit";

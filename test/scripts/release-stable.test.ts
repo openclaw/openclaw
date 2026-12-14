@@ -559,7 +559,7 @@ describe("release:stable CLI", () => {
         { id: 72, name: "clawhub-plugin-release" },
       ]),
       gateApproval(301, 71),
-      npmVisibility(),
+      npmVisibility(true, "array"),
     ]);
     expect(result.status, result.output).toBe(0);
     expect(release.readState()).toMatchObject({
