@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions, type StdioOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { isSupported, WindowsJob } from "@openclaw/proc-safe/windows-job";
 import { createDeferredCore, type Deferred } from "../../src/shared/deferred.ts";
@@ -195,6 +196,12 @@ export function spawnWindowsJobChild(
       },
       stdio: stdio.map((entry, fd) => (entry === "ipc" || entry === "ignore" ? entry : fd)),
     };
+    const inputFd = stdio[0] === "pipe" ? stdio.length : undefined;
+    if (inputFd !== undefined) {
+      stdio[0] = "ignore";
+      stdio.push("pipe");
+      launch.stdio[0] = inputFd;
+    }
     if (!stdio.includes("ipc")) {
       stdio.push("ipc");
     }
@@ -207,6 +214,15 @@ export function spawnWindowsJobChild(
       windowsHide: options.windowsHide,
       signal: options.signal,
     });
+    if (inputFd !== undefined) {
+      const input = launched.stdio[inputFd];
+      if (input instanceof Writable) {
+        launched.stdin = input;
+        launched.stdio[0] = input;
+        launched.stdio[inputFd] = null;
+        input.once("finish", () => input.destroy());
+      }
+    }
     child = launched;
     const fail = (error: Error) => {
       admission.reject(error);
