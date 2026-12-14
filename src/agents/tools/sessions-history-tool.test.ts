@@ -297,6 +297,18 @@ it("preserves recalled secret-shaped session text", async () => {
   });
 });
 
+it.each([{}, { queuedCount: 0 }, { queuedCount: 2 }])(
+  "preserves the Gateway queue count on an empty pending page: %j",
+  async (count) => {
+    const page = { items: [], total: 5, nextBefore: 3, ...count };
+    const { tool } = historyFixture({
+      messages: [],
+      pendingInputs: { ...page, hasQueuedInput: true },
+    });
+    expect((await readHistory(tool)).pendingInputs).toStrictEqual(page);
+  },
+);
+
 it("returns cancellation metadata without the stopped request on an anchored pending page", async () => {
   const anchor = { role: "assistant", content: "Current reply", __openclaw: { id: "anchor" } };
   const cancelled = { id: "stopped", state: "cancelled", acceptedAt: 1, endCause: "user-stop" };
