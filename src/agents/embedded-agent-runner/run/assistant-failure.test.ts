@@ -740,7 +740,11 @@ describe("handleEmbeddedAssistantFailure", () => {
       reason: "format",
       code: "openclaw_unsupported_service_tier",
     });
-    expectNoRecovery(fixture);
+    expect(
+      fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError,
+    ).not.toHaveBeenCalled();
+    expect(fixture.advanceAuthProfile).not.toHaveBeenCalled();
+    expect(fixture.traceAttempts).toHaveLength(1);
   });
 
   it("retries a replay-safe reasoning-only assistant error before failover", async () => {

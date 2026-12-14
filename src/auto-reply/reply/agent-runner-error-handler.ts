@@ -158,17 +158,20 @@ export async function handleAgentExecutionError(params: {
     {
       isGenericRunnerFailure = false,
       summaryAsTitle,
+      sanitizedProviderErrorNotice,
       ...payload
     }: ReplyPayload & {
       text: string;
       isGenericRunnerFailure?: boolean;
       summaryAsTitle?: true;
+      sanitizedProviderErrorNotice?: boolean;
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
     takePendingLifecycleTerminal().emit("error", err, {
       ...(!isGenericRunnerFailure && {
         errorNotice: payload.text,
+        ...(sanitizedProviderErrorNotice ? { sanitizedProviderErrorNotice: true } : {}),
         ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
         ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
           ? { providerAuthoredErrorNotice: true }
@@ -479,7 +482,11 @@ export async function handleAgentExecutionError(params: {
     ? renderSpecificProviderAccessFailureCopy(failoverFacts.specificProviderAccessFailure)
     : undefined;
   if (specificAccessCopy) {
-    return await settleFailure({ text: addProviderDetail(specificAccessCopy) }, terminalMetadata);
+    const text = addProviderDetail(specificAccessCopy);
+    return await settleFailure(
+      { text, sanitizedProviderErrorNotice: text !== specificAccessCopy },
+      terminalMetadata,
+    );
   }
   const failure =
     reply.isGenericRunnerFailure ||
@@ -500,7 +507,9 @@ export async function handleAgentExecutionError(params: {
     {
       ...reply,
       text,
-      ...(text !== reply.text ? { isGenericRunnerFailure: false } : {}),
+      ...(text !== reply.text
+        ? { isGenericRunnerFailure: false, sanitizedProviderErrorNotice: true }
+        : {}),
       ...(failure ? { failure } : {}),
     },
     terminalMetadata,

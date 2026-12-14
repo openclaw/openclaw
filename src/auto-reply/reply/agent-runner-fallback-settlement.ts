@@ -71,14 +71,23 @@ export async function settleAgentFallbackCycle(params: {
   );
   const originalErrorText = errorPayload?.text;
   const providerFailure = errorPayload && getReplyPayloadMetadata(errorPayload)?.providerFailure;
+  const failedRoute = fallbackResult.attempts.findLast(
+    (attempt) =>
+      attempt.provider === fallbackProvider &&
+      attempt.model === fallbackModel &&
+      attempt.errorIsProviderDiagnostic,
+  );
   const userFacingErrorPayload =
-    originalErrorText && providerFailure && !isNonDirectConversationContext(turn.sessionCtx)
+    originalErrorText && !isNonDirectConversationContext(turn.sessionCtx)
       ? appendProviderFailureDetail(originalErrorText, {
-          ...providerFailure,
-          providerDiagnostic: providerFailure.rawError,
+          provider: fallbackProvider,
+          model: fallbackModel,
+          code: providerFailure?.code ?? failedRoute?.code,
+          providerDiagnostic: providerFailure?.rawError ?? failedRoute?.error,
         })
       : originalErrorText;
-  if (errorPayload && userFacingErrorPayload !== originalErrorText) {
+  const hasProviderDetail = userFacingErrorPayload !== originalErrorText;
+  if (errorPayload && hasProviderDetail) {
     errorPayload.text = userFacingErrorPayload;
   }
   const hostMissingReplyError = isHostMissingReplyNoticeText(embeddedError?.message)
@@ -205,10 +214,14 @@ export async function settleAgentFallbackCycle(params: {
     }
     emitSettledLifecycleError(
       terminalError,
-      embeddedError?.notice
-        ? { errorNotice: embeddedError.notice, ...deferredTerminal.metadata }
-        : userFacingErrorPayload !== originalErrorText
-          ? { ...deferredTerminal.metadata, errorNotice: userFacingErrorPayload }
+      hasProviderDetail
+        ? {
+            ...deferredTerminal.metadata,
+            errorNotice: userFacingErrorPayload,
+            sanitizedProviderErrorNotice: true,
+          }
+        : embeddedError?.notice
+          ? { errorNotice: embeddedError.notice, ...deferredTerminal.metadata }
           : deferredTerminal.metadata,
     );
     turn.replyOperation?.fail("run_failed", terminalError);

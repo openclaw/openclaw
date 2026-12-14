@@ -90,6 +90,7 @@ export function resolvePublicLifecycleErrorNotice(
         errorObservation?: unknown;
         summaryAsTitle?: unknown;
         providerAuthoredErrorNotice?: unknown;
+        sanitizedProviderErrorNotice?: unknown;
       }
     | undefined,
 ): { text: string; source: "policy" | "provider" | "host" } | undefined {
@@ -99,7 +100,9 @@ export function resolvePublicLifecycleErrorNotice(
   if (policy) {
     return { text: policy, source: "policy" };
   }
-  return data?.summaryAsTitle === true && typeof data.errorNotice === "string" && data.errorNotice
+  return (data?.summaryAsTitle === true || data?.sanitizedProviderErrorNotice === true) &&
+    typeof data.errorNotice === "string" &&
+    data.errorNotice
     ? {
         text: data.errorNotice,
         source: data.providerAuthoredErrorNotice === true ? "provider" : "host",

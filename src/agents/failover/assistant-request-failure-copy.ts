@@ -95,7 +95,11 @@ export function appendProviderFailureDetail(
   )
     ? "Provider reported a failure without error details."
     : plain.replace(/^Error Code [^:]+:\s*/iu, "");
-  const code = parsed?.code ?? facts.code;
+  const code =
+    parsed?.code ??
+    (facts.code === "incomplete_result" || facts.code === "embedded_error_payload"
+      ? undefined
+      : facts.code);
   const detail = [
     response ? `HTTP ${response.code}` : undefined,
     code && code !== String(response?.code) && /^[\w.:-]{1,128}$/u.test(code)

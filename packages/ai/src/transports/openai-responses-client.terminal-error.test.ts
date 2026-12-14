@@ -290,7 +290,7 @@ it("logs exactly one bounded warning per rate-limited provider attempt", async (
       {
         provider: model.provider,
         model: model.id,
-        name: "Error",
+        errorName: "Error",
         status: 429,
         code: "rate_limit_exceeded",
         type: "tokens",
@@ -343,7 +343,7 @@ it("omits provider error messages, headers, and bodies from transport logs", asy
   expect(logWarn).toHaveBeenCalledExactlyOnceWith("provider-error", "Model request failed", {
     provider: model.provider,
     model: model.id,
-    name: "SyntaxError",
+    errorName: "SyntaxError",
     status: 503,
     code: "service_unavailable",
     responseId: "resp_error",

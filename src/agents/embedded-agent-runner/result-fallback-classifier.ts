@@ -238,6 +238,8 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       (payload) => payload.isError === true && typeof payload.text === "string",
     );
     const terminalErrorText = terminalErrorPayload?.text;
+    const terminalProviderFailure =
+      terminalErrorPayload && getReplyPayloadMetadata(terminalErrorPayload)?.providerFailure;
     const agentTerminal =
       !params.result.meta.failureSignal &&
       !params.result.meta.terminalToolFailure &&
@@ -255,6 +257,7 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       ...(agentTerminal ? { agentTerminal } : {}),
       reason: "format",
       code: "incomplete_result",
+      rawError: terminalProviderFailure?.rawError,
       preserveResultOnExhaustion: true,
       preserveResultPriority: params.result.meta.error?.terminalPresentation === true ? 1 : 0,
     };
