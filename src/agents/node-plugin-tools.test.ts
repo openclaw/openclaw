@@ -28,6 +28,7 @@ import {
   createToolResultPromptProjectionState,
   prepareSessionSystemPrompt,
   prepareSessionToolSurface,
+  readSessionToolReservations,
 } from "./embedded-agent-runner/session-prompt-state.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
@@ -827,6 +828,48 @@ describe("materializeNodeTools", () => {
       expect(callGatewayTool).not.toHaveBeenCalled();
     },
   );
+});
+
+it("refuses a legacy paired MCP name claimed by an ordinary node command", async () => {
+  connectTool({ ...remoteEcho, mcp: { server: "shared", tool: "echo" } });
+  const { name, description, parameters } = firstTool();
+  expect(name).toBe("remote_echo");
+  removeConnectedNodePluginTools("node-1");
+  connectTool(remoteEcho, { nodeId: "other" });
+  const current = firstTool();
+  const pin = {
+    routeKey: "node-alias",
+    toolPolicy: "same-policy",
+    historyId: null,
+    tools: [{ name, description, parameters }],
+  };
+  const scope = {
+    ...pin,
+    entries: [
+      {
+        type: "custom" as const,
+        customType: "openclaw.system-prompt",
+        id: "legacy",
+        parentId: null,
+        timestamp: "2026-10-01T00:00:00Z",
+        data: pin,
+      },
+    ],
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+  const listed = prepareSessionToolSurface({
+    ...scope,
+    tools: [current],
+    legacyRefusalAliases: readSessionToolReservations(scope, [current]),
+  });
+  const saved = expectDefined(
+    listed.find((tool) => tool.name === name),
+    "legacy alias",
+  );
+  vi.mocked(callGatewayTool).mockResolvedValue({ payload: { ok: true } });
+  expect((await saved.execute("old", {})).details).toMatchObject({ gated: true });
+  expect(callGatewayTool).not.toHaveBeenCalled();
+  expect(listed.find((tool) => tool.name !== name)?.execute).toBe(current.execute);
 });
 
 it("keeps a saved node MCP alias on its actual node and command", async () => {

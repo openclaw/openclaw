@@ -697,9 +697,7 @@ function* resolveOpenClawPluginToolSteps(
         timeout: { minimumMs: NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS + MCP_ELICITATION_TIMEOUT_MS },
       });
     }
-    if (descriptor.mcp) {
-      bindAgentToolNodeInvocation(tool, { nodeId: entry.nodeId, command: entry.command });
-    }
+    bindAgentToolNodeInvocation(tool, { nodeId: entry.nodeId, command: entry.command });
     setPluginToolMeta(tool, {
       pluginId: descriptor.pluginId,
       optional: false,

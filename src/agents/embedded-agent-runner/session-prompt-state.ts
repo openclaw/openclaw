@@ -11,9 +11,14 @@ import {
   buildSafeToolName,
   normalizeReservedToolNames,
   safeToolNameCandidate,
+  sanitizeNodeIdFragment,
 } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
-import { copyAgentToolMetadata, getAgentToolListingScope } from "../agent-tool-metadata.js";
+import {
+  copyAgentToolMetadata,
+  getAgentToolListingScope,
+  getAgentToolNodeInvocation,
+} from "../agent-tool-metadata.js";
 import type { ClientToolDefinition } from "../command/shared-types.js";
 import { getOpenClawSystemUpdateKind } from "../internal-runtime-context.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
@@ -338,12 +343,12 @@ export function readSessionToolReservations(
   let reserved: Set<string> | undefined;
   if (bindings) {
     for (const tool of tools) {
-      if (
-        bindings.has(tool.name) &&
-        (isUnverifiedMcpName(tool.name, bindings.get(tool.name)) ||
-          (getPluginToolMeta(tool)?.mcp &&
-            bindings.get(tool.name) !== sessionToolMcpIdentity(tool)))
-      ) {
+      if (!bindings.has(tool.name)) {
+        continue;
+      }
+      const saved = bindings.get(tool.name);
+      const live = sessionToolMcpIdentity(tool);
+      if (isUnverifiedMcpName(tool.name, saved) || (live !== null && saved !== live)) {
         (reserved ??= new Set()).add(tool.name);
       }
     }
@@ -572,15 +577,17 @@ export function prepareSessionToolSurface(
         continue;
       }
       const mcp = getPluginToolMeta(tool)?.mcp;
-      if (mcp) {
+      const node = getAgentToolNodeInvocation(tool);
+      const serverName = mcp?.safeServerName ?? (node && sanitizeNodeIdFragment(node.nodeId));
+      if (serverName) {
         occupied ??= normalizeReservedToolNames([
           ...reserved,
           ...(bindings?.keys() ?? []),
           ...collectAllowedToolNames(params),
         ]);
         const name = buildSafeToolName({
-          serverName: mcp.safeServerName,
-          toolName: mcp.toolName,
+          serverName,
+          toolName: mcp?.toolName ?? tool.name,
           reservedNames: occupied,
         });
         occupied.add(name.toLowerCase());

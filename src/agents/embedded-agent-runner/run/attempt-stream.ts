@@ -257,6 +257,11 @@ export function installEmbeddedAttemptStreamGuards(
   );
   installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, {
     unknownToolThreshold: 10,
+    get reservedToolNames() {
+      const fork = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
+      const state = input.prepared.sessionRuntime.sessionPromptState;
+      return (fork ?? state?.pendingToolSurface ?? state?.toolSurface)?.unresolvedToolNames;
+    },
   });
 
   if (

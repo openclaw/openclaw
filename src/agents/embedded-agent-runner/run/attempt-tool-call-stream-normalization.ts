@@ -34,7 +34,7 @@ function rewriteUnknownToolLoopMessage(message: unknown, toolName: string): void
 export function wrapStreamFnTrimToolCallNames(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
-  guardOptions?: { unknownToolThreshold?: number },
+  guardOptions?: { unknownToolThreshold?: number; reservedToolNames?: readonly string[] },
 ): StreamFn {
   const unknownToolGuardState: UnknownToolLoopGuardState = {
     count: 0,
@@ -84,9 +84,10 @@ export function wrapStreamFnTrimToolCallNames(
             requested !== "" &&
             (allowedToolNames?.has(requested) ||
               context.tools?.some((tool) => tool.name === requested));
-          const normalized = exact
-            ? requested
-            : resolveToolCallName(requested, allowedToolNames, rawId);
+          const normalized =
+            exact || guardOptions?.reservedToolNames?.includes(requested)
+              ? requested
+              : resolveToolCallName(requested, allowedToolNames, rawId);
           if (normalized && normalized !== block.name) {
             block.name = normalized;
           }

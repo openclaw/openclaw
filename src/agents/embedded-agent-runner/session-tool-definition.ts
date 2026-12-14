@@ -18,17 +18,17 @@ export function isUnverifiedMcpName(name: string, identity?: string | null): boo
 
 export function sessionToolMcpIdentity(tool: Pick<AnyAgentTool, "name">): string | null {
   const mcp = getPluginToolMeta(tool)?.mcp;
-  if (!mcp) {
+  const invocation = getAgentToolNodeInvocation(tool);
+  if (!mcp && !invocation) {
     return null;
   }
-  const invocation = getAgentToolNodeInvocation(tool);
   return JSON.stringify([
-    mcp.serverName,
-    invocation?.nodeId ?? mcp.node?.id ?? null,
+    mcp?.serverName ?? null,
+    invocation?.nodeId ?? mcp?.node?.id ?? null,
     invocation?.command ?? null,
-    mcp.operation,
-    mcp.toolName,
-    mcp.oauthConnectBootstrap === true,
+    mcp?.operation ?? null,
+    mcp?.toolName ?? null,
+    mcp?.oauthConnectBootstrap === true,
   ]);
 }
 
