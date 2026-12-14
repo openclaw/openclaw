@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { prepareCliDatabaseEngine } from "../cli/database-engine-selection.js";
 import { runDoctorLintCli } from "../commands/doctor-lint.js";
 import { runDoctorSessionSqlite } from "../commands/doctor-session-sqlite.js";
 import { runDoctorStateSqliteCompact } from "../commands/doctor-state-sqlite-compact.js";
@@ -216,3 +217,49 @@ it.runIf(
     });
   },
 );
+
+it("refuses CLI doctor --fix and diagnostic doctor with HOLD before pre-dispatch config recovery rewrites a malformed openclaw.json", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const database = openOpenClawStateDatabase({ env: state.env });
+    const stateDbPath = database.path;
+    await closeOpenClawStateDatabaseAsync();
+
+    // Seed a malformed-but-recoverable openclaw.json (non-JSON prefix before valid JSON)
+    // included in the staged historical replacement plan.
+    const rawConfig = `openclaw setup notice\n${JSON.stringify({ ...createDoctorConfig(state), plugins: { enabled: false } }, null, 2)}\n`;
+    fs.writeFileSync(state.configPath, rawConfig, "utf8");
+
+    const workDir = path.join(state.stateDir, `${UPGRADE_WORK_PREFIX}2026.11.10-cfg`);
+    fs.mkdirSync(workDir, { recursive: true });
+    const planPath = path.join(workDir, "plan.json");
+    fs.writeFileSync(
+      planPath,
+      JSON.stringify({
+        appVersion: "2026.11.10",
+        ops: [
+          { live: state.configPath, next: path.join(workDir, "openclaw.json"), kind: "replace" },
+          { live: stateDbPath, next: path.join(workDir, "openclaw.sqlite"), kind: "replace" },
+        ],
+      }),
+    );
+
+    const configBefore = fs.readFileSync(state.configPath);
+    const stateFamilyBefore = snapshotFamily(stateDbPath);
+    const planBefore = fs.readFileSync(planPath);
+
+    // Public CLI `openclaw doctor --fix --non-interactive` pre-dispatch engine selection MUST refuse with HOLD before config recovery.
+    await expect(
+      prepareCliDatabaseEngine(["node", "openclaw", "doctor", "--fix", "--non-interactive"]),
+    ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
+    expect(fs.readFileSync(state.configPath)).toEqual(configBefore);
+    expect(snapshotFamily(stateDbPath)).toEqual(stateFamilyBefore);
+    expect(fs.readFileSync(planPath)).toEqual(planBefore);
+
+    // Diagnostic CLI `openclaw doctor --non-interactive` MUST also surface HOLD (not unresolved-config advice).
+    await expect(
+      prepareCliDatabaseEngine(["node", "openclaw", "doctor", "--non-interactive"]),
+    ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
+    expect(fs.readFileSync(state.configPath)).toEqual(configBefore);
+    expect(snapshotFamily(stateDbPath)).toEqual(stateFamilyBefore);
+  });
+});

@@ -48,6 +48,7 @@ import {
   getIndeterminateAgentDatabaseId,
   getOpenClawDatabaseReadinessFailure,
 } from "../../state/openclaw-database-preflight.js";
+import { assertNoPendingHistoricalUpgradePlanHold } from "../../state/state-upgrade-replay.js";
 import { VERSION } from "../../version.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
 import { automaticallyCleanUpdateRecovery } from "./automatic-cleanup.js";
@@ -162,6 +163,8 @@ async function readConfigIdentity(configPath: string): Promise<Receipt["configId
 }
 
 export async function updateMigrateCommand(backupRoot: string): Promise<void> {
+  const env = process.env;
+  assertNoPendingHistoricalUpgradePlanHold(env);
   const startedAtMs = Date.now();
   const measure = <T>(phase: string, run: () => T | Promise<T>) =>
     withDoctorProgress(
@@ -175,7 +178,6 @@ export async function updateMigrateCommand(backupRoot: string): Promise<void> {
       `Update migration receipt already exists: ${file}. Restore it or choose a new backup root.`,
     );
   }
-  const env = process.env;
   const source = await measure("config-admission", () =>
     withArtifactPreservingStateReads(() =>
       captureTargetDatabaseSchemaContext(env, {

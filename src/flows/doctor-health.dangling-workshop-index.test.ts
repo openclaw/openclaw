@@ -11,6 +11,8 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cach
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { createDanglingSkillWorkshopReviewIndex } from "../state/openclaw-state-db-corruption.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { UPGRADE_WORK_PREFIX } from "../state/state-upgrade-receipts.js";
+import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createDoctorConfig, createDoctorRuntime, mocks } from "./doctor-health.test-support.js";
@@ -153,5 +155,48 @@ it("refuses a newer custom agent schema before changing the malformed source", a
     expect(fs.readFileSync(state.configPath)).toEqual(configBefore);
     expect(mocks.runContributions).not.toHaveBeenCalled();
     expect(mocks.outro).not.toHaveBeenCalledWith("Doctor complete.");
+  });
+});
+
+it("never creates a historical .upgrade-* work tree during gateway-start, doctor --fix, or doctor --post-upgrade on a 3-agent fleet root", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    await seedState(state);
+    for (const agentId of ["main", "ops", "research"]) {
+      const agentPath = resolveOpenClawAgentSqlitePath({ agentId, env: state.env });
+      fs.mkdirSync(path.dirname(agentPath), { recursive: true });
+      executeSql(
+        agentPath,
+        `${agentV19Schema()}
+        PRAGMA user_version = 19;
+        INSERT INTO schema_meta
+          (meta_key, role, schema_version, agent_id, app_version, created_at, updated_at)
+          VALUES ('primary', 'agent', 19, '${agentId}', '2026.9.4', 1, 1);
+      `,
+      );
+      registerOpenClawAgentDatabase({
+        agentId,
+        path: agentPath,
+        env: state.env,
+        schemaVersion: 19,
+      });
+    }
+    await closeOpenClawStateDatabaseAsync();
+
+    // 1. Gateway startup upgrade path on the 3-agent fleet root.
+    await upgradeStateOnGatewayStart(state.env, () => true);
+
+    // 2. Doctor --fix --non-interactive across all 3 registered agents (main, ops, research).
+    await doctorCommand(createDoctorRuntime(), repairOptions);
+
+    // 3. Doctor --post-upgrade (minimal fixture has no full plugin index, so exit 0 or 1 is valid; never HOLD).
+    const postUpgradeRuntime = createDoctorRuntime();
+    await expect(
+      doctorCommand(postUpgradeRuntime, { postUpgrade: true, json: true }),
+    ).rejects.toThrow(/^exit [01]$|^exit:[01]$/u);
+
+    const upgradeEntries = fs
+      .readdirSync(state.stateDir)
+      .filter((entry) => entry.startsWith(UPGRADE_WORK_PREFIX));
+    expect(upgradeEntries).toEqual([]);
   });
 });

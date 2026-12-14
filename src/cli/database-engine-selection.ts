@@ -211,6 +211,11 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
       defaultRuntime.exit(1);
     }
   }
+  if (invocation.primary === "doctor") {
+    const { assertNoPendingHistoricalUpgradePlanHold } =
+      await import("../state/state-upgrade-replay.js");
+    assertNoPendingHistoricalUpgradePlanHold(process.env);
+  }
   if (
     invocation.primary === "doctor" &&
     snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")

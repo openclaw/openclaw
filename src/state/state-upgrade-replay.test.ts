@@ -242,3 +242,15 @@ it.runIf(
     }
   },
 );
+
+it("ignores a readable regular file prefixed with .upgrade- while failing closed on a symlink entry", () => {
+  const stateDir = dirs.make("state-upgrade-replay-regfile-");
+  fs.writeFileSync(path.join(stateDir, `${UPGRADE_WORK_PREFIX}incomplete`), "not a directory");
+  expect(inspectPendingHistoricalUpgradePlanHold(stateDir)).toBeUndefined();
+
+  fs.symlinkSync(
+    path.join(stateDir, `${UPGRADE_WORK_PREFIX}incomplete`),
+    path.join(stateDir, `${UPGRADE_WORK_PREFIX}symlink`),
+  );
+  expect(inspectPendingHistoricalUpgradePlanHold(stateDir)).toMatch(/HOLD:.*unreadable:/u);
+});

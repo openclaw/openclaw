@@ -11,6 +11,7 @@ import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { assertNoPendingHistoricalUpgradePlanHold } from "../state/state-upgrade-replay.js";
 import { VERSION } from "../version.js";
 import { attachLauncher } from "./attach-launcher.js";
 import { writeLauncher } from "./launcher.js";
@@ -22,6 +23,7 @@ export async function publishAppRelease(
   env: NodeJS.ProcessEnv = process.env,
   serviceRuntime?: string,
 ) {
+  assertNoPendingHistoricalUpgradePlanHold(env);
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   const owner = (await readInstallOwner(root))?.owner;
   const buildId = root ? await readBuiltGatewayBuildId(root) : null;

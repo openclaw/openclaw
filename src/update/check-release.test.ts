@@ -2,9 +2,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { updateAdmitCommand } from "../cli/update-cli/update-command-admit.js";
+import { updateMigrateCommand } from "../cli/update-cli/update-command-migrate.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
+import { defaultRuntime } from "../runtime.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -13,6 +16,7 @@ import { preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { UPGRADE_WORK_PREFIX } from "../state/state-upgrade-receipts.js";
 import { checkRelease } from "./check-release.js";
 import { preflight } from "./preflight.js";
+import { prepareUpdate } from "./run.js";
 
 let root: string;
 let configPath: string;
@@ -245,3 +249,116 @@ it.runIf(
     }
   },
 );
+
+it("refuses prepareUpdate, inspectUpdateAdmission, and updateMigrateCommand with HOLD before any state write, backup capture, or plugin dispatch", async () => {
+  const stateDb = path.join(root, "state", "openclaw.sqlite");
+  const db = openNodeSqliteDatabase(stateDb);
+  db.exec("PRAGMA journal_mode = DELETE");
+  db.exec("PRAGMA user_version = 39");
+  db.exec("CREATE TABLE markers (value TEXT); INSERT INTO markers VALUES ('original');");
+  db.close();
+
+  const workDir = path.join(root, `${UPGRADE_WORK_PREFIX}2026.11.10-c3`);
+  await fs.mkdir(workDir, { recursive: true });
+  const planPath = path.join(workDir, "plan.json");
+  await fs.writeFile(
+    planPath,
+    JSON.stringify({
+      appVersion: "2026.11.10",
+      ops: [{ live: stateDb, next: path.join(workDir, "openclaw.sqlite"), kind: "replace" }],
+    }),
+  );
+
+  const stateBefore = await fs.readFile(stateDb);
+  const planBefore = await fs.readFile(planPath);
+
+  // 1. prepareUpdate refuses before acquiring lock, staging, ledger writes, or current() plugin dispatch.
+  await expect(
+    prepareUpdate({
+      runId: "c3-hold-run",
+      runningRoot: root,
+      runningVersion: "2026.12.1",
+      channel: "stable",
+      env,
+    }),
+  ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
+
+  // 2. openclaw update admit --context (updateAdmitCommand) refuses with named HOLD instead of verdict "admit".
+  const prevStateDir = process.env.OPENCLAW_STATE_DIR;
+  const prevConfigPath = process.env.OPENCLAW_CONFIG_PATH;
+  const prevExitCode = process.exitCode;
+  process.env.OPENCLAW_STATE_DIR = root;
+  process.env.OPENCLAW_CONFIG_PATH = configPath;
+  try {
+    const contextFile = path.join(root, "admit-context.json");
+    await fs.writeFile(
+      contextFile,
+      JSON.stringify({
+        protocol: 1,
+        installation: {
+          root,
+          canonicalRoot: root,
+          version: "2026.11.10",
+          installKind: "package",
+          packageManager: "npm",
+        },
+        target: {
+          spec: "openclaw@2026.12.1",
+          version: "2026.12.1",
+          source: "registry",
+          channel: "stable",
+          tag: "2026.12.1",
+        },
+        request: {
+          yes: true,
+          noRestart: false,
+          acceptCapabilities: false,
+          json: true,
+          timeoutMs: 30_000,
+        },
+        run: { id: "c3-admit-run" },
+        supervisor: { version: "2026.11.10", host: "test-host", pid: process.pid },
+      }),
+    );
+    const written: unknown[] = [];
+    const writeJsonSpy = vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => {
+      written.push(value);
+    });
+    try {
+      await updateAdmitCommand(contextFile);
+    } finally {
+      writeJsonSpy.mockRestore();
+    }
+    expect(process.exitCode).toBe(3);
+    expect(written).toHaveLength(1);
+    expect(written[0]).toMatchObject({
+      verdict: "refuse",
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          code: "historical-upgrade-plan-hold",
+          message: expect.stringMatching(/HOLD:.*2026\.11\.10/u),
+        }),
+      ]),
+    });
+
+    // 3. openclaw update migrate --backup-root refuses before creating any backup or receipt.
+    const backupRoot = path.join(root, "migrate-backup");
+    await expect(updateMigrateCommand(backupRoot)).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
+    await expect(fs.stat(backupRoot)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    process.exitCode = prevExitCode;
+    if (prevStateDir === undefined) {
+      delete process.env.OPENCLAW_STATE_DIR;
+    } else {
+      process.env.OPENCLAW_STATE_DIR = prevStateDir;
+    }
+    if (prevConfigPath === undefined) {
+      delete process.env.OPENCLAW_CONFIG_PATH;
+    } else {
+      process.env.OPENCLAW_CONFIG_PATH = prevConfigPath;
+    }
+  }
+
+  expect(await fs.readFile(stateDb)).toEqual(stateBefore);
+  expect(await fs.readFile(planPath)).toEqual(planBefore);
+});

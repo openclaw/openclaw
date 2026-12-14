@@ -2,6 +2,7 @@
 // New upgrades never create a work tree or a plan.
 import fs from "node:fs";
 import path from "node:path";
+import { resolveStateDir } from "../config/paths.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { UPGRADE_WORK_PREFIX } from "./state-upgrade-receipts.js";
 
@@ -22,6 +23,28 @@ const MANUAL_OFFLINE_RECOVERY_DOC =
 
 function inspectHistoricalPlanWorkDir(workDir: string): HistoricalPlanInspection | undefined {
   const planPath = path.join(workDir, "plan.json");
+  let entryStat: fs.Stats | undefined;
+  try {
+    entryStat = fs.lstatSync(workDir, { throwIfNoEntry: false });
+  } catch (error) {
+    return {
+      kind: "unreadable",
+      dir: workDir,
+      planPath,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+  if (!entryStat || entryStat.isFile()) {
+    return undefined;
+  }
+  if (entryStat.isSymbolicLink() || !entryStat.isDirectory()) {
+    return {
+      kind: "unreadable",
+      dir: workDir,
+      planPath,
+      reason: "upgrade work entry is not a regular directory",
+    };
+  }
   let stat: fs.Stats | undefined;
   try {
     stat = fs.lstatSync(planPath, { throwIfNoEntry: false });
@@ -119,6 +142,18 @@ export function inspectPendingHistoricalUpgradePlanHold(stateDir: string): strin
     )
     .join(", ");
   return `HOLD: Historical interrupted copy-and-swap state upgrade plan(s) found (${described}). In-product live database replacement is disabled for this pilot; activation stays stopped with all cached handles untouched and all plan/recovery files preserved. Stop and inhibit relaunch of ALL state-directory users and follow ${MANUAL_OFFLINE_RECOVERY_DOC}.`;
+}
+
+/** Shared admission choke point: refuse if the selected state root holds a historical upgrade plan or cannot be inspected. */
+export function assertNoPendingHistoricalUpgradePlanHold(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const historicalHold = inspectPendingHistoricalUpgradePlanHold(
+    path.resolve(resolveStateDir(env)),
+  );
+  if (historicalHold) {
+    throw new Error(historicalHold);
+  }
 }
 
 /** Refuse prior historical copy-and-swap plans before config guards or SQL-based owner inspection. */

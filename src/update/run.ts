@@ -44,6 +44,7 @@ import {
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { assertNoPendingHistoricalUpgradePlanHold } from "../state/state-upgrade-replay.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import {
@@ -126,6 +127,7 @@ export async function prepareUpdate(params: {
   const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
   const { channel, sha } = params;
   const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
+  assertNoPendingHistoricalUpgradePlanHold(env);
   const prefix = resolvePrefix(env);
   const recordStep = (step: UpdateRunStep) =>
     recordUpdateRunStepAsync(params.runId, step, { env }).then((r) => r && params.onProgress?.(r));
