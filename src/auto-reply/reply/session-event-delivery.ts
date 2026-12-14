@@ -71,7 +71,12 @@ function createRetainedAnswer() {
       };
       streamedParts.push(part);
     } else {
-      part = { text: sourceText ?? text, mediaUrls, audioAsVoice: payload.audioAsVoice };
+      part = {
+        text: sourceText ?? text,
+        mediaUrls,
+        audioAsVoice: payload.audioAsVoice,
+        assistantMessageIndex: metadata?.assistantMessageIndex,
+      };
       finalParts.push(part);
     }
     return (outcome) => {

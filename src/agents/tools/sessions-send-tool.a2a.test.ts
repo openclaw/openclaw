@@ -431,25 +431,37 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     ]);
   });
 
-  it("keeps an approved word that starts like a vetoed stream", async () => {
-    const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
-    const text = "Building finished";
-    await runFlow({
-      ...topic,
-      reply: {
-        ...visibleReply(text),
-        streamedParts: [
-          {
-            sourceText: { length: 5, digest: sha256Hex("Build") },
-            mediaUrls: [],
-            delivery: { status: "rejected" },
-          },
-        ],
-        finalParts: [{ text }],
-      },
-    });
-    expect(requireGatewayCall("send").params).toMatchObject({ message: text });
-  });
+  it.each(["longer word", "independent", "unattributed", "same message"])(
+    "attributes a vetoed prefix (%s)",
+    async (mode) => {
+      const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+      const text = mode === "longer word" ? "Building finished" : "Build finished";
+      await runFlow({
+        ...topic,
+        reply: {
+          ...visibleReply(text),
+          streamedParts: [
+            {
+              assistantMessageIndex: 5,
+              sourceText: { length: 5, digest: sha256Hex("Build") },
+              mediaUrls: [],
+              delivery: { status: "rejected" },
+            },
+          ],
+          finalParts: [
+            {
+              text,
+              assistantMessageIndex:
+                mode === "same message" ? 5 : mode === "unattributed" ? undefined : 6,
+            },
+          ],
+        },
+      });
+      expect(requireGatewayCall("send").params).toMatchObject({
+        message: mode === "same message" ? "finished" : text,
+      });
+    },
+  );
 
   it("limits a stream veto to the matching occurrence", async () => {
     const rejected = { status: "rejected" as const };

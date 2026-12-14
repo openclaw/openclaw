@@ -107,14 +107,16 @@ function remainingStreamText(
     const matches = (value: typeof source, from: number) => {
       const end = from + (typeof value === "string" ? Array.from(value).length : value.length);
       const candidate = chars.slice(from, end).join("").replace(/\s+/gu, "");
-      if (
-        typeof value !== "string" &&
-        !fallback &&
-        !boundaries.includes(end) &&
-        /[\p{L}\p{N}]$/u.test(candidate) &&
-        /^[\p{L}\p{N}]/u.test(chars[end] ?? "")
-      ) {
-        return undefined;
+      if (typeof value !== "string" && !fallback) {
+        const index = boundaries.findLastIndex((startAt) => startAt <= from);
+        const owner = parts[index]?.assistantMessageIndex;
+        const stream = block.assistantMessageIndex;
+        const sameMessage = owner !== undefined && stream !== undefined && owner === stream;
+        const wholePart =
+          from === boundaries[index] && end === (boundaries[index + 1] ?? chars.length);
+        if (!sameMessage && (!wholePart || (owner !== undefined && stream !== undefined))) {
+          return undefined;
+        }
       }
       return (
         typeof value === "string" ? candidate === value : sha256Hex(candidate) === value.digest

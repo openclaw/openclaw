@@ -6,6 +6,7 @@ import type { AgentWaitResult } from "../../run-wait.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
 export type FollowupReplyPart = {
+  assistantMessageIndex?: number;
   text: string;
   rejectedTextDigest?: string;
   mediaUrls?: string[];
