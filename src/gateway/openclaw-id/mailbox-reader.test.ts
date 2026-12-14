@@ -201,18 +201,21 @@ describe("mailbox reader callbacks", () => {
     "first browser request",
     "browser cancellation",
     "root operation",
+    "arrival after root operation",
     "unknown",
   ];
   it.each(deliveries)(
     "delivers the intended redemption while the preceding ACK fails: %s",
     async (scenario) => {
       const { claw, sink, register, mail } = await mailboxFixture();
-      const invite = await register(10);
+      const late = scenario === "arrival after root operation";
+      const last = late ? "3" : "2";
+      const invite = await register(late ? 20 : 10);
       const unknown = scenario === "unknown";
       const first = scenario === "first browser request";
       const cancel = scenario === "browser cancellation";
       const rejoin = scenario === "member rejoined" || first;
-      const control = scenario === "root operation";
+      const control = scenario === "root operation" || late;
       const savedOverflow = scenario === "restart after overflow";
       const overflow =
         scenario === "overflow" ||
@@ -232,7 +235,7 @@ describe("mailbox reader callbacks", () => {
       const full = unknown || overflow;
       const ids = other.from.email && !full && !first ? [other.message_id] : [];
       let initial = other;
-      const later: MailboxMessage[] = [intended];
+      const later: MailboxMessage[] = late ? [] : [intended];
       const member = {
         op: "add" as const,
         account_id: "member",
@@ -335,15 +338,13 @@ describe("mailbox reader callbacks", () => {
             }),
             receiveMail: async (_, after, wait) => {
               if (!after) {
-                return {
-                  messages: control
-                    ? ids.map((message_id) => ({ ...initial, message_id }))
-                    : [initial],
-                  cursor: "1",
-                };
+                return { messages: [initial], cursor: "1" };
               }
               if (after === "1") {
                 return { messages: later, cursor: "2" };
+              }
+              if (late && after === "2") {
+                return { messages: [intended], cursor: last };
               }
               if (wait !== 0) {
                 saved.resolve();
@@ -369,6 +370,12 @@ describe("mailbox reader callbacks", () => {
       failed = Promise.withResolvers<void>();
       await vi.advanceTimersByTimeAsync(5_000);
       await failed.promise;
+      if (late) {
+        expect(owner.current()?.authority?.invites[invite.inviteId]?.pending).toBeNull();
+        failed = Promise.withResolvers<void>();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await failed.promise;
+      }
       const reservation = structuredClone(
         claw.authority.current()?.authority?.invites[invite.inviteId],
       );
@@ -403,13 +410,13 @@ describe("mailbox reader callbacks", () => {
       }
       await vi.advanceTimersByTimeAsync(10_000);
       await saved.promise;
-      expect(owner.current()?.discovery.mailbox_cursor).toBe("2");
+      expect(owner.current()?.discovery.mailbox_cursor).toBe(last);
       expect(owner.current()?.member_browser_requests?.member?.notice).toBe(
         cancel ? null : undefined,
       );
       expect(ackMail).toHaveBeenLastCalledWith(
         claw.clawId,
-        "2",
+        last,
         overflow ? [other.message_id] : ids,
       );
       expect(owner.current()?.discovery.pending_mailbox_ack).toBeUndefined();
@@ -430,7 +437,10 @@ describe("mailbox reader callbacks", () => {
           expect.objectContaining({ code: unknown ? "invite_unknown" : code }),
         );
       }
-      expect(onEffects).toHaveBeenCalledTimes(restart || first || control ? 2 : 1);
+      expect(onEffects).toHaveBeenCalledTimes(restart || rejoin || cancel || control ? 2 : 1);
+      if (rejoin || cancel) {
+        expect(onEffects).toHaveBeenNthCalledWith(1, []);
+      }
       expect(onEffects).toHaveBeenCalledWith([
         { type: "notify_owners", event: "redemption_pending", ref: invite.inviteId },
       ]);

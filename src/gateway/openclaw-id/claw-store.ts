@@ -26,6 +26,7 @@ export type MailboxReceipts = {
 export type MailboxAck = MailboxReceipts & {
   cursor: string | null;
   covered?: MailboxReceipts;
+  earlier?: (MailboxReceipts & { cursor: string })[];
 };
 
 export type StoredClaw = {
