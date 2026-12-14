@@ -164,11 +164,9 @@ export function selectUsageOverviewSqlSessions(params: {
           ? {
               ...base,
               instances: includedSessionIds.flatMap((sessionId) => {
-                if (sessionId === entry.sessionId) {
-                  return [current];
-                }
+                const known = new Map([[entry.sessionId, current]]).get(sessionId);
                 const file = files.get(sessionId);
-                return file ? [{ sessionId, sessionFile: file }] : [];
+                return known ? [known] : file ? [{ sessionId, sessionFile: file }] : [];
               }),
               scope: "family",
               sessionFamilyKey: entry.usageFamilyKey ?? row.sessionKey,
