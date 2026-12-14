@@ -477,6 +477,7 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
         }
         expect(taskXml).toContain("<UserId>");
         expect(taskXml).toContain("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>");
+        expect(taskXml).toContain("<Priority>4</Priority>");
         assertUnattendedLeastPrivilegeTask({
           taskXml,
           principal: installedPrincipal,
