@@ -1584,6 +1584,7 @@ suite.define(() => {
               const actions = row.locator(".chat-run-failure__action");
               await row.getByText(title, { exact: true }).waitFor();
               const liveActions = await actions.allTextContents();
+              expect(await gateway.getRequests("chat.send")).toHaveLength(1);
               await page.reload();
               await row.getByText(title, { exact: true }).waitFor();
               await paragraph(page, partial).waitFor();
@@ -1602,16 +1603,16 @@ suite.define(() => {
               }
               expect(liveActions).toEqual([action]);
               expect(await actions.allTextContents()).toEqual([action]);
+              expect(await gateway.getRequests("chat.send")).toHaveLength(0);
               expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
                 "An unexpected error stopped the reply before it was complete.",
               );
               if (reason !== "server_error") {
-                expect(await gateway.getRequests("chat.send")).toHaveLength(1);
                 return;
               }
               await gateway.deferNext("chat.send");
               await row.getByRole("button", { name: action, exact: true }).click();
-              expect(await gateway.waitForRequest("chat.send", { after: 1 })).toMatchObject({
+              expect(await gateway.waitForRequest("chat.send")).toMatchObject({
                 params: { idempotencyKey: "retry:" + runId },
               });
               await row.waitFor({ state: "detached" });
@@ -1619,10 +1620,11 @@ suite.define(() => {
                 __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" },
               });
               await page.locator('.chat-send-status[data-send-state="failed"]').waitFor();
+              expect(await gateway.getRequests("chat.send")).toHaveLength(1);
               await page.reload();
               await paragraph(page, partial).waitFor();
               expect(await row.count()).toBe(0);
-              expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+              expect(await gateway.getRequests("chat.send")).toHaveLength(0);
             },
           );
         },

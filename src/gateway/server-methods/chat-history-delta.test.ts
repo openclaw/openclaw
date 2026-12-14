@@ -524,7 +524,9 @@ it("preserves typed recovery without replacing the title of older rewritten rece
   }
   const page = await readTail(scope);
   const delta = await readDelta(scope, cursor);
-  expect(page.messages.slice(1).map((message) => message.openclawRunError)).toEqual(expected);
+  expect(
+    page.messages.slice(1).map((message) => asOptionalRecord(message)?.openclawRunError),
+  ).toEqual(expected);
   expect(
     delta.messages.slice(1).map((entry) => asOptionalRecord(entry.message)?.openclawRunError),
   ).toEqual(expected);
