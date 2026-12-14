@@ -412,7 +412,7 @@ it("runs a configured ACP agent's session through ACP instead of the built-in ru
     );
     expect(runTurn).toHaveBeenCalledTimes(1);
     expect(runEmbeddedAgentSpy).not.toHaveBeenCalled();
-    expect(result?.payloads).toEqual([{ text: "ACP reply", mediaUrl: null }]);
+    expect(result?.payloads).toEqual([{ text: "ACP reply" }]);
   }));
 
 it("fails closed for ACP-shaped session keys missing ACP metadata", () =>
