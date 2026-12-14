@@ -82,7 +82,6 @@ export function isFallbackSummaryError(err: unknown): err is FallbackSummaryErro
 
 export type ModelFallbackProbeOptions = {
   allowTransientCooldownProbe?: boolean;
-  /** Release this reservation only when execution stopped before provider dispatch. */
   releaseUnstartedProbe?: () => void;
 };
 
