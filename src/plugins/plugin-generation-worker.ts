@@ -51,6 +51,7 @@ import {
   settlePluginNativeAdmissionState,
   type PluginNativeAdmissionTransfer,
 } from "./plugin-native-admission-state.js";
+import { retainPluginNativeRoot } from "./plugin-native-root-lease.js";
 import { PluginSnapshotDependencyError } from "./plugin-snapshot-dependency-error.js";
 import { withPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
 import { createPluginSourceAdmissionPublisher } from "./plugin-source-admission-store.js";
@@ -419,6 +420,11 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         throw new Error("Host-owned native leases cannot enter plugin preparation");
       },
       importRoot: (id) => nativeRoots.retain(id),
+      retainByDirectory: (directory) =>
+        nativeRoots.retainByDirectory(directory) ??
+        (params.sourceCustodyId === undefined
+          ? undefined
+          : shared.clients.get(params.sourceCustodyId)?.retainNativeRoot(directory)),
     },
   );
   function accept(
@@ -581,6 +587,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
     });
     const entryFile = params.standalone && !bundledReloadSource ? params.source : entries;
     const receipts: typeof admission.receipts = new Map();
+    const reused = new Set<string>();
     for (const [key, receipt] of admission.receipts) {
       if (!admissionPrefixes.some((prefix) => key.startsWith(prefix))) {
         continue;
@@ -588,8 +595,16 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       receipts.set(key, receipt);
       admissionConsumer.trackReceipt(key);
       for (const fact of Object.values(receipt.nativeArtifacts)) {
+        reused.add(fact.namespace);
         admissionConsumer.trackNamespace(fact.namespace);
         admissionConsumer.trackPath(fact.capturedPath);
+      }
+    }
+    // Unchanged inputs do not travel back from the worker. Keep their roots available
+    // for children that outlive this cache view.
+    for (const root of admission.roots) {
+      if (reused.has(root.directory)) {
+        nativeRoots.adopt(retainPluginNativeRoot(root));
       }
     }
     const artifact = await request({

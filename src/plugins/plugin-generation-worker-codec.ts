@@ -16,6 +16,7 @@ import { snapshotPluginNativeRootLease } from "./plugin-native-root-lease.js";
 export type GenerationNativeRootTransport = {
   exportRoot(root: PluginNativeRecoverySnapshot["roots"][number]): number;
   importRoot(id: number): PluginNativeRecoverySnapshot["roots"][number];
+  retainByDirectory?(directory: string): PluginNativeRecoverySnapshot["roots"][number] | undefined;
 };
 
 export type GenerationWireValue =
@@ -303,10 +304,18 @@ export class GenerationCodec {
     } else if (value.kind === "native-root") {
       result = this.nativeRoots.importRoot(value.rootId);
     } else if (value.kind === "native") {
-      result = restorePluginNativeRecovery(
-        // SAFETY: the internal native encoder emits snapshotPluginNativeRecovery's descriptor.
-        this.decode(value.snapshot, message) as PluginNativeRecoverySnapshot,
-      );
+      // SAFETY: the internal native encoder emits snapshotPluginNativeRecovery's descriptor.
+      const snapshot = this.decode(value.snapshot, message) as PluginNativeRecoverySnapshot;
+      const transferred = new Set(snapshot.roots.map((root) => root.directory));
+      for (const directory of snapshot.namespaces.keys()) {
+        if (!transferred.has(directory)) {
+          const root = this.nativeRoots.retainByDirectory?.(directory);
+          if (root) {
+            snapshot.roots.push(root);
+          }
+        }
+      }
+      result = restorePluginNativeRecovery(snapshot);
     } else if (value.kind === "map") {
       result = new Map();
     } else if (value.kind === "set") {

@@ -353,25 +353,39 @@ it.each(["content", "source-path"] as const)(
   },
 );
 
-it("keeps a warm native capture between children of the same preparation scope", async () => {
-  await withOpenClawTestState({ label: "worker-warm-custody" }, async (state) => {
-    await using cache = createPluginCache();
-    await withPluginCache(cache, async () => {
-      const fixture = createFixture(state.path("installed"), false);
-      const other = createFixture(state.path("other"), false);
-      await capturePluginGenerationArtifact(fixture.root).disposeAsync();
-      await withPluginGenerationSourceCustody(async () => {
-        await withPrepared(prepare(fixture), () => undefined);
-        await capturePluginGenerationArtifact(other.root).disposeAsync();
-        await withPrepared(prepare(fixture), (artifact) =>
-          expectBytes(artifact.resolve(fixture.filename), fixture.bytes),
-        );
+it.each(["rotation", "invalidation"] as const)(
+  "keeps a warm native capture across %s between children of one preparation scope",
+  async (change) => {
+    await withOpenClawTestState({ label: "worker-warm-custody" }, async (state) => {
+      await using cache = createPluginCache();
+      await withPluginCache(cache, async () => {
+        const fixture = createFixture(state.path("installed"), false);
+        await capturePluginGenerationArtifact(fixture.root).disposeAsync();
+        const view = nativeAdmissionStateFor(cache);
+        const original = [...view.roots][0]!.directory;
+        const child = withPluginGenerationSourceCustody(async () => {
+          await withPrepared(prepare(fixture), () => undefined);
+          if (change === "rotation") {
+            const other = createFixture(state.path("other"), false);
+            await capturePluginGenerationArtifact(other.root).disposeAsync();
+          } else {
+            invalidatePluginCacheMetadata(cache);
+          }
+          return await prepare(fixture);
+        });
+        await withPrepared(child, async (artifact) => {
+          await settlePluginNativeAdmissions(cache);
+          expectBytes(artifact.resolve(fixture.filename), fixture.bytes);
+        });
+        await settlePluginNativeAdmissions(cache);
+        expect(view.roots.size).toBe(change === "rotation" ? 1 : 0);
+        invalidatePluginCacheMetadata(cache);
+        await settlePluginNativeAdmissions(cache);
+        expect(fs.existsSync(original)).toBe(false);
       });
-      await settlePluginNativeAdmissions(cache);
-      expect(nativeAdmissionStateFor(cache).roots.size).toBe(1);
     });
-  });
-});
+  },
+);
 
 it("bounds unindexed worker admission state across distinct roots while preserving a live sibling", async () => {
   await withWorkerFixture("worker-changed-roots", async ({ state, fixture, cache }) => {
