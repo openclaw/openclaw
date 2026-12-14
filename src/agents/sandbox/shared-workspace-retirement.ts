@@ -126,6 +126,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
   guard?: WorkspaceStateGuard;
   assertCurrent: () => void;
   pending?: SharedWorkspaceMigration;
+  signal?: AbortSignal;
 }): Promise<void> {
   const context = captureOpenClawStateWorkerContext();
   const { engine, runtime } = params;
@@ -249,6 +250,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                 engine,
                 migration,
                 assertCurrent,
+                signal: params.signal,
                 recovered: record,
                 remove: async () => {
                   await validateSharedWorkspaceEngineTarget(engine, target);

@@ -10,6 +10,7 @@ import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { resolveSandboxBrowserDockerCreateConfig, resolveSandboxConfigForAgent } from "./config.js";
+import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "./constants.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   execContainer,
@@ -63,6 +64,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
   workspaceDir: string;
   scopeKey: string;
   guard?: WorkspaceStateGuard;
+  signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<void> {
   const assertCurrent = () => {
@@ -93,6 +95,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
   scopeKey: string;
   assertCurrent: () => void;
   guard?: WorkspaceStateGuard;
+  signal?: AbortSignal;
 }): Promise<void> {
   const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
   const requestedWorkspace = resolveSandboxHostPathViaExistingAncestor(
@@ -256,68 +259,73 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         rootDir: migration.rootDir,
         guard: params.guard,
         assertCurrent: params.assertCurrent,
+        signal: params.signal,
         pending: migration,
       });
     }
-    const namespace = await resolveDockerSourceNamespace(engine);
-    const sources = [requestedWorkspace];
-    if (namespace) {
-      const containing = namespace
-        .filter((mount) => isPathInside(mount.destination, requestedWorkspace))
-        .toSorted((a, b) => b.destination.length - a.destination.length)[0];
-      if (!containing || containing.type !== "bind") {
-        throw new Error(
-          "The requested workspace is not backed by an inspectable Gateway bind mount.",
+    const loadComparison = async () => {
+      const namespace = await resolveDockerSourceNamespace(engine);
+      const sources = [requestedWorkspace];
+      if (namespace) {
+        const containing = namespace
+          .filter((mount) => isPathInside(mount.destination, requestedWorkspace))
+          .toSorted((a, b) => b.destination.length - a.destination.length)[0];
+        if (!containing || containing.type !== "bind") {
+          throw new Error(
+            "The requested workspace is not backed by an inspectable Gateway bind mount.",
+          );
+        }
+        sources.splice(
+          0,
+          1,
+          path.posix.join(
+            containing.source,
+            path.posix.relative(containing.destination, requestedWorkspace),
+          ),
         );
-      }
-      sources.splice(
-        0,
-        1,
-        path.posix.join(
-          containing.source,
-          path.posix.relative(containing.destination, requestedWorkspace),
-        ),
-      );
-      for (const mount of namespace) {
-        if (
-          mount.destination !== requestedWorkspace &&
-          isPathInside(requestedWorkspace, mount.destination)
-        ) {
-          if (mount.type !== "bind") {
-            throw new Error("The requested workspace contains an uninspectable Gateway mount.");
+        for (const mount of namespace) {
+          if (
+            mount.destination !== requestedWorkspace &&
+            isPathInside(requestedWorkspace, mount.destination)
+          ) {
+            if (mount.type !== "bind") {
+              throw new Error("The requested workspace contains an uninspectable Gateway mount.");
+            }
+            sources.push(mount.source);
           }
-          sources.push(mount.source);
         }
       }
-    }
-    const visibleSource = (source: string): string | undefined => {
-      const containing = namespace
-        ?.filter((mount) => mount.type === "bind" && isPathInside(mount.source, source))
-        .toSorted((a, b) => b.source.length - a.source.length)[0];
-      if (namespace && !containing) {
-        return undefined;
-      }
-      const local = containing
-        ? path.posix.join(containing.destination, path.posix.relative(containing.source, source))
-        : source;
-      try {
-        if (containing) {
-          let component = containing.destination;
-          for (const part of path.posix
-            .relative(containing.source, source)
-            .split("/")
-            .filter(Boolean)) {
-            component = path.posix.join(component, part);
-            if (fs.lstatSync(component).isSymbolicLink()) {
-              return undefined;
+      const visibleSource = (source: string): string | undefined => {
+        const containing = namespace
+          ?.filter((mount) => mount.type === "bind" && isPathInside(mount.source, source))
+          .toSorted((a, b) => b.source.length - a.source.length)[0];
+        if (namespace && !containing) {
+          return undefined;
+        }
+        const local = containing
+          ? path.posix.join(containing.destination, path.posix.relative(containing.source, source))
+          : source;
+        try {
+          if (containing) {
+            let component = containing.destination;
+            for (const part of path.posix
+              .relative(containing.source, source)
+              .split("/")
+              .filter(Boolean)) {
+              component = path.posix.join(component, part);
+              if (fs.lstatSync(component).isSymbolicLink()) {
+                return undefined;
+              }
             }
           }
+          return getSandboxHostPathPolicyKey(fs.realpathSync(local));
+        } catch {
+          return undefined;
         }
-        return getSandboxHostPathPolicyKey(fs.realpathSync(local));
-      } catch {
-        return undefined;
-      }
+      };
+      return { sources, visibleSource };
     };
+    let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
     const listed = await execContainer(engine, [
       "ps",
       "--all",
@@ -343,6 +351,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       if (!state.exists || state.sharedWorkspaceCutover) {
         continue;
       }
+      const { sources, visibleSource } = (comparison ??= await loadComparison());
       const runtime = name ? owners.get(name) : undefined;
       const layoutOwner =
         runtime ??
@@ -385,14 +394,21 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         ];
       });
       if (
-        ownerConfig?.workspaceAccess === "rw" &&
+        ownerConfig &&
+        ownerConfig.workspaceAccess !== "none" &&
         params.config &&
         layoutOwner?.entry.workspaceDir &&
         dockerConfig
       ) {
         for (const agentId of ownerAgentId ? [ownerAgentId] : listAgentIds(params.config)) {
           const configuredWorkspace = resolveAgentWorkspaceDir(params.config, agentId);
-          if (
+          if (ownerConfig.workspaceAccess === "ro") {
+            intentionalSources.push({
+              source: resolveSandboxHostPathViaExistingAncestor(configuredWorkspace),
+              destination: SANDBOX_AGENT_WORKSPACE_MOUNT,
+              readOnly: true,
+            });
+          } else if (
             resolveSandboxHostPathViaExistingAncestor(configuredWorkspace) ===
             resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir)
           ) {
@@ -494,6 +510,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           rootDir: canonicalRoot,
           guard: params.guard,
           assertCurrent: params.assertCurrent,
+          signal: params.signal,
           pending: migration,
         });
       } catch (cause) {

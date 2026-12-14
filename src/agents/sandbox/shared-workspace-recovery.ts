@@ -28,6 +28,7 @@ async function archive(
   args: string[],
   file: string,
   assertCurrent: () => void,
+  signal?: AbortSignal,
 ): Promise<SharedWorkspaceRecoveryFile> {
   const temporary = `${file}.${randomUUID()}.partial`;
   const [command, ...argv] = buildSandboxContainerEngineArgv(engine, args);
@@ -38,7 +39,13 @@ async function archive(
     const spawned = await spawnProcessToFile(
       command!,
       argv,
-      { env, stdio: ["ignore", "pipe", "pipe"], signal: AbortSignal.timeout(10 * 60_000) },
+      {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)])
+          : AbortSignal.timeout(10 * 60_000),
+      },
       { path: temporary },
       (launch) => {
         assertCurrent();
@@ -73,7 +80,6 @@ async function archive(
     return { path: file, bytes, sha256 };
   } catch (cause) {
     try {
-      assertCurrent();
       await fs.rm(temporary, { force: true });
     } catch (cleanup) {
       throw new AggregateError([cause, cleanup], "Sandbox recovery archive and cleanup failed", {
@@ -89,6 +95,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
   engine: SandboxContainerEngine;
   migration: SharedWorkspaceMigration;
   assertCurrent: () => void;
+  signal?: AbortSignal;
   recovered: (migration: SharedWorkspaceMigration) => Promise<void>;
   remove: () => Promise<void>;
 }): Promise<void> {
@@ -177,6 +184,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
               ],
               path.join(attempt, `tmpfs-${index}.tar`),
               assertCurrent,
+              params.signal,
             ),
           );
         }
@@ -191,6 +199,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
           ["export", migration.id],
           path.join(attempt, "rootfs.tar"),
           assertCurrent,
+          params.signal,
         ),
       );
       // Bind and volume contents remain with their original external owner.
@@ -226,7 +235,6 @@ export async function preserveSharedWorkspaceRuntime(params: {
   } catch (cause) {
     if (uncommittedAttempt) {
       try {
-        assertCurrent();
         await fs.rm(uncommittedAttempt, { recursive: true, force: true });
       } catch (cleanup) {
         throw new AggregateError([cause, cleanup], "Sandbox recovery and cleanup failed", {

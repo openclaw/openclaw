@@ -32,6 +32,7 @@ export async function ensureSandboxWorkspaceLayout(
     skillsSnapshot?: SkillSnapshot;
     execOverrides?: ExecPolicyOverrides;
     assertCurrent?: () => void;
+    abortSignal?: AbortSignal;
   },
   selected: NonNullable<Awaited<ReturnType<typeof resolveSandboxSession>>> & {
     localWorkspace?: Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>;
@@ -79,6 +80,7 @@ export async function ensureSandboxWorkspaceLayout(
       scopeKey,
       guard,
       assertCurrent: assertCurrent ?? (() => {}),
+      signal: params.abortSignal,
     });
   }
   await prepareManagedSandboxWorkspaceDirectory({
@@ -89,6 +91,7 @@ export async function ensureSandboxWorkspaceLayout(
     scopeKey,
     guard,
     assertCurrent,
+    signal: params.abortSignal,
   });
   assertCurrent?.();
   if (lifetime) {

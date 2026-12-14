@@ -129,12 +129,13 @@ export async function sandboxRecreateCommand(
     params: {},
     target: selected.runtime ?? selected.session ?? selected.agent ?? "all sandbox runtimes",
     onForeignOwner: "refuse",
-    runLocal: async ({ assertCurrent }) => {
+    runLocal: async ({ assertCurrent, signal }) => {
       const recovery = selected.runtime
         ? await prepareLegacySharedWorkspaceRecreation({
             containerName: selected.runtime,
             browser: selected.browser,
             assertCurrent,
+            signal,
           })
         : null;
       if (recovery) {

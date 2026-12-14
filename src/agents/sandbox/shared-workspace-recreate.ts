@@ -29,6 +29,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
   containerName: string;
   browser: boolean;
   assertCurrent: () => void;
+  signal?: AbortSignal;
 }) {
   let registeredRuntime: SharedWorkspaceRuntime | undefined;
   if (params.browser) {
@@ -157,6 +158,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
         id: migration.id,
         rootDir,
         assertCurrent: params.assertCurrent,
+        signal: params.signal,
         pending: migration,
       });
     },

@@ -253,11 +253,24 @@ it("does not resolve daemon-side symlinks in a different Gateway filesystem", as
 it("can inspect a new workspace before creating its Docker-in-Docker leaf", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
-  legacyExists = false;
+  const other = path.join(state.root, "other");
+  await fs.mkdir(other);
+  mounts[0]!.Source = "/daemon-data/other";
+  await registerLegacy("shared", "docker", false);
   vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
     { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
   ]);
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+});
+
+it("does not require Docker bind translation without a legacy Docker runtime", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  legacyExists = false;
+  config.agents!.defaults!.sandbox!.backend = "ssh";
+  vi.mocked(resolveDockerSourceNamespace).mockRejectedValue(new Error("outside Docker mounts"));
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(vi.mocked(resolveDockerSourceNamespace)).not.toHaveBeenCalled();
 });
 
 it.each(["docker", "podman"] as const)(
@@ -280,6 +293,29 @@ it.each(["docker", "podman"] as const)(
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
   },
 );
+
+it("preserves the configured read-only agent workspace bind of its own legacy runtime", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  config.agents!.defaults!.workspace = agentWorkspace;
+  config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
+  const layout = resolveSandboxWorkspaceLayoutPaths({
+    cfg: resolveSandboxConfigForAgent(config, "private"),
+    rawSessionKey: "agent:private:main",
+    agentId: "private",
+    workspaceDir: agentWorkspace,
+  });
+  const workspace = layout.workspaceDir;
+  await fs.mkdir(workspace, { recursive: true });
+  await registerLegacy(layout.scopeKey, "docker", false, { workspaceDir: workspace });
+  mounts = [
+    { Type: "bind", Source: workspace, Destination: "/workspace", RW: false },
+    { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
+  ];
+  expect((await prepare())?.workspaceDir).toBe(workspace);
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
 
 async function confirmRecreation(browser = false) {
   const recovery = await prepareLegacySharedWorkspaceRecreation({

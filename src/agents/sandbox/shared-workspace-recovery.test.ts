@@ -7,7 +7,7 @@ import { containerState } from "./container-inspect.js";
 import type { SharedWorkspaceMigration } from "./shared-workspace-migration.types.js";
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 
-const archiveExit = vi.hoisted(() => ({ code: 1 }));
+const archiveExit = vi.hoisted(() => ({ code: 1, wait: false }));
 vi.mock("./container-inspect.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-inspect.js")>()),
   containerState: vi.fn(),
@@ -25,7 +25,10 @@ vi.mock("../../process/spawn-to-file.js", async (importOriginal) => {
     ) =>
       actual.spawnProcessToFile(
         process.execPath,
-        ["-e", `process.stdout.write('archive-bytes');process.exit(${archiveExit.code})`],
+        [
+          "-e",
+          `process.stdout.write('archive-bytes');${archiveExit.wait ? "setInterval(()=>{},1000)" : `process.exit(${archiveExit.code})`}`,
+        ],
         options,
         output,
         before,
@@ -39,6 +42,7 @@ beforeEach(async () => {
   directory = await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-recovery-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", directory);
   archiveExit.code = 1;
+  archiveExit.wait = false;
   migration = {
     key: "test",
     phase: "pending",
@@ -107,4 +111,34 @@ it("retains published recovery files when physical removal fails", async () => {
   for (const file of receipt.files) {
     expect((await fs.stat(file.path)).size).toBe(file.bytes);
   }
+});
+
+it("cancels its archive process and reclaims unpublished output after access is lost", async () => {
+  archiveExit.wait = true;
+  const controller = new AbortController();
+  const recovered = vi.fn();
+  const remove = vi.fn();
+  const result = preserveSharedWorkspaceRuntime({
+    engine: DOCKER_SANDBOX_ENGINE,
+    migration,
+    signal: controller.signal,
+    assertCurrent: () => controller.signal.throwIfAborted(),
+    recovered,
+    remove,
+  });
+  const rejected = expect(result).rejects.toThrow();
+  await vi.waitFor(async () => {
+    const attempts = await fs.readdir(migration.recoveryDirectory);
+    const files = await fs.readdir(path.join(migration.recoveryDirectory, attempts[0]!));
+    const partial = files.find((file) => file.endsWith(".partial"));
+    expect(partial).toBeDefined();
+    expect(
+      (await fs.stat(path.join(migration.recoveryDirectory, attempts[0]!, partial!))).size,
+    ).toBeGreaterThan(0);
+  });
+  controller.abort();
+  await rejected;
+  expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
+  expect(recovered).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
 });
