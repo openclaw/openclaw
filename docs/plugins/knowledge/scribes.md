@@ -20,12 +20,11 @@ skill that ships with Knowledge, once or on a schedule, and saves what it finds
 to the viewed agent's store. Part of the [Knowledge plugin](/plugins/knowledge)
 guide.
 
-Open **Knowledge** in the Control UI and select the **Scribes** tab. Scribes
-that are starting, on, disabled, failing, or whose session is not found are listed under
-**On**. Scribes for plugins and skills you installed are under **Suggested for
-what you installed** (see [Suggested scribes](#suggested-scribes)). The rest are
-under **Available**, including a once scribe that is done, which can be started
-again.
+Open **Knowledge** in the Control UI and select the **Scribes** tab.
+**Available** lists new scribes and completed one-time runs you can start again.
+**Suggested for what you installed** lists [suggested scribes](#suggested-scribes)
+for installed plugins and skills. **On** includes **Learn from Memory** imports
+marked **Importing**, **Waiting for a reply**, or **Stopped**.
 
 Before starting Learn from Memory, Learn from chat history, or Knowledge
 Consolidation, the page checks the viewed agent's configured tool policy against
@@ -672,6 +671,24 @@ still need the plugin:
 
 ## States
 
+Choose **Stop** on the **Learn from Memory** card to cancel an import.
+If only one import is active, **Stop** works even when session history
+can’t load. If several imports are active, the card shows **Stop** only
+when session history identifies which import is running.
+
+If the assistant takes too long to reply, **Stop** appears in the
+**Waiting for a reply** notice. If the import already reported a result,
+the card keeps that result. If you stop a running import before it reports
+a result, the card shows **Stopped** only when no other Memory import is
+active. If another import is active, the card shows its status instead.
+
+**Stop** cancels only the import. If the import was waiting behind a question,
+you’ll see “Import stopped.” The card shows **Available** while the question
+continues and after it finishes, even if the question fails. Choose
+**Start again…** and select the same sources to retry. If nothing was stopped
+or OpenClaw can’t confirm whether the import stopped, open the session to
+check the result. OpenClaw won’t send another **Stop** request on its own.
+
 | State             | Meaning                                                                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Available         | No scribe session, a session that never received its prompt, or an ongoing scribe that was turned off.                                      |
@@ -679,7 +696,8 @@ still need the plugin:
 | On                | Its automation is enabled and the last run did not fail.                                                                                    |
 | Needs attention   | Its last run reported `needs attention`: it finished without doing its work, and nothing outside the run held it back.                      |
 | Disabled          | Its automation is disabled.                                                                                                                 |
-| Failing           | The last run failed, the scheduler disabled it after repeated failures, a turn reported a failure, or a once turn stopped without a status. |
+| Stopped           | A running Memory import was canceled before it reported a result, and no other import is active. Choose **Start again…** to retry.          |
+| Failing           | A run failed, the scheduler disabled the automation after repeated failures, or a one-time run was interrupted before reporting its result. |
 | Done              | A once scribe finished.                                                                                                                     |
 | Session not found | The automation exists but its session was archived or deleted. Repair restores an archived one or starts a new one.                         |
 
@@ -748,7 +766,7 @@ state as their source; for Slack, it also says whether the account has a bot tok
 | Open run           | In **Recent runs**: opens a run of an ongoing scribe on the Automations page, which keeps its chat history.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Replace with new…  | For a scribe whose saved run message differs and carries replaced wording: lists the lines that change and saves the new message on the automation when you confirm.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Repair             | Gets the automation running again. For an archived session it restores the session and turns the automation back on. Otherwise it declares the automation again as yours in the scribe's session (a new one when the old one was deleted), keeping its schedule, run message (an unchanged earlier message becomes the new one) and options, and turns it on. Repairing an automation the agent created replaces it, so **Repair…** first asks for the same confirmation as **Upgrade automation…**.                                                                                                                                                                     |
-| Start again…       | For a failing scribe without an automation: opens the start dialog and sends a new prompt in the same session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Start again…       | Opens the start dialog for a stopped import or a failing scribe without an automation. The new attempt uses the same session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 Controls that change an automation need a Gateway administrator. Writes are
 rejected if the automation changed since the page read it; the page shows the
