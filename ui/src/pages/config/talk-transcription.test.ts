@@ -78,7 +78,6 @@ it("names the provider Talk falls back to when the preferred model is not ready"
         (section) => section.querySelector("h2")?.textContent === t("talkPage.transcription.title"),
       )
       ?.querySelector<HTMLElement>(".settings-row");
-  // Talk runs on the OpenAI fallback, not on the OpenRouter model the picker shows.
   await waitForSolid(() =>
     expect(statusRow()?.textContent).toContain(
       t("talkPage.transcription.talkUsesFallback", { provider: "OpenAI" }),
@@ -122,7 +121,6 @@ it("says Talk uses the voice notes model when that model is the one in use", asy
 it("shows the Talk catalog without waiting for Models", async () => {
   const { page } = createTalkMutationHarness({
     navigate: vi.fn(),
-    // Models never answers in this run.
     modelAuthStatus: new Promise(() => {}),
     catalogRequest: (_index, catalog) => ({
       ...catalog,
@@ -157,8 +155,6 @@ it.each([
           source: "streaming",
           ready: true,
           activeProvider: "openai",
-          // The streaming Deepgram entry's readiness is the opposite of the
-          // voice-note one, so only a check against mediaProviders passes.
           providers: [
             { id: "openai", label: "OpenAI", configured: true },
             { id: "deepgram", label: "Deepgram Streaming", configured: !mediaReady },
@@ -182,7 +178,6 @@ it.each([
         t("talkPage.transcription.talkVoiceCall", { provider: "OpenAI" }),
       ),
     );
-    // The Voice notes row carries the picker, its readiness and the key hint.
     const modelRow = [...page.querySelectorAll<HTMLElement>(".settings-row")].find((row) =>
       row.textContent?.startsWith(t("talkPage.transcription.voiceNotesTitle")),
     );
@@ -208,7 +203,6 @@ it("does not check the picked model against providers of an unreported path", as
     navigate: vi.fn(),
     catalogRequest: (_index, catalog) => ({
       ...catalog,
-      // No `source`: the catalog does not say these providers serve voice notes.
       transcription: {
         ready: true,
         activeProvider: "openai",
@@ -357,7 +351,6 @@ it.each([
       return found;
     });
     buttons[0]!.click();
-    // A Models key cannot enable Deepgram streaming, so the row never links there.
     expect(navigate).toHaveBeenCalledWith("plugin-settings", {
       pathname: "/settings/plugins/voice-call",
       search: "",
@@ -432,7 +425,6 @@ it.each([
   async ({ provider, model, label, inModels }) => {
     const { page } = createTalkMutationHarness({
       navigate: vi.fn(),
-      // Models lists model providers only; media-only Deepgram has no entry.
       modelAuthStatus: {
         ts: 1,
         providers: [],

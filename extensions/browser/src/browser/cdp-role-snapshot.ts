@@ -199,7 +199,6 @@ async function readScopedAXNodes(
   send: CdpProtocolSend,
   backendNodeId: number,
 ): Promise<RawAXNode[]> {
-  // Chromium queryAXTree omits an ignored root, including its visible descendants.
   // SAFETY: queryAXTree returns native AXNodes in its protocol-defined nodes array.
   const queried = (await send("Accessibility.queryAXTree", { backendNodeId })) as {
     nodes: RawAXNode[];
@@ -264,8 +263,6 @@ async function buildCdpRoleSnapshot(params: {
   const nodes = Array.isArray(res.nodes) ? res.nodes : [];
   await redactSensitiveAXNodeValues(params.send, nodes);
   const { tree, roots } = buildRoleTree(nodes, params.rootBackendNodeId);
-  // Scoped captures preserve role-snapshot membership; page-wide cursor discovery
-  // would add controls outside the selected root or from another frame.
   const cursorElements =
     params.rootBackendNodeId !== undefined
       ? new Map<number, CursorInteractiveInfo>()
@@ -386,7 +383,6 @@ type CdpRoleSnapshotRequest = {
   options?: RoleSnapshotOptions;
   urls?: boolean;
   recurseIframes?: boolean;
-  /** Called with every child frame URL before any frame is read; throws to refuse the capture. */
   assertFramesAllowed?: (urls: string[]) => Promise<void>;
   timeoutMs?: number;
   maxChars?: number;
@@ -395,7 +391,6 @@ type CdpRoleSnapshotRequest = {
 
 type CdpFrameTreeNode = { frame?: { url?: unknown }; childFrames?: CdpFrameTreeNode[] };
 
-/** URLs of the frames under the page's main frame, as the browser committed them. */
 async function readChildFrameUrls(send: CdpProtocolSend): Promise<string[]> {
   const { frameTree } = (await send("Page.getFrameTree")) as { frameTree?: CdpFrameTreeNode }; // SAFETY: Browser-owned CDP reply; url fields are type-checked below.
   const urls: string[] = [];
@@ -409,7 +404,6 @@ async function readChildFrameUrls(send: CdpProtocolSend): Promise<string[]> {
   return urls;
 }
 
-/** Capture and format refs with their backend identities on the caller-owned CDP session. */
 export async function snapshotRoleViaCdpSession(
   opts: CdpRoleSnapshotRequest & {
     send: CdpProtocolSend;

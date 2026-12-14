@@ -76,8 +76,6 @@ it("admits same-name image payloads with independent identities", () => {
   expect(attachments.map(payloads.getChatAttachmentDataUrl)).toEqual(sources);
 });
 
-// jsdom omits Blob.arrayBuffer; retain real File identity while supplying the
-// browser byte-reading contract from this fixture's own bytes.
 function resizePngFixture(bytes?: Uint8Array<ArrayBuffer>): File {
   const data =
     bytes ??
@@ -591,7 +589,6 @@ describe("chat attachment read failures", () => {
         header.setUint32(16, 10_000);
         header.setUint32(20, 10_000);
       } else if (failure === "animation") {
-        // Advertise APNG before IDAT; header admission must refuse before decode.
         const control = new Uint8Array(20);
         const chunk = new DataView(control.buffer);
         chunk.setUint32(0, 8);

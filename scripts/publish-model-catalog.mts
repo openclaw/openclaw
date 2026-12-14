@@ -80,10 +80,8 @@ type SourcedPricing = {
   source: string;
   pricing: PublishedModelPricing;
   passthroughOnly?: true;
-  /** Later sources' rates, for providers whose policy excludes the winning source. */
   alternatives?: SourcedPricing[];
 };
-/** Standalone v2 prices: one upstream table plus provider-owned prices for uncatalogued models. */
 type StandalonePricing = {
   upstream: Map<string, SourcedPricing>;
   provider: Map<string, SourcedPricing>;
@@ -95,18 +93,12 @@ const SCRIPT_LABEL = "publish-model-catalog";
 const PRICING_FETCH_TIMEOUT_MS = 60_000;
 const MAX_PRICING_CATALOG_BYTES = 5 * 1024 * 1024;
 const MODELS_DEV_CONDITIONS_URL = "https://models.opencode.ai/experimental/v2.0/api.json";
-// models.dev serves every provider's metadata in one document (5.1 MiB in October 2026).
 const MAX_MODELS_DEV_CATALOG_BYTES = 32 * 1024 * 1024;
 const CLIENT_BUNDLE_LIMIT_BYTES = 4 * 1024 * 1024;
-// About two weeks of row growth ahead of the cap at the late-2026 rate (~60 rows/week,
-// ~3 KiB per v1 row), and well above the steady v2/v3 size (~45%).
 const CLIENT_BUNDLE_WARNING_RATIO = 0.9;
-// Above the largest drop over 400 scheduled publishes (3.9%), below the share of each of
-// the four largest providers (6-24% of rows). Smaller providers are caught by name.
 const MAX_SHRINK_RATIO = 0.05;
 const RECOMMENDED_MODELS_FILE = "scripts/lib/recommended-models.json";
 const MAX_RECOMMENDED_MODELS = 200;
-// Catalog rows carry no release dates, so recency falls back to version order.
 const NO_RELEASE_DATES: ReadonlyMap<string, number> = new Map();
 const defaultRootDir = resolveRepoRoot(import.meta.url);
 const NATIVE_CATALOG_PARSER_EXPORTS = {
@@ -237,7 +229,6 @@ async function loadClientBundleValidator(version: 1 | 2 | 3 = 1) {
   return (bundle: unknown) => sanitize(parse(bundle));
 }
 
-/** Field paths Zod stripped while parsing `input`; strict publishing refuses them. */
 function strippedKeys(input: unknown, parsed: unknown, at: string): string[] {
   if (Array.isArray(input)) {
     return Array.isArray(parsed)
@@ -256,11 +247,6 @@ function strippedKeys(input: unknown, parsed: unknown, at: string): string[] {
   );
 }
 
-/**
- * Providers a manifest offers only on non-chat surfaces, with those surfaces. Auth
- * choices default to text inference; a provider whose every choice names other scopes
- * (image or music generation) serves no chat route.
- */
 function nonChatProviders(manifest: ModelCatalogManifestInput["manifest"]): Map<string, string[]> {
   const scopes = new Map<string, Set<string>>();
   for (const choice of manifest.providerAuthChoices ?? []) {
@@ -301,7 +287,6 @@ export async function assembleModelCatalogBundle(options: {
       if (Object.hasOwn(providers, providerId)) {
         throw new Error(`provider ${providerId} is declared by more than one plugin manifest`);
       }
-      // Every released and current reader treats a row without `inference` as chat.
       const surfaces = nonChat.get(providerId);
       const chatRow =
         surfaces && isRecord(provider) && Array.isArray(provider.models)
@@ -317,10 +302,6 @@ export async function assembleModelCatalogBundle(options: {
         );
       }
       if (isRecord(provider)) {
-        // Credential ownership belongs to the installed manifest, never a downloaded catalog.
-        // Manifests shipped since 2026.9.7 may still carry the retired authoring field.
-        // Families stay installed-manifest facts too; hosts keep the bundled row's family.
-        // Routed per-vendor utility defaults are resolved only from installed manifests.
         const {
           authScope: _authScope,
           recommendedModels: _retired,
@@ -346,7 +327,6 @@ export async function assembleModelCatalogBundle(options: {
     }
   }
 
-  // Runtime-discovered providers can intentionally have no static catalog rows.
   for (const [providerId, provider] of Object.entries(providers)) {
     if (isRecord(provider) && Array.isArray(provider.models) && provider.models.length === 0) {
       delete providers[providerId];
@@ -362,8 +342,6 @@ export async function assembleModelCatalogBundle(options: {
   const validateBundle: BundleValidator =
     options.validateBundle ?? (await loadClientBundleValidator());
   const validated = validateBundle(bundle);
-  // The assembly is canonical source data, not a wire projection. Preserve validated
-  // task declarations so the v1/v2 projections can drop rows that are not chat models.
   for (const [id, provider] of Object.entries(validated.providers)) {
     const source = providers[id];
     if (!isRecord(source) || !Array.isArray(source.models)) {
@@ -384,8 +362,6 @@ export async function assembleModelCatalogBundle(options: {
     }
   }
   assertModelCatalogCompleteness(validated);
-  // Validate raw authoring first. Published values share the runtime projection,
-  // but only the admitted runtime producer can attach profile ownership.
   const defaults: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
   if (defaults.length === 0) {
     return validated;
@@ -395,7 +371,6 @@ export async function assembleModelCatalogBundle(options: {
       const provider = validated.providers[providerId];
       if (provider) {
         provider.models = provider.models.map((model) => {
-          // Match the runtime producer's first association for the same target.
           const source = defaults.find(
             (entry) =>
               entry.pluginId === manifest.id &&
@@ -413,10 +388,6 @@ export async function assembleModelCatalogBundle(options: {
   return validated;
 }
 
-/**
- * Readers drop inference fields they do not know, so a typo here would publish as a
- * missing capability. Like row, provider and pricing fields, unknown keys fail publish.
- */
 function parseInferenceDeclaration(provider: string, modelId: string, inference: unknown) {
   const parsed = ModelInferenceCapabilitiesSchema.parse(inference);
   const unknown = strippedKeys(inference, parsed, "inference");
@@ -577,7 +548,6 @@ function buildPricingCandidates(
   if (seen.has(ref) || !policy) {
     return [];
   }
-  // models.dev prices are pre-keyed by OpenClaw provider; `provider` only picks the entry.
   const namespace = source.id === "modelsDev" ? providerId : (policy.provider ?? providerId);
   const candidates = modelIdVariants(modelId, policy.modelIdTransforms).map(
     (id) => `${namespace}/${id}`,
@@ -612,7 +582,6 @@ function readPricingPolicies(manifests: ModelCatalogManifestInput[]): PricingPol
   return policies;
 }
 
-/** Maps each OpenClaw provider to the models.dev entry that bills it. */
 function readModelsDevPricingProviders(
   manifests: ModelCatalogManifestInput[],
   policies: PricingPolicies,
@@ -620,13 +589,10 @@ function readModelsDevPricingProviders(
   const providers = new Map<string, string>();
   for (const { manifest } of manifests) {
     const ownedProviders = new Set((manifest.providers ?? []).map(normalizeModelCatalogProviderId));
-    // The metadata mapping names the same billing entry unless pricing policy overrides it.
     const mapped = normalizeModelCatalog(manifest.modelCatalog, { ownedProviders })?.modelsDev;
     for (const providerId of ownedProviders) {
       const policy = policies.get(providerId)?.modelsDev;
       const named = (policy && policy.provider) || mapped?.[providerId];
-      // A pass-through gateway has its own price list only when its manifest names one;
-      // otherwise it bills the vendor's rate (Cloudflare Unified Billing, for example).
       if (named || !(policy && policy.passthroughProviderModel)) {
         providers.set(providerId, named || providerId);
       }
@@ -677,8 +643,6 @@ async function readJsonResponse(response: Response, source: string, maxBytes: nu
 }
 
 function createModelCatalogSourceLoader(fetchImpl: typeof fetch = fetch): ModelCatalogSourceLoader {
-  // Metadata and pricing consume the same response within one publication. A failed
-  // metadata request must not be retried as pricing and publish a smaller catalog.
   const sources = new Map<string, Promise<unknown>>();
   return (url, label) => {
     let source = sources.get(url);
@@ -716,7 +680,6 @@ function isModelsDevModel(value: unknown, modelId: string): value is ModelsDevMo
   );
 }
 
-// Metadata only: cost stays with the provider pricing policy in enrichModelCatalogPricing.
 function translateModelsDevModel(model: ModelsDevModel): ModelCatalogModel {
   const contextWindow = parseStrictFiniteNumber(model.limit.context);
   const maxTokens = parseStrictFiniteNumber(model.limit.output);
@@ -757,8 +720,6 @@ export async function hydrateModelCatalogFromModelsDev(options: {
     const ownedProviders = new Set((manifest.providers ?? []).map(normalizeModelCatalogProviderId));
     const catalog = normalizeModelCatalog(manifest.modelCatalog, { ownedProviders });
     for (const [provider, source] of Object.entries(catalog?.modelsDev ?? {})) {
-      // A runtime-discovered provider declares no static rows, which normalization
-      // drops; its raw declaration still supplies the transport for models.dev rows.
       const declared =
         catalog?.providers?.[provider] ?? manifest.modelCatalog?.providers?.[provider];
       if (!isRecord(declared)) {
@@ -772,8 +733,6 @@ export async function hydrateModelCatalogFromModelsDev(options: {
       options.bundle.providers[provider] ??= { ...hostedProvider, models: [] };
       mappings.set(provider, source);
     }
-    // Endpoint-specific rules remain runtime-owned. Another plugin cannot veto
-    // an owner's imports through an unowned shared-catalog suppression.
     for (const { provider, model, when } of catalog?.suppressions ?? []) {
       if (ownedProviders.has(provider) && when === undefined) {
         suppressions.add(`${provider}/${model.toLowerCase()}`);
@@ -799,8 +758,6 @@ export async function hydrateModelCatalogFromModelsDev(options: {
       upstreamProvider.id !== upstreamProviderId ||
       !isRecord(upstreamProvider.models)
     ) {
-      // One renamed or broken upstream provider must not freeze every other
-      // provider's catalog updates. Its manifest rows still publish as authored.
       process.stderr.write(
         `[${SCRIPT_LABEL}] warning: models.dev catalog missing or malformed for provider ${upstreamProviderId}; publishing ${providerId} without models.dev hydration\n`,
       );
@@ -816,8 +773,6 @@ export async function hydrateModelCatalogFromModelsDev(options: {
     let filled = 0;
     let skipped = 0;
     const additions = Object.entries(upstreamProvider.models).flatMap(([modelId, rawModel]) => {
-      // Agents need tool calling; models.dev rows without it are embeddings, image, guard, and
-      // safety models that would only clutter the picker.
       if (
         !isModelsDevModel(rawModel, modelId) ||
         rawModel.tool_call !== true ||
@@ -852,10 +807,6 @@ export async function hydrateModelCatalogFromModelsDev(options: {
   return result;
 }
 
-/**
- * Providers whose public, keyless /models lists the ids requests send. Novita's list mixes
- * the case of some ids, so only a case-insensitive miss means it no longer serves the row.
- */
 const PROVIDER_MODEL_INVENTORIES: Readonly<
   Record<string, { url: string; caseInsensitive?: true }>
 > = {
@@ -871,7 +822,6 @@ const PROVIDER_MODEL_INVENTORIES: Readonly<
   "vercel-ai-gateway": { url: "https://ai-gateway.vercel.sh/v1/models" },
 };
 
-/** Marks published rows a provider's live inventory no longer lists as deprecated. */
 export async function retireUnservedModels(options: {
   bundle: PublishedModelCatalogBundle;
   fetchImpl?: typeof fetch;
@@ -897,7 +847,6 @@ export async function retireUnservedModels(options: {
     const ids = rows.flatMap((row) =>
       isRecord(row) && typeof row.id === "string" && row.id ? [row.id] : [],
     );
-    // An empty or partial inventory is an outage, not proof every model was retired.
     if (ids.length === 0 || ids.length !== rows.length) {
       process.stderr.write(
         `[${SCRIPT_LABEL}] warning: ${providerId} model inventory is empty or malformed; publishing ${providerId} without inventory retirement\n`,
@@ -924,15 +873,10 @@ export async function retireUnservedModels(options: {
   return result;
 }
 
-/** Providers that publish their own featured list; its picks lead their recommendations. */
 const PROVIDER_FEATURED_MODELS: Readonly<Record<string, string>> = {
   nvidia: "https://assets.ngc.nvidia.com/products/api-catalog/featured-models.json",
 };
 
-/**
- * Matches each provider's featured list to its served rows, in feed order. An unavailable
- * or malformed feed leaves that provider on the global list alone.
- */
 export async function resolveProviderFeaturedModels(options: {
   bundle: PublishedModelCatalogBundle;
   fetchImpl?: typeof fetch;
@@ -1079,9 +1023,6 @@ async function parsePricingCatalog(
       }
     }
   } else if (source.id === "modelsDev") {
-    // Each OpenClaw provider reads the models.dev entry that bills it, keyed in its own
-    // namespace for its catalog rows. Vendors are also keyed under their models.dev slug
-    // (`moonshotai/…`), the `vendor/model` ID that gateways pass through.
     const gateways = readPassthroughProviders(policies);
     let conditions: unknown;
     for (const [providerId, upstreamId] of modelsDevProviders) {
@@ -1126,8 +1067,6 @@ async function parsePricingCatalog(
       }
     }
   } else if (source.id === "openRouter") {
-    // OpenRouter's feed is OpenRouter's billing, promotions included. Its IDs look like
-    // vendor keys (`openai/gpt-…`), so namespace them to price only OpenRouter routes.
     for (const row of Array.isArray(body.data) ? body.data : []) {
       if (!isRecord(row)) {
         continue;
@@ -1179,7 +1118,6 @@ async function fetchPricingSources(
       }
     }),
   );
-  // Join all fetches before the final failure marker, and never re-stamp stale owner prices.
   const failure = loaded.find((entry) => "error" in entry && entry.source.authoritative);
   if (failure && "error" in failure) {
     throw failure.error;
@@ -1202,12 +1140,10 @@ function selectProviderPricingSources(
   policies: PricingPolicies,
 ): LoadedPricingSource[] {
   const eligible = sources.filter((source) => sourcePolicy(policies, providerId, source));
-  // A native feed owns unavailable prices too; other vendors cannot fill its gaps.
   const native = eligible.find((source) => source.authoritative);
   return native ? [native] : eligible;
 }
 
-/** Providers that charge a vendor's price for `vendor/model` IDs, such as gateways. */
 function readPassthroughProviders(policies: PricingPolicies): Set<string> {
   return new Set(
     [...policies].flatMap(([id, policy]) =>
@@ -1236,7 +1172,6 @@ function materializePolicyRuntimePricing(
       }
     }
     const providerSources = selectProviderPricingSources(providerId, sources, policies);
-    // A provider's own price from any source beats the vendor price it passes through.
     for (const passthrough of [false, true]) {
       for (const source of providerSources) {
         const policy = sourcePolicy(policies, providerId, source);
@@ -1264,7 +1199,6 @@ function materializePolicyRuntimePricing(
           for (const runtimeKey of runtimeKeys) {
             if (!metadataOwnedKeys.has(runtimeKey) && !hosted.has(runtimeKey)) {
               hosted.set(runtimeKey, pricing);
-              // V2 resolves passthrough keys from the upstream table at lookup time.
               if (!passthrough) {
                 providerPrices?.set(runtimeKey, { source: source.id, pricing });
               }
@@ -1304,8 +1238,6 @@ export async function enrichModelCatalogPricing(options: {
           pricing: candidates.map((key) => source.catalog.get(key)).find(Boolean),
         };
       });
-      // Flat third-party estimates cannot replace a declared context-price schedule.
-      // Native feeds remain authoritative, including removal of old tiers or prices.
       const chosen = matches.find(
         ({ source, pricing }) =>
           source.authoritative ||
@@ -1318,14 +1250,12 @@ export async function enrichModelCatalogPricing(options: {
         options.pricingSelections?.set(model, { status: "known", source: chosen.source.id });
         enriched += 1;
       } else if (chosen) {
-        // Keep the metadata row: removing it would revive the bundled seed's stale price.
         delete model.cost;
         options.pricingSelections?.set(model, { status: "unavailable", source: chosen.source.id });
         process.stderr.write(
           `[${SCRIPT_LABEL}] warning: ${chosen.source.label} pricing unavailable for ${providerId}/${model.id}; preserving metadata without cost\n`,
         );
       }
-      // Native zero prices keep standalone entries as evidence of free, not unknown, usage.
       if ((model.cost && hasKnownPricing(model.cost)) || (chosen && !chosen.pricing)) {
         const key = `${providerId}/${model.id}`;
         coveredKeys.add(key);
@@ -1342,15 +1272,12 @@ export async function enrichModelCatalogPricing(options: {
   const gateways = readPassthroughProviders(policies);
   const hosted: PricingCatalog = new Map();
   for (const source of sources) {
-    // Opted-in feeds only enter the owner's mapped namespace, never the global fallback map.
     if (!source.authoritative) {
       for (const [key, pricing] of source.catalog) {
         const existing = hosted.get(key);
         if (!existing || !hasKnownPricing(existing)) {
           hosted.set(key, pricing);
         }
-        // Unpruned: gateways pass through to catalogued vendor models too. A gateway's own
-        // keys are its billing, served from providerPricing rather than as vendor prices.
         const slash = key.indexOf("/");
         if (
           options.standalonePricing &&
@@ -1380,7 +1307,6 @@ export async function enrichModelCatalogPricing(options: {
   }
   for (const key of coveredKeys) {
     hosted.delete(key);
-    // Catalog rows own these keys; direct lookups must not revive an unknown row's price.
     const upstream = options.standalonePricing?.upstream.get(key);
     if (upstream) {
       upstream.passthroughOnly = true;
@@ -1402,7 +1328,6 @@ export async function enrichModelCatalogPricing(options: {
   return { modelsEnriched: enriched, pricingEntries: hosted.size };
 }
 
-// Released chat-only formats cannot admit native tasks or video-only inputs.
 function projectReleasedModelInputs(bundle: PublishedModelCatalogBundle): void {
   for (const [id, provider] of Object.entries(bundle.providers)) {
     const omitted = new Set<string>();
@@ -1472,7 +1397,6 @@ function serializeStandalonePricing(prices: Map<string, SourcedPricing> | undefi
   );
 }
 
-/** Reads the curated global list; publication fails on any entry that is not canonical. */
 function readRecommendedModels(rootDir: string): string[] {
   const ids: unknown = JSON.parse(
     fs.readFileSync(path.join(rootDir, RECOMMENDED_MODELS_FILE), "utf8"),
@@ -1497,14 +1421,9 @@ function readRecommendedModels(rootDir: string): string[] {
   return ids;
 }
 
-/**
- * Maps canonical keys to a provider's served row ids. Deprecated, disabled and replaced
- * rows are not served.
- */
 function servedModelIdsByKey(
   models: readonly Pick<ModelCatalogModel, "id" | "name" | "status" | "replacedBy">[],
 ): Map<string, string> {
-  // The shortest id is the base alias, ahead of dated, tagged, or -fast variants.
   const idByKey = new Map<string, string>();
   for (const { id, name, status, replacedBy } of models) {
     if (replacedBy || status === "deprecated" || status === "disabled") {
@@ -1519,11 +1438,6 @@ function servedModelIdsByKey(
   return idByKey;
 }
 
-/**
- * Projects the global list onto one provider's served model rows, in list order. A
- * listed model is hidden when the provider also serves a newer listed member of its
- * family.
- */
 export function projectRecommendedModels(
   recommendedModels: readonly string[],
   models: readonly Pick<ModelCatalogModel, "id" | "name" | "status" | "replacedBy">[],
@@ -1544,10 +1458,6 @@ export function projectRecommendedModels(
     .map(({ id }) => id);
 }
 
-/**
- * A provider's featured models lead its recommendations as listed, so the global family
- * rule never hides a provider pick; the global projection follows without repeats.
- */
 export async function assembleVersionedModelCatalogBundle(
   bundle: PublishedModelCatalogBundle,
   pricingSelections: WeakMap<ModelCatalogModel, PricingSelection>,
@@ -1620,7 +1530,6 @@ export async function assembleVersionedModelCatalogBundle(
     }
   }
   const validateBundle = await loadClientBundleValidator(version);
-  // schemaVersion gates admission; never copy v1's older client floor onto newer wires.
   const upstreamPricing = serializeStandalonePricing(standalonePricing?.upstream);
   const providerPricing = serializeStandalonePricing(standalonePricing?.provider);
   return validateBundle({
@@ -1668,10 +1577,6 @@ function catalogProviders(bundle: unknown): string[] {
   return isRecord(providers) ? Object.keys(providers) : [];
 }
 
-/**
- * Refuses a feed that lost more than MAX_SHRINK_RATIO of its rows, or any provider,
- * against its last published file: an upstream outage must not publish as removals.
- */
 function checkCatalogShrink(params: {
   feed: "v1" | "v2" | "v3";
   next: unknown;
@@ -1736,7 +1641,6 @@ export async function runPublishModelCatalog(
   const recommendedModels = readRecommendedModels(rootDir);
   let bundle = await assembleModelCatalogBundle({ manifests, generatedAt, sourceCommit });
   const pricingSelections = new WeakMap<ModelCatalogModel, PricingSelection>();
-  // Capture seed ownership before hydration/enrichment can replace its cost.
   for (const provider of Object.values(bundle.providers)) {
     for (const model of provider.models) {
       if (model.cost && hasKnownPricing(model.cost)) {
@@ -1764,8 +1668,6 @@ export async function runPublishModelCatalog(
         standalonePricing,
       })
     : { modelsEnriched: 0, pricingEntries: 0 };
-  // Capture task metadata before the released-wire projection mutates the rows.
-  // Keep model identity here: pricing selections are keyed by the enriched objects.
   const bundleV3 = args.outV3
     ? await assembleVersionedModelCatalogBundle(
         bundle,
@@ -1777,10 +1679,7 @@ export async function runPublishModelCatalog(
       )
     : undefined;
   projectReleasedModelInputs(bundle);
-  // Validate after all enrichment so metadata-only and dry-run output obey the
-  // same client contract as priced catalogs.
   const validateBundle = await loadClientBundleValidator();
-  // Project while selection facts still refer to the assembled model objects.
   const bundleV2 = args.outV2
     ? await assembleVersionedModelCatalogBundle(
         bundle,
@@ -1809,8 +1708,6 @@ export async function runPublishModelCatalog(
       );
     }
   }
-  // Released clients reject an oversized v1, so it is never written. With
-  // --skip-oversized-v1 the newer wires still publish and the served v1 stays as it was.
   const skipV1 =
     bundleBytes > CLIENT_BUNDLE_LIMIT_BYTES &&
     args.skipOversizedV1 &&
@@ -1899,9 +1796,6 @@ export async function runPublishModelCatalog(
       ? [{ file: path.resolve(rootDir, args.outV3), content: serializedV3 }]
       : []),
   ];
-  // The v1-only run keeps its direct writer. Versioned outputs, including a
-  // lone v2/v3 left by --skip-oversized-v1, replace the previous file through the
-  // temp-file publisher so an interrupted write never destroys it.
   if (outputs.length > 1 || skipV1) {
     await publishModelCatalogPair(outputs, (message) =>
       process.stderr.write(`[${SCRIPT_LABEL}] warning: ${message}\n`),

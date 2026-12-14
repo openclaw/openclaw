@@ -14,7 +14,6 @@ async function planDreamingCronRepair(
   inventory: PluginDoctorCronInventory,
   config: OpenClawConfig,
 ) {
-  // Doctor contract enumeration stays dependency-light; only inspection loads the host constants.
   const constants = await import("openclaw/plugin-sdk/memory-core-host-status");
   const { resolveMemoryDreamingPluginConfig } =
     await import("openclaw/plugin-sdk/memory-core-host-runtime-core");
@@ -138,7 +137,6 @@ export const dreamingCronMigration: PluginDoctorStateMigration = {
   label: "memory-core dreaming cron ownership",
   doctorOnly: true,
   phase: "after-session-repair",
-  // The host owns the shared SQLite database and captures it before exact-row repair.
   collectBackupResources: () => [],
   async detectLegacyState({ context, config }) {
     if (!context.inspectCronJobs) {
@@ -148,8 +146,6 @@ export const dreamingCronMigration: PluginDoctorStateMigration = {
     try {
       inventory = await context.inspectCronJobs();
     } catch (error) {
-      // Optional ownership metadata must not prevent the core update or Gateway recovery.
-      // Keep a plan so the host cannot certify this plugin's outstanding work as completed.
       return { preview: [deferredCronInspection(error)] };
     }
     const plan = await planDreamingCronRepair(inventory, config);

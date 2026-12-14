@@ -58,7 +58,6 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
         height: 225,
         signal: request.signal,
       }).then((blob) => {
-        // Hiding, parking, or disposal aborts this request through release().
         if (request.signal.aborted) {
           return;
         }

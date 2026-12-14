@@ -59,7 +59,6 @@ for (const browserType of [chromium, firefox]) {
               );
             const boxes = await page.evaluate(() => {
               const thread = document.querySelector<HTMLElement>(".chat-thread")!;
-              // Match the layout owner committing the slot size without changing CSS padding.
               thread.style.width = `${thread.parentElement!.getBoundingClientRect().width}px`;
               thread.style.height = `${thread.parentElement!.getBoundingClientRect().height}px`;
               thread.scrollTop = 1e8;

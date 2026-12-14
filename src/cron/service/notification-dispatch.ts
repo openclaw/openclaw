@@ -39,13 +39,7 @@ export async function dispatchCronNotification(
         );
   }
   if (notification.kind === "auto-disabled") {
-    await enqueueCronNotification(
-      state,
-      notification.job,
-      notification.text,
-      notification.kind,
-      routing,
-    );
+    await enqueueCronNotification(state, notification, routing);
   } else {
     await transportFailureAlert(state, notification, routing);
   }
@@ -178,14 +172,7 @@ async function transportFailureAlert(
     if (params.plainOnly) {
       return;
     }
-    await enqueueCronNotification(
-      state,
-      params.job,
-      params.payload.text ?? "",
-      "failure-alert",
-      routing,
-      { failureAlertRoute: params.route },
-    );
+    await enqueueCronNotification(state, params, routing);
     return;
   }
   void state.deps
@@ -209,7 +196,6 @@ async function transportFailureAlert(
           outcome,
         );
         if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
-          // Only explicitly private routes can carry the detailed transport error.
           const note = formatCronFailureAlertDeliveryNote(
             "Failure alert delivery",
             params.route.target === "owner" || params.route.directPolicy === "block"
@@ -218,14 +204,15 @@ async function transportFailureAlert(
           );
           await enqueueCronNotification(
             state,
-            params.job,
-            [params.payload.text, note].filter(Boolean).join("\n"),
-            "failure-alert",
-            routing,
             {
-              failureAlertRoute: params.route,
-              failedTransport: true,
+              ...params,
+              payload: {
+                ...params.payload,
+                text: [params.payload.text, note].filter(Boolean).join("\n"),
+              },
             },
+            routing,
+            { failedTransport: true },
           );
         }
       },

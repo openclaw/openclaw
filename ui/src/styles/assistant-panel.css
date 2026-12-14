@@ -29,10 +29,6 @@ openclaw-assistant-panel {
   left: var(--shell-nav-width, 0);
 }
 
-/* Linux and Windows desktop shells draw caption buttons over the window's
-   top-right corner; start below that strip so the header keeps its full width.
-   The shell publishes a zero controls width on macOS and in fullscreen, plain
-   browsers publish neither variable, and a mobile topbar already clears it. */
 .assistant-panel--right {
   top: max(
     var(--shell-topbar-height, 0px),

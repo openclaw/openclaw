@@ -26,7 +26,6 @@ registerEnglishCatalog(registerChatComposerEnglish);
 
 registerEnglishCatalog(registerChatMediaEnglish);
 
-/** The workspace owns identity and original downloads; this view operates on displayed pixels. */
 export function SidebarImage(props: {
   content: Extract<SidebarContent, { kind: "image" }>;
   controls: FileViewControls;
@@ -42,8 +41,6 @@ export function SidebarImage(props: {
   onSettled(() => () => {
     disposed = true;
   });
-  // Pinning a preview can re-derive its presentation object without changing
-  // the file or pixels. Async feedback follows that identity, not the wrapper.
   const isCurrentImage = (content: typeof props.content) =>
     !disposed &&
     props.content.src === content.src &&
@@ -93,8 +90,6 @@ export function SidebarImage(props: {
     props.controls.onSelectContent?.();
     setImageError(false);
     try {
-      // SVG URLs remain blocked by the native lightbox. Rasterize the displayed
-      // image instead of weakening that policy or opening active SVG documents.
       const src =
         content.mimeType === "image/svg+xml"
           ? await readBlobAsDataUrl(
@@ -306,10 +301,8 @@ export function SidebarFileFallback(props: {
   );
 }
 
-/** Desktop presentation adapter; the file owner retains editing and mobile source behavior. */
 export function SidebarSvgFile(props: {
   content: FileSidebarContent;
-  /** The editor owner publishes this buffer even when it retains the file object. */
   source: string;
   controls: FileViewControls;
   onOpenImage?: (item: ImageLightboxItem) => void;

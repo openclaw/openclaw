@@ -111,7 +111,6 @@ it("resolves repeated Web Push profile references once per mutation and rereads 
   insertProfile.run("other", null);
   insertProfile.run("alias", "person");
   const cases = [
-    // original, current, bound, reads, profileId, bindingCurrent
     ["alias", "alias", "alias", 2, "person", true],
     ["alias", "person", "person", 3, "person", true],
     ["person", "alias", "person", 3, "person", true],

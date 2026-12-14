@@ -1,9 +1,3 @@
-// Owner microbenchmark: configurable recipients/rows, one watch change per publication.
-// Acceptance: five A/B pairs plus A/A, lower allocation/publication, no >20% CPU regression,
-// identical wire digests; owner measurements exclude transport and do not claim Gateway latency.
-// Run on each revision: node --import ./scripts/tsx.mjs scripts/perf/presence-delivery-measure.ts
-// Append --allocations for a separate allocation pass; timing in that pass is diagnostic only.
-// --owner <saved-presence-delivery.ts> compares an exact saved owner with the same fixture.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -69,7 +63,6 @@ const digest = createHash("sha256");
 async function run(publications: number) {
   for (let iteration = 0; iteration < publications; iteration++) {
     version++;
-    // Presence projection creates a new roster while retaining immutable metadata.
     const view = source.map((row, index) => ({
       ...row,
       ts: 1_700_000_000_000,

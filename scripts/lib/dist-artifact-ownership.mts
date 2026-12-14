@@ -15,7 +15,6 @@ import {
 } from "./managed-child-process.mts";
 export { withDistArtifactOwnership, resolveDistArtifactLockPath } from "./dist-artifact-lock.mts";
 
-/** Source launcher for a joined, separately sized Node child that reuses the lock owner. */
 export function distArtifactEntryArgs(
   script: string,
   args: string[] = [],
@@ -29,7 +28,6 @@ export function distArtifactEntryArgs(
   ];
 }
 
-/** Bind an invocation artifact claim to the managed owner verified join. */
 export async function runDistArtifactChild(
   rootDir: string,
   script: string,
@@ -41,8 +39,6 @@ export async function runDistArtifactChild(
   return withDistArtifactOwnership(
     rootDir,
     async () => {
-      // Keep the existing child-owned claim on Windows: the portable fallback has
-      // no strict tree proof with which to retire a parent-owned claim.
       if (process.platform === "win32") {
         return runManagedCommand({
           bin: process.execPath,
@@ -84,7 +80,6 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const entryArgs = process.argv.slice(2);
   const parentClaim = entryArgs[0] === "--parent-claim" ? entryArgs.splice(0, 2)[1] : undefined;
   const [script, ...args] = entryArgs;
-  // Complete this module's evaluation before importing commands that import it back.
   void runOwnedDistArtifactEntry(script!, args, parentClaim).catch((error: unknown) => {
     console.error(error);
     process.exitCode = 1;

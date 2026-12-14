@@ -86,8 +86,6 @@ export function startDiffReadTiming(
   return {
     ...timing,
     [Symbol.dispose]() {
-      // Only completed local cache reads have a cache outcome. Remote and failed reads
-      // retain the normal RPC diagnostics instead of masquerading as cache misses.
       if (!this.outcome) {
         return;
       }
@@ -103,9 +101,7 @@ export function startDiffReadTiming(
             ...(this.missReason ? { missReason: this.missReason } : {}),
           },
         });
-      } catch {
-        // Telemetry cannot replace the response or original error.
-      }
+      } catch {}
     },
   };
 }
