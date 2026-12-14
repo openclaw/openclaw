@@ -357,7 +357,6 @@ it("does not revoke a successful repair start during post-effect authority check
 it("does not start when native preparation retires the pending repair stop", async () => {
   const original = seed(true);
   vi.mocked(service.start).mockImplementation(async (args) => {
-    // Native preparation awaits before its final dispatch callback.
     await Promise.resolve();
     const active = listUpdateRuns().find(({ status }) => status === "running")!;
     expect(active.runId).not.toBe(original);
@@ -770,7 +769,6 @@ it.each(["thrown", "stopped"])(
       );
     }
     await repair();
-    // Repair maintenance finished; the unverified Gateway is reported as its next step.
     expect(listUpdateRuns()[0]?.status).toBe("succeeded");
     vi.mocked(service.readRuntime).mockResolvedValue({ status: "stopped" });
     await repair();
@@ -854,7 +852,6 @@ it.each([
       );
     }
     await repair();
-    // Repair maintenance finished; the unverified Gateway is reported as its next step.
     expect(listUpdateRuns()[0]?.status).toBe("succeeded");
     if (status === "running") {
       vi.mocked(service.readRuntime).mockResolvedValue({ status: "running", pid: 4242 });

@@ -49,7 +49,6 @@ import type {
   UpdateFinalizationPhase,
 } from "./update-finalization-lifecycle.js";
 
-// Admission errors are not service outcomes, including ordinary filesystem/worker failures.
 class RepairRecoveryAdmissionError extends Error {}
 
 function stoppedGatewayGuidance(reason: string, env: NodeJS.ProcessEnv): string {
@@ -210,7 +209,6 @@ export async function restoreRepairGateway(params: {
     };
     const expectedVersion = await readPackageVersion(params.root);
     const expectedBuildId = await readBuiltGatewayBuildId(params.root);
-    // Capture the selected binding; native preparation verifies it again before mutation.
     const state = await readGatewayServiceStateForUpdate(service, env, params.timeoutMs);
     assertDoctorServiceSelection(env, state.env);
     const verdict = await inspectManagedGatewayServiceBeforeUpdate({ root: params.root, state });
@@ -316,8 +314,6 @@ export async function restoreRepairGateway(params: {
     if (error instanceof GatewayServiceUpdateOwnershipError) {
       return { restart: false, warning: stoppedGatewayGuidance(error.message, env) };
     }
-    // Repair maintenance already finished; a Gateway that will not come back is
-    // its next step, not a failed repair. Startup evidence stays recorded.
     return {
       restart: false,
       warning: `Gateway recovery after update repair was not verified: ${formatErrorMessage(error)}. After resolving the failure, start it with \`${formatCliCommand("openclaw gateway start", env)}\`, then check \`${formatCliCommand("openclaw gateway status --deep", env)}\`.`,
