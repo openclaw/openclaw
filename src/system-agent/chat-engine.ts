@@ -66,6 +66,7 @@ import {
 import {
   hashSystemAgentOperation,
   classifySystemAgentApprovalText,
+  isSystemAgentStandaloneDecline,
   resolveOperatorApprovalDecision,
   resolvePendingOperatorProposal,
   SYSTEM_AGENT_APPROVAL_APPLICATION_UNCONFIRMED_TEXT,
@@ -276,9 +277,6 @@ export class SystemAgentChatEngine {
   }
 
   private decorateReply(reply: SystemAgentChatReply): SystemAgentChatReply {
-    // Every ordinary follow-up, including typed reads, keeps the current host
-    // question actionable. Completed actions and wizard/handoff replies keep
-    // their own presentation; existing questions are already host-owned.
     const pending =
       !this.options.operatorApprovalOnly &&
       !this.wizard.active &&
@@ -445,10 +443,12 @@ export class SystemAgentChatEngine {
     if (intent === "decline") {
       this.clearPendingProposals();
       this.proposalResolution = "declined";
-      return {
-        text: "Skipped. No barnacles on config today.",
-        action: "none",
-      };
+      if (isSystemAgentStandaloneDecline(text)) {
+        return {
+          text: "Skipped. No barnacles on config today.",
+          action: "none",
+        };
+      }
     }
     return await this.resolveAssistantTurn(
       text,
@@ -548,8 +548,6 @@ export class SystemAgentChatEngine {
     await this.requireVerifiedInference();
     const reply = await applyTurnDirective({
       loopReply,
-      approvalPending:
-        !this.options.operatorApprovalOnly && this.getPendingOperatorProposal() !== null,
       runOperation: (operation) => this.runOperation(operation),
       applyApproved: (operation) => this.applyApprovedPersistentOperation(operation),
     });

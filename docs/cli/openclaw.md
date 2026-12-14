@@ -238,7 +238,7 @@ Plugin uninstall refuses a
 plugin that backs the active inference route; exit OpenClaw and run
 `openclaw plugins uninstall <id>` from a terminal.
 
-The host resolves approval and decline phrases from a fixed list, such as "yes", "sure", "go ahead", "no", and "not now". Other replies can ask questions or propose a replacement, but no model completion can authorize a write. While a proposal remains pending, OpenClaw shows its current host-owned description and Yes/No question again.
+The host resolves approval and decline phrases from a fixed list, such as "yes", "sure", "go ahead", "no", and "not now". A reply such as "No, use Europe/Rome instead" declines the pending change and continues with the new request. Other replies can ask questions or propose a replacement, but no model completion can authorize a write. While a proposal remains pending, OpenClaw shows its current host-owned description and Yes/No question again.
 
 ### Change history
 

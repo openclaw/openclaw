@@ -60,7 +60,7 @@ it("renders complete operation questions outside message Markdown and sends ordi
     isOther: true,
   };
   const { store, request, surface } = mountSurface(
-    "<details><summary>Model explanation</summary>Hidden model text",
+    `<details><summary>Model explanation</summary>Hidden model text\n\n${text}`,
     false,
     question,
   );
@@ -71,6 +71,10 @@ it("renders complete operation questions outside message Markdown and sends ordi
   const card = surface.querySelector(".custodian__option-card");
   expect(card?.closest("details")).toBeNull();
   expect(card?.querySelector("details")).toBeNull();
+  expect(surface.querySelector("details")).toBeNull();
+  expect(surface.textContent).toContain("<details><summary>Model explanation</summary>");
+  expect(surface.textContent).toContain(text);
+  expect(surface.textContent).not.toContain("messages\\.responsePrefix");
   surface.querySelector<HTMLButtonElement>('[data-option-value="No"]')?.click();
   await waitForSolid(() =>
     expect(request).toHaveBeenLastCalledWith(

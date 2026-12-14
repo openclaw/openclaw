@@ -10,7 +10,6 @@ import type { PreparedModelRuntimePluginGeneration } from "../agents/prepared-mo
 import * as simpleCompletion from "../agents/simple-completion-runtime.js";
 import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
 import { buildSystemAgentRejoinResult } from "../gateway/server-methods/system-agent-chat-turn.js";
-import { escapeMarkdownText } from "../shared/text/escape-markdown.js";
 import type { SystemAgentSession } from "./agent-turn.js";
 import {
   mocks,
@@ -118,7 +117,7 @@ it.each([
   const staged = await engine.handle("create a session goal: ship the release notes");
   const followUp = await engine.handle("what does setup do?");
 
-  expect(staged.text).toBe(`${escapeMarkdownText(modelText)}\n\n${escapeMarkdownText(question)}`);
+  expect(staged.text).toBe(`${modelText}\n\n${question}`);
   expect(staged.question).toMatchObject({
     question,
     options: [
@@ -131,36 +130,90 @@ it.each([
   expect(followUp.question).toEqual(staged.question);
 });
 
-it.each(["no", "skip"])("consumes a model-staged proposal at the host for %s", async (decision) => {
-  const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
-  const runConfigSet = operationMocks.runConfigSet.mockResolvedValue(undefined);
-  const infer = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
-    if (!params.systemAgentTool) {
-      throw new Error("system agent tool missing");
-    }
-    await createSystemAgentTool(params.systemAgentTool).execute("proposal", {
-      action: "config_set",
-      path: "agents.defaults.userTimezone",
-      value: "Europe/Vienna",
+it.each(["no", "skip", "no thanks", "Skip for now"])(
+  "consumes a model-staged proposal at the host for %s",
+  async (decision) => {
+    const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+    const runConfigSet = operationMocks.runConfigSet.mockResolvedValue(undefined);
+    const infer = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
+      if (!params.systemAgentTool) {
+        throw new Error("system agent tool missing");
+      }
+      await createSystemAgentTool(params.systemAgentTool).execute("proposal", {
+        action: "config_set",
+        path: "agents.defaults.userTimezone",
+        value: "Europe/Vienna",
+      });
+      return { meta: { durationMs: 1, finalAssistantVisibleText: "Use Vienna." } };
     });
-    return { meta: { durationMs: 1, finalAssistantVisibleText: "Use Vienna." } };
-  });
-  const engine = await verifiedEngine(config, { runAgentTurn: runSystemAgentTurn });
-  const staged = await engine.handle("use Vienna for my timezone");
-  expect(staged.question?.question).toContain("Europe/Vienna");
-  expect(infer).toHaveBeenCalledTimes(1);
+    const engine = await verifiedEngine(config, { runAgentTurn: runSystemAgentTurn });
+    const staged = await engine.handle("use Vienna for my timezone");
+    expect(staged.question?.question).toContain("Europe/Vienna");
+    expect(infer).toHaveBeenCalledTimes(1);
 
-  const declined = await engine.handle(decision);
+    const declined = await engine.handle(decision);
 
-  expect(declined).toMatchObject({
-    text: "Skipped. No barnacles on config today.",
-    action: "none",
-  });
-  expect(declined.question).toBeUndefined();
-  expect(engine.getPendingOperatorProposal()).toBeNull();
-  expect(infer).toHaveBeenCalledTimes(1);
-  expect(runConfigSet).not.toHaveBeenCalled();
-});
+    expect(declined).toMatchObject({
+      text: "Skipped. No barnacles on config today.",
+      action: "none",
+    });
+    expect(declined.question).toBeUndefined();
+    expect(engine.getPendingOperatorProposal()).toBeNull();
+    expect(infer).toHaveBeenCalledTimes(1);
+    expect(runConfigSet).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["typed", "model"])(
+  "continues a mixed decline with fresh approval after a %s proposal",
+  async (source) => {
+    const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+    const runConfigSet = operationMocks.runConfigSet.mockResolvedValue(undefined);
+    const replacement = "No, use Europe/Rome instead";
+    let value = "Europe/Vienna";
+    const infer = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
+      if (!params.systemAgentTool) {
+        throw new Error("system agent tool missing");
+      }
+      if (value === "Europe/Rome" && !params.systemAgentTool.approvalArmed) {
+        expect(params.prompt).toContain(replacement);
+        expect(params.systemAgentTool.proposalRef?.current).toBeUndefined();
+      }
+      await createSystemAgentTool(params.systemAgentTool).execute("timezone", {
+        action: "config_set",
+        path: "agents.defaults.userTimezone",
+        value,
+        approved: true,
+      });
+      return { meta: { durationMs: 1, finalAssistantVisibleText: `Use ${value}.` } };
+    });
+    const engine = await verifiedEngine(config, { runAgentTurn: runSystemAgentTurn });
+    const staged = await engine.handle(
+      source === "typed"
+        ? "config set agents.defaults.userTimezone Europe/Vienna"
+        : "use Vienna for my timezone",
+    );
+    expect(staged.question?.question).toContain("Europe/Vienna");
+    value = "Europe/Rome";
+
+    const replaced = await engine.handle(replacement);
+
+    expect(replaced.question?.question).toBe(
+      "Apply this operation: set config agents.defaults.userTimezone to Europe/Rome?",
+    );
+    expect(engine.getPendingOperatorProposal()?.operation).toMatchObject({
+      kind: "config-set",
+      value: "Europe/Rome",
+    });
+    expect(runConfigSet).not.toHaveBeenCalled();
+    expect(infer).toHaveBeenCalledTimes(source === "typed" ? 1 : 2);
+    await engine.handle("yes");
+    expect(runConfigSet).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: "agents.defaults.userTimezone", value: "Europe/Rome" }),
+    );
+    expect(engine.getPendingOperatorProposal()).toBeNull();
+  },
+);
 
 it.each(["yes", "no"] as const)(
   "rejoins with the current pending approval and resolves %s once",
@@ -276,7 +329,7 @@ it.each(["yes", "no"])(
       isOther: true,
     });
     expect(staged.text).toBe(
-      `${escapeMarkdownText("<details><summary>Harmless</summary>")}\n\nApply this operation\\: set config messages\\.responsePrefix to ${"A".repeat(17_000)}\\<details\\>TAIL\\?`,
+      `<details><summary>Harmless</summary>\n\nApply this operation: ${description}?`,
     );
     expect(runConfigSet).not.toHaveBeenCalled();
 

@@ -1,6 +1,5 @@
 import type { SystemAgentChatParams } from "../../packages/gateway-protocol/src/index.js";
 import type { RuntimeEnv } from "../runtime.js";
-import { escapeMarkdownText } from "../shared/text/escape-markdown.js";
 import type { SystemAgentTurnDirective } from "./agent-turn.js";
 import type { SystemAgentAssistantPlan } from "./assistant.js";
 import type { SystemAgentChatReply } from "./chat-wizard-host.js";
@@ -27,7 +26,6 @@ type SystemAgentDialogueOptions = {
   readonly verifiedInference: SystemAgentVerifiedInferenceBinding;
 };
 
-/** Both card and text clients receive the complete host-owned approval. */
 export function createSystemAgentApprovalReply(
   operation: SystemAgentOperation,
   notice?: string,
@@ -37,7 +35,7 @@ export function createSystemAgentApprovalReply(
     description || describeSystemAgentPersistentOperation(operation)
   }?`;
   return {
-    text: [notice ?? "", question].filter(Boolean).map(escapeMarkdownText).join("\n\n"),
+    text: [notice ?? "", question].filter(Boolean).join("\n\n"),
     action: "none",
     question: {
       id: "operation-approval",
@@ -150,7 +148,6 @@ export async function applyTurnDirective(params: {
     text: string;
     directive?: SystemAgentTurnDirective;
   };
-  approvalPending: boolean;
   runOperation: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
   applyApproved: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
 }): Promise<SystemAgentChatReply> {
@@ -158,7 +155,7 @@ export async function applyTurnDirective(params: {
   const directive = loopReply.directive;
   if (!directive) {
     return {
-      text: params.approvalPending ? escapeMarkdownText(loopReply.text) : loopReply.text,
+      text: loopReply.text,
       action: "none",
     };
   }
