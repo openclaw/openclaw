@@ -439,10 +439,13 @@ it.skipIf(process.platform === "win32").each(["unbound", "active", "unavailable"
           expect(describeReadyEndedSubagentCommands(subagentRuns.get(runId))).toBeUndefined();
         }
       } else {
-        await vi.waitFor(() => expect(tracked.every((process) => process.exited)).toBe(true), {
-          timeout: 10_000,
-        });
-        expect(pids.filter(isPidAlive)).toEqual(pids.slice(0, 1));
+        await vi.waitFor(
+          () => {
+            expect(tracked.every((process) => process.exited)).toBe(true);
+            expect(pids.slice(0, 2).some(isPidAlive)).toBe(false);
+          },
+          { timeout: 10_000 },
+        );
       }
       expect(subagentRuns.get(runId)?.completion?.required).toBe(false);
     } finally {
