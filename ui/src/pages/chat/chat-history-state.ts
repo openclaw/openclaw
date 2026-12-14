@@ -398,6 +398,7 @@ export function resetChatHistoryProjection(
   delete requests.compactOpeningSessionKey;
   delete requests.windowReset;
   requests.acceptedHistory = undefined;
+  state.chatHistoryPagination = { hasMore: false };
   setChatHistoryLoad(state, { phase: "idle" });
   state.chatLoading = false;
   const scope = readChatSessionProjectionScope(state, { agentId });

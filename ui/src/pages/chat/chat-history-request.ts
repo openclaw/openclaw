@@ -11,6 +11,7 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequestParams,
   CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
@@ -26,12 +27,7 @@ import {
   isHistoryCursor,
   attachHistoryActivity,
 } from "./chat-history-snapshot.ts";
-import {
-  chatHistoryRequests,
-  beginHistoryRequest,
-  acceptsHistoryResult,
-  type InitialChatHistoryReceipt,
-} from "./chat-history-state.ts";
+import { matchesChatHistoryTarget, type InitialChatHistoryReceipt } from "./chat-history-state.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
@@ -318,84 +314,32 @@ export async function loadOlderChatHistoryPage(
   selector: OlderHistorySelector,
   signal?: AbortSignal,
   compactFill = false,
-): Promise<ChatHistoryResult | undefined> {
-  if (!state.client || !state.connected) {
+) {
+  const { client, sessions, sessionKey, currentSessionId, chatHistoryPagination } = state;
+  if (!client || !state.connected) {
     return undefined;
   }
-  const client = state.client;
-  const sessionKey = state.sessionKey;
-  const requestAgentId = isUiSelectedGlobalSessionKey(state, sessionKey)
+  const ownsConnection = captureChatConnectionOwner(state);
+  const agentId = isUiSelectedGlobalSessionKey(state, sessionKey)
     ? resolveUiSelectedSessionAgentId(state)
     : undefined;
-  const ownership = beginHistoryRequest(
-    state,
-    client,
-    state.connectionEpoch,
-    sessionKey,
-    requestAgentId,
-  );
+  const isCurrent = () =>
+    !signal?.aborted &&
+    ownsConnection() &&
+    state.sessions === sessions &&
+    matchesChatHistoryTarget(state, sessionKey, agentId) &&
+    state.currentSessionId === currentSessionId &&
+    state.chatHistoryPagination === chatHistoryPagination;
   const result = await requestOlderChatHistoryPage(
     client,
     sessionKey,
-    requestAgentId,
+    agentId,
     selector,
-    () => acceptsHistoryResult(state, ownership),
+    isCurrent,
     signal,
     compactFill,
   );
-  if (signal?.aborted || !acceptsHistoryResult(state, ownership)) {
-    return undefined;
-  }
-  return result;
+  return isCurrent() ? { isCurrent, result } : undefined;
 }
 
-export type StagedOlderHistoryPage = NonNullable<
-  Awaited<ReturnType<typeof fetchStagedOlderHistoryPage>>
->;
-
-export async function fetchStagedOlderHistoryPage(
-  state: ChatState,
-  cursor: string,
-  signal?: AbortSignal,
-) {
-  if (!state.client || !state.connected) {
-    return undefined;
-  }
-  const client = state.client;
-  const connectionEpoch = state.connectionEpoch;
-  const sessionKey = state.sessionKey;
-  const version = chatHistoryRequests(state).historyVersion;
-  const requestAgentId = isUiSelectedGlobalSessionKey(state, sessionKey)
-    ? resolveUiSelectedSessionAgentId(state)
-    : undefined;
-  const claim = {
-    client,
-    connectionEpoch,
-    sessionKey,
-    sessions: state.sessions,
-    version,
-    agentId: requestAgentId,
-  };
-  const result = await requestOlderChatHistoryPage(
-    client,
-    sessionKey,
-    requestAgentId,
-    { cursor },
-    () => acceptsHistoryResult(state, claim),
-    signal,
-  );
-  return { claim, requestedCursor: cursor, result };
-}
-
-export function isStagedOlderHistoryPageCurrent(
-  state: ChatState,
-  staged: StagedOlderHistoryPage,
-): boolean {
-  const claim = staged.claim;
-  const pagination = state.chatHistoryPagination;
-  return (
-    acceptsHistoryResult(state, claim) &&
-    pagination.hasMore &&
-    pagination.olderCursor === staged.requestedCursor
-  );
-}
+export type OlderHistoryPage = NonNullable<Awaited<ReturnType<typeof loadOlderChatHistoryPage>>>;
