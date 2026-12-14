@@ -5,7 +5,11 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
-import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
+import {
+  DOCKER_SANDBOX_ENGINE,
+  execContainer,
+  SandboxContainerEngineNotFoundError,
+} from "./container-engine.js";
 import { retainSandboxContainerUsage, waitForSandboxContainerUsage } from "./container-usage.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
@@ -222,7 +226,7 @@ it("detects a legacy bind through a configured-root symlink", async () => {
   await fs.symlink(root, alias);
   mounts[0]!.Source = alias;
   await registerLegacy("shared", "docker", false);
-  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
   expect(legacyExists).toBe(true);
 });
 
@@ -231,7 +235,7 @@ it("retains a legacy bind whose filesystem identity cannot be resolved", async (
   owner.assertCurrent();
   mounts[0]!.Source = path.join(state.root, "removed-old-alias");
   await registerLegacy("shared", "docker", false);
-  await expect(prepare()).rejects.toThrow("Cannot resolve legacy sandbox");
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
   expect(legacyExists).toBe(true);
 });
 
@@ -481,6 +485,60 @@ function generatedDirectory() {
   }).sandboxWorkspaceDir;
 }
 
+it.each(["permission denied", "unauthorized", "unexpected engine failure"])(
+  "keeps admission blocked when optional Docker inspection reports %s",
+  async (message) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    config.agents!.defaults!.sandbox!.backend = "ssh";
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === "docker" && args[0] === "info") {
+        throw new Error(message);
+      }
+      return await execute(engine, args, options);
+    });
+    await expect(prepare()).rejects.toThrow("Cannot inspect a selected sandbox engine");
+    await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it.each(["missing-command", "missing-socket"])(
+  "allows admission when the optional Docker endpoint is %s",
+  async (reason) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    config.agents!.defaults!.sandbox!.backend = "ssh";
+    legacyExists = false;
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === "docker" && args[0] === "info") {
+        throw reason === "missing-command"
+          ? new SandboxContainerEngineNotFoundError(engine, new Error("ENOENT"))
+          : new Error("dial unix /tmp/absent.sock: connect: no such file or directory");
+      }
+      return await execute(engine, args, options);
+    });
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  },
+);
+
+it.each(["docker", "podman"] as const)(
+  "does not infer %s bind separation from a matching Gateway path",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    legacyBackend = backend;
+    const alias = path.join(state.root, "engine-alias");
+    const unrelated = path.join(state.root, "unrelated");
+    await fs.mkdir(unrelated);
+    await fs.symlink(unrelated, alias);
+    mounts[0]!.Source = alias;
+    await expect(prepare()).rejects.toThrow("Cannot establish separation");
+    expect(legacyExists).toBe(true);
+  },
+);
+
 it.each(["caller", "deadline", "resolution"] as const)(
   "keeps admission blocked when an optional engine probe loses its %s",
   async (reason) => {
@@ -541,7 +599,7 @@ it.each(["caller", "deadline", "resolution"] as const)(
   },
 );
 
-it("holds only the affected transition until its old writer is retired", async () => {
+it("holds workspace transitions until its old writer is retired", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   await fs.writeFile(path.join(root, "old-work.txt"), "recoverable work");
@@ -565,9 +623,8 @@ it("holds only the affected transition until its old writer is retired", async (
   await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
   expect(await fs.readFile(path.join(root, "old-work.txt"), "utf8")).toBe("recoverable work");
 
-  // An unrelated namespace is usable while this physical writer remains.
   config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "unaffected");
-  expect((await prepare())?.workspaceDir).toContain(`${path.sep}unaffected${path.sep}`);
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
   config.agents!.defaults!.sandbox!.workspaceRoot = root;
   active[Symbol.dispose]();
   expect((await pending)?.workspaceDir).toBe(generatedDirectory());
@@ -825,6 +882,57 @@ it("retains a stale registry row if a runtime appears after the absence preview"
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
+it("settles a pending recovery after the operator removes the original generation", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  vi.mocked(preserveSharedWorkspaceRuntime).mockRejectedValue(
+    new Error("start the writable runtime"),
+  );
+  await expect(prepare()).rejects.toThrow("start the writable runtime");
+  expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("pending");
+  legacyExists = false;
+  const recovery = await prepareLegacySharedWorkspaceRecreation({
+    containerName: "legacy-shared",
+    browser: false,
+    assertCurrent: owner.assertCurrent,
+  });
+  expect(recovery).toMatchObject({ id: null, recoveryDirectory: null });
+  await recovery!.run();
+  expect((await readRegistry()).entries).toEqual([]);
+  expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+});
+
+it("retains a pending recovery when the original generation was renamed", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  vi.mocked(preserveSharedWorkspaceRuntime).mockRejectedValue(new Error("archive unavailable"));
+  await expect(prepare()).rejects.toThrow("archive unavailable");
+  legacyExists = false;
+  const recovery = await prepareLegacySharedWorkspaceRecreation({
+    containerName: "legacy-shared",
+    browser: false,
+    assertCurrent: owner.assertCurrent,
+  });
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "inspect" && args.at(-1) === legacyId) {
+      legacyExists = true;
+      try {
+        return await execute(engine, args, options);
+      } finally {
+        legacyExists = false;
+      }
+    }
+    return await execute(engine, args, options);
+  });
+  await expect(recovery!.run()).rejects.toThrow("identity changed after confirmation");
+  expect((await readRegistry()).entries).toHaveLength(1);
+  expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("pending");
+});
+
 it("checks a writable agent workspace beneath a legacy parent mount", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
@@ -1043,14 +1151,14 @@ it("resumes a removed generation after the configured workspace root changes", a
   expect((await readRegistry()).entries).toEqual([]);
 });
 
-it("keeps an unrelated root usable while another recovery remains blocked", async () => {
+it("keeps another root blocked when engine-side separation is unproven", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   await registerLegacy();
   vi.mocked(preserveSharedWorkspaceRuntime).mockRejectedValue(new Error("archive unavailable"));
   await expect(prepare()).rejects.toThrow("archive unavailable");
   config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "unrelated-root");
-  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
   expect(legacyExists).toBe(true);
   expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("pending");
 });

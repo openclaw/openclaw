@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { formatCliCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -15,6 +14,7 @@ import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "./constants.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   execContainer,
+  SandboxContainerEngineNotFoundError,
   type SandboxContainerEngine,
 } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
@@ -194,9 +194,22 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         { signal },
       );
       return engine;
-    } catch {
+    } catch (cause) {
       signal.throwIfAborted();
-      return undefined;
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      if (
+        cause instanceof SandboxContainerEngineNotFoundError ||
+        (!/permission denied|access denied|unauthorized|forbidden/iu.test(detail) &&
+          /(?:dial|connect|socket)[^\n]*(?:no such file or directory|connection refused)/iu.test(
+            detail,
+          ))
+      ) {
+        return undefined;
+      }
+      throw new Error(
+        "Cannot inspect a selected sandbox engine; workspace admission remains blocked.",
+        { cause },
+      );
     }
   };
   const resolveCurrentPodmanEngine = async () =>
@@ -297,13 +310,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           sources.push(getSandboxHostPathPolicyKey(mount.source));
         }
       }
-      const runtimeSource = (source: string): string | undefined => {
-        try {
-          return getSandboxHostPathPolicyKey(namespace ? source : fs.realpathSync(source));
-        } catch {
-          return undefined;
-        }
-      };
+      const runtimeSource = (source: string) => getSandboxHostPathPolicyKey(source);
       return { sources, daemonSource, runtimeSource, namespaced: namespace !== undefined };
     };
     let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
@@ -382,9 +389,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         }
         return [
           {
-            source: getSandboxHostPathPolicyKey(
-              namespaced ? bind.host : resolveSandboxHostPathViaExistingAncestor(bind.host),
-            ),
+            source: getSandboxHostPathPolicyKey(bind.host),
             destination: path.posix.normalize(bind.container),
             readOnly: bind.options.split(",").includes("ro"),
           },
@@ -435,11 +440,6 @@ export async function assertLegacySharedWorkspaceRetired(params: {
             return false;
           }
           const sourceKey = runtimeSource(mount.source);
-          if (!sourceKey) {
-            throw new Error(
-              `Cannot resolve legacy sandbox ${id} bind source ${mount.source} in its original engine filesystem. Preserve the runtime and finish recovery through its original Gateway before preparing ${requestedWorkspace}.`,
-            );
-          }
           if (
             !namespaced &&
             layoutOwner?.entry.sessionKey === params.scopeKey &&
@@ -464,7 +464,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           const overlaps = sources.some(
             (candidate) => isPathInside(sourceKey, candidate) || isPathInside(candidate, sourceKey),
           );
-          if (!overlaps && namespaced) {
+          if (!overlaps) {
             throw new Error(
               `Cannot establish separation of legacy sandbox ${id} bind source ${mount.source} from ${requestedWorkspace} in the original engine filesystem. Preserve the runtime and finish recovery through its original Gateway.`,
             );

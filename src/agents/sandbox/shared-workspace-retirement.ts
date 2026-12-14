@@ -38,6 +38,7 @@ export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
   engine: SandboxContainerEngine;
   target: SandboxContainerEngineTarget;
   engineStore?: string;
+  pending?: SharedWorkspaceMigration;
   assertCurrent: () => void;
   signal?: AbortSignal;
 }): Promise<void> {
@@ -57,23 +58,40 @@ export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
         await validateSharedWorkspaceEngineTarget(engine, target);
         if (
           (await captureSharedWorkspaceEngineStore(engine)) !== params.engineStore ||
-          (await containerState(engine, runtime.entry.containerName, { strict: true })).exists
+          (await containerState(engine, runtime.entry.containerName, { strict: true })).exists ||
+          (params.pending &&
+            (await containerState(engine, params.pending.id, { strict: true })).exists)
         ) {
           throw new Error("Legacy sandbox identity changed after confirmation; registry retained");
         }
         assertCurrent();
       };
+      const complete = params.pending
+        ? async (selected: SharedWorkspaceRuntime) => {
+            assertCurrent();
+            await writeSharedWorkspaceMigration(selected, {
+              ...params.pending!,
+              phase: "completed",
+              pausedByMigration: false,
+            });
+          }
+        : undefined;
       if (runtime.kind === "container") {
         await removeSandboxRegistryRuntime(runtime.entry, assertAbsent, {
           reserveRuntime: true,
           preservePersistentExecs: true,
+          ...(complete ? { finishRemoval: (entry) => complete({ kind: "container", entry }) } : {}),
         });
       } else {
         await withSandboxRegistryEntryLock(
           runtime.entry,
           async () => {
             await assertAbsent();
-            await removeSandboxRegistryGeneration("browser", runtime.entry, assertCurrent);
+            if (complete) {
+              await complete(runtime);
+            } else {
+              await removeSandboxRegistryGeneration("browser", runtime.entry, assertCurrent);
+            }
           },
           context.admission.databasePath,
         );
