@@ -1,3 +1,4 @@
+import { GrammyError } from "grammy";
 import {
   collectErrorGraphCandidates,
   extractErrorCode,
@@ -286,7 +287,11 @@ export function isTelegramMessageNotModifiedError(err: unknown): boolean {
 }
 
 export function isTelegramTopicNotModifiedError(err: unknown): boolean {
-  return TOPIC_NOT_MODIFIED_RE.test(formatErrorMessage(err));
+  return (
+    err instanceof GrammyError &&
+    err.error_code === 400 &&
+    TOPIC_NOT_MODIFIED_RE.test(err.description)
+  );
 }
 
 /** True when the edit target has no text body (e.g. media message needing a caption edit). */
