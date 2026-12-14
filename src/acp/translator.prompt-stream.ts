@@ -1015,6 +1015,11 @@ export class AcpTranslatorPromptStream {
       }
     } catch (err) {
       this.log(`steered run ${runId} wait failed: ${String(err)}`);
+      if (!isGatewayCloseError(err) && !pending.disconnectContext && !signal?.aborted) {
+        await this.finishPrompt(pending.sessionId, pending, "end_turn", {
+          interruption: "Full reply recovery unavailable (wait-failed). Check the session history.",
+        });
+      }
     }
   }
 

@@ -226,6 +226,28 @@ describe("acp final chat snapshots", () => {
     expect(textChunks(h.sessionUpdate)).toEqual(["session-1:Steered answer"]);
   });
 
+  it("ends a steered follow-up visibly when the consuming run's wait fails", async () => {
+    const messages: Record<string, unknown>[] = [];
+    const { chat, active, sessionUpdate } = createPromptScenario({
+      request: (method, params) => {
+        if (method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY) {
+          return { sessionId: "session-id", messages };
+        }
+        if (method === "agent.wait") {
+          throw new Error("agent run was not found");
+        }
+        return {};
+      },
+    });
+    const { result, runId } = await active();
+    messages.push(steeredUserRow(runId));
+    await chat(runId);
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(sessionUpdate)).toEqual([
+      "session-1:[OpenClaw interruption] Full reply recovery unavailable (wait-failed). Check the session history.",
+    ]);
+  });
+
   it("cancels a steered follow-up while the consuming run is still active", async () => {
     const messages: Record<string, unknown>[] = [];
     const h = createPromptScenario({
