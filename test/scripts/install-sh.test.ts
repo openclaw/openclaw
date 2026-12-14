@@ -3476,6 +3476,7 @@ NATIVE
   }
   else if (action === "config") console.log(home + "/.openclaw/openclaw.json");
   else if (action === "--version") console.log("OpenClaw 2026.12.8");
+  else if (action === "update" && option === "status" && process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED === "1") process.exit(0);
   else if (action === "update" && option === "--sha" && process.argv.includes("--no-restart")) {
     if (process.env.EXPECT_PROFILE && (process.env.OPENCLAW_PROFILE !== "repair" || process.cwd() !== home + "/settings")) {
       throw Error("Updater lost the saved profile or working directory");
@@ -3643,7 +3644,11 @@ CLI
       cp resident.mjs "$prefix/openclaw-launcher.mjs"
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
       mv saved/node saved/away
-      if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted missing runtime"; exit 1; fi
+      rm -f "$wrapper"
+      if prepare_stopped_git_gateway node "$PWD/linked" > no-runtime.log 2>&1; then echo "accepted missing runtime"; exit 1; fi
+      diagnostic="$(sed -n 's/^Run: //p' no-runtime.log)"
+      [[ "$diagnostic" == *" update status" ]] || { cat no-runtime.log; exit 1; }
+      bash -c "$diagnostic"
       mv saved/away saved/node
       prepare_stopped_git_gateway node "$PWD/linked"
       printf '{"pending":false,"attempts":1,"previous":"%s","target":"%s","buildId":"selected-build"}' "$HOME/former-package" "$release" > "$prefix/releases/.trial"

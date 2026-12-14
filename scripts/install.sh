@@ -4035,6 +4035,11 @@ try { console.log(runtime()); } catch { console.log(process.argv[2] === "git" ? 
 ' "${2:-}" "${3:-}"
 }
 
+git_gateway_status_error() {
+    ui_error "$1"
+    printf 'Run: OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 %q %q %s\n' "$2" "$3/dist/entry.js" "$4" >&2
+}
+
 prepare_stopped_git_gateway() {
     local node="$1" checkout="$2" current changes revision selection invocation_dir="$PWD"
     [[ -n "${gateway_status_before:-}" ]] || return 0
@@ -4046,7 +4051,7 @@ prepare_stopped_git_gateway() {
     fi
     mktempfile current
     if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 bounded_probe_output "rebuilt openclaw daemon status" "$node" "$checkout/dist/entry.js" daemon status --no-probe --json > "$current"; then
-        ui_error "Could not check which release the saved Gateway will start. Run openclaw gateway status --deep, then retry."
+        git_gateway_status_error "Could not check which release the saved Gateway will start." "$node" "$checkout" "gateway status --deep"
         return 1
     fi
     changes="$(git_install_checkout_status "$checkout" --untracked-files=normal)" || return 1
@@ -4057,8 +4062,8 @@ prepare_stopped_git_gateway() {
     selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git < "$current")"
     case "$selection" in
         "stopped "*) owner="${selection#stopped }" ;;
-        unverified) ui_error "Could not check which release the saved Gateway will start. Run openclaw gateway status --deep, then retry."; return 1 ;;
-        missing-root) ui_error "Could not find the release directory for the saved Gateway. Run openclaw gateway status --deep and check the saved command before retrying."; return 1 ;;
+        unverified) git_gateway_status_error "Could not check which release the saved Gateway will start." "$node" "$checkout" "gateway status --deep"; return 1 ;;
+        missing-root) git_gateway_status_error "Could not find the release directory for the saved Gateway. Check the saved command before retrying." "$node" "$checkout" "gateway status --deep"; return 1 ;;
         *) return 0 ;;
     esac
     if [[ ! -f "$checkout/$entry" && -f "$owner/$entry" ]]; then source_root="$owner"; fi
@@ -4188,7 +4193,7 @@ prepare_stopped_git_gateway() {
                 process.exitCode = 1;
             }
         ' "$owner" "$revision" "${owner%/releases/*}" "$current" "$invocation_dir" "$checkout" "${gateway_status_before:-}" "$entry")"; then
-            ui_error "The installed updater could not confirm this Git revision. Run openclaw update status before retrying."
+            git_gateway_status_error "The installed updater could not confirm this Git revision." "$node" "$checkout" "update status"
             return 1
         fi
     fi
