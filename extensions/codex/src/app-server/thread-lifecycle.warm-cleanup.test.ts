@@ -2,7 +2,10 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { describe, expect, it, vi } from "vitest";
-import { protectCodexAppServerLiveThread } from "./client-runtime.js";
+import {
+  protectCodexAppServerLiveThread,
+  retainCodexAppServerLiveThread,
+} from "./client-runtime.js";
 import {
   createAgentLifecycleHarness,
   createParams as createRunAttemptParams,
@@ -157,5 +160,94 @@ describe("Codex warm subscription cleanup", () => {
     } finally {
       releaseProtection();
     }
+  });
+
+  it("hands the policy off on cold resume after a protected warm turn refreshed instructions", async () => {
+    const sessionFile = path.join(tempDir, "warm-refresh-cold-policy-session.jsonl");
+    const params = fixtureParams("warm-refresh-cold-policy-session.jsonl");
+    const threadId = "warm-refresh-cold-policy-thread";
+    const respond = async (method: string) => {
+      if (method === "thread/start" || method === "thread/resume") {
+        return threadStartResult(threadId);
+      }
+      throw new Error(`unexpected method: ${method}`);
+    };
+    const firstSkills = "## OpenClaw Skills\n\nweather";
+    const secondSkills = "## OpenClaw Skills\n\nweather\ncalendar";
+    const warm = await createFixture(respond);
+    const common = {
+      client: warm.client,
+      params,
+      userMcpServersEnabled: false,
+      developerInstructions: "generic policy",
+    };
+    const started = await startOrResumeThread({ ...common, refreshableInstructions: firstSkills });
+    const heldFingerprint = (await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint;
+    expect(heldFingerprint).toMatch(/^sha256:/);
+    expect(started.liveThreadEphemeralPolicy?.refreshableInstructions).toBe(firstSkills);
+    expect(
+      await retainCodexAppServerLiveThread(
+        warm.client,
+        threadId,
+        undefined,
+        started.liveThreadConfigFingerprint,
+        null,
+        started.liveThreadEphemeralPolicy,
+      ),
+    ).toBe(true);
+    const releaseProtection = protectCodexAppServerLiveThread(warm.client, threadId);
+    warm.request.mockClear();
+    try {
+      const refreshed = await startOrResumeThread({
+        ...common,
+        refreshableInstructions: secondSkills,
+      });
+      expect(refreshed).toMatchObject({ threadId, lifecycle: { action: "resumed" } });
+      await refreshed.liveThreadOwnership?.release(threadId);
+      expect(warm.request.mock.calls.map(([method]) => method)).not.toContain("thread/resume");
+      expect(
+        warm.request.mock.calls
+          .filter(([method]) => method === "thread/inject_items")
+          .map(([, requestParams]) => requestParams),
+      ).toEqual([
+        expect.objectContaining({
+          threadId,
+          items: [
+            expect.objectContaining({
+              role: "developer",
+              content: [expect.objectContaining({ text: expect.stringContaining(secondSkills) })],
+            }),
+          ],
+        }),
+      ]);
+    } finally {
+      releaseProtection();
+    }
+    expect((await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint).toBeUndefined();
+
+    warm.request.mockClear();
+    await expect(
+      startOrResumeThread({ ...common, refreshableInstructions: firstSkills }),
+    ).resolves.toMatchObject({ threadId, lifecycle: { action: "resumed" } });
+    const coldMethods = warm.request.mock.calls.map(([method]) => method);
+    expect(coldMethods).toContain("thread/resume");
+    expect(coldMethods.indexOf("thread/inject_items")).toBeGreaterThan(
+      coldMethods.indexOf("thread/resume"),
+    );
+    const handoff = warm.request.mock.calls.find(
+      ([method]) => method === "thread/inject_items",
+    )?.[1];
+    for (const text of [
+      "The following thread_policy block replaces earlier OpenClaw",
+      firstSkills,
+    ]) {
+      expect(handoff).toMatchObject({
+        threadId,
+        items: [{ role: "developer", content: [{ text: expect.stringContaining(text) }] }],
+      });
+    }
+    expect((await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint).toBe(
+      heldFingerprint,
+    );
   });
 });

@@ -634,10 +634,10 @@ export async function tryReuseCodexLiveThread(
       throw error;
     }
     assertWarmOwner();
-    if (
-      ephemeralPolicy &&
-      ephemeralPolicy.refreshableInstructions !== params.refreshableInstructions
-    ) {
+    const refreshesInstructions =
+      ephemeralPolicy !== undefined &&
+      ephemeralPolicy.refreshableInstructions !== params.refreshableInstructions;
+    if (refreshesInstructions) {
       try {
         await refreshCodexThreadInstructions({
           client: params.client,
@@ -667,6 +667,7 @@ export async function tryReuseCodexLiveThread(
       modelProvider,
       nativeHookRelayGeneration,
       environmentSelectionFingerprint,
+      ...(refreshesInstructions ? { threadPolicyFingerprint: undefined } : {}),
     };
     const committed =
       incognito ||
