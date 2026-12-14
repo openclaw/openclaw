@@ -158,17 +158,17 @@ suite.define(() => {
             }
           });
         });
+        const downloads: string[] = [];
+        await page.route("**/chat-notices-runtime-*.js*", (route) => {
+          downloads.push(route.request().url());
+          return route.abort("internetdisconnected");
+        });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
         await waitForControlUiGatewayReady(page);
         await page.locator(".chat-group.user").waitFor();
         const { pane, composer } = chatControls(page);
         await composer.fill(draft);
         await composer.press("Control+Home");
-        const downloads: string[] = [];
-        await page.route("**/chat-notices-runtime-*.js*", (route) => {
-          downloads.push(route.request().url());
-          return route.abort("internetdisconnected");
-        });
         await composer.press("ArrowUp");
         await lookup.promise;
         await instance.stopGateway();

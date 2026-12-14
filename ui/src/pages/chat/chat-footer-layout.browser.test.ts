@@ -392,7 +392,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
   it.each([
     [1200, 800, "desktop", "overlay", false],
     [900, 500, "mobile-landscape-900", "inline", false],
-    [568, 320, "mobile-landscape-568", "inline", false],
     [640, 900, "mobile-responsive-640", "overlay", false],
     [320, 568, "mobile-320", "overlay", false],
     [1200, 800, "desktop-with-pull-request", "overlay", true],
@@ -476,26 +475,26 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         expect(await page.locator(".chat-footer__context").isVisible()).toBe(withPullRequest);
         expect(await geometry()).toEqual(before);
         expect(before.fadeContent).toBe("none");
-        if (width === 320 || width === 568) {
+        if (width === 320) {
           const title = nest("callout__title", "Failed: " + "word ".repeat(500));
           const details = `<details open class="lazy-view-error__details">
             <summary class="lazy-view-error__summary">Show details</summary>
             ${nest("lazy-view-error__well > lazy-view-error__detail", "Diagnostic line<br>".repeat(80))}
           </details>`;
-          await setHtml(
-            page,
-            ".chat-topbar-notices",
-            nest(
-              "chat-error callout callout--dismissible > callout__body > callout__content",
-              width === 568 ? title + details : title,
-            ),
-          );
+          const content =
+            "chat-error callout callout--dismissible > callout__body > callout__content";
+          await setHtml(page, ".chat-topbar-notices", nest(content, title));
           expect((await geometry()).input).toEqual(before.input);
+          await page.setViewportSize({ width: height, height: width });
+          const landscape = await geometry();
+          await setHtml(page, ".chat-topbar-notices", nest(content, title + details));
+          expect((await geometry()).input).toEqual(landscape.input);
           expect(
             await page
               .locator(".callout__content")
               .evaluate((node) => node.scrollHeight > node.clientHeight),
           ).toBe(true);
+          await page.setViewportSize({ width, height });
         }
         expect(before.content.bottom).toBeLessThanOrEqual(before.footer.top);
         await setHtml(
