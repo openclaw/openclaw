@@ -31,14 +31,18 @@ import {
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
 import { execSystemctlUser, readSystemctlDetail } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership, systemdGatewayOwnershipUnits } from "./systemd-scope.js";
+import {
+  assertNoSystemGatewayOwnership,
+  assertSystemdGatewayUnitUnowned,
+  systemdGatewayOwnershipUnits,
+} from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
   resolveSystemdEnvironmentFilePath,
   resolveSystemdUnitPath,
 } from "./systemd-service-files.js";
-import { assertNoSystemSystemdOwnership, isSystemSystemdOwnershipError } from "./systemd-system.js";
+import { isSystemSystemdOwnershipError } from "./systemd-system.js";
 import { splitSystemdLogicalLines } from "./systemd-unit.js";
 
 type Snapshot = { contents: Buffer; mode: number; requiresRegeneration?: boolean } | null;
@@ -278,10 +282,12 @@ export async function readSystemdDefinitionMutationCapability(
       let unverifiedOwnership = false;
       for (const name of names) {
         try {
-          await assertNoSystemSystemdOwnership(
+          await assertSystemdGatewayUnitUnowned(
+            env,
+            selected,
             name,
             remaining(),
-            ...(options?.requireLoaded ? [{ requireLoaded: true }] : []),
+            options?.requireLoaded ? { requireLoaded: true } : undefined,
           );
         } catch (error) {
           if (hasCommandProcessCleanupError(error)) {

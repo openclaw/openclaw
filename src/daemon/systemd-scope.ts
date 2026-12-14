@@ -213,6 +213,38 @@ export function systemdGatewayOwnershipUnits(env: GatewayServiceEnv, selected: s
   return [selected];
 }
 
+export async function assertSystemdGatewayUnitUnowned(
+  env: GatewayServiceEnv,
+  selected: string,
+  unit: string,
+  timeoutMs?: number,
+  options?: { requireLoaded: true },
+): Promise<void> {
+  const now = getServiceInspectionClock();
+  const deadline = timeoutMs && timeoutMs > 0 ? now() + timeoutMs : undefined;
+  try {
+    await assertNoSystemSystemdOwnership(unit, timeoutMs, ...(options ? [options] : []));
+  } catch (error) {
+    if (
+      unit === selected ||
+      unit !== systemdGatewayOwnershipUnits(env, selected)[1] ||
+      !isSystemSystemdOwnershipError(error) ||
+      error.ownership.status !== "loaded"
+    ) {
+      throw error;
+    }
+    const user = await findSystemdGatewayScope({ ...env, OPENCLAW_SYSTEMD_UNIT: selected }, "user");
+    const system = await findSystemdGatewayScope({ ...env, OPENCLAW_SYSTEMD_UNIT: unit }, "system");
+    if (
+      !user ||
+      !system ||
+      (await systemdUnitsShareInstallation(env, user, system, options, deadline))
+    ) {
+      throw error;
+    }
+  }
+}
+
 export async function assertNoSystemGatewayOwnership(
   env: GatewayServiceEnv,
   timeoutMs?: number,
@@ -222,11 +254,11 @@ export async function assertNoSystemGatewayOwnership(
   }
   const now = getServiceInspectionClock();
   const deadline = timeoutMs && timeoutMs > 0 ? now() + timeoutMs : undefined;
-  for (const unit of systemdGatewayOwnershipUnits(
-    env,
-    `${resolveSystemdServiceName(env)}.service`,
-  )) {
-    await assertNoSystemSystemdOwnership(
+  const selected = `${resolveSystemdServiceName(env)}.service`;
+  for (const unit of systemdGatewayOwnershipUnits(env, selected)) {
+    await assertSystemdGatewayUnitUnowned(
+      env,
+      selected,
       unit,
       deadline === undefined ? timeoutMs : Math.max(1, deadline - now()),
     );

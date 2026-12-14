@@ -6,6 +6,8 @@ import {
   SystemdServiceAccountRefusalError,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
+import * as systemdExec from "./systemd-exec.js";
+import { nativeExit } from "./systemd-exec.test-support.js";
 import { assertNoSystemGatewayOwnership, findSystemdGatewayInstallation } from "./systemd-scope.js";
 import * as serviceFiles from "./systemd-service-files.js";
 import * as systemdSystem from "./systemd-system.js";
@@ -139,22 +141,34 @@ it("keeps the selected user unit but checks its current system name before write
   const current = "openclaw-gateway-work";
   const env = { HOME, OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: legacy };
   files = [userPath(legacy), userPath(current), systemPath(current)];
-  vi.spyOn(serviceFiles, "readSystemdServiceExecStart").mockImplementation(async (_, options) => ({
-    environment: { HOME, OPENCLAW_PROFILE: "work" },
-    programArguments: ["/usr/bin/node", import.meta.filename, "gateway"],
-    sourcePath: options?.systemdReadTarget?.unitPath,
-  }));
+  const read = vi
+    .spyOn(serviceFiles, "readSystemdServiceExecStart")
+    .mockImplementation(async (_, options) => ({
+      environment: { HOME, OPENCLAW_PROFILE: "work" },
+      programArguments: ["/usr/bin/node", import.meta.filename, "gateway"],
+      sourcePath: options?.systemdReadTarget?.unitPath,
+    }));
   await expect(findSystemdGatewayInstallation(env)).resolves.toMatchObject({
     kind: "dueling",
     user: { unitPath: userPath(legacy) },
     system: { unitPath: systemPath(current) },
   });
-  const check = vi.spyOn(systemdSystem, "assertNoSystemSystemdOwnership").mockResolvedValue();
-  await assertNoSystemGatewayOwnership(env);
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  vi.spyOn(systemdExec, "execSystemctl").mockResolvedValue(nativeExit("loaded"));
+  const check = vi.spyOn(systemdSystem, "assertNoSystemSystemdOwnership").mockResolvedValueOnce();
+  await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
+    ownership: { unitName: `${current}.service` },
+  });
   expect(check.mock.calls.map(([unit]) => unit)).toEqual([
     `${legacy}.service`,
     `${current}.service`,
   ]);
+  check.mockResolvedValueOnce();
+  read.mockRejectedValueOnce(new ServiceOwnershipRefusalError("systemd-account-refused"));
+  await expect(assertNoSystemGatewayOwnership(env)).resolves.toBeUndefined();
+  await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
+    ownership: { unitName: `${legacy}.service` },
+  });
   files = [userPath(legacy)];
   marker(`${current}@gateway`);
   for (const selector of [undefined, legacy]) {
