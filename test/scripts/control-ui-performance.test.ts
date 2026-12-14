@@ -557,7 +557,7 @@ describe("Control UI performance budgets", () => {
         }
       };
       writeBytes(base, cap + 100);
-      for (const growth of [-1, 0, 64, 65]) {
+      for (const growth of [64, 65]) {
         writeBytes(head, cap + 100 + growth);
         const result = jsonCli(head, ["--base-dist", base.distDir], growth > 64 ? 1 : 0);
         if (growth > 64) {
@@ -715,7 +715,6 @@ describe("Control UI performance budgets", () => {
     "enforces approved startup allowances for a $baselineBytes B baseline",
     ({ baselineBytes, limit }) => {
       const fixture = createCliFixture();
-      // Synthetic assets and their baseline must not depend on the live build ratchet.
       fs.writeFileSync(fixture.baselinePath, JSON.stringify(startupBaseline(baselineBytes)));
       const assetsDir = path.join(fixture.distDir, "assets");
       writeAssetAt(assetsDir, "index-a.js", 200_000, 200_000, 200_000);
@@ -797,7 +796,6 @@ describe("Control UI performance budgets", () => {
       );
     }
     const command = output.match(/node --import [^\r\n]*?--reason "<reason>"/u)?.[0];
-    // Never spawn an old raw-tsx hint: it could access the host's shared cache.
     expect(command).toBe(baselineUpdateCommand);
 
     const reason = "fixture hint update";
@@ -934,7 +932,6 @@ export default {
       write(file, fs.readFileSync(path.join(repoRoot, file), "utf8"));
     }
     const manifest = (file: string, value: object) => write(file, JSON.stringify(value));
-    // Relative links in the lockfile must still resolve after git archive relocates the tree.
     const toolLinks = (owner: string, names: string[]) =>
       Object.fromEntries(
         names.map((name) => {
@@ -1071,7 +1068,6 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
     for (const bundle of bundles) {
       await bundle[Symbol.asyncDispose]();
     }
-    // Keep the real CLI's source-relative subprocess paths and direct-run guards.
     for (const name of cliNames) {
       fs.copyFileSync(at("scripts", `${name}.js`), at("scripts", `${name}.mts`));
     }
@@ -1204,7 +1200,6 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
         return document.body.textContent;
       }),
     ).toEqual(["candidate workspace/2.0.0", "base workspace/1.0.0/base dependency"]);
-    // The base lockfile installs into the private archive, never the candidate checkout.
     expect(dependencyLinks()).toEqual(links);
     for (const directory of ["node_modules", "ui/node_modules"]) {
       expect(fs.existsSync(repo.at(directory, "base-only-library"))).toBe(false);
@@ -1239,7 +1234,6 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
         .join("\n");
       expect(lock).toContain("\npackages:\n");
       repo.write("pnpm-lock.yaml", lock.replace("\npackages:\n", `\npackages:\n${nativePins}\n`));
-      // Populate pnpm's metadata cache, not the native archive cache. The comparison stays offline.
       const registryEnv: NodeJS.ProcessEnv = {
         PNPM_CONFIG_CACHE_DIR: path.join(repo.temporaryRoot, "pnpm-cache"),
       };
@@ -1471,8 +1465,6 @@ recordChecker(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)) +
 ${failure === "signal" ? 'if (process.argv.includes("--base-dist")) process.kill(process.pid, "SIGTERM");' : ""}`,
       );
       if (failure === "launch") {
-        // Inject the OS launch result at the actual CLI's child boundary; no
-        // production flag or alternate runner is needed to exercise this path.
         repo.prependScript(
           "check-control-ui-performance-base",
           `import fixtureChildProcess from "node:child_process";

@@ -2283,6 +2283,47 @@ describe("runCodexAppServerAttempt", () => {
     expect(secondInputText).not.toContain("is the previous message trustworthy?");
   });
 
+  it("keeps elided tool results out of an ordinary resume's switch view", async () => {
+    const { sessionFile, workspaceDir } = createRunPaths();
+    await writeExistingBinding(sessionFile, workspaceDir, {
+      dynamicToolsFingerprint: "[]",
+      historyCoveredThrough: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const session = openRunSession(sessionFile);
+    const start = Date.now() - 30_000;
+    const other = { provider: "mock", model: "previous" };
+    session.appendMessage(userMessage("Audit the fixtures.", start));
+    session.appendMessage({ ...assistantMessage("Starting.", start + 1), ...other });
+    session.appendMessage(userMessage("MIDDLE_FACT: skip f7.txt", start + 2));
+    session.appendMessage({ ...assistantMessage("Noted.", start + 3), ...other });
+    session.appendMessage(userMessage("Read them all now.", start + 4));
+    for (let index = 0; index < 20; index += 1) {
+      const id = `read-${index}`;
+      session.appendMessage({
+        ...assistantMessage("", start + 5 + index * 2),
+        ...other,
+        content: [{ type: "toolCall", id, name: "read", arguments: { path: `f${index}.txt` } }],
+        stopReason: "toolUse",
+      });
+      session.appendMessage({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        content: [{ type: "text", text: "r".repeat(3_500) }],
+        isError: false,
+        timestamp: start + 6 + index * 2,
+      });
+    }
+    session.appendMessage({ ...assistantMessage("Audit done.", start + 100), ...other });
+    const harness = createResumeHarness();
+    await finishRun(
+      runCodexAppServerAttempt(createParams(sessionFile, workspaceDir)),
+      harness,
+      "thread-existing",
+    );
+    expect(turnInput(harness.requests)).toContain("MIDDLE_FACT: skip f7.txt");
+  });
+
   registerCodexMemoryInstructionTests();
 
   it.each(["added", "removed", "edited", "overridden"])(
@@ -2693,6 +2734,45 @@ describe("runCodexAppServerAttempt", () => {
       injectedChars: 0,
       truncated: true,
     });
+  });
+
+  it("forwards nested AGENTS.md from bootstrap hooks without repeating native root rules", async () => {
+    const { sessionFile, workspaceDir } = createRunPaths();
+    const root = "Native root guidance.";
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), root);
+    const extras = ["team", "project"].map((dir) => ({
+      name: "AGENTS.md",
+      path: path.join(workspaceDir, dir, "AGENTS.md"),
+      content: `Extra guidance for ${dir}.`,
+      missing: false,
+    }));
+    registerInternalHook("agent:bootstrap", (event) => {
+      const context = event.context as { bootstrapFiles: typeof extras };
+      context.bootstrapFiles.push(...extras);
+    });
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt({
+      ...createParams(sessionFile, workspaceDir),
+      chatType: "group",
+    });
+    await awaitTurnStart(harness, run);
+    await nextImmediate();
+    const result = await finishRun(run, harness);
+    const input = turnInput(harness.requests);
+    expect(input).not.toContain(root);
+    expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
+      expect.objectContaining({
+        path: path.join(workspaceDir, "AGENTS.md"),
+        injectionStatus: "native_unverified",
+      }),
+    );
+    for (const file of extras) {
+      expect(input.split(file.content)).toHaveLength(2);
+      expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
+        expect.objectContaining({ path: file.path, injectedChars: file.content.length }),
+      );
+    }
   });
 
   it("delivers and reports hook-supplied bootstrap files on an external connection", async () => {

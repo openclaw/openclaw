@@ -78,6 +78,15 @@ export function withLegacyWorkshopActivity(schema: string): string {
   return schema.replace(`${activityTable}\n\n`, "");
 }
 
+export function withLegacySubagentMaintenanceProtected(schema: string): string {
+  return schema
+    .replace("  maintenance_protected INTEGER,\n", "")
+    .replace(
+      "CREATE INDEX IF NOT EXISTS idx_subagent_runs_maintenance_protected\n  ON subagent_runs(created_at, run_id)\n  WHERE maintenance_protected IS NULL OR maintenance_protected != 0;\n",
+      "",
+    );
+}
+
 export function withLegacySessionInbox(schema: string): string {
   const inbox = extractSqliteTableSchema(schema, "session_inbox", {
     endMarker: "WHERE state <> 'delivered';",
@@ -88,6 +97,7 @@ export function withLegacySessionInbox(schema: string): string {
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
+    [42, withLegacySubagentMaintenanceProtected],
     [42, withLegacySessionInbox],
     [42, withLegacyWorkshopActivity],
     [42, withLegacyWorkerLossRecovery],

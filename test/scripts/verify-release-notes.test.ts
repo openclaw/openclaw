@@ -34,6 +34,7 @@ import {
   pullRequestTitleFromCommitSubject,
   releaseNoteReferences,
   releasePullRequestReferencesToSuppress,
+  recoverIssue217632,
   recoverUnavailablePullRequests,
   recoverUnavailableIssues,
   loadHistoricalIssueSnapshot,
@@ -174,6 +175,32 @@ function runVerifier(
 }
 
 describe("release-note verification", () => {
+  it.each([
+    { localAhead: false, branch: "release/2026.7.1", accepted: true },
+    { localAhead: true, branch: "release/2026.7.1", accepted: true },
+    { localAhead: true, branch: "refs/remotes/origin/release/2026.7.1", accepted: false },
+  ])(
+    "checks selected release history: $branch, local ahead=$localAhead",
+    ({ localAhead, branch, accepted }) => {
+      const { cwd, base } = seedRepository("openclaw-pushed-branch-", "main");
+      splitChangelog({ rootDir: cwd });
+      const target = commitAll(cwd, "chore: candidate");
+      git(cwd, ["branch", "release/2026.7.1", localAhead ? target : base]);
+      git(cwd, ["update-ref", "refs/remotes/origin/release/2026.7.1", localAhead ? base : target]);
+      const result = runVerifier(cwd, {
+        base: target,
+        target,
+        extraArgs: ["--release-branch", branch],
+      });
+      if (accepted) {
+        expect(result.status, result.stderr || result.stdout).toBe(0);
+      } else {
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("is not reachable from canonical release branch");
+      }
+    },
+  );
+
   it.each(["missing", "docs-mirror"])(
     "verifies pinned initial 11.4 notes with %s working-tree notes",
     (state) => {
@@ -901,6 +928,62 @@ process.exitCode = errors.length ? 1 : 0;
     expect(record).toContain("**PR #156166** Thanks @contributor.");
     expect(record).not.toContain("155121");
   });
+
+  it.each(["carrier", "merge", "live", "unstructured", "other issue", "inactive", "conflict"])(
+    "bounds the audited #217632 record: %s",
+    (mode) => {
+      const merge = "2cc4e69e3caa6a1e69eb0106bd21c734f00728e7";
+      const carrier = "70749eaee8f4cb9c6b7de83952fa63a72ceeac9f";
+      const hash = mode === "merge" ? merge : carrier;
+      const nodes = new Map<number, object>([
+        [
+          217674,
+          {
+            __typename: "PullRequest",
+            number: 217674,
+            mergedAt: "2026-12-10T19:56:05Z",
+            mergeCommit: { oid: mode === "conflict" ? carrier : merge },
+          },
+        ],
+      ]);
+      if (mode === "live") {
+        nodes.set(217632, { __typename: "Issue", number: 217632 });
+      }
+      const recover = () =>
+        recoverIssue217632(
+          {
+            nodes,
+            notFound: new Set(
+              mode === "unstructured" ? [] : [mode === "other issue" ? 217631 : 217632],
+            ),
+          },
+          {
+            target: hash,
+            targetTimestamp: Date.parse(
+              mode === "merge" ? "2026-12-10T19:56:04Z" : "2026-12-12T02:50:11Z",
+            ),
+            activeCommits: [
+              { hash: mode === "inactive" ? "unproven" : hash, pullRequests: [217674] },
+            ],
+          },
+        );
+      if (mode === "carrier" || mode === "merge") {
+        expect(recover()).toMatchObject({
+          recordedThanks: ["RizulChauhan"],
+          historicalProvenance: {
+            number: 217632,
+            pullRequest: 217674,
+            mergeCommit: merge,
+            coveredCommit: hash,
+          },
+        });
+      } else if (mode === "conflict") {
+        expect(recover).toThrow("could not verify the in-range closing PR #217674");
+      } else {
+        expect(recover()).toBeUndefined();
+      }
+    },
+  );
 
   it.each([
     "source",
@@ -2260,8 +2343,6 @@ console.log(JSON.stringify({ data }));
       commit("chore(release): main closeout", "closeout.txt");
       const target = git(cwd, ["rev-parse", "HEAD"]);
 
-      // A divergent stable tag already contains PR #12; its side commit is in
-      // this Git range, so subtraction must happen after complete discovery.
       git(cwd, ["checkout", "-qb", "shipped-release", base]);
       git(cwd, ["cherry-pick", "-x", shipped]);
       git(cwd, [
@@ -2297,8 +2378,6 @@ console.log(JSON.stringify({ data }));
       git(cwd, ["tag", "v2026.6.1"]);
       git(cwd, ["checkout", "-q", "main"]);
 
-      // Exercise the real CLI and Git DAG. Only GitHub's external boundary is
-      // replaced; associations have no PR suffix for the collector to guess.
       const associations = {
         [first]: 10,
         [second]: 10,
@@ -2369,7 +2448,6 @@ console.log(JSON.stringify({ data }));
           rootDir: cwd,
         });
       expect(record).toContain("Canonical main history: " + manifest.canonicalMain + ".");
-      // Candidate replay uses the recorded immutable main head, not a fresh selector.
       git(cwd, ["commit", "--allow-empty", "-qm", "chore: moving main"]);
       expect(validate(record).status).toBe("passed");
       expect(() =>
@@ -2635,7 +2713,6 @@ console.log(JSON.stringify({ data }));
     mkdirSync(privateTmp);
     const index = join(cwd, git(cwd, ["rev-parse", "--git-path", "index"]));
     const originalIndex = readFileSync(index);
-    // Packing or pruning duplicate loose copies must not affect object isolation.
     const originalObjects = git(cwd, [
       "cat-file",
       "--batch-all-objects",

@@ -435,7 +435,6 @@ describe("published upstream repository advisories", () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const realSetTimeout = globalThis.setTimeout;
-    // Exercise the real timeout race without a 15-second wait or shared fake timers.
     vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, milliseconds, ...args) => {
       return realSetTimeout(callback, milliseconds === 15_000 ? 1 : milliseconds, ...args);
     });
@@ -449,7 +448,6 @@ describe("published upstream repository advisories", () => {
           return continuingPage();
         }
         if (deadline === "request") {
-          // A transport that ignores AbortSignal must not prevent the report from settling.
           return new Promise<Response>(() => {});
         }
         now = 5 * 60_000;
@@ -583,7 +581,6 @@ describe("published upstream repository advisories", () => {
           1_000,
           `expected four requests to ${wave.origin}`,
         );
-        // Let admission finish while requests stay blocked so excess fanout is observable.
         await nextTurn();
         expect(active).toBe(4);
         wave.release.resolve();

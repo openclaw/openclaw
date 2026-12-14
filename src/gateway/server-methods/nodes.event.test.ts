@@ -8,6 +8,11 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers
 import { startMcpHttpFixture } from "../../agents/agent-bundle-mcp-lifecycle.test-support.js";
 import { createMcpClientElicitationHandler } from "../../agents/mcp-client-elicitation.js";
 import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
   NODE_MCP_ELICITATION_CAPABILITY,
   NODE_MCP_TOOLS_CALL_COMMAND,
 } from "../../infra/node-commands.js";
@@ -35,6 +40,50 @@ vi.mock("../../infra/device-pairing-node.js", () => ({
   recordPairedNodeHostStats: recordHostStatsMock,
 }));
 afterEach(() => vi.restoreAllMocks());
+
+it("retries a failed chat pairing check without reporting missing reader access", async () => {
+  const previousConfig = getRuntimeConfigSnapshot();
+  setRuntimeConfigSnapshot({});
+  onTestFinished(() => {
+    if (previousConfig) {
+      setRuntimeConfigSnapshot(previousConfig);
+    } else {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+  const h = new NodeEventHarness();
+  const client = h.register("chat-reader");
+  h.resolvePairing
+    .mockResolvedValueOnce(h.binding)
+    .mockRejectedValueOnce(new Error("pairing store unavailable"));
+
+  expect(
+    await h.send(client, { sessionKey: "main" }, "chat.subscribe"),
+  ).toHaveBeenCalledExactlyOnceWith(
+    true,
+    { ok: true, event: "chat.subscribe", handled: true, reason: "subscribed" },
+    undefined,
+  );
+  expect(h.resolvePairing).toHaveBeenCalledTimes(1);
+  expect(
+    await h.send(client, { sessionKey: "main" }, "chat.subscribe"),
+  ).toHaveBeenCalledExactlyOnceWith(
+    false,
+    undefined,
+    expect.objectContaining({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { code: "PAIRING_CHANGED" },
+    }),
+  );
+  expect(
+    await h.send(client, { sessionKey: "main" }, "chat.subscribe"),
+  ).toHaveBeenCalledExactlyOnceWith(
+    true,
+    { ok: true, event: "chat.subscribe", handled: true, reason: "subscribed" },
+    undefined,
+  );
+});
 
 it("keeps the accepted event result independent of persistence", async () => {
   const stats = { cpuCount: 2, memoryTotalBytes: 4096, memoryFreeBytes: 1024 };

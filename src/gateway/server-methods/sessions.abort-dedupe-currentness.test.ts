@@ -228,6 +228,26 @@ it.each([
   },
 );
 
+it("sessions.abort preserves queue metadata for an undispatched agent receipt", async () => {
+  const { scope, runId, key, context, register } = await abortTarget("queued-abort-receipt");
+  const registration = register({ kind: "agent" });
+  registration.initializeTiming();
+  const respond = vi.fn<RespondFn>();
+  try {
+    await stopSession(scope.sessionKey, respond, context, { runId }, null);
+    expectStopped(respond, runId);
+    expect(context.dedupe.get(key)?.payload).toMatchObject({
+      runId,
+      status: "timeout",
+      stopReason: "rpc",
+      timeoutPhase: "queue",
+      providerStarted: false,
+    });
+  } finally {
+    registration.cleanup();
+  }
+});
+
 it("sessions.abort records the rotated RPC source identity on its terminal receipt", async () => {
   const { scope, runId, context, register } = await abortTarget("rotated-abort-receipt");
   const rotatedSessionId = "rotated-abort-receipt-session";

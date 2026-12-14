@@ -1,8 +1,6 @@
 main.content--activity-page {
-  --activity-inset: max(
-    calc(var(--content-inline-padding) + var(--space-4)),
-    calc((100% - 1088px) / 2)
-  );
+  --activity-gutter: calc(var(--content-inline-padding) + var(--space-4));
+  --activity-inset: max(var(--activity-gutter), calc((100% - 1088px) / 2));
 
   padding-inline: 0;
   overflow: hidden;
@@ -15,6 +13,10 @@ main.content--activity-page {
   .content-header {
     flex: 0 0 auto;
     padding-inline: var(--activity-inset);
+
+    .page-subtitle {
+      display: none;
+    }
   }
 }
 
@@ -24,6 +26,11 @@ main.content--activity-page > openclaw-router-outlet,
   flex-direction: column;
   width: 100%;
   min-height: 0;
+}
+
+.activity-feed-header,
+.activity-feed {
+  --activity-inset: max(var(--activity-gutter), calc((100% - 840px) / 2));
 }
 
 .activity-feed {
@@ -405,40 +412,6 @@ openclaw-activity-page {
   transform: rotate(90deg);
 }
 
-.activity-feed__session-row:has(.activity-feed__inspect-run) .activity-feed__session {
-  padding-right: 118px;
-}
-
-.activity-feed__inspect-run {
-  position: absolute;
-  top: 50%;
-  right: var(--space-4);
-  z-index: 1;
-  padding: 4px 7px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  opacity: 0;
-  color: var(--muted);
-  background: var(--bg-elevated);
-  font-size: var(--control-ui-text-xs);
-  line-height: 1;
-  pointer-events: none;
-  translate: 0 -50%;
-  transition: opacity var(--duration-fast) ease;
-}
-
-.activity-feed__session-row:hover .activity-feed__inspect-run,
-.activity-feed__session-row:focus-within .activity-feed__inspect-run {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.activity-feed__inspect-run:hover,
-.activity-feed__inspect-run:focus-visible {
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
 .activity-feed__session-source {
   white-space: nowrap;
 }
@@ -525,13 +498,6 @@ openclaw-activity-page {
   }
 }
 
-@media (pointer: coarse) {
-  .activity-feed__inspect-run {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   main.content--activity-page {
     overflow-y: auto;
@@ -546,7 +512,7 @@ openclaw-activity-page {
 
 @media (max-width: 640px) {
   main.content--activity-page {
-    --activity-inset: 0px;
+    --activity-gutter: 0px;
   }
 
   .activity-feed__people-row {
@@ -594,10 +560,6 @@ openclaw-activity-page {
     align-items: center;
   }
 
-  .activity-feed__session-row:has(.activity-feed__inspect-run) .activity-feed__session {
-    padding-right: var(--space-4);
-  }
-
   .activity-feed__session-headline {
     color: var(--muted);
     font-size: var(--control-ui-text-sm);
@@ -613,15 +575,6 @@ openclaw-activity-page {
 
   .activity-feed__recap-text {
     min-width: 0;
-  }
-
-  .activity-feed__inspect-run {
-    position: static;
-    flex: none;
-    margin-inline-start: auto;
-    opacity: 1;
-    pointer-events: auto;
-    translate: none;
   }
 }
 
@@ -644,8 +597,6 @@ openclaw-activity-page {
 
 .activity-profile > :not(.activity-profile__wash) {
   position: relative;
-  max-width: 840px;
-  margin-inline: auto;
 }
 
 /* The person's color washes the top of the page and fades into it. */
@@ -741,12 +692,36 @@ openclaw-activity-page {
   width: 54px;
 }
 
-.activity-profile__usage-summary > .skeleton {
-  display: block;
+.activity-profile__usage-placeholder {
+  display: grid;
+  grid-template-columns: minmax(0, 72px) minmax(0, 88px) minmax(0, 64px);
+  gap: 8px;
   width: 240px;
-  max-width: 100%;
-  height: 12px;
-  margin-block: 2px;
+  align-items: center;
+}
+
+.activity-profile__usage-placeholder > .skeleton {
+  height: 10px;
+}
+
+.activity-profile__plot-placeholder {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--skeleton-base);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+
+.activity-profile__axis-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.activity-profile__axis-placeholder > .skeleton {
+  width: 32px;
+  height: 8px;
 }
 
 .activity-profile__avatar .viewer-avatar--profile {
@@ -1002,19 +977,10 @@ openclaw-activity-page {
   margin-top: 14px;
 }
 
-.activity-profile__plot--joined .activity-profile__curve {
-  mask-image: linear-gradient(
-    to right,
-    transparent var(--activity-profile-joined),
-    rgb(0 0 0) calc(var(--activity-profile-joined) + 20px)
-  );
-}
-
 .activity-profile__curve {
   display: block;
   width: 100%;
   height: 100%;
-  overflow: visible;
 }
 
 .activity-profile__curve-line {
@@ -1050,18 +1016,6 @@ openclaw-activity-page {
 
 :root[data-theme-mode="light"] .activity-profile__curve-stop-middle {
   stop-opacity: 0.04;
-}
-
-.activity-profile__joined {
-  position: absolute;
-  top: 50%;
-  padding-right: 10px;
-  transform: translate(-100%, -50%);
-  color: var(--muted);
-  font-size: 10.5px;
-  line-height: 14px;
-  white-space: nowrap;
-  pointer-events: none;
 }
 
 .activity-profile__hover-line {
@@ -1134,16 +1088,7 @@ openclaw-activity-page {
 .activity-profile__axis span {
   position: absolute;
   top: 0;
-  transform: translateX(-50%);
   white-space: nowrap;
-}
-
-.activity-profile__axis span[data-edge="start"] {
-  transform: none;
-}
-
-.activity-profile__axis span[data-edge="end"] {
-  transform: translateX(-100%);
 }
 
 .activity-profile__toolbar {
@@ -1286,10 +1231,6 @@ openclaw-activity-page {
   }
 }
 
-.activity-feed .activity-feed__inspect-run {
-  right: 0;
-}
-
 .activity-feed__session-viewing {
   display: inline-flex;
   align-items: center;
@@ -1403,10 +1344,6 @@ openclaw-activity-page {
   .activity-feed .activity-feed__day > h3 {
     font-size: 14px;
   }
-}
-
-.activity-hub-header .page-subtitle {
-  display: none;
 }
 
 .activity-feed__session-main {

@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { constants, DatabaseSync } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
+import { SqliteQueryCompiler } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { compareValidSemver } from "../../infra/semver.js";
 import * as snapshots from "../../infra/sqlite-transaction.js";
 import {
   closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { createAgentWorkerTestLoaders } from "../../state/openclaw-agent-execution-operations.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -18,7 +21,10 @@ import { retainSessionColdNavigationInTransaction } from "./session-cold-storage
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
 import { selectSessionColdBatch } from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
-import { mutateSessionColdTranscriptInWorker } from "./session-cold-storage-worker.js";
+import {
+  mutateSessionColdTranscriptInWorker,
+  prepareColdSweepNavigation,
+} from "./session-cold-storage-worker.js";
 import {
   createSessionColdStorageFixture,
   currentId,
@@ -186,6 +192,7 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
         if (options?.operationLabel !== "cold transcript selection") {
           return snapshot(database, run, options);
         }
+        using compile = vi.spyOn(SqliteQueryCompiler.prototype, "compileQuery");
         const work = trackSqliteStatementExecutions(
           requireNativeSqliteDatabase(database),
           ["archives", "events"],
@@ -205,6 +212,15 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
             blobBytes: work.blobBytes.events,
           });
           work.restore();
+          const spans = compile.mock.results.flatMap((result) =>
+            result.type === "return" && result.value.sql.includes('as "scanned"')
+              ? [result.value.sql]
+              : [],
+          );
+          if (streamsFilteredPages && counts.length === 1) {
+            expect(spans).toHaveLength(2);
+          }
+          expect(spans.length).toBe(new Set(spans).size);
         }
       },
     );
@@ -349,9 +365,156 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
       expect(read().slice(4)).toEqual(before.slice(4));
       expect(sweep(large.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
       expect(read().every((row) => row.event_json === null && row.event_zstd === null)).toBe(true);
+      const updatesBeforeRepeat = work.counts.update;
+      const repeatFirst = sweep(-1, 256);
+      expect(repeatFirst).toEqual({ rows: 4, afterSeq: before[3]!.seq });
+      expect(sweep(repeatFirst.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
+      expect(work.counts.update).toBe(updatesBeforeRepeat);
     } finally {
       work.restore();
     }
+  }));
+
+it("precomputes cold navigation outside the write transaction and falls back on concurrent mutation", () =>
+  withFixture(async (fixture) => {
+    const database = fixture.database();
+    const message0 = JSON.stringify({
+      type: "message",
+      id: "pre-0",
+      parentId: null,
+      message: { role: "user", content: "legacy uncompressed message 0" },
+    });
+    const message1 = JSON.stringify({
+      type: "message",
+      id: "pre-1",
+      parentId: "pre-0",
+      message: { role: "assistant", content: "legacy uncompressed message 1" },
+    });
+    const message2 = JSON.stringify({
+      type: "message",
+      id: "pre-2",
+      parentId: "pre-1",
+      message: { role: "user", content: "already navigated message 2" },
+    });
+    const nav2 = payloads.prepareColdTranscriptPayload(database, message2).navigation_json;
+    assert(nav2);
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare("DELETE FROM transcript_events WHERE session_id = ?").run(historicalId);
+      const insert = db.prepare(
+        "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,?,?,?,1)",
+      );
+      insert.run(historicalId, 0, message0, Buffer.byteLength(message0), null);
+      insert.run(historicalId, 1, message1, Buffer.byteLength(message1), null);
+      insert.run(historicalId, 2, message2, Buffer.byteLength(message2), nav2);
+      const hash = "a".repeat(64);
+      db.prepare(
+        "INSERT INTO session_transcript_cold_archives(session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage) VALUES(?,'gen-1',?,?,3,100,100,2,1,'file')",
+      ).run(historicalId, `${hash}.jsonl.zst`, hash);
+    }, fixture.options);
+
+    const agentDatabase = openOpenClawAgentDatabase(fixture.options);
+    const workerContext = {
+      open: () => agentDatabase,
+      options: fixture.options,
+      admit: () => {},
+    };
+    const sweepHandler = (
+      await createAgentWorkerTestLoaders(workerContext)["session.cold.sweep"]()
+    )["session.cold.sweep"];
+    let writeCounts: Record<"withCte" | "eventSelect" | "bulkUpdate" | "rowUpdate", number> | null =
+      null;
+    const swept = sweepHandler(
+      { sessionId: historicalId, afterSeq: -1, maxRows: 256 },
+      {
+        ...workerContext,
+        writeTransaction: (_label, _owner, write) =>
+          runOpenClawAgentWriteTransaction((current) => {
+            const work = trackSqliteStatementExecutions(
+              requireNativeSqliteDatabase(current.db),
+              ["withCte", "eventSelect", "bulkUpdate", "rowUpdate"],
+              (sql) => {
+                if (/\bwith\b/i.test(sql)) {
+                  return "withCte";
+                }
+                if (sql.startsWith('update "transcript_events"')) {
+                  return sql.includes('"navigation_json" is not null') ? "bulkUpdate" : "rowUpdate";
+                }
+                if (sql.includes('from "transcript_events"')) {
+                  return "eventSelect";
+                }
+                return null;
+              },
+            );
+            try {
+              return write(current);
+            } finally {
+              writeCounts = { ...work.counts };
+              work.restore();
+            }
+          }, fixture.options),
+      },
+    );
+    expect(swept).toMatchObject({ rows: 3, afterSeq: 2 });
+    expect(writeCounts).toEqual({
+      withCte: 0,
+      eventSelect: 0,
+      bulkUpdate: 1,
+      rowUpdate: 2,
+    });
+    const rows = database
+      .prepare(
+        "SELECT seq, event_json, event_zstd, navigation_json FROM transcript_events WHERE session_id = ? ORDER BY seq",
+      )
+      .all(historicalId);
+    expect(rows).toHaveLength(3);
+    expect(
+      rows.every(
+        (row) => row.event_json === null && row.event_zstd === null && row.navigation_json !== null,
+      ),
+    ).toBe(true);
+
+    // Mutate the session after preparing a sweep slice so the scoped write token changes.
+    const stalePlan = {
+      kind: "cold-sweep" as const,
+      databaseOptions: fixture.options,
+      sessionId: historicalId,
+      afterSeq: 2,
+      maxRows: 256,
+    };
+    const stalePrepared = prepareColdSweepNavigation(stalePlan);
+    assert(stalePrepared);
+    const message3 = JSON.stringify({
+      type: "message",
+      id: "pre-3",
+      parentId: "pre-2",
+      message: { role: "user", content: "concurrently added message 3" },
+    });
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare(
+        "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,?,?,NULL,1)",
+      ).run(historicalId, 3, message3, Buffer.byteLength(message3));
+    }, fixture.options);
+    const fallback = mutateSessionColdTranscriptInWorker(
+      stalePlan,
+      undefined,
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      stalePrepared,
+    ).sweep!;
+    expect(fallback).toMatchObject({ rows: 1, afterSeq: 3 });
+    const added = database
+      .prepare(
+        "SELECT event_json, event_zstd, navigation_json FROM transcript_events WHERE session_id = ? AND seq = 3",
+      )
+      .get(historicalId);
+    expect(added).toEqual({
+      event_json: null,
+      event_zstd: null,
+      navigation_json: expect.any(String),
+    });
   }));
 
 it("defers event size reads until preparation and rejects oversized bytes before snapshotting", () =>

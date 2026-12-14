@@ -3433,6 +3433,23 @@ class ChatController internal constructor(
     return key
   }
 
+  internal fun selectedTalkTarget(): SelectedTalkTarget =
+    synchronized(gatewayScopeApplyLock) {
+      SelectedTalkTarget(currentCacheScope()?.gatewayId, selectedTalkSessionKey(), _sessionKey.value)
+    }
+
+  private fun selectedTalkSessionKey(): String {
+    val key = _sessionKey.value
+    val routing = sessionRouting()
+    if (key.equals("unknown", true) || (key.equals("global", true) && routing?.mainSessionKey != "global")) return key
+    if (resolveAgentIdFromMainSessionKey(key) != null) return key
+    val owner = _sessionOwnerAgentId.value ?: effectiveDefaultAgentId() ?: return if (key == "main") routing?.mainSessionKey ?: key else key
+    // Bind the owner before Gateway alias resolution, even when the store is global.
+    val mainKey = routing?.mainKey?.takeIf { it.isNotBlank() } ?: "main"
+    val suffix = if (key == "global" || key == "main") mainKey else key
+    return "agent:$owner:$suffix"
+  }
+
   private fun normalizeSessionSelectionOwner(
     sessionKey: String,
     ownerAgentId: String?,
@@ -10421,3 +10438,9 @@ private fun providerQualifiedModelRef(
   val provider = modelProvider?.trim()?.takeIf { it.isNotEmpty() } ?: return normalizedModel
   return if (normalizedModel.startsWith("$provider/")) normalizedModel else "$provider/$normalizedModel"
 }
+
+internal data class SelectedTalkTarget(
+  val gatewayId: String?,
+  val callKey: String,
+  val selectedKey: String,
+) : java.io.Serializable

@@ -326,6 +326,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       void cleanup.promise.catch(() => undefined);
       let constructionCleanup: Promise<ProcessExtinctionResult> | undefined;
       let ownedAdapter: SpawnProcessAdapter | undefined;
+      let pendingLaunch: (() => boolean) | undefined;
       overallDeadline.reset();
       outputDeadline.reset();
       const construction = {
@@ -369,6 +370,17 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 windowsVerbatimArguments: input.windowsVerbatimArguments,
                 input: input.input,
                 prepareInput: input.prepareInput,
+                ...(input.onInputSubmitted && {
+                  onPendingLaunch: (mayHaveStarted) => {
+                    pendingLaunch = mayHaveStarted;
+                  },
+                  onInputSubmitted: () => {
+                    pendingLaunch = undefined;
+                    if (!resultSettled) {
+                      input.onInputSubmitted?.();
+                    }
+                  },
+                }),
                 stdinMode: input.stdinMode,
                 secretInput: input.secretInput,
               });
@@ -457,6 +469,9 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       );
       const settleAbortedConstruction = (reason: TerminationReason) => {
         settleResult(ownedAdapter);
+        if (input.mode === "child" && pendingLaunch?.()) {
+          input.onInputSubmitted?.();
+        }
         return settleConstructionResult(reason, cleanup.promise, { ...captured, lastOutputAtMs });
       };
       let startup: Awaited<typeof startupPromise>;
