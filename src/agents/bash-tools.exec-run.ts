@@ -596,6 +596,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           sessionsYieldAvailable: defaults?.sessionsYieldAvailabilityRef?.value === true,
           notifyOnExitEmptySuccess,
           ...processOwnership(params.background === true),
+          runWaitsForExit: defaults?.runWaitsForJobs === true && params.background !== true,
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
           startedByRunId: defaults?.runId,

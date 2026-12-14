@@ -50,6 +50,7 @@ import {
   createPendingSteerToolControl,
   steerActiveSessionWithOptionalDeliveryWait,
 } from "./attempt-queue-message.js";
+import { deliverRunJobResults } from "./attempt-run-jobs.js";
 import {
   withEmbeddedAttemptSteeringAdmission,
   type EmbeddedAttemptSteeringAdmission,
@@ -104,11 +105,31 @@ function prepareStream(
   const onBeforeTerminalDelivery: Parameters<
     typeof subscribeEmbeddedAgentSession
   >[0]["onBeforeTerminalDelivery"] =
-    shouldRunBeforeAgentFinalize || completionCheck
+    shouldRunBeforeAgentFinalize || completionCheck || attempt.oneShotCliRun
       ? async (
           event,
         ): Promise<void | { continueCurrentTurn: true } | { suppressTerminalDelivery: true }> => {
           finalPresentationCandidate = undefined;
+          const runState = input.getRunState();
+          if (
+            attempt.oneShotCliRun &&
+            !event.willRetry &&
+            !event.isError &&
+            !isRunStopped() &&
+            !runState.yieldDetected &&
+            !runState.promptError &&
+            !runState.timedOut &&
+            !activeSession.agent.hasQueuedMessages() &&
+            (await deliverRunJobResults({
+              scopeKey: attempt.sessionKey?.trim() || attempt.sessionId,
+              signal: input.runAbortController.signal,
+              watchdogAttempt: input.diagnosticOwner.watchdogAttempt,
+              send: (message) =>
+                activeSession.sendCustomMessage(message, { deliverAs: "followUp" }),
+            }))
+          ) {
+            return { continueCurrentTurn: true };
+          }
           if (
             beforeAgentFinalizeRevisionReason ||
             event.willRetry ||

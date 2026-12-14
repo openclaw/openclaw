@@ -1,7 +1,7 @@
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
-import { listActiveProcessSessionReferences } from "./bash-process-references.js";
+import { listRunningSessions } from "./bash-process-registry.js";
 import {
   buildBackgroundExecFollowUp,
   type ExecDroppedOutputFacts,
@@ -32,19 +32,21 @@ export function buildExecRunningResult(
   warnings: readonly string[],
 ): AgentToolResult<ExecToolDetails> {
   const { session, startedAt } = run;
-  const otherRunning = listActiveProcessSessionReferences({
-    scopeKey: session.scopeKey,
-    exclude: session,
-  }).map((other) => `${other.sessionId} (${other.name})`);
+  const otherRunning = session.scopeKey
+    ? listRunningSessions().filter(
+        (other) => other !== session && other.scopeKey === session.scopeKey,
+      ).length
+    : 0;
   const followUp = buildBackgroundExecFollowUp(session, yieldMs, otherRunning);
   const deadlineAtMs = session.processActivity?.deadlineAtMs;
   const deadline =
     deadlineAtMs === undefined
       ? ""
       : `, times out in ${formatDurationCompact(Math.max(1_000, deadlineAtMs - Date.now()))}`;
+  const elapsed = formatDurationCompact(Math.max(1_000, Date.now() - startedAt));
   const warningText = warnings.join("\n");
   return textResult(
-    `${warnings.length ? warningText + "\n\n" : ""}Command still running (session ${session.id}, pid ${session.pid ?? "n/a"})${deadline}. ${followUp}`,
+    `${warnings.length ? warningText + "\n\n" : ""}Command still running (session ${session.id}, pid ${session.pid ?? "n/a"}), ${elapsed} elapsed${deadline}. ${followUp}`,
     {
       status: "running",
       sessionId: session.id,

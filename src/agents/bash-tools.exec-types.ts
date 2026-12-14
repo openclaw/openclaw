@@ -66,6 +66,7 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   sandboxRequired?: boolean;
   elevated?: ExecElevatedDefaults;
   allowBackground?: boolean;
+  runWaitsForJobs?: boolean;
   processToolAvailabilityRef?: { value?: boolean };
   sessionsYieldAvailabilityRef?: { value?: boolean };
   scopeKey?: string;

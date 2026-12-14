@@ -649,16 +649,12 @@ test("tells a woken conversation to end its wait and names its other running com
   const release = path.join(state.workspaceDir, "release-waiters");
   try {
     const first = runningSession((await exec("first-waiter", waitForRelease(release))).details);
-    expect(first.followUp).toContain(
-      "Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn now; do not poll it or start another command for the same result.",
+    expect(first.followUp).toBe(
+      "Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn now; do not poll it or start it again.",
     );
-    expect(first.followUp).toContain("run one command that loops until it holds");
-    expect(first.followUp).toContain(
-      "pin the expected state: for example, wait for the exact commit you pushed and exit non-zero if it moved.",
-    );
-    expect(first.followUp).not.toContain("Also running");
     const second = runningSession((await exec("second-waiter", waitForRelease(release))).details);
-    expect(second.followUp).toContain(`Also running in this conversation: ${first.sessionId} (`);
+    expect(second.followUp).toContain("1 other command running here (process list).");
+    expect(second.followUp).not.toContain(first.sessionId);
     const processTool = createProcessTool({ scopeKey: sessionKey });
     const idlePollText = async (sessionId: string) => {
       const result = await processTool.execute("idle-poll", { action: "poll", sessionId });

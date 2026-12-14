@@ -295,6 +295,7 @@ export function* assembleOpenClawCodingTools(
                 options?.swarmCollector ||
                 readSessionForkSource(options?.inputProvenance) !== undefined,
               backgroundMs: options?.exec?.backgroundMs ?? execConfig.backgroundMs,
+              runWaitsForJobs: options?.oneShotCliRun,
               timeoutSec: options?.exec?.timeoutSec ?? execConfig.timeoutSec,
               approvalRunningNoticeMs:
                 options?.exec?.approvalRunningNoticeMs ?? execConfig.approvalRunningNoticeMs,

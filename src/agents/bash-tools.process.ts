@@ -7,6 +7,8 @@ import { createAbortError as createNamedAbortError } from "../infra/abort-signal
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { getDiagnosticSessionState } from "../logging/diagnostic-session-state.js";
 import type { ManagedRunStdin } from "../process/supervisor/types.js";
+import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.types.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { cancelBackgroundExecSession, isConfirmedRequestedStop } from "./bash-process-control.js";
 import { missingProcessMessage } from "./bash-process-id.js";
 import {
@@ -16,9 +18,12 @@ import {
   deleteSession,
   getFinishedSession,
   getSession,
+  hasDeliveredExit,
+  listExecSessionsForCancellation,
   listFinishedSessions,
   listRunningSessions,
   prepareSessionPoll,
+  waitForExecSession,
   waitForSessionPoll,
 } from "./bash-process-registry.js";
 import { createProcessToolScope } from "./bash-process-scope.js";
@@ -27,8 +32,8 @@ import {
   EXEC_MANUAL_COLLECTION_FOLLOW_UP,
   renderExecDroppedOutputNote,
   appendExecTimeoutRetryGuidance,
+  deliversExecResult,
   describeExitWake,
-  hasExitWake,
   renderExecExitLabel,
 } from "./bash-tools.exec-output.js";
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
@@ -233,6 +238,40 @@ export function collectFinishedProcess(
   };
 }
 
+/** A run waits for its finite jobs: until one exits, then it collects every unseen exit. */
+export async function awaitRunJobs(
+  scopeKey: string | undefined,
+  params: { signal?: AbortSignal; watchdogAttempt?: SessionControllerWatchdogAttempt } = {},
+): Promise<ReturnType<typeof collectFinishedProcess>[]> {
+  const jobs = () =>
+    listExecSessionsForCancellation().filter(
+      (session) =>
+        scopeKey !== undefined &&
+        session.scopeKey === scopeKey &&
+        session.runWaitsForExit === true &&
+        session.backgrounded &&
+        !hasDeliveredExit(session),
+    );
+  const exited = () => jobs().filter((session) => session.exited && !session.finalizing);
+  const running = jobs().filter((session) => !session.exited || session.finalizing);
+  const { signal } = params;
+  if (exited().length === 0 && running.length > 0 && !signal?.aborted) {
+    const wait = params.watchdogAttempt?.beginWait({
+      kind: "runtime_owned",
+      isCurrent: () => signal?.aborted !== true,
+    });
+    const aborted = createDeferredCore();
+    signal?.addEventListener("abort", aborted.resolve, { once: true });
+    try {
+      await Promise.race([aborted.promise, ...running.map(waitForExecSession)]);
+    } finally {
+      signal?.removeEventListener("abort", aborted.resolve);
+      wait?.close();
+    }
+  }
+  return signal?.aborted ? [] : exited().map((session) => collectFinishedProcess(session, session));
+}
+
 function finishedPollResult(
   finished: ProcessSession,
   pollScope: object | undefined,
@@ -277,7 +316,7 @@ export function createProcessTool(
     const lastOutputAt = session.processActivity?.lastOutputAtMs ?? session.startedAt;
     const stdinWritable = isWritableStdin(session.stdin);
     return {
-      ...(hasExitWake(session) ? {} : { followUp: EXEC_MANUAL_COLLECTION_FOLLOW_UP }),
+      ...(deliversExecResult(session) ? {} : { followUp: EXEC_MANUAL_COLLECTION_FOLLOW_UP }),
       stdinWritable,
       waitingForInput: stdinWritable && Date.now() - lastOutputAt >= inputWaitIdleMs,
     };
