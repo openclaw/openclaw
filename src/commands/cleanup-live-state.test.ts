@@ -6,6 +6,10 @@ import { pathToFileURL } from "node:url";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  assertNoUnmigratedWorkspaceState,
+  resolveLegacyWorkspaceSourcePaths,
+} from "../agents/workspace-legacy-state.js";
+import {
   mergeWorkspaceSetupState,
   readWorkspaceStateSnapshot,
 } from "../agents/workspace-state-store.js";
@@ -425,6 +429,124 @@ it.runIf(process.platform !== "win32")(
     expect(
       (await readWorkspaceStateSnapshot(target, { readOnly: true })).setup.setupCompletedAt,
     ).toBe("2026-01-01T00:00:00.000Z");
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "retires lexical legacy markers for a workspace below a parent alias",
+  async () => {
+    const state = await makeState();
+    const parent = state.path("real-parent");
+    const alias = state.path("parent-alias");
+    const workspace = path.join(alias, "workspace");
+    await fs.mkdir(path.join(parent, "workspace"), { recursive: true });
+    await fs.symlink(parent, alias, "dir");
+    await state.writeConfig({ agents: { entries: { main: { workspace } } } });
+    const markers = resolveLegacyWorkspaceSourcePaths(workspace, {
+      env: state.env,
+    }).stateDirAttestationPaths.filter((candidate) =>
+      candidate.startsWith(state.stateDir + path.sep),
+    );
+    expect(markers).toHaveLength(2);
+    for (const marker of markers) {
+      await fs.mkdir(path.dirname(marker), { recursive: true });
+      await fs.writeFile(marker, "openclaw-workspace-attestation:v1\n");
+      await fs.writeFile(`${marker}.doctor-importing`, "openclaw-workspace-attestation:v1\n");
+    }
+    await expect(assertNoUnmigratedWorkspaceState({ workspaceDir: workspace })).rejects.toThrow();
+    await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+    for (const marker of markers) {
+      await expect(fs.lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.lstat(`${marker}.doctor-importing`)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
+    await expect(
+      assertNoUnmigratedWorkspaceState({ workspaceDir: workspace }),
+    ).resolves.toBeUndefined();
+    await fs.mkdir(workspace);
+    await expect(
+      mergeWorkspaceSetupState(workspace, { bootstrapSeededAt: "2026-01-01T00:00:00.000Z" }),
+    ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-01T00:00:00.000Z" });
+    expect(await fs.readFile(state.configPath, "utf8")).toContain(workspace);
+  },
+);
+
+it.runIf(process.platform !== "win32").each([
+  { linkFirst: false, inside: false },
+  { linkFirst: true, inside: false },
+  { linkFirst: false, inside: true },
+  { linkFirst: true, inside: true },
+])(
+  "settles a selected link's removed target (link first: $linkFirst, inside: $inside)",
+  async ({ linkFirst, inside }) => {
+    const state = await makeState();
+    const parent = state.path("parent");
+    const target = path.join(parent, "target");
+    const alias = inside ? path.join(parent, "target-link") : state.path("target-link");
+    await fs.mkdir(target, { recursive: true });
+    await fs.symlink(target, alias, "dir");
+    await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    await state.writeConfig({
+      agents: {
+        entries: {
+          main: { workspace: linkFirst ? alias : parent },
+          other: { workspace: linkFirst ? parent : alias },
+        },
+      },
+    });
+    await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+    await expect(fs.lstat(parent)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await readWorkspaceStateSnapshot(target, { readOnly: true })).setupExists).toBe(false);
+    await fs.mkdir(target, { recursive: true });
+    await expect(
+      mergeWorkspaceSetupState(target, { bootstrapSeededAt: "2026-01-02T00:00:00.000Z" }),
+    ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-02T00:00:00.000Z" });
+  },
+);
+
+it.runIf(process.platform !== "win32").each([false, true])(
+  "cleans child metadata after another selection removes its parent alias (container: %s)",
+  async (container) => {
+    const state = await makeState();
+    const parent = state.path("real-parent");
+    const child = path.join(parent, "child");
+    const selectedContainer = state.path("selected-parent");
+    const alias = container ? path.join(selectedContainer, "link") : selectedContainer;
+    await fs.mkdir(child, { recursive: true });
+    if (container) {
+      await fs.mkdir(selectedContainer);
+    }
+    await fs.symlink(parent, alias, "dir");
+    const requestedChild = path.join(alias, "child");
+    await mergeWorkspaceSetupState(child, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    await state.writeConfig({
+      agents: {
+        entries: {
+          main: { workspace: selectedContainer },
+          other: { workspace: requestedChild },
+        },
+      },
+    });
+    const sibling = `${child}.attested`;
+    const claim = `${sibling}.doctor-importing`;
+    for (const marker of [sibling, claim]) {
+      await fs.writeFile(marker, "openclaw-workspace-attestation:v1\n");
+    }
+    await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+    for (const removed of [selectedContainer, child, sibling, claim]) {
+      await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect((await readWorkspaceStateSnapshot(child, { readOnly: true })).setupExists).toBe(false);
+    await expect(
+      assertNoUnmigratedWorkspaceState({ workspaceDir: child }),
+    ).resolves.toBeUndefined();
+    await fs.mkdir(child);
+    await expect(
+      mergeWorkspaceSetupState(child, { bootstrapSeededAt: "2026-01-02T00:00:00.000Z" }),
+    ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-02T00:00:00.000Z" });
+    expect(await fs.readFile(state.configPath, "utf8")).toContain(requestedChild);
   },
 );
 

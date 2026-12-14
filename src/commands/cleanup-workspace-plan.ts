@@ -38,7 +38,7 @@ async function capturePath(target: string) {
     }
     throw error;
   });
-  return { requested, parent, entry, stat };
+  return { requested, parent, entry, stat, target: await resolvePath(requested) };
 }
 
 type WorkspacePath = Awaited<ReturnType<typeof capturePath>>;
@@ -159,23 +159,46 @@ export async function prepareWorkspaceRemoval(
       );
     }
   }
+  const selected = workspaces.filter(
+    (workspace, index) =>
+      workspaces.findIndex((other) => other.requested === workspace.requested) === index,
+  );
+  // A real directory already covers selected descendants; a link does not.
+  const removals = workspaces.filter(
+    (workspace, index) =>
+      !workspaces.some(
+        (other, otherIndex) =>
+          otherIndex !== index &&
+          ((other.entry === workspace.entry && otherIndex < index) ||
+            (other.entry !== workspace.entry &&
+              other.stat?.isDirectory() &&
+              isPathInside(other.entry, workspace.entry))),
+      ),
+  );
+  // A selected link keeps target metadata only when the complete batch keeps
+  // that target. Preserve every configured spelling for legacy marker hashes.
+  const metadata = selected.flatMap((workspace) => {
+    const removal = removals.find(
+      (candidate) =>
+        !candidate.stat?.isSymbolicLink() &&
+        (candidate.entry === workspace.target ||
+          (candidate.stat?.isDirectory() && isPathInside(candidate.entry, workspace.target))),
+    );
+    return removal ? [{ ...workspace, removalEntry: removal.entry }] : [];
+  });
   return {
-    selectedWorkspaces: workspaces.filter(
-      (workspace, index) =>
-        workspaces.findIndex((other) => other.entry === workspace.entry) === index,
-    ),
-    // A real directory already covers selected descendants; a link does not.
-    workspaces: workspaces.filter(
-      (workspace, index) =>
-        !workspaces.some(
-          (other, otherIndex) =>
-            otherIndex !== index &&
-            ((other.entry === workspace.entry && otherIndex < index) ||
-              (other.entry !== workspace.entry &&
-                other.stat?.isDirectory() &&
-                isPathInside(other.entry, workspace.entry))),
-        ),
-    ),
+    workspaces: removals,
+    metadata,
+    async assertMetadataCurrent() {
+      for (const workspace of metadata) {
+        const target = await resolvePath(workspace.requested);
+        if (!isPathInside(target, workspace.target) || !isPathInside(workspace.target, target)) {
+          throw new Error(
+            `Workspace metadata path changed: ${shortenHomeInString(workspace.requested)}. Retry after other filesystem operations finish.`,
+          );
+        }
+      }
+    },
     async assertCurrent(workspace?: WorkspacePath) {
       const selected = workspace
         ? workspaces.filter(

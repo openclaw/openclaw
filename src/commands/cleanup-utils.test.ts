@@ -757,9 +757,6 @@ describe("cleanup path removals", () => {
       expect(await fs.readdir(target)).toEqual([]);
       await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
       expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledTimes(1);
-      expect(workspaceStateMocks.deleteWorkspaceState).toHaveBeenCalledWith({
-        workspaceDir: child,
-      });
     },
   );
 

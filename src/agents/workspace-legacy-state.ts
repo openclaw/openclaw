@@ -304,7 +304,11 @@ export async function prepareLegacyWorkspaceStateReset(
         async (rootDir) =>
           [
             rootDir,
-            await captureWorkspaceFilesystemEvidence(rootDir).catch((error: unknown) => ({
+            // Keep the declared boundary (including nested-link rejection), but
+            // pin its real directory before callers remove configured aliases.
+            await captureWorkspaceFilesystemEvidence(
+              await resolveCanonicalWorkspacePathAsync(rootDir),
+            ).catch((error: unknown) => ({
               workspaceDir: rootDir,
               error: String(error),
             })),
@@ -313,11 +317,17 @@ export async function prepareLegacyWorkspaceStateReset(
     ),
   );
   return {
-    candidates: candidates.map(({ rootDir, sourcePath, requireAttestationHeader }) => ({
-      sourcePath,
-      requireAttestationHeader,
-      root: roots.get(rootDir)!,
-    })),
+    candidates: candidates.map(({ rootDir, sourcePath, requireAttestationHeader }) => {
+      const root = roots.get(rootDir)!;
+      return {
+        sourcePath:
+          "error" in root
+            ? sourcePath
+            : path.join(root.workspaceDir, path.relative(rootDir, sourcePath)),
+        requireAttestationHeader,
+        root,
+      };
+    }),
   };
 }
 

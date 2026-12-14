@@ -634,38 +634,37 @@ async function removeWorkspaceEntries(
       return undefined;
     }
   };
+  const prepareMetadata = async (workspace: string, removalEntry: string) => {
+    const legacyLabel = `${workspace} (retired workspace state)`;
+    const stateLabel = `${workspace} (workspace state)`;
+    return {
+      removalEntry,
+      legacyLabel,
+      stateLabel,
+      legacyPlan: await attempt(legacyLabel, () => prepareLegacyWorkspaceStateReset(workspace)),
+      statePlan: opts?.removeStateRows
+        ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace))
+        : undefined,
+    };
+  };
+  const plannedMetadata: Awaited<ReturnType<typeof prepareMetadata>>[] | undefined = plan
+    ? []
+    : undefined;
+  if (plan && plannedMetadata) {
+    for (const workspace of plan.metadata) {
+      plannedMetadata.push(await prepareMetadata(workspace.requested, workspace.removalEntry));
+    }
+    await plan.assertMetadataCurrent();
+    await plan.assertCurrent();
+  }
   const workspaces = plan ? plan.workspaces.map(({ requested }) => requested) : workspaceDirs;
   for (const [index, workspace] of workspaces.entries()) {
     const prepared = plan?.workspaces[index];
     const entry = prepared?.entry ?? workspace;
-    // Unlinking a workspace alias keeps its target alive, including the
-    // target's legacy artifacts and database rows.
     await plan?.assertCurrent(prepared);
-    const selected = plan
-      ? plan.selectedWorkspaces.filter(
-          (candidate) =>
-            candidate.entry === entry ||
-            (prepared?.stat?.isDirectory() && isPathInside(entry, candidate.entry)),
-        )
-      : [{ requested: workspace, entry, stat: undefined }];
-    const metadata = [];
-    for (const candidate of selected) {
-      if (candidate.stat?.isSymbolicLink()) {
-        continue;
-      }
-      const legacyLabel = `${candidate.requested} (retired workspace state)`;
-      const stateLabel = `${candidate.requested} (workspace state)`;
-      metadata.push({
-        legacyLabel,
-        stateLabel,
-        legacyPlan: await attempt(legacyLabel, () =>
-          prepareLegacyWorkspaceStateReset(candidate.entry),
-        ),
-        statePlan: opts?.removeStateRows
-          ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(candidate.entry))
-          : undefined,
-      });
-    }
+    const metadata = plannedMetadata?.filter((candidate) => candidate.removalEntry === entry) ?? [
+      await prepareMetadata(workspace, entry),
+    ];
     await plan?.assertCurrent(prepared);
     const result = opts?.preserveWorkspace
       ? { ok: true }

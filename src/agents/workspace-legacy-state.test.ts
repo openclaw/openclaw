@@ -220,6 +220,35 @@ describe("legacy workspace reset cleanup", () => {
     },
   );
 
+  it.each(["removed", "retargeted"] as const)(
+    "cleans captured sibling markers after a parent alias is %s",
+    async (change) => {
+      const parent = path.join(homeDir, "real-parent");
+      const alias = path.join(homeDir, "parent-alias");
+      workspaceDir = path.join(alias, "child");
+      await fs.mkdir(path.join(parent, "child"), { recursive: true });
+      await fs.symlink(parent, alias, process.platform === "win32" ? "junction" : "dir");
+      const sibling = path.join(parent, "child.attested");
+      const claim = `${sibling}.doctor-importing`;
+      await writeCandidates([sibling, claim]);
+      const plan = await prepare();
+      await fs.unlink(alias);
+      const replacement = path.join(homeDir, "replacement-parent");
+      const replacementMarker = path.join(replacement, "child.attested");
+      if (change === "retargeted") {
+        await fs.mkdir(path.join(replacement, "child"), { recursive: true });
+        await writeCandidates([replacementMarker]);
+        await fs.symlink(replacement, alias, process.platform === "win32" ? "junction" : "dir");
+      }
+      const result = await removeLegacyWorkspaceStateForReset(plan);
+      expect(result.warnings).toEqual([]);
+      await expectMissing([sibling, claim]);
+      if (change === "retargeted") {
+        expect(await fs.readFile(replacementMarker, "utf8")).toBe(marker);
+      }
+    },
+  );
+
   it("retains replacement root contents with a cleanup warning", async () => {
     const setupPath = path.join(workspaceDir, "openclaw-workspace-state.json");
     await writeCandidates([setupPath]);
