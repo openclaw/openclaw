@@ -463,42 +463,51 @@ describe("Browser panel streaming", () => {
     expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
   });
 
-  it("selects the survivor when the first confirmed close returns its list first", async () => {
-    const first = createDeferred<unknown>();
-    const second = createDeferred<unknown>();
-    const third = createBrowserPanelTestTab("tab-c", NEXT_URL, "Third");
-    const survivor = { running: true, tabs: [third] };
-    const initial = { running: true, canAutoResizeViewport: true, tabs: [...both.tabs, third] };
-    const lists = [initial, first.promise, second.promise];
-    const { controller, calls } = setup(async ({ path, body }) => {
-      if (body?.kind === "resize" && body.targetId === "tab-a") {
-        throw new Error("Tab not found");
-      }
-      if (path === "/tabs") {
-        const list = lists.shift();
-        if (!list) {
-          throw new Error("Offline");
+  it.each([false, true])(
+    "selects the survivor after two confirmed closes (overlapping with list failure: %s)",
+    async (overlap) => {
+      const first = createDeferred<unknown>();
+      const second = createDeferred<unknown>();
+      const third = createBrowserPanelTestTab("tab-c", NEXT_URL, "Third");
+      const survivor = { running: true, tabs: [third] };
+      const initial = { running: true, canAutoResizeViewport: true, tabs: [...both.tabs, third] };
+      const lists = [initial, first.promise, second.promise];
+      const { controller, calls } = setup(async ({ path, body }) => {
+        if (body?.kind === "resize" && body.targetId === "tab-a") {
+          throw new Error("Tab not found");
         }
-        return list;
+        if (path === "/tabs") {
+          const list = lists.shift();
+          if (!list) {
+            throw new Error("Offline");
+          }
+          return list;
+        }
+        return path === "/screencast" ? {} : undefined;
+      });
+      await controller.refreshAll();
+      controller.handleViewportResize(640, 480);
+      const closeA = controller.closeTab("tab-a");
+      if (!overlap) {
+        await flush();
       }
-      return path === "/screencast" ? {} : undefined;
-    });
-    await controller.refreshAll();
-    controller.handleViewportResize(640, 480);
-    const closeA = controller.closeTab("tab-a");
-    await flush();
-    const closeB = controller.closeTab("tab-b");
-    await flush();
-    first.resolve({ running: true, tabs: [both.tabs[1], third] });
-    await closeA;
-    await vi.advanceTimersByTimeAsync(400);
-    second.resolve(survivor);
-    await closeB;
-    expect(controller.activeTargetId).toBe("tab-c");
-    expect(calls("/tabs")).toHaveLength(3);
-    expect(controller.view?.targetId).toBe("tab-c");
-    expect(controller.errorText).toBeNull();
-  });
+      const closeB = controller.closeTab("tab-b");
+      await flush();
+      first.resolve({ running: true, tabs: [both.tabs[1], third] });
+      await closeA;
+      await vi.advanceTimersByTimeAsync(400);
+      if (overlap) {
+        second.reject(new Error("Offline"));
+      } else {
+        second.resolve(survivor);
+      }
+      await closeB;
+      expect(controller.activeTargetId).toBe("tab-c");
+      expect(calls("/tabs")).toHaveLength(3);
+      expect(controller.view?.targetId).toBe("tab-c");
+      expect(controller.errorText).toBeNull();
+    },
+  );
 
   it("allows dismissal after both closes confirm while an older list is pending", async () => {
     const list = createDeferred<unknown>();

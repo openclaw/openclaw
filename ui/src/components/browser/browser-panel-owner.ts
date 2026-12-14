@@ -219,8 +219,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    async refreshAll(initialRecovery?: TabClose | null): Promise<void> {
-      const recovery = initialRecovery === undefined ? panel.closeRecovery : initialRecovery;
+    async refreshAll(): Promise<void> {
+      const recovery = panel.closeRecovery;
       native.presentation.update();
       const client = operations.captureClient();
       if (!client) {
@@ -608,7 +608,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const recovery = panel.closeRecovery;
       const close = { confirmed: false, offerStart: false };
       const closeRemoteTab = async (client: BrowserRequestClient) => {
-        const closeEpoch = operations.epoch;
         await closeBrowserTab(client, targetId);
         close.confirmed = true;
         operations.forgetNavigation(client, targetId);
@@ -616,10 +615,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           return;
         }
         operations.invalidateSnapshots();
-        if (closeEpoch !== operations.epoch) {
-          await panel.refreshAll(recovery);
-          return;
-        }
         if (panel.activeTargetId === targetId) {
           invalidateViewOperations();
           panel.setState("view", null);
