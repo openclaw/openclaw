@@ -360,9 +360,13 @@ export function planRemember(
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       const recorded = assertionKey(r.metadata, occurrence);
       if (submitted && recorded === undated && !datedImport) {
-        const priorQuote = occurrenceEvidence(r.metadata)?.quote;
-        if (quote || priorQuote) {
-          if (r.metadata.attribution !== input.attribution || quote !== priorQuote) {
+        const prior = occurrenceEvidence(r.metadata);
+        if (quote || prior?.quote) {
+          const same =
+            quote && prior?.quote
+              ? quote === prior.quote
+              : !ambiguousOccurrence && prior && prior.sha256 === input.importSource?.hash;
+          if (r.metadata.attribution !== input.attribution || !same) {
             continue;
           }
           current = r;

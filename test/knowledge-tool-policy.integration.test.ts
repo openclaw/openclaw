@@ -391,13 +391,15 @@ it("keeps undated events separate across notes and reuses confirmed dates", asyn
   expect(dates.filter(Boolean)).toEqual(["2025-04-01"]);
 });
 
-it.each([true, false])(
-  "recognizes a hashless event in a different batch (readable: %s)",
-  async (readable) => {
+it.each(["readable", "unavailable", "lost"])(
+  "recognizes a hashless event in a different batch (workspace: %s)",
+  async (access) => {
     const text = "The water meter was inspected.";
-    const excerpt = "the water meter was inspected";
-    const { f, file } = await openImport("At noon, the water meter was inspected and resealed.");
-    if (!readable) {
+    const excerpt = access === "lost" ? "2025-04-01: " + text : "the water meter was inspected";
+    const { f, file } = await openImport(
+      access === "lost" ? excerpt : "At noon, the water meter was inspected and resealed.",
+    );
+    if (access === "unavailable") {
       f.context.workspaceDir = undefined;
     }
     const save = (items: { kind: string; text: string }[]) =>
@@ -406,8 +408,11 @@ it.each([true, false])(
         file: { path: file.path },
         result: { excerpt, items },
       });
-    const event = { kind: "event", text };
+    const event = { kind: "event", text, ...(access === "lost" && { occurred_at: "2025-04-01" }) };
     expect(await save([event])).toMatchObject({ saved: 1 });
+    if (access === "lost") {
+      f.context.workspaceDir = undefined;
+    }
     expect(await save([event, { kind: "fact", text: "There is a water meter." }])).toMatchObject({
       saved: 1,
       alreadyKnown: 1,
