@@ -151,7 +151,8 @@ struct ChatInfoAutomations: View {
         })
         .navigationDestination(isPresented: self.$showsAll) {
             if let gatewayID = self.reachableGatewayID {
-                AutomationsScreen(gatewayID: gatewayID).id(self.app.operatorAuthorityGeneration)
+                AutomationsScreen(gatewayID: gatewayID, scope: self.visit.catalogTarget)
+                    .id(self.app.operatorAuthorityGeneration)
             } else {
                 Text("Couldn’t load automations").font(OpenClawType.body)
                     .foregroundStyle(OpenClawBrand.textSecondary)
