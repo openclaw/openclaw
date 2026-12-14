@@ -5,6 +5,7 @@ import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import * as privateFileStoreRuntime from "../infra/private-file-store.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import {
   createOpenClawTestState,
@@ -189,6 +190,28 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
     rootContents = planned.modelsJsonContents;
     pluginContents = generated.contents;
   }
+});
+
+it("keeps an unselected plugin's discovered models during scoped offline refresh", async () => {
+  const models = [...native.models, modelDefinition("discovered")];
+  await replacePersistedPluginModelCatalogs({
+    agentDir,
+    pluginCatalogWrites: {
+      "plugins/catalog-owner/catalog.json": JSON.stringify({
+        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+        providers: { fixture: { ...native, models } },
+      }),
+    },
+  });
+  const config = configForProviders({ fixture: native, custom: manualProvider });
+  await captureProviderCatalogExpiries(() => ensureModels(config, agentDir, context()), {
+    refresh: true,
+    providerIds: ["custom"],
+  });
+  const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+  assert(saved);
+  const fixture = JSON.parse(saved.contents).providers.fixture;
+  expect(ids(fixture)).toEqual(["native-model", "discovered"]);
 });
 
 it("keeps discovery output under an unowned hook alias out of the root catalog", async () => {

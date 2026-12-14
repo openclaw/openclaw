@@ -5,7 +5,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import { capturedServingLimits } from "../plugins/provider-catalog-expiry.js";
+import {
+  capturedServingLimits,
+  getProviderCatalogRefresh,
+} from "../plugins/provider-catalog-expiry.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { PreparedProviderStaticCatalog } from "../plugins/provider-discovery.js";
 import {
@@ -418,10 +421,28 @@ export async function planOpenClawModelsJson(params: {
       }),
     );
   }
+  const selected = mode === "merge" ? getProviderCatalogRefresh()?.providerIds : undefined;
+  const updates = selected ? { ...normalizedProviders } : normalizedProviders;
+  if (selected) {
+    for (const [id, saved] of Object.entries(normalizeProviderMapKeys(generatedCatalogProviders))) {
+      const current = updates[id];
+      if (
+        current &&
+        !selected.includes(id) &&
+        !discoveredProviderPluginIds.has(id) &&
+        isRecord(saved) &&
+        Array.isArray(saved.models) &&
+        saved.models.length > 0 &&
+        modelTransportRoutesPhysicallyMatch(saved, current)
+      ) {
+        delete updates[id];
+      }
+    }
+  }
   const mergedProviders = resolveProvidersForMode({
     mode,
     existingParsed: { providers: generatedCatalogProviders },
-    providers: normalizedProviders,
+    providers: updates,
     secretRefManagedProviders,
   });
   const finalizeProviders = (candidateProviders: Record<string, ProviderConfig>) => {
