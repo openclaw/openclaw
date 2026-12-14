@@ -12,10 +12,13 @@ import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomeInString } from "../utils.js";
 import {
+  assertCleanupUnlistedLinkCurrent,
   captureCleanupPath,
+  cleanupEntryMayRemoveUnlistedLink,
   collectCleanupPathDependencies,
   isCleanupEntryInside,
   type CleanupPathEntry,
+  type CleanupUnlistedLink,
 } from "./cleanup-path-dependencies.js";
 
 export type RetainedWorkspaceState = {
@@ -121,6 +124,7 @@ export async function prepareWorkspaceRemoval(
   const protectedEntries = new Set<string>();
   const protectedSubtrees = new Set<string>();
   const retainedIdentities = new Map<string, CleanupPathEntry>();
+  const unlistedLinks: CleanupUnlistedLink[] = [];
   const retained = dedupeByKey(
     await retainedPaths(retainedState, activeLockPaths),
     ({ target, subtree }) => `${subtree}:${target}`,
@@ -132,12 +136,19 @@ export async function prepareWorkspaceRemoval(
         `Cannot verify ${shortenHomeInString(input.requested)} before workspace removal. Use the exact on-disk entry spelling, restore access or repair its links, then retry.`,
       );
     }
-    const identity = input.entries.find((entry) => entry.requested === input.requested)!;
+    const identity = input.entries.find((entry) => entry.requested === input.requested);
     const resolved = input.resolution.path;
     protectedEntries.add(resolved);
     if (retained[index]!.subtree) {
-      protectedSubtrees.add(identity.entry);
+      if (identity) {
+        protectedSubtrees.add(identity.entry);
+      }
       protectedSubtrees.add(resolved);
+    }
+    for (const link of input.links) {
+      if (link.kind === "unlisted") {
+        unlistedLinks.push(link);
+      }
     }
     for (const dependency of input.entries) {
       protectedEntries.add(dependency.entry);
@@ -162,7 +173,10 @@ export async function prepareWorkspaceRemoval(
     const removesRetainedSubtree = [...protectedSubtrees].some((target) =>
       isCleanupEntryInside(target, workspace.entry),
     );
-    if (containsRetained || removesRetainedSubtree) {
+    const mayRemoveUnlistedLink = unlistedLinks.some((link) =>
+      cleanupEntryMayRemoveUnlistedLink(workspace, link),
+    );
+    if (containsRetained || removesRetainedSubtree || mayRemoveUnlistedLink) {
       throw new Error(
         `Cannot remove workspace ${shortenHomeInString(workspace.requested)} because it contains retained OpenClaw state or is part of retained agent data. Move the workspace outside the retained data before retrying.`,
       );
@@ -206,18 +220,21 @@ export async function prepareWorkspaceRemoval(
       if (!aliasRemoval) {
         throw new Error("Selected workspace alias has no filesystem removal owner.");
       }
-      owners.push({ ...workspace, scope: "alias", removalEntry: aliasRemoval.entry });
+      for (const requested of new Set([workspace.requested, workspace.entry])) {
+        owners.push({ ...workspace, requested, scope: "alias", removalEntry: aliasRemoval.entry });
+      }
     }
     if (removal && target) {
       owners.push({ ...workspace, target, scope: "workspace", removalEntry: removal.entry });
     }
     return owners;
   });
+  const uniqueMetadata = dedupeByKey(metadata, ({ scope, requested }) => `${scope}:${requested}`);
   return {
     workspaces: removals,
-    metadata,
+    metadata: uniqueMetadata,
     async assertMetadataCurrent() {
-      for (const workspace of metadata) {
+      for (const workspace of uniqueMetadata) {
         if (workspace.scope === "alias") {
           continue;
         }
@@ -243,6 +260,9 @@ export async function prepareWorkspaceRemoval(
         : workspaces;
       for (const identity of retainedIdentities.values()) {
         await assertPathCurrent(identity, true);
+      }
+      for (const link of unlistedLinks) {
+        await assertCleanupUnlistedLinkCurrent(link);
       }
       for (const identity of affected) {
         await assertPathCurrent(identity);
