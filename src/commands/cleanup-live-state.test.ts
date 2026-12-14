@@ -432,6 +432,71 @@ describe.each(["missing", "valid-main-only", "dangling-link"] as const)(
   },
 );
 
+it.for(["directory", "regular file"] as const)(
+  "retains a workspace link and marker-named %s through state-only uninstall retry",
+  async (kind, context) => {
+    const state = await makeState({
+      OPENCLAW_WORKSPACE_DIR: undefined,
+      OPENCLAW_PROFILE: undefined,
+    });
+    await state.writeConfig({
+      agents: { ownership: "explicit", entries: { main: {}, support: {}, attestations: {} } },
+    });
+    const external = state.path("external-workspace");
+    const externalNotes = path.join(external, "MEMORY.md");
+    const link = state.statePath("workspace-support");
+    await fs.mkdir(external);
+    await fs.writeFile(externalNotes, "External workspace notes");
+    try {
+      await fs.symlink(external, link, process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      if (
+        process.platform === "win32" &&
+        (hasNodeErrorCode(error, "EPERM") || hasNodeErrorCode(error, "EACCES"))
+      ) {
+        context.skip();
+        return;
+      }
+      throw error;
+    }
+    const linkValue = await fs.readlink(link);
+    const markerPath = state.statePath("workspace-attestations", `${"a".repeat(64)}.attested`);
+    const contentPath = kind === "directory" ? path.join(markerPath, "MEMORY.md") : markerPath;
+    await fs.mkdir(path.dirname(contentPath), { recursive: true });
+    await fs.writeFile(contentPath, "User workspace content");
+    openOpenClawStateDatabase({ env: state.env });
+    const runtime = quietRuntime();
+    const uninstall = (options: { dryRun?: boolean; workspace?: boolean } = {}) =>
+      uninstallCommand(runtime, { state: true, yes: true, nonInteractive: true, ...options });
+    const expectRetained = async () => {
+      await expect(fs.readlink(link)).resolves.toBe(linkValue);
+      await expect(fs.readFile(externalNotes, "utf8")).resolves.toBe("External workspace notes");
+      await expect(fs.readFile(contentPath, "utf8")).resolves.toBe("User workspace content");
+    };
+
+    await expect(uninstall()).resolves.toBeUndefined();
+    await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expectRetained();
+    vi.mocked(runtime.log).mockClear();
+    await expect(uninstall({ dryRun: true })).resolves.toBeUndefined();
+    const preview = vi
+      .mocked(runtime.log)
+      .mock.calls.map(([message]) => message)
+      .join("\n");
+    expect(preview).toContain("[dry-run] remove");
+    expect(preview).toContain("workspace-support");
+    expect(preview).toContain("workspace-attestations");
+    await expectRetained();
+    await expect(uninstall()).resolves.toBeUndefined();
+    await expectRetained();
+
+    await expect(uninstall({ workspace: true })).resolves.toBeUndefined();
+    await expect(fs.lstat(link)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.lstat(contentPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.readFile(externalNotes, "utf8")).resolves.toBe("External workspace notes");
+  },
+);
+
 it.skipIf(process.platform !== "linux")(
   "uninstalls state and workspace with no manager or installed service",
   async () => {

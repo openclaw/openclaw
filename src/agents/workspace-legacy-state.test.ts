@@ -6,7 +6,9 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   assertNoUnmigratedWorkspaceState,
   assertWorkspaceStateMigrationReady,
+  isLegacyWorkspaceAttestationDirectory,
   LEGACY_WORKSPACE_ATTESTATION_HEADER,
+  LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES,
   prepareLegacyWorkspaceStateReset,
   removeLegacyWorkspaceStateForReset,
   resolveLegacyWorkspaceSourcePaths,
@@ -53,6 +55,25 @@ describe("legacy workspace reset cleanup", () => {
     paths = resolveLegacyWorkspaceSourcePaths(workspaceDir, options);
   });
   const prepare = () => prepareLegacyWorkspaceStateReset(workspaceDir);
+
+  it.each(["hardlink", "oversized"] as const)(
+    "does not classify a %s marker as permission to remove a workspace",
+    async (kind) => {
+      const directory = path.join(stateDir, "workspace-attestations");
+      const candidate = path.join(directory, `${"a".repeat(64)}.attested`);
+      await fs.mkdir(directory, { recursive: true });
+      if (kind === "hardlink") {
+        const source = path.join(homeDir, "retained-marker");
+        await fs.writeFile(source, marker);
+        await fs.link(source, candidate);
+      } else {
+        await fs.writeFile(candidate, marker + "x".repeat(LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES));
+      }
+
+      await expect(isLegacyWorkspaceAttestationDirectory(stateDir)).resolves.toBe(false);
+      await expect(fs.readFile(candidate, "utf8")).resolves.toContain(marker);
+    },
+  );
 
   async function createAlias() {
     const targetDir = path.join(homeDir, "workspace-target");

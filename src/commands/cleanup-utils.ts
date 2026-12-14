@@ -6,10 +6,10 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import {
+  isLegacyWorkspaceAttestationDirectory,
   LEGACY_WORKSPACE_ATTESTATION_DIRNAME,
   prepareLegacyWorkspaceStateReset,
   removeLegacyWorkspaceStateForReset,
-  WORKSPACE_DOCTOR_CLAIM_SUFFIX,
 } from "../agents/workspace-legacy-state.js";
 import {
   deleteWorkspaceState,
@@ -440,8 +440,9 @@ async function preservedRemovalEntries(
       throw error;
     });
     for (const child of children) {
+      // Preserve workspace links themselves without inspecting their targets.
       if (
-        !child.isDirectory() ||
+        (!child.isDirectory() && !child.isSymbolicLink()) ||
         !child.name.startsWith("workspace-") ||
         !isValidAgentId(child.name.slice("workspace-".length))
       ) {
@@ -449,13 +450,9 @@ async function preservedRemovalEntries(
       }
       const dir = path.join(stateDir, child.name);
       if (
+        child.isDirectory() &&
         child.name === LEGACY_WORKSPACE_ATTESTATION_DIRNAME &&
-        (await fs.readdir(dir)).every((name) => {
-          const markerName = name.endsWith(WORKSPACE_DOCTOR_CLAIM_SUFFIX)
-            ? name.slice(0, -WORKSPACE_DOCTOR_CLAIM_SUFFIX.length)
-            : name;
-          return /^[a-f0-9]{64}\.attested$/.test(markerName);
-        })
+        (await isLegacyWorkspaceAttestationDirectory(stateDir))
       ) {
         continue;
       }

@@ -9,6 +9,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { LEGACY_WORKSPACE_ATTESTATION_HEADER } from "../agents/workspace-legacy-state.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
 import * as gatewayLocks from "../infra/gateway-lock.js";
@@ -520,7 +521,10 @@ describe("cleanup path removals", () => {
       const cache = path.join(stateDir, "workspace-attestations");
       await fs.mkdir(cache);
       for (const suffix of suffixes) {
-        await fs.writeFile(path.join(cache, `${"a".repeat(64)}${suffix}`), "stale");
+        await fs.writeFile(
+          path.join(cache, `${"a".repeat(64)}${suffix}`),
+          `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n2026-07-15T11:00:00.000Z\n`,
+        );
       }
       await remove(
         {},
@@ -616,6 +620,77 @@ describe("cleanup path removals", () => {
       );
     }
   });
+
+  it.each(["directory", "regular file"] as const)(
+    "preserves a marker-named %s containing workspace data",
+    async (kind) => {
+      const { stateDir, runtime, remove } = await cleanupFixture();
+      const workspace = path.join(stateDir, "workspace-attestations");
+      const markerPath = path.join(workspace, `${"a".repeat(64)}.attested`);
+      const contentPath = kind === "directory" ? path.join(markerPath, "MEMORY.md") : markerPath;
+      await fs.mkdir(path.dirname(contentPath), { recursive: true });
+      await fs.writeFile(contentPath, "Workspace notes, not a legacy marker");
+      const options = { preserveDefaultWorkspaces: true };
+
+      await remove({}, { ...options, dryRun: true });
+      expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("workspace-attestations"));
+      await expect(fs.readFile(contentPath, "utf8")).resolves.toBe(
+        "Workspace notes, not a legacy marker",
+      );
+      await remove({}, options);
+      await expect(fs.readFile(contentPath, "utf8")).resolves.toBe(
+        "Workspace notes, not a legacy marker",
+      );
+      await remove();
+      await expect(fs.lstat(contentPath)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("preserves an empty ambiguous attestation workspace", async () => {
+    const { stateDir, remove } = await cleanupFixture();
+    const workspace = path.join(stateDir, "workspace-attestations");
+    await fs.mkdir(workspace);
+
+    await remove({}, { preserveDefaultWorkspaces: true });
+    await expect(fs.lstat(workspace).then((entry) => entry.isDirectory())).resolves.toBe(true);
+  });
+
+  it.for(["workspace-support", "workspace-attestations"])(
+    "preserves the %s symlink without following its target",
+    async (name, context) => {
+      const { tmpRoot, stateDir, configPath, runtime, remove } = await cleanupFixture();
+      const target = path.join(tmpRoot, "external-workspace");
+      const link = path.join(stateDir, name);
+      const notes = path.join(target, "MEMORY.md");
+      await fs.mkdir(target);
+      await fs.writeFile(notes, "External workspace notes");
+      try {
+        await fs.symlink(target, link, process.platform === "win32" ? "junction" : "dir");
+      } catch (error) {
+        if (
+          process.platform === "win32" &&
+          (hasNodeErrorCode(error, "EPERM") || hasNodeErrorCode(error, "EACCES"))
+        ) {
+          context.skip();
+          return;
+        }
+        throw error;
+      }
+      const linkValue = await fs.readlink(link);
+      await remove({}, { preservePaths: [link], preserveDefaultWorkspaces: true });
+      await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+      const options = { preserveDefaultWorkspaces: true };
+
+      await remove({}, { ...options, dryRun: true });
+      expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(name));
+      await remove({}, options);
+      await expect(fs.readlink(link)).resolves.toBe(linkValue);
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("External workspace notes");
+      await remove();
+      await expect(fs.lstat(link)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("External workspace notes");
+    },
+  );
 
   it("preserves nested workspace paths during state-only removal", async () => {
     const { stateDir, configPath, remove } = await cleanupFixture();

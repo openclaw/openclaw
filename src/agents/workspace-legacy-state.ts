@@ -4,6 +4,7 @@ import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveLegacyStateDirs, resolveStateDir } from "../config/paths.js";
+import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
@@ -128,6 +129,50 @@ export function legacyWorkspaceSiblingAttestationMayExist(filePath: string): boo
   } catch {
     return false;
   }
+}
+
+export async function isLegacyWorkspaceAttestationDirectory(stateDir: string): Promise<boolean> {
+  const directory = path.join(stateDir, LEGACY_WORKSPACE_ATTESTATION_DIRNAME);
+  const entries = await fs.promises.readdir(directory, { withFileTypes: true });
+  if (entries.length === 0) {
+    return false;
+  }
+  for (const entry of entries) {
+    const name = entry.name.endsWith(WORKSPACE_DOCTOR_CLAIM_SUFFIX)
+      ? entry.name.slice(0, -WORKSPACE_DOCTOR_CLAIM_SUFFIX.length)
+      : entry.name;
+    if (!entry.isFile() || !/^[a-f0-9]{64}\.attested$/.test(name)) {
+      return false;
+    }
+    const opened = await openRootFile({
+      absolutePath: path.join(directory, entry.name),
+      rootPath: stateDir,
+      boundaryLabel: "state directory",
+      maxBytes: LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES,
+      rejectHardlinks: true,
+      rejectSymlinks: true,
+    });
+    // This directory can also be an agent workspace. Only positive marker
+    // evidence authorizes removing it; unreadable or redirected files stay.
+    if (!opened.ok) {
+      return false;
+    }
+    try {
+      const bytes = await readFileDescriptorBounded(
+        opened.fd,
+        LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES,
+      );
+      const header = `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`;
+      if (bytes.subarray(0, header.length).toString("utf8") !== header) {
+        return false;
+      }
+    } catch {
+      return false;
+    } finally {
+      fs.closeSync(opened.fd);
+    }
+  }
+  return true;
 }
 
 function findUnmigratedWorkspaceSource(
