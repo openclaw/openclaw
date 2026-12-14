@@ -200,7 +200,28 @@ export function readCompactedModelContextNavigation(
         }
         return entries;
       };
-      if (kind === "messages") {
+      const hasIndexedHistory = () => {
+        const root = executeSqliteQueryTakeFirstSync(
+          database.db,
+          activeRows
+            .select("identity.parent_id")
+            .select(
+              db
+                .selectFrom("transcript_event_identities")
+                .select((eb) => eb.fn.countAll<number>().as("count"))
+                .where("session_id", "=", sessionId)
+                .where("event_type", "is not", null)
+                .as("indexed_count"),
+            )
+            .where("active.active_position", "=", 0),
+        );
+        return (
+          typeof root?.event_id === "string" &&
+          root.parent_id === null &&
+          root.indexed_count === projection.state.indexedSeq + 1
+        );
+      };
+      if (kind === "messages" && hasIndexedHistory()) {
         const entries = readEntries(window);
         if (entries !== "needs-prefix") {
           return entries && { rows, entries, observedSeqs: [] };

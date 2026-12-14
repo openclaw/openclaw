@@ -83,7 +83,7 @@ async function readWorker(
   }
 }
 
-const importedCases = ["opaque-keep", "blank-parent", "cycle"] as const;
+const importedCases = ["opaque-keep", "blank-parent", "cycle", "unindexed-cycle"] as const;
 const cases = [
   "compaction",
   "prefix-rewrite",
@@ -128,6 +128,11 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             const message = (id: string, value: Record<string, unknown>) =>
               add(id, { type: "message", message: value });
             if (imported) {
+              if (kind === "unindexed-cycle") {
+                append({ type: "session_info", name: "Imported", timestamp });
+                parentId = "ancestor";
+                message("ancestor", { role: "user", content: "Cyclic ancestor", timestamp: 0 });
+              }
               if (kind === "cycle") {
                 parentId = "kept";
               }
