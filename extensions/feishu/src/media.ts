@@ -338,6 +338,139 @@ const FEISHU_FILE_TYPE_BY_CONTENT_TYPE = new Map<string, "pdf" | "doc" | "xls" |
 
 const FEISHU_VIDEO_CONTENT_TYPES = new Set(["video/mp4", "video/quicktime", "video/x-msvideo"]);
 
+const CFB_SIGNATURE = Buffer.from("d0cf11e0a1b11ae1", "hex");
+const CFB_END_OF_CHAIN = 0xfffffffe;
+const CFB_NO_STREAM = 0xffffffff;
+const FEISHU_FILE_TYPE_BY_CFB_STREAM = new Map<string, "doc" | "xls" | "ppt">([
+  ["worddocument", "doc"],
+  ["workbook", "xls"],
+  ["book", "xls"],
+  ["powerpoint document", "ppt"],
+]);
+
+function feishuFileTypeFromCfb(buffer: Buffer): "doc" | "xls" | "ppt" | undefined {
+  if (buffer.length < 512 || !buffer.subarray(0, 8).equals(CFB_SIGNATURE)) {
+    return undefined;
+  }
+  if (buffer.readUInt16LE(28) !== 0xfffe) {
+    return undefined;
+  }
+  const sectorShift = buffer.readUInt16LE(30);
+  if (sectorShift < 7 || sectorShift > 16) {
+    return undefined;
+  }
+  const sectorSize = 1 << sectorShift;
+  const sectorOffset = (sectorId: number) =>
+    sectorId < 0xfffffffa ? 512 + sectorId * sectorSize : -1;
+  const hasSector = (sectorId: number) => {
+    const offset = sectorOffset(sectorId);
+    return offset >= 512 && offset + sectorSize <= buffer.length;
+  };
+
+  const fatSectorIds: number[] = [];
+  for (let offset = 76; offset < 512; offset += 4) {
+    const sectorId = buffer.readUInt32LE(offset);
+    if (sectorId !== CFB_NO_STREAM) {
+      fatSectorIds.push(sectorId);
+    }
+  }
+  const visitedDifatSectors = new Set<number>();
+  let difatSectorId = buffer.readUInt32LE(68);
+  while (difatSectorId !== CFB_END_OF_CHAIN && hasSector(difatSectorId)) {
+    if (visitedDifatSectors.has(difatSectorId)) {
+      return undefined;
+    }
+    visitedDifatSectors.add(difatSectorId);
+    const offset = sectorOffset(difatSectorId);
+    const entriesPerSector = sectorSize / 4;
+    for (let index = 0; index < entriesPerSector - 1; index++) {
+      const sectorId = buffer.readUInt32LE(offset + index * 4);
+      if (sectorId !== CFB_NO_STREAM) {
+        fatSectorIds.push(sectorId);
+      }
+    }
+    difatSectorId = buffer.readUInt32LE(offset + sectorSize - 4);
+  }
+  if (difatSectorId !== CFB_END_OF_CHAIN && difatSectorId !== CFB_NO_STREAM) {
+    return undefined;
+  }
+
+  const fat: number[] = [];
+  for (const fatSectorId of fatSectorIds) {
+    if (!hasSector(fatSectorId)) {
+      return undefined;
+    }
+    const offset = sectorOffset(fatSectorId);
+    for (let index = 0; index < sectorSize / 4; index++) {
+      fat.push(buffer.readUInt32LE(offset + index * 4));
+    }
+  }
+
+  type CfbDirectoryEntry = {
+    name: string;
+    type: number;
+    left: number;
+    right: number;
+    child: number;
+  };
+  const entries: CfbDirectoryEntry[] = [];
+  const visitedDirectorySectors = new Set<number>();
+  let directorySectorId = buffer.readUInt32LE(48);
+  while (directorySectorId !== CFB_END_OF_CHAIN) {
+    if (!hasSector(directorySectorId) || visitedDirectorySectors.has(directorySectorId)) {
+      return undefined;
+    }
+    visitedDirectorySectors.add(directorySectorId);
+    const offset = sectorOffset(directorySectorId);
+    for (let entryOffset = offset; entryOffset < offset + sectorSize; entryOffset += 128) {
+      const nameLength = buffer.readUInt16LE(entryOffset + 64);
+      entries.push({
+        name:
+          nameLength >= 2 && nameLength <= 64 && nameLength % 2 === 0
+            ? buffer.toString("utf16le", entryOffset, entryOffset + nameLength - 2)
+            : "",
+        type: buffer.readUInt8(entryOffset + 66),
+        left: buffer.readUInt32LE(entryOffset + 68),
+        right: buffer.readUInt32LE(entryOffset + 72),
+        child: buffer.readUInt32LE(entryOffset + 76),
+      });
+    }
+    directorySectorId = fat[directorySectorId] ?? CFB_END_OF_CHAIN;
+  }
+
+  const root = entries[0];
+  if (!root || root.type !== 5) {
+    return undefined;
+  }
+  const fileTypes = new Set<"doc" | "xls" | "ppt">();
+  const visitedEntries = new Set<number>();
+  const pending = [root.child];
+  while (pending.length > 0) {
+    const entryId = pending.pop() ?? CFB_NO_STREAM;
+    if (entryId === CFB_NO_STREAM) {
+      continue;
+    }
+    if (entryId >= entries.length || visitedEntries.has(entryId)) {
+      return undefined;
+    }
+    visitedEntries.add(entryId);
+    const entry = entries[entryId];
+    if (!entry) {
+      return undefined;
+    }
+    pending.push(entry.left, entry.right);
+    if (entry.type === 2) {
+      const fileType = FEISHU_FILE_TYPE_BY_CFB_STREAM.get(
+        normalizeLowercaseStringOrEmpty(entry.name),
+      );
+      if (fileType) {
+        fileTypes.add(fileType);
+      }
+    }
+  }
+  return fileTypes.size === 1 ? [...fileTypes][0] : undefined;
+}
+
 type FeishuMedia = {
   buffer: Buffer;
   fileName: string;
@@ -357,6 +490,11 @@ async function resolveFeishuOutboundMediaKind(params: FeishuMedia): Promise<{
 
   if (isOggOpusAudio(buffer)) {
     return { fileType: "opus", msgType: "audio" };
+  }
+
+  const cfbFileType = feishuFileTypeFromCfb(buffer);
+  if (cfbFileType) {
+    return { fileType: cfbFileType, msgType: "file" };
   }
 
   const loaderContentType = normalizeLowercaseStringOrEmpty(contentType).split(";")[0]?.trim();

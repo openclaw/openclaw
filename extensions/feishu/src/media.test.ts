@@ -97,6 +97,46 @@ const webMedia = (fileName: string, contentType: string, bytes: string) => ({
   fileName,
   contentType,
 });
+type CfbEntry = { name: string; type: number; left?: number; right?: number; child?: number };
+const cfbBuffer = (entries: CfbEntry[]) => {
+  const buffer = Buffer.alloc(1536);
+  Buffer.from("d0cf11e0a1b11ae1", "hex").copy(buffer, 0);
+  buffer.writeUInt16LE(0x003e, 24);
+  buffer.writeUInt16LE(3, 26);
+  buffer.writeUInt16LE(0xfffe, 28);
+  buffer.writeUInt16LE(9, 30);
+  buffer.writeUInt16LE(6, 32);
+  buffer.writeUInt32LE(1, 44);
+  buffer.writeUInt32LE(0, 48);
+  buffer.writeUInt32LE(4096, 56);
+  buffer.writeUInt32LE(0xfffffffe, 60);
+  buffer.writeUInt32LE(0xfffffffe, 68);
+  buffer.writeUInt32LE(1, 76);
+  for (let offset = 80; offset < 512; offset += 4) {
+    buffer.writeUInt32LE(0xffffffff, offset);
+  }
+  buffer.writeUInt32LE(0xfffffffe, 1024);
+  buffer.writeUInt32LE(0xfffffffd, 1028);
+  for (let offset = 1032; offset < 1536; offset += 4) {
+    buffer.writeUInt32LE(0xffffffff, offset);
+  }
+  entries.forEach((entry, index) => {
+    const offset = 512 + index * 128;
+    buffer.write(entry.name, offset, "utf16le");
+    buffer.writeUInt16LE((entry.name.length + 1) * 2, offset + 64);
+    buffer.writeUInt8(entry.type, offset + 66);
+    buffer.writeUInt32LE(entry.left ?? 0xffffffff, offset + 68);
+    buffer.writeUInt32LE(entry.right ?? 0xffffffff, offset + 72);
+    buffer.writeUInt32LE(entry.child ?? 0xffffffff, offset + 76);
+    buffer.writeUInt32LE(0xfffffffe, offset + 116);
+  });
+  return buffer;
+};
+const cfbOfficeBuffer = (streamName: string) =>
+  cfbBuffer([
+    { name: "Root Entry", type: 5, child: 1 },
+    { name: streamName, type: 2 },
+  ]);
 const oggPage = (segment: string) => `OggS${"\0".repeat(22)}\x01${segment}`.padEnd(58, "\0");
 const vorbisMedia = webMedia("reply.ogg", "audio/ogg", oggPage("\x1e\x01vorbis"));
 const oggOpus = Buffer.from(oggPage("\x13OpusHead"));
@@ -266,6 +306,60 @@ describe("sendMediaFeishu msg_type routing", () => {
       expect(messageData()).toMatchObject({ msg_type: "file" });
     },
   );
+
+  it.each([
+    ["WordDocument", "report.doc", "doc"],
+    ["Workbook", "report.xls", "xls"],
+    ["Book", "report.xls", "xls"],
+    ["PowerPoint Document", "report.ppt", "ppt"],
+  ] as const)(
+    "keeps legacy Office CFB content (%s) staged as .bin on its native upload type",
+    async (streamName, fileName, fileType) => {
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer: cfbOfficeBuffer(streamName),
+        fileName: "report.bin",
+        contentType: "application/x-cfb",
+      });
+
+      await sendMedia({ mediaUrl: "/tmp/report.bin", fileName });
+
+      expect(uploadData()).toMatchObject({ file_type: fileType, file_name: fileName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+    },
+  );
+
+  it("classifies CFB content by root streams, ignoring embedded Office objects", async () => {
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer: cfbBuffer([
+        { name: "Root Entry", type: 5, child: 1 },
+        { name: "Workbook", type: 2, right: 2 },
+        { name: "Embedded", type: 1, child: 3 },
+        { name: "WordDocument", type: 2 },
+      ]),
+      fileName: "report.bin",
+      contentType: "application/x-cfb",
+    });
+
+    await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: "report.xls" });
+
+    expect(uploadData()).toMatchObject({ file_type: "xls", file_name: "report.xls" });
+  });
+
+  it.each([
+    ["unknown CFB stream", cfbOfficeBuffer("__substg1.0_0037001F")],
+    ["malformed CFB header", Buffer.from("d0cf11e0a1b11ae1", "hex")],
+  ] as const)("keeps %s staged as .bin on the stream upload type", async (_label, buffer) => {
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer,
+      fileName: "report.bin",
+      contentType: "application/x-cfb",
+    });
+
+    await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: "report.doc" });
+
+    expect(uploadData()).toMatchObject({ file_type: "stream", file_name: "report.doc" });
+    expect(messageData()).toMatchObject({ msg_type: "file" });
+  });
 
   it("rejects images exceeding the platform image-upload limit before contacting Feishu", async () => {
     const oversizedImage = Buffer.alloc(10 * 1024 * 1024 + 1);
