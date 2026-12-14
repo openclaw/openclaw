@@ -2049,6 +2049,25 @@ describe("uninstallLegacySystemdUnits", () => {
     },
   );
 
+  it("does not classify an incomplete effective snapshot as a foreign inactive unit", async () => {
+    const env = { HOME: tempDirs.make("openclaw-incomplete-effective-") };
+    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+    const definition = legacyCleanupUnit();
+    await writeUnit(unitPath, definition);
+    vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+      programArguments: ["/usr/bin/sleep", "infinity"],
+      environment: { OPENCLAW_STATE_DIR: "/separate/state" },
+      stateIdentityUnverified: true,
+      sourcePath: unitPath,
+    });
+    execFileMock.mockResolvedValue(nativeExit());
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).rejects.toThrow("retry uninstall before deleting Gateway data");
+    await expectFiles({ [unitPath]: definition });
+    expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+  });
+
   it("preserves a Gateway with unresolved multiline environment-file identity", async () => {
     const home = tempDirs.make("openclaw-multiline-identity-");
     const env = { HOME: home };

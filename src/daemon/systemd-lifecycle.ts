@@ -481,6 +481,9 @@ export async function uninstallLegacySystemdUnits({
           },
         )
       : null;
+    if (command?.stateIdentityUnverified) {
+      throw legacySystemdOwnershipError(unitName);
+    }
     const effectiveEnvironment = { ...inheritedEnvironment, ...command?.environment };
     const owned =
       unit.definition !== undefined &&
@@ -525,7 +528,6 @@ export async function uninstallLegacySystemdUnits({
       )) ||
       command.sourcePath !== unit.unitPath ||
       command.reloadPending ||
-      command.stateIdentityUnverified ||
       hasGatewayServiceLauncherOverride(command)
     ) {
       throw legacySystemdOwnershipError(unitName);
