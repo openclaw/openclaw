@@ -138,7 +138,7 @@ export function describeEndedTaskCommands(
     .toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
   const stopped = sessions.filter((session) => {
     const cutoff =
-      session.startedAt >= endedAt && !session.requestCancelled && !session.cancellationRequested
+      session.startedAt > endedAt && !session.requestCancelled && !session.cancellationRequested
         ? Math.max(endedAt, settledAt)
         : endedAt;
     return !session.exited || session.finalizing || (session.endedAt ?? 0) >= cutoff;
@@ -171,14 +171,19 @@ export function describeEndedTaskCommands(
     ...section(
       "Commands still running when the task ended; OpenClaw stops them:",
       stopped,
-      (session) =>
-        `ran ${formatDurationCompact(endedAt - session.startedAt) ?? "0s"}, ${
+      (session) => {
+        const ranUntil =
+          session.startedAt > endedAt
+            ? (session.endedAt ?? Math.max(settledAt, session.startedAt))
+            : endedAt;
+        return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
           session.cleanupUncertain || session.finalizationFailed
             ? "stop not confirmed"
             : session.exited && !session.finalizing
               ? "stopped"
               : "stopping"
-        }`,
+        }`;
+      },
     ),
     ...section(
       "Commands that exited before the task ended; the worker never received the result:",

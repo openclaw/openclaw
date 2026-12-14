@@ -300,16 +300,19 @@ it("reports a normally exited review command as a result, not a stopped command"
   const runId = "review-report";
   const childSessionKey = "agent:main:subagent:review-report";
   const endedAt = Date.now() - 3_000;
-  const command = createProcessSessionFixture({
-    id: "review-command",
-    command: "printf review",
-    startedAt: endedAt + 1_000,
-  });
-  command.sessionKey = childSessionKey;
-  command.startedByTaskRunId = runId;
-  addSession(command);
-  markBackgrounded(command);
-  markExited(command, 0, null, "completed");
+  for (const [id, startedAt, cancelled] of [
+    ["review-command", endedAt + 1_000, false],
+    ["same-millisecond", endedAt, false],
+    ["cancelled-review-command", endedAt + 1_000, true],
+  ] as const) {
+    const command = createProcessSessionFixture({ id, command: id, startedAt });
+    command.sessionKey = childSessionKey;
+    command.startedByTaskRunId = runId;
+    command.cancellationRequested = cancelled;
+    addSession(command);
+    markBackgrounded(command);
+    markExited(command, 0, null, cancelled ? "killed" : "completed");
+  }
   seedSubagentRunForReadTest({
     runId,
     childSessionKey,
@@ -320,9 +323,10 @@ it("reports a normally exited review command as a result, not a stopped command"
     delivery: { status: "delivered", deliveredAt: Date.now() + 1_000 },
   });
   const report = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
-  expect(report).toContain("Commands that exited before the task ended");
-  expect(report).toContain("printf review");
-  expect(report).not.toContain("stopped");
+  const [stopped, results] = report?.split("Commands that exited before the task ended") ?? [];
+  expect(stopped).toContain("same-millisecond (ran 0s, stopped)");
+  expect(stopped).toMatch(/cancelled-review-command (ran [1-9][^,]*, stopped)/);
+  expect(results).toMatch(/^- review-command /m);
 });
 
 it("a later publication of an ended child's row leaves a replacement session's processes", async () => {
