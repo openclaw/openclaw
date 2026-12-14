@@ -528,7 +528,7 @@ async function runInstalledPluginUpdate(
             capabilityConsent.onBeforePluginArtifactCommit,
           ),
           expectedIntegrity,
-          clawhubSpecs,
+          clawhubFallbackSpec: clawhubSpecs?.fallbackSpec,
           retainInstalled: canRetainInstalled ? { record, installPath } : undefined,
           officialNpmFallback,
           trustedSourceLinkedOfficialInstall,
@@ -566,7 +566,7 @@ async function runInstalledPluginUpdate(
       continue;
     }
 
-    const { result, activeClawHubInstallSpec, channelFallbackSuffix, npmFallbackSpec } = attempt;
+    const { result, activeClawHubInstallSpec, sourceFallbackSuffix, npmFallbackSpec } = attempt;
     if (!result.ok) {
       const trustSkipCode =
         record.source === "clawhub" && resolveClawHubTrustSkipCode({ result, currentVersion });
@@ -604,7 +604,7 @@ async function runInstalledPluginUpdate(
               ? `Failed to ${phase} ${pluginId}: ${result.error} (git ${effectiveSpec}).`
               : `Failed to ${phase} ${pluginId}: ${result.error} (marketplace plugin ${record.marketplacePlugin} from ${record.marketplaceSource}).`;
       await recordSourceFailure(
-        message + channelFallbackSuffix,
+        message + sourceFallbackSuffix,
         code,
         record.source === "clawhub" && !npmFallbackSpec ? "clawhub" : "npm",
       );
@@ -627,7 +627,7 @@ async function runInstalledPluginUpdate(
           hasSpecOverride: Boolean(npmSpecOverride),
           updateChannel,
           timeoutMs: params.timeoutMs,
-          channelFallbackSuffix,
+          sourceFallbackSuffix,
           checkNewerExactPinnedClawHubDefaultLine:
             Boolean(trustedOfficialClawHubInstall) && recordSpec === record.spec,
         }),
@@ -703,7 +703,7 @@ async function runInstalledPluginUpdate(
         result,
         currentVersion,
         nextVersion,
-        channelFallbackSuffix,
+        sourceFallbackSuffix,
         checkNewerExactPinnedClawHubDefaultLine:
           Boolean(trustedOfficialClawHubInstall) && recordSpec === record.spec,
         updateChannel,
