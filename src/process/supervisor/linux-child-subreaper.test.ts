@@ -106,7 +106,7 @@ function deniedFixture(options: { others?: number[] } = {}) {
         ? { kind: "running" }
         : { kind: "none" },
   );
-  vi.spyOn(process, "kill").mockImplementation((pid) => {
+  const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
     if (pid === 4242) {
       throw errno("EPERM");
     }
@@ -120,6 +120,7 @@ function deniedFixture(options: { others?: number[] } = {}) {
   };
   return {
     owner,
+    kill,
     sleep,
     now: () => clock,
     exit: (pid: number) => {
@@ -140,7 +141,7 @@ it("kills other children and finishes once a denied child exits within the budge
   await expect(drainWithinBudget(fixture.owner, 5000, exitDenied, fixture.now)).resolves.toEqual({
     extinct: true,
   });
-  expect(process.kill).toHaveBeenCalledWith(5151, "SIGKILL");
+  expect(fixture.kill).toHaveBeenCalledWith(5151, "SIGKILL");
   expect(fixture.now()).toBeGreaterThanOrEqual(1000);
   expect(fixture.now()).toBeLessThan(5000);
 });
@@ -155,12 +156,12 @@ it("reports a denied child that outlives the budget instead of waiting for it", 
   );
   expect(fixture.now()).toBeGreaterThanOrEqual(5000);
   expect(fixture.now()).toBeLessThan(5100);
-  expect(process.kill).toHaveBeenCalledWith(5151, "SIGKILL");
+  expect(fixture.kill).toHaveBeenCalledWith(5151, "SIGKILL");
 });
 
 it("keeps draining past the budget while a child it can signal remains", async () => {
   const fixture = deniedFixture({ others: [5151] });
-  vi.mocked(process.kill).mockImplementation((pid) => {
+  fixture.kill.mockImplementation((pid) => {
     if (pid === 4242 || pid === 5151) {
       throw errno(pid === 4242 ? "EPERM" : "ESRCH");
     }
