@@ -103,10 +103,10 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
       }
       const { agentId, workspaceDir, browserPath } = scope;
       const stat = await statWorkspacePath(workspaceDir, browserPath);
-      const dirents = stat?.isDirectory
+      const listing = stat?.isDirectory
         ? await listWorkspacePath(workspaceDir, browserPath)
         : undefined;
-      if (!dirents) {
+      if (!listing) {
         respond(
           false,
           undefined,
@@ -117,7 +117,7 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
         return;
       }
       const entries = sortWorkspaceEntries(
-        dirents
+        listing.entries
           .map((dirent) =>
             toWorkspaceBrowserEntry(
               browserPath ? `${browserPath}/${dirent.name}` : dirent.name,
