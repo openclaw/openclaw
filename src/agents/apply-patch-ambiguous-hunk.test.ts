@@ -32,7 +32,51 @@ describe("apply_patch ambiguous hunk matching", () => {
 
     await expect(
       applyTo(source, "@@ function target() {\n-  return 2;\n+  return 3;"),
-    ).rejects.toThrow(/Found 2 occurrences of context.*more specific @@ context line/s);
+    ).rejects.toThrow(
+      /Found 2 occurrences of context.* at lines 1, 4\..*more specific @@ context line/s,
+    );
+  });
+
+  it("names the line of each ambiguous candidate", async () => {
+    await expect(applyTo("before\ntarget\nmiddle\ntarget\n", "@@\n-target")).rejects.toThrow(
+      /Found 2 occurrences of these lines in .* at lines 2, 4\./,
+    );
+  });
+
+  it("shows the closest file line when a hunk misses", async () => {
+    await expect(
+      applyTo(
+        "def run():\n    value = compute(a, b)\n",
+        "@@\n-    value = compute(a,b)\n+    value = 1",
+      ),
+    ).rejects.toThrow(
+      /Failed to find expected lines.*Closest matching lines:\n {2}near line 2 .*found: {4}" {4}value = compute\(a, b\)"/s,
+    );
+  });
+
+  it("caps the listed candidate lines", async () => {
+    await expect(applyTo("x\n".repeat(12), "@@\n-x")).rejects.toThrow(
+      /Found 12 occurrences of these lines in .* at lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, \.\.\.\./,
+    );
+  });
+
+  it("only suggests lines the hunk could still match", async () => {
+    const source = "value = compute(a,b)\nsection B\nvalue = compute(a, b)\n";
+    const error = await applyTo(source, "@@ section B\n-value = compute(a,b)\n+value = 1").catch(
+      (err: unknown) => String(err),
+    );
+
+    expect(error).toMatch(/Closest matching lines:\n {2}near line 3 /);
+    expect(error).not.toMatch(/near line 1 /);
+  });
+
+  it("reports a hunk whose new lines are already present", async () => {
+    await expect(
+      applyTo("before\nnew\nafter\n", "@@\n before\n-old\n+new\n after"),
+    ).rejects.toThrow(/new lines already appear at line 1; this hunk may already be applied/);
+    await expect(
+      applyTo("def f():\n    return 1\n", "@@\n-        return 0\n+        return 1"),
+    ).rejects.not.toThrow(/may already be applied/);
   });
 
   it.each([
