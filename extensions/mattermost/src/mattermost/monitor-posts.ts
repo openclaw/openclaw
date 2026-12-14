@@ -393,12 +393,16 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
 
     const mediaList = await resolveMattermostMedia(fileIds);
     const bodySource = oncharTriggered ? oncharResult.stripped : rawText;
-    const baseText = formatMattermostInboundMediaText({
-      body: bodySource,
-      nativeMedia,
-      materializedMedia: mediaList,
-    });
-    const bodyText = normalizeMention(baseText, botUsername);
+    const formatBodyText = (body: string) =>
+      normalizeMention(
+        formatMattermostInboundMediaText({
+          body,
+          nativeMedia,
+          materializedMedia: mediaList,
+        }),
+        botUsername,
+      );
+    const bodyText = formatBodyText(bodySource);
     if (
       mediaList.length === 0 &&
       shouldDropEmptyMattermostBody({ bodyText, rawText: rawPostText, botUsername })
@@ -564,6 +568,45 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       pinnedMainDmOwner,
       botLoopProtection,
       turnAdoptionLifecycle,
+      queuedMessage:
+        kind === "direct" && allMessageIds.length === 1 && !isControlCommand
+          ? {
+              original: bodyForAgent,
+              read: async (signal) => {
+                try {
+                  const result = MattermostPostSchema.safeParse(
+                    await monitor.client.request<unknown>(`/posts/${encodeURIComponent(post.id)}`, {
+                      signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
+                    }),
+                  );
+                  if (!result.success) {
+                    return undefined;
+                  }
+                  const latest = result.data;
+                  const latestFiles = uniqueStrings(
+                    normalizeTrimmedStringList(latest.file_ids ?? []),
+                  );
+                  if (
+                    latest.id !== post.id ||
+                    latest.user_id !== senderId ||
+                    latest.channel_id !== channelId ||
+                    normalizeOptionalString(latest.root_id) !== nativeThreadRootId ||
+                    normalizeOptionalString(latest.type) !== normalizeOptionalString(post.type) ||
+                    Boolean(latest.delete_at) ||
+                    typeof latest.message !== "string" ||
+                    latestFiles.length !== fileIds.length ||
+                    latestFiles.some((id, index) => id !== fileIds[index])
+                  ) {
+                    return undefined;
+                  }
+                  const text = latest.message.trim();
+                  return formatBodyText(text) || text;
+                } catch {
+                  return undefined;
+                }
+              },
+            }
+          : undefined,
     });
   };
 }

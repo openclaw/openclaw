@@ -82,6 +82,18 @@ Human posts carrying message attachment cards, such as `slack_attachment` link
 previews, follow normal sender and bot admission checks and stay separate from
 batched text. Actual `system_*` posts are ignored.
 
+## Editing a waiting DM
+
+For a single-post DM waiting in the follow-up queue or accepted as steering,
+OpenClaw reads the original post again before consuming it. An edit made before
+that read reaches both the model and saved conversation. The lookup waits up to
+three seconds; a failed read keeps the accepted text. The post must still belong
+to the same sender, conversation and thread, with the same attachments.
+
+This does not restart a reply, change text already consumed by the model, run
+an edited message as a command, or refresh a combined batch of posts. Prepared
+attachments stay intact. Group-history edits are separate from this DM behavior.
+
 ## Native slash commands
 
 Native slash commands are opt-in. When enabled, OpenClaw registers `oc_*` slash commands on every team the bot is a member of and receives callback POSTs on the gateway HTTP server.
