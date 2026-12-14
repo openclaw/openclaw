@@ -64,7 +64,8 @@ struct ChatSessionParticipationTests {
             text: "Rerun it", createdAt: 1, state: "pending")]
         let pills = ChatActivityRules.pills(input)
         #expect(pills.map(\.kind) == [.suggestion("s-1")])
-        #expect(pills.allSatisfy { $0.isPassive })
+        let allPassive = pills.allSatisfy(\.isPassive)
+        #expect(allPassive)
         #expect(pills[0].personInitial == "O")
     }
 
