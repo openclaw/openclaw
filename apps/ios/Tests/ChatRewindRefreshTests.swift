@@ -116,6 +116,31 @@ final class ChatRewindRefreshTests: XCTestCase {
         XCTAssertEqual(model.input, "returned")
     }
 
+    func testEmptyPathReplacesPreviousBranchesAfterReadRecoveryAndRemoteRewind() async throws {
+        for remote in [false, true] {
+            let transport = Transport()
+            let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+            defer { model.detachTransport() }
+            model.sessionBranches = [.init(
+                leafEntryId: "old", headline: "Previous", messageCount: 2, updatedAt: nil, active: true)]
+            transport.emptyPath = true
+            let event = try self.change("local")
+            if remote {
+                await model.handleTransportEvent(event)?.value
+                XCTAssertEqual(transport.requests, [.history, .branches])
+            } else {
+                transport.failure = .branches
+                transport.observe = { [weak model] step in
+                    if step == .history { model?.handleTransportEvent(event) }
+                }
+                await model.rewindToMessage(self.target)
+                XCTAssertEqual(transport.requests, [.rewind, .history, .branches, .history, .branches])
+            }
+            XCTAssertEqual(model.sessionBranches.map(\.active), [false])
+            XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "local")
+        }
+    }
+
     func testFailedLocalOperationDoesNotConsumeRemoteChange() async throws {
         for failure in [Phase.rewind, .history, .branches] {
             let transport = Transport()

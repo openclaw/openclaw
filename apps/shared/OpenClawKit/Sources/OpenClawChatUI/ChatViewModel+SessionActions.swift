@@ -779,8 +779,8 @@ extension OpenClawChatViewModel {
                           activeLeafEntryID: activeLeafEntryID)
                 else {
                     #if os(iOS)
-                    if self.pendingRewindRevisions != nil, self.appliedRewindRevision != nil,
-                       self.messages.isEmpty, !response.branches.contains(where: \.active)
+                    if !self.historyRequiresCanonicalReplacement, self.messages.isEmpty,
+                       !response.branches.contains(where: \.active)
                     {
                         self.sessionBranches = response.branches
                     }
