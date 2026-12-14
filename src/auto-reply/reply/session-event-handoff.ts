@@ -302,7 +302,9 @@ export function enqueueSessionEventForHost(
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      onReady: handoff ? () => handoff(assertCurrent).then(() => commitStart(runId)) : bootstrapStart,
+      onReady: handoff
+        ? () => handoff(assertCurrent).then(() => commitStart(runId))
+        : bootstrapStart,
     });
   };
   const finish = () => {
