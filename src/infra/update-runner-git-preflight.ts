@@ -515,10 +515,17 @@ export async function runGitCandidatePreflight(params: {
       return true;
     }
     if (rebaseFrom) {
-      const ancestry = await runGitMetadataStep(
-        step("preflight-node-ancestry", "merge-base", "--is-ancestor", rebaseFrom, sha),
+      const ancestry = await params.runCommand(
+        ["git", "-C", params.gitRoot, "merge-base", "--is-ancestor", rebaseFrom, sha],
+        { cwd: params.gitRoot, timeoutMs: params.timeoutMs },
       );
-      if (isFailedUpdateStep(ancestry)) {
+      try {
+        await assertCompleteGitResult(ancestry);
+      } catch (error) {
+        ignoreUnavailableGitObservation(error);
+        return true;
+      }
+      if (ancestry.code !== 0) {
         return true;
       }
     }
