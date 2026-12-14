@@ -24,6 +24,10 @@ import {
   stressBuildMatches,
 } from "../../scripts/perf/team-shape-stress.ts";
 import { judgeUsabilityTargets } from "../../scripts/perf/team-shape-usability-targets.ts";
+import {
+  createNestedToolActivity,
+  nestedToolActivityContent,
+} from "../../src/sessions/nested-tool-activity.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -1130,3 +1134,144 @@ it.each([null, "true", "false"])("rejects malformed authoritative nested isError
   });
   expect(() => receipts.assertComplete()).toThrow("malformed");
 });
+
+it("rejects sustained half-rate root injection while allowing bounded jitter", () => {
+  const resultDir = temporary.make("root-rate-");
+  const run = { resultDir, workloadWindow: { start: 1000, end: 601000 } };
+  const sha256 = "a".repeat(64);
+  const save = (attempts: number, first: number, last: number, longestGapMs: number) =>
+    fs.writeFileSync(
+      path.join(resultDir, "sre-preload.json"),
+      JSON.stringify({
+        format: "openclaw-team-sre-preload-v1",
+        mode: "root-pileup",
+        sourceSha256: sha256,
+        initializedAt: 900,
+        window: run.workloadWindow,
+        effect: {
+          everyMs: 3000,
+          held: attempts,
+          retired: 0,
+          refused: 0,
+          attempts,
+          first,
+          last,
+          longestGapMs,
+        },
+      }),
+    );
+  save(100, 7000, 601000, 6000);
+  expect(preloadEvidenceProblem(run, { mode: "root-pileup", sha256 }, true)).toBeTruthy();
+  save(199, 4000, 598000, 3000);
+  expect(preloadEvidenceProblem(run, { mode: "root-pileup", sha256 }, true)).toBeUndefined();
+});
+
+it.each(["session.message", "sessions.changed"])(
+  "does not combine distinct session identities for %s omission",
+  async (event) => {
+    const message = {
+      role: "toolResult",
+      toolName: "read",
+      toolCallId: "call",
+      content: [],
+      display: false,
+    };
+    for (const rowId of ["session-a", "session-b"]) {
+      const receipts = createTeamStressFanoutReceipts(2, [], {
+        optionalRosterClient: (i) => i === 1,
+      });
+      receipts.trackForeground(["parent"], false);
+      receipts.observe(0, event, {
+        sessionKey: "parent",
+        sessionId: "session-a",
+        messageId: "one",
+        phase: "message",
+        session: { sessionId: rowId, hasActiveRun: true },
+        ...(event === "session.message" ? { message } : {}),
+      });
+      await receipts.verifyHiddenReceipts(async () => message);
+      if (rowId === "session-a") expect(() => receipts.assertComplete()).not.toThrow();
+      else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+    }
+  },
+);
+
+it("uses nested display fallback only when the result is absent", () => {
+  const block = { type: "toolResult", toolName: "read", toolCallId: "call", content: [] };
+  for (const result of [undefined, null, { content: [{ type: "text", text: "valid" }, null] }]) {
+    const receipts = createTeamStressFanoutReceipts(2, [], {
+      optionalRosterClient: (i) => i === 1,
+    });
+    receipts.trackForeground(["parent"], false);
+    const message = {
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      content: [block],
+      details: {
+        toolName: "read",
+        toolCallId: "call",
+        isError: false,
+        ...(result === undefined ? {} : { result }),
+      },
+    };
+    for (const client of [0, 1])
+      receipts.observe(client, "session.message", {
+        sessionKey: "parent",
+        messageId: "one",
+        session: { hasActiveRun: true },
+        message,
+      });
+    if (result === undefined) expect(() => receipts.assertComplete()).not.toThrow();
+    else expect(() => receipts.assertComplete()).toThrow("malformed");
+  }
+});
+
+it("accepts the owner's bounded nested-input display representation", () => {
+  const activity = createNestedToolActivity({
+    runId: "run",
+    scopeId: "scope",
+    afterEntryId: null,
+    startOrder: 0,
+    toolCallId: "call",
+    toolName: "read",
+    input: "x".repeat(9000),
+    result: { content: [{ type: "text", text: "done" }] },
+    isError: false,
+    startedAt: 1,
+    timestamp: 2,
+  });
+  expect(activity.details.input).toBe("[Nested tool input omitted: exceeds display limit]");
+  const receipts = createTeamStressFanoutReceipts(2, [], { optionalRosterClient: (i) => i === 1 });
+  receipts.trackForeground(["parent"], false);
+  receipts.observe(0, "session.message", {
+    sessionKey: "parent",
+    messageId: "one",
+    session: { hasActiveRun: true },
+    message: { ...activity, content: nestedToolActivityContent(activity) },
+  });
+  expect(() => receipts.assertComplete()).not.toThrow();
+});
+
+it.runIf(process.platform !== "win32")(
+  "hashes POSIX internal distribution links and rejects escaping links",
+  async () => {
+    const root = temporary.make("dist-links-");
+    const dist = path.join(root, "dist");
+    fs.mkdirSync(dist);
+    fs.writeFileSync(path.join(dist, "entry.mjs"), "export default 1;");
+    fs.writeFileSync(path.join(dist, "other.mjs"), "export default 1;");
+    fs.symlinkSync("entry.mjs", path.join(dist, "entry.js"));
+    const first = await stressBuildDigest(dist);
+    expect(first).toMatch(/^[a-f0-9]{64}$/);
+    fs.writeFileSync(path.join(dist, "entry.mjs"), "export default 2;");
+    expect(await stressBuildDigest(dist)).not.toBe(first);
+    fs.writeFileSync(path.join(dist, "entry.mjs"), "export default 1;");
+    fs.unlinkSync(path.join(dist, "entry.js"));
+    fs.symlinkSync("other.mjs", path.join(dist, "entry.js"));
+    expect(await stressBuildDigest(dist)).not.toBe(first);
+    fs.writeFileSync(path.join(root, "outside.mjs"), "export default 1;");
+    fs.unlinkSync(path.join(dist, "entry.js"));
+    fs.symlinkSync("../outside.mjs", path.join(dist, "entry.js"));
+    expect(await stressBuildDigest(dist)).toBeNull();
+  },
+);

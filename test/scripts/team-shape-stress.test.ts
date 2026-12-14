@@ -22,6 +22,7 @@ import {
 import {
   parseStressOptions,
   comparisonProblem,
+  evaluateStressRun,
   selectSreBaseline,
   stressBuildDigest,
 } from "../../scripts/perf/team-shape-stress.ts";
@@ -741,6 +742,23 @@ it("never awards passing latency for failed probes or a Stop without positive id
   );
   expect(baseline.invalidFault).toBeUndefined();
   expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
+  expect(
+    evaluateStressRun(run, { probes: true, durationMs: 10000 }).comparisonIssue,
+  ).toBeUndefined();
+  for (const short of [
+    { ...run, durationMs: 9999 },
+    { ...run, workloadWindow: { start: 1, end: 10000 } },
+  ]) {
+    const evaluation = evaluateStressRun(short, { probes: true, durationMs: 10000 });
+    expect(evaluation.comparisonIssue).toContain("requested duration");
+    expect(evaluation.measurements?.invalidFault).toContain("requested duration");
+  }
+  const missingTiming = evaluateStressRun(
+    { ...run, metrics: {} },
+    { probes: true, durationMs: 10000 },
+  );
+  expect(missingTiming.comparisonIssue).toContain("missing event-loop");
+  expect(missingTiming.measurements?.invalidFault).toBe(missingTiming.comparisonIssue);
   const cpuOnly = judgeUsabilityTargets(
     usabilityMeasurementsForRun({
       ...run,
@@ -777,6 +795,16 @@ it("never awards passing latency for failed probes or a Stop without positive id
   save(good("OK"), good("IDLE"));
   save({ count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 1, INVALID_HEALTH: 1 } }, good("IDLE"));
   const mixed = usabilityMeasurementsForRun(run);
+  const invalidButFailed = evaluateStressRun(
+    { ...run, durationMs: 9999, metrics: {} },
+    { probes: true, durationMs: 10000 },
+  );
+  expect(invalidButFailed.comparisonIssue).toBeTruthy();
+  expect(invalidButFailed.measurements?.healthUnavailable).toBe(true);
+  expect(
+    judgeUsabilityTargets(invalidButFailed.measurements!, baseline).find((row) => row.id === "T3a")
+      ?.verdict,
+  ).toBe("FAIL");
   expect(mixed.invalidFault).toBeTruthy();
   expect(mixed.healthUnavailable).toBe(true);
   expect(judgeUsabilityTargets(mixed, baseline).find((row) => row.id === "T3a")?.verdict).toBe(

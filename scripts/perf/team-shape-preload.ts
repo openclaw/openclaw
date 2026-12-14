@@ -139,6 +139,7 @@ export function preloadEvidenceProblem(
     !count(effect.held) ||
     effect.held === 0 ||
     !count(effect.attempts) ||
+    effect.attempts < Math.max(1, Math.floor((window.end - window.start) / 3000) - 2) ||
     effect.refused !== 0 ||
     !count(effect.longestGapMs) ||
     effect.longestGapMs > 6000 ||

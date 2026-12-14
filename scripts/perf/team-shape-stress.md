@@ -361,6 +361,11 @@ lookups run only after measurement stops. Completed probes are saved at cutoff b
 later diagnostic or preload-control failures can discard them. An unacknowledged
 preload stop invalidates comparison evidence without hiding those observations.
 
+Both the workload timestamps and telemetry must cover the requested duration for
+each untraced timing arm. Invalid timing evidence withholds paired comparisons;
+measured service failures stay visible. Distribution identity includes relative
+symlinks whose targets stay inside the distribution; escaping links are refused.
+
 A completed S0 is checked again before its measurements are labeled reusable.
 An ineligible anchor is recorded in `baselineIssues`, separately from replay
 validity: measured service failures and other target verdicts remain visible.
@@ -447,7 +452,7 @@ against hostile same-user processes.
 
 The built-in preloads write source-hash and window-bound effect evidence. The report
 checks heap pressure at both measurement boundaries or uninterrupted successful
-root admissions through cutoff before permitting a comparison. Root release/reset observers must confirm that admitted roots remain held through cutoff; retained lease objects alone are not proof. Unknown custom preloads remain usable without SRE certification; SRE
+root admissions through cutoff before permitting a comparison. Sustained root cadence must meet the three-second schedule, allowing at most two missed ticks over the entire window for boundary jitter. Root release/reset observers must confirm that admitted roots remain held through cutoff; retained lease objects alone are not proof. Unknown custom preloads remain usable without SRE certification; SRE
 verdicts require a supported effect record. Smoke, allocation and retention runs retain observations but issue no
 timing verdict. Only untraced timing arms with workload timestamps covering the
 matched campaign duration can supply no-fault latency anchors.

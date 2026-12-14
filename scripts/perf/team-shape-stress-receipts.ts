@@ -27,7 +27,7 @@ export function parseStressSpawnReceipt(text: string) {
 const nonempty = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0;
 
-function hasBodyContent(value: unknown): boolean {
+function hasBodyContent(value: unknown, nestedDisplay = false): boolean {
   if (typeof value === "string") return true;
   if (!Array.isArray(value)) return false;
   return value.every((block: unknown) => {
@@ -38,7 +38,12 @@ function hasBodyContent(value: unknown): boolean {
       case "thinking":
         return typeof block.thinking === "string";
       case "toolCall":
-        return nonempty(block.id) && nonempty(block.name) && isRecord(block.arguments);
+        return (
+          nonempty(block.id) &&
+          nonempty(block.name) &&
+          Object.hasOwn(block, "arguments") &&
+          (nestedDisplay ? block.arguments !== undefined : isRecord(block.arguments))
+        );
       case "toolResult":
         return (
           nonempty(block.toolCallId) &&
@@ -60,8 +65,8 @@ function bodyProjectionHash(message: Record<string, unknown>) {
 
 function nestedToolBody(message: Record<string, unknown>) {
   const details = message.details;
-  if (isRecord(details) && isRecord(details.result) && hasBodyContent(details.result.content)) {
-    return details;
+  if (isRecord(details) && Object.hasOwn(details, "result")) {
+    return isRecord(details.result) && hasBodyContent(details.result.content) ? details : undefined;
   }
   if (Array.isArray(message.content)) {
     return message.content.find(
@@ -76,6 +81,11 @@ function optionalFrameEnvelope(payload: Record<string, unknown>): boolean {
   return (
     typeof payload.messageId === "string" &&
     isRecord(payload.session) &&
+    !(
+      payload.sessionId !== undefined &&
+      payload.session.sessionId !== undefined &&
+      payload.sessionId !== payload.session.sessionId
+    ) &&
     payload.session.incognito !== true &&
     (Object.hasOwn(payload, "hasActiveRun")
       ? payload.hasActiveRun === true
@@ -94,8 +104,9 @@ function classifyMessageReceipt(
   if (!isRecord(message)) {
     return Object.hasOwn(payload, "message") ? "malformed" : "body-omitted";
   }
-  if (Object.hasOwn(message, "content") && !hasBodyContent(message.content)) return "malformed";
   const nested = message.role === "custom" && message.customType === "openclaw.nested-tool.v1";
+  if (Object.hasOwn(message, "content") && !hasBodyContent(message.content, nested))
+    return "malformed";
   if (message.role !== "toolResult" && !nested) {
     return (message.role === "assistant" ||
       message.role === "user" ||

@@ -8,7 +8,9 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -345,6 +347,27 @@ function sreProvenanceProblem(campaign: SreCampaign, arm: SreArm): string | unde
   return undefined;
 }
 
+export function stressRunDurationProblem(run: unknown, requestedMs: unknown): string | undefined {
+  if (
+    typeof requestedMs !== "number" ||
+    !Number.isSafeInteger(requestedMs) ||
+    requestedMs <= 0 ||
+    !isRecord(run) ||
+    typeof run.durationMs !== "number" ||
+    !Number.isFinite(run.durationMs) ||
+    run.durationMs < requestedMs ||
+    !isRecord(run.workloadWindow) ||
+    typeof run.workloadWindow.start !== "number" ||
+    typeof run.workloadWindow.end !== "number" ||
+    !Number.isSafeInteger(run.workloadWindow.start) ||
+    !Number.isSafeInteger(run.workloadWindow.end) ||
+    run.workloadWindow.start <= 0 ||
+    run.workloadWindow.end - run.workloadWindow.start < requestedMs
+  )
+    return "workload and telemetry do not cover the requested duration";
+  return undefined;
+}
+
 export function selectSreBaseline(
   source: unknown,
   current: SreCampaign,
@@ -423,17 +446,8 @@ export function selectSreBaseline(
     !run ||
     run.smoke !== false ||
     typeof run.durationMs !== "number" ||
-    !Number.isFinite(run.durationMs) ||
     run.durationMs < 600_000 ||
-    !isRecord(run.workloadWindow) ||
-    !Number.isSafeInteger(run.workloadWindow.start) ||
-    !Number.isSafeInteger(run.workloadWindow.end) ||
-    typeof run.workloadWindow.start !== "number" ||
-    typeof run.workloadWindow.end !== "number" ||
-    run.workloadWindow.start <= 0 ||
-    typeof options.durationMs !== "number" ||
-    run.durationMs < options.durationMs ||
-    run.workloadWindow.end - run.workloadWindow.start < options.durationMs
+    stressRunDurationProblem(run, options.durationMs) !== undefined
   ) {
     return reject("expected one completed non-smoke run for this mode, pair, side and control");
   }
@@ -477,6 +491,7 @@ export function selectSreBaseline(
 // Compare the distributed implementation, not just its launcher. An external
 // symlink or a special file cannot attest a self-contained build.
 export async function stressBuildDigest(directory: string): Promise<string | null> {
+  directory = realpathSync(directory);
   const digest = createHash("sha256");
   async function visit(relative: string): Promise<boolean> {
     const entries = readdirSync(path.join(directory, relative), { withFileTypes: true });
@@ -485,11 +500,26 @@ export async function stressBuildDigest(directory: string): Promise<string | nul
     )) {
       const child = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
+        digest.update(JSON.stringify([child, "directory"]) + "\n");
         if (!(await visit(child))) return false;
       } else if (entry.isFile()) {
         const file = createHash("sha256");
         for await (const bytes of createReadStream(path.join(directory, child))) file.update(bytes);
         digest.update(JSON.stringify([child, file.digest("hex")]) + "\n");
+      } else if (entry.isSymbolicLink()) {
+        try {
+          const link = readlinkSync(path.join(directory, child));
+          if (path.isAbsolute(link)) return false;
+          const resolved = realpathSync(path.join(directory, child));
+          const target = path.relative(directory, resolved);
+          if (target === ".." || target.startsWith(`..${path.sep}`) || path.isAbsolute(target))
+            return false;
+          const kind = statSync(resolved);
+          if (!kind.isFile() && !kind.isDirectory()) return false;
+          digest.update(JSON.stringify([child, "link", link, target]) + "\n");
+        } catch {
+          return false;
+        }
       } else {
         return false;
       }
@@ -509,13 +539,13 @@ export async function stressBuildMatches(build: unknown): Promise<boolean> {
   )
     return false;
   try {
+    if ((await stressBuildDigest(path.join(build.directory, "dist"))) !== build.distSha256)
+      return false;
     const entry = realpathSync(path.join(build.directory, "dist/entry.js"));
     if (
       entry !== build.entry ||
       createHash("sha256").update(readFileSync(entry)).digest("hex") !== build.entrySha256
     )
-      return false;
-    if ((await stressBuildDigest(path.join(build.directory, "dist"))) !== build.distSha256)
       return false;
     const metadata = path.join(build.directory, "dist/build-info.json");
     return isDeepStrictEqual(
@@ -532,7 +562,13 @@ export function comparisonProblem(
   storm: RefusedCallStormOptions | undefined,
   preload: SrePreload | undefined = undefined,
   probes = false,
+  requestedDurationMs?: number,
 ): string | undefined {
+  const durationProblem =
+    requestedDurationMs === undefined
+      ? undefined
+      : stressRunDurationProblem(run, requestedDurationMs);
+  if (durationProblem) return durationProblem;
   const preloadProblem = preloadEvidenceProblem(run, preload, probes);
   if (preloadProblem) return preloadProblem;
   if (!storm && !probes) return undefined;
@@ -548,6 +584,35 @@ export function comparisonProblem(
     (storm ? stormEvidenceProblem(evidence.storm, storm, run.workloadWindow) : undefined) ??
     (probes ? probeEvidenceProblem(evidence.probes, run.workloadWindow) : undefined)
   );
+}
+
+export function evaluateStressRun(
+  run: StressRun,
+  requested: {
+    storm?: RefusedCallStormOptions;
+    preload?: SrePreload;
+    probes?: boolean;
+    durationMs?: number;
+  },
+) {
+  const evidenceProblem = comparisonProblem(
+    run,
+    requested.storm,
+    requested.preload,
+    requested.probes,
+    requested.durationMs,
+  );
+  const measurements = requested.probes ? usabilityMeasurementsForRun(run, requested) : undefined;
+  const problem =
+    [
+      ...new Set(
+        [evidenceProblem, run.mode === "timing" ? measurements?.invalidFault : undefined].filter(
+          (value): value is string => Boolean(value),
+        ),
+      ),
+    ].join("; ") || undefined;
+  if (problem && measurements) measurements.invalidFault = problem;
+  return { comparisonIssue: problem, measurements };
 }
 
 async function freePort(excluded: Set<number>) {
@@ -638,6 +703,8 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
       Object.entries({ base: options.base, candidate: options.candidate })
         .filter((entry): entry is [string, string] => entry[1] !== undefined)
         .map(async ([label, directory]) => {
+          const distSha256 = await stressBuildDigest(path.join(directory, "dist"));
+          if (!distSha256) throw new Error(`Unverifiable ${label} Gateway distribution`);
           const entry = realpathSync(path.join(directory, "dist/entry.js"));
           const metadata = path.join(directory, "dist/build-info.json");
           return [
@@ -646,7 +713,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
               directory: realpathSync(directory),
               entry,
               entrySha256: createHash("sha256").update(readFileSync(entry)).digest("hex"),
-              distSha256: await stressBuildDigest(path.join(directory, "dist")),
+              distSha256,
               buildInfo: existsSync(metadata) ? JSON.parse(readFileSync(metadata, "utf8")) : null,
             },
           ];
@@ -719,7 +786,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         const runName = runKey(arm);
         const selectedBuild = builds[control ? "base" : side]!;
         if (!(await stressBuildMatches(selectedBuild)))
-          throw new Error(`Gateway build changed before ${runName}`);
+          throw new Error(`Gateway build is unverifiable or changed before ${runName}`);
         if (options.sreTargets && !options.smoke && mode === "timing") {
           const problem = sreProvenanceProblem(manifest, arm);
           if (problem) throw new Error(`SRE provenance preflight: ${problem}`);
@@ -877,11 +944,14 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             smoke: options.smoke,
           }),
         );
-        const issue = comparisonProblem(
+        const { comparisonIssue: issue, measurements: runMeasurements } = evaluateStressRun(
           runs.at(-1)!,
-          options.refusedCallStorm,
-          preload,
-          options.sreTargets,
+          {
+            storm: options.refusedCallStorm,
+            preload,
+            probes: options.sreTargets,
+            durationMs: !options.smoke && mode === "timing" ? options.durationMs : undefined,
+          },
         );
         if (issue) {
           comparisonIssues[runName] = issue;
@@ -896,11 +966,8 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             .filter(([metric]) => headlineMetrics.has(metric))
             .map(([metric, value]) => ({ metric, value: rounded(value) })),
         );
-        if (options.sreTargets) {
-          measurements[runName] = usabilityMeasurementsForRun(runs.at(-1)!, {
-            storm: options.refusedCallStorm,
-            preload,
-          });
+        if (runMeasurements) {
+          measurements[runName] = runMeasurements;
           if (!options.smoke && mode === "timing") {
             if (baseline === undefined) {
               try {
