@@ -3371,7 +3371,8 @@ JS
       [[ "$rejected" != 0 && ! -d "$repo/dist" && "$(git -C "$repo" rev-parse HEAD)" != "$OPENCLAW_VERSION" ]] || { echo "Rejected update replaced the CLI"; exit 1; }
       install_openclaw_from_git "$repo"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
-      echo /dist >> "$repo/.git/info/exclude"
+      ln -s "$PWD"/{node_modules,src,packages,tsconfig.json} "$repo/"
+      printf '%s\\n' /dist /node_modules /src /packages /tsconfig.json /openclaw.mjs >> "$repo/.git/info/exclude"
       printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ "$loaded" = yes ] && exit 0\\necho "Could not find service" >&2\\nexit 113\\n' "$UID" > "$HOME/.local/bin/launchctl"
       chmod +x "$HOME/.local/bin/launchctl"
       export PATH="$HOME/.local/bin:$PATH"
@@ -3400,9 +3401,6 @@ JS
       plan() { macos_gateway_runtime_from_status node "$(cd "$1" && pwd -P)" git < "$gateway_status_before"; }
       git -C "$repo" worktree add -q --detach "$prefix/releases/older/openclaw"
       trial releases/older/openclaw
-      cp "$launcher" "$HOME/openclaw-launcher.mjs"
-      printf '%s\\n' "$HOME/openclaw-launcher.mjs" > "$repo/.git/openclaw-launcher"
-      plan "$repo"
       (
         ln -s "$OPENCLAW_STATE_DIR" "$HOME/state-alias"
         printf '%s\\n' "$HOME/state-alias/git-install/openclaw-launcher.mjs" > "$repo/.git/openclaw-launcher"
@@ -3411,6 +3409,15 @@ JS
         gateway_before_install="" install_openclaw_from_git "$repo"
         test ! -e "$repo/.git/openclaw-launcher"
       ) >&2
+      (
+        rm "$HOME/.local/bin/openclaw"
+        echo 'import "./dist/entry.js";' > "$repo/openclaw.mjs"
+        checkout_git_openclaw_ref() { echo "Unexpected checkout without wrapper"; exit 92; }
+        gateway_before_install="" install_openclaw_from_git "$repo"
+      ) && exit 1
+      cp "$launcher" "$HOME/openclaw-launcher.mjs"
+      printf '%s\\n' "$HOME/openclaw-launcher.mjs" > "$repo/.git/openclaw-launcher"
+      plan "$repo"
       git -C "$repo" worktree add -q --detach "$HOME/sibling"
       trial "$HOME/sibling"
       plan "$repo"

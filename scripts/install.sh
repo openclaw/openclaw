@@ -3127,13 +3127,17 @@ install_openclaw_from_git() {
 
 
         clone_git_checkout_transactionally "$repo_url" "$repo_dir" --filter=blob:none
-    elif [[ "${OS:-}" == macos && -x "$HOME/.local/bin/openclaw" ]] && is_installer_git_wrapper "$HOME/.local/bin/openclaw" wrapper_node wrapper_entry; then
+    elif [[ "${OS:-}" == macos ]] && {
+        is_installer_git_wrapper "$HOME/.local/bin/openclaw" wrapper_node wrapper_entry ||
+            [[ ! -x "$HOME/.local/bin/openclaw" && -f "$repo_dir/openclaw.mjs" &&
+               ( -f "$repo_dir/dist/entry.js" || -f "$repo_dir/.git/openclaw-launcher" || -f "$repo_dir/.openclaw-launcher" ) ]]
+    }; then
         if [[ ! -x "$wrapper_node" ]]; then
             ensure_node "$repo_dir" || return 1
             wrapper_node="$(type -P node)" || return 1
         fi
-        capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "$wrapper_entry"
-        if ! gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")"; then
+        capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "${wrapper_entry:-$repo_dir/openclaw.mjs}"
+        if ! gateway_before_install="$(inspect_macos_git_gateway "$wrapper_node" "$repo_dir" "$gateway_status_before")"; then
             ui_error "Could not check the Gateway. Check the saved service and try again."
             return 1
         fi
@@ -4041,26 +4045,25 @@ macos_gateway_runtime_before_install() {
     gateway_service_status_json "$claw" | macos_gateway_runtime_from_status "${2:-node}"
 }
 
+inspect_macos_git_gateway() (
+    if [[ -s "$3" ]]; then
+        macos_gateway_runtime_from_status "$1" "$2" git < "$3"
+        return
+    fi
+    cd "$2" || return 1
+    "$1" --import tsx --input-type=module -e '
+import { hasInstalledLaunchAgentDefinition } from "./src/daemon/launchd-runtime.ts";
+if (await hasInstalledLaunchAgentDefinition({env: process.env, timeoutMs: Number(process.argv[1]) * 1000})) process.exit(1);
+console.log("absent");
+' "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"
+)
+
 macos_gateway_runtime_from_status() {
     "$1" -e '
-const [installRoot, method, timeout] = process.argv.slice(1);
+const [installRoot, method] = process.argv.slice(1);
 function runtime() {
   const fs = require("node:fs");
-  const status = fs.readFileSync(0, "utf8");
-  if (method === "git" && !status) {
-    const profile = process.env.OPENCLAW_PROFILE?.trim();
-    const label = process.env.OPENCLAW_LAUNCHD_LABEL?.trim() ||
-      "ai.openclaw." + (profile && profile.toLowerCase() !== "default" ? profile : "gateway");
-    if (!/^[a-z0-9._-]+$/i.test(label)) process.exit(1);
-    for (const [domain, dir] of [["gui/" + process.getuid(), process.env.HOME + "/Library/LaunchAgents"], ["system", "/Library/LaunchDaemons"]]) {
-      if (fs.lstatSync(dir + "/" + label + ".plist", {throwIfNoEntry:false})) process.exit(1);
-      const probe = require("node:child_process").spawnSync("launchctl", ["print", domain + "/" + label],
-        {encoding:"utf8", timeout:Number(timeout) * 1000, stdio:["ignore", "ignore", "pipe"]});
-      if (probe.error || probe.status !== 113 || !/could not find service/i.test(probe.stderr)) process.exit(1);
-    }
-    return "absent";
-  }
-  const { service, config } = JSON.parse(status);
+  const { service, config } = JSON.parse(fs.readFileSync(0, "utf8"));
   if (method === "git" && typeof service?.loaded !== "boolean") process.exit(1);
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
@@ -4097,7 +4100,7 @@ try { console.log(runtime()); } catch {
   if (method === "git") process.exit(1);
   console.log("unknown");
 }
-' "${2:-}" "${3:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"
+' "${2:-}" "${3:-}"
 }
 
 supports_macos_bun_gateway_refresh() {
