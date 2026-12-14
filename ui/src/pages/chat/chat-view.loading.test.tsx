@@ -149,6 +149,15 @@ it("does not announce saved history as a new reply after a neutral loading frame
   const props = createChatProps({ loading: true, messages: [] });
   renderChatPropsInto(container, props);
   await waitForSolid(() => expect(container.querySelector(".chat-thread-inner")).not.toBeNull());
+  renderChatPropsInto(container, {
+    ...props,
+    loading: false,
+    restoring: true,
+    messages: [{ role: "user", content: "Earlier question", timestamp: 0 }],
+  });
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-text")?.textContent).toContain("Earlier question"),
+  );
   const messages = [{ role: "assistant", content: "Saved conversation", timestamp: 1 }];
   renderChatPropsInto(container, { ...props, loading: false, messages });
   await waitForSolid(() =>
