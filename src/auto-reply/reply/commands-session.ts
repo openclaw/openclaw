@@ -214,7 +214,7 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
   },
   async (params, rawArgs) => {
     const requested = rawArgs ? normalizeUsageDisplay(rawArgs) : undefined;
-    if (isUsageCostArgument(rawArgs)) {
+    if (isUsageCostArgument(rawArgs) || normalizeLowercaseStringOrEmpty(rawArgs) === "costs") {
       const sessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
       const { formatSessionUsageCostSummary } = await import("./commands-session-cost.runtime.js");
       const text = await formatSessionUsageCostSummary(

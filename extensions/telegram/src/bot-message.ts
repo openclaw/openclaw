@@ -324,15 +324,28 @@ export const createTelegramMessageProcessor = (
           turnAbortSignals.length === 1
             ? participant.abortSignal
             : AbortSignal.any(turnAbortSignals);
+        const release = turnContext.onTurnDeferred;
+        let releasedButton = false;
         const result = await runTelegramDispatch({
           admission: "exclusive",
           abortSignal: turnAbortSignal,
-          ...bindReplyInputLane(turnContext.onTurnDeferred, () => adopted),
+          ...bindReplyInputLane(
+            primaryCtx.update?.callback_query && release
+              ? () => {
+                  releasedButton = true;
+                  release();
+                }
+              : release,
+            () => adopted,
+          ),
           onAdopted: async () => {
             if (adopted) {
               return;
             }
             adoptionAttempted = true;
+            if (releasedButton) {
+              await drainLifecycle?.onAdopted();
+            }
             const adoptedResult = await settle({ kind: "completed" }, "adopted");
             if (adoptedResult.kind !== "completed") {
               adoptionFinalizationError =
@@ -341,7 +354,9 @@ export const createTelegramMessageProcessor = (
                   : new Error("telegram spooled turn adoption was not completed");
               throw adoptionFinalizationError;
             }
-            await drainLifecycle?.onAdopted();
+            if (!releasedButton) {
+              await drainLifecycle?.onAdopted();
+            }
           },
           onDeferred: () => {
             deferred = true;

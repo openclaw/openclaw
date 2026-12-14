@@ -1592,24 +1592,35 @@ describe("createTelegramBot", () => {
     await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const ctx = makeCallbackRetryContext({ id: "cost", data: "tgcmd:/usage cost", messageId: 10 });
     const update = { update_id: 7821, callback_query: ctx.callbackQuery };
-    const queued = createDeferred<void>();
+    const writing = createDeferred<void>();
+    const saved = createDeferred<void>();
     replySpy.mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       const turn = opts?.turnAdoptionLifecycle;
       const lane = readReplyInputLane(turn);
       if (turn && lane) {
         lane.release();
-        await queued.promise;
         await turn.onAdopted();
       }
       return undefined;
     });
-    const replay = await runWithTelegramSpooledReplayUpdate(update, () =>
-      getCallbackHandler()({ ...ctx, update }),
+    const replay = await runWithTelegramSpooledReplayUpdate(
+      update,
+      () => getCallbackHandler()({ ...ctx, update }),
+      {
+        abortSignal: new AbortController().signal,
+        onAdopted: () => {
+          writing.resolve();
+          return saved.promise;
+        },
+        onDeferred: () => {},
+        onAbandoned: () => {},
+      },
     );
     try {
+      await writing.promise;
       expect(replay.deferredWork?.isSettled()).toBe(false);
     } finally {
-      queued.resolve();
+      saved.resolve();
     }
     await expect(replay.deferredWork?.task).resolves.toEqual({ kind: "completed" });
   });
