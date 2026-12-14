@@ -57,6 +57,7 @@ import {
 import { buildMinimaxSpeechProvider } from "./speech-provider-factory.js";
 import { createMiniMaxWebSearchProvider } from "./src/minimax-web-search-provider.js";
 import {
+  DEEPSEEK_FLASH_MODEL_ID,
   isMinimaxM31ModelId,
   isMinimaxLegacyThinkingModel,
   MINIMAX_M31_MODEL_ID,
@@ -154,8 +155,9 @@ function resolveMinimaxDynamicModel(params: {
   ctx: ProviderResolveDynamicModelContext;
 }): ProviderRuntimeModel | undefined {
   const normalizedModelId = params.ctx.modelId.trim().toLowerCase();
+  // Plan-only rows only enrich account listings that include them.
   const catalogModelId = MINIMAX_TEXT_MODEL_ORDER.find(
-    (id) => id.toLowerCase() === normalizedModelId,
+    (id) => id !== DEEPSEEK_FLASH_MODEL_ID && id.toLowerCase() === normalizedModelId,
   );
   if (!catalogModelId) {
     return undefined;
