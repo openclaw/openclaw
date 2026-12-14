@@ -257,6 +257,7 @@ export function createRequestBoundaryCompaction(params: {
       summary: WarmCheckpointSummary | undefined,
       idle?: PromptCacheIdleCompaction,
     ): Promise<void> => {
+      compactionError = undefined;
       if (params.hookContext) {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
         await runCompactionHooks({

@@ -1822,32 +1822,58 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(f.manager)).toBeUndefined();
   });
 
-  it("keeps threshold compaction available when the held commit writes nothing", async () => {
-    const { scope, manager } = await storedManager();
-    await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
-    const entryId = await manager.appendMessageAsync(
-      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
-    );
-    const source = entryId && (await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId }));
-    if (!source) {
-      throw new Error("Missing idle source");
-    }
-    const f = await fixture({ history: manager, config: idleOn });
-    promptCacheKeepWarmState.held
-      .prepare(idleKey, manager.getSessionTarget()!, source.storePath)
-      .hold({
-        source,
-        route: { provider: model.provider, model: model.id },
-        expiresAt: Date.now() - 60_000,
-        endedAt: Date.now() - 6 * 60_000,
-        result: { summary: heldSummary, firstKeptEntryId: source.entryId, tokensBefore: 7_000 },
+  it.each([false, true])(
+    "keeps threshold compaction independent of an idle failure (%s)",
+    async (idleFailed) => {
+      const { scope, manager } = await storedManager();
+      await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+      const entryId = await manager.appendMessageAsync(
+        createAssistant(
+          model,
+          [{ type: "text", text: "Old detail. ".repeat(3_500) }],
+          "stop",
+          7_000,
+        ),
+      );
+      const source = entryId && (await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId }));
+      if (!source) {
+        throw new Error("Missing idle source");
+      }
+      const f = await fixture({
+        history: manager,
+        config: idleOn,
+        ...(idleFailed ? { model: { ...model, contextWindow: 8_000 } } : {}),
       });
-    vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValueOnce(undefined);
-    replies = ["summary"];
-    await f.submit();
-    expect(requests.map(isSummaryRequest)).toEqual([true]);
-    expect(completedCompactions(f.events)).toHaveLength(1);
-  });
+      promptCacheKeepWarmState.held
+        .prepare(idleKey, manager.getSessionTarget()!, source.storePath)
+        .hold({
+          source,
+          route: { provider: model.provider, model: model.id },
+          expiresAt: Date.now() - 60_000,
+          endedAt: Date.now() - 6 * 60_000,
+          result: { summary: heldSummary, firstKeptEntryId: source.entryId, tokensBefore: 7_000 },
+        });
+      const compact = vi
+        .spyOn(f.session, agentSessionRunWarmCompaction)
+        .mockImplementationOnce(async (_summary, options) => {
+          if (idleFailed) {
+            options.onError?.(new Error("Authentication failed: credentials expired"));
+          }
+          return undefined;
+        });
+      if (idleFailed) {
+        compact.mockResolvedValueOnce(undefined);
+        await expect(f.prepareRequest()).rejects.toThrow("Context overflow");
+        expect(compact).toHaveBeenCalledTimes(2);
+        expect(compactionEntries(manager)).toHaveLength(0);
+        return;
+      }
+      replies = ["summary"];
+      await f.submit();
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(completedCompactions(f.events)).toHaveLength(1);
+    },
+  );
 });
 
 describe("engine-requested compaction at the request boundary", () => {
