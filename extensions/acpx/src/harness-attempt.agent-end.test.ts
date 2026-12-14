@@ -2509,12 +2509,12 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
           await params.onPromptStarted?.({ authoritative: true });
           for (const next of prompts.length === 1 ? first : ["Gates passed."]) {
             if (next === "usage") {
-              params.onEvent?.(usage);
+              await params.onEvent?.(usage);
             } else {
               await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: next });
             }
           }
-          params.onEvent?.(usage);
+          await params.onEvent?.(usage);
           return { sawOutput: true, terminalStatus: "completed" };
         },
       );
