@@ -78,6 +78,7 @@ function isClientRequestLike(value: unknown): value is ClientRequest {
   return (
     isRecord(value) &&
     typeof value.path === "string" &&
+    typeof value.method === "string" &&
     typeof value.once === "function" &&
     typeof value.destroy === "function" &&
     typeof value.getHeader === "function"
@@ -114,7 +115,7 @@ function isImdsRequest(request: ClientRequest, observation: ImdsAttemptObservati
     return false;
   }
   if (request.path === IMDS_TOKEN_PATH) {
-    return true;
+    return request.method === "PUT";
   }
   const token = request.getHeader(IMDS_TOKEN_HEADER);
   if (typeof token === "string" && token.length > 0) {

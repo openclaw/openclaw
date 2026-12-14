@@ -199,7 +199,11 @@ it.each([
   expect(loadCredentialProvider).toHaveBeenCalledTimes(calls);
 });
 
-it.each(["/ecs-credentials", "/latest/meta-data/iam/security-credentials/proof"])(
+it.each([
+  "/ecs-credentials",
+  "/latest/meta-data/iam/security-credentials/proof",
+  "/latest/api/token",
+])(
   "probes ECS credentials once at %s, keeping the eligibility SDK retry budget",
   async (credentialsPath) => {
     const requests: string[] = [];
