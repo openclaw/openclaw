@@ -5,7 +5,6 @@ import { CODEX_ACP_PACKAGE } from "./codex-adapter.js";
 
 export type AcpxAgentCommand = string | string[];
 
-/** Match ACPX's persisted argv identity; scalar records keep their original bytes. */
 export function renderAgentCommand(command: AcpxAgentCommand): string {
   return typeof command === "string"
     ? command
@@ -14,7 +13,6 @@ export function renderAgentCommand(command: AcpxAgentCommand): string {
         .join(" ");
 }
 
-/** Split a command string into argv-like parts using simple quote/backslash rules. */
 export function splitCommandParts(value: AcpxAgentCommand): string[] {
   if (Array.isArray(value)) {
     return value;
@@ -39,7 +37,6 @@ export function splitCommandParts(value: AcpxAgentCommand): string[] {
       continue;
     }
     if (windows && ch === '"' && quote !== "'") {
-      // Windows folds backslash runs only before a double quote (libuv quote_cmd_arg).
       const backslashes = current.match(/\\+$/)?.[0].length ?? 0;
       current =
         current.slice(0, current.length - backslashes) + "\\".repeat(Math.floor(backslashes / 2));

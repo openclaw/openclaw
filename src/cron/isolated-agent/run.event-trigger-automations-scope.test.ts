@@ -27,7 +27,6 @@ import {
   runEmbeddedAgentMock,
 } from "./run.test-harness.js";
 
-// Records every automations Gateway RPC the tool dispatches, then runs it unchanged.
 const gatewayDispatches = vi.hoisted((): string[] => []);
 vi.mock("../../agents/tools/cron-tool-gateway.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/tools/cron-tool-gateway.js")>();
@@ -45,10 +44,6 @@ vi.mock("../../agents/tools/cron-tool-gateway.js", async (importOriginal) => {
   };
 });
 
-// Hook turns (src/gateway/server/hooks.ts) and channel join introductions run
-// through the cron runner with trigger "event". Their automations scope comes
-// from the admitted execution context: their own automation, or none.
-
 const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
 installRequesterCronAuthorityTestHooks();
 
@@ -64,7 +59,6 @@ afterEach(() => {
 
 const SCOPE_ERROR = "Automations tool is restricted to the current automation.";
 
-// Mirrors the job built for an HTTP hook turn (hooks.ts:300-321).
 function hookShapedJob(toolsAllow?: string[]): CronJob {
   const nowMs = Date.now();
   return {
@@ -88,8 +82,6 @@ function hookShapedJob(toolsAllow?: string[]): CronJob {
   };
 }
 
-// The owner-only surface the last run's tools got: its sender bit and which
-// owner-only tools it may call.
 const ownerSurface: {
   last?: { senderIsOwner: boolean | undefined; callable: Record<string, boolean> };
 } = {};
@@ -107,12 +99,9 @@ function readActionEnum(tool: { parameters?: unknown }): string[] {
 async function runAndTouchSibling(params: {
   trigger: "cron" | "event";
   toolsAllow?: string[];
-  /** Event turns admit through `admitEventOccurrence` at this boundary. */
   ingressBoundary?: "gateway.hooks.agent";
-  /** The automations call to make; defaults to removing a sibling job. */
   call?: Record<string, unknown>;
 }): Promise<AutomationsOutcome> {
-  // Admission and the prepared session must name the same physical store.
   const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
   const config = await prepareAuthorityConfig({ session: { store: storePath } });
   resolveCronSessionMock.mockReturnValue(makeCronSession({ storePath }));
@@ -143,7 +132,6 @@ async function runAndTouchSibling(params: {
               "touch-sibling",
               params.call ?? { action: "remove", jobId: "sibling-job" },
             );
-            // A tool the turn may not call returns a gated refusal instead of throwing.
             const gated = (result as { details?: { gated?: unknown } }).details?.gated === true;
             outcome = { offered: true, actions, ...(gated ? { gated: true as const } : {}) };
           } catch (error) {
@@ -152,8 +140,6 @@ async function runAndTouchSibling(params: {
         }
         return { payloads: [{ text: "done" }], meta: { agentMeta: {} } };
       },
-      // The embedded attempt forwards trigger and jobId into tool construction
-      // (embedded-agent-runner/run/attempt-tool-run-context.ts).
       { includeOpenClawTools: true, trigger: runParams.trigger, jobId: runParams.jobId },
     ),
   );
@@ -184,8 +170,6 @@ async function runAndTouchSibling(params: {
   return outcome;
 }
 
-// The self-scoped schema never offers job creation. Its exact action list is
-// owned by cron-tool-schema.ts and grows with active-run features.
 const SELF_ACTIONS = expect.not.arrayContaining(["add"]);
 
 it("cron-triggered turns cannot act on another automation", async () => {
@@ -211,8 +195,6 @@ it("event-triggered hook turns cannot act on another automation", async () => {
   expect(gatewayDispatches).toEqual([]);
 });
 
-// Every job creator gets the same answer: a run whose occurrence admission failed does
-// not start, and its record carries the cause and the next step.
 it.each(
   ["owner", "admin", "member"].flatMap((creator) =>
     (["cron", "event"] as const).map((trigger) => ({ creator, trigger })),
@@ -228,7 +210,6 @@ it.each(
   const result = await runCronIsolatedAgentTurn({
     cfg: config,
     deps: {},
-    // No effective agent: admission refuses before it reads the service state.
     occurrence: await admitCronOccurrence({} as CronServiceState, job, undefined),
     job,
     trigger: cell.trigger,
@@ -250,8 +231,6 @@ it("channel join introductions are offered no automations tool", async () => {
   expect(outcome).toEqual({ offered: false });
 });
 
-// Owner status for ingress turns is a separate decision: hook turns keep the
-// embedded owner surface (no sender bit, every owner-only tool except intent).
 it("hook turns keep their existing owner-only surface", async () => {
   await runAndTouchSibling({ trigger: "event", ingressBoundary: "gateway.hooks.agent" });
   const surface = ownerSurface.last;
@@ -265,8 +244,6 @@ it("hook turns keep their existing owner-only surface", async () => {
   }
 });
 
-// Control for the dispatch assertions above: an allowed call from an admitted
-// hook turn does reach the automations Gateway RPC.
 it("an admitted hook turn's own list call reaches the Gateway", async () => {
   await runAndTouchSibling({
     trigger: "event",

@@ -1,4 +1,3 @@
-/** Manifest-light commands for an explicitly enrolled dedicated worker. */
 import fs from "node:fs";
 import path from "node:path";
 import type {

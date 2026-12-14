@@ -1,19 +1,3 @@
-/**
- * Owner-only session delta churn; synthetic titles, previews, IDs and paths.
- * node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/session-row-delta-fingerprints-measure.mjs [owner-module] [mode] [sessions=22] [events=4096]
- * Modes: revisions (default), audiences (same revision), collected (GC between events).
- * Compare alternating fresh processes, >=5 pairs, start/end load <=40.
- * 22 active sessions (also run 256), 8 audiences, 4096 events; 512 events warm up first.
- * CPU covers only preparation/diff. Allocation covers the whole yielded driver
- * (including matched fixture construction and patch verification), read once to
- * avoid allocation-counter instrumentation altering weak-sample lifetimes. Each event yields so weak
- * samples can die. Collected mode deliberately removes all old weak samples.
- * Hash counts wrap the real crypto function; exact V8 allocation includes dead
- * objects. Retention is measured after yielding/GC, keeping only delivered vectors.
- * Accept identical patches with lower CPU/allocation; report collected-sample
- * behavior and retained vectors separately. This is not a whole-Gateway stress result.
- */
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";

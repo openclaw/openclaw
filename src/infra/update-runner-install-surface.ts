@@ -16,7 +16,6 @@ export async function looksLikeGitCheckout(root: string): Promise<boolean> {
   return canAccess(path.join(root, ".git"));
 }
 
-/** Evidence for an unresolved owner, not permission to mutate an arbitrary directory. */
 export async function describeUpdateInstallRoot(root: string): Promise<string> {
   const [git, modules, packageName] = await Promise.all([
     looksLikeGitCheckout(root),
@@ -43,8 +42,6 @@ export async function resolveUpdateInstallSurface(opts: {
   if (opts.installKind === "immutable") {
     return { kind: "immutable", mode: "unknown", root, packageRoot: root };
   }
-  // Reuse fresh package ownership. Missing facts keep the interactive runner's
-  // own budget so an unavailable startup probe can still recover.
   const globalManager =
     opts.packageManager ??
     (await detectGlobalInstallManagerForRoot(

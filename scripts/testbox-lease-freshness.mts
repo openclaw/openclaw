@@ -27,7 +27,6 @@ const ENVIRONMENT_INPUTS = [
 ];
 
 function booleanOption(options: ReadonlyMap<string, string>, name: string) {
-  // Go's native parser owns validation; preserve its accepted true tokens here.
   return ["1", "t", "T", "TRUE", "true", "True"].includes(options.get(name) ?? "");
 }
 
@@ -68,8 +67,6 @@ function digest(value: string) {
 }
 
 function taskIdentity(options: ReadonlyMap<string, string>, env: NodeJS.ProcessEnv) {
-  // These identify a caller session, not a shell/pane that can outlive a task.
-  // An explicit label narrows a long-running session to one named task.
   const label = options.get("label") ?? "";
   const caller = env.CODEX_THREAD_ID
     ? "codex"
@@ -108,8 +105,6 @@ function buildTestboxLeaseFingerprint(
     checkoutKey: digest(realpathSync(repoRoot)),
     baseSha,
     headSha: git(repoRoot, ["rev-parse", "HEAD"]),
-    // Share one audited install contract, including raw patch bytes and sparse
-    // index inputs, so cache and lease reuse cannot disagree about install work.
     dependencyDigest: digest(
       execFileSync(
         process.execPath,
@@ -137,8 +132,6 @@ function testboxLeaseStaleReasons(saved: unknown, current: unknown) {
   if (!isRecord(saved) || saved.version !== STATE_VERSION || !isRecord(current)) {
     return ["state schema"];
   }
-  // Allocation HEAD remains required provenance even though compatible commands
-  // may select another revision. Git object formats use full SHA-1 or SHA-256 IDs.
   if (
     typeof saved.headSha !== "string" ||
     !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(saved.headSha)
@@ -226,7 +219,6 @@ export function prepareTestboxLeaseFreshness({
       commandKey: digest(JSON.stringify(command)),
       operation,
       requestedIdleTimeout: options.get("idle-timeout") || undefined,
-      // TTL is a request only: the delegated Blacksmith provider does not enforce it.
       requestedTtl: options.get("ttl") || undefined,
     },
   };
@@ -237,9 +229,6 @@ export function recordTestboxLeaseFreshness(
   allocatedId = prepared?.id,
   nativeExitCode = 0,
 ) {
-  // One-shot runs stop natively. Their attribution stays in the output, without
-  // leaving receipts that can invalidate the source mirror for the next command.
-  // Conditional retention follows the native result, before wrapper cleanup.
   if (!prepared || (!prepared.retained && !(prepared.keepOnFailure && nativeExitCode !== 0))) {
     return;
   }
@@ -248,7 +237,6 @@ export function recordTestboxLeaseFreshness(
       "Testbox did not return an allocation receipt; inspect the native lease before reusing it",
     );
   }
-  // Reuse never adopts or refreshes allocation provenance, including after failure.
   if (prepared.id) {
     return;
   }

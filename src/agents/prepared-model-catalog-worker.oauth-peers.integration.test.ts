@@ -192,7 +192,6 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
   expect
     .soft(fs.existsSync(registration), "only a live catalog needing renewal loads the plugin")
     .toBe(false);
-  // Keep the prepared context warm; only the selected credential expiry in the local store changes.
   await discover(task, profileId, Date.now() + 120_000, "rotated-oauth-model");
   expect(loadPersistedAuthProfileStore(agentDir)?.profiles[profileId]).toEqual(rotated);
   expect(pool.getSnapshot().workersCreated).toBe(1);
@@ -237,7 +236,6 @@ it.for(["empty", "matching"] as const)(
             ]),
           }),
         );
-        // The shared owner supplies the rotated credential; historical local copies are removed.
         expect(fixture.readPeerStore()?.profiles[profileId]).toBeUndefined();
         expect(fixture.readEmptyStore()).toBeNull();
         expect(fixture.refreshCalls()).toBe(1);
@@ -435,7 +433,6 @@ module.exports = {
     for (revision of [2, 3]) {
       const nativeProvider = revision === 3 ? UNSEEN_NATIVE_PROVIDER : PROVIDER_ID;
       const nativeEntry = nativeRow(revision);
-      // Renewal waits for the listing age floor, not only the response cache TTL.
       clock += 15 * 60_000 + 1;
       fs.writeFileSync(path.join(fixture.root, "catalog-clock.txt"), String(clock));
       held = createDeferred();
@@ -445,9 +442,7 @@ module.exports = {
       nativeHeld = revision === 2 ? createDeferred() : undefined;
       const publication = waitForCatalogs(revision);
       publications.push(publication);
-      // The admission barrier can fail first; the original publication is still awaited below.
       void publication.catch(() => undefined);
-      // Resolve the published owner before explicit inventory demand, as Gateway requests do.
       await Promise.all(
         snapshots.map(async (snapshot) => {
           const params = {
@@ -468,7 +463,6 @@ module.exports = {
       });
       await withinTest(nativeEntered.promise, signal);
       if (nativeHeld) {
-        // Exercise both completion orders; late native results must retain newer provider rows.
         held.resolve();
         held = undefined;
         await publication;
@@ -505,8 +499,6 @@ module.exports = {
         }
       }
     }
-    // The worker and its SDK cache stay alive after TTL renewal. Explicit refresh must
-    // carry its intent across that boundary without expiring another agent's credential key.
     const readTurnCatalog = (index: number) => {
       const agent = fixture.agentIds[index]!;
       const credential = `synthetic-catalog-${agent}`;
@@ -633,11 +625,9 @@ it("captures runtime synthetic auth for credential-only providers before full re
 
   const catalog = await fixture.snapshot.loadFullModelCatalog?.({ refresh: true, wait: true });
 
-  // The provider's catalog emits this row only when its stored token resolves.
   expect(catalog?.entries).toContainEqual(
     catalogEntry("credential-only-model", { provider: CREDENTIAL_ONLY_PROVIDER_ID }),
   );
-  // The worker read the parent's captured answer; it never ran the hook itself.
   expect(
     fs.readFileSync(path.join(fixture.root, "credential-only-auth-owner.txt"), "utf8"),
   ).toMatch(/^(parent\n)+$/u);
@@ -783,7 +773,6 @@ module.exports = {
         const nativeRuntimeFacts = getConfigResolutionFacts(runtime);
         const nativeSourceFacts = getConfigResolutionFacts(runtimeSource);
         const serialized = structuredClone(createPreparedModelCatalogWorkerInput(params));
-        // Workers inherit neither the parent's source snapshot nor its WeakMap resolution facts.
         configRuntime.clearRuntimeConfigSnapshot();
         clearRuntimeAuthProfileStoreSnapshots();
         const request = async (failCatalog = false) => {

@@ -97,7 +97,6 @@ function isMainScopeStaleDirectSessionKey(params: {
     return false;
   }
   const parts = parsed.rest.split(":");
-  // A nested agent wrapper is opaque plugin identity, never a stale DM route.
   if (parts[0] === "agent") {
     return false;
   }
@@ -114,8 +113,6 @@ function isMainScopeStaleDirectSessionKey(params: {
   }
 
   const bindings = listRouteBindings(params.cfg);
-  // A wildcard account may still route here even when its default account is
-  // shadowed. Probe an account outside every configured exact-account match.
   const accountIds = new Set(
     bindings.map((binding) => normalizeAccountId(binding.match.accountId)),
   );
@@ -145,8 +142,6 @@ function isMainScopeStaleDirectSessionKey(params: {
     if (binding.match.peer?.id) {
       peers.add(binding.match.peer.id);
     }
-    // Stored keys use canonical linked identities; routing must be probed with
-    // their original channel peers to honor exact-peer binding precedence.
     for (const [canonical, aliases] of Object.entries(params.cfg.session?.identityLinks ?? {})) {
       if (normalizeLowercaseStringOrEmpty(canonical) !== keyPeerId) {
         continue;
@@ -195,7 +190,6 @@ function retireMainScopeDirectSessionEntries(params: {
 }): number {
   let retired = 0;
   for (const [key, entry] of Object.entries(params.store)) {
-    // Scope repair cannot retire a user-shelved archive; deletion stays explicit.
     if (entry.archivedAt !== undefined) {
       continue;
     }
@@ -247,7 +241,6 @@ async function previewStoreCleanup(params: {
   snapshot: SessionCleanupReadResult;
 }) {
   const beforeStore = params.snapshot.store;
-  // Preview always mutates a clone so dry-run output can report exact counts without touching disk.
   const previewStore = structuredClone(beforeStore);
   const staleKeys = new Set<string>();
   const cappedKeys = new Set<string>();
@@ -288,7 +281,6 @@ async function previewStoreCleanup(params: {
   } = planSessionEntryMaintenance({
     maintenance: params.maintenance,
     initialUnarchivedCount: countUnarchivedSessionEntries(previewStore),
-    // Cleanup previews apply the same immediate cap as the apply path.
     forceMaintenance: true,
     readPreserveKeys: () => protection.keys,
     deferArchiving: protection.deferArchiving,
@@ -384,7 +376,6 @@ async function previewStoreCleanup(params: {
   };
 }
 
-/** Runs session cleanup preview/apply for the selected store targets. */
 export async function runSessionsCleanup(params: {
   cfg: OpenClawConfig;
   opts: SessionsCleanupOptions;
@@ -469,7 +460,6 @@ export async function runSessionsCleanup(params: {
               ...missingRemovals,
               ...dmScopeRetiredRemovals,
             ];
-            // Let queued I/O run between preview/repair work and the lifecycle commit.
             await yieldToEventLoop();
             owner.assertCurrent();
             const lifecycleResult = await applySessionEntryLifecycleMutation(
@@ -561,8 +551,6 @@ export async function runSessionsCleanup(params: {
                 unreferencedArtifacts.removedFiles > 0 ||
                 (appliedDiskBudget?.removedEntries ?? 0) > 0 ||
                 (appliedDiskBudget?.removedFiles ?? 0) > 0 ||
-                // Checkpoint/incremental-vacuum reclamation mutates the store
-                // even when no session or archive was removed.
                 (appliedDiskBudget != null &&
                   appliedDiskBudget.totalBytesAfter < appliedDiskBudget.totalBytesBefore),
               applied: true,
@@ -575,8 +563,6 @@ export async function runSessionsCleanup(params: {
       }
     }
   } catch (cause) {
-    // A first-store failure preserves the existing rejection contract. Once a
-    // store commits, the owner must return its summary with the later failure.
     if (!failingTarget) {
       throw cause;
     }
@@ -599,7 +585,6 @@ export async function runSessionsCleanup(params: {
   return { mode, previewResults, appliedSummaries };
 }
 
-/** Purge session store entries for a deleted agent. Best-effort. */
 export async function purgeAgentSessionStoreEntries(
   cfg: OpenClawConfig,
   agentId: string,

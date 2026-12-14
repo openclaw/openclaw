@@ -47,7 +47,6 @@ function migrateAgentEntries(
   changes.push("Moved agents.list → keyed agents.entries.");
 }
 
-/** Writers preserve existing responsibilities; Doctor uses the retired marker's original owner. */
 export function retireLegacyAgentDefaultMarkers<T extends object>(raw: T) {
   const agents = getRecord(getRecord(raw)?.agents);
   const entries = getRecord(agents?.entries);
@@ -138,7 +137,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_ENTRIES: LegacyConfigMigrationSpec
       if (retired.agentCount < 2 || nextAgents.ownership !== undefined) {
         return;
       }
-      // Recovery validates the registry's candidate before the later Doctor config flow.
       nextAgents.ownership = "explicit";
       changes.push("Stamped the multi-agent roster for explicit per-surface ownership.");
     },

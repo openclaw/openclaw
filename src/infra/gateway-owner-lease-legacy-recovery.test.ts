@@ -166,7 +166,6 @@ describe("legacy Gateway owner lease recovery", () => {
         now: () => now,
         sleep: async (ms) => {
           expect(ms).toBe(5_000);
-          // Resume at the deadline without repeatedly booting physical heartbeat workers.
           now = began + 95_000;
           if (renewing) {
             withOpenClawStateStartupMigrationCheckpointDatabase(

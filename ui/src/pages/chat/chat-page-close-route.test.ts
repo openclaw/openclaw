@@ -136,7 +136,6 @@ describe("chat page close navigation", () => {
     document.body.append(textarea);
     adoptBootComposer(true);
     textarea.remove();
-    // Detachment during the outgoing loading frame must not waive protection.
     expect(canReloadControlUiDocument()).toBe(false);
     const { context } = createChatPageNavigationContext();
     const provider = createSolidApplicationContextProvider(context);

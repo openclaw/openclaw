@@ -25,14 +25,18 @@ const selectedSession = (props: ReturnType<typeof threadProps>) => ({
   updatedAt: 1,
 });
 function updatingThread(props: ReturnType<typeof threadProps>) {
-  const fixture = threadFixture(props);
-  return {
-    ...fixture,
-    rerender: () => {
-      fixture.rerender();
-      fixture.transcript.update();
-    },
-  };
+  const { transcript, container, rerender } = threadFixture(props);
+  onTestFinished(() => {
+    render(null, container);
+    transcript.dispose();
+  });
+  function update() {
+    rerender();
+    transcript.update();
+  }
+  update();
+  transcript.start();
+  return { container, rerender: update };
 }
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
@@ -59,13 +63,7 @@ describe("receipt fanout", () => {
         showToolCalls: true,
       },
     );
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     const discard = await waitForSolid(() => required(container, ".chat-send-status__discard"));
 
     for (const index of [1, 2, 3]) {
@@ -163,13 +161,7 @@ describe("receipt fanout", () => {
       },
     );
     props.selectedSession = selectedSession(props);
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     await settleToolBridges(container);
     const summary = await waitForSolid(() => {
       const element = required(container, ".chat-activity-group__summary");
@@ -270,13 +262,7 @@ describe("receipt fanout", () => {
         displayFacts: displayOwner(oldWrite),
       },
     );
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     const link = await waitForSolid(() => required(container, "a.markdown-github-item"));
     expect(link.getAttribute("aria-description")).toBe("Open");
     props.displayFacts = displayOwner(newWrite);
@@ -367,13 +353,7 @@ describe("receipt fanout", () => {
       ],
       { replyMessageAccess: access },
     );
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     await waitForSolid(() =>
       expect(container.querySelector(".chat-reply-attribution--pending")).not.toBeNull(),
     );

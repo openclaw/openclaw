@@ -64,7 +64,6 @@ export async function proveHotReloadPluginPolicy({
       timeoutMs: 30_000,
     });
   try {
-    // Plugin generations can replace services. Finish Canvas changes before measuring Chrome continuity.
     await proveGroup("plugins.entries.canvas.config.host.enabled", async () => {
       assert(unaffectedNode, "Canvas continuity proof requires the approved browser-only node");
       const stateDir = gateway.runtimeEnv.OPENCLAW_STATE_DIR;

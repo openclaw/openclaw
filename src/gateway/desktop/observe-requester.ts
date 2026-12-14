@@ -9,7 +9,6 @@ import type { RemoteIngressPrincipalSnapshot } from "../server/client-identity-t
 
 export type DesktopObserveRequester = {
   connId?: string;
-  /** Display identity from authenticated Gateway metadata, never wire-supplied client labels. */
   operatorName?: string;
   signal?: AbortSignal;
   remoteIngressPrincipal?: RemoteIngressPrincipalSnapshot;
@@ -25,7 +24,6 @@ export function resolveDesktopObserveRequester(options: {
   if (!client) {
     return undefined;
   }
-  // Invalidation precedes the transport close event and its abort signal.
   return {
     connId: client.connId,
     operatorName:
@@ -42,7 +40,6 @@ export function resolveDesktopObserveRequester(options: {
   };
 }
 
-/** Redemption retains the issuing peer as well as the requester's live authority. */
 export function hasCurrentDesktopObserveRequester(
   requester: DesktopObserveRequester | undefined,
   req?: IncomingMessage,

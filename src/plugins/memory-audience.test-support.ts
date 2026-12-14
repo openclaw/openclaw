@@ -1,6 +1,3 @@
-// Fake session generation owner for memory audience tests. Each lease rechecks
-// the captured incarnation against the fake committed rows, as the real owner's
-// publication-updated facts do, without SQLite or worker threads.
 import { ok, type Result } from "@openclaw/normalization-core/result";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 
@@ -28,7 +25,6 @@ class FakeRevokedError extends Error {
   readonly code = "SESSION_DELIVERY_GENERATION_REVOKED";
 }
 
-// Like the real lease: an incarnation pin holds the lifecycle revision, not the transcript id.
 function assertGeneration(input: {
   sessionKey: string;
   sessionId: string | null;
@@ -43,7 +39,6 @@ function assertGeneration(input: {
   }
 }
 
-/** Module factory for `config/sessions/session-delivery-generation.js`. */
 export const fakeSessionGenerationModule = {
   isSessionDeliveryGenerationRevokedError: (error: unknown) => error instanceof FakeRevokedError,
   prepareLeaseFacts: async (input: {
@@ -77,7 +72,6 @@ export const fakeSessionGenerationModule = {
   },
 };
 
-/** Module factory for `config/sessions/session-entry-read-runtime.js`. */
 export const fakeSessionEntryReadModule = {
   withSessionEntryReadOnlyInWorker: async <T>(
     scope: { sessionKey: string },

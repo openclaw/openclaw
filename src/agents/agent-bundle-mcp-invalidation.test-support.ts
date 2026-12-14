@@ -6,7 +6,6 @@ import { writeListToolsMcpServer } from "./agent-bundle-mcp-stdio.test-support.j
 
 export function useMcpHandshakeClock() {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-  // The SDK timer and Node's native connection deadline must share the clock.
   const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
@@ -65,7 +64,6 @@ export async function createConnectionInvalidationMcpFixture(
       },
     },
   };
-  // Keep the production composition, with visible owners for client-side invalidation.
   const invalidatingRuntime = createSessionMcpRuntime({
     ...runtimeParams,
     includeServerNames: new Set([invalidatingServer.serverName]),

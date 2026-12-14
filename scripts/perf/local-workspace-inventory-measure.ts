@@ -1,17 +1,3 @@
-/**
- * Frozen-owner inventory allocation/CPU proof; never contacts a Gateway or agent database.
- * node scripts/perf/local-workspace-inventory-measure.ts --prepare .local/lane2195/proof --base-ref HEAD
- * node scripts/perf/local-workspace-inventory-measure.ts --fixture .local/lane2195/workspace
- * node scripts/perf/local-workspace-inventory-measure.ts --compare .local/lane2195/proof --fixture .local/lane2195/workspace > .local/lane2195/ab.json
- * Repeat comparison with --control for A/A. --allocation records separate sampled allocation.
- * Default fixture: 62,000 real sparse files, 1.143 GB logical, real Git index and snapshot.
- * Files have identical zero bytes; index/ls-tree work depends on names, not blob diversity.
- * Warm filesystem caches, five counterbalanced process pairs, ten warm calls per operation.
- * Acceptance: identical inventories and custody updates, lower allocation/CPU per call;
- * investigate >=20% timing/CPU regressions with A/A controls. Report first-owner separately.
- * Main-thread/process CPU excludes Git children. This is owner proof, not full-turn latency,
- * btrfs qualification, or 35 GiB agent-database proof (this owner does not read that database).
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

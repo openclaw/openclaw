@@ -32,7 +32,6 @@ import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 type MessageInput = TranscriptMessageAppendOptions<unknown> & {
   messageJson?: string;
   appendMode?: "side";
-  /** Entry id this branch-rewrite copy replaces; absent on ordinary appends. */
   supersedesEntryId?: string;
   custody?: { facts: SessionPendingInputWorkerFacts; relocation?: string };
   preparedMessage?: SessionTurnPlan["options"]["messages"][number]["preparedMessage"];

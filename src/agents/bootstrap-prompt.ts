@@ -1,6 +1,5 @@
 import type { BootstrapMode } from "./bootstrap-mode.js";
 
-/** Builds prompt lines for a full BOOTSTRAP.md workflow handoff. */
 export function buildFullBootstrapPromptLines(params: {
   readLine: string;
   firstReplyLine: string;
@@ -15,7 +14,6 @@ export function buildFullBootstrapPromptLines(params: {
   ];
 }
 
-/** Builds prompt lines for a constrained BOOTSTRAP.md workflow handoff. */
 export function buildLimitedBootstrapPromptLines(params: {
   introLine: string;
   nextStepLine: string;
@@ -28,7 +26,6 @@ export function buildLimitedBootstrapPromptLines(params: {
   ];
 }
 
-/** Builds the system-prompt section for pending or recorded-complete workspace bootstrap. */
 export function buildBootstrapSystemPromptSection(params: {
   bootstrapMode?: BootstrapMode;
   bootstrapCompleted?: boolean;
@@ -58,7 +55,6 @@ export function buildBootstrapSystemPromptSection(params: {
     ];
   }
   if (params.bootstrapCompleted) {
-    // Completion drops BOOTSTRAP.md from the prompt while earlier turns that followed it remain.
     return [
       "## Bootstrap Complete",
       "OpenClaw recorded workspace setup as complete; earlier BOOTSTRAP.md instructions are no longer shown.",

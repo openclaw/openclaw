@@ -2,7 +2,6 @@ import { resolveMutableAgentEntry } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareGatewayAvatarDataUrl } from "./assistant-avatar-cache.js";
 
-/** Selected avatars are persisted in config; remote images never trigger push-time network I/O. */
 export async function prepareWebPushAgentIcon(cfg: OpenClawConfig, agentId: string | undefined) {
   if (!agentId) {
     return undefined;
@@ -18,7 +17,6 @@ export async function prepareWebPushAgentIcon(cfg: OpenClawConfig, agentId: stri
   return icon ? { agentId, avatar, icon } : undefined;
 }
 
-/** Recheck the selected identity after image preparation and recipient-authority reads. */
 export function currentWebPushAgentIcon(
   cfg: OpenClawConfig,
   prepared: Awaited<ReturnType<typeof prepareWebPushAgentIcon>>,

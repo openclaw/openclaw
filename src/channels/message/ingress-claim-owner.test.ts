@@ -33,8 +33,6 @@ describe("ingress claim owner", () => {
   });
 
   it("does not treat a fresh foreign claim as live-owned when its pid is only a thread of this process", () => {
-    // Incident shape: dead owner PID 9 is reused as a Linux TID of the new process.
-    // process.kill(9, 0) succeeds, but starttime no longer matches the claim owner.
     using kill = vi.spyOn(process, "kill").mockReturnValue(true);
     vi.spyOn(pidAlive, "getProcessStartTime").mockReturnValue(2000);
     vi.spyOn(pidAlive, "getFileLockProcessStartTime").mockReturnValue(2000);
@@ -53,8 +51,6 @@ describe("ingress claim owner", () => {
   });
 
   it("keeps existence-based lease protection for fresh legacy two-part owner ids", () => {
-    // Rolling upgrade: a live pre-starttime worker still holds pid:uuid claims.
-    // Stealing them while the owner process exists would double-dispatch.
     using kill = vi.spyOn(process, "kill").mockReturnValue(true);
     expect(isIngressClaimOwnedByOtherLiveProcess(claim(`${liveOwnerPid}:legacy-owner`))).toBe(true);
     expect(kill).toHaveBeenCalledWith(liveOwnerPid, 0);

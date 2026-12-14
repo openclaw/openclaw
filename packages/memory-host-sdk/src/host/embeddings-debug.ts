@@ -4,7 +4,6 @@ const debugEmbeddings = ["true", "1", "on", "yes"].includes(
   normalizeLowercaseStringOrEmpty(process.env.OPENCLAW_DEBUG_MEMORY_EMBEDDINGS),
 );
 
-/** Write embedding debug metadata when OPENCLAW_DEBUG_MEMORY_EMBEDDINGS is enabled. */
 export function debugEmbeddingsLog(message: string, meta?: Record<string, unknown>): void {
   if (!debugEmbeddings) {
     return;
@@ -13,7 +12,6 @@ export function debugEmbeddingsLog(message: string, meta?: Record<string, unknow
   console.warn(`${message}${suffix}`);
 }
 
-/** Only numeric HTTP metadata belongs in embedding shape diagnostics. */
 export function embeddingResponseLogMeta(response: Response) {
   const bytes = Number(response.headers.get("content-length") ?? Number.NaN);
   return {
@@ -22,7 +20,6 @@ export function embeddingResponseLogMeta(response: Response) {
   };
 }
 
-/** Enrich owned response errors without changing the text used by retry policy. */
 export function addEmbeddingErrorContext(error: unknown, prefix: string, context: string): unknown {
   if (
     !(error instanceof Error) ||

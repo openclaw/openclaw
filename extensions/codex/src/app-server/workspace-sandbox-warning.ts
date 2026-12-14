@@ -56,9 +56,6 @@ export function createWorkspaceSandboxWarning(params: {
       return undefined;
     }
 
-    // Standalone command/exec cannot see a proxy profile defined on thread/start.config
-    // (Codex 0.172 command_exec_processor.rs:213-238). In that case check namespace
-    // setup only, outside the workspace. Never substitute a policy on the actual turn.
     const namespaceOnly = params.sandboxPolicy.type === "readOnly";
     checked = true;
     return params.client

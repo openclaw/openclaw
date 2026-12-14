@@ -1,4 +1,3 @@
-// Doctor cron repair orchestration for legacy stores, run logs, payloads, and warnings.
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../../../packages/terminal-core/src/note.js";
@@ -37,7 +36,6 @@ export {
   noteLegacyWhatsAppCrontabHealthCheck,
 } from "./warnings.js";
 
-// The advisory threshold is independent of the scheduler's transient-retry budget.
 const CHRONIC_FAILURE_MIN_CONSECUTIVE_ERRORS = 3;
 
 function inspectCronJobHealth(jobs: Array<Record<string, unknown>>) {
@@ -54,11 +52,9 @@ function inspectCronJobHealth(jobs: Array<Record<string, unknown>>) {
     if (typeof state !== "object" || state === null) {
       continue;
     }
-    // Scheduler startup owns interruption recovery; Doctor only reports retained markers.
     if ("runningAtMs" in state && typeof state.runningAtMs === "number") {
       inFlightCount += 1;
     }
-    // Match the scheduler: only an explicit false disables a job.
     if (
       job.enabled !== false &&
       "consecutiveErrors" in state &&
@@ -116,7 +112,6 @@ function dockerStreamInventory(state: LegacyCronRepairState): HealthFinding[] {
     }
   }
   if (state.ownerRows.length > state.loadedJobs.length) {
-    // Read the definition and its ID from the same row. The loader can omit retired rows.
     for (const row of state.ownerRows) {
       if (!inventory.has(row.job_id)) {
         inspect(
@@ -165,7 +160,6 @@ async function dockerStreamCleanupFindings(selectedStoreKey?: string): Promise<H
       if (!ownerKey.startsWith("cron:")) {
         continue;
       }
-      // Other partitions may no longer have a job or even an entry in the cron store inventory.
       const target =
         selectedPrefix && ownerKey.startsWith(selectedPrefix)
           ? ownerKey.slice(selectedPrefix.length)
@@ -490,8 +484,6 @@ export async function maybeRepairLegacyCronStore(params: {
     );
   }
   const notifyCount = rawJobs.filter((job) => job.notify === true).length;
-  // Unresolved agentTurn command prompts are not auto-fixable; keep them out of the
-  // --fix preview so the repair note does not promise a fix that never lands.
   for (const advisory of [
     formatUnresolvedPromptAdvisory(normalized.unresolvedAgentTurnCommandPromptJobs, "command"),
     formatUnresolvedPromptAdvisory(normalized.unresolvedAgentTurnShellToolPromptJobs, "shell"),

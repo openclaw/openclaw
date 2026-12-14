@@ -2,6 +2,7 @@ import "./server-worker-free.test-support.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { createOwnedInstance } from "../plugins/plugin-instance.test-support.js";
 import { retainGatewayPluginMetadata } from "../plugins/plugin-metadata-lifecycle.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -11,8 +12,14 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import { registerActiveDebugProxyCapture } from "../proxy-capture/runtime-cleanup.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import {
+  reserveSessionControllerSource,
+  retireSessionControllerInput,
+} from "../sessions/session-controller.mailbox.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
@@ -63,6 +70,55 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   resetPluginRuntimeStateForTest();
+});
+
+it("stops inputs claimed during marker persistence without stopping another Gateway", async () => {
+  const resolveGatewayContext = () => undefined;
+  const reserve = (sessionKey: string) =>
+    reserveSessionControllerSource(sessionKey, { policy: { mode: "followup" } });
+  const inputs = withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+    Array.from({ length: 49 }, (_, i) => reserve(`agent:main:starting-${i}`)),
+  );
+  const other = withPluginRuntimeGatewayContextResolver(
+    () => undefined,
+    () => reserve("agent:main:starting-0"),
+  );
+  const writing = createDeferredCore();
+  const release = createDeferredCore();
+  const params = createGatewayCloseTestDeps({
+    resolveGatewayContext,
+    persistRunningSessionsForRestart: () => writing.promise,
+  });
+  const preparing = prepareGatewayClose(params, { reason: "restart", restartExpectedMs: 1500 });
+  const signals: AbortSignal[] = [];
+  const turns = withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+    inputs.map((controllerInput, i) =>
+      withSessionTurn(
+        { sessionKey: `agent:main:starting-${i}`, sessionId: `starting-${i}`, controllerInput },
+        async (_, signal) => {
+          signals.push(signal);
+          if (signals.length === inputs.length) {
+            writing.resolve();
+          }
+          await release.promise;
+        },
+      ),
+    ),
+  );
+  try {
+    const preparation = await preparing;
+    expect(signals).toHaveLength(inputs.length);
+    expect(signals.every((signal) => isAgentRunRestartAbortReason(signal.reason))).toBe(true);
+    expect(other.abortSignal.aborted).toBe(false);
+    release.resolve();
+    await expect(completeGatewayClose(params, preparation)).resolves.toMatchObject({
+      warnings: [],
+    });
+  } finally {
+    release.resolve();
+    retireSessionControllerInput(other);
+    await Promise.all(turns);
+  }
 });
 
 it("persists restart markers through a slow writer before cancelling its turns", async () => {

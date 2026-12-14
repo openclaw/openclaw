@@ -79,7 +79,6 @@ beforeEach(() => {
             "claude-opus-4-7": "opus",
           },
         },
-        // Only provider I/O is replaced; preparation and execution run their production paths.
         runtimeArtifact: undefined,
         validateExecution: undefined,
         prepareExecution: async (context) => ({
@@ -353,9 +352,7 @@ it.each([
       tools: { allow: ["read"], ...(workspaceOnly ? { fs: { workspaceOnly: true } } : {}) },
     };
     setRuntimeConfigSnapshot(config);
-    // Only the reply pipeline knows inbound metadata; compaction must still send it.
     await run(config, { prompt: "follow-up", extraSystemPrompt: "TURN-ONLY-INBOUND-METADATA" });
-    // Compaction runs as its own resumed process; read what that process receives.
     let compaction: { argv: string[]; systemPrompt: string } | undefined;
     supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
       if (spawn.mode !== "child") {
@@ -377,7 +374,6 @@ it.each([
 
     const [turn] = sent;
     expect(turn?.systemPrompt).toContain("TURN-ONLY-INBOUND-METADATA");
-    // Turns replace Claude Code's prompt with OpenClaw's; the compaction process must too.
     expect(compaction?.systemPrompt).toBe(turn?.systemPrompt);
     expect(compaction?.argv).not.toContain("--append-system-prompt-file");
     expect(compaction?.argv.at(-1)).toBe("/compact");

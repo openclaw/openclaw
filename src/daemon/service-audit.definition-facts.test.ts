@@ -205,6 +205,7 @@ it.each(["other-source", "unreadable-drop-in"])(
     const result = await auditGatewayServiceConfig(fixture);
     expect(result.definitionDrift).toBeUndefined();
     expect(result.definitionDriftError).toEqual(expect.any(String));
+    expect(result.definitionUnmanaged).toBe(state === "other-source" ? true : undefined);
     if (state === "unreadable-drop-in") {
       expect(result.issues).toEqual([]);
       expect(result.definitionDriftError).toContain("inspection could not be completed");

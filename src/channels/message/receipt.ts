@@ -15,7 +15,6 @@ type MessageReceiptInputResult = MessageReceiptSourceResult & {
   receipt?: MessageReceipt;
 };
 
-/** Reads reported recipients, including every physical part of an aggregate receipt. */
 export function listMessageReceiptSourceTargets(value: unknown): string[] {
   const targets = new Set<string>();
   const seen = new Set<object>();
@@ -64,7 +63,6 @@ export function resolveReceiptSourceId(result: MessageReceiptInputResult): strin
   );
 }
 
-/** Builds one normalized receipt from platform send results or nested adapter receipts. */
 export function createMessageReceiptFromOutboundResults(params: {
   results: readonly MessageReceiptInputResult[];
   kind?: MessageReceiptPartKind;
@@ -92,8 +90,6 @@ export function createMessageReceiptFromOutboundResults(params: {
     const receipt = result.receipt;
     const threadId = normalizeOptionalString(receipt?.threadId) ?? requestedThreadId;
     if (receipt?.parts.length) {
-      // Mixed adapter-supplied reply metadata is authoritative: missing entries mean
-      // those physical messages were not native replies and must not inherit the route reply.
       const hasPartReplyMetadata = receipt.parts.some((part) => part.replyToId);
       return receipt.parts.map((part, partIndex) => ({
         ...part,
@@ -159,12 +155,10 @@ export function createMessageReceiptFromOutboundResults(params: {
   };
 }
 
-/** Lists unique platform message ids in receipt order. */
 export function listMessageReceiptPlatformIds(receipt: MessageReceipt): string[] {
   return normalizeUniqueStringEntries(receipt.platformMessageIds);
 }
 
-/** Resolves the explicit primary platform id, falling back to the first unique receipt id. */
 export function resolveMessageReceiptPrimaryId(receipt: MessageReceipt): string | undefined {
   return (
     normalizeOptionalString(receipt.primaryPlatformMessageId) ??
@@ -173,7 +167,6 @@ export function resolveMessageReceiptPrimaryId(receipt: MessageReceipt): string 
   );
 }
 
-/** Resolves provider-owned thread placement without collapsing conflicting receipt parts. */
 export function resolveMessageReceiptThreadId(
   receipt: MessageReceipt,
   requestedThreadId?: string,

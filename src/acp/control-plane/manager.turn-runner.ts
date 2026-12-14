@@ -114,7 +114,6 @@ export async function runManagerTurn(params: {
   }
   const turnStartedAt = Date.now();
   const actorKey = acpSessionActorKey(params);
-  // Model revocation and handle discard abort this turn beside its caller's signal.
   const abortController = new AbortController();
   let signal = input.signal
     ? AbortSignal.any([input.signal, abortController.signal])
@@ -129,8 +128,6 @@ export async function runManagerTurn(params: {
     assertSignalAdmission?.();
   };
   assertSignalCurrent();
-  // Metadata reads and signal preparation also hold restart-drain custody.
-  // Each release is fenced so a retired actor cannot erase its successor.
   let releaseActiveTurn = markAcpTurnActive(params);
   let spawnedByWatcher: string | undefined;
   let control: Awaited<ReturnType<AcpSessionManagerDeps["prepareSessionControlRead"]>> | undefined;
@@ -203,8 +200,6 @@ export async function runManagerTurn(params: {
       );
       assertSignalCurrent();
       initialMeta = requireReadySessionMeta(initialResolution);
-      // ACP children bypass the subagent registry; retain their requester for
-      // terminal signals and admission once the native metadata read completes.
       spawnedByWatcher =
         initialResolution.kind === "ready"
           ? (initialResolution.entry?.spawnedBy ?? initialResolution.entry?.parentSessionKey)
@@ -354,7 +349,6 @@ export async function runManagerTurn(params: {
             const attemptHost = new AbortController();
             let toolLoopback: ReturnType<AcpTurnToolLoopbackBinder["bind"]> | undefined;
             try {
-              // Failed setup still belongs to the runtime selected before ensure yielded.
               runtimeLocator = {
                 backend: resolvedMeta.backend,
                 runtimeSessionName: resolvedMeta.runtimeSessionName,
@@ -388,8 +382,6 @@ export async function runManagerTurn(params: {
                 : meta.runtimeOptions?.model;
               assertModelAllowed(appliedModel);
               activeTurn = { runtime, handle, abortController };
-              // Publish custody before controls or state persistence can yield, so a
-              // forced discard reaches this exact late handle.
               params.activeTurnBySession.set(actorKey, activeTurn);
               const expectedCursor = observedRequestCursor(cached?.eviction);
               if (
@@ -460,8 +452,6 @@ export async function runManagerTurn(params: {
                     params.producer.assertCancellationAllowed();
                   },
                 }).catch(cancellationCleanupFailed);
-              // A caller Stop after submission reaches the backend here; before it, the stream cancels.
-              // Internal aborts (timeout, model revocation, discard) own their backend cleanup.
               onTurnAborted = () => {
                 if (turnTerminal) {
                   return;
@@ -723,7 +713,6 @@ export async function runManagerTurn(params: {
               if (onTurnAborted) {
                 signal.removeEventListener("abort", onTurnAborted);
               }
-              // A producer terminal does not release actor custody while cancellation is still active.
               try {
                 await activeTurn?.cancelPromise;
               } finally {

@@ -51,7 +51,6 @@ it.each([
   const instance = await createOpenClawTestInstance({
     name: "runtime-inheritance",
     entrypoint,
-    // A Bun-backed node shim must not make the old PATH lookup look correct.
     env: { PATH: [path.dirname(node), process.env.PATH ?? ""].join(path.delimiter) },
     ...(explicitNode ? { gatewayCommandPrefix: [node] } : {}),
   });
