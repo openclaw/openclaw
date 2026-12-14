@@ -3,13 +3,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
 import { MACOS_APP_INSTALL_OWNER_MARKER } from "../commands/test-runtime-config-helpers.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
+import * as exitCleanup from "../infra/process-exit-cleanup.js";
 import * as exec from "../process/exec.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -419,6 +420,10 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     vi.spyOn(process, "argv", "get").mockReturnValue([cli.serviceBun, entry, "gateway"]);
     const serviceEnv = { ...restarted?.environment, OPENCLAW_PATH_BOOTSTRAPPED: undefined };
     await withEnvAsync(serviceEnv, async () => {
+      vi.spyOn(exitCleanup, "registerProcessExitCleanup").mockImplementationOnce((close) => {
+        onTestFinished(close);
+        return vi.fn();
+      });
       ensureOpenClawCliOnPath();
       expect(run()).toBe("operator");
       await fs.unlink(preferred);
