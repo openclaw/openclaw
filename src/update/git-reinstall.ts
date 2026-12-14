@@ -4,10 +4,6 @@ import path from "node:path";
 import { GIT_RELEASE_LAUNCHER, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { readBuiltGatewayBuildId, readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
-import {
-  resolveUpdateInstallationIdentity,
-  updateInstallationMismatch,
-} from "./installation-identity.js";
 import { readTrial } from "./store.js";
 
 async function nextCommit(prefix: string) {
@@ -53,11 +49,7 @@ export async function prepareGitReinstall(params: {
 }) {
   const { checkout, revision, owner, prefix, runtime, cwd, env } = params;
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
-  const identity = await resolveUpdateInstallationIdentity(checkout);
-  if (
-    (await fs.realpath(servingGitReleaseSlot(prefix))) !== owner ||
-    (await updateInstallationMismatch(identity, owner))
-  ) {
+  if ((await fs.realpath(servingGitReleaseSlot(prefix))) !== owner) {
     throw new Error("The saved Gateway release changed. Check the service and retry.");
   }
   const previous = await nextCommit(prefix);

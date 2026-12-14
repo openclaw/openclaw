@@ -296,8 +296,19 @@ export const localWorkspaceReadOperations = {
     type: "localWorkspace.exists" as const,
     exists: hasLocalWorkspaceProjectionInDatabase(db, input.id),
   }),
-  "localWorkspace.get": (input: { id: string }, db: EngineConnection) => ({
-    type: "localWorkspace.get" as const,
-    row: readLocalWorkspaceProjectionInDatabase(db, input.id),
-  }),
+  "localWorkspace.get": (input: { id: string; checkLegacy?: boolean }, db: EngineConnection) => {
+    const row = readLocalWorkspaceProjectionInDatabase(db, input.id);
+    const hasLegacyNodes =
+      input.checkLegacy && row?.tree_root_digest
+        ? executeSqliteQueryTakeFirstSync(
+            db,
+            query(db)
+              .selectFrom(nodes)
+              .select("worktree_id")
+              .where("worktree_id", "=", input.id)
+              .limit(1),
+          ) !== undefined
+        : undefined;
+    return { type: "localWorkspace.get" as const, row, hasLegacyNodes };
+  },
 };
