@@ -73,6 +73,8 @@ import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gatewa
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import bootstrapExtraFilesHook from "../../hooks/bundled/bootstrap-extra-files/handler.js";
+import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   peekDeliverableSystemEventEntries,
@@ -254,6 +256,9 @@ const noticeExposureCases = [
   "snapshot failure, next webhook during retry",
   "hook read",
   "CLI preparation failure",
+  "CLI bootstrap interruption",
+  "CLI bootstrap dispatch read",
+  "CLI bootstrap policy read",
   "CLI closed window",
   "CLI model history failure",
   "CLI node preparation failure",
@@ -289,6 +294,14 @@ it.for(noticeExposureCases)(
         phase === "CLI process read" ||
         phase === "CLI argv read" ||
         phase === "CLI process handoff failure";
+      const bootstrapCase = phase.startsWith("CLI bootstrap");
+      const bootstrapEffect = state.statePath("bootstrap-effects.txt");
+      const bootstrapHook = vi.fn<typeof bootstrapExtraFilesHook>(async (event) => {
+        await bootstrapExtraFilesHook(event);
+        if (phase === "CLI bootstrap policy read") {
+          await fs.appendFile(bootstrapEffect, "loaded\n");
+        }
+      });
       const handoffFails = phase.endsWith("handoff failure");
       const processInput = state.statePath("cli-input.txt");
       if (cli) {
@@ -334,6 +347,20 @@ it.for(noticeExposureCases)(
           ],
         });
         onTestFinished(cliBackendsTesting.resetDepsForTest);
+      }
+      if (bootstrapCase) {
+        await fs.mkdir(path.join(state.workspaceDir, "context"));
+        await fs.writeFile(
+          path.join(state.workspaceDir, "context", "AGENTS.md"),
+          "Workspace context",
+        );
+        config.hooks = {
+          internal: {
+            entries: { "bootstrap-extra-files": { enabled: true, paths: ["context/AGENTS.md"] } },
+          },
+        };
+        registerInternalHook("agent:bootstrap", bootstrapHook);
+        onTestFinished(() => unregisterInternalHook("agent:bootstrap", bootstrapHook));
       }
       const cfg = await configureEventState(state, config);
       const scope = { agentId: "main", sessionKey: "agent:main:notice" };
@@ -391,7 +418,23 @@ it.for(noticeExposureCases)(
         const prepareCli = cliPreparation.prepareCliRunContext;
         using preparation = vi.spyOn(cliPreparation, "prepareCliRunContext");
         using history = vi.spyOn(cliHistory, "loadCliSessionHistoryMessages");
+        const loadBootstrap = bootstrap.resolveBootstrapContextForRun;
         using bootstrapFiles = vi.spyOn(bootstrap, "resolveBootstrapContextForRun");
+        if (bootstrapCase) {
+          bootstrapFiles.mockImplementation(async (params) => {
+            const context = await loadBootstrap(params);
+            if (phase === "CLI bootstrap interruption") {
+              throw new Error("Interrupted workspace bootstrap");
+            }
+            if (phase === "CLI bootstrap policy read") {
+              setRuntimeConfigSnapshot({
+                ...cfg,
+                hooks: { ...cfg.hooks, gmail: { allowUnsafeExternalContent: true } },
+              });
+            }
+            return context;
+          });
+        }
         if (authorizedOnlyInterruption || mixedInterruption) {
           bootstrapFiles.mockRejectedValueOnce(
             new Error("Interrupted before authorized prompt hook"),
@@ -490,6 +533,16 @@ it.for(noticeExposureCases)(
           abortSignal: signal,
         });
         if (cli) {
+          if (bootstrapCase) {
+            const [event] = expectDefined(bootstrapHook.mock.calls.at(-1), "bootstrap event");
+            expect(JSON.stringify(event)).not.toContain(text);
+            expect(event.context.bootstrapFiles).toContainEqual(
+              expect.objectContaining({ content: "Workspace context", missing: false }),
+            );
+          }
+          if (phase === "CLI bootstrap policy read") {
+            expect(await fs.readFile(bootstrapEffect, "utf8")).toBe("loaded\n");
+          }
           if (authorizedOnlyInterruption || mixedInterruption) {
             expect(outcome.error).toContain("Interrupted before authorized prompt hook");
             expect(authorizedReaders).toEqual([]);
@@ -525,13 +578,15 @@ it.for(noticeExposureCases)(
               expect(outcome.error).not.toContain("database is locked");
             } else {
               expect(outcome.error).toContain(
-                authorizedOnlyInterruption
-                  ? "Interrupted before authorized prompt hook"
-                  : phase === "CLI model history failure"
-                    ? "Interrupted model history"
-                    : phase === "CLI node preparation failure"
-                      ? "Interrupted node skills"
-                      : "Interrupted CLI preparation",
+                phase === "CLI bootstrap interruption"
+                  ? "Interrupted workspace bootstrap"
+                  : authorizedOnlyInterruption
+                    ? "Interrupted before authorized prompt hook"
+                    : phase === "CLI model history failure"
+                      ? "Interrupted model history"
+                      : phase === "CLI node preparation failure"
+                        ? "Interrupted node skills"
+                        : "Interrupted CLI preparation",
               );
             }
             expect(hookReaders).toEqual([]);
