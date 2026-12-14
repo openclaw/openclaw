@@ -360,6 +360,7 @@ function runProtectedShell(
     override = false,
     revoke = false,
     longPreview = false,
+    contributorFork = false,
     advanceMain = false,
     nonForwardMain = false,
     nonAncestralPublisher = false,
@@ -457,10 +458,13 @@ const apiOut = (data) => out(args.includes("--jq")
   : data);
 const repo = {id:123,nameWithOwner:"openclaw/openclaw",url:"https://github.com/openclaw/openclaw"};
 const repoNodeId = "fixture-repo";
+const restRepo = {id:repo.id,node_id:repoNodeId,name:"openclaw",full_name:repo.nameWithOwner,html_url:repo.url,owner:{login:"openclaw"}};
+const headRepo = ${contributorFork} ? {...restRepo,id:456,node_id:"fixture-fork",full_name:"fixture-contributor/openclaw",
+  html_url:"https://github.com/fixture-contributor/openclaw",owner:{login:"fixture-contributor"},fork:true} : restRepo;
 const pr = {id:"fixture-pr",number:131091,url:repo.url+"/pull/131091",state:"OPEN",isDraft:false,
   headRefOid:value.headSha,headRefName:"topic",baseRefName:"main",baseRefOid:value.currentMainSha,
-  headRepository:{name:"openclaw",nameWithOwner:repo.nameWithOwner,url:repo.url},headRepositoryOwner:{login:"openclaw"},
-  isCrossRepository:false,mergeable:"MERGEABLE",mergeStateStatus:"BLOCKED",mergeCommit:null,
+  headRepository:{id:headRepo.node_id,name:headRepo.name,nameWithOwner:headRepo.full_name,url:headRepo.html_url},headRepositoryOwner:headRepo.owner,
+  isCrossRepository:headRepo.id !== restRepo.id,mergeable:"MERGEABLE",mergeStateStatus:"BLOCKED",mergeCommit:null,
   autoMergeRequest:null,isInMergeQueue:false,isMergeQueueEnabled:false};
 if (args.some(arg => /\\{(?:owner|repo)\\}/u.test(arg))) fail("unresolved repository placeholder");
 const repositoryLocatorRequest = JSON.stringify(args) === JSON.stringify(["api", "--hostname", "github.com", "repos/openclaw/openclaw"]);
@@ -511,11 +515,11 @@ else if (endpoint === "graphql" && args.some(arg => arg.includes("repository(own
   }
   const prefix = "repos/openclaw/openclaw/";
   if (endpoint === "repos/openclaw/openclaw") {
-    apiOut({id:repo.id,node_id:repoNodeId,full_name:repo.nameWithOwner,html_url:repo.url});
+    apiOut(restRepo);
   }
-  else if (endpoint === prefix + "pulls/131091") apiOut({...value.pullRequest,html_url:pr.url,
-    base:{...value.pullRequest.base,repo:{id:repo.id,node_id:repoNodeId,html_url:repo.url,...value.pullRequest.base.repo}},
-    head:{...value.pullRequest.head,ref:pr.headRefName,repo:{id:repo.id,name:"openclaw",html_url:repo.url,owner:{login:"openclaw"},...value.pullRequest.head.repo}}});
+  else if (endpoint === prefix + "pulls/131091") apiOut({...value.pullRequest,node_id:pr.id,html_url:pr.url,
+    base:{...value.pullRequest.base,repo:restRepo},
+    head:{...value.pullRequest.head,ref:pr.headRefName,repo:headRepo}});
   else if (endpoint === prefix + "commits?sha=" + value.headSha + "&per_page=1") out([{sha:value.headSha,commit:{author:{name:"Fixture Contributor",email:"fixture@example.com"}},author:{login:"fixture-contributor",type:"User"}}]);
   else if (endpoint === prefix + "commits/" + value.headSha + "/check-runs?filter=latest&per_page=100") out(value.checkRuns.check_runs.map(check => ({check_runs:[check]})));
   else if (endpoint === prefix + "actions/workflows/pr-crabbox-gate-publisher.yml/runs") out({workflow_runs:value.dispatched ? [{...value.publisherRun,html_url:repo.url+"/actions/runs/8001",display_title:"PR Crabbox gate #131091 / "+value.headSha}] : []});
@@ -567,6 +571,7 @@ else if (endpoint === "graphql" && args.some(arg => arg.includes("repository(own
         *) exit 0;;
       esac;;
       --version|merge-base) exit 0;;
+      check-ref-format) command -p git "$@";;
       config) [ "$*" = 'config --bool remote.origin.promisor' ] && exit 1; exit 19;;
       remote) [ "$2 $3" = 'get-url origin' ] || exit 19; echo 'https://github.com/openclaw/openclaw.git';;
       merge-tree) echo candidate-tree;;
@@ -861,6 +866,14 @@ finalize_remote_crabbox_aws_gate 131091 ${headSha}`,
       }
     },
   );
+
+  it("refuses Crabbox admin merge for a contributor fork with otherwise valid broker evidence", () => {
+    const result = runProtectedShell(mergeAuthorizationCommand, { contributorFork: true });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toContain("does not bind the expected broker proof");
+    expect(result.intent).toBeUndefined();
+    expect(result.calls.filter((args) => args[0] === "pr" && args[1] === "merge")).toEqual([]);
+  });
 
   it.each([
     { requalification: "materialization", revokeDuringRequalification: false },

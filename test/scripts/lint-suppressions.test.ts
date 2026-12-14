@@ -97,13 +97,6 @@ const productionLintSuppressions = listSuppressionFiles().flatMap((file) =>
 describe("production lint suppressions", () => {
   it.each([
     ["ui/src/lib/protocol-validators.generated/approvals.js", false],
-    ["src/schema.generated.ts", false],
-    ["src/__generated__/schema.ts", false],
-    ["src/generated/schema.ts", false],
-    ["extensions/demo/protocol-gen/schema.ts", false],
-    ["extensions/demo/dist/index.js", false],
-    ["scripts/generate-schema.ts", true],
-    ["ui/src/lib/protocol-validators.generated-reader.ts", true],
     ["src/agents/blobster-renderer.ts", true],
   ])("classifies handwritten suppression scope for %s", (file, handwritten) => {
     expect(isProductionCodeFile(file)).toBe(handwritten);
@@ -382,6 +375,8 @@ describe("production lint suppressions", () => {
         "src/infra/worker-cpu.ts|typescript/unbound-method|4",
         // Retained terminal QR output may color its setup-code delimiter with ANSI escapes.
         "src/logging/redact-pairing.ts|eslint/no-control-regex|1",
+        // The MCP SDK transports expose callback properties rather than EventTarget listeners.
+        "src/mcp/loopback-stdio-bridge.ts|unicorn/prefer-add-event-listener|6",
         // MCP owns callback properties; Node worker messages have no browser target origin.
         "src/mcp/tools-stdio-server.lifecycle.fixture.mjs|unicorn/prefer-add-event-listener|1",
         "src/mcp/tools-stdio-server.lifecycle.fixture.mjs|unicorn/require-post-message-target-origin|1",

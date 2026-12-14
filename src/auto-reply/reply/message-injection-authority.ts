@@ -103,10 +103,7 @@ export class MessageInjectionPolicyMismatchError extends Error {
   override name = "MessageInjectionPolicyMismatchError";
 
   constructor(
-    readonly reason:
-      | "execution-settings-changed"
-      | "tool_authority_mismatch"
-      | "model-fallback-changed",
+    readonly reason: "execution-settings-changed" | "tool_authority_mismatch",
     message = "Current caller policy does not match the active execution",
   ) {
     super(message);

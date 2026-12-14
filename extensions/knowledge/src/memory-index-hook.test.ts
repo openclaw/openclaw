@@ -234,7 +234,9 @@ it("a grant revoked while the store opens never releases the pinned private inde
   expect(await readMemoryIndex(stores, ctx, asOf)).toContain("Private page title");
   const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
   expect(await readMemoryIndex(stores, cacheOnly, asOf)).toContain("Private page title");
-  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow("timed out");
+  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow(
+    "project memory budget exhausted; no pinned Knowledge index",
+  );
   const open = stores.open.bind(stores);
   stores.open = async (...args) => {
     await stores.registry.call(

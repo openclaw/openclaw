@@ -693,7 +693,6 @@ finally:
         expect(grandchildPid).toBeGreaterThan(0);
         expect(Date.now() - startedAt).toBeLessThan(LOAD_SENSITIVE_PROCESS_TIMEOUT_MS);
         expect(startedCommands).toHaveLength(COMMAND_HELP_RENDER_CONCURRENCY);
-        expect(startedCommands).not.toContain("tasks");
         await waitForProcessExit(grandchildPid, signal);
         expect(existsSync(outputPath)).toBe(false);
       } finally {

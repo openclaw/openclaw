@@ -1,6 +1,6 @@
-import type { SessionsUsageResult } from "../../../../src/shared/usage-types.js";
+import type { ActivityUsageResult } from "../../../../src/shared/usage-types.js";
 
-type CreatorUsage = NonNullable<SessionsUsageResult["aggregates"]["byCreator"]>[number];
+type CreatorUsage = NonNullable<ActivityUsageResult["aggregates"]["byCreator"]>[number];
 
 export type PersonUsageDay = {
   date: string;
@@ -21,7 +21,7 @@ export type PersonUsage = {
 /** The longest period the profile offers; one report serves every shorter period. */
 export const PERSON_USAGE_REPORT_DAYS = 90;
 
-export function localDateKey(timestamp: number): string {
+function localDateKey(timestamp: number): string {
   const date = new Date(timestamp);
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
@@ -43,13 +43,27 @@ export function periodDates(days: number, now: number): string[] {
 }
 
 export function findPersonUsage(
-  result: SessionsUsageResult,
+  result: ActivityUsageResult,
   personId: string,
-): CreatorUsage | undefined {
-  return result.aggregates.byCreator?.find(
-    (creator) =>
-      creator.actor?.identity?.type === "profile" && creator.actor.identity.id === personId,
+  dates: readonly string[],
+): { creator: CreatorUsage | undefined } | null {
+  const creators = result.aggregates.byCreator;
+  if (
+    result.partial ||
+    (result.cacheStatus && result.cacheStatus.status !== "fresh") ||
+    result.startDate !== dates[0] ||
+    result.endDate !== dates.at(-1) ||
+    !creators
+  ) {
+    return null;
+  }
+  const creator = creators.find(
+    (row) => row.actor?.identity?.type === "profile" && row.actor.identity.id === personId,
   );
+  if (creator && (!creator.daily || !creator.sessionActivity)) {
+    return null;
+  }
+  return { creator };
 }
 
 export function projectPersonUsage(
@@ -59,10 +73,11 @@ export function projectPersonUsage(
 ): PersonUsage {
   const tokensByDate = new Map((creator?.daily ?? []).map((day) => [day.date, day.totalTokens]));
   const first = dates[0] ?? "";
+  const last = dates.at(-1) ?? "";
   const sessionsByDate = new Map<string, number>();
   let sessions = 0;
   for (const activity of creator?.sessionActivity ?? []) {
-    if (activity.dates.some((date) => date >= first)) {
+    if (activity.dates.some((date) => date >= first && date <= last)) {
       sessions += activity.sessionCount;
     }
     for (const date of activity.dates) {

@@ -312,12 +312,10 @@ export function collectChannelDmPolicyMetadata(
       packageChannelId,
       ...Object.keys(record.channelConfigs ?? {}),
     ]) {
-      put(
-        channelId,
-        originRank,
-        record.id,
-        channelId === packageChannelId ? doctorCapabilities : undefined,
-      );
+      const isPackageChannel =
+        channelId === packageChannelId ||
+        (channelId !== undefined && record.packageChannel?.aliases?.includes(channelId));
+      put(channelId, originRank, record.id, isPackageChannel ? doctorCapabilities : undefined);
     }
   }
 

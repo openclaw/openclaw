@@ -1,11 +1,16 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import type { Dispatcher } from "undici";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../../llm/model-transport-context.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
+import { resolveOutboundHttpFamily, withOutboundHttpFamily } from "./outbound-http-body-metrics.js";
 import { closeDispatcher } from "./ssrf.js";
 
 const PROVIDER_DISPATCHER_POOL_MAX_ENTRIES = 16;
 const PROVIDER_DISPATCHER_POOL_IDLE_TTL_MS = 60_000;
-
-const runInDispatcherPoolContext = AsyncLocalStorage.snapshot();
+const requestCreated = channel("undici:request:create");
 
 export type PinnedDispatcherLease = {
   dispatcher: Dispatcher;
@@ -53,9 +58,24 @@ export class PinnedDispatcherPool {
       return undefined;
     }
 
+    const dispatcher = params.createDispatcher();
+    const dispatch = dispatcher.dispatch.bind(dispatcher);
+    dispatcher.dispatch = (options, handler) => {
+      const family = resolveOutboundHttpFamily();
+      const transport = requestCreated.hasSubscribers ? getModelTransportContext() : undefined;
+      const identity = transport && {
+        requestId: transport.requestId,
+        runId: transport.runId,
+        sessionKey: transport.sessionKey,
+      };
+      const send = () => withOutboundHttpFamily(family, () => dispatch(options, handler));
+      return runInDetachedAsyncContext(() =>
+        identity ? withModelTransportContext(identity, send) : send(),
+      );
+    };
     const entry: PinnedDispatcherPoolEntry = {
       key: params.key,
-      dispatcher: params.createDispatcher(),
+      dispatcher,
       activeLeases: 1,
     };
     this.entries.set(entry.key, entry);
@@ -93,7 +113,7 @@ export class PinnedDispatcherPool {
           await this.startClose(entry);
           return;
         }
-        entry.idleTimer = runInDispatcherPoolContext(() =>
+        entry.idleTimer = runInDetachedAsyncContext(() =>
           setTimeout(() => this.retireEntry(entry), PROVIDER_DISPATCHER_POOL_IDLE_TTL_MS),
         ).unref();
       },
@@ -112,7 +132,7 @@ export class PinnedDispatcherPool {
   }
 
   private startClose(entry: PinnedDispatcherPoolEntry): Promise<void> {
-    entry.closePromise ??= runInDispatcherPoolContext(() => closeDispatcher(entry.dispatcher));
+    entry.closePromise ??= runInDetachedAsyncContext(() => closeDispatcher(entry.dispatcher));
     return entry.closePromise;
   }
 }

@@ -24,6 +24,7 @@ import {
 } from "../routing/resolve-route.js";
 import { parseSessionDeliveryRoute, resolveLinkedDirectPeerId } from "../routing/session-key.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
+import type { OpenInboundPolicy } from "./audit-open-inbound.js";
 import { collectMutableToolsBySenderFindings } from "./audit-tools-by-sender.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 
@@ -49,13 +50,14 @@ function hasExplicitProviderAccountConfig(
   return Object.hasOwn(accounts, accountId);
 }
 
-export async function collectChannelSecurityFindingsCore(params: {
+export async function collectChannelSecurityAuditCore(params: {
   cfg: OpenClawConfig;
   sourceConfig?: OpenClawConfig;
   plugins: ChannelPlugin[];
   mode?: "audit" | "doctor";
-}): Promise<SecurityAuditFinding[]> {
+}): Promise<{ findings: SecurityAuditFinding[]; openInboundPolicies: OpenInboundPolicy[] }> {
   const findings: SecurityAuditFinding[] = [];
+  const openInboundPolicies: OpenInboundPolicy[] = [];
   const principalRoutes: DmPrincipalRoute[] = [];
   const sourceConfig = params.sourceConfig ?? params.cfg;
   const includeAuditOnly = params.mode !== "doctor";
@@ -290,6 +292,22 @@ export async function collectChannelSecurityFindingsCore(params: {
 
       const accountNote =
         orderedAccountIds.length > 1 || hasExplicitAccountPath ? ` (account: ${accountId})` : "";
+      const accountPath = hasExplicitAccountPath
+        ? `channels.${plugin.id}.accounts.${accountId}`
+        : `channels.${plugin.id}`;
+      const openGroup = includeAuditOnly
+        ? plugin.security.resolveOpenGroupAccess?.({ cfg: params.cfg, accountId, account })
+        : null;
+      if (openGroup) {
+        openInboundPolicies.push({ path: accountPath, kind: "group", resolved: true });
+        findings.push({
+          checkId: `channels.${plugin.id}.group.open`,
+          severity: "warn",
+          title: `${plugin.meta.label ?? plugin.id} group sender access is open${accountNote}`,
+          detail: `${accountPath}: ${openGroup.detail}`,
+          remediation: openGroup.remediation,
+        });
+      }
       const accountConfig =
         (account as { config?: Record<string, unknown> } | null | undefined)?.config ??
         asNullableRecord(account);
@@ -555,13 +573,22 @@ export async function collectChannelSecurityFindingsCore(params: {
     });
   }
 
-  return dedupeByKey(findings, (finding) =>
-    [
-      finding.checkId,
-      finding.severity,
-      finding.title,
-      finding.detail ?? "",
-      finding.remediation ?? "",
-    ].join("\n"),
-  );
+  return {
+    findings: dedupeByKey(findings, (finding) =>
+      [
+        finding.checkId,
+        finding.severity,
+        finding.title,
+        finding.detail ?? "",
+        finding.remediation ?? "",
+      ].join("\n"),
+    ),
+    openInboundPolicies,
+  };
+}
+
+export async function collectChannelSecurityFindingsCore(
+  params: Parameters<typeof collectChannelSecurityAuditCore>[0],
+): Promise<SecurityAuditFinding[]> {
+  return (await collectChannelSecurityAuditCore(params)).findings;
 }

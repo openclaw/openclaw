@@ -5,14 +5,16 @@ import { getBundledChannelPlugin } from "../../channels/plugins/bundled.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { PluginPackageChannelDoctorCapabilities } from "../../plugins/manifest.js";
 
-type DoctorChannelCapabilities = {
-  dmAllowFromMode: "topOnly" | "topOrNested" | "nestedOnly";
-  openDmRequiresAllowFromWildcard?: boolean;
-  groupModel: "sender" | "route" | "hybrid";
-  groupAllowFromFallbackToAllowFrom: boolean;
-  warnOnEmptyGroupSenderAllowlist: boolean;
-};
+type OptionalDoctorFields =
+  | "dmAllowFromKey"
+  | "dmSupportsPairing"
+  | "openDmRequiresAllowFromWildcard";
+type DoctorChannelCapabilities = Required<
+  Omit<PluginPackageChannelDoctorCapabilities, OptionalDoctorFields>
+> &
+  Pick<PluginPackageChannelDoctorCapabilities, OptionalDoctorFields>;
 
 const DEFAULT_DOCTOR_CHANNEL_CAPABILITIES: DoctorChannelCapabilities = {
   dmAllowFromMode: "topOnly",
@@ -22,12 +24,16 @@ const DEFAULT_DOCTOR_CHANNEL_CAPABILITIES: DoctorChannelCapabilities = {
 };
 
 function mergeDoctorChannelCapabilities(
-  capabilities?: Partial<DoctorChannelCapabilities>,
+  capabilities?: PluginPackageChannelDoctorCapabilities,
 ): DoctorChannelCapabilities {
   const valueFor = <K extends keyof DoctorChannelCapabilities>(key: K) =>
     capabilities?.[key] ?? DEFAULT_DOCTOR_CHANNEL_CAPABILITIES[key];
   return {
     dmAllowFromMode: valueFor("dmAllowFromMode"),
+    ...(capabilities?.dmAllowFromKey ? { dmAllowFromKey: capabilities.dmAllowFromKey } : {}),
+    ...(typeof capabilities?.dmSupportsPairing === "boolean"
+      ? { dmSupportsPairing: capabilities.dmSupportsPairing }
+      : {}),
     ...(typeof capabilities?.openDmRequiresAllowFromWildcard === "boolean"
       ? { openDmRequiresAllowFromWildcard: capabilities.openDmRequiresAllowFromWildcard }
       : {}),

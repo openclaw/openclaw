@@ -93,23 +93,16 @@ export function collectChannelDmPolicyDependencyWarnings(
         mode,
       };
       const configured = customAllowFromKey ? account[customAllowFromKey] : undefined;
-      const rawAllowFrom = customAllowFromKey
-        ? (configured ?? parent?.[customAllowFromKey])
-        : undefined;
+      const allowFrom = resolveChannelDmAllowFrom({
+        ...access,
+        dmAllowFromKey: customAllowFromKey,
+      });
+      if (customAllowFromKey && allowFrom === undefined) {
+        return;
+      }
       const violation = evaluateDmPolicyAllowFromDependency({
         policy: resolveChannelDmPolicy(access),
-        allowFrom: customAllowFromKey
-          ? typeof rawAllowFrom === "string"
-            ? rawAllowFrom
-                .split(",")
-                .map((entry) => entry.trim())
-                .filter(Boolean)
-            : Array.isArray(rawAllowFrom)
-              ? rawAllowFrom.filter(
-                  (entry) => typeof entry === "string" || typeof entry === "number",
-                )
-              : undefined
-          : resolveChannelDmAllowFrom(access),
+        allowFrom,
       });
       if (
         violation &&
