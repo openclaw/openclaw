@@ -40,7 +40,23 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
-    @State private var showsSideChat = false
+    @State private var sideChat: ChatSideChatClient?
+    @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
+
+    private var sideChatGeneration: UInt64? {
+        self.areSessionActionsDisabled ? nil : self.appModel.operatorAuthorityGeneration
+    }
+
+    private var openSideChat: (() -> Void)? {
+        guard let supported = self.sideChatRoute, supported.generation == self.sideChatGeneration,
+              let model = self.viewModel else { return nil }
+        return {
+            guard supported.generation == self.sideChatGeneration, self.viewModel === model else { return }
+            self.sideChat = ChatSideChatClient(
+                gateway: self.appModel.operatorSession, route: supported.route, target: model.currentSessionTarget)
+        }
+    }
+
     @State private var linkedAutomation: AutomationLinkTarget?
     @State private var linkedSession: OpenClawChatSessionLink?
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
@@ -223,8 +239,15 @@ struct ChatProTab: View {
             .sheet(isPresented: self.$showsShare) {
                 if let viewModel { ChatShareSheet(viewModel: viewModel) }
             }
-            .sheet(isPresented: self.$showsSideChat) {
-                if let viewModel { ChatSideChatSheet(target: viewModel.currentSessionTarget) }
+            .sheet(item: self.$sideChat) { ChatSideChatSheet(client: $0) }
+            .task(id: self.sideChatGeneration) {
+                self.sideChatRoute = nil
+                guard let generation = self.sideChatGeneration,
+                      let gatewayID = self.appModel.chatTranscriptCacheGatewayID,
+                      let route = await ChatSideChatClient.supportedRoute(
+                          on: self.appModel.operatorSession, gatewayID: gatewayID),
+                      !Task.isCancelled, generation == self.sideChatGeneration else { return }
+                self.sideChatRoute = (generation, route)
             }
             .task(id: self.viewModel?.gatewayHasMultiplePeople) {
                 // Screenshots open Share without a tap: `--openclaw-open-share-sheet`.
@@ -236,7 +259,7 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
-                self.showsSideChat = false
+                self.sideChat = nil
             }
     }
 
@@ -783,7 +806,7 @@ struct ChatProTab: View {
             },
             // Sharing needs someone to share with: a Gateway several people sign in to.
             share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil,
-            sideChat: self.gatewayConnected ? { self.showsSideChat = true } : nil)
+            sideChat: self.openSideChat)
     }
 
     /// Chat follows the operator session; buildChat reports connected only when it can serve chat.

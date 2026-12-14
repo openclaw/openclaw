@@ -133,6 +133,7 @@ struct ChatActionsMenu: View {
             Button { self.sideChat?() } label: {
                 Label("Side Chat", systemImage: "bubble.left.and.bubble.right")
             }
+            .disabled(self.isDisabled)
         case .pin:
             let isPinned = self.session?.pinned == true
             Button {

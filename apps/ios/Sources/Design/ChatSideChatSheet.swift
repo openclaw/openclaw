@@ -11,8 +11,7 @@ struct ChatSideChatExchange: Decodable, Equatable, Identifiable {
     }
 }
 
-@MainActor
-struct ChatSideChatClient {
+struct ChatSideChatClient: Identifiable {
     private struct Target: Encodable {
         let sessionKey: String
         let agentId: String?
@@ -29,19 +28,37 @@ struct ChatSideChatClient {
         let exchanges: [ChatSideChatExchange]
     }
 
-    let app: NodeAppModel
+    let gateway: GatewayNodeSession
+    let route: GatewayNodeSessionRoute
     let target: OpenClawChatSessionTarget
+    var id: OpenClawChatSessionTarget {
+        self.target
+    }
+
+    private static let stateMethod = "sessions.companion.state"
+    private static let askMethod = "sessions.companion.ask"
+
+    static func supportedRoute(on gateway: GatewayNodeSession, gatewayID: String) async -> GatewayNodeSessionRoute? {
+        guard let route = await gateway.currentRoute(ifGatewayID: gatewayID),
+              await gateway.supportsServerMethod(self.stateMethod, ifCurrentRoute: route) == true,
+              await gateway.supportsServerMethod(self.askMethod, ifCurrentRoute: route) == true else { return nil }
+        return route
+    }
 
     private func request(_ method: String, _ params: some Encodable, timeout: Int) async throws -> Data {
-        guard self.app.isOperatorGatewayConnected,
-              let json = try String(bytes: JSONEncoder().encode(params), encoding: .utf8)
-        else { throw CancellationError() }
-        return try await self.app.operatorSession.request(method: method, paramsJSON: json, timeoutSeconds: timeout)
+        guard let json = try String(bytes: JSONEncoder().encode(params), encoding: .utf8) else {
+            throw CocoaError(.fileWriteInapplicableStringEncoding)
+        }
+        guard let current = await self.gateway.currentRoute(), current.hasSameConnectionContext(as: self.route) else {
+            throw CancellationError()
+        }
+        return try await self.gateway.request(
+            method: method, paramsJSON: json, timeoutSeconds: timeout, ifCurrentRoute: current)
     }
 
     func history() async throws -> [ChatSideChatExchange] {
         let data = try await self.request(
-            "sessions.companion.state",
+            Self.stateMethod,
             Target(sessionKey: self.target.sessionKey, agentId: self.target.agentID),
             timeout: 30)
         return try await GatewayPayloadDecoding.decode(State.self, from: data).exchanges
@@ -49,7 +66,7 @@ struct ChatSideChatClient {
 
     func ask(_ question: String) async throws -> ChatSideChatExchange {
         let data = try await self.request(
-            "sessions.companion.ask",
+            Self.askMethod,
             Ask(
                 askId: UUID().uuidString,
                 sessionKey: self.target.sessionKey,
@@ -64,14 +81,14 @@ struct ChatSideChatClient {
         return ChatSideChatExchange(question: question, answer: answer.answer, ts: answer.ts)
     }
 
-    static func failure(_ error: Error) -> String {
+    nonisolated static func failure(_ error: Error) -> String {
         let details = (error as? GatewayResponseError)?.details ?? [:]
         if details["code"]?.value as? String == "SESSION_COMPANION_BUSY" {
             return String(localized: "Side chat is already answering a question.")
         }
         switch details["reason"]?.value as? String {
-        case "timeout": return String(localized: "Side chat timed out.")
-        case "context-unavailable": return String(localized: "Couldn’t load this session’s history. Try again.")
+        case "timeout": return String(localized: "Side chat timed out")
+        case "context-unavailable": return String(localized: "Couldn’t load this session’s history.")
         case "session-missing": return String(localized: "This session is no longer available.")
         case "rate-limited": return String(localized: "Side chat reached its question limit. Try again shortly.")
         default: return String(localized: "Side chat couldn’t answer this question.")
@@ -79,40 +96,64 @@ struct ChatSideChatClient {
     }
 }
 
+struct ChatSideChatDraft {
+    let question: String
+    let isTooLong: Bool
+
+    init(_ text: String) {
+        self.question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.isTooLong = self.question.unicodeScalars.count > 400
+    }
+
+    var canSend: Bool {
+        !self.question.isEmpty && !self.isTooLong
+    }
+}
+
+struct ChatSideChatTranscript {
+    enum History {
+        case loading, failed, loaded
+    }
+
+    var history = History.loading
+    private(set) var exchanges: [ChatSideChatExchange] = []
+
+    mutating func receiveHistory(_ earlier: [ChatSideChatExchange]) {
+        let existing = Set(self.exchanges.map(\.id))
+        self.exchanges.insert(contentsOf: earlier.filter { !existing.contains($0.id) }, at: 0)
+        self.history = .loaded
+    }
+
+    mutating func receiveAnswer(_ exchange: ChatSideChatExchange) {
+        if !self.exchanges.contains(where: { $0.id == exchange.id }) {
+            self.exchanges.append(exchange)
+        }
+    }
+}
+
 struct ChatSideChatSheet: View {
-    let target: OpenClawChatSessionTarget
-    @Environment(NodeAppModel.self) private var app
+    let client: ChatSideChatClient
     @Environment(\.dismiss) private var dismiss
-    @State private var exchanges: [ChatSideChatExchange] = []
-    @State private var loaded = false
+    @State private var transcript = ChatSideChatTranscript()
     @State private var pending: String?
     @State private var failed: (question: String, message: String)?
     @State private var draft = ""
 
-    private var client: ChatSideChatClient {
-        ChatSideChatClient(app: self.app, target: self.target)
-    }
-
-    private var canSend: Bool {
-        let question = self.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return self.pending == nil && !question.isEmpty && question.count <= 400
-    }
-
     var body: some View {
         NavigationStack {
             Group {
-                if !self.loaded {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if self.exchanges.isEmpty, self.pending == nil, self.failed == nil {
+                if self.transcript.exchanges.isEmpty, self.pending == nil, self.failed == nil,
+                   self.transcript.history == .loaded
+                {
                     ContentUnavailableView {
                         Label {
-                            Text("Side chat").font(OpenClawType.headline)
+                            Text("Side Chat").font(OpenClawType.headline)
                         } icon: { Image(systemName: "bubble.left.and.bubble.right") }
                     } description: {
-                        Text("Ask a focused question about this session.").font(OpenClawType.subhead)
+                        Text("Answers come from this chat and its project files.").font(OpenClawType.subhead)
                     }
                 } else {
-                    self.transcript
+                    self.messages
                 }
             }
             .navigationTitle(Text("Side chat"))
@@ -126,51 +167,66 @@ struct ChatSideChatSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-side-chat-sheet")
-        .task {
-            self.exchanges = await (try? self.client.history()) ?? []
-            self.loaded = true
+        .task(id: self.transcript.history) {
+            guard self.transcript.history == .loading else { return }
+            do {
+                let earlier = try await self.client.history()
+                guard !Task.isCancelled else { return }
+                self.transcript.receiveHistory(earlier)
+            } catch {
+                if !Task.isCancelled { self.transcript.history = .failed }
+            }
         }
     }
 
-    private var transcript: some View {
+    private var messages: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(self.exchanges) { exchange in
+                    if self.transcript.history == .failed {
+                        self.failure(String(localized: "Couldn’t load side chat history")) {
+                            self.transcript.history = .loading
+                        }
+                    } else if self.transcript.history == .loading, self.pending == nil,
+                              self.failed == nil, self.transcript.exchanges.isEmpty
+                    {
+                        OpenClawChatWorkingLine()
+                    }
+                    ForEach(self.transcript.exchanges) { exchange in
                         self.question(exchange.question)
                         self.answer(exchange.answer)
                     }
                     if let pending {
                         self.question(pending)
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Thinking").font(OpenClawType.subhead).foregroundStyle(.secondary)
-                        }
+                        OpenClawChatWorkingLine(showsPhrases: true)
                     }
                     if let failed {
                         self.question(failed.question)
-                        Button {
-                            self.send(failed.question)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
-                                Text(verbatim: failed.message)
-                                Text("Retry").fontWeight(.semibold).foregroundStyle(.primary)
-                            }
-                            .font(OpenClawType.subhead).foregroundStyle(.secondary)
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
+                        self.failure(failed.message) { self.send(failed.question) }
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
             }
-            .onChange(of: self.exchanges.count + (self.pending == nil ? 0 : 1)) { _, _ in
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: self.pending) { _, _ in
                 withAnimation { proxy.scrollTo("end", anchor: .bottom) }
             }
+            .onChange(of: self.transcript.exchanges.last?.id) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
             .onAppear { proxy.scrollTo("end", anchor: .bottom) }
         }
+    }
+
+    private func failure(_ message: String, retry: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+            Text(verbatim: message).font(OpenClawType.subhead)
+            Button(action: retry) {
+                Text("Try again").font(OpenClawType.subheadSemiBold).foregroundStyle(.primary)
+            }
+            .buttonStyle(.plain)
+        }
+        .foregroundStyle(.secondary)
     }
 
     private func question(_ text: String) -> some View {
@@ -191,28 +247,22 @@ struct ChatSideChatSheet: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField(String(localized: "Ask a question"), text: self.$draft, axis: .vertical)
-                .font(OpenClawType.body).lineLimit(1...5)
-            Button(action: self.submit) {
-                Image(systemName: "arrow.up").font(OpenClawType.subheadSemiBold)
-                    .frame(width: 30, height: 30)
-                    .background(self.canSend ? OpenClawBrand.textStrong : OpenClawBrand.selection, in: Circle())
-                    .foregroundStyle(self.canSend ? OpenClawBrand.canvas : OpenClawBrand.textTertiary)
+        let draft = ChatSideChatDraft(self.draft)
+        return VStack(alignment: .leading) {
+            if draft.isTooLong {
+                Text("Shorten your question to 400 characters or fewer.")
+                    .font(OpenClawType.subhead).foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain).disabled(!self.canSend)
-            .accessibilityLabel(Text("Ask"))
+            OpenClawChatQuestionComposer(
+                text: self.$draft,
+                placeholder: String(localized: "Ask about this chat"),
+                canSend: self.pending == nil && draft.canSend)
+            {
+                self.draft = ""
+                self.send(draft.question)
+            }
         }
-        .padding(.leading, 16).padding(.trailing, 6).padding(.vertical, 6)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
         .padding(.horizontal, 16).padding(.bottom, 8)
-    }
-
-    private func submit() {
-        guard self.canSend else { return }
-        let question = self.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.draft = ""
-        self.send(question)
     }
 
     private func send(_ question: String) {
@@ -222,7 +272,7 @@ struct ChatSideChatSheet: View {
         Task {
             do {
                 let exchange = try await self.client.ask(question)
-                self.exchanges.append(exchange)
+                self.transcript.receiveAnswer(exchange)
             } catch {
                 self.failed = (question, ChatSideChatClient.failure(error))
             }
