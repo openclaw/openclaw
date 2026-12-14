@@ -244,7 +244,7 @@ export async function prepareUpdate(params: {
         (serving.selection && owner.root === serving.root && servingVersion === serving.version);
       const servingSha = knownBuild ? serving.sha : null;
       const runningRoot = serving.root;
-      if (owner || serving.selection) {
+      if (pin || serving.selection) {
         await recordPhase("requested", {
           before: {
             version: servingVersion,
