@@ -298,8 +298,8 @@ it.each([
         .spyOn(worker, "clearPluginStateInWorker")
         .mockRejectedValueOnce(new Error("busy"));
       await cron.update(job.id, { enabled: false });
-      expect(clear).toHaveBeenCalledOnce();
       expect(await noticeStore(job.id).count()).toBe(0);
+      expect(clear).not.toHaveBeenCalled();
     } else if (mode.startsWith("interrupted")) {
       now += 60_000;
       await cron.update(job.id, {

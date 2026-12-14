@@ -82,15 +82,15 @@ export async function persistUpdatedJob(params: {
     params.jobMutation.kind === "update"
       ? params.jobMutation.patch.enabled === false
       : isJobEnabled(previousJob) && !isJobEnabled(nextJob);
+  const discardInTransaction = disabling || ownerChanged;
   const keepOverflowFor =
-    !ownerChanged &&
-    !disabling &&
+    !discardInTransaction &&
     !isJobEnabled(previousJob) &&
     (!isJobEnabled(nextJob) ||
       (isRecurringTimeSchedule(nextJob.schedule) && !nextJob.trigger?.once))
       ? previousJob
       : undefined;
-  if (!isJobEnabled(previousJob) && isJobEnabled(nextJob)) {
+  if (!discardInTransaction && !isJobEnabled(previousJob) && isJobEnabled(nextJob)) {
     const recovered = await state.deps.discardDeferredSessionEvents?.(nextJob.id, keepOverflowFor);
     if (recovered?.size && nextJob.state.nextRunAtMs !== undefined) {
       await state.deps.rescheduleDeferredSessionEvents?.(
@@ -123,16 +123,15 @@ export async function persistUpdatedJob(params: {
     suppressScheduledJobId: nextJob.id,
     receiptMutation: {
       jobId: nextJob.id,
-      discardDeferredNotices:
-        disabling || ownerChanged
-          ? {
-              pluginId: CRON_DEFERRED_NOTICE_OWNER,
-              namespace: prepareKeyedStoreOptions(CRON_DEFERRED_NOTICE_OWNER, {
-                namespace: cronDeferredNoticeKey(state.deps.storeKey, nextJob.id),
-                retention: "retained",
-              }).namespace,
-            }
-          : undefined,
+      discardDeferredNotices: discardInTransaction
+        ? {
+            pluginId: CRON_DEFERRED_NOTICE_OWNER,
+            namespace: prepareKeyedStoreOptions(CRON_DEFERRED_NOTICE_OWNER, {
+              namespace: cronDeferredNoticeKey(state.deps.storeKey, nextJob.id),
+              retention: "retained",
+            }).namespace,
+          }
+        : undefined,
       triggerStateChanged,
       scheduleChanged: scheduleChanged || ownerChanged,
     },
@@ -192,8 +191,12 @@ export async function persistUpdatedJob(params: {
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
-  if (ownerChanged || !isJobEnabled(committedJob)) {
-    await discardCommittedJobNotices(state, committedJob.id, keepOverflowFor);
+  if (discardInTransaction || !isJobEnabled(committedJob)) {
+    await discardCommittedJobNotices(
+      state,
+      committedJob.id,
+      discardInTransaction ? "already-cleared" : keepOverflowFor,
+    );
   } else if (
     isJobEnabled(previousJob) &&
     isTimeScheduledJob(previousJob) &&

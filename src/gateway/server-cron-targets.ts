@@ -1054,16 +1054,19 @@ export function createGatewayCronTargetResolver(
         }
       });
     },
-    discardDeferredSessionEvents(jobId: string, keepOverflowFor?: CronStoredJob) {
+    discardDeferredSessionEvents(
+      jobId: string,
+      keepOverflowFor?: CronStoredJob | "already-cleared",
+    ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
         cancelDispatches(key);
-        const store = inbox(key);
         const recovered = new Set<string>();
         if (!keepOverflowFor) {
-          await store.clear();
-        } else {
+          await inbox(key).clear();
+        } else if (keepOverflowFor !== "already-cleared") {
+          const store = inbox(key);
           const stale: string[] = [];
           for (const { key: id, value } of await store.entries()) {
             if (
