@@ -19,9 +19,17 @@ describe("toPublicCronJob", () => {
   it("preserves script fields and public state without mutating the stored job", () => {
     const state = {
       nextRunAtMs: 2_000,
+      admissionDeferred: {
+        reason: "Agent is busy",
+        sinceMs: 1_000,
+        attempts: 2,
+        retryAtMs: 3_000,
+        activeHoursEligibleAtMs: 1_500,
+      },
       queuedAtMs: 1_900,
       runningReceiptId: "pending-receipt",
       startupCatchupAtMs: 2_000,
+      restartRetryConsumed: true as const,
       pacedNextRunAtMs: 2_000,
       forcePreservedNextRunAtMs: 2_000,
       runningScheduleChangeId: "pending-run-edit",
@@ -39,6 +47,12 @@ describe("toPublicCronJob", () => {
     expect(result).toMatchObject({ payload });
     expect(result.state).toStrictEqual({
       nextRunAtMs: 2_000,
+      admissionDeferred: {
+        reason: "Agent is busy",
+        sinceMs: 1_000,
+        attempts: 2,
+        retryAtMs: 3_000,
+      },
       triggerState: { revision: 1 },
     });
   });

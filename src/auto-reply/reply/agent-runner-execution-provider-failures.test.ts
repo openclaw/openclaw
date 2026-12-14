@@ -10,6 +10,7 @@ import { ProviderAuthError } from "../../agents/model-auth.js";
 import * as profileSelection from "../../agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   PREPARED_THINKING_POLICY,
   type PreparedThinkingPolicy,
@@ -128,6 +129,67 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
+  it.each([undefined, "auto"])(
+    "rechecks configured profile selection for actual fallback candidates (%s)",
+    async (agentProfile) => {
+      const provider = "openai";
+      const primary = "gpt-5.4";
+      const fallback = "alternate";
+      const original = profileSelection.prepareCandidateModelProfile({
+        provider,
+        modelId: primary,
+        runtime: "openclaw",
+      });
+      const followupRun: InternalFollowupRun = createFollowupRun({
+        provider,
+        model: primary,
+        agentId: "main",
+        thinkingCatalog: [primary, fallback].map((id) => ({
+          provider,
+          id,
+          input: ["text"],
+          reasoning: true,
+        })),
+        config: {
+          agents: {
+            defaults: { modelProfile: "openclaw/base" },
+            entries: { main: { modelProfile: agentProfile } },
+          },
+        },
+      });
+      followupRun.run.preparedModelProfile = original;
+      const seen: RunEmbeddedAgentInternalParams[] = [];
+      state.runEmbeddedAgentMock.mockImplementation(async (params) => {
+        seen.push(params);
+        if (params.model === primary) {
+          throw new FailoverError("fixture overload", { reason: "overloaded" });
+        }
+        return { payloads: [{ text: "fallback answer" }], meta: {} };
+      });
+      state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+        const options = initialFallbackAttemptOptions(params);
+        await expect(params.run(provider, primary, options)).rejects.toThrow("fixture overload");
+        return {
+          result: await params.run(provider, fallback, options),
+          provider,
+          model: fallback,
+          attempts: [],
+        };
+      });
+      await executeTestTurn({ followupRun });
+      expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
+      expect(
+        seen.map(
+          ({ preparedModelProfile }) => preparedModelProfile?.modelProfile.resolved.profileId,
+        ),
+      ).toEqual([
+        agentProfile === "auto" ? "openclaw/openai-gpt-5" : "openclaw/base",
+        "openclaw/base",
+      ]);
+      expect(original.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+    },
+  );
+
   it.each([
     { source: "admission", explicit: undefined, expected: ["medium", "medium"] },
     { source: "queue-reset", explicit: undefined, expected: ["medium", "medium"] },
@@ -161,7 +223,7 @@ describe("executeAgentTurn: provider failures", () => {
         [fallback, profile(fallback, "medium")],
       ]);
       using _ = vi
-        .spyOn(profileSelection, "prepareCandidateModelProfile")
+        .spyOn(profileSelection, "prepareProvisionalModelProfile")
         .mockImplementation(({ modelId }) =>
           expectDefined(profiles.get(modelId), `prepared profile for ${modelId}`),
         );
@@ -446,6 +508,57 @@ describe("executeAgentTurn: provider failures", () => {
     expect(payload.text).toContain("openclaw doctor --fix");
   });
 
+  it("keeps the completed-work warning for a provider HTTP 408 after tool execution", async () => {
+    const followupRun = createFollowupRun({});
+    followupRun.providerFailureAudience = "member";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
+      throw new FailoverError("LLM request timed out.", { reason: "timeout", status: 408 });
+    });
+    const result = await executeTestTurn({
+      sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+      followupRun,
+    });
+    expect(finalPayload(result)).toMatchObject({
+      isError: true,
+      text: "⚠️ The request to this assistant’s AI service timed out. Check the conversation for completed work before trying again.",
+    });
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the completed-work warning when a 503 wraps local worker overload", async () => {
+    const err = new FailoverError("503 service unavailable", {
+      reason: "overloaded",
+      status: 503,
+      cause: new WorkerTaskError("private-capacity-detail", "overloaded"),
+    });
+    const sessionCtx = createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]);
+    const followupRun = createFollowupRun({
+      senderIsOwner: false,
+      ownerNumbers: ["discord:owner"],
+    });
+    followupRun.providerFailureAudience = "member";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "exec" });
+      throw err;
+    });
+    const expected = {
+      isError: true,
+      text: "OpenClaw's local workers are at capacity. Check the conversation for completed work before trying again.",
+    };
+    const result = await executeTestTurn({ sessionCtx, followupRun });
+    expect(finalPayload(result)).toMatchObject(expected);
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    expect(
+      buildKnownAgentRunFailureReplyPayload({
+        err,
+        sessionCtx,
+        audience: followupRun.providerFailureAudience,
+        resolvedVerboseLevel: "off",
+      }),
+    ).toMatchObject(expected);
+  });
+
   it.each(["group"] as const)(
     "surfaces provider HTTP 503 failures in Discord %s chats without replaying after tool execution",
     async (chatType) => {
@@ -525,7 +638,6 @@ describe("executeAgentTurn: provider failures", () => {
         }),
       }),
     );
-    // ICU versions use different connectors between the localized date and time.
     expect(payload.text).toContain("dans 2 heures (");
     expect(payload.text).toContain("26 nov. 2026");
     expect(payload.text).toContain("11:00 UTC+9)");

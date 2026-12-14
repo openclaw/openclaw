@@ -1,7 +1,3 @@
-/**
- * Provider/model reference parsing and normalization. Parser and lookup declarations
- * remain the internal anchors consumed by the public Plugin SDK barrels.
- */
 import {
   findNormalizedProviderValue as findNormalizedProviderValueCore,
   normalizeProviderId,
@@ -29,7 +25,6 @@ type ConfiguredModelRefNormalizeOptions = ModelRefNormalizeOptions & {
   allowShortenedConfiguredRef?: boolean;
 };
 
-/** Find a provider value by normalized provider ID. */
 export function findNormalizedProviderValue<T>(
   entries: Record<string, T> | undefined,
   provider: string,
@@ -37,7 +32,6 @@ export function findNormalizedProviderValue<T>(
   return findNormalizedProviderValueCore(entries, provider);
 }
 
-/** Parse `provider/model` or bare model text using a default provider. */
 export function parseModelRef(
   raw: string,
   defaultProvider: string,
@@ -62,7 +56,6 @@ export function parseModelRef(
   return normalizeModelRef(providerRaw, model, options);
 }
 
-/** Normalize a static provider model ID with built-in and optional manifest policy. */
 export function normalizeStaticProviderModelId(
   provider: string,
   model: string,
@@ -79,10 +72,6 @@ export function normalizeStaticProviderModelId(
   );
 }
 
-/**
- * Captures manifest policies once for repeated static model-id comparisons.
- * Lifecycle-prepared callers must not rediscover plugin metadata inside model loops.
- */
 export function createStaticProviderModelIdNormalizer(
   options: ProviderModelIdNormalizationOptions = {},
 ): (provider: string, model: string) => string {
@@ -100,7 +89,6 @@ export function createStaticProviderModelIdNormalizer(
   return (provider, model) => normalizeStaticProviderModelId(provider, model, options);
 }
 
-/** Normalize a configured catalog model ID for comparisons against provider catalogs. */
 export function normalizeConfiguredProviderCatalogModelId(
   provider: string,
   model: string,
@@ -111,14 +99,12 @@ export function normalizeConfiguredProviderCatalogModelId(
   );
 }
 
-/** Reuses one manifest-policy view across configured model rows in an operation. */
 export function createConfiguredProviderCatalogModelIdNormalizer(
   options: ProviderModelIdNormalizationOptions = {},
 ): (provider: string, model: string) => string {
   let normalizeStatic: ReturnType<typeof createStaticProviderModelIdNormalizer> | undefined;
   return (provider, model) =>
     normalizeConfiguredProviderCatalogModelRef(
-      // Empty operations never prepare policies; default scalar readers retain their current scope.
       (normalizeStatic ??= createStaticProviderModelIdNormalizer(options))(provider, model),
     );
 }
@@ -144,7 +130,6 @@ function normalizeProviderModelId(
   );
 }
 
-/** Normalize a provider/model pair into a canonical model reference. */
 export function normalizeModelRef(
   provider: string,
   model: string,
@@ -162,7 +147,6 @@ export function normalizeModelRef(
   return { provider: normalizedProvider, model: normalizedModel };
 }
 
-/** Resolve an allowlist entry to a canonical provider/model key. */
 export function resolveStaticAllowlistModelKey(
   raw: string,
   defaultProvider: string,

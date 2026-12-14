@@ -644,12 +644,10 @@ describe("trusted plugin selected session facts", () => {
       await fixture.subscriptions.pollNow();
       expect(fixture.load).toHaveBeenCalledTimes(8);
 
-      // Before the short deferred retry window, the remaining two sessions are still queued.
       const beforeDue = await selected();
       expect(beforeDue.sessions.filter((row) => row.pullRequestsUnavailable)).toHaveLength(2);
       expect(beforeDue.retryAt).toBe(now + 2_000);
 
-      // At the short wave deadline (well before 60s failure backoff), the remaining sessions load.
       now += 2_000;
       await selected();
       await fixture.subscriptions.pollNow();
@@ -707,7 +705,6 @@ describe("trusted plugin session facts", () => {
       using write = vi.spyOn(admission, "readAgentDatabaseAdmissionRefusal");
       using readAdmission = vi.spyOn(admission, "readAgentDatabaseReadAdmissionRefusal");
       write.mockReturnValue(pending);
-      // Read-ready inspection must not be gated by write readiness.
       expect((await read()).sessions.map(({ key }) => key)).toEqual([sessionKey]);
       readAdmission.mockReturnValue(pending);
       expect(await read()).toEqual({ sessions: [] });
@@ -1017,7 +1014,6 @@ it("filters exact and retained invited facts with current membership after prepa
       .spyOn(sharingRead, "prepareProjectedSessionSharing")
       .mockImplementation((params) => ({
         ...original(params),
-        // Configuration activation is a later stack slice, not part of this regression.
         ...sharingRead.prepareSessionSharing(params, {
           aliases: new Set([params.client?.authenticatedUserProfile?.profileId ?? ""]),
           sessionCap: "invited",

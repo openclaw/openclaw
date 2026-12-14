@@ -19,10 +19,6 @@ export function buildTelegramThreadingToolContext(params: {
   return {
     currentChannelId,
     currentThreadTs: threadId != null ? String(threadId) : undefined,
-    // Telegram reply targets are positive-integer message ids. Project an
-    // explicit undefined for inherited internal ids (e.g. cron turn UUIDs) so
-    // the shared generic message-id fallback stays suppressed and the send
-    // proceeds without a reply target instead of failing at the Bot API.
     currentMessageId: isNativeTelegramMessageId(params.context.CurrentMessageId)
       ? params.context.CurrentMessageId
       : undefined,
@@ -30,7 +26,6 @@ export function buildTelegramThreadingToolContext(params: {
   };
 }
 
-/** Reuse the send-time reader so implicit reply targets pass exactly what send accepts. */
 function isNativeTelegramMessageId(id: string | number | undefined): boolean {
   if (id == null) {
     return false;
@@ -42,10 +37,6 @@ function isNativeTelegramMessageId(id: string | number | undefined): boolean {
   }
 }
 
-/**
- * The current conversation includes its topic: an explicit `chat:topic:N` send
- * from inside that topic is a source reply, as is the bare chat target.
- */
 export function matchesTelegramToolContextTarget(params: {
   target: string;
   toolContext: ChannelThreadingToolContext;

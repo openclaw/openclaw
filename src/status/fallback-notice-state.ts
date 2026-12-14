@@ -3,8 +3,6 @@ import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.j
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-// Only a matching recorded fallback transition needs runtime alias resolution.
-// Reject absent or stale notices before that resolution can discover plugins.
 export type FallbackNoticeState = Pick<SessionEntry, "fallbackNotice">;
 
 export function resolveActiveFallbackState(params: {

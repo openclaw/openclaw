@@ -42,8 +42,6 @@ it("executes the admitted worker Browser with private config and no host authori
         toolsAllow: ["read", "browser"],
       } satisfies SessionPlacementTurnParams;
       const assertCurrent = () => {};
-      // Prepare capability metadata through its durable owner, then apply the real
-      // desktop policy before materializing the executable placement tool.
       const authority = await resolveWorkerToolAuthority({
         modelRef: { provider: "openai", model: "synthetic-model" },
         turn,
@@ -101,7 +99,6 @@ it("executes the admitted worker Browser with private config and no host authori
         sessionKey,
         stateDir: state.stateDir,
         workspaceDir: state.workspaceDir,
-        // This is the same public Browser runtime used by worker build composition.
         runtime: { createAttachedBrowserToolRuntime },
       });
       try {
@@ -133,8 +130,6 @@ it("executes the admitted worker Browser with private config and no host authori
           await expect(
             browser.tool.execute("node", { action: "status", target: "node" }),
           ).rejects.toThrow("Node browser control is disabled");
-          // Reach the real snapshot route without a browser process: the failing
-          // synthetic launcher must remain the boundary, rather than global config.
           await expect(browser.tool.execute("snapshot", { action: "snapshot" })).rejects.toThrow(
             "Worker Browser launcher failed",
           );

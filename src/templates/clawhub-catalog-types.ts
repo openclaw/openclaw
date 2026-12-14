@@ -1,4 +1,3 @@
-// Shapes the public Template catalog projects from ClawHub listings and exact releases.
 import type { TemplatesCatalogDetailResult } from "../../packages/gateway-protocol/src/schema/templates.js";
 
 export type ClawHubTemplateCatalogEntry = {
@@ -20,13 +19,11 @@ export type ClawHubTemplateCatalogOverview = {
   sections: Array<{
     category: string;
     entries: ClawHubTemplateCatalogEntry[];
-    /** Present (even if empty) only when the registry supplied the whole category. */
     additionalEntries?: ClawHubTemplateCatalogEntry[];
   }>;
 };
 export type ClawHubTemplateCatalogDetail = ClawHubTemplateCatalogEntry & {
   version: string;
-  /** The Template's own agent id; Add derives the new agent's id from it. */
   agentId: string;
   agentName?: string;
   agentDescription?: string;

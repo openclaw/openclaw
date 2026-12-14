@@ -127,7 +127,6 @@ function sessionSelection(board: WorkboardSessionsBoard, view?: WorkboardSession
     includeUnknown: false,
     excludeDock: true,
     ...(board.sessions.scope?.includeAutomation ? {} : { excludeCron: true, excludeSystem: true }),
-    // Subagents stay on existing boards unless the scope opts out.
     ...(board.sessions.scope?.includeSubagents === false ? { excludeSubagents: true } : {}),
     archived: board.sessions.scope?.includeArchived ? ("all" as const) : false,
     sortBy: "activity" as const,
@@ -150,7 +149,6 @@ function inScope(
   view?: WorkboardSessionsBoardView,
 ) {
   const scope = board.sessions.scope;
-  // The board's own agent conversation edits the board; it is not work to place on it.
   return (
     facts.key !== board.sessions.agentSessionKey &&
     (!scope?.agentIds?.length || scope.agentIds.includes(facts.agentId)) &&
@@ -305,7 +303,6 @@ function createOwner(
         current.stale = row.pullRequestsStale;
       }
       resolved.set(row.key, current);
-      // Concurrent reads may leave an older fallback until the next successful refresh.
       if (!failure) {
         lastKnown.set(row.key, current);
       }
@@ -330,7 +327,6 @@ function createOwner(
       const pinned =
         pin?.source === "operator" &&
         board.sessions.columns.some((column) => column.id === pin.columnId);
-      // Keep availability visible to callers while rules use the last confirmed PR list.
       const ruleFacts =
         facts.pullRequestsUnavailable || facts.pullRequestsRateLimited
           ? { ...facts, pullRequestsUnavailable: !cached.stale }
@@ -572,10 +568,8 @@ function createOwner(
           caller?.canRead,
         );
 
-        // Removals require independent proof of readability or authoritative absence.
         const keys = [...new Set(Object.values(removed).flat())];
         const verified = new Set<string>();
-        // The exact facts reader is bounded to 40 keys per acquisition.
         try {
           for (let offset = 0; offset < keys.length; offset += 40) {
             const requested = keys.slice(offset, offset + 40);
@@ -662,7 +656,6 @@ function createOwner(
         throw new Error("Sessions board changed. Refresh and retry the move.");
       }
       const moved = await read(id, undefined, caller);
-      // The key can be reused before this read; only confirm the admitted session instance.
       const row = moved.sessions.find(
         (entry) => entry.key === sessionKey && entry.sessionId === facts.sessionId,
       );
@@ -677,7 +670,6 @@ function createOwner(
 
 type ParametersOfStart = Parameters<OpenClawPluginService["start"]>[0];
 
-/** Prepared tool registries delegate to the one running plugin service. */
 export function createWorkboardSessionsBoardService(
   params: SessionsBoardServiceParams,
 ): WorkboardSessionsBoardService {
@@ -702,7 +694,6 @@ export function createWorkboardSessionsBoardService(
     if (!revision || !sessionReferenceKeys(board).length) {
       return { ...result, board };
     }
-    // The conditional response must change when reference permissions change independently of rows.
     const scope = createHash("sha256")
       .update(JSON.stringify([revision.scope, board.sessions.scope]))
       .digest("base64url");

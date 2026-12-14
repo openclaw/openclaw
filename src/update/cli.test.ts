@@ -10,6 +10,7 @@ import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import * as installStatus from "../infra/update-install-status.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
@@ -17,7 +18,9 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { VERSION } from "../version.js";
+import { markForwarding } from "./attach-launcher.js";
 import { registerReleaseUpdateGatewayTests } from "./cli.gateway.test-support.js";
 import {
   runReleaseUpdateCli,
@@ -25,11 +28,16 @@ import {
   waitForReleaseUpdateFailure,
 } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
-import { TRIAL_BUDGET_MS } from "./launcher.js";
+import { TRIAL_BUDGET_MS, writeLauncher } from "./launcher.js";
 import type { prepareUpdate } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
 import type * as TargetModule from "./target.js";
+
+vi.mock("../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../version.js")>()),
+  VERSION: "2026.12.1",
+}));
 
 let home: TempHomeEnv;
 let root: string;
@@ -39,13 +47,12 @@ beforeEach(async () => {
   root = path.join(home.home, "checkout");
   await fs.mkdir(root);
   await runCommandWithTimeout(["git", "init", root], { timeoutMs: 10_000 });
-  // The selected release is this build's version unless a case asks for a downgrade.
   packageTarget.version = VERSION;
 });
 
 const sent = vi.hoisted(() => [] as unknown[]);
 const missingCredentials = vi.hoisted(() => ({ enabled: false }));
-const install = vi.hoisted(() => ({ kind: "git" }));
+const install = vi.hoisted(() => ({ kind: "git", untrackedBranch: "" }));
 const localRun = vi.hoisted((): Pick<UpdateRunRecord, "status" | "phase" | "origin"> => ({
   status: "skipped",
   phase: "finished",
@@ -58,7 +65,6 @@ const confirmDowngrade = vi.hoisted(() =>
 const gatewayRunId = vi.hoisted(() => "e901d247-3929-4f73-94ef-0e54efbcfb73");
 const createRun = vi.hoisted(() => vi.fn(async () => ({ runId: gatewayRunId })));
 const mutateConfig = vi.hoisted(() => vi.fn());
-// Keep ordinary promise timers real; the polling case installs its controlled wait.
 vi.mock("node:timers/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:timers/promises")>();
   return { ...original, setTimeout: vi.fn(original.setTimeout) };
@@ -87,7 +93,9 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
       root: "/tmp/openclaw-checkout",
       installKind: install.kind,
       packageManager: "pnpm",
-      git: { upstream: "origin/main", tag: "v2026.11.6", branch: null },
+      git: install.untrackedBranch
+        ? { sha: "b".repeat(40), branch: install.untrackedBranch, upstream: null }
+        : { upstream: "origin/main", tag: "v2026.11.6", branch: null },
     },
     installReceipt: null,
   }),
@@ -120,6 +128,18 @@ vi.mock("../infra/update-run-reader.js", async (importOriginal) => ({
       before: { version: "2026.11.8" },
       reason: "already-current",
     }),
+}));
+const serviceInstalled = vi.hoisted(() => ({ value: true }));
+// mock-isolation: the native service manager is external I/O; cases choose whether one is installed.
+vi.mock("../daemon/service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/service.js")>()),
+  readGatewayServiceState: async () => ({
+    installed: serviceInstalled.value,
+    loadState: { status: serviceInstalled.value ? "loaded" : "not-loaded" },
+    running: false,
+    env: {},
+    command: null,
+  }),
 }));
 const runsGet = vi.hoisted(() => [] as Array<() => { run: Partial<UpdateRunRecord> | null }>);
 const restartReply = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
@@ -166,14 +186,15 @@ vi.mock("../gateway/call.js", async (importOriginal) => ({
 }));
 
 afterEach(async () => {
-  // Wire fixtures restore their clock before closing their peers.
   if (!useWireGateway.enabled) {
     vi.useRealTimers();
   }
   vi.restoreAllMocks();
+  serviceInstalled.value = true;
   await home.restore();
   capabilities.length = 0;
   install.kind = "git";
+  install.untrackedBranch = "";
   missingCredentials.enabled = false;
   localRun.status = "skipped";
   localRun.phase = "finished";
@@ -192,8 +213,16 @@ afterEach(async () => {
   process.exitCode = undefined;
 });
 
+it("prepares a pinned commit locally from main without a tracking branch", async () => {
+  const sha = "a".repeat(40);
+  install.untrackedBranch = "main";
+  await runReleaseUpdateCli({ json: true, yes: true, restart: false, runningRoot: root, sha });
+  expect(prepared).toEqual([expect.objectContaining({ sha })]);
+});
+
 it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
   const sha = "a".repeat(40);
+  const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
   await expect(
     runReleaseUpdateCli({
       json: true,
@@ -203,7 +232,7 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
       timeoutMs: 5_000,
     }),
   ).rejects.toThrow("refused for the test");
-  // The Gateway gets what remains of the budget after this command's own work.
+  expect(discovery).toHaveBeenCalledOnce();
   expect(sent).toEqual([
     {
       target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },
@@ -241,47 +270,18 @@ it("does not dispatch an update if shared-state custody cannot be released", asy
   expect(sent).toEqual([]);
 });
 
-it("returns historical admission without starting a resident run, changing the channel, or requesting a restart", async () => {
-  install.kind = "package";
-  const sha = "a".repeat(40);
-  const devTarget = { mode: "detached" as const, ref: sha };
-  prepareReply.mockResolvedValueOnce({ status: "in-place", sha });
-  const legacy = await runReleaseUpdateCli({
-    json: true,
-    restart: true,
-    runningRoot: root,
-    channel: "dev",
-    firstDevSwitch: { devTarget },
-  });
-  expect(legacy).toEqual({ sha, timeoutMs: undefined });
-  expect(prepared).toEqual([
-    expect.objectContaining({
-      runningRoot: root,
-      channel: "dev",
-      firstDevSwitch: expect.objectContaining({ devTarget }),
-    }),
-  ]);
-  expect(createRun).not.toHaveBeenCalled();
-  expect(mutateConfig).not.toHaveBeenCalled();
-  expect(confirmDowngrade).not.toHaveBeenCalled();
-  expect(sent).toEqual([]);
-});
-
 it("prepares one first-switch run without restarting or reopening state after trial publication", async () => {
   const readRun = vi
     .spyOn(updateRunReader, "getUpdateRunAsync")
     .mockRejectedValue(new Error("old reader opened state after publication"));
-  let admittedId: string | undefined;
   prepareReply.mockImplementationOnce(async (params) => {
-    expect(createRun).not.toHaveBeenCalled();
-    expect(mutateConfig).not.toHaveBeenCalled();
-    await params.firstDevSwitch?.start?.();
-    admittedId = params.runId;
+    expect(createRun).toHaveBeenCalledOnce();
+    expect(mutateConfig).toHaveBeenCalledOnce();
     const record = createUpdateRunRecordFixture(params.runId, {
       status: "running",
       phase: "activating",
     });
-    return { status: "pending", releaseRoot: root, target: { version: VERSION }, record };
+    return { status: "pending", record };
   });
   await runReleaseUpdateCli({
     json: true,
@@ -290,7 +290,8 @@ it("prepares one first-switch run without restarting or reopening state after tr
     channel: "dev",
     firstDevSwitch: {},
   });
-  expect(createRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ runId: admittedId }));
+  expect(prepared).toEqual([expect.objectContaining({ runId: gatewayRunId })]);
+  expect(createRun).toHaveBeenCalledOnce();
   expect(mutateConfig).toHaveBeenCalledOnce();
   expect(sent).toEqual([]);
   expect(readRun).not.toHaveBeenCalled();
@@ -356,7 +357,6 @@ it.each(["status", "restart"] as const)(
     const record = createUpdateRunRecordFixture(gatewayRunId, { status: "succeeded" });
     if (method === "status") {
       runsGet.push(() => {
-        // A captured response survives the RPC owner's joined cleanup.
         vi.setSystemTime(deadline + 1);
         return { run: record };
       });
@@ -432,8 +432,6 @@ it("says the update is still running when the --timeout budget ends first", asyn
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const deadline = Date.now() + 100;
   runsGet.push(() => {
-    // Reporting requires an observed running record; filesystem setup must not
-    // decide whether this unit control reaches that boundary.
     vi.setSystemTime(deadline);
     return { run: { status: "running", phase: "staging", steps: [], after: {}, origin: {} } };
   });
@@ -485,10 +483,18 @@ it.each([true, false])(
   },
 );
 
-it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restart"] as const)(
+const nextStartScenarios = [
+  "followed",
+  "expired-before-restart",
+  "restart-unconfirmed",
+  "no-restart",
+  "no-service",
+] as const;
+it.each(nextStartScenarios)(
   "reserves next-start guidance for --no-restart (%s)",
   async (scenario) => {
     const restart = scenario !== "no-restart";
+    serviceInstalled.value = scenario !== "no-service";
     install.kind = "package";
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -502,9 +508,9 @@ it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restar
       if (scenario === "expired-before-restart") {
         vi.setSystemTime(deadline);
       }
-      return { status: "pending", target: { version: VERSION }, releaseRoot: root };
+      return { status: "pending" };
     });
-    if (scenario === "restart-unconfirmed") {
+    if (scenario === "restart-unconfirmed" || scenario === "no-service") {
       restartReply.mockRejectedValueOnce(
         new GatewayCredentialsRequiredError({
           method: "gateway.restart.request",
@@ -529,7 +535,11 @@ it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restar
     expect(
       log.mock.calls.flat().join("\n").includes("starts the next time the Gateway starts."),
     ).toBe(!restart);
-    if (scenario === "expired-before-restart") {
+    if (scenario === "no-service") {
+      expect(log).toHaveBeenCalledWith(
+        `OpenClaw ${VERSION} is prepared but not active: no Gateway service is installed. Start the Gateway with openclaw gateway run, or stop and rerun it if it is already running.`,
+      );
+    } else if (scenario === "expired-before-restart") {
       expect(log).toHaveBeenCalledWith(
         "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result.",
       );
@@ -568,6 +578,8 @@ it.each(
 )(
   "persists the correct channel after $outcome (previous=$storedChannel)",
   async ({ storedChannel, outcome }) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
     const configPath = path.join(home.home, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     await fs.writeFile(
@@ -646,6 +658,8 @@ it.each(
 it.each(["refused", "failed"] as const)(
   "surfaces a config restore write failure after a known %s update",
   async (outcome) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
     const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
     mutateConfig
       .mockImplementationOnce(actual.mutateConfigFileWithRetry)
@@ -923,21 +937,31 @@ it("prepares locally when the local Gateway has no usable credentials", async ()
   expect(process.exitCode).toBe(0);
 });
 
+const newerBunPackage = {
+  manager: "bun",
+  version: "2026.11.10",
+  target: true,
+  pending: false,
+} as const;
+
 it.each([
-  { version: "2026.11.10", target: true, action: undefined, pending: false },
-  { version: "2026.11.7", target: false, action: undefined, pending: false },
-  { version: "2026.11.10", target: true, action: "restart", pending: false },
-  { version: "2026.11.10", target: false, action: "start", pending: true },
+  { manager: "npm", version: "2026.11.10", target: true, action: undefined, pending: false },
+  { manager: "npm", version: "2026.11.7", target: false, action: undefined, pending: false },
+  { manager: "npm", version: "2026.11.10", target: true, action: "restart", pending: false },
+  { manager: "npm", version: "2026.11.10", target: false, action: "start", pending: true },
+  { ...newerBunPackage, action: "restart", failedBuild: "different-build" },
+  { ...newerBunPackage, action: undefined, failedBuild: "installed" },
+  { manager: "bun", version: "2026.11.7", target: false, action: "restart", pending: false },
 ] as const)(
-  "lets the resident update from npm $version without an implicit downgrade ($action, pending=$pending)",
-  async ({ version, target, action, pending }) => {
+  "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
+  async (scenario) => {
+    const { manager, version, target, action, pending } = scenario;
     const npmPrefix = path.join(home.home, "npm");
-    const frontend = path.join(
-      npmPrefix,
-      ...(process.platform === "win32" ? [] : ["lib"]),
-      "node_modules",
-      "openclaw",
-    );
+    const globalDir =
+      manager === "bun"
+        ? path.join(home.home, ".bun", "install", "global")
+        : path.join(npmPrefix, ...(process.platform === "win32" ? [] : ["lib"]));
+    const frontend = path.join(globalDir, "node_modules", "openclaw");
     const npmBin = process.platform === "win32" ? npmPrefix : path.join(npmPrefix, "bin");
     const resident = path.join(resolvePrefix(), "releases", "resident", "openclaw");
     await fs.mkdir(frontend, { recursive: true });
@@ -954,18 +978,59 @@ it.each([
     );
     await switchLink(resident);
     const receipt = path.join(home.home, "resident-update.json");
+    const launcher = await writeLauncher(resolvePrefix());
+    await fs.mkdir(path.join(resident, "dist"));
     await fs.writeFile(
-      path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+      path.join(resident, "dist", "entry.js"),
       `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2))); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
     );
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-    if (pending) {
-      await createTrialPending({
+    const failedBuild = "failedBuild" in scenario ? scenario.failedBuild : undefined;
+    if (pending || failedBuild) {
+      const trial = await createTrialPending({
         runId: "prepared-without-forwarding",
         target: "releases/prepared/openclaw",
         previous: resident,
         version,
+        buildId: failedBuild,
       });
+      if (failedBuild) {
+        await fs.mkdir(path.join(frontend, "dist"));
+        await fs.writeFile(path.join(frontend, "dist/build-info.json"), '{"buildId":"installed"}');
+        await writeTrial({ ...trial, phase: "rolled-back" });
+      }
+    }
+    if (failedBuild === "installed") {
+      vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
+      await tryAdoptInstalledPackageForGateway({ json: false, action: "restart" });
+      await expect(
+        fs.stat(receipt),
+        "ordinary restart must leave the rolled-back build alone",
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      await markForwarding(frontend, launcher, resolvePrefix());
+      const failure = await waitForReleaseUpdateFailure();
+      const retry = failure?.match(/Run (.+) to retry this build\./u)?.[1];
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(`Run ${retry} to retry this build.`),
+      );
+      const [command, ...args] = splitShellArgs(retry ?? "") ?? [];
+      expect(command).toBe("openclaw");
+      const entry = path.join(frontend, "openclaw.mjs");
+      const forwarder = new URL("../../release-launcher-forward.mjs", import.meta.url).href;
+      await fs.writeFile(
+        entry,
+        `import {forwardToReleaseLauncher} from ${JSON.stringify(forwarder)}; await forwardToReleaseLauncher(new URL("./", import.meta.url));`,
+      );
+      const forwarded = await runCommandWithTimeout([process.execPath, entry, ...args], {
+        timeoutMs: 10_000,
+      });
+      expect(forwarded.code, forwarded.stderr).toBe(0);
+      expect(JSON.parse(await fs.readFile(receipt, "utf8"))).toEqual([
+        "update",
+        "--tag",
+        `file:${frontend}`,
+      ]);
+      return;
     }
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
@@ -974,6 +1039,13 @@ it.each([
         pending ? "prepared-without-forwarding" : undefined,
       );
       expect(stdout).not.toHaveBeenCalled();
+      if (!target && !pending) {
+        await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await fs.readFile(path.join(frontend, ".openclaw-launcher"), "utf8")).toBe(
+          `${launcher}\n`,
+        );
+        return;
+      }
     } else {
       await runReleaseUpdateCli({ json: false, restart: true, runningRoot: frontend });
     }

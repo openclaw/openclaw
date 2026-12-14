@@ -31,7 +31,6 @@ import type { SessionPlacementTurnParams } from "../../agents/session-placement-
 import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import type { SessionManager } from "../../agents/sessions/session-manager.js";
-import { clearsTurnScopedSystemUpdates } from "../../agents/transcript-policy.js";
 import type { TranscriptPolicy } from "../../agents/transcript-policy.types.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
@@ -79,7 +78,6 @@ export async function prepareWorkerTurnPrompt(params: {
   assertCurrent: () => void;
 }) {
   const { turn, agentId, model, transcriptPolicy } = params;
-  // Raw worker input must use the same timestamp for first delivery and replay.
   const userTurnMessage =
     turn.userTurnTranscriptRecorder?.message ??
     buildPersistedUserTurnMessage({ text: turn.transcriptPrompt ?? turn.prompt });
@@ -140,7 +138,7 @@ export async function prepareWorkerTurnPrompt(params: {
     bootstrap,
     remoteWorkspace: true,
     workerPlacement: true,
-    supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
+    readTurnInstructionReferenceSupport: () => transcriptPolicy.supportsTurnInstructionReferences,
     referencePaths: { docsPath: null, sourcePath: null },
     activeContextEngine: params.contextEngine,
     capabilityToolNames,
@@ -231,6 +229,7 @@ export async function prepareWorkerTurnPrompt(params: {
     runtimeModel: `${model.provider}/${model.id}`,
     systemPromptText,
     runAbortSignal: turn.abortSignal,
+    projectMemoryBudget: prompt.projectMemoryBudget,
     hasBaselineTools: () => projection.tools.length > 0,
     applyPromptBuildToolsAllow: (toolsAllow) => {
       const names = params.toolRuntime.applyPromptToolsAllow(toolsAllow);
@@ -249,8 +248,6 @@ export async function prepareWorkerTurnPrompt(params: {
       systemPromptText = value;
     },
   });
-  // Worker turns keep the session's pinned system prompt, like embedded turns. A change rides
-  // this turn's user message as model-only text, stored on that same user row.
   let commitSystemPrompt:
     | ((manager: SessionManager, write: <T>(run: () => Promise<T>) => Promise<T>) => Promise<void>)
     | undefined;
@@ -260,12 +257,10 @@ export async function prepareWorkerTurnPrompt(params: {
       model: model.id,
       api: model.api,
       baseUrl: model.baseUrl,
-      inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates === true,
       personalProfile: turn.sessionUserProfileId,
       harness: "openclaw",
       surface: params.surface.presentation.codeMode.enabled ? "code-mode" : "direct",
     });
-    // The model-context view keeps only checkpoint navigation; read the newest checkpoint whole.
     const entries = [...params.manager[sessionManagerReadTranscriptBranch]()];
     const index = entries.findLastIndex(
       (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
@@ -303,8 +298,6 @@ export async function prepareWorkerTurnPrompt(params: {
       assembly.effectivePrompt = `${assembly.effectivePrompt}\n\n${pinned.update.content}`;
     }
     systemPromptText = pinned.systemPrompt;
-    // The checkpoint follows the worker's committed rows; a failed turn writes none. Its
-    // restart flag marks a rebuild, so no separate retirement row is written first.
     commitSystemPrompt = async (manager, write) => {
       pinned.commit();
       await persistSessionSystemPrompt(state, (customType, data) =>
@@ -315,9 +308,6 @@ export async function prepareWorkerTurnPrompt(params: {
     };
   }
   const context = await prepareEmbeddedAttemptPromptContext({
-    appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,
-    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
-    clearsTurnScopedSystemUpdates: clearsTurnScopedSystemUpdates(transcriptPolicy, model.api),
     attempt,
     messages: params.history,
     prompt: assembly,
@@ -348,13 +338,10 @@ export async function prepareWorkerTurnPrompt(params: {
     systemPromptText,
     systemPromptReport: prompt.systemPromptReport,
     commitSystemPrompt,
-    // The worker's user row keeps the model-only text, so replay sends the same bytes.
     modelPromptProjection:
       context.promptForModel === context.promptForSession ? undefined : context.promptForModel,
     history,
     prompt: context.llmBoundaryPromptForPrecheck,
     runtimeContext: isRawModelRun ? undefined : context.runtimeContextFragments,
-    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
-    includeEmptySnapshots: transcriptPolicy.appendOnlyRuntimeContext === true,
   };
 }

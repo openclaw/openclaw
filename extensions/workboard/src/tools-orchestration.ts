@@ -32,7 +32,6 @@ const OptionalOperatorNoteField = Type.Optional(
   Type.String({ description: "Optional operator note." }),
 );
 
-// Schemas are module-owned; each factory call binds fresh execution and claim authority.
 const toolSchemas = {
   boards: strictObject({}),
   board_create: strictObject({

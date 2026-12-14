@@ -7,7 +7,6 @@ import { expandOsHomePrefix } from "./sessions/tools/path-utils.js";
 
 export type HostFileMutationPreparer = SessionSourceAssertion["prepareSessionSourceStorageEffect"];
 
-/** File effects retain database custody, independent of policy checked at tool entry. */
 export async function prepareHostFileMutation(
   prepare: HostFileMutationPreparer,
   signal?: AbortSignal,
@@ -28,7 +27,6 @@ export async function prepareHostFileMutation(
 async function openHostFileForUpdate(resolved: string) {
   try {
     const existing = await fs.stat(resolved);
-    // Rollback requires the original bytes; unreadable files must fail before mutation.
     return existing.isFile() ? await fs.open(resolved, "r+") : undefined;
   } catch (error) {
     return ignoreMissingPath(error);

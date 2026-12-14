@@ -1,24 +1,3 @@
-/**
- * Measure the Gateway runtime owner after a required core cleanup is retained.
- * Run serial A/B pairs (at least five each) and identical A/A controls, each in
- * a new --state-dir. Accept zero lost outcomes/failed extinction joins, bounded
- * by the existing 5s process budget; compare median/p95 host CPU and owner time.
- * Profile allocations separately: inspector sampling changes the timed workload.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/spawn-broker-shutdown-measure.ts \
- *   --state-dir /absolute/new-fixture --broker [--allocation]
- * --server-source loads a saved baseline server.ts at its original module URL;
- * all unchanged dependencies stay identical. --source-root selects another checkout.
- * --pre-exited-plugins measures normal closure with 46 real PluginInstances and
- * one already-exited native child. --host-source substitutes the baseline relay
- * host. Registrations are synthetic; this does not load 46 bundled integrations.
- *
- * This is process-owner attribution, not whole-Gateway or database scaling proof.
- * The fixture owns one real command, broker, relay and anchor. The core stub
- * returns the same retained-cleanup error as the received-connection deadline;
- * it does not boot agents or scan sessions/workspaces. Padding a 35GiB database
- * or 62k-file workspace would not exercise this owner. No Team data is used.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
@@ -51,7 +30,7 @@ assert(values["state-dir"], "Pass a new isolated --state-dir");
 assert(!process.versions.bun, "This probe uses Node module hooks; Bun uses native transport tests");
 assert(process.platform !== "win32", "The command fixture requires POSIX signals");
 const directory = path.resolve(values["state-dir"]);
-await mkdir(directory); // Refuse another run's state.
+await mkdir(directory);
 const home = path.join(directory, "home");
 await mkdir(home);
 process.env.OPENCLAW_HOME = home;
@@ -143,7 +122,6 @@ if (values["pre-exited-plugins"]) {
   );
   const { runGatewayCloseSteps }: typeof import("../../src/gateway/server-shutdown.js") =
     await import(moduleUrl("src/gateway/server-shutdown.ts"));
-  // Exclude source-loader compilation of the cold cleanup graph from owner timing.
   await import(moduleUrl("src/plugins/host-hook-cleanup.ts"));
   const registry = createEmptyPluginRegistry();
   for (let index = 0; index < 46; index++) {
@@ -198,7 +176,6 @@ if (values["pre-exited-plugins"]) {
       onError: (message: string) => messages.push(message),
     });
 }
-// Source-loader compiler children cannot share the anchor's exclusive native wait.
 const nativeDirectory = path.join(directory, "native");
 await mkdir(nativeDirectory);
 const nativeEntry = path.join(nativeDirectory, "service-child-group-anchor.mjs");
@@ -337,13 +314,10 @@ const hooks = registerHooks({
     return nextLoad(url, context);
   },
 });
-// Select only the Gateway's transport branch; the core restores the actual OS
-// before constructing real service-child owners. Linux needs no override.
 if (values.broker) {
   Object.defineProperty(process, "platform", { ...actualPlatform, value: "linux" });
 }
 const { startGatewayServer } = await import(serverUrl);
-// The core fixture has no shared-state users; no operator lease is acquired.
 const server = await startGatewayServer(0, { gatewayStateOwner: { assertDatabaseAccess() {} } });
 assert(run && result && extinction, "Core did not start the owned command");
 assert(!values["host-source"] || hostSourceLoaded, "Baseline relay host was not loaded");
@@ -364,8 +338,6 @@ const cpu = process.cpuUsage();
 const threadCpu = process.threadCpuUsage?.();
 const start = performance.now();
 const deadline = start + 5_000;
-// A retained production owner can keep handles alive after its deadline. The
-// isolated harness reports that failure and bounds its own process lifetime.
 const hardStop = setTimeout(() => {
   console.error(
     JSON.stringify({ failure: "measurement process retained native resources after deadline" }),
@@ -378,7 +350,6 @@ const observed = await runWithProcessCleanupBudget(
   async () => {
     const close = await observe(beforeDeadline(server.close({ exitAfterClose: true }), deadline));
     const closeMs = performance.now() - start;
-    // The CLI performs this fallback only after server.close returns or rejects.
     const supervisorClose = await observe(beforeDeadline(shutdownProcessSupervisor(), deadline));
     const outcomes = await observe(beforeDeadline(Promise.all([result, extinction]), deadline));
     return { close, closeMs, supervisorClose, outcomes };
@@ -423,8 +394,6 @@ console.log(
     messages,
   }),
 );
-// Baseline failures are reported above. Only a healthy retained-close fixture
-// with a delivered final marker and confirmed extinction receives success.
 const [outcome, extinct] = observed.outcomes.status === "fulfilled" ? observed.outcomes.value : [];
 process.exitCode =
   (values["pre-exited-plugins"]

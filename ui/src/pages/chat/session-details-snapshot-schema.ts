@@ -13,7 +13,6 @@ const subagentStatus = json.enumeration([
 export const detailsSnapshotSchema = json.optional(
   json.object({
     locale: json.text,
-    // The roster and transcript omit unprompted invitees; retain the settled display result.
     selfOnlyPeople: json.optionalTrue,
     docking: json.optional(json.object({ layout: json.text, wide: json.boolean })),
     session: json.optional(

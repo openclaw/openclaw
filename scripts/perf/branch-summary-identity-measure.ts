@@ -1,15 +1,3 @@
-/**
- * Uncached branch-snapshot owner CPU and allocation over synthetic Team-shaped storage.
- * Seed once with team-shape-fixture.ts --state-dir .local/branch-fixture --sessions 10000
- * --runs 0 --cron 0 --approvals 0 --projects 0 --transcript-mib 1.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/branch-summary-identity-measure.ts
- *   --root .local/branch-fixture --iterations 3000
- * Add --owner /absolute/base-worker.ts to substitute a saved branch worker source through
- * the current import graph. Alternate base/candidate order. Add --allocations in separate
- * processes; sampled allocations include collected objects and exclude fixture/warmup.
- * Uses one admitted read-only handle; no branch-summary cache or Gateway transport.
- * Compare identical checksums and lower CPU/allocation, with host load reported per arm.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

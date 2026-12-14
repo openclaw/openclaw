@@ -228,8 +228,6 @@ describe("session placement draft advancement", () => {
           }
           return { runId: "run-stale", status: "started" };
         });
-      // Both fences stay current through the helper's five safety checks. One
-      // independent fact changes before the caller classifies accepted delivery.
       let lifecycleChecks = 0;
       let ownershipChecks = 0;
       const clearRecovery = vi.fn(() =>
@@ -347,20 +345,22 @@ describe("session placement draft advancement", () => {
     expect(request).not.toHaveBeenCalledWith("sessions.delete", expect.anything());
   });
 
-  it("clears recovery when its draft session no longer exists", async () => {
+  it("keeps the unsent prompt recoverable when its draft session no longer exists", async () => {
     const recovery = recoveryRecord("agent:cloud:missing", "missing task");
     storeRecovery(recovery);
     const request = vi.fn().mockResolvedValueOnce({ session: null });
-    const clearRecovery = vi.fn();
-
-    await expect(
-      advanceSessionPlacementDraft(request, recovery, {
-        mode: "recover",
-        clearRecovery,
-      }),
-    ).resolves.toEqual({ status: "cancelled" });
+    await expectPaused(
+      request,
+      recovery,
+      { reason: "not-sent", error: "placement draft session no longer exists" },
+      { mode: "recover" },
+    );
     expect(request).toHaveBeenCalledTimes(1);
-    expect(clearRecovery).toHaveBeenCalledOnce();
+    expect(readRecovery(recovery.sessionKey)).toMatchObject({
+      phase: "paused",
+      message: "missing task",
+      messageId: "message-missing",
+    });
   });
 
   it("keeps a terminal recovery session visible before first-turn sending", async () => {

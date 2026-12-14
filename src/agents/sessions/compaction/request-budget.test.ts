@@ -51,7 +51,6 @@ describe("createCompactionRequestBudget", () => {
         pendingUserIdempotencyKey: "pending-user",
       });
 
-      // The 48-character tool JSON, including 11 delimiters, adds 21 tokens beside the 12-token boundary.
       expect(budget).toEqual({
         contextWindow: 4_096,
         reserveTokens: 512,

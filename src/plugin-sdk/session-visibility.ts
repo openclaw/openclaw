@@ -25,18 +25,14 @@ import {
 
 type GatewayCaller = typeof defaultCallGateway;
 
-/** Configured visibility mode for session tools and session-related commands. */
 export type SessionToolsVisibility = SessionVisibilityDecisionMode;
 
-/** Agent-to-agent access policy compiled from `tools.agentToAgent` config. */
 export type AgentToAgentPolicy = SessionVisibilityDecisionPolicy & {
   matchesAllow: (agentId: string) => boolean;
 };
 
-/** Session operation to authorize; send-only grants never apply to read/status actions. */
 export type SessionAccessAction = SessionVisibilityDecisionAction;
 
-/** Result of checking whether one session operation may target a session. */
 export type SessionAccessResult =
   | { allowed: true; expectedSessionId?: string }
   | { allowed: false; error: string; status: "forbidden" };
@@ -81,8 +77,6 @@ function registerScopedSessionAccessProvider(
 function resolveScopedSessionAccess(
   request: ScopedSessionAccessRequest,
 ): ScopedSessionAccessGrant | undefined {
-  // Incognito transcripts must never be re-persisted through another session,
-  // including host-scoped access paths that bypass normal visibility policy.
   if (resolveIncognitoSessionAccessDecision(request.targetSessionKey)) {
     return undefined;
   }
@@ -93,9 +87,7 @@ function resolveScopedSessionAccess(
       if (expectedSessionId) {
         return { expectedSessionId };
       }
-    } catch {
-      // Access providers fail closed; normal visibility evaluation still runs.
-    }
+    } catch {}
   }
   return undefined;
 }
@@ -106,7 +98,6 @@ async function resolveScopedSessionAccessAsync(
   if (resolveIncognitoSessionAccessDecision(request.targetSessionKey)) {
     return undefined;
   }
-  // A replacement registration cannot authorize work admitted by its predecessor.
   const registrations = [...scopedSessionAccessProviders.values()];
   for (const registration of registrations) {
     const { provider, resolveAsync } = registration;
@@ -119,17 +110,13 @@ async function resolveScopedSessionAccessAsync(
       if (expectedSessionId && scopedSessionAccessProviders.get(provider) === registration) {
         return { expectedSessionId };
       }
-    } catch {
-      // Do not retry a declined async decision through its synchronous companion.
-    }
+    } catch {}
   }
   return undefined;
 }
 
-/** Minimal session row metadata needed to evaluate ownership and cross-agent access. */
 export type SessionVisibilityRow = SessionVisibilityDecisionRow;
 
-/** Resolve configured session-tool visibility, defaulting invalid or missing values to all. */
 export function resolveSessionToolsVisibility(cfg: OpenClawConfig): SessionToolsVisibility {
   const value = normalizeLowercaseStringOrEmpty(cfg.tools?.sessions?.visibility);
   if (value === "self" || value === "tree" || value === "agent" || value === "all") {
@@ -138,7 +125,6 @@ export function resolveSessionToolsVisibility(cfg: OpenClawConfig): SessionTools
   return "all";
 }
 
-/** Resolve visibility after applying sandbox clamps for spawned-session-only agents. */
 export function resolveEffectiveSessionToolsVisibility(params: {
   cfg: OpenClawConfig;
   sandboxed: boolean;
@@ -150,7 +136,6 @@ export function resolveEffectiveSessionToolsVisibility(params: {
   return resolveSandboxSessionToolsVisibility(params.cfg) === "spawned" ? "tree" : visibility;
 }
 
-/** Resolve sandbox-specific session visibility clamp for agent defaults. */
 export function resolveSandboxSessionToolsVisibility(cfg: OpenClawConfig): "spawned" | "all" {
   return cfg.agents?.defaults?.sandbox?.sessionToolsVisibility ?? "spawned";
 }
@@ -206,14 +191,12 @@ function compileAgentAllowMatcher(patterns: string[]): (agentId: string) => bool
   };
 }
 
-/** Compile participation and independent outbound-send rules; reads never use send grants. */
 export function createAgentToAgentPolicy(
   cfg: OpenClawConfig,
   options?: { sandboxed?: boolean },
 ): AgentToAgentPolicy {
   const enabled = cfg.tools?.agentToAgent?.enabled !== false;
   const allow = cfg.tools?.agentToAgent?.allow;
-  // The shipped global empty list is unrestricted; explicit per-agent [] instead denies sends.
   const matchesAllow = allow?.length ? compileAgentAllowMatcher(allow) : () => true;
   return {
     enabled,
@@ -224,7 +207,6 @@ export function createAgentToAgentPolicy(
       if (options?.sandboxed && resolveSandboxSessionToolsVisibility(cfg) === "spawned") {
         return undefined;
       }
-      // Reads never traverse the fleet; sends compile only the requester's destinations.
       const send = listAgentEntries(cfg).find(
         (entry) => normalizeLowercaseStringOrEmpty(entry.id) === requester,
       )?.tools?.agentToAgent?.send;
@@ -300,8 +282,6 @@ function createSessionVisibilityCheckerWithResult(
         agentId,
         spawnedBy: params.requesterSessionKey,
       });
-      // Preserve denials that ownership cannot change; only ownership-dependent
-      // denials should be replaced by lookup-failure guidance.
       const lookupFailed =
         spawnedKeys !== null &&
         !spawnedKeys.ok &&
@@ -342,7 +322,6 @@ function createSessionVisibilityCheckerWithResult(
   return { check, checkVisibility };
 }
 
-/** Create a direct session-key visibility checker for one requester/action pair. */
 function createSessionVisibilityCheckerImpl(
   params: SessionVisibilityCheckerParams & { spawnedKeys: Set<string> | null },
 ): { check: (targetSessionKey: string) => SessionAccessResult } {
@@ -353,14 +332,12 @@ function createSessionVisibilityCheckerImpl(
   return { check };
 }
 
-/** Direct-key visibility checker plus registration for narrow host-owned grants. */
 export const createSessionVisibilityChecker = Object.assign(createSessionVisibilityCheckerImpl, {
   registerScopedAccessProvider: registerScopedSessionAccessProvider,
   resolveScopedAccess: resolveScopedSessionAccess,
   resolveScopedAccessAsync: resolveScopedSessionAccessAsync,
 });
 
-/** Create a row-aware visibility checker that can use owner/spawn metadata. */
 export function createSessionVisibilityRowChecker(params: SessionVisibilityCheckerParams): {
   check: (row: SessionVisibilityRow) => SessionAccessResult;
 } {
@@ -370,7 +347,6 @@ export function createSessionVisibilityRowChecker(params: SessionVisibilityCheck
   };
 }
 
-/** Create a visibility guard, loading spawned-session ownership when direct keys need it. */
 export async function createSessionVisibilityGuard(
   params: SessionVisibilityCheckerParams & { callGateway?: GatewayCaller },
 ): Promise<{
@@ -383,8 +359,6 @@ export async function createSessionVisibilityGuard(
     },
   ) => Promise<SessionAccessResult>;
 }> {
-  // Listing already has row ownership metadata; direct key actions still need
-  // this lookup until every caller can pass a normalized session row.
   const spawnedKeys =
     params.action !== "list" && (params.visibility === "tree" || params.visibility === "all")
       ? await listSpawnedSessionKeysWithResult({

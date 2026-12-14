@@ -81,7 +81,6 @@ export function completedSdkResponse(responseId: string, extra: Record<string, u
 }
 
 type ReplayIdentity = { sessionId: string };
-/** A prior assistant turn, optionally carrying encrypted reasoning, followed by a new user turn. */
 export function createPriorTurnContext(
   model: Model,
   identity: ReplayIdentity,

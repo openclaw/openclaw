@@ -291,6 +291,12 @@ class GatewaySessionCustomHeadersTest {
     }
 
   @Test
+  fun sourceFaviconsUseSeparateGatewayCredentialsWhenTheAcceptedHelloAdvertisesThem() =
+    runBlocking {
+      assertSourceFavicons(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = false, dualAuth = true)
+    }
+
+  @Test
   fun sourceFaviconsRecoverAfterTransientHttpFailureWithoutReconnecting() {
     runBlocking {
       assertSourceFavicons(contextPath = "/socket", basePath = "/ui", recoverFailedFavicon = true)
@@ -303,6 +309,7 @@ class GatewaySessionCustomHeadersTest {
     proxyAcceptsRead: Boolean? = null,
     expectedBasePath: String = basePath.ifEmpty { contextPath },
     recoverFailedFavicon: Boolean = false,
+    dualAuth: Boolean = false,
   ) = coroutineScope {
     val connected = CompletableDeferred<Unit>()
     val slowStarted = CompletableDeferred<Unit>()
@@ -312,7 +319,14 @@ class GatewaySessionCustomHeadersTest {
     val imageBytes = byteArrayOf(1, 2, 3, 4)
     val tls = if (proxyAcceptsRead != null) gatewayTlsTestFixture() else null
     val proxyAuthorization = "Basic c3ludGhldGljOnByb3h5"
-    val expectedAuthorization = if (proxyAcceptsRead == true) listOf(proxyAuthorization) else listOfNotNull(proxyAuthorization.takeIf { tls != null }) + listOf("Bearer issued-device-token", "Bearer shared-token")
+    val expectedAuthorization =
+      if (dualAuth) {
+        listOf(proxyAuthorization, proxyAuthorization)
+      } else if (proxyAcceptsRead == true) {
+        listOf(proxyAuthorization)
+      } else {
+        listOfNotNull(proxyAuthorization.takeIf { tls != null }) + listOf("Bearer issued-device-token", "Bearer shared-token")
+      }
     val trap = MockWebServer().apply { start() }
     val server =
       MockWebServer().apply {
@@ -338,7 +352,8 @@ class GatewaySessionCustomHeadersTest {
                       val frame = Json.parseToJsonElement(text).jsonObject
                       if (frame["method"]?.jsonPrimitive?.content == "connect") {
                         val id = frame.getValue("id").jsonPrimitive.content
-                        webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{"auth":{"deviceToken":"issued-device-token","role":"operator","scopes":["operator.read"]}}}""")
+                        val features = if (dualAuth) """"features":{"capabilities":["gateway-http-authorization-v1"]},""" else ""
+                        webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{$features"auth":{"deviceToken":"issued-device-token","role":"operator","scopes":["operator.read"]}}}""")
                       }
                     }
                   },
@@ -347,8 +362,9 @@ class GatewaySessionCustomHeadersTest {
               iconRequests.add(request)
               if (request.path?.startsWith("$expectedBasePath/__openclaw__/link-favicon/") != true) return MockResponse().setResponseCode(404)
               val authorization = request.getHeader("Authorization")
+              if (dualAuth && (authorization != proxyAuthorization || request.getHeader("X-OpenClaw-Gateway-Authorization") != "Bearer shared-token")) return MockResponse().setResponseCode(401)
               if (proxyAcceptsRead == true && authorization != proxyAuthorization) return MockResponse().setResponseCode(401)
-              if (proxyAcceptsRead != true && authorization != "Bearer shared-token") return MockResponse().setResponseCode(401)
+              if (!dualAuth && proxyAcceptsRead != true && authorization != "Bearer shared-token") return MockResponse().setResponseCode(401)
               if (request.path?.endsWith("recover.example") == true && failFirstRecoveryRequest.getAndSet(false)) {
                 return MockResponse().setResponseCode(503)
               }
@@ -421,6 +437,7 @@ class GatewaySessionCustomHeadersTest {
       assertTrue(iconRequests.isEmpty())
       assertArrayEquals(imageBytes, load("example.com")?.bytes)
       assertEquals(expectedAuthorization, iconRequests.map { it.getHeader("Authorization") })
+      if (dualAuth) assertEquals(listOf("Bearer issued-device-token", "Bearer shared-token"), iconRequests.map { it.getHeader("X-OpenClaw-Gateway-Authorization") })
       assertTrue(iconRequests.all { it.path == "$expectedBasePath/__openclaw__/link-favicon/example.com" })
       if (tls != null) assertTrue(iconRequests.all { it.getHeader("X-Proxy-Route") == "source-proof" })
       assertArrayEquals(imageBytes, load("example.com")?.bytes)

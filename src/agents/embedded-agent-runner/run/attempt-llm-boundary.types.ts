@@ -17,13 +17,9 @@ export type CurrentUserTimestampMatch = {
 export type LlmBoundaryOptions = {
   supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
-  appendOnlyRuntimeContext?: boolean;
-  inHistorySystemUpdates?: boolean;
   timezone?: string;
   includeTimestamp?: boolean;
   projectPersistedSenderContext?: boolean;
   userTranscriptContexts?: readonly UserTranscriptContext[];
-  currentUserIdempotencyKey?: string;
   currentUserTimestampOverride?: CurrentUserTimestampMatch;
-  onRuntimeContextCarrierRemoved?: (removed: AgentMessage[]) => void;
 };

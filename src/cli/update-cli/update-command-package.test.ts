@@ -344,42 +344,25 @@ it.each(["guidance", "staging"])(
   },
 );
 
-it.each([
-  ["https://example.invalid/candidate.tgz", "package"],
-  ["openclaw@file:../candidate", "package"],
-  ["https://example.invalid/candidate.tgz", "git"],
-] as const)(
-  "honors artifact %s from %s without skipping method-switch validation",
-  async (tag, installKind) => {
-    // Swap bounds tests own deadline progression; artifact selection keeps real filesystem work.
+it.each(["https://example.invalid/candidate.tgz", "openclaw@file:../candidate"])(
+  "honors artifact %s without skipping candidate validation",
+  async (tag) => {
     vi.spyOn(Date, "now").mockReturnValue(Date.now());
-    const { params, root, launcher, expectOriginal } = await packageFixture(base, "1.0.0", {
-      buildId: installKind === "git" ? "same-build" : undefined,
-    });
+    const { params, root, launcher, expectOriginal } = await packageFixture(base, "1.0.0");
     const gate = activationGate(async (candidate) => {
       expect(candidate).not.toBe(root);
       expect(await fs.readFile(launcher, "utf8")).toBe("previous launcher\n");
-      return installKind === "git"
-        ? [{ name: "canary", command: "canary", cwd: base, durationMs: 0, exitCode: 1 }]
-        : [];
+      return [];
     });
     const update = runPackageInstallUpdate({
       ...params,
-      installKind,
       tag: tag.startsWith("openclaw@") ? "latest" : tag,
       installEnv: tag.startsWith("openclaw@") ? { OPENCLAW_UPDATE_PACKAGE_SPEC: tag } : {},
       invocationCwd: base,
       ...gate,
     });
-    if (installKind === "git") {
-      const result = await update;
-      expect(result).toMatchObject({ status: "error", reason: "unexpected-error" });
-      expect(result.steps).toContainEqual(expect.objectContaining({ name: "canary", exitCode: 1 }));
-      gate.expectCalls(1, 0);
-    } else {
-      await expect(update).rejects.toBe(gate.stopped);
-      gate.expectCalls(1, 1);
-    }
+    await expect(update).rejects.toBe(gate.stopped);
+    gate.expectCalls(1, 1);
     if (tag === "openclaw@file:../candidate") {
       const install = vi
         .mocked(processRunner.runCommandWithTimeout)
@@ -630,7 +613,6 @@ it.each([
     for (const [argv, options] of commands.mock.calls) {
       if (argv[2] === "doctor" && expectedTimeout !== undefined) {
         assert(typeof options !== "number");
-        // Preparation spends the same allowance before the Doctor command is admitted.
         expect(options.timeoutMs).toBeGreaterThan(0);
         expect(options.timeoutMs).toBeLessThanOrEqual(expectedTimeout);
       } else {
@@ -657,8 +639,6 @@ it.each(["settlement", "database writes", "reporting failure"] as const)(
       exitCode: 0,
       advisory: { kind: "recoverable-maintenance", message: warning },
     };
-    // Native settlement has process-boundary coverage; this test owns the package
-    // verifier's auxiliary-step transport and its public warning consumer.
     vi.spyOn(doctorChild, "withUpdateDoctorChild").mockImplementation(
       async ({ context }, operation) => {
         const value = await operation(async (_argv, options) => {

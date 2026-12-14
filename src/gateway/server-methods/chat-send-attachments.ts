@@ -25,7 +25,6 @@ import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { roundedChatSendTimingMs } from "./chat-server-timing.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Validate and durably offload attachments before input custody and ACK. */
 export async function prepareChatSendAttachments(params: {
   client?: GatewayRequestHandlerOptions["client"];
   request: NormalizedChatSendRequest;
@@ -63,18 +62,14 @@ export async function prepareChatSendAttachments(params: {
     explicitOriginTargetsPlugin = explicitOriginTargets.plugin;
     const recoveredInput = readQueuedChatInputAdmission(clientRunId);
     if (recoveredInput) {
-      // Accepted media retains its managed sources; the normal prompt owner hydrates them.
       mediaPathOffloads = readPersistedMediaFacts(recoveredInput.target.message) ?? [];
     }
 
     if (normalizedAttachments.length > 0) {
-      // Refuse before parsing or persistence; device folders cannot receive staged files.
-      if (
+      const deviceFolder = Boolean(
         (admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry)
-          ?.deviceFolder
-      ) {
-        throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
-      }
+          ?.deviceFolder,
+      );
       const prepareAttachmentsStartedAtMs = performance.now();
       await measureDiagnosticsTimelineSpan(
         "gateway.chat_send.prepare_attachments",
@@ -103,11 +98,12 @@ export async function prepareChatSendAttachments(params: {
             log: context.logGateway,
             supportsImages: imageSupport.value ?? resolveSupportsImages,
             acceptNonImage: true,
+            ...(deviceFolder
+              ? { imagesForModelOnly: { refusal: DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } }
+              : {}),
             signal: activeRunAbort.controller.signal,
             assertCurrent: assertInputCurrent,
           });
-          // The parser owns MIME classification. An unresolved capability means no image was seen,
-          // so post-processing must not trigger catalog discovery for a non-image attachment.
           const parsedSupportsImages = imageSupport.value !== false;
           parsedMessage = parsedSupportsImages
             ? parsed.message
@@ -123,10 +119,8 @@ export async function prepareChatSendAttachments(params: {
           }
           parsedImages = parsed.images;
           imageOrder = parsed.imageOrder;
-          // The accepted input keeps durable originals. The turn's media preparation
-          // owns the final workspace, cancellation, and visible staging failures.
           mediaPathOffloads = offloadedRefs
-            .filter((ref) => !parsedSupportsImages || !ref.mimeType.startsWith("image/"))
+            .filter((ref) => !ref.mimeType.startsWith("image/"))
             .map((ref) => ({
               path: ref.path,
               url: ref.mediaRef,
@@ -144,7 +138,6 @@ export async function prepareChatSendAttachments(params: {
         },
       );
       assertInputCurrent();
-      // Offloaded media still needs awaited cleanup when preparation was cancelled.
       activeRunAbort.controller.signal.throwIfAborted();
       prepareAttachmentsMs = roundedChatSendTimingMs(
         performance.now() - prepareAttachmentsStartedAtMs,
@@ -155,8 +148,6 @@ export async function prepareChatSendAttachments(params: {
       activeRunAbort.controller.signal.aborted &&
       (context.chatRunState.hasAbortMarker(clientRunId) ||
         Object.is(err, activeRunAbort.controller.signal.reason));
-    // Retire failed-run cancellation before cleanup yields, but retain work
-    // admission until deletion finishes so a late abort cannot replace the error.
     if (!aborted) {
       activeRunAbort.cleanup();
     }
@@ -199,13 +190,11 @@ export type PreparedChatSendAttachments = Extract<
   { ok: true }
 >["value"];
 
-/** Preparation owns cleanup until a transcript or pending input takes custody of its media. */
 export function bindChatSendPreparedMediaCustody(params: {
   admission: Pick<AdmittedChatSend, "setDiscardAbandonedPreparedMedia">;
   attachments: Pick<PreparedChatSendAttachments, "offloadedRefs">;
 }): (recorder: UserTurnTranscriptRecorder) => void {
   let recorder: UserTurnTranscriptRecorder | undefined;
-  // Dispatch owns persistence after the ACK disarms this cleanup.
   params.admission.setDiscardAbandonedPreparedMedia(() => {
     if (!recorder || !retainsUserTurnTranscriptMedia(recorder)) {
       void discardPreparedInboundMedia(params.attachments.offloadedRefs);

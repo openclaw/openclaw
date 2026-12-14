@@ -68,7 +68,6 @@ export function isDirectAnthropicModel(
   );
 }
 
-// Proxies reject this first-party beta; callers additionally exclude OAuth requests.
 export function supportsAnthropicServerSideFallback(model: Model<"anthropic-messages">): boolean {
   return (
     (usesClaudeFable5MessagesContract(model) ||
@@ -83,7 +82,6 @@ export function isAnthropicServerToolClearingEnabled(
   apiKey?: string,
 ): boolean {
   const resolvedApiKey = apiKey && getAiTransportHost().resolveSecretSentinel(apiKey);
-  // Only a prepared direct API-key request can take ownership away from client pruning.
   return (
     Boolean(resolvedApiKey?.trim()) &&
     !isAnthropicOAuthApiKey(resolvedApiKey) &&
@@ -109,7 +107,6 @@ function isLongTtlEligibleEndpoint(baseUrl: string | undefined): boolean {
   );
 }
 
-/** Resolve Anthropic cache-control marker retention for a request endpoint. */
 export function resolveAnthropicEphemeralCacheControl(
   baseUrl: string | undefined,
   cacheRetention: AnthropicPayloadPolicyInput["cacheRetention"],
@@ -118,8 +115,6 @@ export function resolveAnthropicEphemeralCacheControl(
   if (retention === "none") {
     return undefined;
   }
-  // Trust explicit long-retention opt-ins for Anthropic-compatible custom providers.
-  // Keep hostname gating for implicit/env-driven long retention so defaults stay conservative.
   const ttl =
     retention === "long" && (cacheRetention === "long" || isLongTtlEligibleEndpoint(baseUrl))
       ? "1h"
@@ -144,11 +139,8 @@ export function resolveAnthropicCacheOptions(
   };
 }
 
-// Session revisions own these projections; the four cache policies cannot evict each other.
 const normalizedSystemBlocks = new WeakMap<PreparedSystemPrompt, Map<string, TextBlockParam[]>>();
 
-// Dynamic system text that precedes the Runtime facts. Sessions of one agent usually send it
-// byte-identical, but only a session's opening request can spare a checkpoint for it.
 const sessionSharedSystemBlocks = new WeakSet<object>();
 
 export function buildAnthropicSystemBlocks(
@@ -178,7 +170,6 @@ export function buildAnthropicSystemBlocks(
     }
   }
   if (revision) {
-    // Payload hooks and OAuth identity blocks remain request-local and editable.
     blocks = blocks.map((block) => {
       const editable = {
         ...block,
@@ -191,7 +182,6 @@ export function buildAnthropicSystemBlocks(
     });
   }
   if (isOAuthToken) {
-    // The stable application prompt covers the OAuth preamble too; keep slots for history.
     const identityCacheControl = blocks.some((block) => block.cache_control)
       ? undefined
       : cacheControl;
@@ -210,7 +200,6 @@ export function buildAnthropicSystemBlocks(
   return blocks.length > 0 ? blocks : undefined;
 }
 
-/** Allocate tool and history checkpoints around the prepared stable system blocks. */
 export function applyAnthropicRequestCacheControl(
   payload: { system?: unknown; tools?: unknown; messages?: unknown },
   cacheControl: AnthropicEphemeralCacheControl | undefined,
@@ -230,9 +219,6 @@ export function applyAnthropicRequestCacheControl(
   let usedMarkers =
     countAnthropicCacheControlMarkers(payload.system) +
     countAnthropicCacheControlMarkers(payload.tools);
-  // A new session otherwise rewrites the whole dynamic suffix because the Runtime facts that
-  // end it name the session. Its opening request has no history to protect, so one of the two
-  // history checkpoints lets the next session read that suffix instead. Later requests keep both.
   const opensSession =
     Array.isArray(messages) &&
     !messages.some((message) => isRecord(message) && message.role === "assistant");
@@ -281,7 +267,6 @@ export function applyAnthropicRequestCacheControl(
         blockRecord.type === "image" ||
         blockRecord.type === "tool_result"
       ) {
-        // Keep a prior write reachable beyond the 20-block lookback, before transient context.
         if (Object.isFrozen(record) || Object.isFrozen(blocks) || Object.isFrozen(blockRecord)) {
           const markedBlocks = blocks.slice();
           markedBlocks[j] = { ...blockRecord, cache_control: cacheControl };
@@ -323,12 +308,9 @@ function normalizeAnthropicSystemBlocks(
       record.text = stripSystemPromptCacheBoundary(blockText);
       continue;
     }
-    // This transport relocates nothing, so the relocatable marker must not
-    // survive into the payload; the cache boundary stays for the breakpoint.
     record.text = stripSystemPromptRelocatableBoundary(blockText);
     const split = splitSystemPromptCacheBoundaryForWire(blockText);
     if (!split) {
-      // An already split prompt keeps its shared block for the opening-request checkpoint.
       if (record.cache_control === undefined && !sessionSharedSystemBlocks.has(record)) {
         record.cache_control = cacheControl;
       }
@@ -453,7 +435,6 @@ function resolveToolClearingExclusions(
       candidates.add(tool.name);
     }
   }
-  // Pruning filters apply to history too: removing a tool must not make its results clearable.
   for (const message of Array.isArray(payload.messages) ? payload.messages : []) {
     if (!isRecord(message) || !Array.isArray(message.content)) {
       continue;
@@ -512,7 +493,6 @@ export function applyAnthropicContextManagementToRequest(
     payload,
     resolveAnthropicPayloadPolicy({
       ...model,
-      // This adapter owns the wire API; simple-dispatch aliases remain on the replay identity.
       api: "anthropic-messages",
       cacheTtlPruning: options?.cacheTtlPruning,
     }),
@@ -533,18 +513,8 @@ export function resolveAnthropicRequestBetaHeader(
       .map((beta) => beta.trim())
       .filter(Boolean),
   );
-  // Payload-required betas must survive model and per-request header overrides.
   if (payload.fallbacks === ANTHROPIC_SERVER_SIDE_FALLBACKS) {
     betas.add(ANTHROPIC_SERVER_SIDE_FALLBACK_BETA);
-  }
-  if (
-    Array.isArray(payload.messages) &&
-    payload.messages.some(
-      (message) =>
-        isRecord(message) && message.role === "system" && message.clear_at === "next_user_message",
-    )
-  ) {
-    betas.add("mid-conversation-system-clear-at-2026-08-21");
   }
   for (const edit of Array.isArray(edits) ? edits : []) {
     if (!isRecord(edit)) {

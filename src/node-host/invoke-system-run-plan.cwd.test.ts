@@ -1,4 +1,3 @@
-/** Tests system.run approval-plan cwd handling for whitespace-bearing node-host paths. */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";

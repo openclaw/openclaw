@@ -4,10 +4,11 @@ import path from "node:path";
 import { openRootFile } from "../infra/boundary-file-read.js";
 import { isHardlinkFallbackError } from "../infra/directory-durability.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { FsSafeError, root as fsRoot } from "../infra/fs-safe.js";
+import { FsSafeError, openLocalFileSafely, root as fsRoot } from "../infra/fs-safe.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { encodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { ensureStagedInputDirectory } from "../media/staged-inputs.js";
 import { resolveUserPath } from "../utils.js";
 import { toRelativeSandboxPath, toRelativeWorkspacePath } from "./path-policy.js";
 import { assertSandboxStateOwnerPathCurrent } from "./sandbox/state-owner-path.js";
@@ -16,8 +17,8 @@ import {
   GENERATED_WORKSPACE_BOOTSTRAP_FILENAMES,
 } from "./workspace-bootstrap-policy.js";
 import {
-  MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
   readWorkspaceBootstrapFile,
+  workspaceBootstrapFileMaxBytes,
 } from "./workspace-bootstrap-read.js";
 import { readLocalWorkspaceFileWithGuards } from "./workspace-file-read.js";
 import type {
@@ -55,7 +56,6 @@ async function removeLegacyState(
         continue;
       }
     } catch (error) {
-      // The workspace or state root may already have been removed by reset.
       if (!hasErrnoCode(error, "ENOENT")) {
         result.warnings.push({ sourcePath, action: "inspect", error: String(error) });
       }
@@ -113,6 +113,7 @@ async function removeLegacyState(
 export async function executeWorkspaceFilesystemOperation(
   command: WorkspaceFilesystemCommand,
   grant: () => void,
+  signal?: AbortSignal,
 ): Promise<WorkspaceFilesystemReply> {
   try {
     const { operation, filesystem } = command;
@@ -125,7 +126,6 @@ export async function executeWorkspaceFilesystemOperation(
     if (!original) {
       throw new Error("Workspace filesystem effect has no original target");
     }
-    // Physical work can block; live logical custody is granted only afterward.
     const assertCurrent = () => {
       for (const evidence of filesystem) {
         assertWorkspaceFilesystemEvidence(evidence);
@@ -143,7 +143,6 @@ export async function executeWorkspaceFilesystemOperation(
         return false;
       }
       const root = await fsRoot(dir);
-      // Structured clone transports Buffer as Uint8Array; fs-safe create accepts Buffer.
       const bytes = typeof content === "string" ? content : Buffer.from(content);
       try {
         if (seed) {
@@ -262,6 +261,33 @@ export async function executeWorkspaceFilesystemOperation(
         await root.remove(operation.name, { force: true, assertBeforeMutation: assertCurrent });
         break;
       }
+      case "stage-input": {
+        const { sourcePath, destination, prepareDirectory, maxBytes } = operation;
+        let size: number;
+        {
+          await using source = await openLocalFileSafely({ filePath: sourcePath });
+          size = source.stat.size;
+          if (size > maxBytes) {
+            throw new FsSafeError(
+              "too-large",
+              `file exceeds limit of ${maxBytes} bytes (got ${size})`,
+            );
+          }
+        }
+        const root = await fsRoot(dir, { assertBeforeMutation: assertCurrent });
+        if (prepareDirectory) {
+          await ensureStagedInputDirectory(root, prepareDirectory, signal);
+        }
+        await root.copyIn(destination, sourcePath, {
+          clone: size >= 32 * 1024 * 1024 ? "auto" : "never",
+          maxBytes,
+          mkdir: false,
+          overwrite: false,
+          signal,
+        });
+        created = true;
+        break;
+      }
       case "copy": {
         assertCurrent();
         await fs.mkdir(dir, { recursive: true });
@@ -291,11 +317,11 @@ export async function executeWorkspaceFilesystemOperation(
             }
             let content: string;
             try {
-              content = await readWorkspaceBootstrapFile(opened.fd);
+              content = await readWorkspaceBootstrapFile(opened.fd, name);
             } catch (error) {
               if (error instanceof RangeError) {
                 log.warn(
-                  `Ignoring oversized sandbox seed file ${path.join(operation.seed, name)}: file exceeds the ${MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES}-byte limit`,
+                  `Ignoring oversized sandbox seed file ${path.join(operation.seed, name)}: file exceeds the ${workspaceBootstrapFileMaxBytes(name)}-byte limit`,
                 );
                 continue;
               }
@@ -331,9 +357,7 @@ export async function executeWorkspaceFilesystemOperation(
           } finally {
             await run.waitForExtinction?.();
           }
-        } catch {
-          // Git initialization is best effort; final launch authority remains mandatory.
-        }
+        } catch {}
         if (refusal) {
           throw refusal.error;
         }

@@ -27,7 +27,6 @@ import {
 } from "../session-utils-list.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
-/** Search all selected resident metadata; only matching rows cross the wire. */
 export async function searchProjectedSessionTranscripts(params: {
   query: string;
   limit?: number;
@@ -111,18 +110,13 @@ export async function searchProjectedSessionTranscripts(params: {
       do {
         await projection.prepareSelection(selection);
         if (params.scope.search?.trim()) {
-          searchIdentities = await prepareSessionSearchIdentityNames(
-            projection,
-            params.scope,
-            true,
-          );
+          searchIdentities = await prepareSessionSearchIdentityNames(projection, params.scope);
         }
       } while (
         projection.needsSelectionPreparation(selection) ||
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
       );
       const selected = select();
-      // Filter every physical store before LIMIT. Never dispatch an empty key set.
       const pages = await Promise.all(
         Array.from(selected.stores, async ([path, { target, rows }]) => ({
           path,
@@ -151,8 +145,6 @@ export async function searchProjectedSessionTranscripts(params: {
       ) {
         continue;
       }
-      // Reacquire viewer identity, roles, sharing, and presentation after the await.
-      // A changed scope invalidates the entire page, including counts and truncation.
       const current = select();
       if (!sameSelection(selected, current)) {
         continue;
@@ -160,8 +152,6 @@ export async function searchProjectedSessionTranscripts(params: {
       const hits = matchingHits(current, pages);
       const matches = hits.slice(0, limit);
       const matchedRows = new Set(matches.map(({ row }) => row));
-      // Resolve only missing titles for distinct, admitted hits on the globally ranked page.
-      // Reuse the physical stores that produced those hits, not a store inferred from a key.
       type HitRow = (typeof matches)[number]["row"];
       const untitledByStore = new Map<SessionStoreTarget, HitRow[]>();
       const rowsWithCurrentHits = new Set(
@@ -216,7 +206,6 @@ export async function searchProjectedSessionTranscripts(params: {
               transcriptSearchLane,
             ).catch(() => {
               signal?.throwIfAborted();
-              // Optional naming must not discard otherwise valid search hits.
               return [];
             });
             for (const [index, title] of read.entries()) {

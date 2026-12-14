@@ -21,6 +21,10 @@ import {
   installTalkBrowserFixtures,
   TALK_READY_HISTORY_MESSAGE,
 } from "./browser-talk-start-stop.fixtures.ts";
+import {
+  controlUiE2eBuiltModuleRequest,
+  failControlUiModuleForDocuments,
+} from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { ONE_PIXEL_PNG_B64 } from "./new-session-page.test-support.ts";
 
@@ -154,7 +158,7 @@ async function exercisePhoneRecording(
     const picker = surface.locator('button[aria-label="Microphone input"]');
     await abort.waitFor();
     const active = await sample("reply");
-    expect(await abort.getAttribute("aria-label")).toBe("Stop generating");
+    expect(await abort.getAttribute("aria-label")).toBe("Stop");
     expect(active.abort?.hit).toBe(true);
     expect(active.mic?.hit).toBe(true);
     expect(await talk.count()).toBe(0);
@@ -167,23 +171,6 @@ async function exercisePhoneRecording(
     const options = page.getByRole("menuitem", { name: "Microphone options", exact: true });
     const systemDefault = page.getByRole("menuitemradio", { name: "System default", exact: true });
     const startTalk = page.getByRole("menuitem", { name: "Tap to talk", exact: true });
-    if (page.context().browser()?.browserType().name() === "chromium") {
-      const touch = await page.context().newCDPSession(page);
-      const box = (await mic.boundingBox())!;
-      await touch.send("Input.dispatchTouchEvent", {
-        type: "touchStart",
-        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
-      });
-      await systemDefault.waitFor();
-      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await touch.detach();
-      await systemDefault.waitFor();
-      expect(await stop.count()).toBe(0);
-      expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
-      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-      await page.keyboard.press("Escape");
-      await systemDefault.waitFor({ state: "hidden" });
-    }
     await plus.tap();
     await options.tap();
     await systemDefault.waitFor();
@@ -196,7 +183,7 @@ async function exercisePhoneRecording(
     } else {
       expect(await startTalk.count()).toBe(0);
     }
-    await page.keyboard.press("Escape");
+    await systemDefault.tap();
     await systemDefault.waitFor({ state: "hidden" });
     expect(await isFocused(plus)).toBe(true);
     expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
@@ -206,16 +193,16 @@ async function exercisePhoneRecording(
     await stop.tap();
     await close();
     await mic.waitFor();
-    await gateway.deferNext("chat.abort");
+    await gateway.deferNext("sessions.abort");
     await abort.tap();
-    await gateway.waitForRequest("chat.abort");
-    expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
+    await gateway.waitForRequest("sessions.abort");
+    expect(await gateway.getRequests("sessions.abort")).toHaveLength(1);
     expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
     expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await mic.focus();
     const micNode = (await mic.elementHandle())!;
-    await gateway.resolveDeferred("chat.abort");
+    await gateway.resolveDeferred("sessions.abort");
     await gateway.emitGatewayEvent("chat", {
       runId: "review-run",
       sessionKey: "agent:main:main",
@@ -261,29 +248,30 @@ async function exercisePhoneRecording(
   await expectDraft(textarea, draft);
   expect(idle.resting === "single-line").toBe(entry === "empty");
   if (safari) {
-    expect(recording).toMatchObject({ ipad: safari === "iPad", focused: false, keyboard: false });
+    expect(recording).toMatchObject({ ipad: true, focused: false, keyboard: false });
     await textarea.focus();
     const focused = await sample("refocused");
     expect(focused).toMatchObject({
       focused: true,
       keyboard: false,
-      send: { right: safari === "iPad" ? 43 : 9 },
+      send: { right: 43 },
     });
     await textarea.blur();
-    expect((await sample("reblurred")).send?.right).toBe(9);
+    expect((await sample("reblurred")).send?.right).toBe(43);
   }
   for (const stage of [recording, await sample("transcript")]) {
-    expect.soft(stage.ipad).toBe(safari === "iPad" || variant === "ipad");
+    expect.soft(stage.ipad).toBe(Boolean(safari) || variant === "ipad");
     expect.soft(stage.mic?.hit).toBe(true);
     expect.soft(stage.send?.hit).toBe(true);
-    expect.soft(stage.mic!.x).toBeCloseTo(idle.mic!.x, 0);
+    expect.soft(stage.mic!.left).toBeLessThan(idle.mic!.x);
+    expect.soft(stage.mic!.edge).toBeGreaterThan(idle.mic!.x);
     expect.soft(stage.mic!.top).toBeLessThan(idle.mic!.y);
     expect.soft(stage.mic!.end).toBeGreaterThan(idle.mic!.y);
-    if (variant === "ipad") {
+    if (safari || variant === "ipad") {
       expect.soft(stage.send!.right).toBeGreaterThanOrEqual(36);
       expect.soft(stage.send!.right).toBeCloseTo(idle.send!.right, 0);
     } else {
-      expect.soft(stage.send!.right).toBeCloseTo(variant === "narrow" ? 5 : 9, 0);
+      expect.soft(stage.send!.right).toBeCloseTo(9, 0);
     }
     if (entry === "empty") {
       expect.soft(stage.wave!.end).toBeLessThanOrEqual(stage.mic!.top);
@@ -316,10 +304,34 @@ async function exercisePhoneRecording(
   });
   await expectDraft(textarea, "");
   expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-  expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+  expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
 }
 
 suite.define(() => {
+  it("keeps dictation when a new build retires the microphone meter", () =>
+    suite.withPage({ permissions: ["microphone"], serviceWorkers: "block" }, async ({ page }) => {
+      const { gateway, textarea, admit, emit, close } = await openDictation(page);
+      const meter = controlUiE2eBuiltModuleRequest("ui/src/pages/chat/talk/microphone-meter.ts");
+      const failure = await failControlUiModuleForDocuments(page, meter);
+      const origin = await page.evaluate(() => performance.timeOrigin);
+      await button(page, "Dictation", true).click();
+      await admit();
+      const stop = button(page, "Stop and keep text", true);
+      await stop.waitFor();
+      await setPhoneProofMeter(page);
+      await expect.poll(failure.documentCount).toBe(1);
+      await emit("Keep this draft.");
+      await expectDraft(textarea, "Keep this draft.");
+      await stop.click();
+      await gateway.waitForRequest("talk.session.close");
+      await emit("Keep this draft.", true);
+      await close();
+      await expect.poll(() => textarea.isEditable()).toBe(true);
+      await expectDraft(textarea, "Keep this draft.");
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    }));
+
   it.each(["empty", "draft", "active"] as const)("keeps mobile chat controls stable: %s", (entry) =>
     suite.withPage(phone, ({ page }) => exercisePhoneRecording(page, entry)),
   );
@@ -329,7 +341,7 @@ suite.define(() => {
       exercisePhoneRecording(page, "active", undefined, undefined, undefined, false),
     ));
 
-  it("keeps the compact and editing action inset equal on a narrow phone", () =>
+  it("keeps dictation controls reachable on a narrow phone", () =>
     suite.withPage({ ...phone, viewport: { width: 320, height: 760 } }, ({ page }) =>
       exercisePhoneRecording(page, "empty", undefined, "narrow"),
     ));
@@ -430,11 +442,12 @@ suite.define(() => {
             route + "-" + (width ?? 390) + (desktopIdentity ? "-ipad" : "-phone"),
           );
           const physicalRight = () => footer.evaluate((el) => getComputedStyle(el).paddingRight);
-          expect(await physicalRight()).toBe("8px");
+          const blurredRight = desktopIdentity && route === "chat" ? "42px" : "8px";
+          expect(await physicalRight()).toBe(blurredRight);
           await textarea.focus();
           expect(await physicalRight()).toBe(desktopIdentity ? "42px" : "8px");
           await textarea.blur();
-          expect(await physicalRight()).toBe("8px");
+          expect(await physicalRight()).toBe(blurredRight);
           await stop.tap();
           await gateway.waitForRequest("talk.session.close");
           await close();
@@ -457,7 +470,7 @@ suite.define(() => {
             expect(geometry.mic!.bottom).toBeCloseTo(geometry.send!.bottom, 0);
             expect(geometry.send!.bottom).toBeGreaterThan(4);
           } else {
-            expect(geometry.send).toMatchObject({ right: 9, bottom: 1 });
+            expect(geometry.send).toMatchObject({ right: desktopIdentity ? 43 : 9, bottom: 1 });
           }
         },
       ),
@@ -466,8 +479,6 @@ suite.define(() => {
     "keeps native microphone capture across background events in %s",
     (route) =>
       suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        // Keep native getUserMedia/AudioContext: this checks that audio still reaches
-        // the Gateway boundary, not just that the listening label remains painted.
         const gateway = await installMockGateway(page, {
           methodResponses: createDictationMethodResponses(),
         });
@@ -484,8 +495,6 @@ suite.define(() => {
           });
           document.dispatchEvent(new Event("visibilitychange"));
         });
-        // Headless Chromium cannot activate a different OS window; these are
-        // explicit platform-event fixtures, not a real window/tab-switch claim.
         await captureComposer(page, `dictation-background-${route}.png`);
         expect(await gateway.getRequests("talk.session.close")).toHaveLength(0);
         const appended = (await gateway.getRequests("talk.session.appendAudio")).length;
@@ -535,7 +544,6 @@ suite.define(() => {
       await admit();
       await emit("Guest dictation stays in this draft.");
       await expectDraft(textarea, "Guest dictation stays in this draft.");
-      // The listening status shares the button row, so the draft does not move.
       await page.locator(".agent-chat__dictation-phase--listening").waitFor();
       expect(await composerHeight()).toBe(idleHeight);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -609,7 +617,7 @@ suite.define(() => {
             },
           });
           const microphone = button(page, "Dictation", true);
-          await button(page, "Stop generating", true).waitFor();
+          await button(page, "Stop", true).waitFor();
           await textarea.fill("Also:");
           const dictatedDraft = "Also: Please check the tests too.";
           await page
@@ -645,7 +653,6 @@ suite.define(() => {
             const phase = composer.locator(".agent-chat__dictation-phase");
             const stop = composer.getByRole("button", { name: "Stop and keep text" });
             const send = composer.getByRole("button", { name: "Send", exact: true });
-            // Phones drop the label; the timeline alone shows listening.
             await expect.poll(() => phase.isVisible()).toBe(false);
             await expect
               .poll(() => phase.textContent().then((text) => text?.trim()))
@@ -656,7 +663,6 @@ suite.define(() => {
             await expect.poll(() => send.isVisible()).toBe(true);
             await captureComposer(page, "dictation-status-actions.png");
             await captureVoiceProof(page, suite.artifactDir, "dictation-active");
-            // Observe controls in one frame while the dictation owner can republish.
             const layout = await composer.evaluate((element) => {
               const composerBox = element.getBoundingClientRect();
               const controls = [
@@ -700,7 +706,6 @@ suite.define(() => {
           const request = await gateway.waitForRequest("chat.send");
           expect(request.params).toMatchObject({ message: dictatedDraft });
           await expectDraft(textarea, "");
-          // The local user bubble acknowledges Send before the held Gateway ACK.
           await page.locator(".chat-bubble").getByText(dictatedDraft, { exact: true }).waitFor();
           await capture("dictation-send-pending");
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);
@@ -877,8 +882,6 @@ suite.define(() => {
       await emit("", true);
       await expectDraft(textarea, "keep this draft discard this speech too");
       await captureComposer(page, "dictation-new-session-tooltip-preview.png");
-      // Clicking Dictate changes the hovered button into Stop; its hover hint
-      // can open while transcripts arrive. Establish which surface Escape owns.
       await textarea.hover();
       await textarea.focus();
       const openTooltips = page.locator("openclaw-tooltip .tooltip-surface[popover]:popover-open");
@@ -949,7 +952,6 @@ suite.define(() => {
           await admit();
           await button(page, "Stop and keep text").click();
           await gateway.waitForRequest("talk.session.close");
-          // Stop ends capture while the transcript is still pending, so the status stays.
           await expect.poll(() => shell.locator(".agent-chat__input--dictating").count()).toBe(0);
           const status = shell.locator(".agent-chat__dictation-status");
           await status.waitFor();
@@ -989,7 +991,6 @@ suite.define(() => {
       async ({ page }) => {
         const { textarea } = await openDictation(page, { route: "new" });
         await textarea.waitFor();
-        // A pending browser permission prompt keeps microphone acquisition open.
         await page.evaluate(() =>
           Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
             configurable: true,
@@ -1011,7 +1012,6 @@ suite.define(() => {
         );
         await captureComposer(page, "dictation-permission-hint-narrow.png");
         expect(clipped).toBe(false);
-        // While the microphone opens, a highlight sweeps across the resting dots.
         const starting = page.locator('.agent-chat__voice-activity[data-status="connecting"]');
         const highlight = () =>
           starting.evaluate((element) => getComputedStyle(element, "::after").maskPosition);

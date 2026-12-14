@@ -8,8 +8,6 @@ import {
 } from "./memory-tool-contract.js";
 import { DEFAULT_MEMORY_SEARCH_TIMEOUT_MS } from "./memory/search-deadline.js";
 
-// Core owns this session-store error; Memory Core must preserve its exact code
-// without importing a core-internal module across the plugin boundary.
 const SESSION_CANONICAL_KEY_MIGRATION_REQUIRED = "SESSION_CANONICAL_KEY_MIGRATION_REQUIRED";
 const SESSION_CANONICAL_KEY_MIGRATION_WARNING =
   "Memory search is unavailable because the session catalog requires session-key migration.";
@@ -54,8 +52,6 @@ export function createMemoryTool(params: {
     prepareArguments: params.contract.prepareArguments,
     execute: async (toolCallId, toolParams, signal, onUpdate) => {
       const latestCtx = params.options.getConfig ? resolveMemoryToolContext(params.options) : ctx;
-      // A live getter makes missing or disabled current config a revocation.
-      // The captured context is valid only for fixed-snapshot callers.
       if (!latestCtx) {
         throw new Error(
           "Memory is disabled for this agent. Enable memory search for this agent, then retry.",
@@ -78,7 +74,6 @@ export function buildMemorySearchUnavailableResult(
 ) {
   const reason = (error ?? "memory search unavailable").trim() || "memory search unavailable";
   const normalizedReason = normalizeLowercaseStringOrEmpty(reason);
-  // A bare 429 is a rate limit, not evidence that the user needs to buy quota.
   const isQuotaError =
     /\b(?:insufficient[_ ]quota|quota[_ ](?:exceeded|exhausted)|exceeded your current quota)\b/.test(
       normalizedReason,
@@ -86,8 +81,6 @@ export function buildMemorySearchUnavailableResult(
   const isMissingNodeSqlite = /missing node:sqlite|no such built-?in module: node:sqlite/.test(
     normalizedReason,
   );
-  // Provenance from the deadline owner, never the message text: a provider
-  // error can read exactly like this tool's timeout.
   const isSearchDeadline = overrides?.deadline === true;
   const deadlineAction = overrides?.agentId
     ? `Retry memory_search. If memory-corpus timeouts persist, run: openclaw memory status --deep --agent ${overrides.agentId}, and rebuild with openclaw memory index --force --agent ${overrides.agentId} only if it reports the index dirty or incomplete`

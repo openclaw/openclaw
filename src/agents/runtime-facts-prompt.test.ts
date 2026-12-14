@@ -1,7 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as execApprovals from "../infra/exec-approvals.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
-import { buildRuntimeContextCustomMessage } from "./embedded-agent-runner/run/runtime-context-prompt.js";
+import {
+  buildRuntimeContextCustomMessage,
+  buildSystemUpdateMessage,
+} from "./embedded-agent-runner/run/runtime-context-prompt.js";
 import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 import type { MediaGenerationOperation } from "./media-generation-activity.js";
 import * as mediaActivity from "./media-generation-activity.js";
@@ -202,12 +205,17 @@ it("omits snapshots the request already carries unchanged, in either stored carr
   const first = await buildRuntimeFactsContext(input);
   const carriers = [
     buildRuntimeContextCustomMessage("ignored", first),
-    buildRuntimeContextCustomMessage(projectRuntimeContextFragments(first), undefined, true),
+    buildSystemUpdateMessage(projectRuntimeContextFragments(first), "runtime-context", false),
   ];
   for (const carrier of carriers) {
     expect(omitCarriedSnapshots([carrier])(first)).toEqual([]);
   }
-  // The latest copy of a snapshot is the one compared, so a change is sent again.
+  const expiring = buildSystemUpdateMessage(
+    projectRuntimeContextFragments(first),
+    "runtime-context",
+    true,
+  );
+  expect(omitCarriedSnapshots([expiring])(first)).toEqual(omitCarriedSnapshots([])(first));
   vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([]);
   expect(omitCarriedSnapshots([carriers[0]])(await buildRuntimeFactsContext(input))).toEqual([
     fact("## Media Generation Tasks\n- tool=image_generate; none"),

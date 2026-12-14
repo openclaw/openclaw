@@ -20,12 +20,10 @@ import { bindPostgresVector } from "./postgres-vector.js";
 import type { TextIndex, TextQuery } from "./text-contract.js";
 
 type SearchText = (text: RawBuilder<unknown> | string) => RawBuilder<unknown>;
-/** Query text parses through the same separator split as the stored vector. */
 function searchTextFor(
   version: PostgresTextSearchVersion | undefined,
   index: TextIndex,
 ): SearchText {
-  // The transcript column uses C collation; extension indexes keep their native collation.
   const separators =
     index.table === "session_transcript_fts" && index.fields[0] === "text"
       ? sql`${postgresSearchTokenSeparators}::text COLLATE "C"`
@@ -60,8 +58,6 @@ function tsquery(
       return sql`(SELECT ${tsquery(query.clauses[0]!, config, searchText, phraseParser)})`;
     }
     if (query.clauses.every((clause) => clause.kind === "term" || clause.kind === "phrase")) {
-      // Bind a flat query once. Thousands of literal atoms must not expand the
-      // SQL expression tree before PostgreSQL can apply its text-search parser.
       const separator = query.kind === "all" ? " & " : " | ";
       return /* kysely-allow-raw: The recordset contains bound literals; only the closed query-kind selects conjunction. */ sql`coalesce((
         SELECT string_agg('(' || nullif(parsed.value::text, '') ||
@@ -98,7 +94,6 @@ export function bindPostgresSearch(
   const config = `${pgSearchName(getPostgresPhysicalFacts(db)!.namespace)}.${pgSearchName(searchConfig)}`;
   const extension = pgSearchName(schema.extensionSchema ?? "public");
   const textSearchVersion = getAdmittedPostgresSchema(db)?.postgresTextSearchVersion;
-  // The public excerpt is scalar SQL. Keep its source range for a caller that also wants lines.
   const nativeLocations = new WeakMap<
     RawBuilder<string>,
     { index: TextIndex; located: RawBuilder<unknown> }
@@ -132,11 +127,6 @@ export function bindPostgresSearch(
     }
     return tsquery(prepareQuery(query), config, searchTextFor(textSearchVersion, index));
   };
-  // In v2 punctuation has already been split: no compound tokens overlap and each
-  // parser token can be fed back to the admitted dictionaries independently. Parse
-  // each distinct spelling once, not once per occurrence in a repetitive transcript.
-  // For an empty vector, flanking words distinguish an ignored token (adjacent)
-  // from a rejected dictionary output (one position apart from adjacency).
   const vocabulary = (
     normalized: RawBuilder<unknown>,
   ) => /* kysely-allow-raw: Native parsing keeps order, multiplicity and dictionary gaps without the vector's position caps. */ sql`tokens AS MATERIALIZED (
@@ -158,11 +148,8 @@ export function bindPostgresSearch(
       return [];
     }
     const positional = query.clauses.filter((atom) => !/^(?:[a-zA-Z]+|[0-9]+)$/.test(atom.text));
-    // The conjunction's candidate already proves each single-word clause.
     return positional.length && query.kind === "any" ? query.clauses : positional;
   };
-  // Compile the bounded query patterns independently of the row. Hex keeps
-  // literal dictionary output distinct from a position boundary (:) or gap (?).
   const phrasePatterns = (clauses: readonly TextQuery[], searchText: SearchText) =>
     sql`ARRAY(SELECT ':' || nullif(btrim(${lexemeStream(sql`atom.text`, searchText)}, ':?'), '') ||
       CASE WHEN atom.prefix THEN '' ELSE ':' END FROM (
@@ -187,8 +174,6 @@ export function bindPostgresSearch(
         -- Hex 20 is a space and cannot straddle two ASCII letter or digit encodings.
         replace(encode(convert_to(btrim(regexp_replace(${source} COLLATE "C", '[^a-z0-9]+', ' ', 'g')), 'UTF8'), 'hex'), '20', ':')
       ELSE ${lexemeStream(source, (raw) => foldSource(searchText(raw)))} END`;
-    // GIN requires every lexeme, not the potentially truncated positions. A lost
-    // occurrence can hide a hit; clamping the absolute position can invent one.
     return /* kysely-allow-raw: Only position-uncertain candidates are rechecked against their source. */ sql<boolean>`(
       ${vector} @@ ${candidate} AND CASE
         WHEN octet_length(${source}) < 255 THEN ${indexed}
@@ -213,8 +198,6 @@ export function bindPostgresSearch(
             const query = prepareQuery(rawQuery);
             const column = relation(index, query.kind === "contains" ? index.fields[0] : undefined);
             const searchText = searchTextFor(textSearchVersion, index);
-            // Long intent prompts can exceed PostgreSQL's tsquery tree limit.
-            // Ordinary queries keep the indexable single-tsquery predicate.
             if (
               query.kind === "any" &&
               query.clauses.length > 128 &&
@@ -280,13 +263,10 @@ export function bindPostgresSearch(
             }
             const lead = Math.min(32, Math.floor(chars / 4));
             const coverOptions = `StartSel='@', StopSel='@', MinWords=1, MaxWords=${words}, MaxFragments=0`;
-            // One space per punctuation character keeps source offsets and reserves @ for marks.
             const split = foldSource(sql`regexp_replace(${column}, '[[:punct:]]', ' ', 'g')`);
             const searchText = searchTextFor(textSearchVersion, index);
             const clauses =
               index === text.transcript && query ? checkedPhrases(prepareQuery(query)) : [];
-            // A headline past the absolute position limit can be an unrelated opening word.
-            // Recover the original character offset from the same uncapped phrase match as membership.
             const recovered = clauses.length
               ? sql`CASE WHEN octet_length(normalized) >= 16383 AND NOT
                   (to_tsvector(${sql.lit(config)}::regconfig, fragment) @@ ${tsquery({ kind: "any", clauses }, config, searchText)}) THEN (
@@ -353,9 +333,6 @@ export function bindPostgresSearch(
             return excerpt;
           },
           postgresLocatedSnippet(index, excerpt, lineQuery, maxLines) {
-            // ts_headline can mark lexemes outside a matching phrase. Test the complete
-            // source lines overlapping its excerpt instead: slicing through a filename or
-            // token before parsing could itself create a match that the index never saw.
             const column = relation(index, index.fields[0]);
             const searchText = searchTextFor(textSearchVersion, index);
             const lineVector = sql`to_tsvector(${sql.lit(config)}::regconfig, ${foldSource(searchText(sql`line.body`))})`;

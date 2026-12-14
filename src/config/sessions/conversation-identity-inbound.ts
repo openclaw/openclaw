@@ -8,13 +8,16 @@ import {
   normalizeDeliveryContext,
 } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import { buildConversationIdentity, type ConversationIdentity } from "./conversation-identity.js";
+import {
+  buildConversationIdentity,
+  resolveDeliveryConversationKind,
+  type ConversationIdentity,
+} from "./conversation-identity.js";
 import { conversationRouteContextFromMsgContext } from "./conversation-route-context.js";
 import { resolveGroupSessionKey } from "./group.js";
 import { deriveSessionOrigin } from "./metadata.js";
 import type { GroupKeyResolution } from "./types.js";
 
-/** Derives the same stable address from live inbound channel facts. */
 export function conversationIdentityFromMsgContext(params: {
   ctx: MsgContext;
   deliveryContext?: DeliveryContext;
@@ -29,8 +32,6 @@ export function conversationIdentityFromMsgContext(params: {
     accountId: route?.accountId,
     threadId: route?.threadId,
   });
-  // A synthetic turn has no transport sender. Its host-prepared originating route
-  // is paired delivery, while From can be an allowlist identity used for execution.
   const pairedDeliveryContext =
     explicitDeliveryContext ??
     (params.ctx.InternalTurnSource && params.ctx.OriginatingChannel && params.ctx.OriginatingTo
@@ -43,8 +44,6 @@ export function conversationIdentityFromMsgContext(params: {
     normalizeChatType(typeof params.ctx.ChatType === "string" ? params.ctx.ChatType : undefined) ??
     "direct";
   const directIngressTarget = kind === "direct" ? normalizeText(params.ctx.From) : undefined;
-  // An explicit delivery context is already a paired route. Otherwise direct ingress
-  // addresses the sender (`From`), while OriginatingTo can describe the local endpoint.
   const useDirectIngressTarget = Boolean(directIngressTarget && !pairedDeliveryContext?.to);
   const deliveryTarget = useDirectIngressTarget
     ? directIngressTarget
@@ -65,7 +64,7 @@ export function conversationIdentityFromMsgContext(params: {
     accountId: useDirectIngressTarget
       ? (route?.accountId ?? params.ctx.AccountId)
       : (deliveryContext?.accountId ?? route?.accountId ?? params.ctx.AccountId),
-    kind,
+    kind: resolveDeliveryConversationKind(kind, channel, deliveryTarget),
     peerId: routeContext?.peerId ?? deliveryTarget,
     deliveryTarget,
     threadId: useDirectIngressTarget

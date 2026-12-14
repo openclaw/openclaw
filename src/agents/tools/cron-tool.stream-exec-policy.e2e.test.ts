@@ -49,9 +49,7 @@ async function waitForPid(
         process.kill(pid, 0);
         return pid;
       }
-    } catch {
-      // The real Gateway process owner has not written the trace yet.
-    }
+    } catch {}
     await delay(50);
   } while (Date.now() < deadline);
   const context = describeFailure ? await describeFailure() : "";

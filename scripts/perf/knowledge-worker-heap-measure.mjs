@@ -1,15 +1,3 @@
-// Measure actual Knowledge worker entrypoints and their request protocols, with synthetic stores.
-// node --import ./scripts/tsx.mjs scripts/perf/knowledge-worker-heap-measure.mjs \
-//   --state-dir .local/knowledge-measure --output .local/knowledge-measure.json
-// --built --root <checkout> selects its dist entries/SDK. Run separate processes AB/BA.
-// Source-only --baseline-dir <tree> substitutes storage-base.ts and storage-journal.ts;
-// repeat --baseline-file <repo-relative-path> to substitute other files instead.
-// use C/A/A/C runs for warm comparisons. Source startup heap includes loader overhead.
-// Natural heap is sampled before forced-GC retention diagnostics; neither is per-worker RSS.
-// Startup and warm CPU/allocation are per isolate. This wrapper does not prove host labels.
-// --scan-pages 256 measures synthetic ~14 KiB catalog scans, editing one document every 10 calls.
-// Add --evidence-mib 1 for one distinct 1 MiB text artifact per page with a missing quote;
-// artifact stamps settle before worker startup. --snapshot-dir <dir> saves post-GC worker snapshots.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -151,7 +139,6 @@ async function launch(name, config) {
       return;
     }
     if (message.type === "assert") {
-      // Synthetic requests remain authorized until their real response; exercise the round trip.
       assert(pending.has(message.id), "authority request must belong to an outstanding operation");
       Atomics.store(signal, 1, 1);
       Atomics.store(signal, 0, 1);
@@ -250,7 +237,6 @@ let storage;
 try {
   if (values["baseline-dir"]) {
     const { transform } = await import("esbuild");
-    // The shared hook strips erasable TS; compile parameter properties before worker startup.
     for (const relative of baselineFiles) {
       const source = await fs.readFile(path.join(values["baseline-dir"], relative), "utf8");
       const target = path.join(baselineDir, relative);
@@ -299,7 +285,6 @@ try {
       );
     }
     if (evidenceMiB) {
-      // Verification caches only settled file stamps (mtime and ctime), not newly written fixtures.
       await delay(2100);
     }
   }

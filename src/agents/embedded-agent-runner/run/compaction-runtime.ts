@@ -89,16 +89,14 @@ export type EmbeddedRunCompactionRecoveryInput = {
   usageAccumulator: UsageAccumulator;
 } & ReturnType<typeof createEmbeddedRunCompactionRuntime>;
 
-/** The single recovery compaction after a provider rejected the request as too large. */
 type RecoveryCompactionRequest = {
   tokenBudget: number;
   diagId: string;
   currentTokenCount?: number;
-  /** Summarize down to the minimum recent tail instead of the configured `keepRecentTokens`. */
   minimumTail?: true;
+  trigger?: "budget";
 };
 
-/** The host owns recovery progress even when the engine produces no hook notices. */
 export async function compactEmbeddedRunForRecovery(
   input: EmbeddedRunCompactionRecoveryInput,
   recovery: RecoveryCompactionRequest,
@@ -123,7 +121,6 @@ export async function compactEmbeddedRunForRecovery(
   let end: Parameters<typeof emitProgress>[1] = { completed: false };
   emitProgress("start");
   try {
-    // The detached flush needs its own capacity ticket, while this source keeps custody.
     let outcome: string;
     try {
       const checkpoint = input.runParams.beforeRecoveryCompaction;
@@ -145,7 +142,6 @@ export async function compactEmbeddedRunForRecovery(
     log.info(`[memory-flush] overflow checkpoint ${outcome}`);
     const result = await executeRecoveryCompaction(input, recovery, owner);
     if (result.result.ok && result.result.compacted) {
-      // Channel notices read the degraded/refused facts from this end event alone.
       const details = parseCompactionDetails(result.result.result?.details);
       end = {
         completed: true,
@@ -159,7 +155,6 @@ export async function compactEmbeddedRunForRecovery(
   }
 }
 
-/** Preserve one prepared owner snapshot throughout overflow recovery. */
 async function executeRecoveryCompaction(
   input: EmbeddedRunCompactionRecoveryInput,
   recovery: RecoveryCompactionRequest,
@@ -179,7 +174,8 @@ async function executeRecoveryCompaction(
     sessionId: activeSession.id,
     sessionKey: input.resolvedSessionKey,
   };
-  const reason = "overflow recovery";
+  const reason =
+    recovery.trigger === "budget" ? "engine-requested compaction" : "overflow recovery";
   await input.runOwnsCompactionBeforeHook(reason);
   owner.assertActive();
   const runtimeContext = {
@@ -216,7 +212,7 @@ async function executeRecoveryCompaction(
     onCompactionHookMessages: input.onCompactionHookMessages,
     ...(input.attempt.promptCache ? { promptCache: input.attempt.promptCache } : {}),
     runId: runParams.runId,
-    trigger: "overflow",
+    trigger: recovery.trigger ?? "overflow",
     ...(recovery.currentTokenCount !== undefined
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),
@@ -228,7 +224,7 @@ async function executeRecoveryCompaction(
   let failure: EmbeddedAgentCompactResult["failure"];
   const runtimeSettings = input.buildRuntimeSettings({
     tokenBudget: recovery.tokenBudget,
-    degradedReason: "context_overflow",
+    ...(recovery.trigger === "budget" ? {} : { degradedReason: "context_overflow" }),
   });
   const compactParams: Parameters<ContextEngine["compact"]>[0] = {
     sessionId: activeSession.id,
@@ -247,7 +243,7 @@ async function executeRecoveryCompaction(
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),
     force: true,
-    reason: "overflow",
+    reason: recovery.trigger ?? "overflow",
     compactionTarget: "budget",
     runtimeContext,
     runtimeSettings,
@@ -295,8 +291,6 @@ async function executeRecoveryCompaction(
       runParams.abortSignal,
     );
   } catch (error) {
-    // Only a live owner's backend failure is recoverable. Caller cancellation,
-    // replacement, and claim loss must never become a truncation/retry request.
     owner.assertActive();
     log.warn(
       `contextEngine.compact() threw during ${reason} for ${input.modelSelection.provider}/${input.modelSelection.model}: ${String(error)}`,
@@ -304,8 +298,6 @@ async function executeRecoveryCompaction(
     result = { ok: false, compacted: false, reason: String(error) };
   }
   if (observedCompactions > 0 && !result.compacted) {
-    // Post-commit failure is not an unperformed compaction. Retry the observed
-    // current context, but never adopt a failed backend's successor proposal.
     result = { ok: result.ok, compacted: true, reason: result.reason };
   } else if (!result.compacted && failure) {
     result = { ...result, failure };
@@ -329,17 +321,12 @@ async function executeRecoveryCompaction(
     input.state.currentContextSnapshot = { tokens: tokensAfter };
   };
   if (result.compacted && observedCompactions === 0) {
-    // Opaque engines report completion on return. Stock commits are already
-    // recorded before hooks; their late result must not replace a newer context.
-    // A proposed successor's token snapshot transfers only on host acceptance.
     input.state.observeContextAccounting({
       kind: "compaction",
       tokensAfter: sameTarget ? tokensAfter : undefined,
     });
   }
   owner.assertActive();
-  // Stock compaction already updated this exact buffer; resolving its unchanged
-  // portable identity would unnecessarily consult a borrowed durable session.
   const retainMemoryTranscript =
     owner.sessionManager &&
     sameTarget &&
@@ -388,7 +375,6 @@ export function createEmbeddedRunCompactionRuntime(input: {
   const assertAdmittedActive = composeSessionSourceAssertion(
     [admittedAssertion],
     (assertSource) => {
-      // Preserve the caller's reason before a closed admission can replace it.
       abortSignal?.throwIfAborted();
       if (!admittedAssertion) {
         throw new Error("compaction recovery requires an active admitted run");
@@ -507,8 +493,6 @@ export function createEmbeddedRunCompactionRuntime(input: {
             }
           },
         );
-        // Bind the original owner and the safety wrapper's child signal to every
-        // nested write, including callbacks retained beyond the backend result.
         return withOwnedSessionTranscriptWrites(
           {
             sessionTarget: target,
@@ -607,8 +591,6 @@ export function createEmbeddedRunCompactionRuntime(input: {
       assertActive: assertAdmittedActive,
       onCommitted: recordAccepted,
     });
-    // Unchanged identity has no storage publication, but its validated current
-    // row still identifies the already-recorded compaction for accounting.
     if (!accepted.previousSessionId) {
       recordAccepted(accepted);
     }
@@ -621,7 +603,6 @@ export function createEmbeddedRunCompactionRuntime(input: {
     assertRecoveryActive();
     return accepted.previousSessionId;
   };
-  // Notices are progress like recovery start/end: ordered, but never awaited by compaction.
   const onCompactionHookMessages = (payload: { phase: "before" | "after"; messages: string[] }) => {
     const messages = payload.messages.filter((message) => message.trim().length > 0);
     if (messages.length === 0) {

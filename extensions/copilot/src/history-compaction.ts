@@ -71,8 +71,6 @@ export async function compactTrackedSdkSession(params: {
   } finally {
     try {
       await session.disconnect();
-    } catch {
-      // Preserve the compaction or cancellation outcome; cleanup is best-effort here.
-    }
+    } catch {}
   }
 }

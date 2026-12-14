@@ -60,7 +60,6 @@ it("keeps a live dock's setup input independent of the page route", async () => 
   composer.setMessage("Dock setup draft");
   composer.accept({ key, initialRun: { status: "idle" } }, { initializationPending: true });
   retainCreatedComposer(context, key, composer);
-  // The live dock is A; provisional page presentation belongs to another route.
   context.chatSubmissions.beginCreate({
     creation: { sessionKey: key, admitted: true },
     composer,

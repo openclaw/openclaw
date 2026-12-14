@@ -1,5 +1,3 @@
-// Covers runtime-visible channel plugin reads: process-root passthrough,
-// registry-in-scope additions, and scoped replacement on id collisions.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";

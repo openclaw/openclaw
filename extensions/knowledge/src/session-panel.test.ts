@@ -103,7 +103,11 @@ it("returns from an unavailable preview to the activity event that opened it, no
   origin.focus();
   origin.click();
   detail.resolve({ record: null });
-  await vi.waitFor(() => expect(preview().textContent).toContain("no longer available"));
+  await vi.waitFor(() =>
+    expect(preview().querySelector("p")?.textContent).toBe(
+      "This record isn’t available in the current store. Choose Back to activity to return to the list.",
+    ),
+  );
   back().focus();
   back().click();
   expect(preview().hidden).toBe(true);

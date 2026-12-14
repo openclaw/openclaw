@@ -180,6 +180,10 @@ does not present old screenshots as newly attached images. If context limits
 remove an image's original message, its image input is omitted too; the saved
 transcript and attachment remain unchanged.
 
+A subagent started with `sessions_spawn` and `context: "fork"` can inspect images
+in the assistant replies it inherited. The original reply must still be visible
+on the active branch of the session that created the image.
+
 Images returned in Codex tool output, such as a screenshot the agent viewed,
 are attached to a visible final reply. A silent reply (`NO_REPLY`) does not
 post them; generated images still deliver.

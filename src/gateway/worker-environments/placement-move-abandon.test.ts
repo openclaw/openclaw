@@ -275,6 +275,7 @@ describe("offline device placement abandonment", () => {
     const { harness, active, environments } = fixture;
     const respond = vi.fn();
     await environmentsHandlers["environments.destroy"]!({
+      req: { type: "req", id: "destroy-unreachable", method: "environments.destroy" },
       params: { environmentId: active.environmentId, force: true },
       respond,
       context: {
@@ -521,8 +522,6 @@ describe("offline device placement abandonment", () => {
     expect(persistedPartials).toEqual(["offline-retry-run"]);
     options.deviceRunnerAvailable = true;
 
-    // The existing durable decision skips new preparation, but still rejects a different
-    // source, destination, or abandonment disposition before an exact retry can resume.
     const conflictingRequests = [
       { ...request, source: { ...request.source, generation: request.source.generation + 1 } },
       {

@@ -5,7 +5,11 @@ import {
   formatUserFacingAssistantErrorText as userCopy,
 } from "../embedded-agent-helpers/error-text.js";
 import { classifyProviderRuntimeFailureKind as runtimeKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
-import { resolveFailoverReasonFromError as resolveReason } from "../failover-error.js";
+import {
+  FailoverError,
+  resolveFailoverClassificationFromError,
+  resolveFailoverReasonFromError as resolveReason,
+} from "../failover-error.js";
 import { makeAssistantMessageFixture as makeMessage } from "../test-helpers/assistant-message-fixtures.js";
 import { PROVIDER_SCHEMA_REJECTION_USER_TEXT } from "./assistant-request-failure-copy.js";
 import { classifyFailoverSignal } from "./classify.js";
@@ -44,6 +48,48 @@ describe("provider failover hook structured signals", () => {
 
   beforeEach(() => {
     hook.mockReset();
+  });
+
+  it.each([
+    { status: 403, reason: "server_error" },
+    { status: 503, reason: "server_error" },
+    { status: 504, reason: "server_error" },
+    { status: 408, reason: "timeout" },
+    { status: 410, reason: "timeout" },
+    { status: 504, reason: "timeout" },
+    { status: 529, reason: "overloaded" },
+    { status: 429, reason: "rate_limit" },
+  ] as const)(
+    "preserves $reason retry policy through HTTP $status and thrown errors",
+    ({ status, reason }) => {
+      const retryDelaysMs = [2000, 4000] as const;
+      hook.mockReturnValue({ reason, retryDelaysMs });
+      const signal = { provider: "demo-provider", status, message: "provider unavailable" };
+      const expected = { kind: "reason", reason, retryDelaysMs };
+      expect(classifyFailoverSignal(signal)).toEqual(expected);
+      const error = new FailoverError(signal.message, {
+        provider: signal.provider,
+        status,
+        reason,
+      });
+      expect(resolveFailoverClassificationFromError(error)).toMatchObject(expected);
+    },
+  );
+
+  it("preserves a prepared owner's schedule without runtime discovery", () => {
+    const retryDelaysMs = [2000, 4000];
+    expect(
+      classifyFailoverSignal(
+        { status: 403, message: "provider unavailable" },
+        {
+          providerPlugin: {
+            id: "prepared-owner",
+            classifyFailoverReason: () => ({ reason: "server_error", retryDelaysMs }),
+          },
+        },
+      ),
+    ).toEqual({ kind: "reason", reason: "server_error", retryDelaysMs });
+    expect(hook).not.toHaveBeenCalled();
   });
 
   it("gives prepared context policy precedence without rediscovery", () => {

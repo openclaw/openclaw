@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { recordDeliveredCommandExchange } from "../../../config/sessions/command-transcript.js";
 import type { Context } from "../../../llm/types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import { resolveOpenClawPluginToolInputs } from "../../openclaw-tools.plugin-context.js";
 import {
   createAssistant,
   holdAssistantResponse,
@@ -33,7 +34,6 @@ it.each(["legacy", "worker"] as const)(
         };
         await withReplaySession(
           fixture,
-          false,
           async (session, submit) => {
             const requests: Context["messages"][] = [];
             streamMocks.streamSimple.mockImplementation((_model, context) => {
@@ -78,7 +78,6 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
   await withInterruptedTurn(
     true,
     async (fixture) => {
-      // The compaction retry resends the persisted turn, as the runner prepares it.
       fixture.attempt.replayCurrentTranscript = true;
       fixture.attempt.suppressNextUserMessagePersistence = true;
       const followUp = createUserTurnTranscriptRecorder({
@@ -87,7 +86,10 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
       });
       await followUp.stageApproved!({ runId: fixture.attempt.runId, assertCurrent: () => {} });
       try {
-        await withReplaySession(fixture, true, async (session, submit, sessionManager) => {
+        await withReplaySession(fixture, async (session, submit, sessionManager, currentInput) => {
+          const { context } = resolveOpenClawPluginToolInputs({
+            options: { getCurrentUserMessages: currentInput },
+          });
           const fixtureOperations: Promise<PromiseSettledResult<unknown>[]>[] = [];
           streamMocks.streamSimple
             .mockImplementationOnce(() => {
@@ -103,9 +105,20 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
             })
             .mockImplementation((model) => {
               const answer = holdAssistantResponse(() => createAssistant(model, "EDGE-ALIVE-PINE"));
-              // The follow-up's ingress commits its row while the run answers it.
               fixtureOperations.push(
-                Promise.allSettled([followUp.persistApproved().finally(answer.release)]),
+                Promise.allSettled([
+                  followUp
+                    .persistApproved()
+                    .then(() => {
+                      expect(
+                        context.resolveUserMessageExcerpt?.("Reply  with EDGE—ALIVE PINE!"),
+                      ).toBe("Reply with EDGE-ALIVE-PINE");
+                      expect(
+                        context.resolveUserMessageExcerpt?.(fixture.attempt.prompt),
+                      ).toBeUndefined();
+                    })
+                    .finally(answer.release),
+                ]),
               );
               return answer.response;
             });

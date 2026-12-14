@@ -81,7 +81,6 @@ export function NativeChromeSetup() {
   const capability = useOptionalApplication()?.nativeDeviceSettings;
   const projection = capability ? projectNativeDeviceSettings(capability) : undefined;
   const browser = () => projection?.read()?.browser;
-  // Native setup has no synchronous view-retirement signal; an action can hold the next mount.
   const [running, setRunning] = createSignal(false);
   const [attempt, setAttempt] =
     createSignal<Promise<Pick<ChromeSetupStatusProps, "result" | "legacyResult"> | undefined>>();
@@ -89,7 +88,6 @@ export function NativeChromeSetup() {
     loadingValue: undefined,
   });
   let disposed = false;
-  // Native admission must close synchronously, before Solid presents the running state.
   let pending = false;
   onSettled(() => () => {
     disposed = true;
@@ -150,7 +148,6 @@ export function NativeChromeSetup() {
     }
     pending = true;
     const result = runSetup(selected, capability);
-    // Consume failures even when the native setup view retires before observing the outcome.
     void result.catch(() => {});
     void setAttempt(result);
   };

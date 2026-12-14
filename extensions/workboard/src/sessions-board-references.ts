@@ -2,10 +2,7 @@ import type {
   WorkboardSessionFacts,
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { OpenClawPluginApi } from "../api.js";
-
-const log = createSubsystemLogger("workboard");
 
 export type SessionReferenceGateway = Pick<
   OpenClawPluginApi["runtime"]["gateway"],
@@ -50,7 +47,6 @@ async function readableSessionReferences(
     return new Set();
   }
   try {
-    // Readability is independent of the board's saved theme, activity window and exclusions.
     return await gateway.withSessionFacts(
       {
         sessionKeys: [...new Set(keys)],
@@ -63,9 +59,7 @@ async function readableSessionReferences(
         return new Set(readable.map(({ key }) => key));
       },
     );
-  } catch (error) {
-    log.warn("Sessions board reference acquisition failed: " + String(error));
-    // Boards are still usable without session facts, but raw references are not a fallback.
+  } catch {
     return new Set();
   }
 }
@@ -111,7 +105,6 @@ function projectBoard<T extends Board>(board: T, readable: Set<string>): T {
       scope: {
         ...scope,
         ...(hidden?.length ? { hiddenSessionKeys: hidden } : {}),
-        // An explicit empty selection must never look like an unrestricted board.
         ...(includeSessionKeys
           ? { includeSessionKeys: includeSessionKeys.filter((key) => readable.has(key)) }
           : {}),

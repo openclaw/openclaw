@@ -840,6 +840,23 @@ describe("workboard tools", () => {
     );
   });
 
+  it("creates one parent link when given both the short and full card ID", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const parent = await store.create({ title: "Write release notes" });
+    const tools = toolSet(store);
+    const { card } = await runTool(tools, "create", {
+      title: "Publish release notes",
+      parents: [parent.id.slice(0, 8), parent.id],
+    });
+
+    expect(card).toMatchObject({
+      metadata: {
+        automation: { createdByCardId: parent.id },
+        links: [expect.objectContaining({ type: "parent", targetCardId: parent.id })],
+      },
+    });
+  });
+
   it("accepts the same unique short card ID in read, claim, comment, and move", async () => {
     const store = createWorkboardSqliteTestStore();
     const card = await store.create({ title: "Short ID card" });
@@ -1328,7 +1345,6 @@ describe("workboard tools", () => {
         status: "review",
         token: claim.token,
       });
-      // Review is not terminal: the claim stays with its owner.
       expect(claimed.card).toMatchObject({
         status: "review",
         metadata: { claim: { ownerId } },
@@ -1341,7 +1357,6 @@ describe("workboard tools", () => {
     const store = createWorkboardSqliteTestStore();
     const card = await store.create({ title: "Quiet slow job", status: "ready" });
     const sessionKey = "agent:alpha:subagent:workboard-quiet-slow";
-    // Dispatch an attempt the way the dispatcher does: claim, prepare, accept.
     const launch = async (runId: string) => {
       const claim = await store.claim(card.id, { ownerId: "alpha" });
       const prepared = await store.prepareExecutionLaunch(card.id, {
@@ -1360,7 +1375,6 @@ describe("workboard tools", () => {
       });
     };
     await launch("old-run");
-    // The operator gives up on the silent first run and retries the card.
     await store.block(card.id, { reason: "Silent; retrying." }, null);
     await store.unblock(card.id);
     await store.move(card.id, "ready", undefined);
