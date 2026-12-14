@@ -12,7 +12,7 @@ const root = path.resolve(import.meta.dirname, "../..");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("native protocol build artifacts", () => {
-  it("keeps background and Talk identifiers as strings rather than undeclared native models", async () => {
+  it("preserves typed identifiers and required nullable scalar properties", async () => {
     const output = await generateNativeProtocol(root, "swift");
     assertNativeProtocolContract("swift", output);
     const swift = output["GatewayModels.swift"];
@@ -25,6 +25,25 @@ describe("native protocol build artifacts", () => {
     expect(swift).toContain(
       "public struct TalkClientCloseParams: Codable, Sendable {\n    public let sessionkey: String\n    public let voicesessionid: String",
     );
+    const nullableScalars = [
+      ...swift.matchAll(
+        /public struct (\w+): Codable, Sendable \{([\s\S]*?)(?=\npublic (?:struct|enum)|$)/g,
+      ),
+    ]
+      .flatMap(([, model, body]) =>
+        [...body!.matchAll(/self\.(\w+) = try container\.decode\((\w+)\?\.self/g)].map(
+          ([, property, type]) => `${model}.${property}: ${type}?`,
+        ),
+      )
+      .sort();
+    expect(nullableScalars).toEqual(
+      expect.arrayContaining([
+        "ProgressCardChangedEvent.revision: Double?",
+        "SessionsTitlePrepareResult.title: String?",
+        "UpdateRunRecord.confirmedatms: Int?",
+      ]),
+    );
+    console.info("Generated required nullable Swift scalars:", JSON.stringify(nullableScalars));
   });
 
   it("generates through a symlink, skips unchanged outputs, recovers deletion, and invalidates schema changes", () => {
@@ -37,6 +56,19 @@ describe("native protocol build artifacts", () => {
       fs.mkdirSync(path.dirname(destination), { recursive: true });
       fs.cpSync(path.join(root, relativePath), destination, { recursive: true });
     }
+    fs.appendFileSync(
+      path.join(fixture, "packages/gateway-protocol/src/schema/sessions-title.ts"),
+      `
+export const RequiredNullableScalarsFixtureSchema = closedObject({
+  text: Type.Union([Type.String(), Type.Null()], { type: ["string", "null"] }),
+  count: Type.Union([Type.Integer(), Type.Null()]),
+  decimal: Type.Union([Type.Number(), Type.Null()]),
+  enabled: Type.Union([Type.Boolean(), Type.Null()]),
+  optionalText: Type.Optional(Type.Union([Type.String(), Type.Null()], { type: ["string", "null"] })),
+  opaque: Type.Union([Type.String(), Type.Number(), Type.Null()]),
+});
+`,
+    );
     fs.symlinkSync(path.join(root, "node_modules"), path.join(fixture, "node_modules"), "junction");
     const alias = path.join(tempDirs.make("native-protocol-entry-"), "source");
     fs.symlinkSync(fixture, alias, "junction");
@@ -56,6 +88,24 @@ describe("native protocol build artifacts", () => {
     );
     expect(generate(true)).toContain("contract and determinism checked");
     const swift = fs.readFileSync(swiftPath, "utf8");
+    const scalarFixture = swift
+      .split("public struct RequiredNullableScalarsFixture:")[1]
+      ?.split("\npublic ")[0];
+    expect(scalarFixture).toBeDefined();
+    for (const [property, type] of [
+      ["text", "String"],
+      ["count", "Int"],
+      ["decimal", "Double"],
+      ["enabled", "Bool"],
+    ]) {
+      expect(scalarFixture).toContain(`public let ${property}: ${type}?`);
+      expect(scalarFixture).toContain(`container.decode(${type}?.self, forKey: .${property})`);
+      expect(scalarFixture).toContain(`container.encode(${property}, forKey: .${property})`);
+    }
+    expect(scalarFixture).toContain("public let optionaltext: String?");
+    expect(scalarFixture).toContain("container.decodeIfPresent(String.self, forKey: .optionaltext)");
+    expect(scalarFixture).toContain("container.encodeIfPresent(optionaltext, forKey: .optionaltext)");
+    expect(scalarFixture).toContain("public let opaque: AnyCodable");
     const kotlin = fs.readFileSync(kotlinPath, "utf8");
     expect(() =>
       assertNativeProtocolContract("swift", {
