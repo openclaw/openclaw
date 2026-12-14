@@ -346,8 +346,9 @@ export async function redactAiSnapshotFieldValues(
         }
       }
     }
-    // Playwright merges a single text child into an identical accessible name.
-    if (values.length || parsed.nameToken) {
+    // Observe empty password inputs before autofill. Playwright can also
+    // merge a single text child into an identical accessible name.
+    if (parsed.ref || values.length || parsed.nameToken) {
       fields.push({ ref: parseAiSnapshotRef(parsed.ref), nameToken: parsed.nameToken, values });
     }
   }

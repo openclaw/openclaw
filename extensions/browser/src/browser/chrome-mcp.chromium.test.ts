@@ -241,6 +241,20 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         expect(value("Security code")).toBe(REDACTED_FIELD_VALUE);
 
         await page.setContent(
+          '<input type=password><input type=email value="visible@example.test"><button>Copy</button>',
+        );
+        expect(JSON.stringify(await capture())).not.toContain(REDACTED_FIELD_VALUE);
+        const password = page.locator("input[type=password]");
+        await password.fill("SECRET-PIN");
+        await password.evaluate((input) => input.setAttribute("type", "text"));
+        await page
+          .locator("button")
+          .evaluate((button) => button.setAttribute("aria-label", "Copy SECRET-PIN"));
+        const filled = await capture();
+        expect(JSON.stringify(filled)).not.toContain("SECRET-PIN");
+        expect(JSON.stringify(filled)).toContain("visible@example.test");
+
+        await page.setContent(
           `<input id="bad" value="stale">
            <input id="pin" type=password value="SECRET-PIN">
            <input type=password value="SECRET-LATER">

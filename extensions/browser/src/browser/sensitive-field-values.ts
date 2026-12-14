@@ -177,17 +177,13 @@ export function isSensitiveFieldDescriptor(field: FieldDescriptor): boolean {
   return SENSITIVE_AUTOCOMPLETE.test(field.autocomplete ?? "");
 }
 
-export function findValuedSnapshotFields<
+export function findSnapshotFields<
   T extends Omit<SnapshotValueNode, "children"> & { children?: T[] },
 >(root: T): T[] {
   const fields: T[] = [];
   const pending = [root];
   for (let node = pending.pop(); node; node = pending.pop()) {
-    if (
-      node.value !== undefined &&
-      String(node.value).trim() &&
-      VALUE_FIELD_ROLES.has(node.role?.trim().toLowerCase() ?? "")
-    ) {
+    if (VALUE_FIELD_ROLES.has(node.role?.trim().toLowerCase() ?? "")) {
       fields.push(node);
     }
     for (const child of node.children?.toReversed() ?? []) {
@@ -203,6 +199,9 @@ export function redactSnapshotFieldValue(
   live?: string,
 ): void {
   sensitive.addField(field.value, live);
+  if (!String(field.value ?? "").trim() && !live) {
+    return;
+  }
   const pending = [field];
   const seen = new Set<SnapshotValueNode>();
   for (let node = pending.pop(); node; node = pending.pop()) {
@@ -225,6 +224,7 @@ export function redactSnapshotFieldValue(
 async function describeFieldViaCdp(
   send: CdpProtocolSend,
   backendNodeId: number,
+  unmarkedPasswords: number[],
 ): Promise<FieldDescriptor | null> {
   // SAFETY: DOM.describeNode returns the native node name and alternating string attributes.
   const described = (await send("DOM.describeNode", { backendNodeId }).catch(() => null)) as {
@@ -243,41 +243,40 @@ async function describeFieldViaCdp(
     }
     return undefined;
   };
+  const marked = attribute(SNAPSHOT_FIELD_POLICY.passwordMarker) !== undefined;
   const field = {
     tagName: node.nodeName,
-    type:
-      attribute(SNAPSHOT_FIELD_POLICY.passwordMarker) !== undefined
-        ? "password"
-        : attribute("type"),
+    type: marked ? "password" : attribute("type"),
     autocomplete: attribute("autocomplete"),
   };
-  if (field.tagName.toLowerCase() !== "input") {
+  if (field.tagName.toLowerCase() !== "input" || !isSensitiveFieldDescriptor(field)) {
     return field;
   }
   const resolved = asOptionalRecord(
     await send("DOM.resolveNode", { backendNodeId }).catch(() => null),
   );
   const objectId = asOptionalRecord(resolved?.object)?.objectId;
-  if (typeof objectId !== "string") {
-    return field;
-  }
-  try {
-    const reply = asOptionalRecord(
-      await send("Runtime.callFunctionOn", {
-        objectId,
-        functionDeclaration: `function() { return (${SNAPSHOT_FIELD_EXPRESSION})(this); }`,
-        returnByValue: true,
-      }).catch(() => null),
-    );
-    const observed = parseFieldDescriptor(asOptionalRecord(reply?.result)?.value);
-    // A page descriptor can add sensitivity but cannot override native attributes.
-    if (!observed) {
-      return field;
+  if (typeof objectId === "string") {
+    try {
+      const reply = asOptionalRecord(
+        await send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: `function() { return (${SNAPSHOT_FIELD_EXPRESSION})(this); }`,
+          returnByValue: true,
+        }).catch(() => null),
+      );
+      const observed = parseFieldDescriptor(asOptionalRecord(reply?.result)?.value);
+      if (observed) {
+        return { ...field, value: observed.value };
+      }
+    } finally {
+      await send("Runtime.releaseObject", { objectId }).catch(() => {});
     }
-    return isSensitiveFieldDescriptor(field) ? { ...field, value: observed.value } : observed;
-  } finally {
-    await send("Runtime.releaseObject", { objectId }).catch(() => {});
   }
+  if (!marked && field.type?.toLowerCase() === "password") {
+    unmarkedPasswords.push(backendNodeId);
+  }
+  return field;
 }
 
 export async function collectSensitiveAXFields(
@@ -285,6 +284,7 @@ export async function collectSensitiveAXFields(
   nodes: RawAXNode[],
   sensitive: SensitiveSnapshotValues,
 ): Promise<void> {
+  const unmarkedPasswords: number[] = [];
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const redact = (node: RawAXNode) => {
     const pending = [node];
@@ -310,19 +310,39 @@ export async function collectSensitiveAXFields(
   };
   await Promise.all(
     nodes
-      .filter(
-        (node) => axValue(node.value) && VALUE_FIELD_ROLES.has(axValue(node.role).toLowerCase()),
-      )
+      .filter((node) => VALUE_FIELD_ROLES.has(axValue(node.role).toLowerCase()))
       .map(async (node) => {
         const field = node.backendDOMNodeId
-          ? await describeFieldViaCdp(send, node.backendDOMNodeId)
+          ? await describeFieldViaCdp(send, node.backendDOMNodeId, unmarkedPasswords)
           : null;
-        if (!field || isSensitiveFieldDescriptor(field)) {
+        if (
+          (axValue(node.value) || field?.value) &&
+          (!field || isSensitiveFieldDescriptor(field))
+        ) {
           sensitive.addField(axValue(node.value), field?.value);
           redact(node);
         }
       }),
   );
+  if (unmarkedPasswords.length) {
+    // Native CDP can mark a password even when the first runtime lookup fails.
+    // Detached inputs have no frontend node and cannot be marked.
+    await send("DOM.getDocument", { depth: 0 }).catch(() => null);
+    const pushed = asOptionalRecord(
+      await send("DOM.pushNodesByBackendIdsToFrontend", {
+        backendNodeIds: unmarkedPasswords,
+      }).catch(() => null),
+    );
+    for (const nodeId of Array.isArray(pushed?.nodeIds) ? pushed.nodeIds : []) {
+      if (typeof nodeId === "number" && nodeId > 0) {
+        await send("DOM.setAttributeValue", {
+          nodeId,
+          name: SNAPSHOT_FIELD_POLICY.passwordMarker,
+          value: "",
+        }).catch(() => {});
+      }
+    }
+  }
 }
 
 export async function redactSensitiveAXNodeValues(

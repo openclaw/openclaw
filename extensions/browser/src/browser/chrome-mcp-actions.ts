@@ -31,7 +31,7 @@ import { resolveStrictExistingUploadPaths } from "./paths.js";
 import {
   SNAPSHOT_FIELD_EXPRESSION,
   SensitiveSnapshotValues,
-  findValuedSnapshotFields,
+  findSnapshotFields,
   isSensitiveFieldDescriptor,
   parseFieldDescriptor,
   redactSnapshotFieldValue,
@@ -44,7 +44,7 @@ async function redactChromeMcpSensitiveFieldValues(
   sensitive: SensitiveSnapshotValues,
 ): Promise<void> {
   const groups = new Map<string, Array<{ node: ChromeMcpSnapshotNode; uid: string }>>();
-  for (const node of findValuedSnapshotFields(root)) {
+  for (const node of findSnapshotFields(root)) {
     const ref = node.id;
     if (!ref) {
       redactSnapshotFieldValue(node, sensitive);
