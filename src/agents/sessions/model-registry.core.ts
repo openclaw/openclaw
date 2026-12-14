@@ -17,7 +17,7 @@ import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input
 import { sanitizeModelHeaders } from "../embedded-agent-runner/model.inline-provider.js";
 import { hasUsableCustomProviderApiKey } from "../model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../model-auth-runtime-config.js";
-import { parseModelCatalogJson } from "../model-catalog-json.js";
+import { parseModelCatalogJson, restorePluginModelSources } from "../model-catalog-json.js";
 import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
 import { resolveModelPluginMetadataSnapshot } from "../model-discovery-context.js";
 import {
@@ -395,7 +395,7 @@ export class ModelRegistry {
       const inherited = source && captureProviderSource(source, "composed");
       const accepted = new Map(inherited?.models?.map((model) => [model.id, model]));
       const current: RegistryProviderSources[string] = {
-        api: configured.api,
+        api: configured.api ?? inherited?.api,
         baseUrl: configured.baseUrl,
         models: configured.models?.map((model) => {
           const saved = accepted.get(model.id);
@@ -490,6 +490,9 @@ export class ModelRegistry {
         return emptyCustomModelsResult();
       }
 
+      if (options.requireGeneratedCatalog && this.config) {
+        restorePluginModelSources(parsed);
+      }
       const valid = validateModelsConfig.Check(parsed);
       const invalidCosts = valid ? undefined : omitInvalidModelCosts(parsed);
       if (!valid && !validateModelsConfig.Check(parsed)) {

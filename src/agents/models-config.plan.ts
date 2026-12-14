@@ -1,5 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -18,7 +19,9 @@ import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { isRecord } from "../utils.js";
 import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { restorePluginModelSources, type ConfiguredModelSources } from "./model-catalog-json.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
+import { normalizeModelCostForCatalog } from "./model-cost-normalization.js";
 import {
   buildSourceModelFields,
   findUnwritableProviderReason,
@@ -227,7 +230,7 @@ async function resolveProvidersForModelsJson(params: {
   context: PreparedModelsConfigContext;
   authStore?: AuthProfileStore;
   discoveredProviderPluginIds: Map<string, string>;
-  configuredOnlyModelIds: Map<string, Set<string>>;
+  configuredModelSources: ConfiguredModelSources;
 }): Promise<Record<string, ProviderConfig>> {
   const { context } = params;
   const { agentDir, env } = context;
@@ -246,7 +249,10 @@ async function resolveProvidersForModelsJson(params: {
   }
   for (const [id, provider] of Object.entries(normalizeProviderMapKeys(explicitProviders))) {
     if (provider.models?.length) {
-      params.configuredOnlyModelIds.set(id, new Set(provider.models.map((model) => model.id)));
+      params.configuredModelSources.set(
+        id,
+        new Map(provider.models.map((model) => [model.id, null])),
+      );
     }
   }
   const implicitProviders = await resolveImplicitProviders({
@@ -267,7 +273,7 @@ async function resolveProvidersForModelsJson(params: {
     providerDiscoveryEntriesOnly: context.providerDiscoveryEntriesOnly === true,
     onProviderCatalogOutcome: context.onProviderCatalogOutcome,
     discoveredProviderPluginIds: params.discoveredProviderPluginIds,
-    configuredOnlyModelIds: params.configuredOnlyModelIds,
+    configuredModelSources: params.configuredModelSources,
   });
   return mergeProviders({
     implicit: implicitProviders,
@@ -328,29 +334,32 @@ function reconcilePluginModels(
   id: string,
   saved: ProviderConfig,
   current: ProviderConfig,
-  configuredOnly: Set<string> | undefined,
+  sources: ConfiguredModelSources,
 ) {
   const configured = new Map(current.models?.map((model) => [model.id, model]));
+  const originals = sources.get(id);
   const retained = saved.models.filter((row) => {
     if (!isRecord(row) || typeof row.id !== "string") {
       return false;
     }
-    const model = configured.get(row.id) ?? row;
-    if (
-      !modelTransportRoutesPhysicallyMatch(
-        { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl },
-        { api: model.api ?? current.api, baseUrl: model.baseUrl ?? current.baseUrl },
-      )
-    ) {
-      return false;
+    if (originals?.get(row.id) === null) {
+      originals.set(row.id, row);
     }
-    configuredOnly?.delete(row.id);
-    return true;
+    const model = configured.get(row.id);
+    if (model && !model.api && !current.api && row.api) {
+      configured.set(row.id, { ...model, api: row.api });
+    }
+    const target = model ?? row;
+    return modelTransportRoutesPhysicallyMatch(
+      { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl },
+      { api: target.api ?? current.api, baseUrl: target.baseUrl ?? current.baseUrl },
+    );
   });
-  const { models } = mergeProviderModels({ ...saved, models: retained }, current, {
-    providerId: id,
-    modelIdMatching: "exact",
-  });
+  const { models } = mergeProviderModels(
+    { ...saved, models: retained },
+    { ...current, models: [...configured.values()] },
+    { providerId: id, modelIdMatching: "exact" },
+  );
   const positions = new Map(saved.models.map((row, index) => [row?.id, index]));
   return models.toSorted(
     (a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity),
@@ -367,12 +376,12 @@ export async function planOpenClawModelsJson(params: {
   const { context } = params;
   const { cfg, agentDir, env } = context;
   const discoveredProviderPluginIds = new Map<string, string>();
-  const configuredOnlyModelIds = new Map<string, Set<string>>();
+  const configuredModelSources: ConfiguredModelSources = new Map();
   const providers = await resolveProvidersForModelsJson({
     context,
     ...(params.authStore ? { authStore: params.authStore } : {}),
     discoveredProviderPluginIds,
-    configuredOnlyModelIds,
+    configuredModelSources,
   });
 
   if (Object.keys(providers).length === 0) {
@@ -415,6 +424,7 @@ export async function planOpenClawModelsJson(params: {
     if (!catalog || !isRecord(catalog.providers)) {
       continue;
     }
+    restorePluginModelSources(catalog);
     const accepted = filterGeneratedPluginModelCatalogProviders({
       catalogPluginId: pluginId,
       config: context.cfg,
@@ -422,16 +432,7 @@ export async function planOpenClawModelsJson(params: {
       pluginMetadataSnapshot: context.pluginMetadataSnapshot,
       providers: readExistingProviders(catalog),
     });
-    for (const [id, saved] of Object.entries(normalizeProviderMapKeys(accepted))) {
-      const prior = isRecord(catalog.configuredOnlyModelIds) && catalog.configuredOnlyModelIds[id];
-      if (Array.isArray(prior) && prior.length && Array.isArray(saved?.models)) {
-        const configuredOnly = new Set(prior);
-        const models = saved.models.filter((row) => !configuredOnly.has(row?.id));
-        generatedCatalogProviders[id] = { ...saved, models };
-      } else {
-        generatedCatalogProviders[id] = saved;
-      }
-    }
+    Object.assign(generatedCatalogProviders, normalizeProviderMapKeys(accepted));
   }
   const mergedProviders =
     mode === "merge"
@@ -453,7 +454,7 @@ export async function planOpenClawModelsJson(params: {
       ) {
         continue;
       }
-      const models = reconcilePluginModels(id, saved, current, configuredOnlyModelIds.get(id));
+      const models = reconcilePluginModels(id, saved, current, configuredModelSources);
       mergedProviders[id] = { ...current, api: current.api ?? saved.api, models };
     }
   }
@@ -509,17 +510,35 @@ export async function planOpenClawModelsJson(params: {
   }
   const pluginCatalogWrites = Object.fromEntries(
     Object.entries(pluginProviders).map(([pluginId, catalogProviders]) => {
-      const origins: Record<string, string[]> = {};
+      const configuredOnlyModelIds: Record<string, string[]> = {};
+      const pluginModelDefaults: Record<string, Record<string, unknown>> = {};
       for (const id of Object.keys(catalogProviders)) {
-        const ids = configuredOnlyModelIds.get(id);
-        if (ids?.size) {
-          origins[id] = [...ids];
+        const defaults = new Map<string, Partial<ProviderConfig["models"][number]>>();
+        for (const [modelId, source] of configuredModelSources.get(id) ?? []) {
+          if (source === null) {
+            (configuredOnlyModelIds[id] ??= []).push(modelId);
+          } else {
+            const { headers: _headers, ...metadata } = source;
+            defaults.set(
+              modelId,
+              normalizeModelCostForCatalog({
+                ...metadata,
+                name: metadata.name || undefined,
+                contextWindow: asPositiveFiniteNumber(metadata.contextWindow),
+                maxTokens: asPositiveFiniteNumber(metadata.maxTokens),
+              }),
+            );
+          }
+        }
+        if (defaults.size) {
+          pluginModelDefaults[id] = Object.fromEntries(defaults);
         }
       }
       const catalog = {
         generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
         providers: catalogProviders,
-        ...(Object.keys(origins).length ? { configuredOnlyModelIds: origins } : {}),
+        ...(Object.keys(configuredOnlyModelIds).length ? { configuredOnlyModelIds } : {}),
+        ...(Object.keys(pluginModelDefaults).length ? { pluginModelDefaults } : {}),
       };
       return [
         encodePluginModelCatalogRelativePath(pluginId),

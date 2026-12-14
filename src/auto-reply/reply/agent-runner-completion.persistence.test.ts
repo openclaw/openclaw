@@ -235,6 +235,7 @@ it.each([
     expect(observer.count("session.actor.read")).toBe(stage === "initial" ? 1 : 2);
     expect(observer.count("session.actor.completeTurn")).toBe(1);
     const stored = fixture.read();
+    expect(stored?.archivedAt).toBeUndefined();
     expect(stored).toMatchObject({
       inputTokens: 120,
       outputTokens: 8,

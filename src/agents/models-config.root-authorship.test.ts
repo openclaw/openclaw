@@ -35,6 +35,8 @@ import {
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
   replacePersistedPluginModelCatalogs,
 } from "./plugin-model-catalog.js";
+import { AuthStorage } from "./sessions/auth-storage.js";
+import { ModelRegistry } from "./sessions/model-registry.js";
 
 const native: ModelProviderConfig = {
   baseUrl: "https://native.example/v1",
@@ -209,13 +211,14 @@ it("drops a removed custom window when publishing without a listing", async () =
   expect(await publish()).not.toHaveProperty("contextWindow");
 });
 
-it("keeps an unselected plugin's discovered models during scoped offline refresh", async () => {
+it.each([native.api, undefined])("keeps unselected models with provider API %s", async (api) => {
   const pinned = modelDefinition("pinned", {
     api: "openai-responses",
     baseUrl: "https://other.example/v1",
   });
   const routed = { ...pinned, id: "discovered-route" };
-  const models = [...native.models, modelDefinition("discovered")];
+  const mixed = modelDefinition("native-model", { api: pinned.api });
+  const models = [mixed, modelDefinition("discovered")];
   const modelApi = models.map((model) => ({ ...model, api: native.api }));
   await replacePersistedPluginModelCatalogs({
     agentDir,
@@ -230,8 +233,8 @@ it("keeps an unselected plugin's discovered models during scoped offline refresh
     },
   });
   const config = configForProviders({
-    fixture: { ...native, models: [...native.models, pinned] },
-    "cached-fixture": native,
+    fixture: providerEntry(native.baseUrl, { models: [...native.models, pinned] }),
+    "cached-fixture": { ...native, api },
     custom: manualProvider,
   });
   await captureProviderCatalogExpiries(() => ensureModels(config, agentDir, context()), {
@@ -242,32 +245,72 @@ it("keeps an unselected plugin's discovered models during scoped offline refresh
   assert(saved);
   const providers = JSON.parse(saved.contents).providers;
   expect(ids(providers.fixture)).toEqual(["native-model", "discovered", "pinned", routed.id]);
+  expect(providers.fixture.models[0].api).toBe(pinned.api);
   expect(providers.fixture.models.at(-1)).toMatchObject(routed);
-  expect(ids(providers["cached-fixture"])).toEqual(["native-model", "discovered"]);
+  const cached = providers["cached-fixture"];
+  expect(ids(cached)).toEqual(["native-model", "discovered"]);
+  expect(cached.models[0].api ?? cached.api).toBe(native.api);
 });
+
+async function publishFixture(fixture: ModelProviderConfig, selected: string) {
+  const config = configForProviders({ fixture, custom: manualProvider });
+  await captureProviderCatalogExpiries(() => ensureModels(config, agentDir, context()), {
+    refresh: true,
+    providerIds: [selected],
+  });
+  const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+  assert(saved);
+  const stored: ModelProviderConfig = JSON.parse(saved.contents).providers.fixture;
+  expect(stored.api).toBe(native.api);
+  const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
+    config,
+    modelsJsonContents: null,
+    pluginCatalogs: [saved],
+    pluginMetadataSnapshot: metadata,
+  });
+  expect(registry.getError()).toBeUndefined();
+  for (const model of stored.models) {
+    expect(registry.find("fixture", model.id)?.api).toBe(model.api ?? stored.api);
+  }
+  return stored;
+}
 
 it("applies config edits without losing unrelated discovery on scoped refresh", async () => {
   const discovered = modelDefinition("discovered");
   const removed = modelDefinition("removed");
   const added = modelDefinition("added");
   const publish = async (models: ModelProviderConfig["models"], selected: string) => {
-    const fixture = models.length ? { ...native, models } : providerEntry(native.baseUrl);
-    const config = configForProviders({ fixture, custom: manualProvider });
-    await captureProviderCatalogExpiries(() => ensureModels(config, agentDir, context()), {
-      refresh: true,
-      providerIds: [selected],
-    });
-    const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
-    assert(saved);
-    const stored = JSON.parse(saved.contents).providers.fixture;
-    expect(stored.api).toBe(native.api);
-    return ids(stored).toSorted();
+    const fixture =
+      selected === "fixture" ? { ...native, models } : providerEntry(native.baseUrl, { models });
+    return ids(await publishFixture(fixture, selected)).toSorted();
   };
   discoverProviders.mockResolvedValue([discovery({ ...native, models: [discovered] })]);
   expect(await publish([removed], "fixture")).toEqual(["discovered", "removed"]);
   discoverProviders.mockResolvedValue([]);
   expect(await publish([added], "custom")).toEqual(["added", "discovered"]);
   expect(await publish([], "custom")).toEqual(["discovered"]);
+});
+
+it("reapplies current overrides to the original plugin row across scoped refreshes", async () => {
+  const listed = modelDefinition("shared", { contextWindow: 98_304, name: "Server" });
+  const pinned = modelDefinition("shared", { contextWindow: 262_144, name: "Operator" });
+  const publish = async (selected: string, model?: typeof listed) => {
+    const models = model ? [...native.models, model] : native.models;
+    const provider = await publishFixture({ ...native, models }, selected);
+    return provider.models.find((row) => row.id === listed.id);
+  };
+  const unnamed = modelDefinition("native-model", { name: "" });
+  discoverProviders.mockResolvedValue([discovery({ ...native, models: [listed, unnamed] })]);
+  expect(await publish("fixture", pinned)).toMatchObject(pinned);
+  discoverProviders.mockResolvedValue([]);
+  expect(await publish("custom", pinned)).toMatchObject(pinned);
+  expect(await publish("custom", modelDefinition("shared"))).toMatchObject({
+    contextWindow: listed.contextWindow,
+  });
+  expect(await publish("custom")).toMatchObject(listed);
+  const routed = { ...pinned, baseUrl: "https://other.example/v1" };
+  expect(await publish("custom", routed)).toMatchObject(routed);
+  expect(await publish("custom")).toMatchObject(listed);
 });
 
 it("keeps discovery output under an unowned hook alias out of the root catalog", async () => {

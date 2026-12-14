@@ -84,6 +84,7 @@ export type RunCliAgentParams = Pick<
   sessionEntry?: SessionEntry;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
+  authProfileIdSource?: "auto" | "user";
   disableCliLiveSession?: boolean;
   runtimeFactsInTurn?: true;
   imagePrompt?: string;
