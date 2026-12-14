@@ -280,7 +280,7 @@ export class AcpTranslatorPromptStream {
         const followers = [...(this.steerFollowers.get(runId) ?? [])];
         this.steerFollowers.delete(runId);
         await Promise.all(
-          followers.map((pending) => this.settleFollowedRun(pending, state, payload)),
+          followers.map((pending) => this.finishChatTerminal(pending, state, payload)),
         );
       }
       const pending = this.findPendingBySessionKey(sessionKey, runId);
@@ -346,36 +346,7 @@ export class AcpTranslatorPromptStream {
         }
       }
 
-      const atTokenLimit = isTokenLimit(payload.stopReason);
-      if (state === "final") {
-        if (payload.message === undefined) {
-          const steerTargetRunId = await this.emitCommittedReplyRemainder(pending);
-          if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
-            return;
-          }
-          if (steerTargetRunId) {
-            await this.followSteerTarget(pending, steerTargetRunId);
-            return;
-          }
-        }
-        const stopReason: StopReason = atTokenLimit ? "max_tokens" : "end_turn";
-        await this.finishPrompt(pending.sessionId, pending, stopReason);
-        return;
-      }
-      const interruption =
-        typeof payload.errorMessage === "string" ? payload.errorMessage : undefined;
-      if (state === "aborted") {
-        await this.finishPrompt(pending.sessionId, pending, "cancelled", { interruption });
-        return;
-      }
-      if (state === "error") {
-        const stopReason: StopReason = atTokenLimit
-          ? "max_tokens"
-          : payload.errorKind === "refusal"
-            ? "refusal"
-            : "end_turn";
-        await this.finishPrompt(pending.sessionId, pending, stopReason, { interruption });
-      }
+      await this.finishChatTerminal(pending, state, payload);
       return;
     }
     if (evt.event === "exec.approval.requested") {
@@ -1032,29 +1003,39 @@ export class AcpTranslatorPromptStream {
     }
   }
 
-  private async settleFollowedRun(
+  private async finishChatTerminal(
     pending: AcpPendingPrompt,
     state: string,
     payload: Record<string, unknown>,
   ): Promise<void> {
-    const stopReason = typeof payload.stopReason === "string" ? payload.stopReason : undefined;
+    const atTokenLimit = isTokenLimit(payload.stopReason);
+    if (state === "final") {
+      if (payload.message === undefined || pending.replyRunId) {
+        const steerTargetRunId = await this.emitCommittedReplyRemainder(pending);
+        if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+          return;
+        }
+        if (steerTargetRunId) {
+          await this.followSteerTarget(pending, steerTargetRunId);
+          return;
+        }
+      }
+      await this.finishPrompt(pending.sessionId, pending, atTokenLimit ? "max_tokens" : "end_turn");
+      return;
+    }
     const interruption =
       typeof payload.errorMessage === "string" ? payload.errorMessage : undefined;
-    if (state === "final") {
-      await this.settleRecoveredPrompt(pending, { status: "ok", stopReason });
-    } else if (state === "aborted") {
+    if (state === "aborted") {
       await this.finishPrompt(pending.sessionId, pending, "cancelled", { interruption });
-    } else if (state === "error") {
-      await this.finishPrompt(
-        pending.sessionId,
-        pending,
-        isTokenLimit(stopReason)
-          ? "max_tokens"
-          : payload.errorKind === "refusal"
-            ? "refusal"
-            : "end_turn",
-        { interruption },
-      );
+      return;
+    }
+    if (state === "error") {
+      const stopReason: StopReason = atTokenLimit
+        ? "max_tokens"
+        : payload.errorKind === "refusal"
+          ? "refusal"
+          : "end_turn";
+      await this.finishPrompt(pending.sessionId, pending, stopReason, { interruption });
     }
   }
 
