@@ -129,6 +129,10 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
     (await import("../agents/workspace.js")).DEFAULT_AGENT_WORKSPACE_DIR;
   const shouldWriteWorkspace =
     !snapshot.exists || (desiredWorkspace !== undefined && configuredWorkspace !== workspace);
+  const updateAgentWorkspaceOnly =
+    snapshot.exists &&
+    Boolean(defaultEntryWorkspace) &&
+    listAgentEntries(resolvedConfig).length > 1;
   const shouldWriteGatewayMode = resolvedConfig.gateway?.mode === undefined;
   const writeInheritedGatewayModeOverride =
     shouldWriteGatewayMode && isInheritedPath(["gateway", "mode"]);
@@ -160,7 +164,9 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
         ...next,
         agents: {
           ...next.agents,
-          defaults: { ...next.agents?.defaults, workspace },
+          ...(updateAgentWorkspaceOnly
+            ? {}
+            : { defaults: { ...next.agents?.defaults, workspace } }),
           ...(entries ? { entries } : {}),
         },
       };
@@ -192,7 +198,11 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
   }
   const updates: string[] = [];
   if (shouldWriteWorkspace) {
-    updates.push("set agents.defaults.workspace");
+    updates.push(
+      updateAgentWorkspaceOnly
+        ? `set agents.entries.${selectedAgentId}.workspace`
+        : "set agents.defaults.workspace",
+    );
   }
   if (shouldWriteGatewayMode) {
     updates.push("set gateway.mode");
