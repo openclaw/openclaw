@@ -70,6 +70,26 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual((outside / "keep").read_text(), "untouched")
         self.assertEqual(self.retire()["state"], "retired")
 
+    def test_settled_installation_does_not_enter_mount_opened_after_preflight(self):
+        self.candidate.pop("lease")
+        self.candidate["settledInstallation"] = True
+        nested = self.anchor / "nested"
+        nested.mkdir()
+        protected = nested / "protected"
+        protected.write_text("untouched")
+        nested_inode = nested.stat().st_ino
+        real_volume = OWNER.descriptor_volume
+
+        def volume(fd):
+            if os.fstat(fd).st_ino == nested_inode:
+                return (os.fstat(fd).st_dev, "other-mount")
+            return real_volume(fd)
+
+        with mock.patch.object(OWNER, "descriptor_volume", side_effect=volume):
+            result = self.retire(({}, set()))
+        self.assertEqual(result["reason"], "installation-contains-mount")
+        self.assertEqual(protected.read_text(), "untouched")
+
     def test_missing_replaced_or_hardlinked_lease_never_falls_back(self):
         self.lease.rename(self.root / "old-lease")
         self.assertEqual(self.retire()["state"], "blocked")

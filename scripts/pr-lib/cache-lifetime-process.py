@@ -136,6 +136,73 @@ def newest_mtime(path, initial):
     return newest
 
 
+def verify_installation_volume(path, device):
+    if os.scandir not in os.supports_fd or os.rmdir not in os.supports_dir_fd:
+        raise ValueError("descriptor-relative-removal-unavailable")
+    if sys.platform == "linux":
+        # Linux bind mounts may have the same device number as their parent.
+        with open("/proc/self/mountinfo", encoding="utf8") as mounts:
+            for line in mounts:
+                mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
+                if reference(mount, path):
+                    raise ValueError("installation-contains-mount")
+    pending = [path]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                value = entry.stat(follow_symlinks=False)
+                if value.st_dev != device:
+                    raise ValueError("installation-crosses-volume")
+                if stat.S_ISDIR(value.st_mode):
+                    if os.path.ismount(entry.path):
+                        raise ValueError("installation-contains-mount")
+                    pending.append(entry.path)
+
+
+def descriptor_volume(fd):
+    device = os.fstat(fd).st_dev
+    if sys.platform != "linux":
+        return (device, None)
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as info:
+        for line in info:
+            if line.startswith("mnt_id:"):
+                return (device, int(line.split()[1]))
+    raise ValueError("installation-mount-identity-unavailable")
+
+
+def remove_installation_directory(parent, name, identity, volume):
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        if not matches(os.fstat(fd), identity):
+            raise ValueError("changed-directory")
+        if descriptor_volume(fd) != volume:
+            raise ValueError("installation-contains-mount")
+        # Check the opened directory before visiting its children. A mount
+        # made after the initial census must not hand us another tree.
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    value = entry.stat(follow_symlinks=False)
+                    child = {key: getattr(value, "st_" + key) for key in ("dev", "ino", "uid", "mode")}
+                    remove_installation_directory(fd, entry.name, child, volume)
+                else:
+                    os.unlink(entry.name, dir_fd=fd)
+        if not matches(os.stat(name, dir_fd=parent, follow_symlinks=False), identity):
+            raise ValueError("changed-directory")
+        os.rmdir(name, dir_fd=parent)
+    finally:
+        os.close(fd)
+
+
+def remove_settled_installation(path, identity):
+    parent = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    name = os.path.basename(path)
+    try:
+        remove_installation_directory(parent, name, identity, descriptor_volume(parent))
+    finally:
+        os.close(parent)
+
+
 def retire(candidate, scan, now):
     path = candidate["path"]
     lease_fd = None
@@ -180,10 +247,18 @@ def retire(candidate, scan, now):
             processes, references = scan
             if any(target in references for target in candidate["targets"]):
                 raise ValueError("process-references")
-            legacy = candidate.get("legacy")
-            if candidate.get("orphan"):
+            if candidate.get("settledInstallation"):
+                # The caller owns the native mutex and seals the exact settled
+                # installation. This mode never admits an unregistered orphan.
+                if value is None:
+                    raise ValueError("missing-settled-installation")
+                verify_installation_volume(path, value.st_dev)
+                if candidate.get("checkOnly"):
+                    return {"id": candidate["id"], "state": "verified"}
+                modified = None
+            elif candidate.get("orphan"):
                 modified = newest_mtime(path, value) if value is not None else now
-            elif legacy is not None:
+            elif (legacy := candidate.get("legacy")) is not None:
                 recorded = legacy.get("createdMs")
                 recorded = recorded if isinstance(recorded, (int, float)) and math.isfinite(recorded) and recorded > 0 else None
                 modified = value.st_mtime if value is not None else legacy.get("modifiedMs", 0) / 1000
@@ -198,13 +273,16 @@ def retire(candidate, scan, now):
                     raise ValueError("creator-live")
             else:
                 raise ValueError("missing-retirement-evidence")
-            if not math.isfinite(modified) or now - modified <= DAY_SECONDS:
+            if modified is not None and (not math.isfinite(modified) or now - modified <= DAY_SECONDS):
                 raise ValueError("recent-directory")
         if value is not None:
             if not matches(physical(path), candidate["identity"]):
                 raise ValueError("changed-directory")
             # rmtree unlinks child symlinks; it never traverses their targets.
-            shutil.rmtree(path)
+            if candidate.get("settledInstallation"):
+                remove_settled_installation(path, candidate["identity"])
+            else:
+                shutil.rmtree(path)
         return {"id": candidate["id"], "state": "retired"}
     except BlockingIOError:
         return {"id": candidate["id"], "state": "blocked", "reason": "lease-held"}

@@ -725,6 +725,34 @@ materializing wrapper run pays for those deletions before it continues.
 This command deletes no cache entry. Never edit `lifetime.sqlite` or delete cache
 entries by hand.
 
+## Retire one unused dependency installation
+
+Under disk pressure, an operator can retire one settled, unheld installation by
+its exact 64-character cache key. The ordinary collector still retains four
+reusable installs.
+
+```bash
+scripts/pr dependency-cache-retire --dry-run --key <key> > retirement.json
+scripts/pr dependency-cache-retire retirement.json --plan-sha256 <SHA256> --confirmed-no-running-tools
+```
+
+The dry run seals the physical cache, ledger, exact installation and last-use
+sequence without changing ledger rows or installation files. Compute SHA-256
+over the exact reviewed JSON bytes. Only confirm after checking that no detached
+tools still use that installation. Apply authenticates the official-main
+wrapper, then rechecks the plan, process references, settlement and holds under
+the cache owner mutex. It retires exactly one installation and prints `retired`
+after verifying removal. Both modes skip ordinary collection and dependency
+installation. Apply requires Python with descriptor-relative removal support
+and refuses to cross a mount boundary.
+
+An interruption after detach can leave an `operator-retired-<SHA256>` directory
+that ordinary collection ignores. Keep the plan and seal. After verifying the
+original stage and current holds, the same sealed plan can resume its removal.
+A stale plan refuses when the installation has been reused or recreated. The
+command refuses a hot ledger journal so normal owner recovery can resolve it
+first.
+
 ## Recover a retained dependency projection
 
 When a retained anchor's pinned package directory disappears, changing

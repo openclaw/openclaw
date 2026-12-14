@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -6,6 +7,7 @@ import {
   openSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -47,6 +49,117 @@ function fixture() {
   const env = { ...createIndependentPrFixtureEnv(), HOME: home };
   return { home, cache, node, anchor, creatorPid, env };
 }
+
+function operatorRetirement(f: ReturnType<typeof fixture>, ...args: string[]) {
+  return spawnSync(
+    f.node,
+    [resolve("scripts/pr-lib/cache-lifetime.mjs"), "operator-retire", ...args],
+    {
+      env: f.env,
+      encoding: "utf8",
+    },
+  );
+}
+
+describePosix("explicit dependency cache retirement", () => {
+  it("retires exactly one settled spare and refuses to replay its plan", () => {
+    const f = fixture();
+    const selected = "a".repeat(64);
+    const other = "b".repeat(64);
+    const entry = createSettledPrCacheEntry(f.cache, selected);
+    createSettledPrCacheEntry(f.cache, other);
+    const plan = operatorRetirement(f, "--dry-run", "--key", selected);
+    expect(plan.status, plan.stderr).toBe(0);
+    expect(JSON.parse(plan.stdout)).toMatchObject({
+      key: selected,
+      kind: "dependency-cache-retirement",
+    });
+    expect(prCacheEntries(f.cache).sort()).toEqual([selected, other]);
+    const path = join(f.home, "retirement.json");
+    writeFileSync(path, plan.stdout);
+    const sha = createHash("sha256").update(plan.stdout).digest("hex");
+    const args = [path, "--plan-sha256", sha, "--confirmed-no-running-tools"];
+    const result = operatorRetirement(f, ...args);
+    if (!completeProcessCensus(f)) {
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("process-census-unavailable");
+      expect(prCacheEntries(f.cache).sort()).toEqual([selected, other]);
+      return;
+    }
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ state: "retired", key: selected, planSha256: sha });
+    expect(existsSync(entry)).toBe(false);
+    expect(prCacheEntries(f.cache)).toEqual([other]);
+    expect(transitions(f.cache)).toEqual([]);
+
+    createSettledPrCacheEntry(f.cache, selected);
+    const replay = operatorRetirement(f, ...args);
+    expect(replay.status).not.toBe(0);
+    expect(replay.stderr).toContain("preimage changed");
+    expect(prCacheEntries(f.cache).sort()).toEqual([selected, other]);
+  });
+
+  it("refuses a sealed plan if a hold is acquired afterward", () => {
+    const f = fixture();
+    const key = "a".repeat(64);
+    const entry = createSettledPrCacheEntry(f.cache, key);
+    const plan = operatorRetirement(f, "--dry-run", "--key", key);
+    expect(plan.status, plan.stderr).toBe(0);
+    const path = join(f.home, "retirement.json");
+    writeFileSync(path, plan.stdout);
+    const hold = child(
+      f,
+      "withDependencyCacheLock(cache, lock => holdDependencyCache(lock, entry, anchor));",
+    );
+    expect(hold.status, hold.stderr).toBe(0);
+    const sha = createHash("sha256").update(plan.stdout).digest("hex");
+    const result = operatorRetirement(
+      f,
+      path,
+      "--plan-sha256",
+      sha,
+      "--confirmed-no-running-tools",
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("held, unsettled or in transition");
+    expect(existsSync(entry)).toBe(true);
+    expect(transitions(f.cache)).toEqual([]);
+  });
+
+  it("keeps an interrupted operator stage outside ordinary collection", () => {
+    const f = fixture();
+    const key = "a".repeat(64);
+    const entry = createSettledPrCacheEntry(f.cache, key);
+    const plan = operatorRetirement(f, "--dry-run", "--key", key);
+    expect(plan.status, plan.stderr).toBe(0);
+    const path = join(f.home, "retirement.json");
+    writeFileSync(path, plan.stdout);
+    const sha = createHash("sha256").update(plan.stdout).digest("hex");
+    const staged = join(f.cache, `operator-retired-${sha}`);
+    renameSync(entry, staged);
+    const db = new DatabaseSync(join(f.cache, "lifetime.sqlite"));
+    try {
+      db.prepare("DELETE FROM installations WHERE key = ?").run(key);
+    } finally {
+      db.close();
+    }
+    sweep(f.cache);
+    expect(existsSync(staged)).toBe(true);
+    expect(transitions(f.cache)).toEqual([]);
+
+    if (completeProcessCensus(f)) {
+      const resumed = operatorRetirement(
+        f,
+        path,
+        "--plan-sha256",
+        sha,
+        "--confirmed-no-running-tools",
+      );
+      expect(resumed.status, resumed.stderr).toBe(0);
+      expect(existsSync(staged)).toBe(false);
+    }
+  });
+});
 
 function child(f: ReturnType<typeof fixture>, body: string, leased = false) {
   const args = [

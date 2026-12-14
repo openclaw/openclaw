@@ -22,6 +22,22 @@ export declare function recoverDependencyCache(
   planPath: string,
   planSha256: string,
 ): { state: "recovered" | "already-recovered"; installations: number; planSha256: string };
+type PhysicalIdentity = { dev: string; ino: string; uid: string; mode: string };
+export type DependencyRetirementPlan = {
+  version: 1;
+  kind: "dependency-cache-retirement";
+  cache: string;
+  cacheIdentity: PhysicalIdentity;
+  ledgerIdentity: PhysicalIdentity;
+  key: string;
+  installation: PhysicalIdentity;
+  lastUsed: number;
+};
+export declare function planDependencyCacheRetirement(key: string): DependencyRetirementPlan;
+export declare function retireDependencyCache(
+  planPath: string,
+  planSha256: string,
+): { state: "retired"; key: string; planSha256: string };
 export declare function holdDependencyCache(
   lock: CacheLock,
   entry: string,
