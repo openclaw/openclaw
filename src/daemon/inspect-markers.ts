@@ -111,7 +111,7 @@ function detectGatewayEntrypointMarker(script: string, environment?: unknown): M
     const launcher = path.win32
       .basename(candidate)
       .toLowerCase()
-      .replace(/\.(?:mjs|cmd|exe)$/u, "");
+      .replace(/\.(?:mjs|bat|cmd|exe)$/u, "");
     if (launcher === "openclaw" || launcher === "clawdbot") {
       return launcher;
     }
@@ -299,18 +299,18 @@ export function detectWindowsServiceExecutionMarker(
   cwd?: string,
   environment?: Record<string, string | undefined>,
 ): Marker | null {
-  if (
-    classifyOpenClawArgv(args, { command: "gateway", cwd }).kind === "openclaw" ||
-    classifyOpenClawArgv(args, { command: "node", cwd }).kind === "openclaw"
-  ) {
-    return "openclaw";
-  }
   const gateway = classifyGatewayCommand(args, cwd, environment);
   if (gateway === "maintenance") {
     return null;
   }
   if (typeof gateway === "object" && gateway.marker) {
     return gateway.marker;
+  }
+  if (
+    classifyOpenClawArgv(args, { command: "gateway", cwd }).kind === "openclaw" ||
+    classifyOpenClawArgv(args, { command: "node", cwd }).kind === "openclaw"
+  ) {
+    return "openclaw";
   }
   const command = normalizeLowercaseStringOrEmpty(args.join("\n"));
   if (command.includes("clawdbot")) {

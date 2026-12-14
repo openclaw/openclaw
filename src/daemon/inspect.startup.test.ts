@@ -171,6 +171,12 @@ describe("Startup entries", () => {
     },
   );
 
+  it("excludes a batch status command from managed Startup Gateways", async () => {
+    const { scriptPath } = await startup("cmd");
+    await fs.writeFile(scriptPath, "C:\\Tools\\openclaw.bat gateway status\r\n");
+    expect(await discoverManagedGatewayBindings(environment())).toEqual([]);
+  });
+
   it("keeps same-label Startup files bound to their argv profile override", async () => {
     const cmd = await startup("cmd", "Recovery alias", "actual");
     const vbs = await startup("9.4", "Recovery alias", "actual");
@@ -688,6 +694,9 @@ describe("inventory projections", () => {
   });
 
   it("inventories native and launcher-backed Node services without admitting a branded monitor", async () => {
+    const alias = path.join(nativeEnv.APPDATA, "openclaw.exe");
+    await fs.writeFile(path.join(nativeEnv.APPDATA, "clawdbot.exe"), "");
+    await fs.symlink("clawdbot.exe", alias);
     vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
       task("\\OpenClaw Gateway"),
       task("\\OpenClaw Gateway (dev)", undefined, "gateway run --profile dev"),
@@ -698,6 +707,7 @@ describe("inventory projections", () => {
         '"C:\\OpenClaw\\dist\\entry.js" node run',
       ),
       task("\\Clawdbot Legacy", "C:\\clawdbot\\clawdbot.exe", "run"),
+      task("\\OpenClaw Gateway (linked)", alias),
       task(
         "\\OpenClaw Gateway (legacy)",
         "node.exe",
@@ -724,6 +734,7 @@ describe("inventory projections", () => {
       expectedService("\\OpenClaw Gateway Backup"),
       expectedService("\\OpenClaw Node"),
       expectedService("\\Clawdbot Legacy", true),
+      expectedService("\\OpenClaw Gateway (linked)", true),
       expectedService("\\OpenClaw Gateway (legacy)", true),
       expectedService("\\OpenClaw CrossAction"),
       expectedService("\\Custom Service"),
