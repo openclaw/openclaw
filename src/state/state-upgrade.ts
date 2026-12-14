@@ -143,7 +143,7 @@ export async function upgradeStateDirectory(params: {
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
-      discoverDatabases(stateDir, snapshot.config, env),
+      discoverDatabases(stateDir, snapshot.config, env, "startup"),
     ),
   );
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
@@ -623,6 +623,7 @@ export async function upgradeStateDirectory(params: {
                     cfg: mandatoryConfig,
                     env,
                     doctorOnlyStateMigrations: true,
+                    invocationPurpose: "startup",
                     legacySessionSurfaces,
                   },
                 );

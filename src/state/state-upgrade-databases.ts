@@ -40,7 +40,10 @@ import {
   detectLegacyDeviceIdentity,
   hasLegacyDeviceIdentityPath,
 } from "../infra/state-migrations.device-identity-repair.js";
-import { detectLegacyExecApprovals } from "../infra/state-migrations.exec-approvals.js";
+import {
+  detectLegacyExecApprovals,
+  detectStartupLegacyExecApprovals,
+} from "../infra/state-migrations.exec-approvals.js";
 import { resolveLegacyStateMigrationOwner } from "../infra/state-migrations.legacy-owner.js";
 import { inspectLegacyAgentDir } from "../infra/state-migrations.legacy-sessions.js";
 import { detectLegacyManagedOutgoingImages } from "../infra/state-migrations.managed-outgoing-images.js";
@@ -127,6 +130,7 @@ export async function discoverDatabases(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
+  purpose: "startup" | "preflight" = "preflight",
 ): Promise<StateUpgradeInventory> {
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
@@ -247,20 +251,22 @@ export async function discoverDatabases(
     return inventory;
   }
 
-  const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory);
+  const legacySources = await inspectLegacyStateSources(stateDir, config, env, inventory, purpose);
   return {
     ...inventory,
-    targets: legacySources ? targets : targets.filter((target) => target.version !== 0),
-    legacySources,
+    targets:
+      legacySources === "present" ? targets : targets.filter((target) => target.version !== 0),
+    legacySources: legacySources !== "absent",
   };
 }
 
-export async function hasLegacyStateSources(
+export async function inspectLegacyStateSources(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   { targets, registeredAgents }: StateUpgradeInventory,
-): Promise<boolean> {
+  purpose: "startup" | "preflight",
+): Promise<"present" | "absent" | "inspection-failed"> {
   using scanResources = new DisposableStack();
   const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
   if (state && getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
@@ -284,7 +290,10 @@ export async function hasLegacyStateSources(
       detectLegacyApnsRegistrations(doctorSources).hasLegacy ||
       detectLegacyDeviceAuth(doctorSources).hasLegacy ||
       detectLegacyDeviceIdentity({ stateDir }).sources.some(hasLegacyDeviceIdentityPath) ||
-      detectLegacyExecApprovals(doctorSources).hasLegacy ||
+      (purpose === "startup"
+        ? await detectStartupLegacyExecApprovals(doctorSources)
+        : detectLegacyExecApprovals(doctorSources)
+      ).hasLegacy ||
       detectLegacyMcpOAuthStores(doctorSources).hasLegacy ||
       detectLegacyManagedOutgoingImages(doctorSources).hasLegacy ||
       detectLegacyWebPush(doctorSources).hasLegacy ||
@@ -382,6 +391,9 @@ export async function hasLegacyStateSources(
         { agentDatabases: true },
       );
       if (inspection.status === "failed") {
+        if (purpose === "startup") {
+          return "inspection-failed";
+        }
         throw new Error(inspection.warning);
       }
       if (inspection.status === "payload") {
@@ -390,7 +402,7 @@ export async function hasLegacyStateSources(
       }
     }
   }
-  return hasLegacySource;
+  return hasLegacySource ? "present" : "absent";
 }
 
 export async function hasLegacySessionSources(

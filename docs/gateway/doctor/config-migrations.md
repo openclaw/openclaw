@@ -16,10 +16,10 @@ Doctor's interactive, health, or plugin-install flow. Repairs use the normal bac
 and write flow. Inputs retained for a deferred plugin migration remain untouched
 until their owner can migrate them.
 
-Routine imports such as legacy credentials and managed worktree paths leave
-agent database verification to normal Gateway admission. A current agent
-database without a usable clean-close seal can be verified in the background
-while the Gateway serves. Explicit Doctor maintenance still checks agent stores.
+Routine imports use normal startup database admission. A current agent database
+without a usable clean-close seal can be verified in the background while the
+Gateway serves. Required schema migrations and explicit Doctor maintenance keep
+their integrity checks.
 
 Startup preserves an unconfigured implicit primary for a config stamped
 `2026.11.6` or earlier. For an unstamped config, it requires the existing shared
