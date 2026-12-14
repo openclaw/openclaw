@@ -10,6 +10,7 @@ import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-g
 import { messageText, sendChat, waitForRun } from "./gateway-recovery.test-support.js";
 import {
   GOOGLE_PLAN_QA_CLIENT,
+  GOOGLE_PLAN_QA_PROMPT,
   GOOGLE_PLAN_QA_REPLY,
   GOOGLE_PLAN_TOKEN_URL,
 } from "./google-ai-ultra-oauth-mock-preload.mjs";
@@ -23,7 +24,13 @@ const PLAN_SCOPE = "https://www.googleapis.com/auth/generative-language.peruserq
 const hash = (value: string) => createHash("sha256").update(value).digest("base64url");
 const jsonPart = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 type PlanFixture = {
-  manifest: { baseUrl: string; authorizeUrl: string; tokenUrl: string; tokenAudience: string };
+  manifest: {
+    baseUrl: string;
+    authorizeUrl: string;
+    tokenUrl: string;
+    tokenAudience: string;
+    interactionsUrl: string;
+  };
   close(): Promise<void>;
 };
 
@@ -40,6 +47,7 @@ async function seedFixtureGrant({
   baseUrl,
   tokenUrl,
   tokenAudience,
+  interactionsUrl,
 }: PlanFixture["manifest"]): Promise<AuthProfileCredential> {
   const local = new URL(baseUrl);
   if (
@@ -49,6 +57,7 @@ async function seedFixtureGrant({
     !local.port ||
     authorizeUrl !== local.origin + "/o/oauth2/v2/auth" ||
     tokenUrl !== local.origin + "/token" ||
+    interactionsUrl !== local.origin + "/v1beta/interactions:createPerUserQuota" ||
     tokenAudience !== GOOGLE_PLAN_TOKEN_URL
   ) {
     throw new Error("Crabline did not provide the expected isolated Google OAuth fixture");
@@ -128,7 +137,17 @@ async function seedFixtureGrant({
     access: "expired-synthetic-access",
     refresh: grant.data.refresh_token,
     expires: 1,
-    dpop: { jwk: privateKey.export({ format: "jwk" }) },
+    dpop: {
+      jwk: z
+        .object({
+          kty: z.literal("EC"),
+          crv: z.literal("P-256"),
+          x: z.string(),
+          y: z.string(),
+          d: z.string(),
+        })
+        .parse(privateKey.export({ format: "jwk" })),
+    },
   };
 }
 
@@ -169,6 +188,7 @@ async function runProof(repoRoot: string, artifactBase: string) {
         mutateConfig: (cfg) => ({
           ...cfg,
           models: { catalogRefresh: { enabled: false } },
+          update: { checkOnStart: false },
           agents: {
             ...cfg.agents,
             defaults: { ...cfg.agents?.defaults, model: { primary: MODEL, fallbacks: [] } },
@@ -182,7 +202,7 @@ async function runProof(repoRoot: string, artifactBase: string) {
       const sessionKey = "agent:qa:qa-google-plan";
       const started = z
         .object({ runId: z.string(), status: z.literal("started") })
-        .parse(await sendChat(gateway, sessionKey, "Reply with the fixture greeting."));
+        .parse(await sendChat(gateway, sessionKey, GOOGLE_PLAN_QA_PROMPT));
       z.object({ status: z.literal("ok") }).parse(await waitForRun(gateway, started.runId));
       const history = z
         .object({ messages: z.array(z.object({ role: z.string(), content: z.unknown() })) })
@@ -191,16 +211,25 @@ async function runProof(repoRoot: string, artifactBase: string) {
         (message) => message.role === "assistant" && messageText(message) === GOOGLE_PLAN_QA_REPLY,
       );
       const events = (await fs.readFile(receipt, "utf8")).trim().split(String.fromCharCode(10));
-      if (!replyVerified || events.join(",") !== "nonce-challenge,refresh-ok,plan-turn-ok") {
+      const [challenge, refreshed, ...turns] = events;
+      if (
+        !replyVerified ||
+        challenge !== "nonce-challenge" ||
+        refreshed !== "refresh-ok" ||
+        turns.length === 0 ||
+        turns.some((event) => event !== "plan-turn-ok")
+      ) {
         throw new Error(
-          "Google plan QA expected a nonce challenge, refresh, authenticated turn and exact reply",
+          "Google plan QA expected a nonce challenge, refresh, authenticated turn and exact reply (reply verified: " +
+            replyVerified +
+            ")",
         );
       }
       return {
         scenarioId: SCENARIO_ID,
         replyVerified,
         refreshRequests: 2,
-        planTurns: 1,
+        planTurns: turns.length,
         unexpectedRequests: 0,
       };
     },

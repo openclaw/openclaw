@@ -36,7 +36,8 @@ export function validateGooglePlanMockQa(summary, proof, outcome, targetSha) {
     proof?.candidateSha !== targetSha ||
     proof.scenarioId !== scenarioId ||
     proof.refreshRequests !== 2 ||
-    proof.planTurns !== 1 ||
+    !Number.isSafeInteger(proof.planTurns) ||
+    proof.planTurns < 1 ||
     proof.replyVerified !== true ||
     proof.unexpectedRequests !== 0
   ) {

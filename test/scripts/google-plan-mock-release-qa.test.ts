@@ -4,6 +4,7 @@ import { validateGooglePlanMockQa } from "../../scripts/validate-google-plan-moc
 import {
   createGooglePlanFixtureFetch,
   GOOGLE_PLAN_INTERACTIONS_URL,
+  GOOGLE_PLAN_QA_PROMPT,
   GOOGLE_PLAN_TOKEN_URL,
 } from "../e2e/qa-lab/runtime/google-ai-ultra-oauth-mock-preload.mjs";
 import { readWorkflow } from "./ci-workflow.test-support.js";
@@ -133,7 +134,7 @@ describe("Google plan QA process dispatch", () => {
     await route(GOOGLE_PLAN_INTERACTIONS_URL, {
       method: "POST",
       headers: { authorization: "Bearer mock-access-qa" },
-      body: "{}",
+      body: JSON.stringify({ input: GOOGLE_PLAN_QA_PROMPT }),
     });
     expect(
       fetchImpl.mock.calls.map(([url, init]) => [

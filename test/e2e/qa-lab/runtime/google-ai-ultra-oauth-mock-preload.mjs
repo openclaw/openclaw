@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs";
 
 export const GOOGLE_PLAN_QA_CLIENT = "qa-google-plan-client";
+export const GOOGLE_PLAN_QA_PROMPT = "Reply with the fixture greeting. [qa-google-plan-turn]";
 export const GOOGLE_PLAN_QA_REPLY = "GOOGLE-PLAN-OAUTH-MOCK-OK";
 export const GOOGLE_PLAN_TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const GOOGLE_PLAN_INTERACTIONS_URL =
@@ -75,12 +76,17 @@ export function createGooglePlanFixtureFetch({ origin, refreshToken, record, fet
       ) {
         return reject();
       }
+      const body = await request.text();
+      const payload = JSON.parse(body);
+      if (!JSON.stringify(payload.input)?.includes(GOOGLE_PLAN_QA_PROMPT)) {
+        return reject();
+      }
       const response = await fetchImpl(new URL(url.pathname, fixture), {
         method: "POST",
         signal: request.signal,
         redirect: "error",
         headers: { authorization: "Bearer " + refreshedAccess, "content-type": "application/json" },
-        body: await request.text(),
+        body,
       });
       if (response.ok) {
         record("plan-turn-ok");
