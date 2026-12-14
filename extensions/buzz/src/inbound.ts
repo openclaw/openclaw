@@ -307,8 +307,7 @@ export async function handleBuzzInbound(params: {
     },
   });
   if (result.dispatched) {
-    const { observedReplyDelivery, inboundReplayUnsafe } = result.dispatchResult;
-    if (!delivered && !observedReplyDelivery && !inboundReplayUnsafe) {
+    if (!delivered && !result.dispatchResult.observedReplyDelivery) {
       signal.throwIfAborted();
     }
     const remaining = historyMap

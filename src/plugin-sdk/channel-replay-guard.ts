@@ -1,9 +1,22 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
   ClaimableDedupe,
   ClaimableDedupeOptions,
   PersistentDedupeCheckOptions,
 } from "./persistent-dedupe.types.js";
+
+type ReplayScope = { committed?: AbortSignal[] };
+
+const replayScope = resolveGlobalSingleton(
+  Symbol.for("openclaw.channelReplayScope"),
+  () => new AsyncLocalStorage<ReplayScope>(),
+);
+
+export function recordCommittedChannelSource(signal: AbortSignal): void {
+  replayScope.getStore()?.committed?.push(signal);
+}
 
 type ReplayKeys = string | readonly (string | null | undefined)[] | null | undefined;
 
@@ -208,19 +221,25 @@ export function createChannelReplayGuardWithDedupe<TEvent>(
         return { kind: "processed", value: await process() };
       }
       let value: Awaited<ReturnType<typeof process>>;
+      const scope: ReplayScope = { committed: [] };
       try {
-        value = await process();
+        value = await replayScope.run(scope, process);
       } catch (error) {
+        const committed = scope.committed?.some(
+          (signal) => signal.aborted && signal.reason === error,
+        );
         const errorMode =
           typeof options?.onError === "function"
             ? options.onError(error)
-            : (options?.onError ?? "release");
+            : (options?.onError ?? (committed ? "commit" : "release"));
         if (errorMode === "commit") {
           await result.handle.commit();
         } else {
           result.handle.release({ error });
         }
         throw error;
+      } finally {
+        scope.committed = undefined;
       }
       await result.handle.commit();
       return { kind: "processed", value };

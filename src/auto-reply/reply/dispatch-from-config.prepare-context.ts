@@ -270,19 +270,11 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   Object.assign(sourceReplyPolicy, sourceReplyDeliveryRuntimeOptions);
   const reasoningPayloadsEnabled = params.replyOptions?.reasoningPayloadsEnabled === true;
   const commentaryPayloadsEnabled = params.replyOptions?.commentaryPayloadsEnabled === true;
-  let toolExecutionStarted = false;
-  const markToolExecutionStarted = () => {
-    toolExecutionStarted = true;
-    state.markInboundDedupeReplayUnsafe();
-  };
   const attachSourceReplyDeliveryMode = (
     result: DispatchFromConfigResult,
-  ): DispatchFromConfigResult => {
-    if (toolExecutionStarted && !result.observedReplyDelivery) {
-      result.inboundReplayUnsafe = true;
-    }
-    return sourceReplyPolicy.sourceReplyDeliveryMode === "message_tool_only" ||
-      sourceReplyPolicy.sendPolicyDenied
+  ): DispatchFromConfigResult =>
+    sourceReplyPolicy.sourceReplyDeliveryMode === "message_tool_only" ||
+    sourceReplyPolicy.sendPolicyDenied
       ? {
           ...result,
           ...(sourceReplyPolicy.sourceReplyDeliveryMode === "message_tool_only"
@@ -291,7 +283,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
           ...(sourceReplyPolicy.sendPolicyDenied ? { sendPolicyDenied: true } : {}),
         }
       : result;
-  };
   const baseDispatchResult = (queuedFinal = false) => ({
     queuedFinal,
     counts: dispatcher.getQueuedCounts(),
@@ -354,9 +345,11 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       sourceRunId,
     );
   }
+  const sourceSignal = readReplySourceInput(params.replyOptions)?.sourceAdapter?.signal;
   const claimInput = () => {
     const reclaim = reclaimPendingInput;
     return claimInboundDedupe(ctx, {
+      sourceSignal,
       reclaimPendingInput: reclaim ? () => !recorder!.hasPersisted() && reclaim() : undefined,
     });
   };
@@ -448,7 +441,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       ? !state.turnAdoptionState.adopted
       : ctx.InboundEventKind === "user_request" &&
         !explicitCommandTurnCtx &&
-        readReplySourceInput(params.replyOptions)?.sourceAdapter?.signal?.aborted &&
+        sourceSignal?.aborted &&
         !queuedFinal &&
         !observedReplyDelivery &&
         state.turnLedger.canAttemptFallback();
@@ -524,7 +517,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled,
     attachSourceReplyDeliveryMode,
-    markToolExecutionStarted,
     explicitCommandTurnCtx,
     activeRunSafeCommandTurn,
     shouldDeliverPluginBindingReply,

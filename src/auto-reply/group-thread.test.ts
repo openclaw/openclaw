@@ -404,17 +404,6 @@ describe("agent group thread dispatch", () => {
     expect(participantSignals.every((signal) => signal?.aborted)).toBe(true);
   });
 
-  it("prevents replay when one participant ran a tool without delivering a reply", async () => {
-    const run = dispatch({
-      reply: () => [],
-      result: ({ ctx }, result) =>
-        ctx.AgentId === "bob" ? { ...result, inboundReplayUnsafe: true } : result,
-    });
-    const result = await run.done;
-    expect(result.inboundReplayUnsafe).toBe(true);
-    expect(result.observedReplyDelivery).toBeUndefined();
-  });
-
   it("adopts the inbound once before participants and settles once after all participants", async () => {
     const events: string[] = [];
     await completed({

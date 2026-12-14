@@ -305,9 +305,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 params.replyOptions?.onCompactionEnd,
                 toolLifecycleOptions,
               ),
-              onToolExecutionStarted: state.markToolExecutionStarted,
+              onToolExecutionStarted: markInboundDedupeReplayUnsafe,
               onToolResult: (payload) => {
-                state.markToolExecutionStarted();
+                markInboundDedupeReplayUnsafe();
                 state.getDispatchReplyOperation()?.recordActivity();
                 markProgress();
                 const run = async () => {

@@ -4,6 +4,7 @@ import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-termi
 import type { OpenClawConfig } from "../../config/config.js";
 import { createApprovalNativeRouteReporter } from "../../infra/approval-native-route-coordinator.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
+import { createChannelReplayGuard } from "../../plugin-sdk/persistent-dedupe.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { settleReplyDispatcher } from "../dispatch-dispatcher.js";
 import type { MsgContext } from "../templating.js";
@@ -1186,46 +1187,62 @@ describe("dispatchReplyFromConfig", () => {
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["none", "observed", "operation", "tool", "silent-tool"])(
-    "retries only a canceled request without delivery or tool execution (%s)",
+  it.each(["none", "observed", "operation", "tool", "silent-tool", "reset"])(
+    "keeps channel replay aligned with canceled inbound dispatch (%s)",
     async (delivery) => {
       setNoAbort();
       const silent = delivery === "silent-tool";
       const cfg: OpenClawConfig = silent
         ? { agents: { defaults: { silentReply: { group: "allow" } } } }
         : emptyConfig;
+      const reset = delivery === "reset";
+      const body = reset ? "/new summarize this room" : "retry me";
       const ctx = buildTestCtx({
         SessionKey: silent ? "agent:main:whatsapp:group:1" : "agent:main:whatsapp:direct:1",
         ChatType: silent ? "group" : "direct",
         MessageSid: `source-retry-${delivery}`,
         InboundEventKind: "user_request",
-        BodyForAgent: "retry me",
+        Body: body,
+        BodyForAgent: body,
+        CommandBody: body,
+        CommandAuthorized: reset,
       });
       const source = new AbortController();
-      const result = await dispatchReplyFromConfig({
-        ctx,
-        cfg,
-        dispatcher: createDispatcher(),
-        replyOptions: { abortSignal: source.signal },
-        replyResolver: async (_ctx, options) => {
-          if (delivery === "observed") {
-            await options?.onObservedReplyDelivery?.();
-          } else if (delivery === "operation") {
-            readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
-          } else if (delivery === "tool" || silent) {
-            options?.onToolExecutionStarted?.();
-          }
-          if (!silent) {
-            source.abort();
-          }
-          return undefined;
-        },
+      const archived = new Error("archived");
+      const guard = createChannelReplayGuard<string>({
+        dedupe: { ttlMs: 86_400_000, memoryMaxSize: 10 },
+        buildReplayKey: (id) => id,
       });
-      expect(result.queuedFinal).toBe(false);
-      expect(result.inboundReplayUnsafe === true).toBe(delivery === "tool" || silent);
-      expect(result.observedReplyDelivery === true).toBe(
-        delivery === "observed" || delivery === "operation",
-      );
+      const turn = guard.processGuarded(delivery, async () => {
+        const result = await dispatchReplyFromConfig({
+          ctx,
+          cfg,
+          dispatcher: createDispatcher(),
+          replyOptions: { abortSignal: source.signal },
+          replyResolver: async (_ctx, options) => {
+            if (delivery === "observed") {
+              await options?.onObservedReplyDelivery?.();
+            } else if (delivery === "operation") {
+              readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
+            } else if (delivery === "tool" || silent) {
+              options?.onToolExecutionStarted?.();
+            }
+            if (!silent) {
+              source.abort(archived);
+            }
+            return undefined;
+          },
+        });
+        expect(result.queuedFinal).toBe(false);
+        expect(result.observedReplyDelivery === true).toBe(
+          delivery === "observed" || delivery === "operation",
+        );
+        source.abort(archived);
+        source.signal.throwIfAborted();
+      });
+      await expect(turn).rejects.toBe(archived);
+      const restored = await guard.claim(delivery, { now: Date.now() + 21 * 60_000 });
+      expect(restored.kind).toBe(delivery === "none" ? "claimed" : "duplicate");
       const replyResolver = vi.fn(async () => ({ text: "retried" }));
       await dispatchTwiceWithFreshDispatchers({ ctx, cfg, replyResolver });
       expect(replyResolver).toHaveBeenCalledTimes(delivery === "none" ? 1 : 0);
