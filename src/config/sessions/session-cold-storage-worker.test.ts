@@ -7,8 +7,10 @@ import { compareValidSemver } from "../../infra/semver.js";
 import * as snapshots from "../../infra/sqlite-transaction.js";
 import {
   closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { createAgentWorkerOperationLoaders } from "../../state/openclaw-agent-execution-operations.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -399,52 +401,52 @@ it("precomputes cold navigation outside the write transaction and falls back on 
       ).run(historicalId, `${hash}.jsonl.zst`, hash);
     }, fixture.options);
 
-    const plan = {
-      kind: "cold-sweep" as const,
-      databaseOptions: fixture.options,
-      sessionId: historicalId,
-      afterSeq: -1,
-      maxRows: 256,
-    };
-    const preparedSweep = prepareColdSweepNavigation(plan);
-    assert(preparedSweep);
-    const work = trackSqliteStatementExecutions(
-      database,
-      ["withCte", "eventSelect", "bulkUpdate", "rowUpdate"],
-      (sql) => {
-        if (/\bwith\b/i.test(sql)) {
-          return "withCte";
-        }
-        if (sql.startsWith('update "transcript_events"')) {
-          return sql.includes('"navigation_json" is not null') ? "bulkUpdate" : "rowUpdate";
-        }
-        if (sql.includes('from "transcript_events"')) {
-          return "eventSelect";
-        }
-        return null;
+    const sweepHandler = (await createAgentWorkerOperationLoaders()["session.cold.sweep"]())[
+      "session.cold.sweep"
+    ];
+    const agentDatabase = openOpenClawAgentDatabase(fixture.options);
+    let writeCounts: Record<"withCte" | "eventSelect" | "bulkUpdate" | "rowUpdate", number> | null =
+      null;
+    const swept = sweepHandler(
+      { sessionId: historicalId, afterSeq: -1, maxRows: 256 },
+      {
+        open: () => agentDatabase,
+        options: fixture.options,
+        admit: () => {},
+        writeTransaction: (_label, _owner, write) =>
+          runOpenClawAgentWriteTransaction((current) => {
+            const work = trackSqliteStatementExecutions(
+              requireNativeSqliteDatabase(current.db),
+              ["withCte", "eventSelect", "bulkUpdate", "rowUpdate"],
+              (sql) => {
+                if (/\bwith\b/i.test(sql)) {
+                  return "withCte";
+                }
+                if (sql.startsWith('update "transcript_events"')) {
+                  return sql.includes('"navigation_json" is not null') ? "bulkUpdate" : "rowUpdate";
+                }
+                if (sql.includes('from "transcript_events"')) {
+                  return "eventSelect";
+                }
+                return null;
+              },
+            );
+            try {
+              return write(current);
+            } finally {
+              writeCounts = { ...work.counts };
+              work.restore();
+            }
+          }, fixture.options),
       },
     );
-    try {
-      const swept = mutateSessionColdTranscriptInWorker(
-        plan,
-        undefined,
-        () => {},
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        preparedSweep,
-      ).sweep!;
-      expect(swept).toMatchObject({ rows: 3, afterSeq: 2 });
-      expect(work.counts).toEqual({
-        withCte: 0,
-        eventSelect: 0,
-        bulkUpdate: 1,
-        rowUpdate: 2,
-      });
-    } finally {
-      work.restore();
-    }
+    expect(swept).toMatchObject({ rows: 3, afterSeq: 2 });
+    expect(writeCounts).toEqual({
+      withCte: 0,
+      eventSelect: 0,
+      bulkUpdate: 1,
+      rowUpdate: 2,
+    });
     const rows = database
       .prepare(
         "SELECT seq, event_json, event_zstd, navigation_json FROM transcript_events WHERE session_id = ? ORDER BY seq",
@@ -458,7 +460,13 @@ it("precomputes cold navigation outside the write transaction and falls back on 
     ).toBe(true);
 
     // Mutate the session after preparing a sweep slice so the scoped write token changes.
-    const stalePlan = { ...plan, afterSeq: 2 };
+    const stalePlan = {
+      kind: "cold-sweep" as const,
+      databaseOptions: fixture.options,
+      sessionId: historicalId,
+      afterSeq: 2,
+      maxRows: 256,
+    };
     const stalePrepared = prepareColdSweepNavigation(stalePlan);
     assert(stalePrepared);
     const message3 = JSON.stringify({

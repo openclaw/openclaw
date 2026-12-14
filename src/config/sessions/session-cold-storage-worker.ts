@@ -345,6 +345,43 @@ export function prepareColdBatchCommit(plan: ColdBatch, assertCurrent?: () => vo
   };
 }
 
+export function prepareColdSweepNavigationInDatabase(
+  database: OpenClawAgentDatabase,
+  input: { sessionId: string; afterSeq?: number; maxRows: number },
+  assertCurrent?: () => void,
+): ((current: OpenClawAgentDatabase) => PreparedColdNavigationSlice | undefined) | undefined {
+  assertCurrent?.();
+  if (input.afterSeq === undefined) {
+    return undefined;
+  }
+  const scope = [sqliteSessionIdWriteScope(input.sessionId)];
+  const token = readSqliteDatabaseScopedWriteTokenForPath(database.path, scope);
+  if (token === undefined) {
+    return undefined;
+  }
+  const prepared = runSqliteReadSnapshotSync(
+    database.db,
+    () => {
+      if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
+        return undefined;
+      }
+      return prepareSessionColdNavigationSlice(
+        database,
+        input.sessionId,
+        input.afterSeq!,
+        input.maxRows,
+        assertCurrent,
+      );
+    },
+    { databaseLabel: database.path, operationLabel: "cold navigation preparation" },
+  );
+  if (!prepared) {
+    return undefined;
+  }
+  return (current: OpenClawAgentDatabase) =>
+    token === readSqliteDatabaseScopedWriteTokenForPath(current.path, scope) ? prepared : undefined;
+}
+
 export function prepareColdSweepNavigation(
   plan: Extract<SessionColdMutationPlan, { kind: "cold-sweep" }>,
   assertCurrent?: () => void,
@@ -353,38 +390,11 @@ export function prepareColdSweepNavigation(
   if (plan.afterSeq === undefined) {
     return undefined;
   }
-  const scope = [sqliteSessionIdWriteScope(plan.sessionId)];
-  let token: string | undefined;
-  const opened = withOpenClawAgentDatabaseReadOnly((database) => {
-    token = readSqliteDatabaseScopedWriteTokenForPath(database.path, scope);
-    if (token === undefined) {
-      return undefined;
-    }
-    return runSqliteReadSnapshotSync(
-      database.db,
-      () => {
-        if (readSessionColdTranscript(database.db, plan.sessionId)?.storage !== "file") {
-          return undefined;
-        }
-        return prepareSessionColdNavigationSlice(
-          database,
-          plan.sessionId,
-          plan.afterSeq!,
-          plan.maxRows,
-          assertCurrent,
-        );
-      },
-      { databaseLabel: database.path, operationLabel: "cold navigation preparation" },
-    );
-  }, plan.databaseOptions);
-  if (!opened.found || !opened.value || token === undefined) {
-    return undefined;
-  }
-  const prepared = opened.value;
-  return (database: OpenClawAgentDatabase) =>
-    token === readSqliteDatabaseScopedWriteTokenForPath(database.path, scope)
-      ? prepared
-      : undefined;
+  const opened = withOpenClawAgentDatabaseReadOnly(
+    (database) => prepareColdSweepNavigationInDatabase(database, plan, assertCurrent),
+    plan.databaseOptions,
+  );
+  return opened.found ? opened.value : undefined;
 }
 
 export function mutateSessionColdTranscriptInWorker(
