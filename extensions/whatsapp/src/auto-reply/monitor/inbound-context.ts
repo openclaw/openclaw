@@ -16,6 +16,7 @@ import {
   identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
+import { isGroupHistoryExpired } from "../../inbound/durable-receive.js";
 import type {
   AdmittedWebInboundMessage,
   WhatsAppGroupHistoryEntry,
@@ -53,6 +54,25 @@ function ensureGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): G
     historyOwners.set(histories, owner);
   }
   return owner;
+}
+
+function currentGroupHistory(histories: Map<string, GroupHistoryEntry[]>, key: string) {
+  const rows = histories.get(key);
+  if (!rows?.length) {
+    return [];
+  }
+  // A blocked replay can leave restored entries in the unread buffer past their deadline.
+  const now = Date.now();
+  const current = rows.filter(
+    (row) =>
+      row.historyReceivedAt === undefined ||
+      !restoredHistory.has(row) ||
+      !isGroupHistoryExpired(row.historyReceivedAt, now),
+  );
+  if (current.length !== rows.length) {
+    histories.set(key, current);
+  }
+  return current;
 }
 
 function limitUnreadHistory(rows: GroupHistoryEntry[], limit: number, replay = false) {
@@ -102,7 +122,7 @@ export function restoreGroupHistory(
     return;
   }
   const rows = new Map(
-    [...incoming, ...(histories.get(key) ?? [])].map((row) => [row.id ?? row, row]),
+    [...incoming, ...currentGroupHistory(histories, key)].map((row) => [row.id ?? row, row]),
   );
   const ordered = [...rows.values()].toSorted(
     (a, b) =>
@@ -249,7 +269,9 @@ export function editGroupHistory(
   replacement: ReturnType<typeof groupText>,
   replayHistory: readonly GroupHistoryEntry[] = [],
 ) {
-  const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
+  const rows = new Set(
+    currentGroupHistory(histories, key).filter((row) => !inFlightHistory.has(row)),
+  );
   for (const row of replayHistory) {
     rows.add(row);
   }
@@ -324,8 +346,9 @@ export function snapshotGroupHistory(
   limit = Infinity,
   edit?: ReturnType<typeof editGroupHistory>,
 ) {
-  const entries =
-    histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry)) ?? [];
+  const entries = currentGroupHistory(histories, key).filter(
+    (entry) => !reserve || !inFlightHistory.has(entry),
+  );
   let contextEntries =
     !reserve && entries.length > limit ? entries.slice(entries.length - limit) : entries;
   const rowIndex = edit ? entries.indexOf(edit.row) : -1;

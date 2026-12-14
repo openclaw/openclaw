@@ -1241,8 +1241,8 @@ describe("WhatsApp queued followup group context across restart", () => {
     },
   );
 
-  it.each(["split", "sole", "independent", "same second"])(
-    "keeps history for the next mention after a blocked %s replay",
+  it.each(["split", "sole", "independent", "same second", "expired"])(
+    "selects eligible history for the next mention after a blocked %s replay",
     async (replay) => {
       const cfg = makeGroupConfig();
       const queue = createTestDurableInboundQueue();
@@ -1287,12 +1287,20 @@ describe("WhatsApp queued followup group context across restart", () => {
           attempt += 1;
           return attempt === 1 ? { ...NO_REPLY, beforeAgentRunBlocked: true } : NO_REPLY;
         },
-        { debounceMs: 0, groupHistoryLimit: replay === "same second" ? 2 : 1 },
+        {
+          debounceMs: 0,
+          groupHistoryLimit: replay === "same second" || replay === "expired" ? 2 : 1,
+        },
       );
       try {
-        if (replay === "sole") {
+        using now = vi.spyOn(Date, "now");
+        if (replay === "sole" || replay === "expired") {
           await vi.waitFor(() => expect(recovered).toHaveLength(1), { timeout: 5_000 });
           await waitForInboundWorkDrained();
+          if (replay === "expired") {
+            await sendNote(second, "unread", "Delivery: Friday", 1_700_000_062);
+            now.mockReturnValue(Date.now() + 7 * 86_400_000);
+          }
           sendQuestion(second, "msg-blk-q-2", "@123 Allowed question?", 1_700_000_062);
         }
         await vi.waitFor(() => expect(recovered).toHaveLength(2), { timeout: 5_000 });
@@ -1301,12 +1309,17 @@ describe("WhatsApp queued followup group context across restart", () => {
         await second.listener.close();
       }
 
+      const expected =
+        replay === "independent" || replay === "expired"
+          ? "Delivery: Friday"
+          : "Delivery: Thursday";
       expect(recovered.map((entry) => entry.history)).toEqual([
         ["Delivery: Thursday"],
-        replay === "same second"
-          ? ["Delivery: Thursday", "Delivery: Friday"]
-          : [replay === "independent" ? "Delivery: Friday" : "Delivery: Thursday"],
+        replay === "same second" ? ["Delivery: Thursday", "Delivery: Friday"] : [expected],
       ]);
+      if (replay === "expired") {
+        expect(recovered[1]?.body).not.toContain("Delivery: Thursday");
+      }
       expect(recovered[0]?.body).toContain("@123 Blocked question?");
       expect(recovered[1]?.body).toContain("@123 Allowed question?");
     },
