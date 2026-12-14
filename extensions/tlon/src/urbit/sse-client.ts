@@ -441,13 +441,14 @@ export class UrbitSSEClient {
         auditContext: "tlon-urbit-poke",
         timeoutMs: 30_000,
       });
-      const result = Promise.withResolvers<void>();
-      action.pendingPoke = { id, resolve: result.resolve, reject: result.reject };
-      timeout = setTimeout(
-        () => result.reject(new Error("Tlon poke timed out waiting for confirmation")),
-        30_000,
-      );
-      await Promise.all([result.promise, action.openStream()]);
+      const result = new Promise<void>((resolve, reject) => {
+        action.pendingPoke = { id, resolve, reject };
+        timeout = setTimeout(
+          () => reject(new Error("Tlon poke timed out waiting for confirmation")),
+          30_000,
+        );
+      });
+      await Promise.all([result, action.openStream()]);
       return id;
     } finally {
       clearTimeout(timeout);
