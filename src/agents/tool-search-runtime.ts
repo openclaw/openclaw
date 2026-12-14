@@ -380,24 +380,26 @@ export class ToolSearchRuntime {
       return undefined;
     }
     if (Array.isArray(root) && root.length > 0) {
-      const blocks = root.flatMap((value) => {
+      const budget = Buffer.byteLength(json);
+      const blocks: string[] = [];
+      let bytes = 0;
+      for (const value of root) {
         const block =
           typeof value === "object" && value !== null
             ? this.toolResultText.get(fingerprintToolValue(JSON.stringify(value)))
             : undefined;
-        return block ? [block] : [];
-      });
-      const text =
-        blocks.length === root.length
-          ? blocks
-              .map(
-                (block, index) =>
-                  [`[${index + 1}]`, block.header].filter(Boolean).join(" ") + `\n${block.text}`,
-              )
-              .join("\n\n")
-          : undefined;
-      if (text !== undefined && Buffer.byteLength(text) <= Buffer.byteLength(json)) {
-        return text;
+        if (!block) {
+          break;
+        }
+        const text = `${[`[${blocks.length + 1}]`, block.header].filter(Boolean).join(" ")}\n${block.text}`;
+        bytes += Buffer.byteLength(text) + (blocks.length > 0 ? 2 : 0);
+        if (bytes > budget) {
+          break;
+        }
+        blocks.push(text);
+      }
+      if (blocks.length === root.length) {
+        return blocks.join("\n\n");
       }
     }
     let replaced = false;

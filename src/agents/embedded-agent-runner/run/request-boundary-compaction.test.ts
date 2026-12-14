@@ -461,7 +461,7 @@ const completedCompactions = (events: AgentSessionEvent[]) =>
   events.filter((event) => event.type === "compaction_end" && event.outcome.status === "completed");
 
 describe("warm text compaction at the request boundary", () => {
-  it("preserves a billing failure during oversized-history compaction and can resume the session", async () => {
+  async function oversizedHistory() {
     const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
     await f.sessionManager.appendMessageAsync({
       role: "user",
@@ -469,6 +469,27 @@ describe("warm text compaction at the request boundary", () => {
       timestamp: 3,
     });
     await f.sessionManager.appendMessageAsync(createAssistant(model, "Latest answer"));
+    return f;
+  }
+
+  it("reports the context limit when oversized history gets only invalid checkpoints", async () => {
+    const f = await oversizedHistory();
+    replies = ["done", "done", "done", "done"];
+
+    await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
+    expect(requests.map(isSummaryRequest)).toEqual([true, true, true, true]);
+    expect(completedCompactions(f.events)).toHaveLength(0);
+  });
+
+  it("preserves a billing failure on a rewrite even if later checkpoints are invalid", async () => {
+    const f = await oversizedHistory();
+    replies = ["done", "billing-error", "done", "done"];
+
+    await expect(f.prepareRequest()).rejects.toThrow("Insufficient Balance");
+  });
+
+  it("preserves a billing failure during oversized-history compaction and can resume the session", async () => {
+    const f = await oversizedHistory();
     const before = structuredClone(f.sessionManager.getBranch());
     const sessionId = f.session.sessionId;
     replies = ["billing-error", "billing-error"];

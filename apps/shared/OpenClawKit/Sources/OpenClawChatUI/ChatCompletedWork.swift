@@ -210,8 +210,8 @@ extension ChatTranscriptRow {
             }
             #endif
             // A row that starts a turn keeps its own place so turn ownership stays visible; a
-            // launch stays its own row and bounds the logs around it, live or finished, as on the web.
-            if case let .message(message) = row, isActivity(message), !row.startsTurn, !message.recordsSessionLaunch {
+            // launch or a permission refusal stays its own row and bounds the logs around it, live or finished.
+            if case let .message(message) = row, isActivity(message), !row.startsTurn, !message.standsAlone {
                 #if os(iOS)
                 if let previous = run.last, runID(previous) != runID(message), !message.resumesProjectedTurn {
                     flush()
@@ -313,16 +313,16 @@ extension ChatTranscriptRow {
             // Only a later answer can put a failed result inside completed work (web :420-428).
             let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
                 (!source.hasUnresolvedWork && !source.endsRunInFailure)
-            // Launches stay visible beside the answers: a reader must always see which agents started.
+            // Launches and permission refusals stay beside the answers: a reader must see what started or is blocked.
             if canFold, cursor != finalIndex, source.foldsAsWork,
-               !source.recordsSessionLaunch
+               !source.standsAlone
             {
                 work.append(source)
                 continue
             }
             // Answers keep their text; tools recorded inside an answer's envelope still fold.
             for part in source.workPresentationParts {
-                if canFold, part.isCollapsibleWork, !part.recordsSessionLaunch {
+                if canFold, part.isCollapsibleWork, !part.standsAlone {
                     work.append(part)
                 } else {
                     answers.append((Self.message(part), cursor))
@@ -407,7 +407,7 @@ extension ChatTranscriptRow {
             let row = turn[cursor]
             guard let source = row.workMessage else { return [(row, .visible)] }
             guard source.belongsToWorkRun(runID, allowUnknown: !source.isNestedToolActivity),
-                  !source.recordsSessionLaunch else { return [(row, .visible)] }
+                  !source.standsAlone else { return [(row, .visible)] }
             if source.role.lowercased() == "assistant", !source.hasWorkReplyContent,
                !source.content.contains(where: \.isWorkContent) { return [] }
             let canFold = (finalIndex.map { cursor < $0 } ?? true) || !source.hasUnresolvedWork
