@@ -175,7 +175,7 @@ function lastLogLine(tail: string | null | undefined): string | null {
 }
 
 export type UpdateRunResponse = {
-  runId?: string;
+  runId?: string | null;
   ok?: boolean;
   result?: {
     status?: string;
