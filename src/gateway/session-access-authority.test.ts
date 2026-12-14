@@ -364,6 +364,11 @@ describe("session resource admission", () => {
     });
     await read();
     expect(views).toHaveLength(2);
+    configure({ agents: ["main"], scopes: ["operator.read"], sessions: { others: "invited" } });
+    await read();
+    expect(views).toHaveLength(3);
+    configure({ agents: ["main"], scopes: [], sessions: { others: "invited" } });
+    expect(views[2]!.signal.aborted).toBe(true);
   });
 
   it("binds retained reads to the viewer even after the handler returns", async () => {
