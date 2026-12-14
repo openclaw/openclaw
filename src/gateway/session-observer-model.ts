@@ -94,7 +94,6 @@ export type SessionObserverState = SessionActivityNoteState & {
   consecutiveFailures: number;
   lastDigestNoteSequence: number;
   lastPreambleHeadline?: string;
-  lastPublishedPreambleHeadline?: string;
   previousDigest?: SessionObserverDigest;
   preparedPromise?: Promise<PreparedModel>;
   ownerAuthority?: Promise<AdmittedRunOperatorAuthority | undefined>;
@@ -206,9 +205,7 @@ export function createDormantSessionObserverRun(
     revision: state.revision,
     digestCount: state.digestCount,
     consecutiveFailures: state.consecutiveFailures,
-    ...(state.lastPublishedPreambleHeadline
-      ? { lastPreambleHeadline: state.lastPublishedPreambleHeadline }
-      : {}),
+    lastPreambleHeadline: state.lastPreambleHeadline,
     planProgress: state.planProgress,
     previousDigest: state.previousDigest,
   };

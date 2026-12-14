@@ -40,15 +40,17 @@ function fixture(
 ) {
   const session = state(headline);
   const publish = vi.fn();
+  const persist = vi.fn();
   const publisher = createSessionObserverPreamblePublisher({
     isCurrent: () => true,
     preparePublication,
     broadcast: publish,
-    persist: vi.fn(),
+    persist,
   });
   onTestFinished(() => publisher.dispose());
   return {
     session,
+    persist,
     publish,
     publisher,
     send: (progressText: string, target = session, ts = Date.now()) =>
@@ -141,4 +143,26 @@ it("replays a queued preamble after dormant-state revival", async () => {
 
   expect(publish).toHaveBeenCalledTimes(2);
   expect(revived.previousDigest?.headline).toBe("Queued headline");
+});
+
+it("saves an unfinished live headline once when a model digest intervenes", async () => {
+  const { session, publisher, persist } = fixture("Previous work");
+  const send = (phase: string) =>
+    publisher.handle(session, {
+      runId: session.runId,
+      seq: 1,
+      stream: "item",
+      ts: Date.now(),
+      data: { kind: "preamble", phase, progressText: "Checking files" },
+    });
+  await send("update");
+  publisher.clear(session);
+  session.previousDigest = state("Reviewing the implementation").previousDigest;
+  await send("end");
+  await send("end");
+  expect(persist).toHaveBeenCalledTimes(1);
+  expect(persist).toHaveBeenCalledWith(
+    session,
+    expect.objectContaining({ headline: "Checking files" }),
+  );
 });

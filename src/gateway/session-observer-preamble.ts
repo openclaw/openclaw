@@ -9,7 +9,7 @@ const PREAMBLE_HEADLINE_MAX_CHARS = 120;
 const PREAMBLE_PUBLISH_INTERVAL_MS = 2_000;
 
 type PreambleEntry = {
-  pendingSave: boolean;
+  complete: boolean;
   headline: string;
   lastPublishedAt: number;
   published: boolean;
@@ -40,12 +40,16 @@ export function createSessionObserverPreamblePublisher(params: {
       clear(state);
       return;
     }
+    const saveCompleted = (digest: SessionObserverDigest) => {
+      if (entry.complete && state.lastPreambleHeadline !== entry.headline) {
+        state.lastPreambleHeadline = entry.headline;
+        params.persist(state, digest);
+      }
+    };
     const previous = state.previousDigest;
     if (previous?.runId === state.runId && previous.headline === entry.headline) {
-      if (entry.pendingSave) {
-        params.persist(state, previous);
-        clear(state);
-      }
+      saveCompleted(previous);
+      clear(state);
       return;
     }
     state.revision += 1;
@@ -67,14 +71,10 @@ export function createSessionObserverPreamblePublisher(params: {
       ...(state.planProgress ? { planProgress: state.planProgress } : {}),
     };
     state.previousDigest = digest;
-    state.lastPublishedPreambleHeadline = entry.headline;
     entry.lastPublishedAt = Date.now();
     entry.published = true;
     params.broadcast(state, digest);
-    if (entry.pendingSave) {
-      entry.pendingSave = false;
-      params.persist(state, digest);
-    }
+    saveCompleted(digest);
   };
   const publish = (state: SessionObserverState, entry: PreambleEntry): void | Promise<void> => {
     if (params.preparePublication) {
@@ -104,24 +104,26 @@ export function createSessionObserverPreamblePublisher(params: {
         return true;
       }
       const existing = entries.get(state);
+      const ending = event.data.phase === "end";
       const previousHeadline =
         state.lastPreambleHeadline ??
-        (state.previousDigest?.runId === state.runId ? state.previousDigest.headline : "");
+        (!ending && state.previousDigest?.runId === state.runId
+          ? state.previousDigest.headline
+          : "");
       if (!existing && previousHeadline === headline) {
-        state.lastPreambleHeadline = headline;
-        state.lastPublishedPreambleHeadline = headline;
+        if (event.data.phase === undefined) {
+          state.lastPreambleHeadline = headline;
+        }
         return true;
       }
-      const ending = event.data.phase === "end";
       const entry = existing ?? {
-        pendingSave: false,
+        complete: false,
         headline: "",
         lastPublishedAt: 0,
         published: false,
         updatedAt: event.ts,
       };
-      state.lastPreambleHeadline = headline;
-      entry.pendingSave = ending || event.data.phase === undefined;
+      entry.complete = ending || event.data.phase === undefined;
       entry.headline = headline;
       entry.updatedAt = event.ts;
       entries.set(state, entry);
