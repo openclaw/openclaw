@@ -29,7 +29,6 @@ import {
   activeReplyRunId,
   isTerminalAgentWaitResult,
   type AcpAgentWaitResult,
-  type AcpDisconnectContext,
   type AcpPendingApprovalRelay,
   type AcpPendingPrompt,
   type AcpSessionMessageSubscription,
@@ -71,6 +70,7 @@ export class AcpTranslatorPromptStream {
   private readonly pendingPrompts = new Map<string, AcpPendingPrompt>();
   private readonly pendingPromptAdmissions = new Map<string, AcpPendingPromptAdmission>();
   private readonly settlingPromptKeys = new Set<string>();
+  private readonly steerFollowers = new Map<string, Set<AcpPendingPrompt>>();
   private readonly messageSubscriptions = new Map<string, AcpSessionMessageSubscription>();
   private legacySubscriptions = new Map<string, number>();
   private readonly withLegacySubscriptionLock = createAsyncLock();
@@ -277,9 +277,8 @@ export class AcpTranslatorPromptStream {
       }
 
       if (runId && state !== "delta") {
-        const followers = [...this.pendingPrompts.values()].filter(
-          (pending) => pending.replyRunId === runId && pending.sessionKey === sessionKey,
-        );
+        const followers = [...(this.steerFollowers.get(runId) ?? [])];
+        this.steerFollowers.delete(runId);
         await Promise.all(
           followers.map((pending) => this.settleFollowedRun(pending, state, payload)),
         );
@@ -761,6 +760,9 @@ export class AcpTranslatorPromptStream {
     }
     this.agentEvents.clearApprovalRelaysForPrompt(pending.sessionId, pending.idempotencyKey);
     this.pendingPrompts.delete(pending.sessionId);
+    if (pending.replyRunId) {
+      this.steerFollowers.get(pending.replyRunId)?.delete(pending);
+    }
     if (this.messageSubscriptions.get(pending.sessionId) !== pending.messageSubscription) {
       void this.unsubscribeSessionMessages(pending.messageSubscription);
     }
@@ -953,7 +955,9 @@ export class AcpTranslatorPromptStream {
             }
           }
         : undefined,
-    }).catch(() => ({ outputText: undefined, unavailable: "recovery-cancelled" }));
+    }).catch((): Awaited<ReturnType<typeof recoverTerminalReply>> => ({
+      unavailable: "recovery-cancelled",
+    }));
     if (!reply.unavailable || noReply) {
       const events = [...results.values()];
       if (!reply.unavailable) {
@@ -998,14 +1002,17 @@ export class AcpTranslatorPromptStream {
       !fullText.startsWith(sent) ||
       this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending
     ) {
-      return;
+      return undefined;
     }
     pending.sentText = fullText;
     await this.emitPromptChunk(pending, "agent_message_chunk", fullText.slice(sent.length));
+    return undefined;
   }
 
   private async followSteerTarget(pending: AcpPendingPrompt, runId: string): Promise<void> {
     pending.replyRunId = runId;
+    const followers = this.steerFollowers.get(runId) ?? new Set<AcpPendingPrompt>();
+    this.steerFollowers.set(runId, followers.add(pending));
     let result: AcpAgentWaitResult | undefined;
     try {
       result = await this.gateway.request<AcpAgentWaitResult>(
@@ -1018,7 +1025,7 @@ export class AcpTranslatorPromptStream {
       return;
     }
     if (
-      isTerminalAgentWaitResult(result, false) &&
+      isTerminalAgentWaitResult(result, true) &&
       this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending
     ) {
       await this.settleRecoveredPrompt(pending, result);
@@ -1041,7 +1048,11 @@ export class AcpTranslatorPromptStream {
       await this.finishPrompt(
         pending.sessionId,
         pending,
-        isTokenLimit(stopReason) ? "max_tokens" : "end_turn",
+        isTokenLimit(stopReason)
+          ? "max_tokens"
+          : payload.errorKind === "refusal"
+            ? "refusal"
+            : "end_turn",
         { interruption },
       );
     }

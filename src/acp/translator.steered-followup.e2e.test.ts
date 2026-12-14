@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { addAbortListener } from "node:events";
 import { createServer } from "node:http";
 import { Readable, Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   PROTOCOL_VERSION,
   client as createClientApp,
@@ -35,7 +36,7 @@ it(
     let instance: OpenClawTestInstance | undefined;
     let acpProcess: ChildProcessWithoutNullStreams | undefined;
     let acpClosed = Promise.resolve();
-    const releaseFirst = createDeferredCore<void>();
+    const releaseFirst = createDeferredCore();
     const requestBodies: string[] = [];
     const provider = createServer((request, response) => {
       if (request.method !== "POST" || request.url !== "/v1/responses") {
@@ -76,7 +77,7 @@ it(
       defaults.workspace = process.cwd();
       defaults.models = { [modelRef]: { params: { transport: "sse", openaiWsWarmup: false } } };
       config.tools = { ...config.tools, codeMode: { enabled: false }, toolSearch: false };
-      config.messages = { queue: { mode: "steer", debounceMs: 0 } };
+      config.messages = { queue: { mode: "steer" } };
       instance = await createOpenClawTestInstance({
         name: "acp-steered-followup",
         config,
@@ -153,7 +154,7 @@ it(
         expect(history.code, history.stderr).toBe(0);
         return (JSON.parse(history.stdout) as { messages: Record<string, unknown>[] }).messages;
       };
-      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      await delay(5_000);
       releaseFirst.resolve();
       await prompt;
 
