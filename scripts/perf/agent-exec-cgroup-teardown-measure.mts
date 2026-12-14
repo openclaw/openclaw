@@ -1,12 +1,3 @@
-/**
- * Synthetic cgroupfs owner replay: 26 leaves become idle after command completion,
- * 9.3 GB modeled cache, plus two live peers and 4,000 session identities.
- * No real sysfs, database, workspace or kernel reclaim is accessed.
- * Supply the original owner module as argv[2], materialized beside its original
- * imports (for example src/process/.agent-exec-cgroup-baseline.ts via git show).
- * Run: pnpm exec tsx scripts/perf/agent-exec-cgroup-teardown-measure.mts <baseline>
- * Remove the temporary baseline module after the replay.
- */
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -141,8 +132,6 @@ try {
     const cpu = process.cpuUsage();
     const start = performance.now();
     await Promise.all(pending.map(owner.reclaimAgentExecCgroup));
-    // All original completion attempts saw populated=1. Only later kernel events
-    // announce that descendants left; no second completion call is manufactured.
     for (const directory of pending.slice(0, 26)) {
       states.get(directory)!.live = false;
       watchers.get(directory)?.emit("change", "change", "cgroup.events");

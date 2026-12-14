@@ -55,14 +55,6 @@ function mergeableChatWindowEntries(ctx: FinalizedMsgContext) {
 
 const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
 
-/**
- * A platform-selected recent window keeps its own rows, except rows the model
- * already answered as user turns of this session: the conversation (and a
- * native runtime thread fed by it) holds them, so quoting them again on every
- * later turn only duplicates context. Completed answers cover their admitted run
- * inputs, or the preceding request when run identity is unavailable. Changed
- * platform text and requests with incomplete output stay eligible.
- */
 export async function filterAnsweredChannelHistory(params: {
   agentId: string;
   history: HistoryEntry[];
@@ -78,9 +70,6 @@ export async function filterAnsweredChannelHistory(params: {
     candidates.map((entry) => [entry.messageId!, normalizeInboundTextNewlines(entry.body)]),
   );
   const timestamps = candidates.map((entry) => entry.timestamp);
-  // Internal runtime activity is not a channel candidate; follow the selected identities.
-  // A session row is never older than its platform message, give or take clock skew,
-  // so the oldest candidate bounds the lookup.
   const turns = await readRecentUserAssistantTurnsForSession({
     agentId: params.agentId,
     sessionKey: params.sessionKey,
@@ -91,9 +80,6 @@ export async function filterAnsweredChannelHistory(params: {
       : {}),
     includeMessageToolSourceReplies: true,
   });
-  // Accepted steering belongs to the completed run even with intervening user rows.
-  // Without that identity, retain the conservative nearest-user fallback: an
-  // unrelated earlier request must not disappear merely because a later one finished.
   const answered = new Map<string, string>();
   const completedRuns = new Set<string>();
   let replied = false;
@@ -130,7 +116,6 @@ export async function filterAnsweredChannelHistory(params: {
   }
   if (answered.size > 0) {
     return history.filter(
-      // Text equality cannot prove that historical attachments are unchanged.
       (entry) =>
         !entry.messageId ||
         Boolean(entry.media?.length) ||
@@ -140,7 +125,6 @@ export async function filterAnsweredChannelHistory(params: {
   return history;
 }
 
-/** Merges active canonical transcript turns into the prepared channel history in place. */
 export async function mergeSessionTranscriptContext(params: {
   agentId?: string;
   ctx: FinalizedMsgContext;
@@ -157,8 +141,6 @@ export async function mergeSessionTranscriptContext(params: {
   ) {
     return;
   }
-  // Routed channel turns provide agentId; direct callers may derive only an
-  // explicitly scoped owner. Unscoped keys without routing context fail closed.
   const agentId = params.agentId?.trim() || parseAgentSessionKey(params.sessionKey)?.agentId;
   if (options?.historyKind === "recent") {
     if (agentId && params.ctx.InboundHistory?.length) {
@@ -174,9 +156,6 @@ export async function mergeSessionTranscriptContext(params: {
     throw new Error("Session transcript context requires an agent owner.");
   }
   const windows = mergeableChatWindowEntries(params.ctx);
-  // The session that runs this turn already replays these user and assistant
-  // turns (bounded by the same history limits). Copying them into the flat
-  // inbound history would send each one twice on every later turn.
   if (
     windows.length === 0 &&
     !options?.chatWindow &&
@@ -189,8 +168,6 @@ export async function mergeSessionTranscriptContext(params: {
     sessionKey: params.sessionKey,
     storePath: params.storePath,
     limit,
-    // A session-generated window must retain delivered close-outs alongside
-    // their questions. Native channel windows already own their delivery history.
     ...(windows.length === 0 && options?.chatWindow === true
       ? {
           includeCronDirectDeliveryContext: true,

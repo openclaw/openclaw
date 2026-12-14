@@ -100,9 +100,7 @@ function decodeBootstrapSetup(setupFile) {
         secureUrl = parsed;
         break;
       }
-    } catch {
-      // Match the app parser: an invalid candidate does not hide a later secure fallback.
-    }
+    } catch {}
   }
   assert(secureUrl, "setup payload omitted a trusted TLS endpoint");
   assert(!secureUrl.username && !secureUrl.password, "setup endpoint included userinfo");

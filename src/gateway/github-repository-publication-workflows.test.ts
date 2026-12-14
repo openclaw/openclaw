@@ -1,4 +1,3 @@
-// Register shared transport mocks before publication owners load.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -44,7 +43,6 @@ const createFixture = async (baseFiles: Record<string, string> = {}, requestedRe
       f.coordinator.requestForSessionV2(f.request(key, requester)),
     commitTree: (tree: string, parent = baseCommit) =>
       git(["commit-tree", tree, "-p", parent], "candidate workflows\n"),
-    /** Moves the base branch on the remote to a new commit with this tree. */
     targetTree: (tree: string, parent = baseCommit, message = "target workflows\n") => {
       const head = git(["commit-tree", tree, "-p", parent], message);
       git(["push", "-q", "-f", remote, `${head}:refs/heads/main`]);
@@ -77,7 +75,6 @@ describe("repository checkpoint workflow authority", () => {
         operation === "source-commit" ? "topic" : undefined,
       );
       if (operation === "source-commit") {
-        // The pinned source itself adds the workflow relative to the base branch.
         f.repository.remoteGit(["update-ref", "refs/heads/main", f.repository.baseCommit + "^"]);
       }
       const saved =

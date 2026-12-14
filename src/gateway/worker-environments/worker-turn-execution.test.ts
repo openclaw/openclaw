@@ -606,7 +606,6 @@ describe("worker turn execution", () => {
           }),
         ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
         const { toolAuthority } = launchTurn.mock.calls[0]![0].plan.assignment;
-        // A completion turn lists the session's tools but may call only its requester's.
         expect(authorize.mock.calls[0]![1].toSorted()).toEqual(
           handoff ? ["remote_search"] : ["local_action", "local_search", "remote_search"],
         );
@@ -641,7 +640,6 @@ describe("worker turn execution", () => {
         .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
         .mockImplementation(async (...args) =>
           (await original(...args)).map((tool) =>
-            // As the turn surface refuses a listed tool: its plugin metadata stays, its call refuses.
             scenario === "refused" && tool.name === "local_search"
               ? markAgentToolExecutionUnavailable(
                   copyAgentToolMetadata(tool, gateAgentToolExecution(tool, "refused on this turn")),
@@ -660,7 +658,6 @@ describe("worker turn execution", () => {
       await using policyRuntime =
         scenario === "prompt-hook" ? await preparePolicyRuntime(input) : undefined;
       if (policyRuntime) {
-        // A prompt-build hook narrows the surface after the tools were prepared.
         const registry = policyRuntime.snapshot.pluginRegistry;
         assert(registry);
         registry.typedHooks.push({
@@ -687,7 +684,6 @@ describe("worker turn execution", () => {
         const identity = { protocolFeatures: [] } as never;
         const surface = await runtime.getSurface(identity);
         const refused = surface.tools.find((tool) => tool.definition.name === "local_search");
-        // The session keeps the definition; the refusal answers at the Gateway.
         assert(refused, "expected local_search to stay listed");
         expect(refused.execution).toBe("gateway");
         refusal = await runtime.invoke(
@@ -792,7 +788,6 @@ describe("worker turn execution", () => {
         policy: { resolveModelProfileClasses: ({ classes }) => classes },
       });
       const agentWorkspace = path.join(root, "agent-bootstrap");
-      // The selected checkout shares the agent repository, so its bootstrap files own identity.
       const gitDir = path.join(agentWorkspace, ".git", "worktrees", "worker");
       await mkdir(gitDir, { recursive: true });
       await Promise.all([
@@ -888,7 +883,6 @@ describe("worker turn execution", () => {
           abortSignal: abort.signal,
           onExecutionStarted: async (info) => {
             expect(info?.backend).toBe("cloud-worker");
-            // Earlier workspace recovery and externally owned writes retain their own ordering.
             hydration.mockClear();
             acquireTurnCredential.mockClear();
             startTunnel.mockClear();

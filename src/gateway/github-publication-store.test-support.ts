@@ -25,7 +25,6 @@ import {
   writeRepositoryGitHubPublicationInDatabase as writeRepository,
 } from "./github-repository-publication-store.worker.js";
 
-// These fixtures exercise transaction publication directly; runtime callers use worker commands.
 function transaction<Args extends unknown[], Result>(
   operation: (database: OpenClawStateDatabase, ...args: Args) => Result,
 ): (...args: Args) => Result {

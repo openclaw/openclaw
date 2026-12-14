@@ -51,7 +51,6 @@ describe("serving evidence freshness", () => {
     recordLiveServingContextLimit(overflow, route.provider);
     const model = { ...route, contextWindow: 131_072, servingContextLimit: discovered };
     expect(readModelServingContextWindow(model)).toBe(16_384);
-    // Reusing older catalog data must not erase the later provider rejection.
     expect(readModelServingContextWindow(structuredClone(model))).toBe(16_384);
     const refreshed = {
       ...model,
@@ -62,7 +61,6 @@ describe("serving evidence freshness", () => {
       24_576,
     );
     expect(effectiveModelServingContextWindow({ ...refreshed, contextWindow: 8_192 })).toBe(8_192);
-    // A refreshed turn does not rewrite a previously prepared catalog snapshot.
     expect(readModelServingContextWindow(model)).toBe(16_384);
     expect(
       readModelServingContextWindow({

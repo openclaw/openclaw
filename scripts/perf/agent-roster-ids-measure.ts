@@ -1,12 +1,3 @@
-/**
- * Warm roster-owner CPU/allocation measurement with a synthetic 200-agent fleet.
- * Run each revision with:
- * node --import ./scripts/tsx.mjs scripts/perf/agent-roster-ids-measure.ts
- * Add --allocations for a separate sampled-allocation pass (ignore its timings).
- * --module <absolute-path> selects an equivalent roster module from the base revision.
- * Acceptance: identical IDs, fewer rebuilt lists and lower CPU/allocation per lookup.
- * This isolates roster derivation; it makes no whole-Gateway latency claim.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

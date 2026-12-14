@@ -66,8 +66,6 @@ export function describeIMessageMessageTool({
     if (action === "unsend" && privateApiStatus?.selectors?.retractMessagePart !== true) {
       continue;
     }
-    // Keep first-dispatch discovery optimistic while the status cache is empty;
-    // handleAction probes lazily and enforces the exact selector before sending.
     if (
       action === "poll" &&
       privateApiStatus?.selectors &&
@@ -82,8 +80,6 @@ export function describeIMessageMessageTool({
     ) {
       continue;
     }
-    // The injected helper can outlive the selected imsg binary. Require both
-    // the native initializer and a binary new enough to advertise poll.vote.
     if (
       action === "poll-vote" &&
       privateApiStatus &&

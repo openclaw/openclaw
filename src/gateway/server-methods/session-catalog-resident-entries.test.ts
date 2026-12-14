@@ -148,7 +148,7 @@ it.each(["planning", "delivery"])(
           { agentId: "retiring", sessionKey: retiringKey },
           { ...original, sessionId: "retiring-instance" },
         );
-        await list(); // Warm planning entries before deletion retires the agent.
+        await list();
         const pending = createAgentDatabaseInspectionRefusal({
           agentId: "retiring",
           paths: [],

@@ -1,5 +1,3 @@
-// Run the frozen real-Gateway spawn workload with verified observer inputs.
-// Compare phase 04 and its initializer request; keep cold and warm phases separate.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

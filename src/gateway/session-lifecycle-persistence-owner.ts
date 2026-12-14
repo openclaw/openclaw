@@ -53,7 +53,6 @@ function lifecycleEventAuthority(
     : undefined;
 }
 
-/** Owns runtime lifecycle writes before optional chat presentation code runs. */
 export function createSessionLifecyclePersistenceOwner() {
   let prepared = new WeakMap<LifecyclePersistenceParams["event"], Promise<void>>();
   const work = new AsyncWorkScope();
@@ -133,7 +132,6 @@ export function createSessionLifecyclePersistenceOwner() {
         return preparedPersistence;
       }
       if (isDefinitiveRunLifecycle({ phase: params.event.data?.phase, data: params.event.data })) {
-        // Only the original runtime event may reuse its eager definitive write.
         return Promise.reject(createAgentRunStaleLifecycleError());
       }
       const authority = lifecycleEventAuthority(params.event);
@@ -153,7 +151,6 @@ export function createSessionLifecyclePersistenceOwner() {
     },
     async drain(): Promise<void> {
       closing = true;
-      // Accepted persistence owns its cancellation scope until its cleanup has joined.
       await AsyncWorkScope.runWhenAllIdle(
         () => [work],
         () => work.drain(),

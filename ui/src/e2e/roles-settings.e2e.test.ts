@@ -79,7 +79,6 @@ const PROFILES = [
   profile("p-dev", "Dev Patel", "operator", "default"),
   profile("p-lena", "Lena Fischer", "operator", "default"),
   profile("p-maya", "Maya Chen", "collaborator", "assigned"),
-  // Roles never apply to the gateway owner; the page neither counts nor lists it.
   profile("gateway-owner", "gateway-owner", "operator", "default"),
 ];
 
@@ -392,7 +391,6 @@ suite.define(() => {
       expect(await dialog.getByText("gateway-owner").count()).toBe(0);
       await proof(page, "roles-enable-default");
       const listed = (await gateway.getRequests("users.list")).length;
-      // Hold the assignment so the in-progress state is observable.
       await gateway.setMethodDelay("users.setRole", 1500);
       await dialog.getByRole("button", { name: "Turn on roles" }).click();
       const busy = dialog.locator("button[aria-busy='true']");
@@ -400,7 +398,6 @@ suite.define(() => {
       expect(await busy.locator(".btn__spinner").count()).toBe(1);
       await expect.poll(() => dialog.count()).toBe(0);
       expect((await gateway.getRequests("config.patch")).length).toBe(1);
-      // Who has each role is reloaded after the assignment and again after the default.
       await expect
         .poll(async () => (await gateway.getRequests("users.list")).length)
         .toBe(listed + 2);
@@ -427,7 +424,6 @@ suite.define(() => {
       await dialog.locator(".roles-picker__row").filter({ hasText: "Lena Fischer" }).click();
       await gateway.setMethodDelay("users.setRole", 1500);
       await dialog.getByRole("button", { name: "Turn on roles" }).click();
-      // Others are assigned first; the Gateway closes your connection when your own role changes.
       await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(2);
       const requests = await gateway.getRequests("users.setRole");
       expect(requests.map((request) => request.params)).toEqual([
@@ -471,7 +467,6 @@ suite.define(() => {
       const { default: _default, ...roles } = config.gateway.roles;
       const gateway = await openRoles(page, undefined, "?role=collaborator", {
         config: { gateway: { roles: roles as typeof config.gateway.roles } },
-        // Without a default role, a saved assignment is not yet anyone's effective role.
         usersList: {
           profiles: [
             {

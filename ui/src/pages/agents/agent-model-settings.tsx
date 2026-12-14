@@ -47,13 +47,10 @@ function inheritLabel(value?: string | null) {
 export function AgentModelSettings(props: Props) {
   const id = () => props.agent.id;
   const config = createMemo(() => resolveAgentConfig(props.modelConfigForm, id()));
-  // A restricted catalog owns model choices, but does not hide the agent's effort preference.
   const behavior = createMemo(() => resolveAgentConfig(props.configForm, id()));
   const disabled = () => !props.canUpdate || !props.modelConfigForm;
   const ownPrimary = () => resolveModelPrimary(config().entry?.model);
   const globalPrimary = () => resolveModelPrimary(config().defaults?.model);
-  // The roster can display a read-only effective model. It cannot name the shared default
-  // when a local override was just cleared and the roster still reports the old selection.
   const effectivePrimary = () =>
     ownPrimary() ?? globalPrimary() ?? resolveModelPrimary(props.agent.model);
   const catalogEntry = createMemo(() => {
@@ -62,7 +59,6 @@ export function AgentModelSettings(props: Props) {
       (model) => buildQualifiedChatModelValue(model.id, model.provider) === ref,
     );
   });
-  // A draft can switch to a new catalog model before the roster publishes its new runtime and effort.
   const rosterDescribesModel = () =>
     !catalogEntry() ||
     !props.agent.model?.primary ||
@@ -108,7 +104,6 @@ export function AgentModelSettings(props: Props) {
   ]);
   const thinking = () => behavior().entry?.thinkingDefault;
   const effortDefaultLabel = () => {
-    // The roster resolves per-model params and clamping. Its active override is not the inherited level.
     if (!props.configForm) {
       return thinkingLevelLabel(t, props.agent.thinkingDefault ?? "");
     }
@@ -130,8 +125,6 @@ export function AgentModelSettings(props: Props) {
     const label = () =>
       t(chat ? "modelProviders.defaults.fallback" : "modelProviders.defaults.utilityFallback");
     const own = createMemo(() => resolveModelFallbacks(config().entry?.[field]));
-    // An explicit primary without fallbacks is strict in both scopes: removing the chain
-    // uses no fallbacks, not the global chain. A fallbacks-only override inherits the primary.
     const strict = () => (chat ? Boolean(ownPrimary()) : utilityValue() !== undefined);
     const inherited = createMemo(() =>
       strict()

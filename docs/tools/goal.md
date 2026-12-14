@@ -265,14 +265,13 @@ and do not appear as new human messages. Queued user input and existing
 child/tool continuations take precedence; the nudge does not run alongside them.
 Children collected within the turn do not block continuation merely because they
 were spawned.
-When a chat Goal yields to children, the selected harness or CLI receives the
-current Goal context on their return. After the child completion batch commits,
-a successful parent turn can continue pursuit through the same queue.
-If a detached Codex result arrives just as the next Goal turn would be queued,
-the child result takes priority. After a normal parent reply and confirmed
-delivery, the delayed turn can proceed under the original caller's permissions.
-This also applies when the parent handles a child's failure. Cancellation and
-independent command runs cannot start automatic pursuit.
+When a turn waits for children, or a detached Codex result is pending as it
+ends, the Goal waits too. The turn that receives the result continues the Goal
+once its delivery commits and it ends normally, including when it handles a
+child's failure. The next nudge keeps the waiting turn's reply route and
+permissions. A failed result turn does not continue the Goal; the next result
+or message that ends normally does. Independent command runs do not start
+automatic pursuit.
 The goal and session are checked again at admission, so a stale queued nudge
 cannot pursue a cleared, replaced, completed, blocked, paused, or limited goal.
 

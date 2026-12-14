@@ -1,6 +1,3 @@
-// Run on a disposable btrfs mount with filefrag installed:
-// node --import ./scripts/tsx.mjs scripts/perf/sqlite-snapshot-retirement.mts --root /mnt/proof
-// Defaults: sparse 35 GiB, 573,440 written ranges, two A/A controls and five A/B pairs.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -71,7 +68,6 @@ try {
       ) => {
         const at = performance.now();
         const complete: fs.NoParamCallback = (error) => {
-          // Callback elapsed time includes scheduling, not later btrfs commit work.
           truncates.push(performance.now() - at);
           if (typeof length === "function") {
             length(error);

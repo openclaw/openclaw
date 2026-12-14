@@ -64,9 +64,7 @@ function resolveReplyMediaFailureLabel(media: string, index: number): string {
   if (SCHEME_RE.test(trimmed)) {
     try {
       source = new URL(trimmed).pathname;
-    } catch {
-      // Fall through to path-style basename handling for malformed sources.
-    }
+    } catch {}
   }
   return truncateUtf16Safe(
     sanitizeUntrustedFileName(basenameFromAnyPath(source), `Attachment ${index + 1}`),
@@ -76,7 +74,6 @@ function resolveReplyMediaFailureLabel(media: string, index: number): string {
 
 function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"] {
   let current: unknown = error;
-  // Media loaders wrap filesystem/policy errors; bound cause traversal so malformed cycles fail safe.
   for (let depth = 0; current instanceof Error && depth < 4; depth += 1) {
     if (
       ((current instanceof FsSafeError || current instanceof SaveMediaSourceError) &&
@@ -130,7 +127,6 @@ type PreparedReplyMediaSource = {
   mimeType?: string;
 };
 
-/** Delivery facts only; contains no live reader or transcript changes. */
 export type PreparedReplyMedia = readonly {
   source: string;
   outcome: PreparedReplyMediaSource | { failure: ReplyMediaFailure };
@@ -159,11 +155,8 @@ type ReplyMediaSourcePreparationParams = {
   sandboxContainerWorkdir?: string;
   mediaAccess?: OutboundMediaAccess;
   workspaceMediaAccess?: OutboundMediaAccess;
-  /** Supplied only by the explicit current-source send owner, never by reply text. */
   htmlPublication?: "explicit";
-  /** Physical remote alias of the captured logical workspace. */
   workspaceMediaRoot?: string;
-  /** Streams local audio/video up to this size instead of the channel cap. */
   localMediaMaxBytes?: number;
 };
 
@@ -171,9 +164,6 @@ export function createReplyMediaSourcePreparer(
   params: ReplyMediaSourcePreparationParams,
   readSource?: CapturedSessionEntryReadSource,
 ): (sources: readonly string[]) => Promise<PreparedReplyMedia> {
-  // Prefer an explicit agentId so callers without a resolved sessionKey (e.g.
-  // `openclaw agent --deliver` with `--reply-channel/--reply-to`) still get
-  // the stricter agent-scoped file-read policy applied during staging.
   const agentId =
     params.agentId ??
     (params.sessionKey
@@ -198,7 +188,6 @@ export function createReplyMediaSourcePreparer(
     ? Promise.resolve({
         root: explicitSandboxRoot,
         containerWorkdir: params.sandboxContainerWorkdir,
-        // A caller-held workspace reader is proof of a mounted read path; otherwise fail closed.
         workspaceAccess: params.workspaceMediaAccess?.readFile ? "ro" : "none",
       })
     : undefined;
@@ -220,7 +209,6 @@ export function createReplyMediaSourcePreparer(
           ? {
               root: sandbox.workspaceDir,
               containerWorkdir: sandbox.containerWorkdir,
-              // Fail closed when access metadata is absent: treat as unmounted.
               workspaceAccess: sandbox.workspaceAccess ?? "none",
             }
           : undefined;
@@ -235,7 +223,6 @@ export function createReplyMediaSourcePreparer(
     workspaceDir?: string,
     sourceRoot?: string,
   ): Promise<{ path: string; contentType?: string }> => {
-    // A workspace path keeps its source namespace even if a link now points at managed media.
     const managedMediaPath = sourceRoot ? undefined : await resolveAllowedManagedMediaPath(media);
     if (managedMediaPath) {
       return {
@@ -291,7 +278,6 @@ export function createReplyMediaSourcePreparer(
           maxBytes: localMediaMaxBytes,
         });
         if (opened) {
-          // Native host media keeps the same magic-byte requirement as buffered host reads.
           const header = Buffer.alloc(8192);
           const { bytesRead } = await opened.handle.read(header, 0, header.length, 0);
           const prefix = header.subarray(0, bytesRead);
@@ -369,7 +355,6 @@ export function createReplyMediaSourcePreparer(
 
   const normalizeMediaSource = async (raw: string): Promise<PreparedReplyMediaSource> => {
     const trimmed = raw.trim();
-    // Canonical references from history must pass the same policy as their stored file.
     const source = /^media:\/\//i.test(trimmed)
       ? ((await resolveInboundMediaReference(trimmed))?.physicalPath ?? trimmed)
       : trimmed;
@@ -387,9 +372,6 @@ export function createReplyMediaSourcePreparer(
       return { mediaUrl: media, trustedLocalMedia: false };
     }
     const sandboxWorkspace = await resolveSandboxWorkspace();
-    // A sandboxed session whose workspace is not mounted into the sandbox
-    // (workspaceAccess "none") must not read host-workspace files through media
-    // staging; the sandbox branch below owns those paths and fails closed.
     const workspaceMounted = !sandboxWorkspace || sandboxWorkspace.workspaceAccess !== "none";
     const absoluteWorkspaceMedia = workspaceMounted
       ? resolveAbsoluteWorkspaceMedia(media)
@@ -408,15 +390,12 @@ export function createReplyMediaSourcePreparer(
       !media.startsWith("~") &&
       !path.isAbsolute(media) &&
       !WINDOWS_DRIVE_RE.test(media);
-    // Use the remote reader for relative workspace output only when sandbox policy
-    // permits workspace access; otherwise keep the sandbox's fail-closed path.
     const useRemoteWorkspace =
       workspaceMounted &&
       isRelativeLocalMedia &&
       params.workspaceMediaRoot &&
       params.workspaceMediaAccess?.readFile;
     if (sandboxWorkspace && !useRemoteWorkspace) {
-      // Select the namespace from the supplied spelling, before managed/temp alias resolution.
       const sandboxSource = resolvePathFromInput(
         mapContainerPathToWorkspaceRoot({
           filePath: media,
@@ -444,8 +423,6 @@ export function createReplyMediaSourcePreparer(
       return prepareLocalReplyMedia(
         sourceRoot ? sandboxSource : sandboxResolvedMedia,
         sandboxWorkspace.root,
-        // Without a mounted workspace, the session's media workspace is its sandbox,
-        // never the host agent workspace.
         workspaceMounted ? undefined : sandboxWorkspace.root,
         sourceRoot,
       );
@@ -572,7 +549,6 @@ export function createReplyMediaSourcePreparer(
   };
 }
 
-/** Applies already-prepared bytes after final answer selection, without reopening files. */
 export function applyPreparedReplyMedia(
   payload: ReplyPayload,
   prepared: PreparedReplyMedia,
@@ -589,6 +565,7 @@ export function applyPreparedReplyMedia(
   const seen = new Set<string>();
   let hasTrustedLocalMedia = payload.trustedLocalMedia === true;
   const mediaFailures: ReplyMediaFailure[] = [];
+  const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
   const mediaEntries = collectReplyMediaEntries(payload, mediaList);
   for (const { url: media, attachment } of mediaEntries) {
     const normalized: PreparedReplyMedia[number]["outcome"] = bySource.get(media) ?? {
@@ -597,6 +574,7 @@ export function applyPreparedReplyMedia(
     };
     if ("failure" in normalized) {
       mediaFailures.push(normalized.failure);
+      failureSources.set(normalized.failure, media);
       continue;
     }
     if (!normalized.mediaUrl) {
@@ -661,7 +639,9 @@ export function applyPreparedReplyMedia(
   });
   return setReplyPayloadMetadata(normalized, {
     replyMediaSourceUrls,
-    ...(mediaFailures.length > 0 ? { assistantMediaFailures } : {}),
+    ...(mediaFailures.length > 0
+      ? { assistantMediaFailures, assistantMediaFailureSources: failureSources }
+      : {}),
   });
 }
 

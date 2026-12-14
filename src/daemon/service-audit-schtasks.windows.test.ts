@@ -31,7 +31,6 @@ async function auditXml(f: Fixture, xml: string, env = f.env) {
   return result;
 }
 
-// Task Scheduler may omit these default-valued fields when exporting a registered task.
 function omitDefaults(xml: string): string {
   return xml.replaceAll(
     /<(Enabled|AllowHardTerminate|AllowStartOnDemand)>true<\/\1>|<(StartWhenAvailable|RunOnlyIfNetworkAvailable|RestartOnIdle|Hidden|RunOnlyIfIdle|WakeToRun)>false<\/\2>|<MultipleInstancesPolicy>IgnoreNew<\/MultipleInstancesPolicy>|<RunLevel>LeastPrivilege<\/RunLevel>|<Priority>7<\/Priority>/gu,

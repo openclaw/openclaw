@@ -8,12 +8,10 @@ type ControlUiDocumentHead = {
 
 let elements: ControlUiDocumentHead = { themeColors: [], favicons: [] };
 
-/** The document entrypoint binds its static head nodes before mounting the app. */
 function bindControlUiDocumentHead(head: ControlUiDocumentHead): void {
   elements = head;
 }
 
-/** Set document assets before the entry module yields to the application import. */
 export function initializeControlUiDocumentHead(): void {
   const themeColors: HTMLMetaElement[] = [];
   for (const id of ["openclaw-theme-color-light", "openclaw-theme-color-dark"]) {

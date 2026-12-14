@@ -194,7 +194,6 @@ describe("monitorSignalProvider autostart", () => {
     stream.mockImplementationOnce(async () => {
       controller.abort(new Error("stop"));
     });
-    // onAbort starts stop before ingress teardown has joined its rejection.
     void stopped.promise.catch(() => undefined);
     const stopError = new Error("daemon stop failed");
     const outcome = runMonitor({ abortSignal: controller.signal }).catch((error: unknown) => error);
@@ -466,7 +465,6 @@ describe("monitor tool results", () => {
     try {
       await Promise.race([eventsAccepted.promise, monitorStopped]);
       for (const [index, { timestamp, message, delivered }] of messages.entries()) {
-        // Pump admission can finish before the handler schedules its debounce.
         await Promise.race([waitForSignalToolResultIngressDispatchIdle(), monitorStopped]);
         await vi.advanceTimersByTimeAsync(10);
         await Promise.race([delivered.promise, monitorStopped]);

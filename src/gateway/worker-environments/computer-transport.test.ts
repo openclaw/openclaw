@@ -935,7 +935,7 @@ describe("session computer transport", () => {
 
   it.each(["same claim"])(
     "keeps computer ownership on one connection and permits a fresh %s after cleanup",
-    async (renewal) => {
+    async () => {
       const h = createHarness();
       const service = createWorkerComputerService(h.options);
       const first = await service.prepare(h.claim);
@@ -968,8 +968,7 @@ describe("session computer transport", () => {
         await first.close("completion");
         expect(h.nativeExecutionIds).toEqual([physicalId, physicalId]);
 
-        const nextClaim =
-          renewal === "new claim" ? { ...h.claim, claimId: "claim-2", runId: "run-2" } : h.claim;
+        const nextClaim = h.claim;
         if (h.state.placement.state !== "active") {
           throw new Error("Expected active placement");
         }

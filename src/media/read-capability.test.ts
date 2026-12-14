@@ -1,4 +1,3 @@
-// Media read capability tests cover allowed roots and blocked file access.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
@@ -150,8 +149,6 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
       cfg,
       sessionKey: "agent:main:requestchat:group:ops",
       mediaSources: ["/Users/peter/Pictures/photo.png"],
-      // Production call sites set messageProvider: undefined when sessionKey is present;
-      // resolveGroupToolPolicy derives channel from the session key instead.
       requesterSenderId: "attacker",
     });
 
@@ -721,7 +718,6 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
 
       await expect(
         readOutboundMediaFile(result.readFile!, filePath, { maxBytes: 1024 }),
-        // fs-safe 0.5.2 reports pre-open identity drift as path-mismatch.
       ).rejects.toMatchObject({ code: "path-mismatch" });
     },
   );

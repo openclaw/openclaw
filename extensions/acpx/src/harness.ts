@@ -12,11 +12,11 @@ import { runNativeCliSignIn } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const LOCAL_TOOL_REQUIREMENTS = ["ls", "read", "write", "edit", "exec"] as const;
-// Native settings can enable these tools outside OpenClaw's control. Admission
-// must cover the reachable tool set, including provider-conditional tools.
+const NATIVE_PROMPT_TEXT_LIMIT_BYTES: Readonly<Record<string, number>> = {
+  antigravity: 160 * 1024,
+};
+
 const NATIVE_TOOL_REQUIREMENTS = {
-  // Audited xai-org/grok-build@2bdd1d6a: crates/codegen/xai-grok-agent/src/{config,builder}.rs.
-  // Include alternate presets and conditional tools, not only the default model's tools.
   "grok-build": [
     ...LOCAL_TOOL_REQUIREMENTS,
     "apply_patch",
@@ -94,8 +94,6 @@ const NATIVE_TOOL_REQUIREMENTS = {
     "view_image",
     "ask_user",
   ],
-  // Qoder CLI 1.1.81: createToolRegistry and the qoder-tools built-in plugin,
-  // https://unpkg.com/@qoder-ai/qodercli@1.1.81/bundle/qodercli.js
   qoder: [
     ...LOCAL_TOOL_REQUIREMENTS,
     "process",
@@ -111,8 +109,6 @@ const NATIVE_TOOL_REQUIREMENTS = {
     "image_generate",
     "video_generate",
   ],
-  // Antigravity ACP server 1.5.2 (agy-acp-server, darwin-arm64): tool configuration in its
-  // localharness_external helper, including the browser, scheduling and subagent tools.
   antigravity: [
     ...LOCAL_TOOL_REQUIREMENTS,
     "process",
@@ -131,8 +127,6 @@ const NATIVE_TOOL_REQUIREMENTS = {
   ],
 } as const;
 
-// ACP SDK RequestError.authRequired reserves this code/message pair;
-// a generic JSON-RPC server error with the same code is not an auth rejection.
 function isAuthRequiredError(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -346,7 +340,6 @@ export function createAcpAgentHarness(params: {
             ),
         );
         generation.signal.throwIfAborted();
-        // A settings change takes effect on the next catalog request.
         return {
           entries,
           outcomes: [{ provider: id, status: "ready" as const }],
@@ -367,8 +360,6 @@ export function createAcpAgentHarness(params: {
       }
     },
     async signIn(ctx) {
-      // Only the agent's own CLI launch has a sign-in OpenClaw can run; a configured
-      // command or the registry runtime signs in outside OpenClaw.
       const configured = resolveAcpxPluginConfig({ rawConfig: params.api.pluginConfig });
       const cli = Object.hasOwn(configured.agents, params.agent)
         ? undefined
@@ -440,6 +431,9 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        ...(Object.hasOwn(NATIVE_PROMPT_TEXT_LIMIT_BYTES, params.agent)
+          ? { promptTextLimitBytes: NATIVE_PROMPT_TEXT_LIMIT_BYTES[params.agent] }
+          : {}),
         ...(config
           ? {
               containment: {

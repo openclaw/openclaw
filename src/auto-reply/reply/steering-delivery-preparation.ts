@@ -36,7 +36,6 @@ function prepareCurrentSteeringRead(assertCurrent: () => void) {
   };
 }
 
-/** Keep the target's execution settings current through steering admission. */
 export function prepareSteeringDelivery(params: {
   agentId: string;
   sessionKey?: string;

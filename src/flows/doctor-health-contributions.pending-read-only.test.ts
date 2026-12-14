@@ -21,13 +21,6 @@ import {
   resolveDoctorHealthContributions,
 } from "./doctor-health-contributions.test-support.js";
 
-// A contribution's pending check runs before its repair and must only read
-// (`DoctorMaintenancePendingCheck`). Every registered check runs here under --fix on its own
-// healthy install, once with no connection holding the stores, as a stopped Gateway leaves
-// them (no WAL sidecars), and once beside connections that hold them, as a serving Gateway
-// does. A check that creates or changes any file, including the sidecars a read-only SQLite
-// open of an unheld store leaves behind, fails here.
-
 const checked = resolveDoctorHealthContributions()
   .filter((contribution) => typeof contribution.pending === "function")
   .map((contribution) => [contribution.id, contribution] as const);
@@ -51,7 +44,6 @@ describe("Doctor contribution pending checks", () => {
       options: { repair: true, yes: true, nonInteractive: true },
       prompter: createDoctorPrompterFixture(true),
       gatewayMaintenanceActive: true,
-      // Preflight migrated this exact config, so legacy-state goes on to read its stores.
       configResult: { preflightLegacyStateConfig: structuredClone(cfg) },
     });
 
@@ -101,7 +93,6 @@ describe("Doctor contribution pending checks", () => {
 
       await decideDoctorContributionPending(contribution, context());
 
-      // Before any close: a connection the check left open still shows its sidecars.
       expect(changedStoreFiles(before, snapshotStoreFiles(state.root))).toEqual([]);
     },
   );

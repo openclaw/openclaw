@@ -1,15 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-files-list-measure.ts
- * --state-dir "$PWD/.local/files-list" [--seed] [--source /absolute/adjacent-owner-copy.ts]
- * [--base-source /absolute/adjacent-base-owner-copy.ts]
- * [--iterations 400] [--samples 1] [--mode timing|allocation] [--case root|nested|search]
- * Seed once. --base-source alternates AB/BA against the SAME fixture; --samples 5 measures
- * 2,000 operations per arm by default. All responseHash values must match across both arms.
- * Acceptance: identical output, fewer filesystem operations, and lower CPU/allocation per
- * operation without a reproducible wall-time regression. Timing and allocation are separate.
- * This owner benchmark browses 80 root entries above 2,000 files, including ignored output;
- * it does not measure Gateway admission, session state, WebSocket clients, or RPC latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -45,7 +33,6 @@ const samples = integer("samples");
 const root = path.resolve(values["state-dir"], "fixture");
 if (values.seed) {
   await mkdir(path.dirname(root), { recursive: true });
-  // Exclusive creation prevents a rerun from overwriting an existing fixture or user data.
   await mkdir(root);
   await writeFile(path.join(root, ".git"), "gitdir: synthetic-metadata\n", { flag: "wx" });
   await writeFile(path.join(root, ".gitignore"), "node_modules/\ndist/\n", { flag: "wx" });

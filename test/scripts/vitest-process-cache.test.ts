@@ -169,7 +169,6 @@ console.log(JSON.stringify({ namespace, output, again, initiallyCached, disabled
       });
       expect(fs.realpathSync(observed.executable)).toBe(fs.realpathSync(testNodeExecPath));
       expect(observed.namespace).not.toBe(env.TMPDIR);
-      // Long socket paths can relocate the owned namespace to the platform temp root.
       expect([fs.realpathSync(env.TMPDIR!), shortTempRoot]).toContain(
         path.dirname(observed.namespace),
       );

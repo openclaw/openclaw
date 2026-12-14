@@ -1,4 +1,3 @@
-// Register identity and transport mocks before loading either publication executor.
 // oxfmt-ignore
 import {
   BRANCH,
@@ -213,7 +212,6 @@ describe("Gateway GitHub publication attribution", () => {
   });
 
   it.each(
-    // Consent is read once while content is prepared; a later change applies to the next request.
     (["preparation"] as const).map((boundary) => ({
       surface: "repository" as "local" | "repository",
       boundary,
@@ -267,7 +265,6 @@ describe("Gateway GitHub publication attribution", () => {
     await useRealAttribution();
     const people = [
       createPerson(7, "alice"),
-      // Grace contributed earlier in the source session; session-level credit follows delegation.
       createPerson(9, "grace"),
       createPerson(11, "opted-out"),
     ];

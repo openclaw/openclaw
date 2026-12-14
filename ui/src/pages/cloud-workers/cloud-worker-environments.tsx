@@ -106,7 +106,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
   const readPending = createMemo<boolean>(() => loadRequest()?.promise.then(() => false) ?? false, {
     loadingValue: true,
   });
-  // Keep accepted inventory visible while optional image details are still loading.
   const loading = () => isPending(readPending) || latest(readPending);
   const [notice, setNotice] = createSignal<string | null>(null);
   const operations: Partial<Record<MutationSlot, GatewayConnectionScope>> = {};
@@ -116,7 +115,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
 
   function showFeedback(promise: Promise<void>) {
     void setFeedback(() => promise);
-    // The error boundary may retire before its admitted work settles.
     void promise.catch(() => {});
   }
 
@@ -214,7 +212,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     }
   }
   onSettled(() => {
-    // Config and permission receipts invalidate the inventory at their synchronous owners.
     const stop = runtime.subscribe(syncInventoryInputs);
     syncInventoryInputs();
     return () => {
@@ -278,7 +275,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         ) {
           setNotice(null);
         }
-        // Capture settles before worker readiness; read images after that readiness snapshot.
         let result: SnapshotsResult | null = null;
         if (canCallNow("crabbox.images.list")) {
           request.images = {};
@@ -306,7 +302,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         if (gateway.isCurrent(scope) && activeLoad === request) {
           activeLoad = undefined;
           polling.cancel();
-          // This native microtask samples settled state once for polling, without subscribing.
           queueMicrotask(() => {
             if (!gateway.isCurrent(scope)) {
               return;
@@ -394,8 +389,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     await runSnapshotMutation(scope, "destroying", async () => {
       await scope.client.request("environments.destroy", { environmentId });
       if (gateway.isCurrent(scope)) {
-        // The Gateway keeps a terminal build record until its retention window ends, so
-        // clearing the row is a local view decision that lasts until this page reloads.
         if (dismiss) {
           dismissed.add(environmentId);
           setView((draft) => {
@@ -594,7 +587,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     if (kind !== "mutating") {
       showFeedback(pending);
     }
-    // Commit owner receipts before starting a presentation-only action transition.
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
@@ -635,7 +627,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     const key = selected();
     return key === null ? environments()[0] : environments().find((entry) => entry.key === key);
   });
-  // First-load readiness survives credential changes; scoped inventory still clears.
   return (
     <Show
       when={!canCall("environments.list") || view.initialInventorySettled}

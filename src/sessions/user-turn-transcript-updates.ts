@@ -142,10 +142,6 @@ type ModelPromptProjectionParams = {
   text: string;
   assertCurrent: () => void;
   assertWritable: () => void;
-  /**
-   * An `external` harness (its runtime builds the prompt) already dispatched the turn without
-   * a projection: its transcript text stays frozen. A `captures` dispatch never reaches here.
-   */
   externalDispatch: boolean;
   onCommitted: (
     admission: UserTurnTranscriptAdmissionReceipt,

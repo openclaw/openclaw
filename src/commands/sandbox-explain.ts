@@ -44,9 +44,6 @@ type SandboxExplainOptions = {
 
 const SANDBOX_DOCS_URL = "https://docs.openclaw.ai/sandbox";
 
-// `sandbox explain` runs in CLI processes whose plugin registry is scoped to
-// sandbox backends and is often empty, so bundled channels must resolve without
-// runtime channel plugin registration.
 const resolveExplainChannelId = (candidate?: string | null): string | undefined =>
   normalizeAnyChannelId(candidate) ?? normalizeChatChannelId(candidate) ?? undefined;
 
@@ -71,8 +68,6 @@ export async function sandboxExplainCommand(
     agentId: requestedAgentId,
   });
 
-  // Channel-prefixed aliases still need agent scope before lookup; only parsed
-  // agent keys and the global sentinel already name their store session.
   const sessionKey = !requestedSession
     ? resolveAgentMainSessionKey({ cfg, agentId: resolvedAgentId })
     : requestedSession === "global"
@@ -86,7 +81,6 @@ export async function sandboxExplainCommand(
   const storePath = resolveSessionStorePathCore(cfg.session?.store, {
     agentId: resolvedAgentId,
   });
-  // CLI reads must not join the Gateway's writable SQLite lifecycle.
   const sessionEntry = await readSessionEntryReadOnlyInWorker({
     agentId: resolvedAgentId,
     sessionKey,
@@ -113,9 +107,6 @@ export async function sandboxExplainCommand(
   const sessionIsSandboxed = sandboxRuntime.sandboxed;
 
   const agentConfig = resolveAgentConfig(cfg, resolvedAgentId);
-  // Spawned sessions persist their inherited workspace and direct-mode cwd so
-  // later turns keep running in the same location. Explain must mirror those
-  // overrides or its effective paths point at a different runtime.
   const configuredWorkspaceDir = resolveAgentWorkspaceDir(cfg, resolvedAgentId);
   const sessionWorkspaceDir = resolveIngressWorkspaceOverrideForSessionRun({
     spawnedBy: sessionEntry?.spawnedBy,
@@ -195,8 +186,6 @@ export async function sandboxExplainCommand(
       const sessionChannel = parsed.rest.trim().split(":").find(Boolean);
       const configuredMainKey = normalizeMainKey(cfg.session?.mainKey);
       if (sessionChannel && sessionChannel !== configuredMainKey) {
-        // Legacy session keys embedded provider/channel in the first segment after
-        // agent id; use that as a fallback when the session store lacks channel data.
         const candidate = normalizeOptionalLowercaseString(sessionChannel);
         if (candidate) {
           channel =
@@ -233,8 +222,6 @@ export async function sandboxExplainCommand(
     (elevatedAgent?.allowFrom ? agentAllowTokens.includes("*") : true);
 
   const elevatedFailures: Array<{ gate: string; key: string }> = [];
-  // Track each failed gate separately so the human report points at concrete
-  // config keys instead of only saying elevated access is disabled.
   for (const [failed, gate, key] of [
     [!elevatedGlobalEnabled, "enabled", "tools.elevated.enabled"],
     [!elevatedAgentEnabled, "enabled", "agents.entries.*.tools.elevated.enabled"],

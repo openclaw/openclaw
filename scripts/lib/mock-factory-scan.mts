@@ -438,7 +438,6 @@ function preservesRealModule(
   );
 }
 
-/** First-party factories must preserve exports or name their isolation contract. */
 export function scanClosedMockFactories(
   source: ts.SourceFile,
   resolve: ModuleResolver,
@@ -482,7 +481,6 @@ export function scanClosedMockFactories(
         !isolationException(source, node) &&
         !preservesRealModule(factory, targets, resolve, viNames, writes)
       ) {
-        // Token identity survives formatting and comments, but not replacement factories.
         const nodes = factoryIdentityNodes(factory, writes);
         const hash = createHash("sha256");
         for (const identityNode of nodes) {

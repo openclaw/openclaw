@@ -31,7 +31,6 @@ export function decodeMetadataAppendEvent(
   throw new Error("Invalid serialized session transcript entry");
 }
 
-/** The append already validated the message; reload needs only its envelope identity. */
 export function sessionMetadataAppendNeedsReload(
   input: SessionMetadataOperations["session.metadata.append"]["input"],
   value: SessionMetadataOperations["session.metadata.append"]["output"],

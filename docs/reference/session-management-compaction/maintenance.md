@@ -173,6 +173,10 @@ requiring a new message. Changes to these settings apply to future work without
 restarting the Gateway; turning the feature off does not discard or strand
 existing cold history.
 
+When the Gateway stops or restarts, cold storage cancels pending preparation
+and stops starting new archive transactions. A transaction already authorized
+to commit finishes before the database closes.
+
 `coldStorage.enabled` is a separate, default-on policy. It runs even when
 `session.maintenance.mode` is `warn`; that mode controls age, count, and
 disk-budget cleanup. Disable `coldStorage.enabled` to stop future extraction.

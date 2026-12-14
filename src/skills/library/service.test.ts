@@ -414,7 +414,6 @@ it.each(["created_at", "updated_at", "avatar"] as const)(
     linkEmail("source@example.test", alice.profileId!, options);
     const { db } = openDatabase(options);
     if (column === "avatar") {
-      // A non-STRICT fixture can hold a damaged avatar value that native row conversion rejects.
       db.exec(`
         CREATE TABLE untyped_profiles AS SELECT * FROM user_profiles;
         DROP TABLE user_profiles;
@@ -576,7 +575,6 @@ it("counts merged upload owners together while preserving completion and expiry"
     await lib.begin(bytes, `bob-${index}`, bob);
   }
   linkEmail("bob@example.test", alice.profileId!, options);
-  // Durable upload owners and retained connections may still carry Bob's pre-merge ID.
   for (const authority of [alice, bob]) {
     await expectCode(lib.begin(bytes, "after-merge", authority), "LIMIT");
   }

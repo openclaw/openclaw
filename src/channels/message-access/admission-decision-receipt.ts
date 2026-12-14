@@ -9,7 +9,6 @@ export type ChannelAdmissionDecisionReceiptInput = {
   identifierAuthentication: "affected" | "evaluated" | "not-evaluated" | "unknown";
 };
 
-/** Project one owner-native channel decision into the shared receipt contract. */
 export function createChannelAdmissionDecisionReceipt(
   params: ChannelAdmissionDecisionReceiptInput,
 ): DecisionReceiptV1 {

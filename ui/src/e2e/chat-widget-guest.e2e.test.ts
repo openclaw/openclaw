@@ -31,7 +31,6 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           sessionKey,
           operatorScopes: ["operator.sessions.read"],
-          // A history page can contain the saved embed without its earlier tool result.
           historyMessages: augmentChatHistoryWithCanvasBlocks([
             {
               role: "toolResult",

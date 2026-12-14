@@ -1,4 +1,3 @@
-// Compare the real hydration codec with a pinned prior owner; no database or live data needed.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -105,7 +104,6 @@ if (!values.child) {
           { type: "model_change", provider: "openai" },
           { type: "reset", reason: ["reset"] },
         ];
-        // Mostly tool exchanges, with occasional compaction/plugin/opaque/corrupt rows.
         const variant = index % 100 < 7 ? (index % 100) + 3 : index % 3;
         entries.push({ ...base, ...variants[variant] });
       }

@@ -1,4 +1,3 @@
-// Whatsapp tests cover inbound plugin behavior.
 import type { proto } from "baileys";
 import { describe, expect, it } from "vitest";
 import {

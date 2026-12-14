@@ -17,12 +17,6 @@ function appendNameSuffix(name: string, value: string): string {
 
 const WORKTREE_ID_SUFFIX_LENGTH = 6;
 
-/**
- * Ends a generated name with the start of its worktree's random ID, plus `ordinal` when a local
- * collision forces another candidate. Branches are named `openclaw/<name>` and outlive their
- * checkouts on GitHub, so a readable name alone can collide with an old remote branch; the ID
- * makes that very unlikely without a lookup. Truncation shortens the readable name, never the ID.
- */
 export function appendWorktreeIdSuffix(name: string, worktreeId: string, ordinal = 1): string {
   const id = worktreeId
     .replace(/[^a-z0-9]/giu, "")
@@ -32,7 +26,6 @@ export function appendWorktreeIdSuffix(name: string, worktreeId: string, ordinal
   return suffix ? appendNameSuffix(name, suffix) : name;
 }
 
-/** Converts a short human-readable title into a valid managed-worktree name. */
 export function slugifyWorktreeTitle(
   title: string,
   maxLength = WORKTREE_NAME_MAX_LENGTH,
@@ -52,7 +45,6 @@ export function slugifyWorktreeTitle(
   return wordBoundary > 0 ? truncated.slice(0, wordBoundary) : truncated;
 }
 
-/** Whether a managed branch is the generated two-word fallback (`openclaw/crisp-shrimp-8a82bd`). */
 export function isFallbackWorktreeBranch(worktree: { id: string; branch: string }): boolean {
   const id = appendWorktreeIdSuffix("", worktree.id);
   const generated = new RegExp(`^openclaw/(.+)${id}(?:-\\d+)?$`, "u").exec(worktree.branch)?.[1];

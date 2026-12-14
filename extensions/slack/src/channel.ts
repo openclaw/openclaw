@@ -220,7 +220,6 @@ const slackChannelOutbound: ChannelOutboundAdapter = {
     kind === "block" && typeof text === "string" && text.trim().length > 0,
   preferFinalAssistantVisibleText: true,
   shouldSuppressLocalPayloadPrompt: shouldSuppressLocalSlackExecApprovalPrompt,
-  // Core sees this facade, not its lazy owner; forward finalization or question cards stay live.
   afterDeliverPayload: bindSlackOutbound(({ slackOutbound }) => slackOutbound.afterDeliverPayload!),
   presentationCapabilities: SLACK_PRESENTATION_CAPABILITIES,
   ...createRuntimeOutboundDelegates({
@@ -342,7 +341,6 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
       resolveDirectTarget: resolveSlackAccountDirectTarget,
       resolveDeliveryTarget: resolveSlackDeliveryTarget,
       resolveSessionTarget: ({ id }) => {
-        // Session identities stay folded; send.ts restores unambiguous IDs at the API boundary.
         return normalizeSlackMessagingTarget(`channel:${id}`);
       },
       inferTargetChatType: ({ to }) => resolveSlackRouteTarget(to)?.chatType,
@@ -447,7 +445,6 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
           replyToId: params.replyToId,
           threadId: params.threadId,
           currentSessionKey: params.currentSessionKey,
-          // Shared DM sessions do not encode the peer, so prior threads can belong to another DM.
           canRecoverCurrentThread: () =>
             peerKind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main",
         });

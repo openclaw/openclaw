@@ -13,7 +13,6 @@ export function resolveSessionObserverDigestForLifecycle(
   ) {
     return undefined;
   }
-  // Legacy stored digests inherit the captured owner before any asynchronous write.
   return {
     ...digest,
     ...(lifecycle.sessionId ? { sessionId: lifecycle.sessionId } : {}),

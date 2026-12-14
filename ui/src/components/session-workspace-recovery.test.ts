@@ -4,11 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { GatewayBrowserClient, GatewayRequestError } from "../api/gateway.ts";
 import { createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
-import {
-  answerConfirmDialog,
-  installDialogPolyfill,
-  waitForConfirmDialogActions,
-} from "../test-helpers/modal-dialog.ts";
+import { answerConfirmDialog, waitForConfirmDialogActions } from "../test-helpers/modal-dialog.ts";
 import {
   formatBatchSessionRemovalError,
   withSessionWorkspaceRecovery,
@@ -77,18 +73,15 @@ function createRecoveryHarness() {
 }
 
 describe("session workspace recovery controls", () => {
-  let restoreDialog: () => void;
   let h: ReturnType<typeof createRecoveryHarness>;
 
   beforeEach(() => {
-    restoreDialog = installDialogPolyfill();
     h = createRecoveryHarness();
   });
 
   afterEach(async () => {
     await h.dispose();
     document.body.replaceChildren();
-    restoreDialog();
   });
 
   it("explains how to recover an offline selection without showing the routing key", () => {

@@ -3,7 +3,6 @@ import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-na
 import type { ResolvedZalouserAccount } from "./accounts.js";
 
 export const isZalouserMutableGroupEntry = buildMutableAllowEntryDetector({
-  // Encode the existing ordered prefix grammar; repeated/out-of-order prefixes stay mutable.
   stableIdPattern:
     /^(?:(?:(?:zalouser|zlu):)?(?:group:)?(?:\d+|g-\S+)|(?:zalouser|zlu):(?:group:)?|group:)$/i,
 });

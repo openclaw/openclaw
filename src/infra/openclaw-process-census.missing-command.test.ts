@@ -2,7 +2,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 
 const { members } = vi.hoisted(() => ({ members: vi.fn() }));
-// Supply admitted census observations without invoking host process inspection.
 vi.mock("../process/supervisor/service-child-group-ownership.js", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../process/supervisor/service-child-group-ownership.js")

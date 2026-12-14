@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   getActiveGatewayRootWorkCount,
@@ -150,3 +151,34 @@ it("keeps unrooted participant work unrooted while Gateway admission is closed",
   expect(getActiveGatewayRootWorkCount()).toBe(0);
   expect(isGatewayWorkAdmissionClosed()).toBe(true);
 });
+
+it.each(["closing", "closed"])(
+  "records a participant from a callback captured in a %s retired scope",
+  async (phase) => {
+    await using fixture = new PendingRecording();
+    const onError = vi.fn();
+    const resume = fixture.work.run(() =>
+      AsyncResource.bind(() => recordSessionParticipantBestEffort({ ...target, onError })),
+    );
+    fixture.work.beginClose();
+    if (phase === "closed") {
+      await fixture.work.drain();
+    }
+
+    resume();
+    let joined = false;
+    const recording = waitForSessionParticipantRecording(target).then(() => {
+      joined = true;
+    });
+    await Promise.resolve();
+    expect(recordParticipant).toHaveBeenCalledExactlyOnceWith(
+      { agentId: target.agentId, sessionKey: target.sessionKey, storePath: target.storePath },
+      { identity: target.identity, promptedAt: target.promptedAt, sessionAgentId: target.agentId },
+    );
+    expect(joined).toBe(false);
+    fixture.persistence.resolve("inserted");
+    await recording;
+    expect(onError).not.toHaveBeenCalled();
+    expect(fixture.failures.size).toBe(0);
+  },
+);

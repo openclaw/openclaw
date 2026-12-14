@@ -288,7 +288,6 @@ describe("worker tunnel manager", () => {
             receiverStderr += chunk;
           });
           const closed = createDeferred<ReceiverExit>();
-          // Capture close at spawn so teardown can still join it after the test aborts.
           receiverChild.once("close", (code, exitSignal) =>
             closed.resolve({ code, signal: exitSignal }),
           );
@@ -448,7 +447,6 @@ describe("worker tunnel manager", () => {
             receiverChild.kill("SIGTERM");
           }
           if (receiverExited) {
-            // Cleanup hang guard after release or SIGTERM, not a readiness race.
             await withinTest(receiverExited, AbortSignal.timeout(RECEIVER_CLEANUP_MS));
           }
         }
@@ -551,8 +549,6 @@ describe("worker tunnel manager", () => {
       ".mypy_cache": "derived name file\n",
       [`${attachmentDirectory}/report.pdf`]: "inbound original\n",
     });
-    // Result staging stores refs in an unborn repository for a plain workspace.
-    // A later dispatch must keep using plain-mode sync until the user creates HEAD.
     await git(plainPath, "init");
     for (const directory of userDirectories) {
       await writeFiles(path.join(plainPath, directory), { "report.txt": "user project\n" });
@@ -784,7 +780,6 @@ it("materializes a large dirty git workspace as a credential-free commit-capable
   await expect(fs.readlink(path.join(localPath, "worker-link"))).resolves.toBe("modified.txt");
   await expectFiles(remote, { "conflict.txt": "local result\n", "private/ignored.txt": null });
   expect(await git(localPath, "rev-parse", "HEAD")).toBe(workerCommit);
-  // The Gateway fixture deliberately retains invalid submodule metadata.
   expect(
     (await git(localPath, "status", "--porcelain", "--ignore-submodules=all"))
       .split("\n")
@@ -825,8 +820,6 @@ it("materializes a large dirty git workspace as a credential-free commit-capable
   await fs.rm(manifestPath);
   await fs.mkdir(manifestPath);
   await fs.writeFile(path.join(manifestPath, "child.txt"), "");
-  // GNU rsync skips the directory; OpenRsync can leave an empty directory.
-  // Neither outcome may satisfy regular-file manifest admission.
   await expect(
     reconcile("git-invalid", result.manifestRef, memoryWorkspaceJournal()),
   ).rejects.toThrow(

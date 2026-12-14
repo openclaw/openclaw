@@ -22,7 +22,6 @@ import {
 const SNAPSHOT_VERSION = 1;
 const SNAPSHOT_REFRESH_MS = 5 * 60 * 1000;
 const SNAPSHOT_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
-// Bound process-wide cwd/env history while keeping recently used snapshots hot.
 const SNAPSHOT_CACHE_MAX_ENTRIES = 128;
 const CAPTURE_MARKER = "__OPENCLAW_SHELL_SNAPSHOT_CAPTURE__";
 const ENV_MARKER = "__OPENCLAW_SHELL_SNAPSHOT_ENV__";
@@ -111,8 +110,6 @@ async function getOrCreateShellSnapshot(opts: ShellSnapshotWrapOptions): Promise
 }
 
 function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
-  // Snapshot capture executes shell startup files before the approved command.
-  // Use process-owned roots/env only; per-call exec.env is model-controlled.
   return createHash("sha256")
     .update(
       JSON.stringify({
@@ -161,7 +158,6 @@ async function createShellSnapshot(
   void cleanupPromise;
 
   const snapshotPath = path.join(snapshotDir, `${key}.sh`);
-  // Only validated captures are atomically published at this path.
   if (!forceRefresh && (await isFreshSnapshot(snapshotPath))) {
     return snapshotPath;
   }
@@ -209,8 +205,6 @@ async function validateSnapshot(
 
 async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<string | null> {
   const shellName = path.basename(opts.shell);
-  // fs-safe's async workspace API performs native creates synchronously. Keep
-  // this private, one-use capture on libuv's filesystem pool instead.
   const directory = await fs.mkdtemp(
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-shell-snapshot-"),
   );
@@ -276,8 +270,6 @@ function buildTrustedSnapshotCaptureEnv(
 ): Record<string, string | undefined> {
   const env = buildSnapshotCaptureEnv(process.env);
   env.HOME = getTrustedShellHome();
-  // OPENCLAW_SHELL is injected by the exec runtime, so startup files can keep
-  // their documented exec-specific branches without trusting model input.
   if (runtimeEnv.OPENCLAW_SHELL === "exec") {
     env.OPENCLAW_SHELL = "exec";
   }
@@ -343,8 +335,6 @@ function buildSnapshotWrappedCommand(
   return [
     `if [ -r ${shQuote(snapshotPath)} ]; then . ${shQuote(snapshotPath)}; fi`,
     runtimeEnvRestoreScript,
-    // Alias expansion happens while shells parse a command. Re-parse the user command
-    // after sourcing the snapshot so zsh/bash aliases captured from startup files work.
     `eval ${shQuote(command)}`,
   ]
     .filter((part) => part.trim().length > 0)
@@ -388,7 +378,6 @@ async function runShell(opts: {
       if (child.pid) {
         killProcessTree(child.pid, { graceMs: 0, detached: true });
       } else {
-        // Broker admission can outlive the capture deadline; cancel the pending child too.
         child.kill("SIGKILL");
       }
       resolve(status);
@@ -405,8 +394,6 @@ async function runShell(opts: {
     child.on("error", () => {
       finish(null);
     });
-    // Resolve on shell exit rather than pipe close. Startup files can leave
-    // background descendants holding stdout, and capture must stay bounded.
     child.on("exit", (status) => {
       setTimeout(() => finish(status), 250);
     });
@@ -432,9 +419,7 @@ async function cleanupStaleSnapshots(snapshotDir: string): Promise<void> {
           if (stat.mtimeMs < cutoff) {
             await fs.rm(target, { force: true });
           }
-        } catch {
-          // Best-effort cache cleanup.
-        }
+        } catch {}
       }),
   );
 }

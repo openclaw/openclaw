@@ -39,6 +39,7 @@ import type {
   McpAppRequesterIdentity,
   SessionMcpRuntime,
 } from "./agent-bundle-mcp-types.js";
+import type { RunAgentHarnessGatewayQuestionParams } from "./harness/user-input-bridge.js";
 import {
   createMcpClientElicitationHandler,
   runWithMcpElicitationHandler,
@@ -63,8 +64,6 @@ import type { AnyAgentTool } from "./tools/common.js";
 
 const MAX_MCP_SERVER_INSTRUCTIONS_CHARS = 2_000;
 
-// Utility operations have fixed inputs. Publish them once so prepared catalogs
-// can identify the same declaration across independently bound MCP sessions.
 function prepareUtilityParameters(schema: Record<string, unknown>) {
   return normalizeToolParameterSchema(publishRuntimeToolInputSchema(schema).schema);
 }
@@ -110,10 +109,6 @@ function optionalStringRecordArg(input: unknown, key: string): Record<string, st
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
-/**
- * Projects an already-listed MCP catalog into agent tools. Without `createExecute`,
- * the projected tools are inventory-only and throw if execution is attempted.
- */
 export function buildBundleMcpToolsFromCatalog(params: {
   catalog: McpToolCatalog;
   reservedToolNames?: Iterable<string>;
@@ -141,7 +136,6 @@ export function buildBundleMcpToolsFromCatalog(params: {
   const initialReservedNames = normalizeReservedToolNames(params.reservedToolNames);
   const sessionDeniedOnly = params.includeSessionDenied === true;
   const appOnlyInventory = params.includeAppOnlyInventory === true;
-  // Preserve callable IDs by allocating them before hidden inventory rows.
   const tools = appOnlyInventory
     ? buildBundleMcpToolsFromCatalog({
         ...params,
@@ -196,9 +190,6 @@ export function buildBundleMcpToolsFromCatalog(params: {
       description: tool.description || tool.fallbackDescription,
       parameters: normalizeToolParameterSchema(tool.inputSchema, { toolName: safeToolName }),
       executionMode,
-      // Connect bootstraps return OpenClaw-authored sign-in text, and a local server's
-      // closed-world tools return the operator's own data; every other server result
-      // taints the turn.
       ...(params.createExecute &&
       !sessionDeniedOnly &&
       !tool.oauthConnectBootstrap &&
@@ -337,21 +328,18 @@ export function buildBundleMcpToolsFromCatalog(params: {
     });
   }
 
-  // Sort deterministically by name: keeps the API tools block stable across turns
-  // (listTools() order is not guaranteed). Collision suffixes above stay order-dependent.
   tools.sort((a, b) => a.name.localeCompare(b.name));
   return tools;
 }
 
 export async function materializeBundleMcpToolsForRun(params: {
   runtime: SessionMcpRuntime;
-  /** One run's authenticated requester, independent of the cached runtime's lifetime. */
   assertRequesterCurrent?: () => void;
   agentId?: string;
   appRequester?: McpAppRequesterIdentity;
   operatorConnect?: OperatorMcpConnectContext;
+  questionDelivery?: RunAgentHarnessGatewayQuestionParams["delivery"];
   reservedToolNames?: Iterable<string>;
-  /** Transfer the lease admitted by the manager before returning this runtime. */
   releaseLease?: () => void;
   disposeRuntime?: () => Promise<void>;
 }): Promise<BundleMcpToolRuntime> {
@@ -367,7 +355,6 @@ export async function materializeBundleMcpToolsForRun(params: {
   const dispose = async () => {
     viewLifetime?.abort(new Error("Requester MCP view has been released."));
     disposal ??= (async () => {
-      // Failure to release the lease cannot strand this view's private runtime.
       try {
         await releaseSessionMcpRuntime({ runtime: params.runtime, releaseLease });
       } finally {
@@ -378,7 +365,6 @@ export async function materializeBundleMcpToolsForRun(params: {
       try {
         await disposal;
       } finally {
-        // The captured owner survives eviction; every caller observes its outcome.
         if (runtime.joinCleanup) {
           await runtime.joinCleanup();
         } else {
@@ -431,6 +417,7 @@ export async function materializeBundleMcpToolsForRun(params: {
         createMcpClientElicitationHandler({
           sessionKey: runtime.sessionKey,
           agentId: params.agentId,
+          delivery: params.questionDelivery,
           prepareResourceContext:
             runtime.isRequesterScopedServer?.(serverName) && !appRequester
               ? undefined
@@ -456,7 +443,6 @@ export async function materializeBundleMcpToolsForRun(params: {
                     requesterId: appRequester?.profileId,
                     assertCurrent,
                     appToolPolicyNames: allowedAppToolsByServer?.get(serverName),
-                    /** Model-run forms retain their allowlist, then borrow current App approval for each preview. */
                     prepareToolCall: async (action) => {
                       const assertToolCallCurrent = () => {
                         origin.assertCurrent();
@@ -523,8 +509,6 @@ export async function materializeBundleMcpToolsForRun(params: {
           });
           const scopedServer = runtime.isRequesterScopedServer?.(serverName) === true;
           const requesterId = appRequester?.profileId;
-          // Transport sender ids are not Gateway profiles. Keep private channel
-          // views suppressed until an identity owner supplies a mapped profile.
           if (runtime.mcpAppsEnabled && tool.uiResourceUri && (!scopedServer || requesterId)) {
             const appToolPolicyNames = allowedAppToolsByServer
               ? (allowedAppToolsByServer.get(serverName) ?? new Map<string, string>())
@@ -696,7 +680,6 @@ export async function createBundleMcpToolRuntime(params: {
       ? { safeServerNamesByServer: params.safeServerNamesByServer }
       : {}),
   });
-  // Private acquisition owns cancellation until the caller receives its disposal handle.
   let abortDisposal: Promise<void> | undefined;
   const onAbort = () => {
     abortDisposal = (async () => {
@@ -717,7 +700,6 @@ export async function createBundleMcpToolRuntime(params: {
       },
     }).catch(async (error: unknown) => {
       if (signal?.aborted) {
-        // Catalog failure keeps its own error; cancellation must first replay physical cleanup failure.
         try {
           await abortDisposal;
         } finally {
