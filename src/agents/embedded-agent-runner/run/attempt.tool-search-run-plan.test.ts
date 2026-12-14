@@ -38,6 +38,7 @@ import {
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { wrapStreamFnTrimToolCallNames } from "./attempt-tool-call-stream-normalization.js";
+import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -560,15 +561,18 @@ it("restores a direct tool when its legacy suffix is no longer needed", async ()
   });
   expect(listed.map((item) => item.name)).toEqual([tools[0]!.name]);
   expect(listed[0]?.execute).toBe(tools[0]!.execute);
+  const names = new Set(listed.map((item) => item.name));
+  const guard = { reservedToolNames: [reserved] };
+  const stream = createTurnSequenceStream([
+    [makeCall(reserved, "old")],
+    [makeCall(tools[0]!.name, "live")],
+    [{ type: "text", text: `<function=${reserved}></function>` }],
+  ]);
   const { agent } = captureAgent(listed, {
     streamFn: wrapStreamFnTrimToolCallNames(
-      createTurnSequenceStream([
-        [makeCall(reserved, "old")],
-        [makeCall(tools[0]!.name, "live")],
-        [{ type: "text", text: "done" }],
-      ]),
-      new Set(listed.map((item) => item.name)),
-      { reservedToolNames: [reserved] },
+      wrapStreamFnPromoteStandaloneTextToolCalls(stream, names, undefined, guard),
+      names,
+      guard,
     ),
   });
   await agent.prompt("Check the weather");

@@ -354,14 +354,31 @@ function savedToolBindings(
   return bindings;
 }
 
+type ToolBindingScope =
+  | SavedToolScope
+  | Pick<ToolSurface, "tools" | "unresolvedToolNames" | "reservedNodeNames">;
+
+function sessionBindings(params: ToolBindingScope) {
+  return "entries" in params
+    ? (params.snapshot ?? readSessionToolSnapshot(params)).bindings
+    : savedToolBindings(params, true);
+}
+
+export function readReservedMcpNames(params: ToolBindingScope): string[] {
+  const names: string[] = [];
+  for (const [name, identity] of sessionBindings(params) ?? []) {
+    if (identity !== undefined || isUnverifiedMcpName(name)) {
+      names.push(name);
+    }
+  }
+  return names;
+}
+
 export function readSessionToolReservations(
-  params: SavedToolScope | Pick<ToolSurface, "tools" | "unresolvedToolNames" | "reservedNodeNames">,
+  params: ToolBindingScope,
   tools: readonly AnyAgentTool[],
 ): Set<string> | undefined {
-  const bindings =
-    "entries" in params
-      ? (params.snapshot ?? readSessionToolSnapshot(params)).bindings
-      : savedToolBindings(params, true);
+  const bindings = sessionBindings(params);
   let reserved: Set<string> | undefined;
   if (bindings) {
     for (const tool of tools) {

@@ -39,6 +39,7 @@ import {
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
+  readReservedMcpNames,
   readSessionPinnedTools,
   readSessionToolReservations,
   readSessionToolSnapshot,
@@ -436,10 +437,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
               pinTools,
-              readReservedMcpNames: () => {
-                const names = forkPin ? forkPin.unresolvedToolNames : snapshot?.bindings?.keys();
-                return Array.from(names ?? []);
-              },
+              readReservedMcpNames: usesSystemPromptSeries
+                ? () => readReservedMcpNames(forkPin ?? toolScope())
+                : undefined,
               replaySafetyOptions,
               sandboxSessionKey,
               sessionAgentId,

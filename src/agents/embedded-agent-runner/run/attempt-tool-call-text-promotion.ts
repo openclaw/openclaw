@@ -25,9 +25,14 @@ function wrapStreamPromoteStandaloneTextToolCalls(
   stream: AssistantStream,
   allowedToolNames: Set<string>,
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
+  guard?: { reservedToolNames?: readonly string[] },
 ): AssistantStream {
+  const resolveToolName = (name: string) =>
+    guard?.reservedToolNames?.includes(name.trim()) && !allowedToolNames.has(name.trim())
+      ? null
+      : resolveToolCallName(name, allowedToolNames, undefined, true);
   const matcher: PlainTextToolCallNameMatcher = {
-    hasExactName: (name) => Boolean(resolveToolCallName(name, allowedToolNames, undefined, true)),
+    hasExactName: (name) => Boolean(resolveToolName(name)),
     hasNamePrefix: (prefix) => couldNormalizeToolNamePrefixToAllowedTool(prefix, allowedToolNames),
   };
   const resolveProtectedRanges = createCodeRegionResolver();
@@ -84,7 +89,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       message: params.message,
       requireAssistantRole: true,
       resolveProtectedRanges,
-      resolveToolName: (name) => resolveToolCallName(name, allowedToolNames, undefined, true),
+      resolveToolName,
     });
     return promoted ? { kind: "promoted", ...promoted } : undefined;
   };
@@ -144,12 +149,13 @@ export function wrapStreamFnPromoteStandaloneTextToolCalls(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
+  guard?: { reservedToolNames?: readonly string[] },
 ): StreamFn {
   if (!allowedToolNames || allowedToolNames.size === 0) {
     return baseFn;
   }
   return (model, context, streamOptions) =>
     mapAssistantMessageStream(baseFn(model, context, streamOptions), (stream) =>
-      wrapStreamPromoteStandaloneTextToolCalls(stream, allowedToolNames, onResult),
+      wrapStreamPromoteStandaloneTextToolCalls(stream, allowedToolNames, onResult, guard),
     );
 }

@@ -247,6 +247,14 @@ export function installEmbeddedAttemptStreamGuards(
     transcriptPolicy,
     attempt.provider,
   );
+  const toolCallGuard = {
+    unknownToolThreshold: 10,
+    get reservedToolNames() {
+      const fork = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
+      const state = input.prepared.sessionRuntime.sessionPromptState;
+      return (fork ?? state?.pendingToolSurface ?? state?.toolSurface)?.unresolvedToolNames;
+    },
+  };
   let lastReplyScrubbedEndingToolName: string | undefined;
   installStreamWrapper(
     wrapStreamFnPromoteStandaloneTextToolCalls,
@@ -254,15 +262,9 @@ export function installEmbeddedAttemptStreamGuards(
     (value) => {
       lastReplyScrubbedEndingToolName = value;
     },
+    toolCallGuard,
   );
-  installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, {
-    unknownToolThreshold: 10,
-    get reservedToolNames() {
-      const fork = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
-      const state = input.prepared.sessionRuntime.sessionPromptState;
-      return (fork ?? state?.pendingToolSurface ?? state?.toolSurface)?.unresolvedToolNames;
-    },
-  });
+  installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, toolCallGuard);
 
   if (
     shouldRepairMalformedToolCallArguments({

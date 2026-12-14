@@ -596,21 +596,26 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       expect(refreshedPublication?.parameters).toEqual(refreshed.publicationSchema);
     },
   );
-  it.each(["weather__probe", "remote_echo"])(
-    "protects an offline MCP name from direct and deferred clients with an empty listing (%s)",
+  it.each(["weather__probe", "remote_echo", "calendar_sync"])(
+    "reserves only offline MCP and paired names for direct and deferred clients (%s)",
     async (alias) => {
+      const ordinary = alias === "calendar_sync";
       const { input, prepare, appendCustomEntryAsync } = createHistoryFixture();
       await appendCustomEntryAsync("openclaw.system-prompt", {
         historyId: null,
         tools: [],
         unresolvedToolNames: [alias],
+        reservedNodeNames: alias === "remote_echo" ? [alias] : undefined,
       });
       input.bundleTools.clientTools = [createClientToolDefinition(alias)];
       await prepare();
       const { clientToolPreparation, attempt } = mocks.prepareAgentSession.mock.calls.at(-1)![0];
-      expect(() =>
-        prepareEmbeddedAttemptClientTools({ ...clientToolPreparation, attempt }),
-      ).toThrow(`client tool name conflict: ${alias}`);
+      const direct = () => prepareEmbeddedAttemptClientTools({ ...clientToolPreparation, attempt });
+      if (ordinary) {
+        expect(direct().clientToolDefs.map((item) => item.name)).toContain(alias);
+      } else {
+        expect(direct).toThrow(`client tool name conflict: ${alias}`);
+      }
       const config = { tools: { toolSearch: { enabled: true, mode: "tools" as const } } };
       const catalogRef = createToolSearchCatalogRef();
       onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
@@ -623,7 +628,11 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         toolSearchConfig: resolveToolSearchConfig(config),
       });
       const catalog = expectDefined(catalogRef.current, "client catalog");
-      expect(() => findToolSearchCatalogEntry(catalog, alias)).toThrow("Ambiguous tool name");
+      if (ordinary) {
+        expect(findToolSearchCatalogEntry(catalog, alias).source).toBe("client");
+      } else {
+        expect(() => findToolSearchCatalogEntry(catalog, alias)).toThrow("Ambiguous tool name");
+      }
       expect(findToolSearchCatalogEntry(catalog, `client:client:${alias}`).source).toBe("client");
     },
   );
