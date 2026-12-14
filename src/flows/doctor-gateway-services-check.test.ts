@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtraGatewayService, GatewayServiceInventory } from "../daemon/inspect.js";
 import { createCoreHealthChecks } from "./doctor-core-checks.js";
@@ -49,6 +50,7 @@ it.each([
       sourcePath: "/home/test/.config/systemd/user/clawdbot-gateway.service",
       programArguments: ["/usr/bin/node", "/opt/node_modules/clawdbot/dist/entry.js", "gateway"],
     });
+    vi.spyOn(fs, "access").mockResolvedValue(undefined);
     mocks.detectExtraGatewayServiceIssues.mockResolvedValue({
       services: empty
         ? []
@@ -96,12 +98,26 @@ it.each([
       changes: [],
       effects: empty
         ? []
-        : ["com.clawdbot.gateway", "clawdbot-gateway.service"].map((target) => ({
-            kind: "service",
-            action: "would-remove-legacy-gateway-service",
-            target,
-            dryRunSafe: false,
-          })),
+        : [
+            {
+              kind: "service",
+              action: "would-remove-legacy-gateway-service",
+              target: "com.clawdbot.gateway",
+              dryRunSafe: false,
+            },
+            {
+              kind: "file",
+              action: "would-remove-legacy-gateway-service-file",
+              target: "/home/test/.config/systemd/user/clawdbot-gateway.service",
+              dryRunSafe: false,
+            },
+            {
+              kind: "file",
+              action: "would-remove-legacy-gateway-backup",
+              target: "/home/test/.config/systemd/user/clawdbot-gateway.service.bak",
+              dryRunSafe: false,
+            },
+          ],
     });
   },
 );

@@ -109,6 +109,10 @@ async function runManagedRepair(
       vi.spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable").mockResolvedValue(
         false,
       );
+      vi.spyOn(
+        await import("../daemon/systemd-command-query.js"),
+        "createSystemdCommandQuery",
+      ).mockRejectedValue(new Error("No systemd user manager"));
       const packages = await import("../infra/package-json.js");
       const readName = packages.readPackageName;
       vi.spyOn(packages, "readPackageName").mockImplementation(async (root) =>
@@ -529,7 +533,9 @@ async function runManagedRepair(
       if (legacyService) {
         expect(mocks.confirm).toHaveBeenLastCalledWith(
           expect.objectContaining({
-            message: expect.stringContaining("Stop and remove clawdbot-gateway.service?"),
+            message: expect.stringContaining(
+              "The service may keep running. Remove the service file clawdbot-gateway.service?",
+            ),
             initialValue: false,
           }),
         );

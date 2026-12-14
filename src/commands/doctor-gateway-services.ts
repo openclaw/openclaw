@@ -674,12 +674,22 @@ export async function maybeScanExtraGatewayServices(
     "Other gateway-like services detected",
   );
 
-  const { darwinUserServices, linuxUserServices, names, backups, failed } =
+  const { darwinUserServices, linuxUserServices, names, unitFiles, backups, failed } =
     await classifyLegacyServices(extraServices);
-  const targets = [...names, ...backups.map((file) => `the backup file ${path.basename(file)}`)];
+  const targets = [
+    ...names,
+    ...[...unitFiles, ...backups].map(
+      (file) => `the ${file.endsWith(".bak") ? "backup" : "service"} file ${path.basename(file)}`,
+    ),
+  ];
   if (targets.length > 0) {
     const policy = resolveServiceRepairPolicy();
-    const action = names.length > 0 ? "Stop and remove" : "Remove";
+    const action =
+      names.length > 0
+        ? "Stop and remove"
+        : unitFiles.length > 0
+          ? "The service may keep running. Remove"
+          : "Remove";
     if (isServiceRepairDeferred(policy)) {
       note(formatServiceRepairDeferredNote(policy), "Legacy gateway cleanup skipped");
     } else if (
@@ -715,7 +725,10 @@ export async function maybeScanExtraGatewayServices(
         }
       }
       if (removed.length > 0) {
-        note(removed.map((line) => `- ${line}`).join("\n"), "Legacy gateway removed");
+        note(
+          removed.map((line) => `- ${line}`).join("\n"),
+          names.length ? "Legacy gateway removed" : "Legacy gateway files removed",
+        );
       }
     }
   }
@@ -724,7 +737,7 @@ export async function maybeScanExtraGatewayServices(
   }
 
   const cleanupHints = renderGatewayServiceCleanupHints(
-    extraServices.filter((service) => !service.legacy && service.marker !== "clawdbot"),
+    extraServices.filter((service) => service.legacy !== true),
   );
   if (cleanupHints.length > 0) {
     note(

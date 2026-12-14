@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
+import { allListenersOwnedByRuntimePid } from "../cli/daemon-cli/restart-port-ownership.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "../daemon/constants.js";
 import { detectGatewayLauncherMarker } from "../daemon/inspect-markers.js";
 import type { ExtraGatewayService } from "../daemon/inspect.js";
@@ -13,10 +14,16 @@ import { readSystemdServiceExecStart } from "../daemon/systemd-service-files.js"
 import { uninstallUserSystemdGatewayUnit } from "../daemon/systemd.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
+import { inspectPortUsage } from "../infra/ports-inspect.js";
+import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import type { RuntimeEnv } from "../runtime.js";
 
-async function matchesLegacyUnit(target: SystemdServiceReadTarget): Promise<boolean> {
+type LinuxCleanup = { target: SystemdServiceReadTarget; action: "service" | string[] };
+
+async function legacyUnitAction(
+  target: SystemdServiceReadTarget,
+): Promise<LinuxCleanup["action"] | undefined> {
   try {
     const available = await isSystemctlAvailable(process.env);
     const command = await readSystemdServiceExecStart(process.env, {
@@ -28,7 +35,7 @@ async function matchesLegacyUnit(target: SystemdServiceReadTarget): Promise<bool
       command.sourcePath !== target.unitPath ||
       (available && hasGatewayServiceLauncherOverride(command))
     ) {
-      return false;
+      return undefined;
     }
     const { programArguments, workingDirectory } = available
       ? command
@@ -37,26 +44,48 @@ async function matchesLegacyUnit(target: SystemdServiceReadTarget): Promise<bool
       (await detectGatewayLauncherMarker("linux", programArguments, workingDirectory)) !==
       "clawdbot"
     ) {
-      return false;
+      return undefined;
     }
-    await fs.access(`${target.unitPath}.bak`).catch(ignoreMissingPath);
+    const backup = `${target.unitPath}.bak`;
+    const hasBackup = await fs.access(backup).then(() => true, ignoreMissingPath);
     if (!available) {
-      return true;
+      return hasBackup ? [target.unitPath, backup] : [target.unitPath];
     }
     const { status, pid } = await readSystemdServiceRuntime(process.env, {
       systemdReadTarget: target,
     });
-    return (
-      (status === "stopped" && !pid) ||
-      (status === "running" &&
-        pid !== undefined &&
-        isDeepStrictEqual(readGatewayLockProcessCmdline(pid, "linux", 1000), programArguments))
-    );
+    if (status === "stopped" && !pid) {
+      return "service";
+    }
+    if (status !== "running" || !pid) {
+      return undefined;
+    }
+    const argv = readGatewayLockProcessCmdline(pid, "linux", 1000);
+    if (isDeepStrictEqual(argv, programArguments)) {
+      return "service";
+    }
+    const port = parseTcpPortFromArgs(programArguments);
+    const env = command.environment;
+    if (
+      argv?.length !== 1 ||
+      (argv[0] !== "clawdbot" && argv[0] !== "clawdbot-gateway") ||
+      !port ||
+      env?.CLAWDBOT_SERVICE_MARKER !== "clawdbot" ||
+      env.CLAWDBOT_SERVICE_KIND !== "gateway" ||
+      env.CLAWDBOT_SYSTEMD_UNIT !== target.unitName ||
+      env.CLAWDBOT_GATEWAY_PORT !== String(port)
+    ) {
+      return undefined;
+    }
+    const usage = await inspectPortUsage(port, { knownRuntimePid: pid });
+    return usage.status === "busy" && allListenersOwnedByRuntimePid(usage.listeners, pid)
+      ? "service"
+      : undefined;
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
       throw error;
     }
-    return false;
+    return undefined;
   }
 }
 
@@ -66,7 +95,7 @@ function unverifiedUnit(unitName: string) {
 
 export async function classifyLegacyServices(services: ExtraGatewayService[]) {
   const darwinUserServices: { label: string; plistPath: string }[] = [];
-  const linuxUserServices: SystemdServiceReadTarget[] = [];
+  const linuxUserServices: LinuxCleanup[] = [];
   const backups: string[] = [];
   const failed: string[] = [];
 
@@ -90,40 +119,53 @@ export async function classifyLegacyServices(services: ExtraGatewayService[]) {
       backups.push(svc.sourcePath);
     } else {
       const target = { scope: svc.scope, unitName: svc.label, unitPath: svc.sourcePath ?? "" };
-      if (target.unitPath && (await matchesLegacyUnit(target))) {
-        linuxUserServices.push(target);
+      const action = target.unitPath && (await legacyUnitAction(target));
+      if (action) {
+        linuxUserServices.push({ target, action });
       } else {
         failed.push(unverifiedUnit(svc.label));
       }
     }
   }
 
-  const names = [
-    ...darwinUserServices.map((service) => service.label),
-    ...linuxUserServices.map((service) => service.unitName),
-  ];
-  return { darwinUserServices, linuxUserServices, names, backups, failed };
+  const names = darwinUserServices.map((service) => service.label);
+  const unitFiles: string[] = [];
+  for (const { target, action } of linuxUserServices) {
+    if (action === "service") {
+      names.push(target.unitName);
+    } else {
+      unitFiles.push(...action);
+    }
+  }
+  return { darwinUserServices, linuxUserServices, names, unitFiles, backups, failed };
 }
 
 export async function cleanupLegacyLinuxUserServices(
-  services: SystemdServiceReadTarget[],
+  services: LinuxCleanup[],
   runtime: RuntimeEnv,
 ): Promise<{ removed: string[]; failed: string[] }> {
   const removed: string[] = [];
   const failed: string[] = [];
 
-  for (const target of services) {
-    if (!(await matchesLegacyUnit(target))) {
+  for (const { target, action } of services) {
+    if (!isDeepStrictEqual(await legacyUnitAction(target), action)) {
       failed.push(unverifiedUnit(target.unitName));
       continue;
     }
     try {
-      await uninstallUserSystemdGatewayUnit({
-        env: { ...process.env, OPENCLAW_SYSTEMD_UNIT: target.unitName },
-        stdout: process.stdout,
-        target,
-      });
-      removed.push(`${target.unitName} -> ${target.unitPath}`);
+      if (action === "service") {
+        await uninstallUserSystemdGatewayUnit({
+          env: { ...process.env, OPENCLAW_SYSTEMD_UNIT: target.unitName },
+          stdout: process.stdout,
+          target,
+        });
+        removed.push(`${target.unitName} -> ${target.unitPath}`);
+      } else {
+        for (const file of action) {
+          await fs.unlink(file);
+          removed.push(file);
+        }
+      }
     } catch (err) {
       runtime.error(`Legacy Linux gateway cleanup failed: ${String(err)}`);
       failed.push(`${target.unitName} (linux cleanup failed)`);

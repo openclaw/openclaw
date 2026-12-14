@@ -8,6 +8,7 @@ import {
   findExtraGatewayServices,
   findSystemGatewayServices,
   listManagedOpenClawGatewayServices,
+  renderGatewayServiceCleanupHints,
 } from "./inspect.js";
 import * as launchdRuntime from "./launchd-runtime.js";
 import { findInstalledSystemdGatewayScope } from "./systemd-scope.js";
@@ -574,8 +575,12 @@ it("identifies old LaunchAgents by the Gateway they run, not the label or filena
     { label: "ai.clawdbot.gateway", legacy: true },
     { label: "bare", legacy: false },
     { label: "org.example.clawdbot.current", legacy: false },
+    { label: backup, legacy: false },
     { label: "missing", legacy: false },
   ]);
+  expect(
+    renderGatewayServiceCleanupHints(services.filter((service) => service.label === backup)),
+  ).toEqual([`launchctl print gui/$UID/${backup}`]);
 });
 
 it("includes user and global launchd Gateways without admitting Node or legacy jobs", async () => {

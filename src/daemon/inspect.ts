@@ -113,7 +113,11 @@ async function scanLaunchdDir(params: {
     const label = typeof plist.Label === "string" && plist.Label ? plist.Label : labelFromName;
     const executionMarker = await detectLaunchdGatewayExecutionMarker(plist);
     const serviceMarker = hasGatewayServiceMarker(plist.EnvironmentVariables);
-    const marker = label === params.managedLabel || serviceMarker ? "openclaw" : executionMarker;
+    const legacyLabel = isLegacyLabel(labelFromName) || isLegacyLabel(label);
+    const marker =
+      label === params.managedLabel || serviceMarker
+        ? "openclaw"
+        : (executionMarker ?? (legacyLabel ? "unverified" : null));
     if (!marker) {
       continue;
     }

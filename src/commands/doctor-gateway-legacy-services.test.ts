@@ -270,6 +270,12 @@ const linuxCleanupCases = [
   "shadowed",
   "changed",
   "reloaded",
+  "parent",
+  "direct",
+  "wrong-listener",
+  "offline",
+  "manager-appeared",
+  "offline-backup-changed",
   "worker",
   "offline-worker",
   "unverified",
@@ -284,9 +290,12 @@ it.each(linuxCleanupCases)(
       kind === "unsupported" ? "clawdbot-gateway-custom.service" : "clawdbot-gateway.service";
     const service = fileService("linux", label, "user", true);
     inventory([service]);
-    vi.spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable").mockResolvedValue(
-      kind !== "offline-worker",
-    );
+    const available = vi
+      .spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable")
+      .mockResolvedValue(!kind.startsWith("offline"));
+    if (kind === "manager-appeared") {
+      available.mockResolvedValueOnce(false);
+    }
     vi.spyOn(await import("../infra/path-existence.js"), "realpathOrResolve").mockImplementation(
       async (file) => file,
     );
@@ -304,7 +313,15 @@ it.each(linuxCleanupCases)(
           ? "/srv/clawdbot-tools/dist/entry.js"
           : "/opt/clawdbot/dist/entry.js",
         "gateway",
+        "--port",
+        "18789",
       ],
+      environment: {
+        CLAWDBOT_SERVICE_MARKER: "clawdbot",
+        CLAWDBOT_SERVICE_KIND: "gateway",
+        CLAWDBOT_SYSTEMD_UNIT: label,
+        CLAWDBOT_GATEWAY_PORT: "18789",
+      },
       sourcePath: service.sourcePath,
     };
     read.mockResolvedValue(command);
@@ -314,11 +331,37 @@ it.each(linuxCleanupCases)(
     if (kind === "backup-error") {
       vi.spyOn(fs, "access").mockRejectedValue(Object.assign(new Error("I/O"), { code: "EIO" }));
     }
+    const titled = ["parent", "direct", "wrong-listener"].includes(kind);
+    if (titled) {
+      vi.spyOn(
+        await import("../infra/gateway-lock-process.js"),
+        "readGatewayLockProcessCmdline",
+      ).mockReturnValue([kind === "parent" ? "clawdbot" : "clawdbot-gateway"]);
+      vi.spyOn(await import("../infra/ports-inspect.js"), "inspectPortUsage").mockResolvedValue({
+        status: "busy",
+        port: 18789,
+        hints: [],
+        listeners: [
+          kind === "parent"
+            ? { pid: process.pid + 1, ppid: process.pid }
+            : { pid: kind === "direct" ? process.pid : process.pid + 1 },
+        ],
+      });
+    }
+    if (kind === "offline" || kind === "offline-backup-changed") {
+      const access = vi.spyOn(fs, "access").mockResolvedValue(undefined);
+      if (kind === "offline-backup-changed") {
+        access.mockRejectedValueOnce(Object.assign(new Error("missing"), { code: "ENOENT" }));
+      }
+    }
+    const unlink = vi.spyOn(fs, "unlink").mockResolvedValue(undefined);
     vi.spyOn(
       await import("../daemon/systemd-runtime.js"),
       "readSystemdServiceRuntime",
     ).mockResolvedValue(
-      kind === "reloaded" ? { status: "running", pid: process.pid } : { status: "stopped" },
+      kind === "reloaded" || titled
+        ? { status: "running", pid: process.pid }
+        : { status: "stopped" },
     );
     if (kind === "shadowed" || kind === "changed") {
       if (kind === "changed") {
@@ -333,7 +376,21 @@ it.each(linuxCleanupCases)(
       () => scan(false, runtime, prompts),
     );
     expectNoteContaining(label, "Other gateway-like services detected");
-    if (kind === "recognized") {
+    if (kind === "offline" || kind === "manager-appeared" || kind === "offline-backup-changed") {
+      expect(prompts.confirmRuntimeRepair).toHaveBeenCalledWith(
+        expect.objectContaining({
+          initialValue: false,
+          message:
+            kind === "offline"
+              ? "The service may keep running. Remove the service file clawdbot-gateway.service and the backup file clawdbot-gateway.service.bak?"
+              : "The service may keep running. Remove the service file clawdbot-gateway.service?",
+        }),
+      );
+      expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
+      expect(unlink.mock.calls.map(([file]) => file)).toEqual(
+        kind === "offline" ? [service.sourcePath, `${service.sourcePath}.bak`] : [],
+      );
+    } else if (kind === "recognized" || kind === "parent" || kind === "direct") {
       expect(mocks.uninstallUserSystemdGatewayUnit).toHaveBeenCalledExactlyOnceWith({
         target: { scope: "user", unitName: label, unitPath: service.sourcePath },
         env: expect.objectContaining({ OPENCLAW_SYSTEMD_UNIT: label }),
