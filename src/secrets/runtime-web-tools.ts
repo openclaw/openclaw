@@ -487,10 +487,6 @@ export async function resolveRuntimeWebTools(params: {
       }
     }
     let allProviders = await resolveProviders();
-    if (declaredOwnerPluginId && !allProviders.some((provider) => provider.id === rawProvider)) {
-      declaredOwnerPluginId = undefined;
-      allProviders = await resolveProviders();
-    }
     if (
       rawProvider &&
       configuredBundledPluginIdHint &&
