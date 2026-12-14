@@ -1,10 +1,14 @@
 import crypto from "node:crypto";
+import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import {
   getChannelPlugin,
   normalizeChannelId as normalizeAnyChannelId,
 } from "../../channels/plugins/index.js";
 import { resolveSessionConversationRef } from "../../channels/plugins/session-conversation.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
+import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
+import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { parseSessionDeliveryRoute } from "../../sessions/session-key-utils.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { readLatestAssistantReply, type AgentWaitResult } from "../run-wait.js";
@@ -30,8 +34,36 @@ export function sendFailure(
     runId,
     status,
     error,
+    ...(status === "error" ? { targetDisposition: "not_accepted" as const } : {}),
     ...(sessionKey !== undefined ? { sessionKey } : {}),
   });
+}
+
+export function unconfirmedSessionSend(runId: string, error: string, sessionKey?: string) {
+  return jsonResult({
+    runId,
+    status: "error" as const,
+    error,
+    sentBeforeError: true as const,
+    ...(sessionKey !== undefined ? { sessionKey } : {}),
+  });
+}
+
+export function sessionSendDispatchFailure(error: unknown, runId: string, sessionKey: string) {
+  const selfHeld = readAgentSelfHeldRefusal(error);
+  const dispatched =
+    error instanceof GatewayProtocolRequestTimeoutError
+      ? error.method === "agent" && error.requestSent
+      : isGatewayTransportError(error) && error.requestDispatched === true;
+  const result =
+    dispatched || selfHeld?.admission.acceptance === "uncertain"
+      ? unconfirmedSessionSend(
+          runId,
+          "The Gateway did not confirm delivery. Inspect the target before retrying.",
+          sessionKey,
+        )
+      : sendFailure("error", formatErrorMessage(error), sessionKey, runId);
+  return { selfHeld, result };
 }
 
 export function sendReplyResult(

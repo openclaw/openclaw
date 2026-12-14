@@ -3081,10 +3081,12 @@ src/state/user-profile-events.ts
 src/utils/normalize-secret-input.ts
 packages/gateway-protocol/src/schema/approval-id.ts
 src/agents/delivery-evidence-values.ts
+src/agents/embedded-agent-messaging-status.ts
 src/agents/embedded-agent-runner/message-visibility.ts
 src/auto-reply/reply-payload.ts
 src/chat/automation-job-result.ts
 src/chat/canvas-render.ts
+src/chat/message-delivery-receipt.ts
 src/chat/tool-content.ts
 src/gateway/chat-display-projection.canvas.ts
 src/gateway/chat-display-projection.commentary.ts

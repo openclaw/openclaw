@@ -7,6 +7,7 @@ import { readInlineToolExpansion } from "./chat-activity-segments.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus, chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
+import { summarizeOperations } from "./components/chat-activity-summary.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { reconcileWaitingApprovalsFromSnapshot } from "./tool-stream-snapshot.ts";
@@ -339,7 +340,9 @@ describe("app-tool-stream approval lifecycle", () => {
       );
       const activity = messages.flatMap(readPreparedActivity);
       expect(activity).toEqual([completed]);
-      expect(summarizeToolGroup(activity).issue).toBe(withResult ? undefined : "Unconfirmed");
+      expect(summarizeToolGroup(activity, { describe: summarizeOperations }).issue).toBe(
+        withResult ? undefined : "Unconfirmed",
+      );
       expect(activity[0]).not.toHaveProperty("diagnostic");
       expect(completedEvent.diagnostic).toEqual({ source: "native-tool" });
       const cards = messages.flatMap(extractToolCardsCached);

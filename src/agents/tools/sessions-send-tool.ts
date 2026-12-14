@@ -16,7 +16,7 @@ import {
   PLACED_SESSIONS_SEND_DESCRIPTION,
 } from "./sessions-placement-tool-contract.js";
 import { executeSessionsSend } from "./sessions-send-executor.js";
-import { sendFailure } from "./sessions-send-helpers.js";
+import { unconfirmedSessionSend } from "./sessions-send-helpers.js";
 import { createSelfHeldSendRetainer } from "./sessions-send-self-hold.js";
 import { withSessionsSendRequesterSource } from "./sessions-send-session-source.js";
 import {
@@ -26,6 +26,7 @@ import {
 } from "./sessions-send-tool.input.js";
 import { SessionsSendToolSchema, SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
+import { jsonResult } from "./tool-results.js";
 
 const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
 
@@ -78,12 +79,22 @@ async function executeSessionsSendWithDeadline(
     },
   };
   const admissionComplete = createDeferredCore();
+  let accepted: { runId: string; sessionKey: string } | undefined;
   const timeout = () => {
-    const error =
-      "sessions_send timed out; the message may have been accepted. Inspect the target before retrying.";
+    const error = accepted
+      ? "The message was accepted, but the reply timed out."
+      : "sessions_send timed out; the message may have been accepted. Inspect the target before retrying.";
     controller.abort(new Error(error));
+    if (accepted) {
+      return jsonResult({
+        ...accepted,
+        status: "timeout" as const,
+        sentBeforeError: true as const,
+        error,
+      });
+    }
     const target = readSessionsSendTarget(params);
-    return sendFailure("error", error, target.ok ? target.sessionKeyParam : undefined, runId);
+    return unconfirmedSessionSend(runId, error, target.ok ? target.sessionKeyParam : undefined);
   };
   const deadlineAtMs = Date.now() + timeoutMs;
   const releaseDeadline = registerDiagnosticToolExecutionDeadline(deadlineAtMs);
@@ -94,7 +105,15 @@ async function executeSessionsSendWithDeadline(
           executeSessionsSend(
             boundedOptions,
             toolCallId,
-            { params, mode, timeoutSeconds, onAdmissionComplete: admissionComplete.resolve },
+            {
+              params,
+              mode,
+              timeoutSeconds,
+              onAccepted(receipt) {
+                accepted = receipt;
+                admissionComplete.resolve();
+              },
+            },
             retain,
           ),
         );

@@ -176,7 +176,11 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
       }
       outcome={
         <Show when={!props.options.expanded}>
-          <ToolOutcomeSummary card={props.card} delivery={operation().delivery} />
+          <Loading on={props.card}>
+            <Errored fallback={() => null}>
+              <ToolOutcomeSummary card={props.card} delivery={operation().delivery} />
+            </Errored>
+          </Loading>
         </Show>
       }
     >

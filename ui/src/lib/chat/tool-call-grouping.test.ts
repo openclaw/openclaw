@@ -5,7 +5,7 @@ import { summarizeToolGroup as summarize } from "./tool-call-grouping.ts";
 
 function summarizeToolGroup(
   items: Parameters<typeof summarize>[0],
-  options: Parameters<typeof summarize>[1] = {},
+  options: Omit<Parameters<typeof summarize>[1], "describe"> = {},
 ) {
   const summary = summarize(items, { ...options, describe: summarizeOperations });
   return [summary.label, summary.issue].filter(Boolean).join(" · ");
@@ -225,9 +225,9 @@ describe("summarizeToolGroup", () => {
     expect(group(failed, check, { ...send, details: { status: "queued" } })).toBe(
       "pnpm build failed · pnpm test unconfirmed · Queued for QA",
     );
-    expect(group(failed, { ...send, details: { status: "error" } })).toBe(
-      "pnpm build failed · Couldn’t send to QA",
-    );
+    expect(
+      group(failed, { ...send, details: { status: "error", targetDisposition: "not_accepted" } }),
+    ).toBe("pnpm build failed · Couldn’t send to QA");
     expect(group({ ...send, details: { status: "queued" } }, check)).toBe(
       "pnpm test unconfirmed · Queued for QA",
     );
@@ -281,7 +281,7 @@ describe("summarizeToolGroup", () => {
     expect(
       group(
         { name: "sessions_send", args: { label: "Design" }, details: { status: "queued" } },
-        { ...send, details: { status: "error" } },
+        { ...send, details: { status: "error", targetDisposition: "not_accepted" } },
       ),
     ).toBe("Couldn’t send to QA · Queued for Design");
     expect(
@@ -309,7 +309,7 @@ describe("summarizeToolGroup", () => {
     ).toBe("Sent to Design");
     const failure = {
       ...send,
-      details: { status: "error" },
+      details: { status: "error", targetDisposition: "not_accepted" },
       activity: prepared("failed", "Send", { name: "sessions_send", status: "failed" }),
     };
     const retry = { ...send, details: { status: "ok" } };
@@ -342,11 +342,32 @@ describe("summarizeToolGroup", () => {
       args: { action: "send" },
       activity: prepared("attempt", "Send", { name: "message", status: "failed" }),
     };
-    expect(group(disconnected, channel)).toBe("1 sent · Message delivery failed");
+    expect(group(disconnected, channel)).toBe("1 sent · Delivery unconfirmed");
     const telegram = { ...channel, details: { ok: true, messageId: "123", chatId: "456" } };
     expect(group(telegram, failure)).toBe("1 sent · Couldn’t send to QA");
+    expect(
+      group({ ...telegram, args: { action: "edit" }, details: { ok: true, hasMessageId: true } }),
+    ).toBe("Edited message");
+    const result = { messageId: "1700000000.000100", channelId: "C123" };
+    for (const details of [
+      { ok: true, result },
+      { message: { id: "msg-1" } },
+      { messageId: "msg-1" },
+      { hasMessageId: true },
+    ]) {
+      expect(group({ ...channel, details }, failure)).toBe(group(telegram, failure));
+    }
+    expect(
+      group({ ...channel, details: { ok: true, result: { ...result, ok: false } } }, failure),
+    ).toBe("Couldn’t send to QA · Delivery unconfirmed");
+    expect(
+      group(
+        { ...telegram, details: { ok: true, messageId: "123", payload: { changed: false } } },
+        failure,
+      ),
+    ).toBe("Couldn’t send to QA · Delivery unconfirmed");
     expect(group({ ...telegram, details: { ok: true, messageId: "unknown" } }, failure)).toBe(
-      "Couldn’t send to QA",
+      "Couldn’t send to QA · Delivery unconfirmed",
     );
     expect(
       group(
@@ -478,20 +499,36 @@ describe("summarizeToolGroup", () => {
     );
   });
 
+  const unconfirmedTarget = {
+    ok: false,
+    sentBeforeError: true,
+    result: {
+      deliveryStatus: "suppressed",
+      suppressionReason: "adapter_returned_no_identity",
+      sentBeforeError: true,
+    },
+  };
+  const deliveredTarget = { ok: true, result: { deliveryStatus: "sent" } };
   it.each([
+    [{ status: "settled", partialDelivery: true }, "Delivery unconfirmed", [unconfirmedTarget]],
+    [
+      { status: "settled", partialDelivery: true },
+      "Broadcast partially delivered",
+      [unconfirmedTarget, deliveredTarget],
+    ],
     [{ status: "failed" }, "Broadcast failed"],
     [{ status: "settled", partialDelivery: true }, "Broadcast partially delivered"],
     [{ status: "settled", partialDelivery: false }, "Broadcast message"],
   ] as const)(
     "summarizes a broadcast from its delivery receipt (%j)",
-    (messageDelivery, expected) => {
+    (messageDelivery, expected, results?: readonly unknown[]) => {
       expect(
         group(
           { name: "read" },
           {
             name: "message",
             args: { action: "broadcast" },
-            details: { messageDelivery },
+            details: { messageDelivery, results },
             activity: prepared("broadcast", "Message", { name: "message", status: undefined }),
           },
         ),

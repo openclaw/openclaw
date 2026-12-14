@@ -11,6 +11,7 @@ import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createPageState } from "./chat-state-page.ts";
 import { createSessionEventState, emitGatewayEvent } from "./chat-state.test-support.ts";
+import { summarizeOperations } from "./components/chat-activity-summary.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { resetToolStream, resetToolStreamRun } from "./tool-stream-state.ts";
 
@@ -424,7 +425,9 @@ it("settles unfinished tool activity when Stop ends the owning run", () => {
   onTestFinished(() => void vi.useRealTimers());
   const { state } = createSessionEventState({ chatRunId: "run" });
   const summary = () =>
-    summarizeToolGroup(state.chatToolMessages.flatMap(readPreparedActivity)).label;
+    summarizeToolGroup(state.chatToolMessages.flatMap(readPreparedActivity), {
+      describe: summarizeOperations,
+    }).label;
   agentEvent(state, "run", 1, "tool", {
     name: "exec",
     toolCallId: "slow",

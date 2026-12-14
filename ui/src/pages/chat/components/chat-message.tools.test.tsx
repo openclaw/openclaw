@@ -542,10 +542,14 @@ describe("grouped chat rendering", () => {
       "Message partially delivered",
     ],
     ["message", { messageDelivery: { status: "failed" } }, "Message delivery failed"],
+    ["message", { sentBeforeError: true }, "Delivery unconfirmed"],
     ["sessions_send", { status: "forbidden" }, "Couldn’t send message"],
     [
       "dispatch_action",
-      { tool: { name: "message" }, result: { details: { sentBeforeError: true } } },
+      {
+        tool: { name: "message" },
+        result: { details: { deliveryStatus: "partial_failed", sentBeforeError: true } },
+      },
       "Message partially delivered",
     ],
   ] as const)(

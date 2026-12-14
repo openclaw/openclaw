@@ -4,6 +4,7 @@ import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
 import { message, nativeMessage, pendingText } from "./chat-thread-fixtures.test-support.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import { coalesceActivityRuns } from "./chat-turn-presentation.ts";
+import { summarizeOperations } from "./components/chat-activity-summary.ts";
 
 function marker(id: string, runId?: string, itemId?: string, timestamp = 2000) {
   return { role: "system", timestamp, __openclaw: { kind: "compaction", id, runId, itemId } };
@@ -135,7 +136,9 @@ it("keeps the active compaction visible beside generic activity", () => {
     status: "running" as const,
   });
   expect(
-    summarizeToolGroup([operation("a", "custom"), operation("b", "compact", "compaction")]).label,
+    summarizeToolGroup([operation("a", "custom"), operation("b", "compact", "compaction")], {
+      describe: summarizeOperations,
+    }).label,
   ).toBe("Compacting context");
 });
 

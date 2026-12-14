@@ -75,7 +75,9 @@ function query(part: string) {
 }
 
 it.each([
-  [{ status: "error" }, "Sent to Design", "Couldn’t send to QA"],
+  [{ status: "error", targetDisposition: "not_accepted" }, "Sent to Design", "Couldn’t send to QA"],
+  [{ status: "error", error: "The connection closed." }, "Sent to Design", "Delivery unconfirmed"],
+  [{ status: "error", middlewareError: true }, "Sent to Design", "Delivery unconfirmed"],
   [
     { status: "error", selfHold: { acceptance: "uncertain" } },
     "Sent to Design",
@@ -88,6 +90,11 @@ it.each([
     "Message to QA deferred",
   ],
   [{ status: "timeout", sentBeforeError: true }, "2 sent", "QA reply timed out"],
+  [
+    { status: "error", sentBeforeError: true, targetDisposition: "queued" },
+    "2 sent",
+    "QA reply unavailable",
+  ],
   [{ status: "accepted", replyWait: { status: "unavailable" } }, "2 sent", "QA reply unavailable"],
   [{ status: "ok" }, "Sent to Design and QA", undefined],
 ] as const)(
@@ -117,7 +124,7 @@ it.each([
 it.each([
   ["dispatch_action", "accepted", "Sent message"],
   ["toolName", "queued", "Message queued"],
-  ["tool_name", "error", "Couldn’t send message"],
+  ["tool_name", "error", "Delivery unconfirmed"],
 ] as const)(
   "recovers the %s delivery receipt from history without the original call",
   async (field, status, expected) => {
@@ -167,7 +174,7 @@ it("keeps the latest workboard operation when only one entry has prepared activi
 it("keeps an unannotated send failure visible alongside a prepared read", async () => {
   const result = createToolResultMessage("send", "sessions_send", "…", {
     isError: true,
-    details: { status: "error" },
+    details: { status: "forbidden" },
   });
   await renderActivityFixture(
     [group("read", [prepared("read", "completed")]), entryGroup("send", result)],
@@ -430,7 +437,20 @@ it.each([
     true,
     "Message partially delivered",
   ],
+  [
+    "message",
+    {
+      deliveryStatus: "suppressed",
+      suppressionReason: "adapter_returned_no_identity",
+      sentBeforeError: true,
+      messageDelivery: { status: "settled", partialDelivery: true },
+    },
+    true,
+    "Delivery unconfirmed",
+  ],
+  ["message", { status: "error", middlewareError: true }, true, "Delivery unconfirmed"],
   ["conversations_turn", { status: "queued" }, true, "Message queued"],
+  ["conversations_send", {}, true, "Delivery unconfirmed"],
   ["conversations_turn", { status: "sent" }, true, "Sent · reply unavailable"],
   [
     "sessions_send",

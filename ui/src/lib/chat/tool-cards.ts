@@ -10,7 +10,10 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
-import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
+import {
+  isToolCallDispatcherName,
+  unwrapToolCallForDisplay,
+} from "../../../../src/agents/tool-display-call.js";
 import {
   extractCanvasFromDetails,
   extractCanvasFromText,
@@ -371,10 +374,13 @@ function extractToolCards(message: unknown): ToolCard[] {
       readToolErrorFlag(item) ?? messageIsError ?? (catalogSource ? false : undefined);
     const recordedResult = !catalogSource && text ? safeParseJsonRecord(text.trim()) : undefined;
     const result = asNullableRecord(details);
+    const scriptResult = isToolCallDispatcherName(browserToolName)
+      ? asNullableRecord(asNullableRecord(result?.result)?.details)
+      : result;
     const scriptInputRejected =
       !catalogSource &&
-      (result?.failurePhase ?? recordedResult?.failurePhase) === "input" &&
-      (result?.bridgeDispatchStarted ?? recordedResult?.bridgeDispatchStarted) === false;
+      (scriptResult?.failurePhase ?? recordedResult?.failurePhase) === "input" &&
+      (scriptResult?.bridgeDispatchStarted ?? recordedResult?.bridgeDispatchStarted) === false;
     const exitCode = readToolExitCode(item, details, recordedResult, standalone ? undefined : m);
     const collectionErrors = item.subagentCollectionErrors ?? m.subagentCollectionErrors;
     return {

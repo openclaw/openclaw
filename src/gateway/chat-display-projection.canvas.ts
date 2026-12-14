@@ -10,7 +10,11 @@ import {
 } from "../agents/tool-display-call.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
-import { hasConfirmedMessageDelivery } from "../chat/message-delivery-receipt.js";
+import {
+  channelSendStatus,
+  readMessageDeliveryEvidence,
+  sessionSendErrorDisposition,
+} from "../chat/message-delivery-receipt.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import {
   MAX_TOOL_APPROVAL_REVIEWS,
@@ -60,7 +64,15 @@ function projectOperationReceipt(
   }
   const retained: Record<string, unknown> = {};
   const status = receipt.status;
-  if (name === "memory_store" || name === "memory_forget") {
+  const evidence = readMessageDeliveryEvidence(receipt, name);
+  if (
+    name === "exec" &&
+    receipt.failurePhase === "input" &&
+    receipt.bridgeDispatchStarted === false
+  ) {
+    retained.failurePhase = "input";
+    retained.bridgeDispatchStarted = false;
+  } else if (name === "memory_store" || name === "memory_forget") {
     const action = receipt.action;
     if (name === "memory_forget" && receipt.found === 0) {
       retained.found = 0;
@@ -73,15 +85,23 @@ function projectOperationReceipt(
     } else {
       return;
     }
-  } else if (hasConfirmedMessageDelivery(receipt, name)) {
+  } else if (evidence === "unknown") {
+    retained.status = "error";
+    retained.middlewareError = true;
+  } else if (evidence === "identified") {
+    retained.hasMessageId = true;
+  } else if (evidence === "sent") {
     retained.ok = true;
     retained.deliveryStatus = "sent";
   } else if (name === "message") {
     const fact = readRecord(receipt.messageDelivery);
+    const channel = channelSendStatus(receipt);
     if (status === "suppressed" || status === "delivery_queued") {
       retained.status = status;
     }
-    if (
+    if (channel) {
+      retained.deliveryStatus = channel;
+    } else if (
       fact &&
       (fact.status === "settled" ||
         fact.status === "failed" ||
@@ -94,32 +114,35 @@ function projectOperationReceipt(
           ? { partialDelivery: true }
           : {}),
       };
-    } else if (
-      !fact &&
-      (receipt.deliveryStatus === "partial_failed" || receipt.sentBeforeError === true)
-    ) {
-      retained.sentBeforeError = true;
     } else if (!retained.status) {
       return;
     }
   } else if (name === "sessions_send") {
     if (status === "accepted" && readRecord(receipt.replyWait)?.status === "unavailable") {
       retained.replyWait = { status: "unavailable" };
-    } else if (status === "error" && readRecord(receipt.selfHold)?.acceptance === "uncertain") {
-      retained.selfHold = { acceptance: "uncertain" };
+    } else if (status === "error") {
+      const disposition = sessionSendErrorDisposition(receipt);
+      const acceptance = readRecord(receipt.selfHold)?.acceptance;
+      if (acceptance === "uncertain" || acceptance === "not_accepted") {
+        retained.selfHold = { acceptance };
+      } else if (disposition) {
+        retained.targetDisposition = disposition;
+      }
+      if (receipt.sentBeforeError === true) {
+        retained.sentBeforeError = true;
+      }
     } else if (
       status === "started" &&
       readRecord(receipt.retained)?.acceptance === "not_accepted"
     ) {
       retained.retained = { acceptance: "not_accepted" };
-    } else if ((status === "error" || status === "timeout") && receipt.sentBeforeError === true) {
+    } else if (status === "timeout" && receipt.sentBeforeError === true) {
       retained.sentBeforeError = true;
     } else if (
       status !== "ok" &&
       status !== "no_reply" &&
       status !== "accepted" &&
       status !== "queued" &&
-      status !== "error" &&
       status !== "forbidden"
     ) {
       return;

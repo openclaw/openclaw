@@ -629,7 +629,7 @@ it.each([
   ],
   [{ name: "sessions_list", args: { limit: 200 }, isError: true }, "List chats"],
   [{ name: "sessions_send", args: { sessionKey: "unknown" }, live: true }, "Sending message"],
-  [{ name: "sessions_send", isError: true, details: { status: "ok" } }, "Send message"],
+  [{ name: "sessions_send", isError: true, details: { status: "ok" } }, "Delivery unconfirmed"],
   [
     {
       name: "sessions_send",
@@ -651,7 +651,10 @@ it.each([
     },
     "Delivery unconfirmed",
   ],
-  [{ name: "sessions_send", isError: true, details: { status: "timeout" } }, "Send message"],
+  [
+    { name: "sessions_send", isError: true, details: { status: "timeout" } },
+    "Delivery unconfirmed",
+  ],
   [
     {
       name: "dispatch_action",
@@ -696,6 +699,11 @@ it.each([
   ["conversations_send", { details: { status: "suppressed" } }, "Message not sent"],
   ["conversations_send", { details: { status: "unknown" } }, "Delivery unconfirmed"],
   ["conversations_send", {}, "Delivery unconfirmed"],
+  [
+    "conversations_turn",
+    { isError: true, outputText: "Connection closed." },
+    "Delivery unconfirmed",
+  ],
   ["conversations_turn", { live: true, completed: false }, "Sending and waiting for a reply"],
   ["conversations_turn", { details: { status: "replied" } }, "Sent · reply received"],
   ["conversations_turn", { details: { status: "timeout" } }, "Sent · reply timed out"],

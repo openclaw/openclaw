@@ -565,6 +565,11 @@ it.each([
 const execStatus = { exitCode: 7, durationMs: 12.5, cwd: "/workspace", ok: false };
 it.each([
   ["exec", { ...execStatus, sessionKey: "agent:helper:main" }, {}],
+  [
+    "exec",
+    { failurePhase: "input", bridgeDispatchStarted: false },
+    { error: "sensitive details".repeat(100) },
+  ],
   ["exec", {}, { exitCode: Number.NaN, durationMs: Infinity, sessionKey: " padded ", ok: "true" }],
   ["exec", {}, { exitCode: "0", durationMs: -Infinity, sessionKey: "s".repeat(33), ok: 1 }],
 ] as const)(
@@ -582,11 +587,16 @@ it.each([
 
 it.each([
   ["sessions_send", { status: "ok" }],
+  ["sessions_send", { status: "error", middlewareError: true }],
+  ["sessions_send", { status: "error", targetDisposition: "not_accepted" }],
+  ["sessions_send", { status: "error", sentBeforeError: true, targetDisposition: "queued" }],
   ["mcp__openclaw__sessions_send", { status: "timeout", sentBeforeError: true }],
   ["sessions_send", { status: "error", selfHold: { acceptance: "uncertain" } }],
   ["dispatch_action", { status: "accepted", replyWait: { status: "unavailable" } }],
   ["message", { status: "suppressed" }],
   ["message", { status: "delivery_queued" }],
+  ["message", { deliveryStatus: "unknown" }],
+  ["message", { deliveryStatus: "partial_failed" }],
   ["message", { messageDelivery: { status: "failed" } }],
   [
     "message",
@@ -595,7 +605,7 @@ it.each([
   ["conversations_turn", { status: "timeout" }],
   ["conversations_send", { status: "queued" }],
   ["conversations_send", { ok: true, deliveryStatus: "sent" }],
-  ["message", { ok: true, deliveryStatus: "sent" }],
+  ["message", { hasMessageId: true }],
   ["conversations_turn", { status: "unknown" }],
   ["memory_store", { action: "already_present" }],
   ["memory_forget", { action: "candidates" }],
@@ -603,8 +613,19 @@ it.each([
   const reply = "long reply ".repeat(100);
   const details = {
     ...receipt,
-    ...(name === "message" && "deliveryStatus" in receipt
-      ? { messageId: "fixture-message", chatId: "fixture-room", deliveryStatus: undefined }
+    ...("hasMessageId" in receipt
+      ? {
+          hasMessageId: undefined,
+          result: { messageId: "fixture-message", channelId: "fixture-room" },
+        }
+      : {}),
+    ...("deliveryStatus" in receipt && receipt.deliveryStatus === "unknown"
+      ? {
+          deliveryStatus: "suppressed",
+          suppressionReason: "adapter_returned_no_identity",
+          sentBeforeError: true,
+          messageDelivery: { status: "settled", partialDelivery: true },
+        }
       : {}),
     ...("replyWait" in receipt ? { replyWait: { ...receipt.replyWait, reason: reply } } : {}),
     ...("messageDelivery" in receipt
@@ -635,6 +656,9 @@ it.each([
   expect(JSON.stringify(projected)).not.toContain(reply);
   expect(JSON.stringify(projected)).not.toContain("private endpoint");
   expect(JSON.stringify(projected)).not.toContain("fixture-message");
+  if ("hasMessageId" in receipt) {
+    expect(projected[0]?.details).toEqual(receipt);
+  }
 });
 
 it.each([{ maxChars: 32 }, { maxChars: 8_000, toolResultMaxChars: 32 }])(

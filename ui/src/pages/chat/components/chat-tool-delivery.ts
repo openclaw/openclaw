@@ -5,7 +5,11 @@ import {
   unwrapToolResultTextForDisplay,
 } from "../../../../../src/agents/tool-display-call.js";
 import { isMessageToolSendActionName } from "../../../../../src/channels/plugins/message-action-names.js";
-import { hasConfirmedMessageDelivery } from "../../../../../src/chat/message-delivery-receipt.js";
+import {
+  channelSendStatus,
+  readMessageDeliveryEvidence,
+  sessionSendErrorDisposition,
+} from "../../../../../src/chat/message-delivery-receipt.js";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 
 export function isDeliveryTool(name: string) {
@@ -24,8 +28,7 @@ export function readConversationDelivery(card: ToolCard, name: string, outcome: 
     return "unknown";
   }
   const receipt = deliveryReceipt(card);
-  const status =
-    receipt.status ?? (hasConfirmedMessageDelivery(receipt, name) ? "sent" : undefined);
+  const status = readMessageDeliveryEvidence(receipt, name) ?? receipt.status;
   if (name === "conversations_turn" && status === "sent") {
     return "replyUnavailable";
   }
@@ -38,7 +41,7 @@ export function readConversationDelivery(card: ToolCard, name: string, outcome: 
   ) {
     return status;
   }
-  return outcome === "failed" ? undefined : "unknown";
+  return "unknown";
 }
 
 function deliveryReceipt(card: ToolCard) {
@@ -50,7 +53,17 @@ function deliveryReceipt(card: ToolCard) {
     receipt?.status ||
     receipt?.messageDelivery ||
     receipt?.deliveryStatus ||
+    receipt?.hasMessageId === true ||
     receipt?.messageId ||
+    receipt?.pollId ||
+    receipt?.message ||
+    receipt?.result ||
+    receipt?.payload ||
+    receipt?.results ||
+    receipt?.details ||
+    receipt?.sendResult ||
+    receipt?.toolResult ||
+    receipt?.ok !== undefined ||
     receipt?.sentBeforeError === true
   ) {
     return receipt;
@@ -88,17 +101,22 @@ export function messageDeliveryState(
     return undefined;
   }
   const result = deliveryReceipt(card);
+  const evidence = readMessageDeliveryEvidence(result, "message");
+  const channel = channelSendStatus(result);
+  if (channel === "unknown" || (evidence === "unknown" && action)) {
+    return "unknown";
+  }
   const fact = asNullableRecord(result.messageDelivery);
   if (
-    (fact?.status === "settled" && fact.partialDelivery === true) ||
-    (!fact && (result.deliveryStatus === "partial_failed" || result.sentBeforeError === true))
+    channel === "partial_failed" ||
+    (fact?.status === "settled" && fact.partialDelivery === true)
   ) {
     return "partial";
   }
   if (fact?.status === "failed") {
     return "failed";
   }
-  if (result.status === "suppressed" || fact?.status === "suppressed") {
+  if (channel === "suppressed" || result.status === "suppressed" || fact?.status === "suppressed") {
     return "suppressed";
   }
   if (result.status === "delivery_queued") {
@@ -107,15 +125,14 @@ export function messageDeliveryState(
   if (action !== "send" && action !== "broadcast") {
     return undefined;
   }
-  if (outcome === "failed") {
-    return "failed";
+  if (fact?.status === "dryRun" || result.dryRun === true) {
+    return "dryRun";
   }
-  return fact?.status === "settled" ||
-    (action === "send" && hasConfirmedMessageDelivery(result, "message"))
+  return outcome !== "failed" &&
+    (fact?.status === "settled" ||
+      (action === "send" && (evidence === "sent" || evidence === "identified")))
     ? "sent"
-    : fact?.status === "dryRun"
-      ? "dryRun"
-      : undefined;
+    : "unknown";
 }
 
 export function readSessionSendAction(card: ToolCard, outcome: ToolCardOutcome) {
@@ -126,32 +143,34 @@ export function readSessionSendAction(card: ToolCard, outcome: ToolCardOutcome) 
     return "unconfirmed";
   }
   const result = deliveryReceipt(card);
+  if (result.status === "error") {
+    const disposition = sessionSendErrorDisposition(result);
+    const acceptance = asNullableRecord(result.selfHold)?.acceptance;
+    if (acceptance === "not_accepted" || disposition === "not_accepted") {
+      return "failed";
+    }
+    return disposition ? "replyUnavailable" : "unconfirmed";
+  }
+  if (result.status === "forbidden") {
+    return "failed";
+  }
   if (
     result.status === "accepted" &&
     asNullableRecord(result.replyWait)?.status === "unavailable"
   ) {
     return "replyUnavailable";
   }
-  if (result.status === "error" && asNullableRecord(result.selfHold)?.acceptance === "uncertain") {
-    return "unconfirmed";
-  }
-  if (
-    result.sentBeforeError === true &&
-    (result.status === "timeout" || result.status === "error")
-  ) {
-    return result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
-  }
-  if (result.status === "error" || result.status === "forbidden") {
-    return "failed";
+  if (result.status === "timeout" && result.sentBeforeError === true) {
+    return "replyTimedOut";
   }
   if (outcome === "failed") {
-    return "send";
+    return "unconfirmed";
   }
   if (
     result.status === "ok" ||
     result.status === "no_reply" ||
     result.status === "accepted" ||
-    hasConfirmedMessageDelivery(result, "sessions_send")
+    readMessageDeliveryEvidence(result, "sessions_send") === "sent"
   ) {
     return "sent";
   }

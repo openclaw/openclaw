@@ -1,8 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import {
-  combineActivityTitles,
-  describeActivityIssue,
+  singleActivityIssue,
+  type ActivityIssue,
   type ActivityTitle,
   type GroupOperation,
   type GroupWork,
@@ -23,6 +23,68 @@ export { catalogToolOperation, defaultAutomationLabel } from "./chat-tool-operat
 
 function groupLabel(key: string, params?: Record<string, string>) {
   return t("chat.toolCards.group." + key, params);
+}
+
+function issueTitles(items: ActivityIssue[] | undefined, unconfirmed: boolean): ActivityTitle[] {
+  if (!items) {
+    return [];
+  }
+  const titles: ActivityTitle[] = [];
+  for (const [family, group] of Map.groupBy(items, (item) => item.family)) {
+    const first = group[0]!;
+    if (group.some((item) => item.label !== first.label)) {
+      const label =
+        family === "file" && !unconfirmed
+          ? t("chat.toolCards.activity.filesFailed")
+          : t(
+              unconfirmed
+                ? "chat.toolCards.activity.unconfirmedCount"
+                : "chat.toolCards.activity.failedCount",
+              {
+                count: String(group.length),
+              },
+            );
+      titles.push({ label });
+    } else {
+      const label = unconfirmed
+        ? t("chat.toolCards.activity.unconfirmedAction", { action: first.label })
+        : [first.label, first.issue].filter(Boolean).join(" ");
+      titles.push({ label, compact: first.compact });
+    }
+  }
+  return titles;
+}
+
+function describeActivityIssue(
+  { issues }: GroupWork,
+  delivery?: ActivityTitle,
+): ActivityTitle | undefined {
+  if (!issues.length) {
+    return undefined;
+  }
+  const first = issues[0]!;
+  if (
+    !delivery &&
+    issues.every((item) => item.state === first.state && item.label === first.label)
+  ) {
+    return singleActivityIssue(first);
+  }
+  const { failed, unconfirmed, notice } = Object.groupBy(issues, (item) => item.state);
+  const parts = [
+    ...issueTitles(failed, false),
+    ...issueTitles(unconfirmed, true),
+    ...new Map(notice?.map((item) => [item.label, item])).values(),
+  ];
+  if (delivery) {
+    parts.push(delivery);
+  }
+  return combineActivityTitles(parts);
+}
+
+function combineActivityTitles(parts: ActivityTitle[]): ActivityTitle {
+  const label = parts.map((part) => part.label).join(" · ");
+  const compact = parts.map((part) => part.compact ?? part.label).join(" · ");
+  return { label, compact: compact !== label ? compact : undefined };
 }
 
 function title(label: string, tool?: string, compact?: string): ActivityTitle {
@@ -53,11 +115,10 @@ function deliveryState({ card, name, outcome, channelDelivery }: MessageAttempt)
       ? readSessionSendAction(card, outcome)
       : readConversationDelivery(card, name, outcome);
   switch (state) {
-    case "send":
-    case undefined:
-      return "failed";
     case "sending":
       return "running";
+    case "send":
+    case undefined:
     case "unconfirmed":
       return "unknown";
     case "replyTimedOut":
@@ -256,6 +317,9 @@ export function summarizeOperations(
   work: GroupWork,
   sessions?: readonly GatewaySessionRow[],
 ): ActivityTitle | undefined {
+  if (!operations.length) {
+    return describeActivityIssue(work);
+  }
   const messages: MessageAttempt[] = [];
   const notices = new Set<string>();
   const checks = new Set<string>();

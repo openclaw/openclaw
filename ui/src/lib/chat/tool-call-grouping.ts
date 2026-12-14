@@ -29,7 +29,7 @@ export type GroupOperation = {
   outcome: Exclude<ToolCardOutcome, "unrecorded">;
 };
 
-type ActivityIssue = ActivityTitle & {
+export type ActivityIssue = ActivityTitle & {
   state: "failed" | "unconfirmed" | "notice";
   context?: string;
   family?: "command" | "file";
@@ -46,7 +46,7 @@ type ToolGroupOptions = {
   cards?: ReadonlyMap<AgentActivityItem, ToolCard>;
   interrupted?: (card: ToolCard) => boolean;
   continuingExecutions?: ReadonlySet<string>;
-  describe?: (operations: GroupOperation[], work: GroupWork) => ActivityTitle | undefined;
+  describe: (operations: GroupOperation[], work: GroupWork) => ActivityTitle | undefined;
 };
 
 function activity(key: string, params?: Record<string, string>) {
@@ -131,63 +131,10 @@ function describeCommands(commands: Commands, files: string, updated: boolean) {
   );
 }
 
-function issueTitles(items: ActivityIssue[] | undefined, unconfirmed: boolean): ActivityTitle[] {
-  if (!items) {
-    return [];
-  }
-  const titles: ActivityTitle[] = [];
-  for (const [family, group] of Map.groupBy(items, (item) => item.family)) {
-    const first = group[0]!;
-    if (group.some((item) => item.label !== first.label)) {
-      const label =
-        family === "file" && !unconfirmed
-          ? activity("filesFailed")
-          : activity(unconfirmed ? "unconfirmedCount" : "failedCount", {
-              count: String(group.length),
-            });
-      titles.push({ label });
-    } else {
-      const label = unconfirmed
-        ? activity("unconfirmedAction", { action: first.label })
-        : [first.label, first.issue].filter(Boolean).join(" ");
-      titles.push({ label, compact: first.compact });
-    }
-  }
-  return titles;
-}
-
-export function describeActivityIssue(
-  { issues }: GroupWork,
-  delivery?: ActivityTitle,
-): ActivityTitle | undefined {
-  if (!issues.length) {
-    return undefined;
-  }
-  const first = issues[0]!;
-  if (
-    !delivery &&
-    issues.every((item) => item.state === first.state && item.label === first.label)
-  ) {
-    const { context, label, tool, icon } = first;
-    const issue = first.state === "unconfirmed" ? activity("unconfirmed") : first.issue;
-    return context ? { label: context, issue: label } : { label, tool, icon, issue };
-  }
-  const { failed, unconfirmed, notice } = Object.groupBy(issues, (item) => item.state);
-  const parts = [
-    ...issueTitles(failed, false),
-    ...issueTitles(unconfirmed, true),
-    ...new Map(notice?.map((item) => [item.label, item])).values(),
-  ];
-  if (delivery) {
-    parts.push(delivery);
-  }
-  return combineActivityTitles(parts);
-}
-
-export function combineActivityTitles(parts: ActivityTitle[]): ActivityTitle {
-  const label = parts.map((part) => part.label).join(" · ");
-  const compact = parts.map((part) => part.compact ?? part.label).join(" · ");
-  return { label, compact: compact !== label ? compact : undefined };
+export function singleActivityIssue(first: ActivityIssue): ActivityTitle {
+  const { context, label, tool, icon } = first;
+  const issue = first.state === "unconfirmed" ? activity("unconfirmed") : first.issue;
+  return context ? { label: context, issue: label } : { label, tool, icon, issue };
 }
 
 function describeFiles({ reads, changes, searches }: Completed, mixedSearch: boolean) {
@@ -205,7 +152,7 @@ function describeFiles({ reads, changes, searches }: Completed, mixedSearch: boo
 
 export function summarizeToolGroup(
   items: readonly AgentActivityItem[],
-  options: ToolGroupOptions = {},
+  options: ToolGroupOptions,
 ): ActivityTitle {
   const calls = new Map<string, AgentActivityItem>();
   for (const item of items) {
@@ -319,7 +266,7 @@ export function summarizeToolGroup(
       continue;
     }
     const operation: GroupOperation | undefined =
-      family === "other" && options.describe
+      family === "other"
         ? {
             name,
             card: card ?? { id, name },
@@ -330,7 +277,7 @@ export function summarizeToolGroup(
     if (state === "blocked" || state === "running") {
       const current =
         operation &&
-        options.describe?.([operation], {
+        options.describe([operation], {
           label: "",
           updated: false,
           read: false,
@@ -422,9 +369,9 @@ export function summarizeToolGroup(
   }
   const work = { label, read: Boolean(completed.reads), updated, issues };
   const description =
-    operations.length && options.describe
+    operations.length || issues.length > 1
       ? options.describe(operations, work)
-      : describeActivityIssue(work);
+      : issues[0] && singleActivityIssue(issues[0]);
   if (!description && !label && scripts) {
     label =
       scripts === 1
