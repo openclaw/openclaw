@@ -489,6 +489,7 @@ exit "$CHECK_STATUS"
 set -euo pipefail
 [[ ! -e .release-harness ]]
 printf '%s\\n' "node $*" >> "$TRACE"
+printf '%s\\n' "\${GOMAXPROCS:-} \${GOMEMLIMIT:-}" > "$TRACE.limits"
 exit "$CHECK_STATUS"
 `,
     { mode: 0o755 },
@@ -505,20 +506,27 @@ exit "$CHECK_STATUS"
         RUNNER_TEMP: join(root, "temp"),
         SOURCE_STAGE: stage,
         TRACE: trace,
+        GOMAXPROCS: "",
+        GOMEMLIMIT: "",
         PROBE_STATUS: String(probeStatus),
         CHECK_STATUS: String(checkStatus),
       },
     },
   );
   expect(existsSync(join(root, ".release-harness"))).toBe(true);
-  return { result, calls: existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n") : [] };
+  const limits = `${trace}.limits`;
+  return {
+    result,
+    calls: existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n") : [],
+    limits: existsSync(limits) ? readFileSync(limits, "utf8").trim() : undefined,
+  };
 }
 
 it("partitions the complete source inventory across five isolated workers", () => {
   const expected = [
     ["check --include-test-types --include-architecture --stage preflight --stage policy"],
     ["check --include-test-types --include-architecture --stage typecheck"],
-    ["node --import tsx scripts/run-oxlint-shards.mts --only=core"],
+    ["node --import tsx scripts/run-oxlint-shards.mts --only=core --threads=2"],
     ["node --import tsx scripts/run-oxlint-shards.mts --only=extensions"],
     ["lint --only=scripts", "format:check"],
   ];
@@ -526,6 +534,9 @@ it("partitions the complete source inventory across five isolated workers", () =
   sourceStages.forEach((stage, index) => {
     const run = runSourceWorker(stage, "  --stage <name>\n");
     expect(run.result.status, run.result.stderr).toBe(0);
+    if (stage.startsWith("lint-")) {
+      expect(run.limits).toBe(stage === "lint-core" ? "4 8GiB" : "");
+    }
     expect(run.calls).toEqual(["check --help", ...expected[index]!]);
     for (const command of run.calls.filter((call) => call.includes("--only="))) {
       selections.push(parseShardRunnerArgs(command.split(" ")).only);
