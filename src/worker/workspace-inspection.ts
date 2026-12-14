@@ -18,6 +18,7 @@ export async function inspectSessionWorkspace(
   root: string,
   input: string | undefined,
   assertCurrent: () => void,
+  options: { deviceFolder?: boolean } = {},
 ): Promise<string> {
   const request = parseWorkspaceInspectionInput(input);
   const workspace = { root, fileRoot: root, diffCwd: root };
@@ -28,10 +29,11 @@ export async function inspectSessionWorkspace(
       result = await readSessionFileDownloadWindow({ ...workspace, ...request, assertCurrent });
       break;
     case "list": {
-      // Activity resolves against the device's current files like the read tool would now; the
-      // transcript keeps only the requested spelling, so a row names and opens its current match.
+      // Device folder activity resolves against the device's current files like the read tool
+      // would now; the transcript keeps only the requested spelling, so a row names and opens its
+      // current match. Other workspaces keep the path their get and download resolve.
       const readPaths = new Map<string, string>();
-      for (const file of request.files) {
+      for (const file of options.deviceFolder ? request.files : []) {
         if (file.kind !== "read" || readPaths.has(file.path)) {
           continue;
         }
@@ -56,8 +58,12 @@ export async function inspectSessionWorkspace(
       const listed = await listSessionWorkspaceFiles({
         ...workspace,
         ...request,
-        resolveActivity: (filePath, cwd) =>
-          readPaths.get(filePath) ?? resolveLocalPathToCwd(filePath, cwd),
+        ...(options.deviceFolder
+          ? {
+              resolveActivity: (filePath: string, cwd: string) =>
+                readPaths.get(filePath) ?? resolveLocalPathToCwd(filePath, cwd),
+            }
+          : {}),
       });
       // Session activity is best effort: rows past the inspection byte limit are omitted
       // without an indicator, while the requested folder page (browser) stays exact.

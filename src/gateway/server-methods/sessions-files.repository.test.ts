@@ -128,6 +128,12 @@ let lifecycleRevision: string;
 let archivedAt: number | undefined;
 let deviceConnected: boolean;
 let placementDir: string | undefined;
+let deviceFolderPath: string | undefined;
+// Device activity tests bind a device folder outside private worker storage, as the tunnel does.
+const bindDeviceFolder = () => {
+  deviceFolderPath = fs.realpathSync.native(fs.mkdtempSync(path.join(nodeRoot, "device-folder-")));
+  workspace = deviceFolderPath;
+};
 let run: ReturnType<
   typeof vi.fn<(command: WorkerWorkspaceCommand) => ReturnType<NodeWorkerWorkspaceRuntime["exec"]>>
 >;
@@ -228,6 +234,7 @@ beforeEach(async () => {
   archivedAt = undefined;
   deviceConnected = true;
   placementDir = undefined;
+  deviceFolderPath = undefined;
   onTunnel = undefined;
   onResult = undefined;
   runtime = new NodeWorkerWorkspaceRuntime({
@@ -256,7 +263,12 @@ beforeEach(async () => {
   run = vi.fn(async (command: WorkerWorkspaceCommand) => {
     command.assertCurrent?.();
     const input = parseNodeWorkerWorkspaceExecInput(
-      JSON.stringify({ ...identity, argv: command.argv, input: command.input }),
+      JSON.stringify({
+        ...identity,
+        ...(deviceFolderPath ? { deviceFolder: deviceFolderPath } : {}),
+        argv: command.argv,
+        input: command.input,
+      }),
     );
     const result = await runtime.exec(input);
     onResult?.();
@@ -908,6 +920,7 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
 });
 
 it("lists device-folder write and read activity resolved on the device", async () => {
+  bindDeviceFolder();
   sessionKey = "agent:main:dashboard:device-folder-activity";
   writeFile("notes.txt", "device notes\n");
   writeFile("README.md", "device readme\n");
@@ -956,6 +969,7 @@ it.each([
 ] as const)(
   "opens and downloads the file the read tool selected for device activity (%s reader, %s)",
   async (reader, variant) => {
+    bindDeviceFolder();
     using connection = createSessionFileDownloadClient();
     sessionKey = `agent:main:dashboard:device-folder-activity-${reader}-${variant === "plain only" ? "plain" : "both"}`;
     if (reader === "older") {
@@ -1060,7 +1074,62 @@ it.each([
   },
 );
 
+it("opens the file a live repository Read row lists when @ and plain siblings exist", async () => {
+  writeFile("report.txt", "plain report\n");
+  writeFile("@report.txt", "literal at\n");
+  mocks.visibleMessages = [assistantToolCall("read", { path: "@report.txt" })];
+  try {
+    const listed = await files.ok("list");
+    const read = listed.files.find((file: { kind: string }) => file.kind === "read") as {
+      path: string;
+      workspacePath?: string;
+      missing?: boolean;
+    };
+    expect(read).toMatchObject({ missing: false });
+    const listedTarget = fs.readFileSync(
+      path.join(workspace, read.workspacePath ?? read.path),
+      "utf8",
+    );
+    expect((await files.ok("get", read.path)).file.content).toBe(listedTarget);
+  } finally {
+    mocks.visibleMessages = [];
+  }
+});
+
+it("keeps a valid @ fallback Read row in a device folder larger than one page", async () => {
+  bindDeviceFolder();
+  sessionKey = "agent:main:dashboard:device-folder-activity-large";
+  writeFile("report.txt", "plain report\n");
+  for (let index = 0; index < 300; index++) {
+    writeFile(`filler-${String(index).padStart(3, "0")}.txt`, "x");
+  }
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      spawnedCwd: gatewayRoot,
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  mocks.visibleMessages = [assistantToolCall("read", { path: "@report.txt" })];
+  try {
+    const listed = await files.ok("list");
+    expect(listed.browser.truncated).toBe(true);
+    const read = listed.files.find((file: { kind: string }) => file.kind === "read") as {
+      path: string;
+      missing?: boolean;
+    };
+    expect(read).toMatchObject({ path: "report.txt", missing: false });
+    expect((await files.ok("get", read.path)).file.content).toBe("plain report\n");
+  } finally {
+    mocks.visibleMessages = [];
+  }
+});
+
 it("resolves device Read activity through the read tool's unique filename match", async () => {
+  bindDeviceFolder();
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-activity-variants";
   writeFile("d\u2019accord.txt", "curly unique\n");
@@ -1128,6 +1197,7 @@ it("resolves device Read activity through the read tool's unique filename match"
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   "keeps device folder browsing when a read activity path is inaccessible",
   async () => {
+    bindDeviceFolder();
     sessionKey = "agent:main:dashboard:device-folder-activity-inaccessible";
     writeFile("README.md", "device readme\n");
     fs.mkdirSync(path.join(workspace, "private"));
@@ -1160,6 +1230,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 );
 
 it("keeps the device folder page when expanded activity exceeds the inspection bound", async () => {
+  bindDeviceFolder();
   sessionKey = "agent:main:dashboard:device-folder-activity-bound";
   writeFile("README.md", "device readme\n");
   const names = Array.from(

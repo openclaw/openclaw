@@ -297,6 +297,19 @@ export async function resolveDeviceFolderWorkspaceAccess(
         return true;
       }
       const prefix = resolved.slice(0, resolved.length - plain.length);
+      // One exact lookup of the literal spelling, as the read tool would check it now; a large
+      // parent folder cannot hide it. An older device that opens another file for it falls back
+      // to the parent folder page.
+      const found = (
+        await run("get", { path: `./${prefix}@${resolved.slice(prefix.length)}`, files: [] })
+      ).file;
+      if (!found || found.missing || found.workspacePath === undefined) {
+        return false;
+      }
+      const foundPath = comparable(found.workspacePath).replace(/^\.\//, "");
+      if (foundPath === named || foundPath.endsWith(`/${named}`)) {
+        return true;
+      }
       const directory = prefix.replace(/[\\/]+$/, "");
       const entryName = comparable(`@${resolved.slice(prefix.length).split(/[\\/]/)[0]}`);
       const listed = await run("list", {
