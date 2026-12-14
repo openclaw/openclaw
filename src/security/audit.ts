@@ -351,9 +351,9 @@ async function collectFilesystemFindings(params: {
 async function collectPluginSecurityAuditFindings(
   context: AuditExecutionContext,
   activeCollectors: PluginRegistry["securityAuditCollectors"],
-  env: NodeJS.ProcessEnv,
   metadataSnapshot: PluginMetadataSnapshot | undefined,
 ): Promise<SecurityAuditFinding[]> {
+  const { env } = context;
   let collectors = activeCollectors;
   if (metadataSnapshot) {
     const { resolvePluginRuntimeLoadContext } =
@@ -410,7 +410,7 @@ async function collectPluginSecurityAuditFindings(
         return await entry.collector({
           config: context.cfg,
           sourceConfig: context.sourceConfig,
-          env: context.env,
+          env,
           stateDir: context.stateDir,
           configPath: context.configPath,
         });
@@ -975,12 +975,15 @@ async function createAuditExecutionContext(
 ): Promise<AuditExecutionContext> {
   const cfg = opts.config;
   const sourceConfig = opts.sourceConfig ?? opts.config;
-  const env = opts.env ?? process.env;
+  const sourceEnv = opts.env ?? process.env;
+  const sourceStateDir = resolveStateDir(sourceEnv);
+  const stateDir = opts.stateDir ?? sourceStateDir;
+  const env =
+    stateDir === sourceStateDir ? sourceEnv : { ...sourceEnv, OPENCLAW_STATE_DIR: stateDir };
   const platform = opts.platform ?? process.platform;
   const includeFilesystem = opts.includeFilesystem !== false;
   const deep = opts.deep === true;
   const deepTimeoutMs = Math.max(250, opts.deepTimeoutMs ?? 5000);
-  const stateDir = opts.stateDir ?? resolveStateDir(env);
   const configPath = opts.configPath ?? resolveConfigPath(env, stateDir);
   const workspaceDir = resolvePluginControlPlaneWorkspace({
     config: cfg,
@@ -1068,8 +1071,6 @@ export async function runSecurityAuditCore(
   const findings: SecurityAuditFinding[] = [];
   const context = await createAuditExecutionContext(opts);
   const { cfg, env, platform, stateDir, configPath } = context;
-  const pluginEnv =
-    stateDir === resolveStateDir(env) ? env : { ...env, OPENCLAW_STATE_DIR: stateDir };
   copyConfigResolutionFacts(context.sourceConfig, cfg);
   const auditNonDeep = await import("./audit.nondeep.runtime.js");
   const activeCollectors =
@@ -1081,7 +1082,7 @@ export async function runSecurityAuditCore(
     context.loadPluginSecurityCollectors && activeCollectors.length === 0
       ? (await import("../plugins/plugin-metadata-snapshot.js")).loadPluginMetadataSnapshot({
           config: context.sourceConfig,
-          env: pluginEnv,
+          env,
           stateDir,
           workspaceDir: context.workspaceDir,
         })
@@ -1091,13 +1092,13 @@ export async function runSecurityAuditCore(
         (cfg === context.sourceConfig ? collectorMetadata?.registryIndex : undefined) ??
         (await import("../plugins/plugin-registry.js")).loadPluginRegistrySnapshot({
           config: cfg,
-          env: pluginEnv,
+          env,
           stateDir,
           workspaceDir: context.workspaceDir,
         })
       ).plugins.flatMap((plugin) => (plugin.packageChannel ? [plugin.packageChannel] : []))
     : [];
-  const channelAudit = await collectConfiguredChannelAudit({ ...context, env: pluginEnv });
+  const channelAudit = await collectConfiguredChannelAudit(context);
   const openInboundPolicies = [
     ...listConfiguredOpenInboundPolicyPaths(cfg, channelMetadata),
     ...(channelAudit?.openInboundPolicies ?? []),
@@ -1119,12 +1120,7 @@ export async function runSecurityAuditCore(
   );
   if (context.loadPluginSecurityCollectors) {
     findings.push(
-      ...(await collectPluginSecurityAuditFindings(
-        context,
-        activeCollectors,
-        pluginEnv,
-        collectorMetadata,
-      )),
+      ...(await collectPluginSecurityAuditFindings(context, activeCollectors, collectorMetadata)),
     );
   }
   findings.push(...collectElevatedFindings(cfg));
