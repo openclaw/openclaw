@@ -33,6 +33,7 @@ type CodexBootstrapFile = Awaited<
 export type CodexWorkspaceBootstrapContext = {
   bootstrapFiles: CodexBootstrapFile[];
   contextFiles: EmbeddedContextFile[];
+  projectPath?: (filePath: string) => string;
   promptContextFiles?: EmbeddedContextFile[];
   threadDeveloperInstructionFiles?: EmbeddedContextFile[];
   personaFiles?: EmbeddedContextFile[];
@@ -106,6 +107,12 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       workspaceDir: promptWorkspace,
       toolNames: availableToolNames,
     });
+    const projectPath = (filePath: string) =>
+      remapCodexContextFilePath({
+        filePath,
+        sourceWorkspaceDir: params.resolvedWorkspace,
+        targetWorkspaceDir: promptWorkspace,
+      });
     const prepared = await prepareAgentWorkspaceContext({
       scope: "full",
       workspaceDir: params.resolvedWorkspace,
@@ -128,13 +135,7 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
             sandboxed: params.sandboxed,
           }
         : undefined,
-      projectPath: (filePath) =>
-        remapCodexContextFilePath({
-          filePath,
-          sourceWorkspaceDir: params.resolvedWorkspace,
-          targetWorkspaceDir: promptWorkspace,
-        }),
-      nativeProjectDocBasenames: CODEX_NATIVE_PROJECT_DOC_BASENAMES,
+      projectPath,
       contextFileOrder: CODEX_BOOTSTRAP_CONTEXT_ORDER,
       promptMemoryWorkspaceDir: params.effectiveWorkspace,
     });
@@ -154,6 +155,7 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       bootstrapFiles,
       contextFiles,
       promptContextFiles,
+      projectPath,
       threadDeveloperInstructionFiles,
       personaFiles,
       memoryReferenceFiles,

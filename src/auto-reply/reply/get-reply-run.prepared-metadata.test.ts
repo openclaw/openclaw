@@ -78,7 +78,7 @@ it.each([false, true])("keeps the admitted generation with native ownership=%s",
   mocks.acquireRuntime.mockImplementation(async (_input, options) => ({
     snapshot: {
       config,
-      metadataSnapshot: options.pluginGeneration.pluginMetadataSnapshot,
+      metadataSnapshot: options.selectedPluginGeneration.pluginMetadataSnapshot,
       pluginRegistry: selectedGeneration.pluginRegistry,
       workspaceDir,
     },
