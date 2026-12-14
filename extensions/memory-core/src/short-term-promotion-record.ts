@@ -97,7 +97,7 @@ export async function filterLiveShortTermRecallEntries(params: {
   };
   const results = await Promise.all(
     params.entries.map(async (entry) => {
-      let symlinkLoop: unknown;
+      let symlinkLoop: Error | undefined;
       for (const sourcePath of resolveShortTermSourcePathCandidates(workspaceDir, entry.path)) {
         try {
           if (await checkSourceFile(sourcePath)) {

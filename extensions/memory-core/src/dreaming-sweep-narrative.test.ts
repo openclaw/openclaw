@@ -447,13 +447,14 @@ describe("dreaming sweep diary publication", () => {
         }
         await shortTermTestState.writeRawRecallStore(sweep.workspaceDir, store);
       }
-      expectHandled(await sweep.run(), "degraded");
+      const result = await sweep.run();
       for (const phase of ["light", "rem"]) {
         const report = await sweep.readReport(phase);
         expect(report.includes(`memory/${source}:`)).toBe(
           kind === "matching" || kind === "looping alias",
         );
       }
+      expectHandled(result, "degraded");
     },
   );
 
