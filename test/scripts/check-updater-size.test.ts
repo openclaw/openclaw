@@ -95,6 +95,11 @@ it("reports renames inside the owner and flags logic moved out of it", () => {
   git("mv", "src/update/store.ts", "src/update/state-store.ts");
   expect(check()).toBe(5203);
   expect(output).toContain("  src/update/store.ts -> src/update/state-store.ts +0 -0");
+  git("mv", "src/update/state-store.ts", "src/update/state-store.test.ts");
+  expect(check()).toBe(5003);
+  expect(output).toContain("overall production source delta -200");
+  expect(output.some((line) => line.includes("other production source changed"))).toBe(false);
+  git("mv", "src/update/state-store.test.ts", "src/update/state-store.ts");
   write("src/infra/index.ts", "");
   git("mv", "src/update/state-store.ts", "src/infra/state-store.ts");
   expect(check()).toBe(5003);

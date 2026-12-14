@@ -358,7 +358,7 @@ support, fixtures and docs. It fails locally and in GitHub Actions when the
 count exceeds `config/updater-size-budget.txt`, when that budget exceeds 6000,
 or when it rises above the comparison base. Reductions pass without editing the
 budget. The output lists per-file changes, headroom and the overall production
-source delta, and flags lines that leave `src/update` but reappear elsewhere.
+source delta, and flags correlated growth elsewhere when `src/update` shrinks.
 When it prints a recommended budget, lower the file in a follow-up once the
 reduction holds on `main`: 100-line steps with about 100 lines of headroom.
 

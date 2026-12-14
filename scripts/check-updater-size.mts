@@ -61,12 +61,12 @@ function countSnapshot(root: string, files: string[], ref: string | null) {
   return new Map([...sources].map(([file, source]) => [file, countLines(source)]));
 }
 
-function listChanges(root: string, base: string, staged: boolean) {
+function listChanges(root: string, base: string, staged: boolean, renames: boolean) {
   const fields = git(root, [
     "diff",
     "--numstat",
     "-z",
-    "--find-renames",
+    renames ? "--find-renames" : "--no-renames",
     ...(staged ? ["--cached"] : []),
     base,
     "--",
@@ -154,10 +154,11 @@ export function main(argv: string[] = process.argv.slice(2), root = process.cwd(
   const sum = (counts: Map<string, number>) => [...counts.values()].reduce((a, b) => a + b, 0);
   const count = sum(current);
   const updaterDelta = count - sum(base);
-  const changes = listChanges(root, baseRef, staged);
-  const overallDelta = changes
-    .filter(({ file }) => isProductionSourcePath(file))
+  const changes = listChanges(root, baseRef, staged, true);
+  const outsideDelta = listChanges(root, baseRef, staged, false)
+    .filter(({ file }) => isProductionSourcePath(file) && !isUpdaterPath(file))
     .reduce((total, { added, removed }) => total + added - removed, 0);
+  const overallDelta = updaterDelta + outsideDelta;
   const signed = (value: number) => (value < 0 ? String(value) : `+${value}`);
 
   console.log(
@@ -169,7 +170,6 @@ export function main(argv: string[] = process.argv.slice(2), root = process.cwd(
     }
   }
   console.log(`overall production source delta ${signed(overallDelta)}`);
-  const outsideDelta = overallDelta - updaterDelta;
   if (updaterDelta < 0 && outsideDelta > 0) {
     console.log(
       `${UPDATER_ROOT} changed by ${updaterDelta} while other production source changed by ${signed(outsideDelta)}; confirm updater logic did not move to an uncounted module`,
