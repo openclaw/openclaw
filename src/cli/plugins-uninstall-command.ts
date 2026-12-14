@@ -79,7 +79,7 @@ export async function runPluginUninstallCommand(
           approved !== undefined &&
           (preview.requestedPluginId !== approved ||
             preview.pluginId !== approved ||
-            preview.pluginIds.some((id) => id !== approved))
+            preview.plan.runtimePluginIds.some((id) => id !== approved))
         ) {
           throw new Error(
             `Uninstall would remove plugins outside the approved target "${approved}". Review the package with openclaw plugins uninstall ${approved} --dry-run.`,

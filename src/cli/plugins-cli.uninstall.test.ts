@@ -289,6 +289,17 @@ it("does not treat an approved id as another plugin's display name", async () =>
   await expectFilesKept();
 });
 
+it("rejects approved uninstall when only the install record identifies another child", async () => {
+  const { installRecords } = configureAlphaInstall();
+  cli.setInstalledPluginIndexInstallRecords({
+    alpha: { ...installRecords.alpha, contextEngineIdsByPlugin: { sibling: ["engine"] } },
+  });
+  setPluginSnapshot();
+  await expect(approvedUninstall("alpha")).rejects.toThrow("outside the approved target");
+  expectNoCalls(cli.promptYesNoMock, cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
+  await expectFilesKept();
+});
+
 it.each(["alpha", "sibling"])(
   "does not expand system-agent approval for %s to a package",
   async (id) => {
