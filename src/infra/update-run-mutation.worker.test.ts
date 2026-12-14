@@ -329,6 +329,7 @@ it.each(["selected", "unrelated", "replaced", "cancelled"] as const)(
     };
     try {
       const holder = await startHolder();
+      const polled = createDeferred();
       const service = gatewayService.resolveGatewayService();
       vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
         ...service,
@@ -343,9 +344,27 @@ it.each(["selected", "unrelated", "replaced", "cancelled"] as const)(
             controller.abort(cancellation);
             return { status: "running", pid: holder.pid };
           }
-          await release(holder);
-          if (ownership === "replaced") {
-            await startHolder();
+          if (ownership === "selected") {
+            const owners = await import("./gateway-state-owner.js");
+            const assertAccess = owners.assertStateDatabaseAccessAllowed;
+            vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockImplementation((...args) => {
+              try {
+                assertAccess(...args);
+              } catch (error) {
+                if (
+                  error instanceof StateDatabaseOfflineMaintenanceError &&
+                  error.holderPid === holder.pid
+                ) {
+                  polled.resolve();
+                }
+                throw error;
+              }
+            });
+          } else {
+            await release(holder);
+            if (ownership === "replaced") {
+              await startHolder();
+            }
           }
           return { status: "running", pid: holder.pid };
         },
@@ -355,8 +374,14 @@ it.each(["selected", "unrelated", "replaced", "cancelled"] as const)(
         { step: "prepare:install", status: "in_progress" },
         options,
       );
+      const settled = vi.fn();
+      void recorded.then(settled, settled);
       if (ownership === "selected") {
+        await Promise.race([polled.promise, recorded]);
+        expect(settled).not.toHaveBeenCalled();
+        await release(holder);
         await recorded;
+        await closeOpenClawStateDatabaseAsync();
       } else if (ownership === "cancelled") {
         await expect(recorded).rejects.toBe(cancellation);
         expect(() =>

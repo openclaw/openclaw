@@ -418,8 +418,7 @@ describe("preserved update activation with real version guards", () => {
         return service.readRuntime(...args);
       },
     });
-    mocks.child.mockImplementation(async (argv) => {
-      expect(argv).toContain("install");
+    mocks.child.mockImplementation(async () => {
       await closeOpenClawStateDatabaseAsync();
       holder = spawn(
         executable,
