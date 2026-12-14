@@ -343,10 +343,11 @@ export function pruneExpiredCacheTtlToolResults(params: {
     }
     (next ??= messages.slice())[index] = replacement;
   };
-  if (!params.pruneNewRounds || !params.lastCacheTouchAt || settings.ttlMs <= 0) {
+  if (!params.pruneNewRounds || settings.ttlMs <= 0) {
     return unchanged;
   }
-  const cacheIsWarm = params.now - params.lastCacheTouchAt < settings.ttlMs;
+  const cacheIsWarm =
+    params.lastCacheTouchAt !== undefined && params.now - params.lastCacheTouchAt < settings.ttlMs;
   if (cacheIsWarm) {
     if (
       !settings.hardClear ||

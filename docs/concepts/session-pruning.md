@@ -67,16 +67,16 @@ justify the new cache write. When clearing occurs, OpenClaw logs this info line:
 ### Client-side pruning
 
 Amazon Bedrock, Google, Microsoft Foundry, OAuth, proxies, Vertex, and other
-cache-TTL-eligible routes keep client-side pruning. New pruning rounds are gated
-on both a time check and a context-size check:
+cache-TTL-eligible routes keep client-side pruning. New pruning rounds open on
+context size, whether or not the cache TTL has elapsed:
 
-1. Wait for the cache TTL to expire. When you turn on `cache-ttl` mode and set no `ttl`, the TTL is 5 minutes. The bundled Anthropic plugin seeds `1h` instead, see [Smart defaults](#smart-defaults). Each successful model request refreshes the in-memory clock to its request start time, including tool-loop requests before turn settlement. Failed requests do not refresh it. Before the TTL elapses, no new pruning occurs. Existing projections still replay unchanged.
-2. Once the TTL has elapsed, estimate total context size against the model's context window. Below roughly 30% usage, pruning is skipped and the TTL clock keeps running.
+1. Pruning stays enabled while `ttl` is a positive duration. When you turn on `cache-ttl` mode and set no `ttl`, the TTL is 5 minutes. The bundled Anthropic plugin seeds `1h` instead, see [Smart defaults](#smart-defaults). A long tool loop refreshes the cache clock on every request, so elapsed time never gates a new round. Existing projections still replay unchanged.
+2. Estimate total context size against the model's context window. Below roughly 30% usage, pruning is skipped.
 3. **Soft-trim** oversized tool results: results over 4,000 characters keep their first and last 1,500 characters with `...` in between.
 4. If context usage is still at or above roughly 50% and at least 50,000 characters of prunable tool content remain, **hard-clear** those results. A hard clear replaces the content of each result with a placeholder. The default placeholder is `[Old tool result content cleared]`, and `agents.defaults.contextPruning.hardClear.placeholder` changes it. Set `hardClear.enabled: false` to skip this step.
-5. Record each changed result as a session projection and reset the pruning TTL clock. Follow-up requests reuse the same projected bytes, including tool-loop continuations and later turns.
+5. Record each changed result as a session projection. Follow-up requests reuse the same projected bytes, including tool-loop continuations and later turns.
 
-The TTL gates new pruning rounds, not replay of previous projections. Projections
+Replay of previous projections does not depend on the TTL. Projections
 survive Gateway restarts and idle-session unloading through the transcript
 marker. The last active attempt releases its prompt projections after cleanup;
 the next attempt restores them from the active transcript. Ordinary tool-result trims and the already-sent boundary
