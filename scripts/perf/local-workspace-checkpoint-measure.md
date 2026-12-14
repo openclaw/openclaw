@@ -34,6 +34,39 @@ empty pause arrays do not establish native guest freeze latency. Its 10,001
 session rows exercise selected-session resolution; unrelated transcript bytes
 are not queried by this owner and need not be reseeded for this comparison.
 
+Serial preparation defaults to direct spawning (`spawnBroker: "direct"`). Add
+`--spawn-broker` to use the Gateway launcher on supported Linux hosts. The report
+distinguishes `active` (the broker was ready, not a guarantee every child used it)
+from `policy-unavailable` (direct fallback, including lean hosts). A startup
+failure writes `startup-failed` and the reason instead of timings and exits nonzero.
+Broker startup and shutdown are outside the timed turns. Process CPU excludes
+the broker process and its children. Do not interpret a shift in main-thread CPU
+as a change in total system work.
+
+For a paired comparison, seed once per filesystem and use a fresh output path:
+
+```sh
+set -eu
+mkdir -p .local
+measure() {
+  node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-checkpoint-measure.ts \
+    --mode preparation --serial-turns --files 1000 --file-bytes 17742 \
+    --requests 10 --burst 1 --output "$dir" "$@"
+}
+dir=.local/workspace-launcher
+measure --report seed.json
+for i in 1 2 3 4 5; do
+  measure --reuse-fixture --report "direct-$i.json"
+  measure --reuse-fixture --spawn-broker --report "broker-$i.json"
+done
+```
+
+Check launcher state, fixture fingerprint and turn order before comparing the
+ten unchanged turns. Keep `first-reuse` separate. For a diagnostic run, add
+`--instrument cpu` with a distinct report name. This saves main-thread and
+existing Git worker CPU profiles separately without heap sampling. Worker
+filenames include `.git-worker-<threadId>`; do not pool them with main profiles.
+
 Run allocation separately with `--instrument allocation`. Each serial turn
 samples main-isolate allocation and a CPU profile only around the real owner call,
 before correctness reads or fixture reset. Start the CPU profiler before the heap

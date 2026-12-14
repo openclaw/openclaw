@@ -37,6 +37,7 @@ const { values } = parseArgs({
     "fixture-source": { type: "string" },
     "filesystem-worker": { type: "string" },
     "serial-turns": { type: "boolean", default: false },
+    "spawn-broker": { type: "boolean", default: false },
     "fingerprint-import": { type: "boolean", default: false },
     "source-authority": { type: "boolean", default: false },
     "owner-switch": { type: "boolean", default: false },
@@ -389,6 +390,11 @@ const dockerHost = fileReads
 const serialTurns = values["serial-turns"];
 const fingerprintImport = values["fingerprint-import"];
 assert(!serialTurns || (values.mode === "preparation" && Number(values.burst) === 1));
+assert(
+  !values["spawn-broker"] ||
+    (serialTurns && !values["crash-builder"] && !values["recover-builder"]),
+  "--spawn-broker requires serial preparation without intentional process exits",
+);
 assert(!values["fixture-source"] || serialTurns);
 assert(!values["owner-switch"] || serialTurns);
 assert(!values["fresh-only"] || serialTurns);
@@ -493,7 +499,8 @@ for (const value of [requests, burst, files, port, worktrees]) {
   assert(Number.isSafeInteger(value) && value > 0);
 }
 assert(port >= 40000 && port <= 65535);
-assert(["timing", "allocation", "retention"].includes(values.instrument!));
+const cpuOnly = values.instrument === "cpu";
+assert(cpuOnly ? serialTurns : ["timing", "allocation", "retention"].includes(values.instrument!));
 assert(
   !values["reconcile-profile"] ||
     (reconcile &&
@@ -582,7 +589,7 @@ const startSerialWorkerProfiles = async (allWorkers = false) => {
   const selected = [...existing].filter(
     (worker) => allWorkers || identities.get(worker.threadId) === "git-operation.worker.js",
   );
-  assert(selected.length <= 16, "Allocation proof supports at most 16 existing Git workers");
+  assert(selected.length <= 16, "Profiling supports at most 16 existing workers");
   const captures: {
     worker: Worker;
     threadId: number;
@@ -593,23 +600,25 @@ const startSerialWorkerProfiles = async (allWorkers = false) => {
   const keepAlive = setInterval(() => {}, 1_000);
   try {
     for (const worker of selected) {
-      const capture = {
+      const capture: (typeof captures)[number] = {
         worker,
         threadId: worker.threadId,
         cpu: await worker.startCpuProfile(),
       };
       captures.push(capture);
-      captures.at(-1)!.heap = await worker.startHeapProfile(
-        allWorkers
-          ? {
-              sampleInterval: 32_768,
-              stackDepth: 32,
-              includeObjectsCollectedByMajorGC: true,
-              includeObjectsCollectedByMinorGC: true,
-            }
-          : undefined,
-      );
-      captures.at(-1)!.cpuBefore = await worker.cpuUsage().catch(() => undefined);
+      if (!cpuOnly) {
+        capture.heap = await worker.startHeapProfile(
+          allWorkers
+            ? {
+                sampleInterval: 32_768,
+                stackDepth: 32,
+                includeObjectsCollectedByMajorGC: true,
+                includeObjectsCollectedByMinorGC: true,
+              }
+            : undefined,
+        );
+      }
+      capture.cpuBefore = await worker.cpuUsage().catch(() => undefined);
     }
   } catch (error) {
     for (const capture of captures) {
@@ -631,7 +640,7 @@ const startSerialWorkerProfiles = async (allWorkers = false) => {
           return undefined;
         };
         const cpuAfter = await capture.worker.cpuUsage().catch(() => undefined);
-        const heap = await capture.heap!.stop().catch(failed);
+        const heap = await capture.heap?.stop().catch(failed);
         const cpu = await capture.cpu.stop().catch(failed);
         const exited = !workers.has(capture.worker);
         const prefix = `${values.report}.${phase}.${allWorkers ? "worker" : "git-worker"}-${capture.threadId}`;
@@ -687,9 +696,11 @@ const startSerialWorkerProfiles = async (allWorkers = false) => {
         newWorkerThreadIds: [...workers]
           .filter((worker) => !existing.has(worker))
           .map((worker) => worker.threadId),
-        accounting: allWorkers
-          ? "All existing workers, 32 KiB sampling, depth 32, includes minor/major collected objects. Diagnostic pass only. New/exited workers and child processes are unmeasured."
-          : "Existing Git workers only, at most 16, using native profiler defaults. Qualified Node 24 uses 512 KiB heap sampling, depth 16 and no sampling flags: GC-sensitive live allocations only, not total allocation or native memory. CPU starts before heap sampling; heap stops before CPU. Profiles include owner and boundary/setup idle work, exclude correctness/reset. Worker CPU counters span the profiled window; CPU profile duration is elapsed coverage, not consumed CPU. New/exited workers and child processes are unmeasured; failed/exited samples are null. Process CPU remains the separately measured owner counter.",
+        accounting: cpuOnly
+          ? "CPU only for existing Git workers. New/exited workers and child processes are unmeasured. Profile duration is elapsed coverage, not CPU consumption."
+          : allWorkers
+            ? "All existing workers, 32 KiB sampling, depth 32, includes minor/major collected objects. Diagnostic pass only. New/exited workers and child processes are unmeasured."
+            : "Existing Git workers only, at most 16, using native profiler defaults. Qualified Node 24 uses 512 KiB heap sampling, depth 16 and no sampling flags: GC-sensitive live allocations only, not total allocation or native memory. CPU starts before heap sampling; heap stops before CPU. Profiles include owner and boundary/setup idle work, exclude correctness/reset. Worker CPU counters span the profiled window; CPU profile duration is elapsed coverage, not consumed CPU. New/exited workers and child processes are unmeasured; failed/exited samples are null. Process CPU remains the separately measured owner counter.",
       };
     } finally {
       clearInterval(stopKeepAlive);
@@ -2260,6 +2271,41 @@ measurement: try {
         return { elapsedMs, spans };
       };
     }
+    const { startGatewaySpawnBroker, runWithSpawnBroker } =
+      await import("../../src/process/spawn-broker/context.js");
+    const { supportsSpawnBrokerCommandTransport } =
+      await import("../../src/process/spawn-broker/pipe.js");
+    const { predictGatewayResourceProfile } =
+      await import("../../src/infra/gateway-resource-profile.js");
+    const broker =
+      values["spawn-broker"] &&
+      process.platform === "linux" &&
+      supportsSpawnBrokerCommandTransport()
+        ? await startGatewaySpawnBroker({
+            profile: predictGatewayResourceProfile(config.gateway?.resources?.profile),
+            onReady() {},
+            onStartupFailure(message) {
+              fs.writeFileSync(
+                path.join(output, values.report),
+                JSON.stringify({
+                  mode: "serial-preparation",
+                  spawnBroker: "startup-failed",
+                  message,
+                }),
+              );
+              throw new Error(message);
+            },
+          })
+        : undefined;
+    await using brokerLifetime = new AsyncDisposableStack();
+    if (broker) {
+      brokerLifetime.defer(() => broker.close());
+    }
+    const spawnBroker = broker
+      ? "active"
+      : values["spawn-broker"]
+        ? "policy-unavailable"
+        : "direct";
     const measureTurn = async (phase: string, prepare = prepareWorkspace) => {
       acquisitions = scans = probes = 0;
       manifestReads.length = 0;
@@ -2277,17 +2323,19 @@ measurement: try {
         gitOperations[operation] = (gitOperations[operation] ?? 0) + 1;
       };
       gitDiagnostics.subscribe(observeGitOperation);
-      const stopWorkerProfiles =
-        values.instrument === "allocation" ? await startSerialWorkerProfiles() : undefined;
-      const inspector = values.instrument === "allocation" ? new Session() : undefined;
+      const profileCpu = cpuOnly || values.instrument === "allocation";
+      const stopWorkerProfiles = profileCpu ? await startSerialWorkerProfiles() : undefined;
+      const inspector = profileCpu ? new Session() : undefined;
       inspector?.connect();
       await inspector?.post("Profiler.enable");
       await inspector?.post("Profiler.start");
-      await inspector?.post("HeapProfiler.startSampling", {
-        samplingInterval: 32_768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      if (!cpuOnly) {
+        await inspector?.post("HeapProfiler.startSampling", {
+          samplingInterval: 32_768,
+          includeObjectsCollectedByMajorGC: true,
+          includeObjectsCollectedByMinorGC: true,
+        });
+      }
       const physicalBefore = snapshotSqliteReaderMetrics();
       const spans: Record<string, { count: number; totalMs: number }> = {};
       const loop = monitorEventLoopDelay({ resolution: 1 });
@@ -2323,7 +2371,7 @@ measurement: try {
             span.totalMs += durationMs ?? performance.now() - begin;
           };
         },
-        () => withWorktreePreparationTiming("sandbox", prepare),
+        () => runWithSpawnBroker(broker, () => withWorktreePreparationTiming("sandbox", prepare)),
       ).catch(async (error: unknown) => {
         gitDiagnostics.unsubscribe(observeGitOperation);
         inspector?.disconnect();
@@ -2342,7 +2390,9 @@ measurement: try {
       const cpu = process.threadCpuUsage(cpuBefore),
         total = process.cpuUsage(totalBefore);
       const allocatedBytes = getHeapStatistics().total_allocated_bytes - allocationBefore;
-      const heapProfile = await inspector?.post("HeapProfiler.stopSampling");
+      loop.disable();
+      gitDiagnostics.unsubscribe(observeGitOperation);
+      const heapProfile = cpuOnly ? undefined : await inspector?.post("HeapProfiler.stopSampling");
       const cpuProfile = await inspector?.post("Profiler.stop");
       inspector?.disconnect();
       const workerProfiles = stopWorkerProfiles ? await stopWorkerProfiles(phase) : undefined;
@@ -2360,8 +2410,6 @@ measurement: try {
       }
       const sampledAllocation = (node: HeapProfiler.SamplingHeapProfileNode): number =>
         node.selfSize + node.children.reduce((sum, child) => sum + sampledAllocation(child), 0);
-      loop.disable();
-      gitDiagnostics.unsubscribe(observeGitOperation);
       const readMetrics = snapshotSqliteReaderMetrics().map((metric) => {
         const previous = physicalBefore.find((entry) => entry.operation === metric.operation);
         return {
@@ -2570,7 +2618,7 @@ measurement: try {
       fs.writeFileSync(path.join(output, "restart-projection.txt"), workspace!);
       fs.writeFileSync(
         path.join(output, "restart-preparation.json"),
-        JSON.stringify({ processInstance, turns }),
+        JSON.stringify({ processInstance, spawnBroker, instrument: values.instrument, turns }),
       );
       break measurement;
     }
@@ -2803,6 +2851,9 @@ measurement: try {
     }
     const result = {
       mode: "serial-preparation",
+      spawnBroker,
+      cpuAccounting:
+        "Process CPU includes Node workers but excludes the separate broker and child processes. Main CPU covers only the calling thread.",
       fingerprintImport,
       harnessSha256,
       instrument: values.instrument,
