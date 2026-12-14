@@ -112,42 +112,59 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("binds a conversation when its rendered Allow once button is clicked", async () => {
-  setActivePluginRegistry(createEmptyPluginRegistry());
-  bindingManager = createFeishuThreadBindingManager({ cfg: {}, accountId: "mock-account" });
-  const conversation = {
-    channel: "feishu",
-    accountId: "mock-account",
-    conversationId: "chat1",
-  };
-  const helpers = createInteractiveConversationBindingHelpers({
-    registration: { pluginId: "fixture-plugin", pluginRoot: tempDirs.make("feishu-plugin-") },
-    senderId: "u123",
-    conversation,
-  });
-  const requested = await helpers.requestConversationBinding({ summary: "Fixture binding" });
-  if (requested.status !== "pending") {
-    throw new Error("Expected a pending plugin binding approval");
-  }
-  const presentation = resolveFeishuRichReply(requested.reply).presentation;
-  if (!presentation) {
-    throw new Error("Expected a rendered approval card");
-  }
-  const card = buildFeishuPresentationCard({ presentation });
-  const allowOnce = card.body.elements[0];
-  expect(allowOnce).toMatchObject({ tag: "button", text: { content: "Allow once" } });
-  const value = (allowOnce?.behaviors as Array<{ value: Record<string, unknown> }> | undefined)?.[0]
-    ?.value;
-  await dispatch(cardEvent(value));
+it.each(["Allow once", "Always allow", "Deny", "different user"])(
+  "handles the rendered binding approval: %s",
+  async (action) => {
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    bindingManager = createFeishuThreadBindingManager({ cfg: {}, accountId: "mock-account" });
+    const conversation = {
+      channel: "feishu",
+      accountId: "mock-account",
+      conversationId: "chat1",
+    };
+    const helpers = createInteractiveConversationBindingHelpers({
+      registration: { pluginId: "fixture-plugin", pluginRoot: tempDirs.make("feishu-plugin-") },
+      senderId: "u123",
+      conversation,
+    });
+    const requested = await helpers.requestConversationBinding({ summary: "Fixture binding" });
+    if (requested.status !== "pending") {
+      throw new Error("Expected a pending plugin binding approval");
+    }
+    const presentation = resolveFeishuRichReply(requested.reply).presentation;
+    if (!presentation) {
+      throw new Error("Expected a rendered approval card");
+    }
+    const card = buildFeishuPresentationCard({ presentation });
+    const label = action === "different user" ? "Allow once" : action;
+    const button = card.body.elements[action === "Always allow" ? 1 : action === "Deny" ? 2 : 0];
+    expect(button).toMatchObject({ tag: "button", text: { content: label } });
+    const value = (button?.behaviors as Array<{ value: Record<string, unknown> }> | undefined)?.[0]
+      ?.value;
+    await dispatch(
+      cardEvent(value, action === "different user" ? { operator: { open_id: "u999" } } : {}),
+    );
 
-  expect(
-    (await getSessionBindingService().resolveByConversationAsync(conversation))?.targetSessionKey,
-  ).toMatch(/^plugin-binding:fixture-plugin:/);
-  expect(sendMessage.mock.calls[0]?.[0]).toMatchObject({
-    text: "Allowed fixture-plugin to bind this conversation once. Fixture binding",
-  });
-  expect(handleFeishuMessage).not.toHaveBeenCalled();
-});
+    const binding = await getSessionBindingService().resolveByConversationAsync(conversation);
+    if (action === "Deny" || action === "different user") {
+      expect(binding).toBeNull();
+      expectNotice(expect.stringContaining(action === "Deny" ? "Denied" : "expired"));
+    } else {
+      expect(binding?.targetSessionKey).toMatch(/^plugin-binding:fixture-plugin:/);
+      expectNotice(
+        action === "Allow once"
+          ? "Allowed fixture-plugin to bind this conversation once. Fixture binding"
+          : "Allowed fixture-plugin to bind this conversation. Fixture binding",
+      );
+    }
+    expect(handleFeishuMessage).not.toHaveBeenCalled();
+    if (action === "different user") {
+      await dispatch(cardEvent(value, { token: "requester-click" }));
+      expect((await helpers.getCurrentConversationBinding())?.pluginId).toBe("fixture-plugin");
+      expect(handleFeishuMessage).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it.each(["cancel", "approval", "invalid"])(
   "does not repeat a completed %s effect after restarting",
