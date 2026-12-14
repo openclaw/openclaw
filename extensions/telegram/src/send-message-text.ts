@@ -1,4 +1,7 @@
-import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  isChannelPartialDeliveryError,
+  type ChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import type { MarkdownTableMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
@@ -32,6 +35,7 @@ export type TelegramDeliveryReporter = (
 ) => Promise<TelegramSendResult>;
 
 type SendTextOptions = {
+  mediaProgress?: ChannelPartialDeliveryError["deliveryResult"]["mediaProgress"];
   replyToAlreadyUsed?: boolean;
   beforeFirstAccepted?: () => Promise<void>;
 };
@@ -233,7 +237,20 @@ export function createTelegramTextSender(config: {
         tracking,
         drainFallback: true,
         observe: record,
-        preparePage: (index) => ({
+        preparePage: (index, acceptedPages) => ({
+          delivered: () => {
+            const progress = options.mediaProgress;
+            if (
+              progress &&
+              acceptedPages < index &&
+              progress.captionGapStart === undefined &&
+              pages.map((page) => page.plainText).join("") === rawText
+            ) {
+              progress.captionGapStart = pages
+                .slice(0, acceptedPages)
+                .reduce((length, page) => length + page.plainText.length, 0);
+            }
+          },
           requestParams: (fallback) => {
             const count = Math.max(pages.length, fallback?.count ?? pages.length);
             const includeReply = !alreadyUsed && (!singleUseReplyTo || count === 1);

@@ -494,6 +494,7 @@ describe("prepared reply routing", () => {
   );
 
   it.each<[string, string, string[], number[], string | undefined, string?]>([
+    ["mixed gap", "ABC", ["file", "A", "C"], [2], "BC", "AC"],
     ["embedded", "ABC", ["A", "B", "C"], [2], "C"],
     ["separate", "ABC", ["file", "AB", "C"], [2], "C"],
     ["partial", "A B C", ["A", "B"], [1], "B C", "A B "],
@@ -536,7 +537,11 @@ describe("prepared reply routing", () => {
             visibleReplySent: true,
             receipt,
             content: accepted ?? text,
-            mediaProgress: { accepted: 1, attempted: accepted ? 1 : 2 },
+            mediaProgress: {
+              accepted: 1,
+              attempted: accepted ? 1 : 2,
+              ...(mode === "mixed gap" ? { captionGapStart: 1 } : {}),
+            },
           });
         },
       });
@@ -544,6 +549,14 @@ describe("prepared reply routing", () => {
       expect(delivered).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           mediaRoutes: [misplaced.includes(0) ? undefined : room, undefined],
+          ...(mode === "missing words"
+            ? {
+                captionRanges: [
+                  [0, 5],
+                  [11, 15],
+                ],
+              }
+            : {}),
           ...(remainder
             ? { status: "pending", captionRemainder: remainder }
             : { route: mode.startsWith("rendered") ? undefined : room }),
@@ -552,42 +565,70 @@ describe("prepared reply routing", () => {
     },
   );
 
-  it.each(["refused", "leading space", "elsewhere", "declined", "middle"])(
-    "resumes fallback text (%s)",
-    async (mode) => {
-      const middle = mode === "middle";
-      const chunks = middle
-        ? ["alpha", "beta", "gamma"]
-        : mode === "leading space"
-          ? ["alpha", " beta", " gamma"]
-          : ["alpha", "beta"];
-      const text = chunks.join(mode === "leading space" ? "" : " ");
-      const sent: string[] = [];
-      fixtures.register({
-        deliveryMode: "direct",
-        textChunkLimit: 6,
-        chunker: () => chunks,
-        sendText: async ({ text: page }) => {
-          sent.push(page);
-          if (page === (middle ? chunks[1] : chunks.at(-1))) {
-            if (middle || mode === "declined") {
-              return { channel: "matrix", messageId: "", outcome: "not_sent" };
-            }
-            throw refused();
+  it.each([
+    "refused",
+    "leading space",
+    "elsewhere",
+    "declined",
+    "middle",
+    "mixed",
+    "gap",
+    "split success",
+  ])("resumes fallback text (%s)", async (mode) => {
+    const middle = mode === "middle" || mode === "mixed";
+    const chunks =
+      mode === "gap"
+        ? ["alpha", " beta ", "gamma"]
+        : middle
+          ? ["alpha", "beta", "gamma"]
+          : mode === "leading space"
+            ? ["alpha", " beta", " gamma"]
+            : ["alpha", "beta"];
+    const text = chunks.join(mode === "leading space" || mode === "gap" ? "" : " ");
+    const sent: string[] = [];
+    fixtures.register({
+      deliveryMode: "direct",
+      textChunkLimit: 6,
+      chunker: () => chunks,
+      sendText: async ({ text: page }) => {
+        sent.push(page);
+        if (
+          mode !== "split success" &&
+          (mode === "gap" ? page !== chunks[1] : page === (middle ? chunks[1] : chunks.at(-1)))
+        ) {
+          if (middle || mode === "declined" || mode === "gap") {
+            return { channel: "matrix", messageId: "", outcome: "not_sent" };
           }
-          return message(String(sent.length), mode === "elsewhere" ? otherRoom : room.to);
-        },
-      });
-      const { delivery } = await routeFiles(text, ["https://example.invalid/report.pdf"]);
-      expect(sent).toEqual(chunks);
-      expect(delivery).toMatchObject({
-        status: "pending",
-        route: room,
-        mediaRoutes: [],
-        captionRemainder: mode === "elsewhere" ? text : middle ? "beta" : chunks.at(-1)?.trim(),
-      });
-    },
-  );
+          throw refused();
+        }
+        return message(
+          String(sent.length),
+          mode === "elsewhere" ||
+            (mode === "split success" && page === "beta") ||
+            (mode === "mixed" && page === "gamma")
+            ? otherRoom
+            : room.to,
+        );
+      },
+    });
+    const { delivery } = await routeFiles(text, ["https://example.invalid/report.pdf"]);
+    expect(sent).toEqual(chunks);
+    expect(delivery).toMatchObject({
+      status: "pending",
+      route: room,
+      mediaRoutes: [],
+      captionRemainder:
+        mode === "gap"
+          ? "alpha gamma"
+          : mode === "mixed"
+            ? "beta gamma"
+            : mode === "elsewhere"
+              ? text
+              : middle
+                ? "beta"
+                : chunks.at(-1)?.trim(),
+    });
+  });
 
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({

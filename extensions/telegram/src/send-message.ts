@@ -398,6 +398,7 @@ export async function sendMessageTelegram(
           let textResult: TelegramSendResult;
           try {
             textResult = await sendChunkedText(text, "voice fallback text send", {
+              mediaProgress,
               replyToAlreadyUsed: singleUseReplyTo && captionStart > 0,
             });
           } catch (captionError) {
@@ -483,6 +484,7 @@ export async function sendMessageTelegram(
         let textResult: TelegramSendResult;
         try {
           textResult = await sendChunkedText(followUpText, "text follow-up send", {
+            mediaProgress,
             replyToAlreadyUsed: singleUseReplyTo,
             beforeFirstAccepted: () => recordMediaPromptContext(false),
           });
