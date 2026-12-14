@@ -55,16 +55,16 @@ it.each(["local", "history first", "unknown target", "idle"])(
       },
     });
     await handleSendChat(host);
-    if (mode === "idle") {
-      reconcileChatInputCustody(host, { items: [input], total: 1 });
-      expect(host.chatMessages).toEqual([]);
-      return;
-    }
     const reopened = makeChatHost({ client: host.client, chatSubmissions: host.chatSubmissions });
     reduceChatSessionProjection(reopened, {
       type: "snapshotLoaded",
       messages: host.chatMessages,
     });
+    if (mode === "idle") {
+      reconcileChatInputCustody(reopened, { items: [input], total: 1 });
+      expect(reopened.chatMessages).toEqual([]);
+      return;
+    }
     if (mode === "local") {
       const original = {
         role: "user",

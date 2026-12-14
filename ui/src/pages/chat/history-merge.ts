@@ -130,7 +130,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
         retireInitialChatSubmission(handoff);
       }
     },
-    ownsPendingSteer: (identity: SessionMessageIdentity | null) => {
+    ownsPendingSubmission: (identity: SessionMessageIdentity | null) => {
       const runId = identity?.idempotencyKey?.replace(/:user$/u, "");
       const entry = runId ? deliveredInScope(runId) : undefined;
       return Boolean(
@@ -138,8 +138,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
         !identity.isImported &&
         identity.id === null &&
         identity.sequence === null &&
-        entry?.pending &&
-        awaitsSteerTranscript(entry.message),
+        entry?.pending,
       );
     },
     receive: (message: unknown, identity: SessionMessageIdentity | null, persisted = false) => {
@@ -174,7 +173,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   };
 }
 
-function admitRetainedSteerProjection(
+function admitRetainedSubmissionProjection(
   owner: ChatSessionProjectionOwner,
   projection: SessionProjectionState,
 ): SessionProjectionState {
@@ -182,7 +181,7 @@ function admitRetainedSteerProjection(
   let next = projection;
   for (const entry of projection.entries) {
     const runId = entry.identity?.sendId ?? entry.identity?.runId;
-    if (!entry.pending && runId && submissions?.ownsPendingSteer(entry.identity)) {
+    if (!entry.pending && runId && submissions?.ownsPendingSubmission(entry.identity)) {
       next = reduceSessionProjection(next, {
         type: "sendPending",
         runId,
@@ -241,7 +240,7 @@ export function getChatSessionProjection(
     return createSessionProjection(scope);
   }
   if (!current) {
-    const projection = admitRetainedSteerProjection(
+    const projection = admitRetainedSubmissionProjection(
       owner,
       createSessionProjection(scope, owner.chatMessages),
     );
@@ -689,7 +688,7 @@ export function reduceChatSessionProjection(
   }
   projection = reduceSessionProjection(projection, { ...preparedEvent, scope });
   if (event.type === "snapshotLoaded") {
-    projection = admitRetainedSteerProjection(owner, projection);
+    projection = admitRetainedSubmissionProjection(owner, projection);
   }
   if (event.type === "sessionReset" && projection !== current) {
     submissions?.accept(
