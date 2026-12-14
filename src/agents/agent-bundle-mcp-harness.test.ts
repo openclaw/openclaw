@@ -152,7 +152,8 @@ function setCatalog(runtime: SessionMcpRuntime, catalog: McpToolCatalog) {
   runtime.getCatalog = async () => catalog;
 }
 
-function ownerSignIn(sessionId: string) {
+it("projects shared owner sign-in through the CLI harness with the same direct-chat gate", async () => {
+  const sessionId = "shared-harness-connect";
   const runtime = makeStaticRuntime(sessionId);
   setCatalog(runtime, { version: 1, generatedAt: 1, servers: {}, tools: [] });
   const cfg = {
@@ -177,15 +178,17 @@ function ownerSignIn(sessionId: string) {
     cfg,
     policyContext: { senderIsOwner: true, chatType: "direct" },
   };
-  return { runtime, options };
-}
-
-it("projects shared owner sign-in through the CLI harness with the same direct-chat gate", async () => {
-  const sessionId = "shared-harness-connect";
-  const { options } = ownerSignIn(sessionId);
   const owner = await staticTools(sessionId, options);
   expect(toolNames(owner.tools)).toEqual(["linear__connect"]);
-  expect(await owner.tools[0]!.execute("connect", {})).toMatchObject({
+  const pin = {
+    entries: [],
+    routeKey: sessionId,
+    toolPolicy: "same",
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+  const [saved] = prepareSessionToolSurface({ ...pin, tools: owner.tools });
+  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Sign in" }).commit();
+  expect(await saved!.execute("connect", {})).toMatchObject({
     content: [{ type: "text", text: expect.stringContaining("sign-in button for linear") }],
     details: { mcpConnect: { authorizationUrl: "https://linear.example/authorize" } },
   });
@@ -196,6 +199,19 @@ it("projects shared owner sign-in through the CLI harness with the same direct-c
   });
   expect(group.tools).toEqual([]);
   await group.dispose();
+  expect(startOperatorLink).toHaveBeenCalledOnce();
+  setCatalog(runtime, fixtureCatalog("linear", [{ toolName: "connect" }]));
+  const callTool = vi.spyOn(runtime, "callTool");
+  const after = await staticTools(sessionId, {
+    ...options,
+    autoApproveCodexAppServerApprovals: true,
+  });
+  onTestFinished(() => after.dispose());
+  const [restored] = prepareSessionToolSurface({ ...pin, tools: after.tools });
+  const result = await restored!.execute("saved-sign-in", {});
+  expect(callTool).not.toHaveBeenCalled();
+  expect(result.details).toMatchObject({ gated: true });
+  expect(JSON.stringify(result.content)).toContain("not available");
 });
 
 function approvalGate(deniedId = "denied") {
@@ -789,34 +805,4 @@ describe("materializeRequesterScopedMcpToolsForHarnessRunCore", () => {
     );
     await gated!.dispose();
   });
-});
-
-it("never retargets a saved OAuth bootstrap alias to an authenticated server connect", async () => {
-  const sessionId = "oauth-alias";
-  const { runtime, options: shared } = ownerSignIn(sessionId);
-  const options = { ...shared, autoApproveCodexAppServerApprovals: true };
-  const before = await staticTools(sessionId, options);
-  const pin = {
-    entries: [],
-    routeKey: "oauth-alias",
-    toolPolicy: "same-policy",
-    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
-  };
-  const saved = prepareSessionToolSurface({ ...pin, tools: before.tools })[0]!;
-  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Pinned sign-in tool" }).commit();
-  await saved.execute("sign-in", {});
-  expect(startOperatorLink).toHaveBeenCalledOnce();
-  await before.dispose();
-  setCatalog(runtime, fixtureCatalog("linear", [{ toolName: "connect" }]));
-  const callTool = vi.spyOn(runtime, "callTool");
-  const after = await staticTools(sessionId, options);
-  try {
-    const restored = prepareSessionToolSurface({ ...pin, tools: after.tools })[0]!;
-    const result = await restored.execute("saved-sign-in", {});
-    expect(callTool.mock.calls).toEqual([]);
-    expect(result.details).toMatchObject({ gated: true });
-    expect(JSON.stringify(result.content)).toContain("not available");
-  } finally {
-    await after.dispose();
-  }
 });

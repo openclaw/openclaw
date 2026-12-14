@@ -235,14 +235,8 @@ it("lets a fork that runs before the first post-upgrade turn add message once", 
   expect(names).toEqual([...oldPin.tools.map((tool) => tool.name), "message"]);
 });
 
-it("keeps the current executor when a fork receives an ordinary tool as a definition", () => {
-  const saved = createStubTool("read");
-  const current = createStubTool("read");
-  const [listed] = listSessionForkTools({ prefix: "system", tools: [saved] }, [current]);
-  expect(listed?.execute).toBe(current.execute);
-});
-
-it("binds a fork's saved MCP alias to the current schema of the original operation", () => {
+it("binds fork names to current executors and the original MCP operation’s live schema", () => {
+  const read = createStubTool("read");
   const lookalike = createMcpStubTool("weather", "weather-probe");
   const alias = lookalike.name;
   const source = createMcpStubTool("weather", "weather.probe");
@@ -253,9 +247,13 @@ it("binds a fork's saved MCP alias to the current schema of the original operati
     type: "object",
     properties: { city: { type: "string" } },
   };
-  const pin = { prefix: "System", tools: [describeSessionToolDefinition(source)] };
-  const listed = listSessionForkTools(pin, [lookalike, current]);
-  expect(listed.map((tool) => tool.name)).toEqual([alias]);
+  const pin = {
+    prefix: "System",
+    tools: [describeSessionToolDefinition(source), createStubTool("read")],
+  };
+  const listed = listSessionForkTools(pin, [lookalike, current, read]);
+  expect(listed.map((tool) => tool.name)).toEqual([alias, "read"]);
+  expect(listed[1]?.execute).toBe(read.execute);
   expect(listed[0]?.execute).toBe(current.execute);
   expect(listed[0]?.parameters).toBe(current.parameters);
   expect(isAgentToolExecutionAvailable(listSessionForkTools(pin, [lookalike])[0]!)).toBe(false);

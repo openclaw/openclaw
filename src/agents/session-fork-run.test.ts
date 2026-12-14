@@ -145,13 +145,12 @@ describe("settled fork cache identity and fastMode propagation", () => {
     vi.restoreAllMocks();
   });
 
-  async function runSettledForkFixture(params: {
+  async function runSettledPrewarmFixture(params: {
     label: string;
     fastMode?: boolean;
     boundaryCount: number;
     routePeerId?: string;
-    unresolvedToolNames?: string[];
-    tools?: string[];
+    execution?: { tools: string[]; unresolvedToolNames: string[] };
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
@@ -170,7 +169,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
         historyId: null,
         boundaryCount: params.boundaryCount,
         prefix: "Pinned system prompt",
-        unresolvedToolNames: params.unresolvedToolNames,
+        unresolvedToolNames: params.execution?.unresolvedToolNames,
         tools: [
           { name: "history_tool", description: "Recorded tool", parameters: { type: "object" } },
         ],
@@ -217,12 +216,12 @@ describe("settled fork cache identity and fastMode propagation", () => {
           config: { agents: { defaults: { fastModeDefault: true } } },
           source: anchor!,
           prompt: " ",
-          tools: params.tools ?? [],
+          tools: params.execution?.tools ?? [],
           runId: `test-prewarm-${params.label}`,
           owner: "core:prompt-cache-keep-warm",
           model: { provider: "openai", model: "gpt-5.6" },
           workspaceDir: fixtureState.workspaceDir,
-          ...(params.tools ? {} : { cachePrewarm: true }),
+          cachePrewarm: !params.execution,
           timeoutMs: 30_000,
         },
         async (res) => res,
@@ -239,11 +238,10 @@ describe("settled fork cache identity and fastMode propagation", () => {
   it("keeps unresolved MCP names out of an executing fork without blocking ordinary tools", async () => {
     const replacement = createMcpStubTool("weather", "weather-probe");
     const ordinary = createStubTool("read");
-    const { capturedCall } = await runSettledForkFixture({
+    const { capturedCall } = await runSettledPrewarmFixture({
       label: "unresolved-execution",
       boundaryCount: 0,
-      tools: ["read"],
-      unresolvedToolNames: [replacement.name, ordinary.name],
+      execution: { tools: ["read"], unresolvedToolNames: [replacement.name, ordinary.name] },
     });
     const pin = capturedCall!.sessionForkRequest!.pin!;
     const listed = listSessionForkTools(pin, [
@@ -253,14 +251,12 @@ describe("settled fork cache identity and fastMode propagation", () => {
     ]);
     expect(listed.map((entry) => entry.name)).toEqual(["history_tool", "read"]);
     expect(listed[1]?.execute).toBe(ordinary.execute);
-    expect(capturedCall?.sessionForkRequest?.pin?.tools).toContainEqual(
-      expect.objectContaining({ name: "history_tool" }),
-    );
+    expect(pin.tools).toContainEqual(expect.objectContaining({ name: "history_tool" }));
     expect(capturedCall?.toolExecutionAllow).toEqual(["read"]);
   });
 
   it("forwards fastModeDefault and the pinned prompt on settled prewarms", async () => {
-    const { capturedCall, sourceSessionId } = await runSettledForkFixture({
+    const { capturedCall, sourceSessionId } = await runSettledPrewarmFixture({
       label: "settled-fast-default",
       boundaryCount: 3,
     });
@@ -273,7 +269,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
   });
 
   it("runs a prewarm under its source conversation's peer, as that conversation's turns read history", async () => {
-    const { capturedCall } = await runSettledForkFixture({
+    const { capturedCall } = await runSettledPrewarmFixture({
       label: "settled-route-peer",
       boundaryCount: 1,
       routePeerId: "direct:peer",
@@ -282,7 +278,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
   });
 
   it("respects session-level fastMode: false over agents.defaults.fastModeDefault: true", async () => {
-    const { capturedCall } = await runSettledForkFixture({
+    const { capturedCall } = await runSettledPrewarmFixture({
       label: "settled-fast-off",
       fastMode: false,
       boundaryCount: 1,

@@ -598,14 +598,14 @@ describe("session tool surface", () => {
     entries: SessionEntry[] = [],
     route = routeKey,
     toolPolicy = "policy-a",
-  ) =>
-    prepareSessionToolSurface({
-      state: fixture.state,
-      routeKey: route,
-      toolPolicy,
-      entries,
+  ) => {
+    const input = { state: fixture.state, routeKey: route, toolPolicy, entries };
+    return prepareSessionToolSurface({
+      ...input,
       tools,
+      legacyRefusalAliases: readSessionToolReservations(input, tools),
     });
+  };
   const definitions = (tools: AnyAgentTool[]) =>
     tools
       .map(({ name, description, parameters }) => ({ name, description, parameters }))
@@ -801,44 +801,37 @@ describe("session tool surface", () => {
     ["policy-a", "policy-a", "calendar_with_node"],
     ["policy-b", "policy-b", "calendar_with_node"],
   ])(
-    "restores an absent ordinary tool from %s to %s (%s)",
-    async (offlinePolicy, toolPolicy, name) => {
+    "recovers an ordinary tool after an upgrade from %s to %s (%s)",
+    async (offlinePolicy, policy, name) => {
       const entries: SessionEntry[] = [];
+      const legacy = tool(name, "Legacy description");
       checkpointWriter(entries)("openclaw.system-prompt", {
         prefix: "Base.",
         routeKey,
         historyId: null,
         toolPolicy: "policy-a",
-        tools: definitions([tool(name, "Legacy description")]),
+        tools: definitions([legacy]),
       });
-      const inventory: AnyAgentTool[] = [];
-      if (name === "calendar_with_node") {
-        const node = tool(name);
-        bindAgentToolNodeInvocation(node, { nodeId: "paired", command: "calendar.sync" });
-        inventory.push(node);
-      }
-      const scope = { state: fixture.state, entries, routeKey, toolPolicy: offlinePolicy };
-      const offline = prepareSessionToolSurface({
-        ...scope,
-        tools: inventory,
-        legacyRefusalAliases: readSessionToolReservations(scope, inventory),
-      });
+      expect(readSessionSentTools(entries)?.[0]?.description).toBe(legacy.description);
+      const history = JSON.stringify(entries);
+      const node = tool(name);
+      bindAgentToolNodeInvocation(node, { nodeId: "paired", command: "calendar.sync" });
+      const inventory = name === "calendar_with_node" ? [node] : [];
+      const offline = surface(inventory, entries, routeKey, offlinePolicy);
       if (offlinePolicy === "policy-a" || inventory.length) {
-        const absent = offline.find((item) => item.name === name);
-        expect((await absent!.execute("absent", {})).details).toMatchObject({ gated: true });
+        const absent = offline.find((t) => t.name === name)!;
+        expect((await absent.execute("absent", {})).details).toMatchObject({ gated: true });
       } else {
         expect(offline).toEqual([]);
       }
+      expect(JSON.stringify(entries)).toBe(history);
       await persist(entries);
       fixture.reload();
-      const tools = [tool(name)];
-      const input = { state: fixture.state, routeKey, entries, tools, toolPolicy };
-      const [restored] = prepareSessionToolSurface({
-        ...input,
-        legacyRefusalAliases: readSessionToolReservations(input, tools),
-      });
-      expect(restored!.execute).toBe(tools[0]!.execute);
-      expect(restored!.description).toBe(tools[0]!.description);
+      const live = tool(name);
+      const [restored] = surface([live], entries, routeKey, policy);
+      expect(restored!.execute).toBe(live.execute);
+      expect(restored!.description).toBe(live.description);
+      expect(JSON.stringify((await restored!.execute("upgraded", {})).content)).toContain("ran");
     },
   );
 
@@ -918,36 +911,27 @@ describe("session tool surface", () => {
     info.mockRestore();
   });
 
-  it.each(["missing", "legacy"] as const)(
-    "re-pins a %s tool surface once without losing history",
-    async (kind) => {
-      const entries: SessionEntry[] = [];
-      await persist(entries);
-      expect(entries[0]).not.toHaveProperty("data.tools");
-      if (kind === "legacy") {
-        checkpointWriter(entries)("openclaw.system-prompt", {
-          prefix: "Base.",
-          routeKey,
-          historyId: null,
-          toolPolicy: "policy-a",
-          tools: definitions([tool("read", "Legacy description")]),
-        });
-        expect(readSessionSentTools(entries)?.[0]?.description).toBe("Legacy description");
-      }
-      const history = JSON.stringify(entries);
-      fixture.reload();
-      const current = surface([tool("read"), tool("message")], entries);
-      expect(names(current)).toEqual(["message", "read"]);
-      expect(JSON.stringify((await current[0]!.execute("upgraded", {})).content)).toContain("ran");
-      expect(JSON.stringify(entries)).toBe(history);
-      await persist(entries);
-      fixture.reload();
-      expect(names(surface([tool("read"), tool("message"), tool("computer")], entries))).toEqual([
-        "message",
-        "read",
-      ]);
-    },
-  );
+  it.each(["missing", "legacy"])("starts a pin for a %s listing", async (kind) => {
+    const entries: SessionEntry[] = [];
+    await persist(entries);
+    expect(entries[0]).not.toHaveProperty("data.tools");
+    if (kind === "legacy") {
+      checkpointWriter(entries)("openclaw.system-prompt", {
+        routeKey,
+        historyId: null,
+        toolPolicy: "policy-a",
+        tools: definitions([tool("read")]),
+      });
+    }
+    fixture.reload();
+    expect(names(surface([tool("read"), tool("message")], entries))).toEqual(["message", "read"]);
+    await persist(entries);
+    fixture.reload();
+    expect(names(surface([tool("read"), tool("message"), tool("computer")], entries))).toEqual([
+      "message",
+      "read",
+    ]);
+  });
 
   it("keeps the series when a bounded window starts after the compaction", async () => {
     const entries: SessionEntry[] = [historyEntry("compaction", "compaction-1")];
