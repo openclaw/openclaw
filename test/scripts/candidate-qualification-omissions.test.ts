@@ -1,12 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  copyFileSync,
-  mkdirSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { buildFrozenTargetWorkflowRequest } from "../../scripts/lib/frozen-target-workflow-request.mjs";
@@ -172,6 +165,9 @@ function canonicalRequest(root: string, distinct: boolean, admitted: boolean) {
   // without executing main and would not model an Actions checkout.
   for (const path of [
     "scripts/full-release-candidate-contract.mjs",
+    "scripts/e2e/lib/upgrade-survivor/config-recipe.mts",
+    "scripts/e2e/lib/upgrade-survivor/config-recipe",
+    "scripts/windows-cmd-helpers.mjs",
     "scripts/lib/canonical-json.mjs",
     "scripts/lib/record-shared.mjs",
     "scripts/lib/upgrade-survivor-policy.mjs",
@@ -180,7 +176,7 @@ function canonicalRequest(root: string, distinct: boolean, admitted: boolean) {
   ]) {
     const destination = join(root, "workflow", path);
     mkdirSync(dirname(destination), { recursive: true });
-    copyFileSync(path, destination);
+    cpSync(path, destination, { recursive: true });
   }
   execFileSync(
     "bash",
