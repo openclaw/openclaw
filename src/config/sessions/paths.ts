@@ -71,6 +71,10 @@ export function resolveSessionArtifactDirectory(storePath: string): string {
     : storeDir;
 }
 
+export function resolveSessionColdArchiveDirectory(storePath: string): string {
+  return path.join(resolveSessionArtifactDirectory(storePath), "cold");
+}
+
 type SessionFilePathOptions = {
   agentId?: string;
   sessionsDir?: string;

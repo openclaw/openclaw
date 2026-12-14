@@ -10,6 +10,7 @@ import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { formatConfigIssueSummary } from "../config/issue-format.js";
 import {
   expandSessionStoreAgentId,
+  resolveSessionColdArchiveDirectory,
   resolveSessionStorePathCore,
 } from "../config/sessions/paths.js";
 import { listSqliteTargetCandidatePathsForSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
@@ -229,12 +230,15 @@ async function retainedPaths(
       );
     }
   });
+  const coldStorageDatabases = new Set([
+    ...registered.map((entry) => entry.path),
+    ...sessionDatabases,
+  ]);
   const databases = [
     resolveOpenClawStateSqlitePath(env),
     resolveClientCredentialStorePath(env),
     resolveDaemonRuntimePinStorePath(env),
-    ...registered.map((entry) => entry.path),
-    ...sessionDatabases,
+    ...coldStorageDatabases,
   ];
   const pluginResources = resolveRetainedPluginResources({
     config: cfg,
@@ -257,6 +261,7 @@ async function retainedPaths(
     ({ sourcePath, claimPath, nativeClaimPath }) => [sourcePath, claimPath, nativeClaimPath],
   );
   return {
+    coldStorageDatabases,
     warnings: pluginResources.diagnostics.map((diagnostic) => diagnostic.message),
     paths: [
       { target: state.stateDir, subtree: false },
@@ -278,6 +283,7 @@ async function retainedPaths(
         ...agentDirs,
         resolveSkillLibraryRoot(env),
         ...pluginPaths,
+        ...[...coldStorageDatabases].map(resolveSessionColdArchiveDirectory),
       ].map((target) => ({
         target,
         subtree: true,
@@ -331,6 +337,23 @@ export async function prepareWorkspaceRemoval(
     }),
   );
   const dependencies = await collectCleanupPathDependencies(retained.map(({ target }) => target));
+  // Runtime cold storage follows the physical database target. Derive from the
+  // captured database resolution and keep its link identities for revalidation.
+  const coldRoots = dedupeByKey(
+    dependencies.inputs.flatMap((input) =>
+      inventory.coldStorageDatabases.has(input.requested) && input.resolution.kind === "resolved"
+        ? [{ target: resolveSessionColdArchiveDirectory(input.resolution.path), subtree: true }]
+        : [],
+    ),
+    ({ target }) => target,
+  ).filter(({ target }) => !retained.some((entry) => entry.subtree && entry.target === target));
+  if (coldRoots.length) {
+    const coldDependencies = await collectCleanupPathDependencies(
+      coldRoots.map(({ target }) => target),
+    );
+    retained.push(...coldRoots);
+    dependencies.inputs.push(...coldDependencies.inputs);
+  }
   for (const [index, input] of dependencies.inputs.entries()) {
     const identity = input.entries.find((entry) => entry.requested === input.requested);
     for (const link of input.links) {
@@ -340,7 +363,10 @@ export async function prepareWorkspaceRemoval(
     }
     for (const dependency of input.entries) {
       protectedEntries.add(dependency.entry);
-      retainedIdentities.set(dependency.requested, dependency);
+      // Derived cold roots must not replace the database facts that selected them.
+      if (!retainedIdentities.has(dependency.requested)) {
+        retainedIdentities.set(dependency.requested, dependency);
+      }
     }
     if (retained[index]!.subtree && identity) {
       protectedSubtrees.add(identity.entry);

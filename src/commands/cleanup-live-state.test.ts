@@ -22,10 +22,23 @@ import {
 import { registerMaintenanceCommands } from "../cli/program/register.maintenance.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { readConfigFileSnapshot } from "../config/config.js";
+import { resolveSessionColdArchiveDirectory } from "../config/sessions/paths.js";
 import {
   loadSessionEntry,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
+import { readSessionColdChunks } from "../config/sessions/session-cold-storage-chunks.js";
+import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
+import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
+import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "../config/sessions/session-cold-storage.js";
+import {
+  createSessionColdStorageFixture,
+  maintenanceConfig,
+} from "../config/sessions/session-cold-storage.test-support.js";
 import * as sessionTargetPaths from "../config/sessions/session-sqlite-target-paths.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolveGatewayService } from "../daemon/service.js";
@@ -36,7 +49,11 @@ import { resolveUserPath, withUserPathBaseDirectory } from "../infra/home-dir.js
 import { isFileLoggingSuppressed, withoutFileLogging } from "../logging/state.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { createNonExitingRuntime, defaultRuntime } from "../runtime.js";
-import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
+import {
+  inspectOpenClawRegisteredAgentDatabases,
+  registerOpenClawAgentDatabase,
+  unregisterOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db-registry.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -439,6 +456,113 @@ async function expectWorkspaceRefusalPreserves(
     expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(expectedError));
     expect(await readFiles(paths)).toEqual(before);
   }
+}
+
+for (const layout of ["configured", "database-link", "agent-layout", "cold-link"] as const) {
+  it.skipIf(process.platform === "win32" && (layout === "database-link" || layout === "cold-link"))(
+    `retains file-backed cold history for a ${layout} store during workspace removal`,
+    async () => {
+      const state = await makeState();
+      const storePath =
+        layout === "agent-layout"
+          ? state.path("custom-agent", "agent", "openclaw-agent.sqlite")
+          : state.path("external-history", "sessions.sqlite");
+      await fs.mkdir(path.dirname(storePath), { recursive: true });
+      const fixture = await createSessionColdStorageFixture(storePath);
+      const original = loadTranscriptEventsSync(fixture.scope);
+      const result = await runSessionColdStorageMaintenance({
+        config: maintenanceConfig(storePath),
+      });
+      expect(result.archivedTranscripts).toBeGreaterThan(0);
+      const archive = readSessionColdTranscript(fixture.database(), fixture.scope.sessionId);
+      expect(archive).toMatchObject({ storage: "file" });
+      if (!archive) {
+        throw new Error("Expected the real cold archive producer to retain history");
+      }
+      const chunks = readSessionColdChunks(fixture.database(), archive);
+      const archiveFiles = (chunks.length ? chunks : [archive]).map(({ archive_name }) =>
+        resolveSessionColdArchivePath(storePath, archive_name),
+      );
+      expect(
+        fixture
+          .database()
+          .prepare("SELECT archive_blob FROM session_transcript_cold_archives WHERE session_id = ?")
+          .get(fixture.scope.sessionId),
+      ).toEqual({ archive_blob: null });
+      expect(
+        fixture
+          .database()
+          .prepare(
+            "SELECT archive_blob FROM session_transcript_cold_archive_chunks WHERE session_id = ? ORDER BY chunk_index",
+          )
+          .all(fixture.scope.sessionId),
+      ).toEqual(chunks.map(() => ({ archive_blob: null })));
+      const coldRows = fixture
+        .database()
+        .prepare(
+          "SELECT event_json, event_zstd FROM transcript_events WHERE session_id = ? ORDER BY seq",
+        )
+        .all(fixture.scope.sessionId);
+      expect(coldRows).toHaveLength(original.length);
+      expect(coldRows.every((row) => row.event_json === null && row.event_zstd === null)).toBe(
+        true,
+      );
+      expect(() => loadTranscriptEventsSync(fixture.scope)).toThrow(/cold storage/);
+      const archiveBytes = await readFiles(archiveFiles);
+      const coldDirectory = resolveSessionColdArchiveDirectory(storePath);
+      await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
+      let workspace = coldDirectory;
+      let configuredStore = storePath;
+      if (layout === "database-link") {
+        configuredStore = state.path("configured-history", "sessions.sqlite");
+        await fs.mkdir(path.dirname(configuredStore));
+        await fs.symlink(storePath, configuredStore);
+        // Only the configured alias may reveal its physical cold directory.
+        unregisterOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
+        expect(
+          (await inspectOpenClawRegisteredAgentDatabases({ env: state.env })).some(
+            (entry) => entry.path === storePath,
+          ),
+        ).toBe(false);
+      } else if (layout === "cold-link") {
+        workspace = state.path("selected-cold-history");
+        await fs.rename(coldDirectory, workspace);
+        await fs.symlink(workspace, coldDirectory, "dir");
+      }
+      const config = {
+        agents: {
+          entries: {
+            main: {
+              workspace,
+              ...(layout === "agent-layout" ? { agentDir: path.dirname(storePath) } : {}),
+            },
+          },
+        },
+        ...(layout === "agent-layout" ? {} : { session: { store: configuredStore } }),
+      };
+      await state.writeConfig(config);
+      await expectWorkspaceRefusalPreserves([state.configPath, ...archiveFiles]);
+      expect(readSessionColdTranscript(fixture.database(), fixture.scope.sessionId)).toEqual(
+        archive,
+      );
+      expect(await readFiles(archiveFiles)).toEqual(archiveBytes);
+      await restoreSessionColdTranscript(fixture.scope);
+      expect(loadTranscriptEventsSync(fixture.scope)).toEqual(original);
+      await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
+
+      const sibling = path.join(path.dirname(coldDirectory), "unrelated-workspace");
+      await fs.mkdir(sibling);
+      await fs.writeFile(path.join(sibling, "MEMORY.md"), "removable workspace");
+      config.agents.entries.main.workspace = sibling;
+      await state.writeConfig(config);
+      await uninstallWorkspaces(true);
+      await uninstallWorkspaces();
+      await expect(fs.lstat(sibling)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFiles(archiveFiles)).toEqual(archiveBytes);
+      expect(loadTranscriptEventsSync(fixture.scope)).toEqual(original);
+      await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
+    },
+  );
 }
 
 it.skipIf(process.platform === "win32").for([
