@@ -1457,6 +1457,20 @@ describe("capability cli", () => {
     },
   );
 
+  it("passes a 4K video resolution through to the runtime", async () => {
+    mocks.generateVideo.mockResolvedValue({
+      provider: "google",
+      model: "gemini-omni-1.2-flash",
+      attempts: [],
+      ignoredOverrides: [],
+      videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+    });
+
+    await generateVideo(...cliOptions({ model: "google/gemini-omni-1.2-flash", resolution: "4k" }));
+
+    expect(firstVideoGenerationCall()?.resolution).toBe("4K");
+  });
+
   it("fails video generate when a provider returns an undeliverable asset", async () => {
     mocks.generateVideo.mockResolvedValue({
       provider: "vydra",
