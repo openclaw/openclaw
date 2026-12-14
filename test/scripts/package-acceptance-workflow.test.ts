@@ -9178,14 +9178,18 @@ test "$package_manager" = "pnpm@12.1.0"
       "Release impact: selected execution failures are blocking",
     ]);
     expect(summaryStep.env?.RELEASE_PROFILE).toBe("${{ inputs.release_profile }}");
-    expect(summaryStep.run).toBe('node "$RELEASE_STATE_SCRIPT" verify');
+    expect(summaryStep.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" verify',
+    );
     const manifestStep = workflowStep(
       workflowJob(FULL_RELEASE_VALIDATION_WORKFLOW, "summary"),
       "Write release validation manifest",
     );
     expect(manifestStep.env?.RELEASE_PROFILE).toBe("${{ inputs.release_profile }}");
     expect(manifestStep.env?.GH_TOKEN).toBe("${{ github.token }}");
-    expect(manifestStep.run).toBe('node "$RELEASE_STATE_SCRIPT" write-manifest');
+    expect(manifestStep.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" write-manifest',
+    );
     const validation = workflowStep(
       workflowJob(FULL_RELEASE_VALIDATION_WORKFLOW, "summary"),
       "Validate release validation manifest",
@@ -9619,7 +9623,9 @@ test "$package_manager" = "pnpm@12.1.0"
       path: "${{ runner.temp }}/full-release-diagnostic-attempts",
       pattern: "full-release-diagnostics-${{ github.run_id }}-*",
     });
-    expect(selectState.run).toBe('node "$RELEASE_STATE_SCRIPT" select');
+    expect(selectState.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" select',
+    );
     expect(summary.needs).toEqual(expect.arrayContaining(["release_decision", "diagnostic_drain"]));
     for (const jobId of [
       "normal_ci",
@@ -13038,8 +13044,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "(inputs.expected_sha == '' || inputs.run_telegram) && (github.event_name != 'workflow_dispatch' || inputs.matrix_scenario == '')",
     );
     for (const channel of ["discord", "whatsapp", "slack"]) {
+      const aggregateRun =
+        channel === "slack"
+          ? "inputs.expected_sha == ''"
+          : "(inputs.expected_sha == '' && github.event_name != 'schedule')";
       expect(workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, `run_live_${channel}`).if).toBe(
-        `(inputs.expected_sha == '' || inputs.run_${channel}) && ${manualScenarioGuard}`,
+        `(${aggregateRun} || inputs.run_${channel}) && ${manualScenarioGuard}`,
       );
     }
     expect(releaseWorkflow).not.toContain("qa_live_matrix_release_checks");

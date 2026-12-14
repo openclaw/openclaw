@@ -4,7 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildSessionContext } from "../../../../packages/agent-core/src/harness/session/session.js";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, nextEventLoopTurn } from "../../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -332,6 +332,30 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptSessionRuntime", () => {
+  it("starts one prompt preparation per unchanged session turn while history is pending", async () => {
+    const fixture = createFixture();
+    const prepareHistory = mocks.prepareSessionManager.getMockImplementation()!;
+    const preparePrompt = fixture.input.prepareSystemPrompt;
+    let promptStarts = 0;
+    const promptStartsAtHistoryCompletion: number[] = [];
+    fixture.input.prepareSystemPrompt = (...args) => {
+      promptStarts++;
+      return preparePrompt(...args);
+    };
+    mocks.prepareSessionManager.mockImplementation(async (input) => {
+      const prepared = await prepareHistory(input);
+      await nextEventLoopTurn();
+      promptStartsAtHistoryCompletion.push(promptStarts);
+      return prepared;
+    });
+    for (const runId of ["first-turn", "follow-up-turn"]) {
+      fixture.input.attempt.runId = runId;
+      await fixture.prepare();
+    }
+    expect(promptStartsAtHistoryCompletion).toEqual([1, 2]);
+    expect(promptStarts).toBe(2);
+  });
+
   it.each(["direct", "search", "code-mode"] as const)(
     "keeps a signed-in listing but refuses account calls on a requesterless %s continuation",
     async (surface) => {
@@ -510,11 +534,13 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await refreshNativeGitHubConfiguration();
       expect(await render("event")).toEqual(initial);
       native.mockResolvedValue(commandResult("", 1));
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       expect(await render("user")).toEqual(initial);
       native.mockImplementation(async (argv) =>
         commandResult(argv[2] === "status" ? '{"hosts":{}}' : "", argv[2] === "status" ? 0 : 1),
       );
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       const sandboxed = await render("event", true);
       expect(sandboxed).toEqual(initial);
@@ -532,7 +558,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const configured = await render("user", true);
       expect(configured.publicationSchema).not.toHaveProperty("properties.workspacePath");
       const rebound = await render("event");
-      // A sandbox-only change retains the definition admitted by the config-triggered re-pin.
       expect(rebound).toEqual(configured);
       config = baseConfig;
       setRuntimeConfigSnapshot(config);
@@ -541,6 +566,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         properties: { action: { enum: ["readiness"] } },
       });
       native.mockResolvedValue(commandResult("", 1));
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       expect(await render("event")).toEqual(refreshed);
       expect(await render("user")).toEqual(refreshed);
@@ -574,7 +600,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       });
       const searchDescription = (list: { name: string; description: string }[]) =>
         list.find((tool) => tool.name === "tool_search")!.description;
-      // The MCP directory lives in the system prompt; tool_search stays the bare definition.
       const description = searchDescription(controls);
       expect(searchDescription(tools)).toBe(description);
       const usage = (tool: string) => [{ toolId: `mcp:granola:${tool}`, score: 4, updatedAt: 1 }];
@@ -592,7 +617,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const runtime = await fixture.prepare();
       const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
       const sent = searchDescription(pinTools(tools));
-      // A fixed listing never admits a tool a later turn builds.
       expect(
         pinTools([...tools, createStubTool("late")]).some(
           (t: { name: string }) => t.name === "late",
@@ -613,7 +637,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       Object.assign(fixture.activeSession, { agent: { state: { messages: [] } } });
       await runtime.prepareSystemPromptUpdate!("unchanged");
       expect(refreshTools).not.toHaveBeenCalled();
-      // Committed compaction refreshes the snapshot; tools re-pin before the next request.
       Object.assign(fixture.sessionManager, {
         [sessionManagerReadTranscriptBranch]: () => [{ type: "compaction", id: "compacted" }],
         getBoundaryCount: () => 1,
@@ -698,7 +721,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       );
       admitted.commit?.();
       await fixture.persist(userTurn);
-      // An inter-session turn renders without the task-suggestion grant.
       const sendTurn = await prepareEmbeddedAttemptSessionRuntime(fixture.input);
       const next = await sendTurn.prepareSystemPromptUpdate!("## Tooling\n- exec");
       expect(next.systemPrompt).toBe(admitted.systemPrompt);
@@ -732,7 +754,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       [Symbol.dispose]: () => {},
     }));
     for (const profile of ["alice", "bob", undefined]) {
-      // The series follows the session's selected human; the turn's sender class does not key it.
       fixture.input.attempt.sessionUserProfileId = profile;
       fixture.input.attempt.bootstrapUserProfileId = profile;
       const runtime = await fixture.prepare();
@@ -891,7 +912,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(first.update?.content).toBe(permissionNotice);
     expect(agentState.messages).toEqual([runtimeContext]);
 
-    // Failed replay admission never calls the returned projection's commit.
     const retry = await prepare(prompt);
     expect(retry.update?.content).toBe(permissionNotice);
     expectDefined(retry.commit, "in-history prompt commit")();

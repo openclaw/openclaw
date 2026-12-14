@@ -87,7 +87,7 @@ const readIo = () => process.platform === 'linux' ? Object.fromEntries(
  })) : null;
 const before = readIo(), hashes = [];
 let temporaryBytes = 0, temporaryFiles = 0, peakHeap = 0, peakExternal = 0, capturedReadBytes = 0;
-const write = fs.writeFileSync, read = fs.readFileSync, run = cp.execFileSync;
+const write = fs.writeFileSync, read = fs.readFileSync, run = cp.execFileSync, runAsync = cp.execFile;
 fs.readFileSync = function(path,...rest) {
  const result = read.call(this,path,...rest);
  if (typeof path === 'number' && Buffer.isBuffer(result)) capturedReadBytes += result.length;
@@ -99,16 +99,34 @@ fs.writeFileSync = function(path, bytes, ...rest) {
  }
  return write.call(this,path,bytes,...rest);
 };
+function recordHash(args,size,result) {
+  hashes.push({bytes:size,write:args.includes('-w'),oid:String(result).trim()});
+  const memory = process.memoryUsage();
+  peakHeap = Math.max(peakHeap,memory.heapUsed); peakExternal = Math.max(peakExternal,memory.external);
+}
 cp.execFileSync = function(file,args,options,...rest) {
  const hashing = args[0] === 'hash-object' && args.includes('--stdin');
  const size = hashing ? (options.input?.length ?? fs.fstatSync(options.stdio[0]).size) : 0;
  const result = run.call(this,file,args,options,...rest);
- if (hashing) {
-  hashes.push({bytes:size,write:args.includes('-w'),oid:String(result).trim()});
-  const memory = process.memoryUsage();
-  peakHeap = Math.max(peakHeap,memory.heapUsed); peakExternal = Math.max(peakExternal,memory.external);
- }
+ if (hashing) recordHash(args,size,result);
  return result;
+};
+cp.execFile = function(file,args,options,callback) {
+ const hashing = args[0] === 'hash-object' && args.includes('--stdin');
+ if(!hashing) return runAsync.apply(this,arguments);
+ let size=0;
+ const child=runAsync.call(this,file,args,options,(error,result,stderr)=>{
+  if(hashing && !error) recordHash(args,size,result);
+  callback(error,result,stderr);
+ });
+ if(hashing && child.stdin) {
+  const end=child.stdin.end;
+  child.stdin.end=function(bytes,...rest) {
+   size=Buffer.byteLength(bytes);
+   return end.call(this,bytes,...rest);
+  };
+ }
+ return child;
 };
 syncBuiltinESMExports();
 process.on('exit', () => {

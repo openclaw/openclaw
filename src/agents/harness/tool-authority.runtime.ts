@@ -64,7 +64,6 @@ type ToolAuthorityAttempt = Pick<
   | "userTurnTranscriptRecorder"
 > & { hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"] };
 
-/** Execution-only: policy preparation must finish before authority reaches a publisher. */
 export async function withPreparedEmbeddedRunToolAuthority<T, Attempt extends ToolAuthorityAttempt>(
   internal: Pick<
     EmbeddedRunAttemptInternalParams,
@@ -148,7 +147,6 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     senderE164: attempt.senderE164,
   });
   const route = { provider: attempt.provider, model: attempt.modelId };
-  // Maintenance borrows an operation for cancellation, not its injection snapshot.
   const turnState = readSessionControllerOperationState(turn);
   const ownsDirectPolicy = turnState?.turnKind === "direct" && internal.trigger !== "memory";
   let operation =
@@ -178,8 +176,6 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     }
     source?.receiptAuthority?.();
   };
-  // Preserve the complete admitted snapshot, but bind its hash and projection
-  // only after hooks or native ownership have selected the actual model.
   const direct = operation
     ? undefined
     : prepareReplyToolAuthority(
@@ -222,7 +218,6 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
       : await direct?.fingerprintAsync();
     assertActive();
     if (turn) {
-      // Correlate the admitted attempt before tool construction; attachment and authority stay separate.
       recordOperationBackendRunId(turn, runId);
     }
   } catch (error) {
@@ -257,7 +252,6 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     internal.bindWatchdogAttempt?.(watchdogAttempt);
   }
   const { hostCapabilities, userTurnTranscriptRecorder } = attempt;
-  // Retained authority assertions share this scope, but do not own the run payload.
   let executeAttempt: (() => Promise<T>) | undefined = run.bind(undefined, {
     ...attempt,
     abortSignal,
@@ -413,8 +407,6 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
             assertRegistered();
             return ownsOperation() ? projected : undefined;
           };
-          // The published handle owns either the reply snapshot or this exact
-          // attempt snapshot. A lifecycle-only turn cannot lend its policy.
           bindReplyToolAuthorityCallerRead(
             projectAsync,
             (caller, expected, _requestedRoute, assertCaller) => {
@@ -494,7 +486,6 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
       runPrepared,
     );
   } finally {
-    // Retained ALS callbacks do not extend the attempt's authority.
     live = false;
     executeAttempt = undefined;
     if (!registered) {

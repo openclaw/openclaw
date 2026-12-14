@@ -91,13 +91,11 @@ const PluginInlineView = lazy(() => import("../../../plugins/control-ui-inline-v
   export: "PluginInlineView",
 });
 
-/** Message identity owns text/media DOM; option refreshes only publish new facts. */
 export function GroupedMessage(props: {
   preparation: ChatMessageRenderPreparation;
   messageKey: string;
   options: GroupedMessageOptions;
   onOpenSidebar?: (content: SidebarContent) => void;
-  /** Reactions hang off this bubble's outer corner, so the bubble owns their anchor. */
   reactions?: JSX.Element;
 }) {
   const refreshMedia = () => void refresh(state);
@@ -105,9 +103,7 @@ export function GroupedMessage(props: {
     prepareGroupedMessage(props.preparation, props.messageKey, props.options, props.onOpenSidebar),
   );
   const messageElements = useContext(TranscriptMessageElementsContext);
-  // The keyed message owns this DOM registration through acknowledgement and option refreshes.
   const initialMessageKey = untrack(() => props.messageKey);
-  // Expiring pairing QR attachments schedule a timer at their resource owner.
   createEffect(
     () => [props.options.mediaOwner, props.messageKey, state().nextPairingQrExpiresAt] as const,
     ([owner, key, expiresAt]) => {
@@ -205,7 +201,7 @@ export function GroupedMessage(props: {
                         />
                       </Match>
                       <Match when={true}>
-                        {/* Keep preparation out of this boundary so refreshes retain embedded media. */}
+                        {}
                         <BubbleContents
                           state={state}
                           messageKey={props.messageKey}
@@ -328,7 +324,6 @@ function MessageText(props: ContentProps) {
 }
 
 function MessageAvatar(props: { render?: () => JSX.Element }) {
-  // Replacing the factory retires its bindings; updates inside it stay with its owner.
   return (
     <Show when={props.render} keyed>
       {(render) => render()}
@@ -338,7 +333,6 @@ function MessageAvatar(props: { render?: () => JSX.Element }) {
 
 function VideoPreview(props: ContentProps & { item: Accessor<AttachmentItem | undefined> }) {
   const parentPresented = useContext(ContentPresentation);
-  // Retained rows can resume with equal props; the parent owns that presentation transition.
   const presented = usePanePresentation(
     () => parentPresented() && (props.options.transcriptVisible ?? true),
   );
@@ -370,13 +364,9 @@ function VideoPreview(props: ContentProps & { item: Accessor<AttachmentItem | un
   );
 }
 
-/** A quiet one-line step that opens into the full thought, like a tool row. */
 function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messageKey">) {
-  // The transcript's per-message disclosure store keeps a thought open when its
-  // row remounts, as when Worked closes and reopens or the row scrolls away.
   const disclosureId = () => `reasoning:${props.messageKey}`;
   const open = () => props.options.isUserMessageExpanded?.(disclosureId()) ?? false;
-  // Shimmer only while the thought itself is the live part of the reply.
   const thinking = () => props.options.isStreaming && !props.state().bodyMarkdown;
   return (
     <div class="chat-reasoning">

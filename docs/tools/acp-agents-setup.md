@@ -261,7 +261,9 @@ Enabling a native app does not sign you in to that app.
 
 In a **Full access** chat, including a chat that runs with Full access through
 remembered consent, OpenClaw approves the agent's ACP tool permission requests
-without an approval prompt. Remembered consent also covers the owner's
+without an approval prompt. When the agent's tool restrictions keep it in a contained workspace,
+OpenClaw still approves calls to its own `openclaw` MCP tools, matched by
+exact tool name, and denies the agent's native tools. Remembered consent also covers the owner's
 scheduled automations on that agent, unless the automation limits its tools.
 A request still becomes an OpenClaw approval when
 the chat runs without Full access, or when the turn tightens exec with
@@ -297,11 +299,25 @@ must ask an administrator or choose a compatible runtime.
 
 When a native agent advertises HTTP MCP servers in its ACP `initialize`
 response (`agentCapabilities.mcpCapabilities.http`), each chat turn also gives it
-that turn's OpenClaw tools, such as `message`, `sessions_spawn` and `cron`, as an
-MCP server named `openclaw`. OpenClaw serves the tools from the Gateway's local
+that turn's OpenClaw tools, such as `message`, `sessions_spawn`, `cron` and
+`show_widget`, as an MCP server named `openclaw`. Google Antigravity (`agy`)
+accepts HTTP MCP servers without advertising them, so its turns get this server
+too. OpenClaw serves the tools from the Gateway's local
 tool server with a fresh credential for each turn. Before each prompt, OpenClaw
 restarts the agent process and reattaches the conversation (`session/resume`, or
 `session/load`), so the agent never keeps an earlier turn's credential.
+
+The `openclaw` server also carries the tools of your enabled `mcp.servers`
+entries, named `<server>__<tool>`. The Gateway runs those servers, so the agent
+process never receives their commands, environment or credentials.
+
+With [Tool Search](/tools/tool-search) on (the default), the `openclaw` server
+lists `tool_search`, `tool_describe` and `dispatch_action`, plus tools that
+stay direct, such as `message`. The agent finds the other tools of that turn
+with `tool_search` and runs them through `dispatch_action`. The MCP server
+instructions carry the tool directory. Agents that keep only part of a long
+tool list, such as `agy`, can reach every tool this way. Set
+`tools.toolSearch: false` to list every tool directly.
 
 OpenClaw's own tool policy and approvals apply inside these tools. When the agent
 asks for permission to call an `openclaw` tool, OpenClaw allows it without a
@@ -313,7 +329,9 @@ configured `plugins.entries.acpx.config.mcpServers` stay available next to it;
 a configured server named `openclaw` makes the turn fail until you rename it.
 When a tool policy makes OpenClaw run Antigravity with its native tools
 blocked, that turn gets none of your configured servers, only the `openclaw`
-server when OpenClaw offers one.
+server when OpenClaw offers one. The turn's instructions tell Antigravity that
+its built-in tools are disabled and ask it to use `openclaw` tools or answer
+without tools; a built-in call it still makes is denied.
 
 ## Required config
 
@@ -543,6 +561,9 @@ What this does:
 - Injects a built-in MCP server named `openclaw-tools` into ACPX session
   bootstrap.
 - Exposes selected built-in OpenClaw tools. The initial server exposes `cron`.
+- Applies the session agent's tool profile and `tools.allow`/`tools.deny`
+  (global and per-agent). A denial added while the session runs blocks the
+  next call.
 - Keeps core-tool exposure explicit and default-off.
 
 ### Runtime operation timeout configuration
@@ -643,13 +664,55 @@ or `OPENCLAW_CONFIG_PATH` when the Gateway uses them, and any variable your
 config references. New settings apply to agents started after the plugin
 reloads.
 
+For the built-in Claude adapter, ACPX loads Claude Code's project and
+project-local settings by default. If Claude Code works in your terminal but
+ACP reports `Authentication required`, check whether your proxy variables
+(such as `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, or model aliases) are
+defined only under `env` in `~/.claude/settings.json`. ACPX does not load that
+user settings file by default.
+
+Set the proxy variables in the Gateway service's environment. If you use
+`agentProcessEnvAllow`, include those variables, and keep them out of
+`agentProcessEnvBlock`. To supply the variables just to Claude, configure a
+local launcher that loads them and starts the Claude ACP adapter. Point
+`plugins.entries.acpx.config.agents.claude.command` and optional `args` at that
+launcher. For example, use `node` as the command and the path to a script
+named `claude-agent-acp-wrapper.mjs` as the first argument so OpenClaw and
+ACPX recognize the launcher as Claude.
+
 ## Permission configuration
 
-ACP sessions run without an interactive TTY for file-write and shell-exec
-permission prompts. This does not disable ACP form or URL elicitation during a
-channel-delivered turn: those requests use transient Gateway questions instead.
-The acpx plugin provides two config keys that control harness permissions,
-`permissionMode` and `nonInteractivePermissions`, both described below.
+ACP sessions run without an interactive TTY. When an ACP agent asks permission
+for a write, shell command or other non-read action, OpenClaw sends the request
+to the chat's approval route instead. ACP form and URL elicitation use transient
+Gateway questions in the same way. The acpx plugin provides two config keys that
+control harness permissions, `permissionMode` and `nonInteractivePermissions`,
+both described below.
+
+### Approving ACP permission requests
+
+With `permissionMode=approve-reads` (the default), each ACP permission request
+for a non-read action shows an approval prompt with up to three choices:
+
+- **Allow once** runs this one action.
+- **Always allow** runs it and skips the prompt for the same kind of action
+  (for example any later shell command, not only this one) in this ACP chat
+  only. The prompt states which kind it covers. Requests that carry an agent
+  security warning always prompt and do not offer this choice, and neither
+  does `/acp steer --session <target>`, because the target is another chat.
+  OpenClaw keeps
+  that grant in Gateway memory for up to 30 minutes. It ends when the Gateway
+  restarts or the ACP chat is reset, and the agent itself is only ever told
+  "allow once".
+- **Deny** blocks this one action. OpenClaw never sends the agent a standing
+  rejection, so the next request prompts again.
+
+If an Antigravity request carries a security warning, the prompt shows it.
+OpenClaw only answers with an agent's one-time allow option. When a request
+offers no one-time allow option, the prompt offers **Deny** alone. A
+request that times out is denied. Stop cancels an open prompt. If no approval
+route can reach a reviewer, `nonInteractivePermissions` decides the outcome.
+`approve-all` and `deny-all` never prompt.
 
 These ACPX harness permissions are separate from OpenClaw exec approvals and separate from CLI-backend vendor bypass flags such as Claude CLI `--permission-mode bypassPermissions`. ACPX `approve-all` is the harness-level break-glass switch for ACP sessions.
 
@@ -669,7 +732,7 @@ Controls which operations the harness agent can perform without prompting.
 
 ### `nonInteractivePermissions`
 
-Controls what happens when a permission prompt would be shown but no interactive TTY is available (which is always the case for ACP sessions).
+Controls what happens when a permission request cannot reach an approval route, for example when no approval client or channel can show the prompt.
 
 | Value  | Behavior                                                                 |
 | ------ | ------------------------------------------------------------------------ |
@@ -689,7 +752,7 @@ With the default hybrid reload mode, these changes automatically reload the plug
 See [Config hot reload](/gateway/configuration/hot-reload) for other reload modes.
 
 <Warning>
-OpenClaw defaults to `permissionMode=approve-reads` and `nonInteractivePermissions=fail`. In non-interactive ACP sessions, any write or exec that triggers a permission prompt can fail with `PermissionPromptUnavailableError: Permission prompt unavailable in non-interactive mode`.
+OpenClaw defaults to `permissionMode=approve-reads` and `nonInteractivePermissions=fail`. When no approval route is available, any write or exec that triggers a permission prompt can fail with `PermissionPromptUnavailableError: Permission prompt unavailable in non-interactive mode`.
 
 If you need to restrict permissions, set `nonInteractivePermissions` to `deny` so sessions deny restricted actions instead of crashing.
 </Warning>

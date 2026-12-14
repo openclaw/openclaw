@@ -1,4 +1,3 @@
-// Root-owned integration combines the public Telegram API with the reply conversation owner.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   buildTelegramRoutingTarget,

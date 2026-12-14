@@ -17,7 +17,6 @@ function resolveDoctorAccountDmAccess(account: DoctorAccountRecord, parent?: Doc
   const parentDm = asNullableRecord(parent?.dm);
   return {
     dmPolicy: account.dmPolicy ?? dm?.policy ?? parent?.dmPolicy ?? parentDm?.policy ?? undefined,
-    // Doctor's legacy warnings prefer top-level allowlists, including inherited ones.
     effectiveAllowFrom:
       account.allowFrom ?? parent?.allowFrom ?? dm?.allowFrom ?? parentDm?.allowFrom,
   };
@@ -27,7 +26,6 @@ function isActiveAccount(value: unknown): value is DoctorAccountRecord {
   return Boolean(value && typeof value === "object" && asNullableRecord(value)?.enabled !== false);
 }
 
-/** Scan all configured channels/accounts for empty allowlist policy warnings. */
 export async function scanEmptyAllowlistPolicyWarnings(
   cfg: OpenClawConfig,
   params: ScanEmptyAllowlistPolicyWarningsParams,
@@ -71,8 +69,6 @@ export async function scanEmptyAllowlistPolicyWarnings(
       )
     ) {
       const rawGroupAllowFrom = account.groupAllowFrom ?? parent?.groupAllowFrom;
-      // Match runtime semantics: resolveGroupAllowFromSources treats empty arrays as
-      // unset and falls back to allowFrom.
       const groupAllowFrom = hasAllowFromEntries(rawGroupAllowFrom) ? rawGroupAllowFrom : undefined;
       const fallbackToAllowFrom =
         getDoctorChannelCapabilities(channelName).groupAllowFromFallbackToAllowFrom;

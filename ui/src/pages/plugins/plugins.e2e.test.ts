@@ -287,7 +287,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     await catalog.getByRole("searchbox", { name: "Search plugins" }).fill("matrix");
     await gateway.resolveDeferred("plugins.catalog.browse", { items: [matrixDiscoveryPlugin] });
     const cards = catalog.locator(".plugin-catalog-grid--results .plugin-catalog-card");
-    // The older category response must not replace loading for the newer search intent.
     const loading = role(catalog, "status", "Loading plugins…");
     await loading.waitFor();
     expect(await cards.count()).toBe(0);
@@ -709,7 +708,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
             summary: `Explore ${name} in OpenClaw.`,
             categories: [category],
             official: false,
-            // A pinned entry with the fewest downloads must remain first after the merge.
             downloads: pinned ? 1 : (installed ? 20_000 : 10_000) - index,
             ...(pinned ? { categoryRanks: { [category]: 0 } } : {}),
           },
@@ -748,7 +746,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       {
         [method]: {
           items: [
-            // The mixed overview also contains Zulip, below the category preview cutoff.
             channelItems[5]!,
             ...channelItems.slice(0, 2),
             ...entries("channels", "Telegram Discord Teams WeChat WhatsApp Nostr".split(" "), true),
@@ -823,7 +820,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       channels: ["Matrix", "Mattermost", "Zulip", "Signal", "IRC", "Slack", "LINE", "Nextcloud"],
       models,
     };
-    // No user action: the overview stays readable while its continuation requests are held.
     for (const [category, remainder] of [
       ["channels", channelItems.slice(2)],
       ["models", modelItems.slice(initialModels)],
@@ -884,7 +880,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       category: "documents-files",
       pageSize: 100,
     });
-    // Seeing the request does not mean its response has replaced the overview yet.
     await expect.poll(() => sections.count()).toBe(0);
     await role(explore, "link", "Matrix").waitFor();
     const search = explore.getByRole("searchbox", { name: "Search plugins" });

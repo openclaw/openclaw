@@ -2773,7 +2773,7 @@ jobs:
     # Prepared releases become visible in the outer button workflow only after
     # this parent reaches an allowed terminal state and ClawHub is verified.
     if: ${{ always() && needs.resolve_release_target.outputs.prepared_plugins == '' && inputs.publish_openclaw_npm && needs.publish.result == 'success' && needs.publish_docker.result == 'success' && (needs.approve_github_release.result == 'success' || (inputs.finalize_release_before_docker && needs.finalize_github_release_before_docker.result == 'success')) }}
-    runs-on: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON('ubuntu-latest'))) || ('ubuntu-latest') }}
+    runs-on: ubuntu-latest
     concurrency:
       group: linux-app-release-publish
       cancel-in-progress: false
@@ -2933,7 +2933,7 @@ jobs:
     name: Activate GitHub release before Docker
     needs: [publish, approve_github_release_before_docker]
     if: ${{ inputs.finalize_release_before_docker && needs.publish.result == 'success' && needs.approve_github_release_before_docker.result == 'success' }}
-    runs-on: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON('ubuntu-latest'))) || ('ubuntu-latest') }}
+    runs-on: ubuntu-latest
     concurrency:
       group: linux-app-release-publish
       cancel-in-progress: false

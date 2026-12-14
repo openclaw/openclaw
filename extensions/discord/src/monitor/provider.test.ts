@@ -367,7 +367,6 @@ describe("monitorDiscordProvider", () => {
 
     await runProvider({ channelRuntime });
 
-    // Component turns build their context through this runtime's host ingress.
     expect(createAgentComponentControlMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ channelRuntime }),
     );

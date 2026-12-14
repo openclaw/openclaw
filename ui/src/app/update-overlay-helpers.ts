@@ -63,15 +63,12 @@ const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
     "updates.failureReasons.managedServiceHandoffAlreadyRunning",
   "managed-service-handoff-unavailable": "updates.failureReasons.managedServiceHandoffUnavailable",
   "doctor-failed": "updates.failureReasons.doctorFailed",
-  // The detached helper owns these; its output never reaches the gateway log,
-  // so the default "see the gateway logs" guidance would send operators nowhere.
   "managed-service-handoff-failed": "updates.failureReasons.managedServiceHandoffFailed",
   "managed-service-handoff-spawn-failed": "updates.failureReasons.managedServiceHandoffSpawnFailed",
   "managed-service-handoff-helper-failed": "updates.failureReasons.managedServiceHandoffFailed",
   "managed-service-handoff-parent-timeout":
     "updates.failureReasons.managedServiceHandoffParentTimeout",
 };
-// One line is enough to name the cause; the full tail belongs in the CLI.
 const MAX_UPDATE_FAILURE_CAUSE_CHARS = 180;
 
 type UpdateSentinelStep = {
@@ -123,7 +120,6 @@ export function projectUpdateSentinel(sentinel: UpdateRestartStatusResponse["sen
   let cause: UpdateFailureCause | null = null;
   if (showResult) {
     const steps = sentinel?.stats?.steps;
-    // The run stops at its first failure, so the last non-zero exit is the cause.
     const failed = Array.isArray(steps)
       ? steps.findLast((step) => typeof step?.log?.exitCode === "number" && step.log.exitCode !== 0)
       : undefined;
@@ -170,7 +166,6 @@ export function projectUpdateSentinel(sentinel: UpdateRestartStatusResponse["sen
 }
 
 function lastLogLine(tail: string | null | undefined): string | null {
-  // Redact before clipping: a truncated URL can lose its credential delimiter.
   const lines = formatUiExternalText(tail)
     .split("\n")
     .map((line) => line.trim())
@@ -215,7 +210,6 @@ export function createUpdateStatusRefresher(params: {
   const refresh = (mode: "manual" | "background" | "completion" = "manual"): Promise<boolean> => {
     const client = params.getClient();
     const epoch = params.getEpoch();
-    // A later admin grant cannot authorize a response issued under a revoked grant.
     const authorization = params.getAuthorization();
     if (!client || !params.canRefresh() || !params.isCurrent(client, epoch)) {
       return Promise.resolve(false);
@@ -238,18 +232,14 @@ export function createUpdateStatusRefresher(params: {
         const pending = client.request<UpdateRestartStatusResponse>(
           "update.status",
           refreshCheckout ? { refreshCheckout: true } : {},
-          // Checkout discovery uses the Gateway's Git command budgets.
           { timeoutMs: refreshCheckout ? null : 5_000 },
         );
-        // Start discovery first, but do not make progress wait for network Git.
         const progress = refreshCheckout ? refresh("background") : null;
         const response = await pending;
         if (response && isCurrent()) {
           if (refreshCheckout) {
             params.onError(null, "manual");
             await params.onStatus(response, isCurrent);
-            // The fast read may predate the fetch. Reconcile the target before
-            // the caller opens confirmation.
             await progress;
             return isCurrent() && (await refresh("completion"));
           }
@@ -289,7 +279,6 @@ export function createUpdateStatusRefresher(params: {
   return refresh;
 }
 
-/** Retained pre-ledger sentinels remain readable across a stable upgrade. */
 export function projectUpdateStatusResponse(
   response: UpdateRestartStatusResponse,
   current: {
@@ -382,8 +371,6 @@ export function resolveUpdateStatusBanner(params: {
   const cause = params.cause;
   return {
     tone: status === "skipped" ? "warn" : "danger",
-    // A recorded cause names what actually broke; the reason slug only names
-    // which step owned it.
     text: cause
       ? `${t("updates.failedAtStep", { step: cause.step, cause: cause.detail })} ${guidance}`
       : status === "error"

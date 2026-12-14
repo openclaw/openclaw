@@ -1,4 +1,3 @@
-// Covers plugin-owned model id normalization through selection surfaces.
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import {
@@ -184,7 +183,6 @@ describe("model-selection plugin runtime normalization", () => {
   it("keeps concurrent model-policy runs isolated while sharing metadata", async ({ signal }) => {
     const lifetime = createFixtureLifetime();
     const { promise: firstCatalogLoadRelease, resolve: releaseFirstCatalogLoad } = createDeferred();
-    // Release the deliberate hold before joining both selections and resetting their mocks.
     onTestFinished(async () => {
       releaseFirstCatalogLoad();
       await lifetime.cleanup();

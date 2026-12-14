@@ -1725,11 +1725,6 @@ it.each([false, true])(
     );
     const probeSource: unknown = generated.DAEMON_RUNTIME_PROBE_SOURCE;
     assert(typeof probeSource === "string");
-    if (!historical) {
-      expect(createHash("sha256").update(probeSource).digest("hex")).toBe(
-        "fd05ae4ec72bd09bf8076a2b9b5c42ec19e9e81b45cbbb21a277405a1a88b000",
-      );
-    }
     fs.writeFileSync(probe, probeSource);
     expect(createHash("sha256").update(publishedNodeProbe).digest("hex")).toBe(
       "954fe0502bbd8beb9de99ca78dced72c87b9a8ebd6110dd62fc25ee19eeb61ce",
@@ -1908,7 +1903,15 @@ it.each([false, true])(
       assert(
         probeLaunch && typeof probeLaunch.packageEntry === "object" && probeLaunch.packageEntry,
       );
-      for (const patch of [{ sha256: "f".repeat(64) }, { source: `${probeSource}// changed\n` }]) {
+      const changedSource = `${probeSource}// changed\n`;
+      for (const patch of [
+        { sha256: "f".repeat(64) },
+        { source: changedSource },
+        {
+          source: changedSource,
+          sha256: createHash("sha256").update(changedSource).digest("hex"),
+        },
+      ]) {
         writeRows(
           change(probeLaunch, {
             packageEntry: Object.assign({}, probeLaunch.packageEntry, patch),

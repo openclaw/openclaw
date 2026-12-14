@@ -17,6 +17,7 @@ it("generates identical executable assets across dependency store locations", as
   const checkout = path.join(root, "checkout");
   fs.mkdirSync(path.join(checkout, "src/node-host"), { recursive: true });
   fs.mkdirSync(path.join(checkout, "apps/linux/ui"), { recursive: true });
+  fs.mkdirSync(path.join(checkout, "scripts/e2e/lib/upgrade-survivor"), { recursive: true });
   const put = (file: string, contents: string) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, contents);

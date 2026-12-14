@@ -8,7 +8,6 @@ import type { ModelAuthRefreshOutcome } from "./auth-refresh.js";
 export type ModelsAuthLoginOptions = {
   signal?: AbortSignal;
   assertCurrent?: () => void;
-  /** A host running the login can publish credentials into its own runtime. */
   refreshAfterLogin?: (agentId: string) => Promise<void>;
   provider?: string;
   method?: string;
@@ -16,7 +15,6 @@ export type ModelsAuthLoginOptions = {
   setDefault?: boolean;
   yes?: boolean;
   agent?: string;
-  /** Discard cached provider profiles before starting a replacement login. */
   force?: boolean;
 };
 
@@ -31,7 +29,6 @@ export type ModelsAuthLoginFlowResult = {
     provider: string;
     mode: "api_key" | "oauth" | "token";
   }>;
-  /** Set when saving the credential added the provider to the model allowlist. */
   modelAccess?: ProviderModelAccess;
 };
 

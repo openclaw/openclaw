@@ -42,7 +42,6 @@ export function isRetainedSourceIssue(issue: DoctorSessionSqliteIssue): boolean 
 }
 
 export function isRetainedSourceSettlementIssue(issue: DoctorSessionSqliteIssue): boolean {
-  // Unavailable historical recovery does not invalidate this import's verified originals.
   return isRetainedSourceIssue(issue) || issue.code === "historical_transcript_deferred";
 }
 

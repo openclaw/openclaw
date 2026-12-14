@@ -6,8 +6,6 @@ import { resolveMdOcPath as resolveOcPath } from "../../resolve.js";
 const cpuBudgetMultiplier = process.env.CI ? 4 : 1;
 
 function expectWithinCpuBudget(run: () => void, localCpuBudgetMs: number) {
-  // Budget this worker's synchronous compute, excluding off-CPU waits and CPU
-  // consumed by other Vitest workers in the same process.
   const start = process.threadCpuUsage();
   run();
   const { user, system } = process.threadCpuUsage(start);
@@ -17,7 +15,6 @@ function expectWithinCpuBudget(run: () => void, localCpuBudgetMs: number) {
 describe("CPU budgets + determinism", () => {
   it("does not charge off-CPU waits to the synchronous work budget", () => {
     expectWithinCpuBudget(() => {
-      // A long Atomics.wait can run allocator cleanup on the measured thread.
       execFileSync(process.execPath, ["-e", "setTimeout(() => {}, 250)"], { stdio: "ignore" });
     }, 50);
   });

@@ -192,7 +192,6 @@ suite.define(() => {
         expect(await targetRow.count()).toBe(0);
         expect(await surface.getByRole("button", { name: "Add node" }).count()).toBe(0);
 
-        // Use the native link address in a second tab with its own synthetic transport.
         const tab = await context.newPage();
         await tab.clock.setFixedTime(now * 1000);
         await tab.addInitScript(createControlUiMockSameOriginGatewayScript());
@@ -210,7 +209,6 @@ suite.define(() => {
           p
             .getByRole("status")
             .filter({ hasText: "This join request is no longer available here." });
-        // Withdraw this row while an unrelated pending request is still listed.
         await tabGateway.setMethodResponse("openclawId.people", {
           link: { ...link, nodeInvites: [] },
         });

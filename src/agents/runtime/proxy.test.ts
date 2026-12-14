@@ -486,7 +486,6 @@ describe("streamProxy loopback /api/stream", () => {
       for (let index = 0; index < 257 && !res.destroyed; index++) {
         res.write(chunk);
       }
-      // Leave the response open: only reader cancellation can close this body.
     });
 
     const result = await streamProxy(model, context, loopbackOptions(port)).result();
@@ -535,7 +534,6 @@ describe("streamProxy loopback /api/stream", () => {
         );
       });
       const result = await streamProxy(model, context, loopbackOptions(port)).result();
-      // Native cancellation closes the remote socket asynchronously; the test owns the deadline.
       await closed.promise;
       expect(result).toMatchObject({
         ...entry.expected,
@@ -581,7 +579,6 @@ describe("streamProxy loopback /api/stream", () => {
     const controller = new AbortController();
     const stream = streamProxy(model, context, {
       ...loopbackOptions(port),
-      // Idle well above drip cadence so only the outer abort can terminate.
       timeoutMs: 10_000,
       signal: controller.signal,
     });

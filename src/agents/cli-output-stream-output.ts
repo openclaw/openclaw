@@ -10,11 +10,6 @@ export const CLI_STREAM_JSON_MISSING_RESULT_ERROR =
 const CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR =
   "Claude CLI interrupted during raw tool protocol.";
 
-/**
- * Resolve the stream output when no result envelope was parsed. The text stays
- * the cumulative delivery reply; diagnostics receive only the model's final
- * message through `rawFinalText`.
- */
 type StreamOutputState = {
   params: CliJsonlStreamingParserOptions;
   texts: readonly string[];
@@ -78,11 +73,8 @@ function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutpu
   }
   const settle = (o: CliOutput) => withCliRawFinalText(o, finalStreamedMessageText());
   const partialOutput = { text: text.trim(), sessionId, usage };
-  // An unfinished stream cannot disambiguate raw protocol from a completed example.
-  // Rejected partial output carries empty text, so it also reports no final message.
   if (claudeStreamJson) {
     if (state.afterRejection && !partialOutput.text) {
-      // Gateway Stop must not save its buffered copy of the refused draft.
       return {
         ...partialOutput,
         errorText: "Claude CLI stopped before rewriting a Stop-hook-rejected reply.",

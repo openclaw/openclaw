@@ -14,7 +14,6 @@ import {
 } from "./sqlite-worker-operation-settlement.js";
 import { requestSqliteWorkerOperationAdmission } from "./sqlite-writer-admission-client.js";
 
-/** Install only the private port belonging to the broker's currently executing operation. */
 export function withSqliteWorkerOperationAdmission<T>(
   owner: SqliteWorkerOperationContext,
   operation: () => T,
@@ -27,7 +26,6 @@ export function withSqliteWorkerOperationAdmission<T>(
   }
 }
 
-/** Async factories and cleanup retain the same grant until their accepted work settles. */
 export async function withSqliteWorkerOperationAdmissionAsync<T>(
   owner: SqliteWorkerOperationContext,
   operation: () => T | Promise<T>,
@@ -54,7 +52,6 @@ function runSqliteWorkerAdmissionScope<T>(scope: WorkerAdmissionScope, operation
                 "unavailable",
               );
             }
-            // Retained cleanup may publish facts; creation still needs the live grant.
             return exchangeDatabaseAdmissions(
               upstream.port,
               admissions,
@@ -75,7 +72,6 @@ function runSqliteWorkerAdmissionScope<T>(scope: WorkerAdmissionScope, operation
   );
 }
 
-/** Schema work borrows live host authority through the same retained job port. */
 export function requestSqliteWorkerSchemaMaintenance(databasePath: string): boolean {
   const scope = currentAdmission.getStore();
   if (!scope) {
@@ -94,7 +90,6 @@ export function hasSqliteWorkerSchemaMaintenance(databasePath: string): boolean 
   return scope?.active === true && scope.schemaMaintenancePath === path.resolve(databasePath);
 }
 
-/** Require owner-prepared data carried by this operation's command envelope. */
 export function takeSqliteWorkerOperationAdmissionAttachment(): unknown {
   const scope = currentAdmission.getStore();
   if (!scope?.active) {

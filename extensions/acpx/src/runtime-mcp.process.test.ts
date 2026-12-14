@@ -227,7 +227,6 @@ it.each([false, true])(
             let cancellation: Promise<void> | undefined;
             try {
               await admit();
-              // Terminal persistence owns ACPX's record lock; these controls need a live prompt.
               await Promise.all([promptGate.entered, gate.entered]);
               const second = await runtime.ensureSession(target);
               expect(second.acpxRecordId).not.toBe(first.acpxRecordId);

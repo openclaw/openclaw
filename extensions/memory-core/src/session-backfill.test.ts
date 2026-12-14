@@ -57,7 +57,6 @@ vi.mock("openclaw/plugin-sdk/memory-core-host-engine-sessions", async (importOri
   return { ...actual, streamSessionEntry: vi.fn(actual.streamSessionEntry) };
 });
 
-// Connect the CLI to the registered handler without a socket or physical lock.
 vi.mock("openclaw/plugin-sdk/cli-state-owner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/cli-state-owner")>()),
   runWithLocalStateOwner: vi.fn(),
@@ -609,7 +608,7 @@ describe("runSessionBackfill", () => {
       sessionId: "repeat",
       sessionKey: "agent:main:session-backfill:repeat",
     });
-    await writeTranscript(archive, [morning]); // A distinct archive-only turn with the same text and time.
+    await writeTranscript(archive, [morning]);
     const copies = records.slice(1).map((record) => JSON.stringify(record));
     await fs.appendFile(archive, copies.join("\n") + "\n");
 
@@ -620,7 +619,6 @@ describe("runSessionBackfill", () => {
     const afterFirst = await readShortTermRecallEntries({ workspaceDir });
     const firstContentHash = hashStagedContent(afterFirst);
 
-    // Count-level proof stays stable across the sibling claim-key implementation.
     expect(first.stagedEntries).toBe(1);
     expect(afterFirst).toHaveLength(1);
     expect(afterFirst[0]?.snippet).toBe("The preferred editor is Nova");

@@ -14,6 +14,16 @@ OpenClaw can run agent turns through a local AI CLI, such as Claude Code or Gemi
 - Sessions are supported, so follow-up turns stay coherent. During a Claude CLI session turn, the context meter updates when the parent model call reports usage. It does not count a subagent’s context or use the whole turn’s billing total. Backends that report usage only at the end do not show a new measurement mid-turn.
 - Images pass through if the CLI accepts image paths.
 
+Local CLI processes use the native agent's permissions. A chat that requires
+sandboxing cannot switch to a host CLI. Backends that support exact MCP tool
+selection can retain workspace, permission, and optional sandbox restrictions by
+disabling native tools and using OpenClaw's guarded tools. Otherwise, an administrator
+can choose **Continue for this session** to use the native runtime's permissions;
+OpenClaw records that choice on the chat. Model-origin runtime changes cannot grant
+this consent. See [sandbox modes](/gateway/sandboxing/modes-scope-and-backend).
+Filesystem and media tools served by OpenClaw retain their own policy and use the
+prepared session sandbox when one applies.
+
 If Claude continues a turn after a background task finishes, the saved turn usage
 includes both the original query and the continuation. The context meter still
 shows the latest parent call, not the sum.
@@ -405,6 +415,15 @@ conversation continuity when the Gateway or subprocess restarts.
 Per-turn owner-only and completion requester restrictions gate bridged tool calls
 without removing their definitions from the session's MCP catalog.
 
+Before starting another warm CLI process, OpenClaw checks for at least 1024 MiB
+of available host memory. Below that threshold, it closes idle processes one at a
+time and checks again. If memory is still low, even the first session can fail.
+
+On a small VPS, set `agents.defaults.cliLiveSessionMinFreeMiB` to a lower whole
+number such as `512` if you know the process fits. Set it to `0` to skip the
+memory check. Lower values increase the risk of running out of memory. The
+16-session limit still applies, and reusing a warm session needs no memory check.
+
 For local plugin-managed turns, prompt-build hook context stays private: Claude
 receives it as a native hook attachment, while OpenClaw history preserves the original user message. The
 native session retains the context for resume. Imported visible history and
@@ -662,6 +681,12 @@ A `claude-cli` attempt can fail over to a non-CLI candidate in [`agents.defaults
 
 ## Images
 
+OpenClaw-managed Claude runs require Claude Code 2.1.299 or newer. Update Claude
+on the execution host with `claude update` when OpenClaw reports an older or
+unverifiable runtime. OpenClaw disables Claude's automatic `@file` expansion;
+the text remains intact, and available file tools apply the current turn's
+permissions. Approved images are sent as native image blocks.
+
 Plugin authors declare image-path support with `imageArg`:
 
 ```json5
@@ -729,8 +754,6 @@ The bundled Anthropic plugin registers for `claude-cli`:
 | `sessionArgs`         | `["--session-id", "{sessionId}"]`                                                                                                                                                                                      |
 | `sessionMode`         | `always`                                                                                                                                                                                                               |
 | agent runtime         | Direct stdio transport to a warm, session-scoped Claude Code subprocess                                                                                                                                                |
-| `imageArg`            | `@`                                                                                                                                                                                                                    |
-| `imagePathScope`      | `workspace`                                                                                                                                                                                                            |
 | `systemPromptFileArg` | `--append-system-prompt-file`                                                                                                                                                                                          |
 | `systemPromptMode`    | `append`                                                                                                                                                                                                               |
 
@@ -825,7 +848,7 @@ Add the atomic `manualCompaction` capability only when its command compacts the 
 CLI backends do not receive OpenClaw tool calls directly, but a backend can opt into a generated MCP config overlay with `bundleMcp: true`. Current bundled behavior:
 
 - `claude-cli`: generated strict MCP config file.
-- `google-gemini-cli`: generated Gemini system settings file.
+- `google-gemini-cli`: generated Gemini system settings file. Gemini CLI 0.60.0 and later ignore a system settings file that is not owned by root. So when a non-root run on macOS or Linux uses a Gemini home that OpenClaw staged for a saved profile, each attempt also gets its own home whose user settings carry the OpenClaw MCP servers and the search setting. Other administrator settings are not copied. The attempt home links every other entry to the staged home, so sessions and resume are shared, and it is removed when the attempt ends. Runs with an exact tool list, Windows, root, older Gemini CLI versions and a Gemini home you configure yourself keep the system settings file only.
 
 If Claude Code reports the `openclaw` MCP server as not connected during startup,
 OpenClaw fails the current CLI turn and retires that process. A later turn starts

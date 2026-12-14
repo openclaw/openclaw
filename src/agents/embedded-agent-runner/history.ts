@@ -18,11 +18,6 @@ function stripThreadSuffix(value: string): string {
   return value.match(THREAD_SUFFIX_REGEX)?.[1] ?? value;
 }
 
-/**
- * Leading non-conversation messages (e.g. compactionSummary, branchSummary)
- * placed at index 0 by buildSessionContext are always preserved, since they
- * carry summarized pre-compaction context that history limiting must not drop.
- */
 export function limitHistoryTurns<T extends { role?: string }>(
   messages: T[],
   limit: number | undefined,
@@ -50,8 +45,6 @@ export function limitHistoryTurns<T extends { role?: string }>(
     }
   }
 
-  // Allow a 50% cushion, then evict a full batch so the prompt-cache prefix stays
-  // stable between cuts; up to 1.5x turns trades strictness for amortized cache reuse.
   const targetUserTurns = Math.floor(limit);
   const maxUserTurns = Math.ceil(targetUserTurns * 1.5);
   const userCount = userTurnIndexes.length;
@@ -65,7 +58,6 @@ export function limitHistoryTurns<T extends { role?: string }>(
   return [...messages.slice(0, conversationStart), ...messages.slice(firstKeptIndex)];
 }
 
-/** Raw channel-config fields this resolver reads, at channel root or under `accounts.<id>`. */
 type HistoryLimitChannelConfig = {
   historyLimit?: number;
   dmHistoryLimit?: number;
@@ -90,9 +82,6 @@ export function getHistoryLimitFromSessionKey(
     return undefined;
   }
 
-  // Account names and linked peers can both contain kind tokens. Enumerate the
-  // actual key's interpretations, then use observed route facts to disambiguate;
-  // current dmScope cannot describe old sessions or explicit session overrides.
   const candidates = [0, 1].flatMap((accountSegments) => {
     const kind = normalizeChatType(providerParts[1 + accountSegments]);
     const accountId = accountSegments ? providerParts[1] : undefined;
@@ -135,11 +124,7 @@ export function getHistoryLimitFromSessionKey(
     (candidates.every((candidate) => candidate.kind === candidates[0]?.kind)
       ? candidates[0]?.kind
       : undefined);
-  // A linked peer may itself end in :thread:<number>; observed identity wins
-  // over the legacy suffix heuristic, including when an actual thread is appended.
   const userId = resolved && (logicalPeerId ?? stripThreadSuffix(resolved.userId));
-  // An explicit session override can name another account; the admitted route
-  // still owns policy without erasing the key's independently known chat kind.
   const routedAccountId =
     route?.accountId ?? (candidates.length === 1 ? candidates[0]?.accountId : resolved?.accountId);
 
@@ -152,11 +137,6 @@ export function getHistoryLimitFromSessionKey(
     return undefined;
   }
 
-  // Channel schemas accept these keys at the channel root and under `accounts.<id>`,
-  // so an account value must win for that account or it validates and is silently
-  // ignored. The routed account id is canonical, while config keys are operator
-  // text, so both sides normalize before matching (`accounts["Work Team"]` must
-  // match the routed `work-team`).
   const trimmedAccountId = routedAccountId?.trim();
   const accountConfig = trimmedAccountId
     ? resolveChannelAccountEntry(
@@ -168,11 +148,6 @@ export function getHistoryLimitFromSessionKey(
     : undefined;
 
   if (kind === "direct") {
-    // An explicit account `dms` map replaces the root map under the account
-    // merge contract, so pick the owning map before indexing. Falling back per
-    // entry would leak root per-peer overrides into that account. Session peers
-    // are lowercase, but operators key `dms` by native ids such as Slack `U…`
-    // ids, so match case-insensitively after an exact key.
     const perDmLimit = userId
       ? resolveChannelEntryMatchWithFallback({
           entries: accountConfig?.dms ?? providerConfig.dms,

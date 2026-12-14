@@ -62,7 +62,6 @@ export type LibraryDraft = {
   rollbackRevision: string;
 };
 
-// The in-app dialog, not window.confirm: webviews without a dialog bridge answer that silently.
 function confirmDiscard(): Promise<boolean> {
   return showConfirmDialog({
     title: t("skillLibrary.discard"),
@@ -108,7 +107,6 @@ export function createSkillLibrary(
   },
   config: () => ApplicationConfigCapability | undefined = () => undefined,
 ) {
-  // Drafts and write admission stay synchronous; Solid only observes the owner.
   const observation = observeState<{
     list: SkillsLibraryListResult | null;
     listRead: { completion: Promise<LibraryListOutcome> } | null;
@@ -196,7 +194,6 @@ export function createSkillLibrary(
       affects(view.entries);
       affects(view.entry);
     }
-    // Retirement releases presentation; the caller still awaits the admitted write.
     yield Promise.race([pending, retired]);
     if (isCurrent(view, retired)) {
       yield Promise.all([refresh(view.entries), refresh(view.entry)]);
@@ -311,7 +308,6 @@ export function createSkillLibrary(
     const pending = settle(work, connection);
     if (view) {
       try {
-        // An owned caller may be disposed before its settle callback fires.
         await Promise.race([
           new Promise<void>((resolve) => {
             onSettled(resolve);
@@ -447,7 +443,6 @@ export function createSkillLibrary(
               data.draft = libraryDraft(read);
             }
           });
-        // Only admitted reads publish a receipt; the mutable draft stays authoritative.
         data.detailRead = {
           completion: pending.then(
             () => null,
@@ -540,7 +535,6 @@ export function createSkillLibrary(
           if (operation === "remove") {
             data.draft = null;
           }
-          // Record the committed mutation even if the follow-up list or revision read fails.
           await recordReceipt(receipt);
           if (operation === "remove") {
             return;
@@ -572,7 +566,6 @@ export function createSkillLibrary(
             : undefined,
       );
     },
-    // Local reads may finish after uploads are disabled; publication and each request recheck policy.
     async importFiles(files: File[]) {
       if (!files.length) {
         return;

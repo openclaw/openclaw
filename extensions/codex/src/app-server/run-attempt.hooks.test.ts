@@ -54,7 +54,6 @@ async function startSteeringAttempt(
   const params = { ...createTestParams(), terminalReplyExpectation, timeoutMs: 60_000 };
   const harness = createStartedThreadHarness(async (method, _request, requestOptions) => {
     if (method === "turn/steer") {
-      // Assert live transport authority at the physical write.
       (requestOptions as Parameters<CodexAppServerClient["request"]>[2])?.assertCurrent?.();
       return { turnId: "turn-1" };
     }
@@ -128,8 +127,6 @@ function readTurnStartText(harness: ReturnType<typeof createStartedThreadHarness
   return text;
 }
 
-// Runs the attempt inside its real controller turn, as a Gateway run would, and
-// observes how Codex uses that operation. The turn completes after the attempt.
 async function runWithObservedReplyTurn(params: ReturnType<typeof createParams>) {
   const started = createDeferred<{
     run: ReturnType<typeof runCodexAppServerAttempt>;
@@ -260,7 +257,6 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
           ).toBe(false);
           expect(steeringRequests(harness)).toEqual([]);
         }
-        // Human input strengthens the reply obligation; exact control input does not.
         expect(
           queueActiveRunMessageForTest(params.sessionId, text, {
             ...options,
@@ -399,7 +395,6 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
   }, 240_000);
 
   it("classifies codex model-call timeout diagnostics", async () => {
-    // Diagnostic delivery drains through setImmediate after the deadline settles.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const { find } = captureDiagnostics(true);
     createStartedThreadHarness();

@@ -100,6 +100,11 @@ OpenClaw keeps the same authorized tools and maps the enabled/disabled setting t
 native deferral. The native tool does not use OpenClaw's search modes, limits, or
 include/exclude selectors. See [CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns).
 
+Native ACP agents that receive OpenClaw tools over the `openclaw` MCP server get
+the Tool Search controls in `tools` mode, because MCP clients call only listed
+tools. Each dispatched tool runs through the same grant, policy and hooks as a
+direct call. See [OpenClaw tools in native chat](/tools/acp-agents-setup#openclaw-tools-in-native-chat).
+
 Codex harness runs do not receive these OpenClaw Tool Search
 controls. OpenClaw passes product capabilities to Codex as dynamic tools, and
 Codex owns the stable native code mode, native tool search, deferred dynamic

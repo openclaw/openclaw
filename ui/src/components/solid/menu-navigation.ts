@@ -48,7 +48,6 @@ export function adoptNativeMenuInput(
       .trigger(parentRuntime())
       .onPointerMove(restoreTargets(event, hover.originalTarget, hover.currentTarget));
   }
-  // Native entry already chose focus. Adopt it before replaying subsequent keys.
   if (overlay.open && surface !== "listbox") {
     const value = items().find((item) => item.matches(":focus"))?.dataset.value;
     if (value) {
@@ -81,7 +80,6 @@ export async function replayMenuIntents(
         runtime.keydown(replay);
       }
     }
-    // Zag queues the transition and then the focus update. Let both settle before the next intent.
     await new Promise<void>((resolve) => {
       queueMicrotask(() => queueMicrotask(resolve));
     });

@@ -1,7 +1,3 @@
-// One typed provider sign-in failure. Plugins name what went wrong; core owns what the user
-// does next and how each surface (CLI, Control UI, chat) says it.
-
-/** What the user does next. Core decides this from the reason; plugins never choose it. */
 export type ProviderAuthRecovery =
   | "retry"
   | "restart"
@@ -10,7 +6,6 @@ export type ProviderAuthRecovery =
   | "wait"
   | "admin";
 
-/** Core default recovery and sentence for each reason. */
 const FAILURES = {
   consent_denied: [
     "retry",
@@ -57,7 +52,6 @@ const FAILURES = {
 
 export type ProviderAuthFailureReason = keyof typeof FAILURES;
 
-/** Core-owned recovery for a reason; the Control UI reads it to pick its one action. */
 export function resolveProviderAuthRecovery(
   reason: ProviderAuthFailureReason,
 ): ProviderAuthRecovery {
@@ -68,10 +62,6 @@ export function isProviderAuthFailureReason(value: unknown): value is ProviderAu
   return typeof value === "string" && Object.hasOwn(FAILURES, value);
 }
 
-/**
- * A provider sign-in or saved-credential failure. `providerDetail` is one bounded,
- * provider-worded sentence with no commands; without it the message is core's sentence.
- */
 export class ProviderAuthFailure extends Error {
   readonly reason: ProviderAuthFailureReason;
   readonly recovery: ProviderAuthRecovery;
@@ -95,7 +85,6 @@ export class ProviderAuthFailure extends Error {
   }
 }
 
-/** Maps an RFC 6749 `error=` value from a redirect, callback or paste to its failure. */
 export function providerAuthFailureFromOAuthError(error: string): ProviderAuthFailure {
   switch (error) {
     case "admin_policy_enforced":
@@ -115,11 +104,6 @@ export function providerAuthFailureFromOAuthError(error: string): ProviderAuthFa
   }
 }
 
-/**
- * Finds the typed failure in an error and its causes. Plugins published against an SDK
- * without this class (the Gemini plugin's 2026.10.3 floor) throw an Error named
- * `ProviderAuthFailure` with the same fields; those are read by shape.
- */
 export function readProviderAuthFailure(error: unknown): ProviderAuthFailure | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 8 && current instanceof Error; depth += 1) {

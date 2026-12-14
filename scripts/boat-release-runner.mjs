@@ -4,8 +4,6 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
-// Receipts cross jobs in the same workflow through needs.<job>.outputs. Never
-// export the Crabbox claim: it contains SSH access and local workspace state.
 const [command, role] = process.argv.slice(2);
 if (
   !["provision", "register", "cleanup"].includes(command) ||
@@ -63,8 +61,6 @@ const childEnv = {
 };
 
 function run(binary, args, timeout, input) {
-  // Provider diagnostics can include private connection URLs. Report the phase
-  // and exit code here; never put captured stdout/stderr in Actions logs.
   return spawnSync(binary, args, {
     env: childEnv,
     input,
@@ -166,8 +162,6 @@ if (command === "provision") {
     ],
     15 * 60_000,
   );
-  // A failed warmup may already own a VM. Publish only its public identity before
-  // propagating the failure, so an always() cleanup job can still remove it.
   const inspected = run(crabbox, ["inspect", "--provider", "ascii-box", "--id", leaseID, "--json"]);
   if (!inspected.error && inspected.status === 0) {
     const status = JSON.parse(inspected.stdout);
@@ -179,8 +173,6 @@ if (command === "provision") {
       }),
     );
     output("vm", receipt);
-    // Twelve hours of work plus setup and queueing must fit the actual provider
-    // deadline. A requested TTL does not prove the plan accepted it.
     const expires =
       typeof status.expiresAt === "string" && /^\d+$/.test(status.expiresAt)
         ? Number(status.expiresAt)
@@ -219,7 +211,6 @@ if (command === "provision") {
       "--receipt",
       receiptPath,
     ],
-    // Cold registration downloads and installs the runner before configuring it.
     10 * 60_000,
   );
   if (existsSync(receiptPath)) {
@@ -278,9 +269,7 @@ if (command === "provision") {
         let operation;
         try {
           operation = JSON.parse(result.stdout).operation;
-        } catch {
-          /* Report unconfirmed deletion below. */
-        }
+        } catch {}
         if (
           !operation ||
           !/^bdop_[a-f0-9]{32}$/.test(operation.id) ||
@@ -308,7 +297,6 @@ if (command === "provision") {
         if (operation.status === "completed") {
           break;
         }
-        // A successful delete request can return before the operation finishes.
         await setTimeout(Math.min(2000, deadline - performance.now()));
         const remaining = Math.floor(deadline - performance.now());
         if (remaining <= 0) {

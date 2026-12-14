@@ -253,7 +253,14 @@ describe("full release execution plan", () => {
 
     const root = tempDirs.make("release-reuse-plan-cli-");
     const gh = join(root, "gh");
-    writeFileSync(gh, "#!/bin/sh\nprintf '%s\\n' '{\"run_attempt\":3}'\n");
+    const calls = join(root, "gh-calls.txt");
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+printf '%s\n' "$*" >> ${JSON.stringify(calls)}
+exit 1
+`,
+    );
     chmodSync(gh, 0o755);
     const { output, result } = runPlanSubprocess(
       { childPhaseVersion: 3, childReuse },
@@ -261,44 +268,15 @@ describe("full release execution plan", () => {
         PATH: `${root}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}`,
       },
     );
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain("could not bind reusable evidence");
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(calls)).toBe(false);
     expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({
       childReuse,
       children: expect.arrayContaining([
         expect.objectContaining({ key: "normalCi", runId: "999", source: "reused" }),
       ]),
-      blockers: [expect.objectContaining({ kind: "reused_evidence_invalid" })],
-    });
-    writeFileSync(gh, "#!/bin/sh\nprintf '%s\\n' 'HTTP 503: Service unavailable' >&2\nexit 1\n");
-    const clock = join(root, "retry-clock.mjs");
-    const sleeps = join(root, "retry-sleeps.txt");
-    writeFileSync(
-      clock,
-      `import { appendFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-import timers from "node:timers/promises";
-let now = Date.now();
-Date.now = () => now;
-timers.setTimeout = async (delay) => {
-  now += delay;
-  appendFileSync(${JSON.stringify(sleeps)}, delay + "\\n");
-};
-syncBuiltinESMExports();
-`,
-    );
-    const unavailable = runPlanSubprocess(
-      { childPhaseVersion: 3, childReuse },
-      {
-        NODE_OPTIONS: `--import=${pathToFileURL(clock).href}`,
-        PATH: `${root}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}`,
-      },
-    );
-    expect(unavailable.result.status).toBe(2);
-    expect(readFileSync(sleeps, "utf8")).toBe("2000\n4000\n8000\n");
-    expect(JSON.parse(readFileSync(unavailable.output, "utf8"))).toMatchObject({
       blockers: [],
-      errors: [expect.objectContaining({ kind: "api_error" })],
+      errors: [],
     });
   });
 

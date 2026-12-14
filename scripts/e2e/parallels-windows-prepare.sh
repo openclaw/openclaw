@@ -95,7 +95,7 @@ require_host_tools() {
 }
 
 fetch_host_metadata() {
-  # Keep host metadata lookups bounded like the guest download paths below.
+
   local attempt output
   for attempt in 1 2 3; do
     if output="$(curl -fsSL --connect-timeout 10 --max-time 120 "$@")"; then
@@ -121,7 +121,7 @@ vm_state() {
 ensure_vm_running() {
   local state deadline=$((SECONDS + 120))
   state="$(vm_state)"
-  # snapshot-switch can return before Parallels finishes restoring the disk state.
+
   while [[ "$state" == "restoring" ]]; do
     [[ "$SECONDS" -lt "$deadline" ]] || die "snapshot restore did not finish within 120 seconds"
     sleep 1
@@ -196,8 +196,8 @@ run_windows_installer() {
   local exit_code=0
   run_bounded 1800 prlctl exec "$VM_NAME" powershell.exe \
     -NoProfile -ExecutionPolicy Bypass -Command "$guest_script" || exit_code=$?
-  # Parallels collapses native Windows exit codes above 255 to 255. Normalize the two
-  # installer success-with-reboot codes in the guest so every other failure stays fatal.
+
+
   case "$exit_code" in
     0) return 0 ;;
     105) WINDOWS_REBOOT_STARTED=1; return 0 ;;
@@ -329,8 +329,8 @@ create_snapshot() {
   fi
   local restart_after=0
   if [[ "$(vm_state)" != "stopped" ]]; then
-    # Reusable snapshots must not retain CPU/runtime state, which can become incompatible after
-    # a Parallels or host update. Preserve the caller's running state after the disk snapshot.
+
+
     ensure_vm_running
     say "Powering off VM before reusable snapshot"
     run_bounded 180 prlctl stop "$VM_NAME" --acpi >/dev/null || die "could not power off VM within 180 seconds"
@@ -503,8 +503,8 @@ ensure_wsl_package() {
   [[ "$signature" == "Valid" ]] || die "WSL MSI signature was not valid Microsoft code: $signature"
   run_windows_installer msiexec.exe /i 'C:\ProgramData\OpenClawPrerequisiteInstallers\WSL.msi' /qn /norestart '/L*v' 'C:\Windows\Temp\openclaw-wsl-install.log'
   finish_installer_reboot
-  # Parallels can return from the MSI client before the Windows Installer service
-  # finishes publishing wsl.exe. Match the bounded readiness check used by Git and Node.
+
+
   wait_for_check WSL 'wsl.exe --version'
   ensure_wsl_default_version
   guest_system_ps "Remove-Item -LiteralPath '${wsl_msi}','C:/Windows/Temp/openclaw-wsl-install.log' -Force -ErrorAction SilentlyContinue"
@@ -569,8 +569,8 @@ stage_installer() {
   local source_base64
   source_base64="$(python3 -c 'import base64, sys; print(base64.b64encode(sys.argv[1].encode()).decode())' "$source_path")"
   reset_secure_stage_dir
-  # Winget verifies its manifest hash, but the download directory stays user-writable. Recheck the
-  # expected signer and hash after copying into an ACL-restricted directory before SYSTEM execution.
+
+
   guest_system_ps "
     \$source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${source_base64}'))
     \$stageDir = '${SECURE_STAGE_DIR}'

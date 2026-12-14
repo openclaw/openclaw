@@ -83,8 +83,6 @@ function payloadsFor({ subscription }: ReturnType<typeof prepareCatalogExecutor>
   });
 }
 
-// The check of an unfinished saved plan is the reply owner's next turn, after this answer is
-// delivered. Continuing here let a follow-up's text replace the answer on run-end channels.
 it.each([
   { nested: false, nonStreamedMedia: false },
   { nested: true, nonStreamedMedia: false },
@@ -194,7 +192,6 @@ it.each([
   },
 );
 
-// A plugin's explicit finalization ends the turn for good: no plan follow-up is requested.
 it("does not report an unfinished plan after a plugin finalizes the turn", async () => {
   const completionCheck = { unfinishedPlan: false };
   const plan = [{ step: "Remaining repair", status: "pending" as const }];
@@ -229,9 +226,6 @@ it("does not report an unfinished plan after a plugin finalizes the turn", async
   expect(completionCheck.unfinishedPlan).toBe(false);
 });
 
-// `openclaw agent` has no follow-up queue (accepted loss): a one-shot turn that saves an
-// unfinished plan and ends tool-only stops there. No hidden recheck runs; the terminal owner's
-// one-shot missing-answer warning (terminal-resolution.settled-request.test.ts) reports it.
 it("ends a one-shot CLI turn that saved an unfinished plan without a hidden recheck", async () => {
   const completionCheck = { unfinishedPlan: false };
   const plan = [{ step: "Remaining repair", status: "pending" as const }];
@@ -261,9 +255,6 @@ it("ends a one-shot CLI turn that saved an unfinished plan without a hidden rech
   expect(session.messages.filter((message) => message.role === "custom")).toHaveLength(0);
 });
 
-// A channel turn (Telegram-style: delivery deferred until the run ends) that used a tool
-// and answered is finished: that answer is delivered once, with no hidden follow-up turn
-// whose text could replace it.
 it("delivers a channel tool turn's final answer once", async () => {
   const repair = vi.fn(async (_id: string) => ({
     content: [{ type: "text" as const, text: "ok" }],
@@ -292,7 +283,6 @@ it("delivers a channel tool turn's final answer once", async () => {
   expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Fixed the failing check."]);
 });
 
-// A parent turn woken by a settled child delivers its reply without a hidden follow-up.
 it("ends a parent turn after a child settles at its reply", async () => {
   const { session } = await createTestSession();
   const prepared = prepare({

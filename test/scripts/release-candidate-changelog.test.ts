@@ -370,7 +370,7 @@ describe("fixes the previous stable shipped", () => {
     ).not.toThrow();
   });
 
-  it("reads missing shipped fixes through both sides of a depth-one carry range", () => {
+  it("checks both sides of a carry range and fetches only for shallow history", () => {
     const f = lines();
     const shallow = tempDirs.make("openclaw-shallow-carry-");
     f.git(
@@ -393,14 +393,12 @@ describe("fixes the previous stable shipped", () => {
     });
     vi.stubEnv("PATH", bin + delimiter + process.env.PATH);
     vi.stubEnv("GITHUB_REPOSITORY", "openclaw/openclaw");
-    vi.stubEnv(
-      "MOCK_COMPARISON",
-      JSON.stringify({
-        ahead_by: Number(ahead),
-        behind_by: Number(behind),
-        merge_base_commit: { sha: f.git("merge-base", "v2026.8.1", f.target).trim() },
-      }),
-    );
+    const comparison = {
+      ahead_by: Number(ahead),
+      behind_by: Number(behind),
+      merge_base_commit: { sha: f.git("merge-base", "v2026.8.1", f.target) },
+    };
+    vi.stubEnv("MOCK_COMPARISON", JSON.stringify(comparison));
     const carry = {
       rootDir: shallow,
       tag: "v2026.8.6",
@@ -412,5 +410,11 @@ describe("fixes the previous stable shipped", () => {
       "shallow boundary intersects the commit range",
     );
     expect(() => validateStableCarry({ ...carry, fetchHistory: true })).toThrow("- #12 fix:");
+    const complete = { ...carry, rootDir: f.root, fetchHistory: true };
+    expect(() => validateStableCarry(complete)).toThrow("- #12 fix:");
+    vi.stubEnv("MOCK_COMPARISON", JSON.stringify({ ...comparison, ahead_by: Number(ahead) + 1 }));
+    expect(() => validateStableCarry(complete)).toThrow(
+      "Stable release range does not match the complete GitHub comparison",
+    );
   });
 });

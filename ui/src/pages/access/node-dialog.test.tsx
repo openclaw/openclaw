@@ -69,7 +69,6 @@ it("creates, waits with a countdown, then expires without exposing a stale link"
   expect(create).toHaveBeenCalledWith("Builder");
   expect(document.body.textContent).toContain("Waiting for the device");
   expect(document.body.textContent).toContain("0:02");
-  // The friendly route comes first; shell commands stay under a disclosure.
   expect(button("Copy invite link")).toBeDefined();
   expect(document.querySelector("pre code")?.textContent).toBe(joinLink);
   const details = document.querySelector("details")!;

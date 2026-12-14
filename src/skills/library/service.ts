@@ -27,7 +27,6 @@ import {
 import { captureSkillLibraryAccess } from "./store-access.js";
 import { assertSkillLibraryRevision, type SkillLibraryAuthority } from "./store.js";
 export { skillLibraryReceipt } from "./receipt.js";
-/** Prepared at human ingress without host database access. */
 export async function resolveSkillLibraryPresentation(
   authority: SkillLibraryAuthority,
   options: OpenClawStateDatabaseOptions = {},
@@ -65,7 +64,6 @@ export async function readSkillLibrary(
     result.manifestJson,
     result.entry.revision,
   );
-  // Revocation or transfer during filesystem work must not return a private artifact.
   prepared.assertCurrent();
   selected?.assertSessionAccess();
   return {
@@ -105,7 +103,6 @@ export async function saveSkillLibrary(
     ...(params.files ?? []),
   ]);
   const skillId = params.skillId ?? uploadId ?? randomUUID();
-  // Refuse a taken name before writing files; the publish write repeats the check for races.
   if (
     !previous &&
     (await access.read("list", { scope: "mine" })).value.entries.some(
@@ -167,7 +164,6 @@ export async function saveSkillLibrary(
       },
     });
   } catch (error) {
-    // A refused new skill has no entry, so nothing else refers to its directory.
     if (!previous && error instanceof SkillLibraryError && error.code === "NAME_CONFLICT") {
       const revisionDir = skillLibraryRevisionDir(skillId, bundle.revision, access.options.env);
       await fs.rm(path.dirname(path.dirname(revisionDir)), { recursive: true, force: true });

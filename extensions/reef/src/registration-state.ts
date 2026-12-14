@@ -177,8 +177,6 @@ export async function reserveReefIdentityBinding(
     const pending = parseReefIdentityPendingRecord(current);
     if (pending) {
       const sameBinding = pending.handle === parsed.handle && pending.relayUrl === parsed.relayUrl;
-      // Never transfer a live reservation. After expiry, only the same target
-      // may retry because the original relay request may already have committed.
       if (pending.expiresAt > Date.now() || !sameBinding) {
         throw reefIdentityConflict(pending);
       }

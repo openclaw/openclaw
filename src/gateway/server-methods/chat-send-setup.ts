@@ -1,5 +1,4 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
 import type { ProviderReviewAcknowledgment } from "../../sessions/provider-review.js";
 import { isHumanAddressedChatMessage } from "./chat-human-mentions.js";
 import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
@@ -19,7 +18,6 @@ import {
 } from "./chat-send-session.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Normalize, prepare, and exclusively admit one new chat.send request. */
 export async function prepareAndAdmitChatSend(
   handler: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,
@@ -28,7 +26,7 @@ export async function prepareAndAdmitChatSend(
     trustedSystemInput?: boolean;
     activeSteer?: { runId: string; profileId: string };
     isDirectExternalUser?: boolean;
-    goalResume?: SessionGoalOperation & { action: "resume" };
+    goalContinuation?: true;
     providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
   },
   diagnostics?: ChatSendDiagnostics,
@@ -53,7 +51,7 @@ export async function prepareAndAdmitChatSend(
     ...(params.useTalkSettings === true ? { talkSettings: context.getRuntimeConfig().talk } : {}),
     ...(options?.activeSteer ? { activeSteer: options.activeSteer } : {}),
     ...(options?.trustedSystemInput ? { trustedSystemInput: true } : {}),
-    ...(options?.goalResume ? { goalResume: options.goalResume } : {}),
+    ...(options?.goalContinuation ? { goalContinuation: true } : {}),
     ...(options?.providerReviewAcknowledgment
       ? { providerReviewAcknowledgment: options.providerReviewAcknowledgment }
       : {}),
@@ -71,7 +69,7 @@ export async function prepareAndAdmitChatSend(
     );
     return undefined;
   }
-  if (normalization instanceof Promise || normalizedRequest.value.goalOperation) {
+  if (normalization instanceof Promise || normalizedRequest.value.goalContinuation) {
     try {
       assertCurrent?.();
     } catch (error) {

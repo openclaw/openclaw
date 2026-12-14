@@ -12,7 +12,6 @@ import {
 export const FOUNDATION_CHROME_WEB_STORE_EXTENSION_ID = "kcdjddhmeafeomebliikmbpblkmkfoig";
 export const FOUNDATION_CHROME_WEB_STORE_URL = `https://chromewebstore.google.com/detail/openclaw/${FOUNDATION_CHROME_WEB_STORE_EXTENSION_ID}`;
 const STORE_UPDATE_URL = "https://clients2.google.com/service/update2/crx";
-// Chromium ignores unknown fields in each external-extension dictionary.
 const OWNED_REQUEST = {
   external_update_url: STORE_UPDATE_URL,
   openclawOwnership: "browser-store-install-v1",
@@ -26,7 +25,6 @@ export type ChromeStoreInstallRequest = {
 };
 
 function requestPath(root: ChromeProductRoot): string {
-  // Chromium resolves this beneath DIR_USER_DATA, shared by its profiles.
   return path.join(
     root.userDataDir,
     "External Extensions",
@@ -75,12 +73,10 @@ function supportedRoots(): ChromeProductRoot[] {
     : [];
 }
 
-/** Registration requests installation; only Chrome can install and approve it. */
 export async function chromeStoreInstallRequests(): Promise<ChromeStoreInstallRequest[]> {
   return await Promise.all(supportedRoots().map(inspectRequest));
 }
 
-/** The caller must register the native host successfully before requesting installation. */
 export async function requestChromeStoreInstall(
   root: ChromeProductRoot,
 ): Promise<ChromeStoreInstallRequest | undefined> {
@@ -103,7 +99,6 @@ export async function requestChromeStoreInstall(
   return await inspectRequest(root);
 }
 
-/** Chrome may remove an externally installed extension after this request is removed. */
 export async function removeChromeStoreInstallRequests(): Promise<{
   removed: string[];
   refused: string[];

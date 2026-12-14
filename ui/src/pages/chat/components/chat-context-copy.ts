@@ -19,7 +19,6 @@ export function usesNativeContextMenu(path: EventTarget[]): boolean {
   );
 }
 
-/** Read the clicked content's existing copy payload, never sibling content or playback blobs. */
 export function resolveChatContextCopy(target: Element): { label: string; text: string } | null {
   const codeBlock = target.closest(".code-block-wrapper");
   const codeCopy = codeBlock?.querySelector<HTMLElement>(".code-block-copy");

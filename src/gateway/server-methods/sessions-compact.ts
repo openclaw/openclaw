@@ -218,7 +218,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         },
         run: async () => {
           assertRequestCurrent();
-          // The controller has settled its captured competitors; remote projections still block.
           if (
             !admissionError &&
             !compactionNoopReason &&
@@ -261,7 +260,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             const trimResult = await trimSessionTranscriptForManualCompact(transcriptScope, {
               maxLines,
               authority: {
-                // Router authorization already includes the request's live authority.
                 source:
                   options.sessionMutationAuthorization?.assertCurrent ??
                   requestAuthority.assertCurrent,
@@ -296,7 +294,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             return;
           }
 
-          // The lifecycle owner spans preparation and execution.
           const latestEntry = preparedEntry;
           if (!latestEntry) {
             respond(false, undefined, sessionChangedError());
@@ -343,7 +340,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               {
                 assertActive,
                 preparedSession,
-                // Aliases can share a transcript but own different accounting rows.
                 withCompactionPersistenceAsync:
                   preparedSession?.sessionTarget.sessionKey === compactPrimaryKey
                     ? async (prepared) => {
@@ -363,7 +359,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                       }
                     : undefined,
                 sourceAuthority: { assertActive, operatorAuthority: capturedOperator?.authority },
-                // The same owner chat runs record: Stop authorizes other devices against it.
                 requester: {
                   connectionId: normalizeOptionalString(client?.connId),
                   deviceId: normalizeOptionalString(client?.connect?.device?.id),

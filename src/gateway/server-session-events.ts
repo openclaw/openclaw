@@ -1,4 +1,3 @@
-// Projects transcript and lifecycle updates to websocket subscribers.
 import path from "node:path";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -16,6 +15,8 @@ import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-m
 import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
+import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { requiresChannelMentionDisplayRead } from "./chat-display-projection.channel-mentions.js";
@@ -67,7 +68,6 @@ function hasCompleteTranscriptTarget(update: InternalSessionTranscriptUpdate): b
   );
 }
 
-/** Creates a serialized broadcaster; false reports a temporary canonical-read failure. */
 export function createTranscriptUpdateBroadcastHandler(params: {
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
   sessionEventSubscribers: SessionEventSubscribers;
@@ -75,9 +75,6 @@ export function createTranscriptUpdateBroadcastHandler(params: {
   getSessionRowProjection?: () => SessionRowProjection | undefined;
   resolveGatewayContext?: GatewayContextResolver;
 }) {
-  // Ordering is a per-transcript contract: subscribers merge each session's
-  // updates independently, so lanes keyed by transcript identity keep message
-  // order without one session's async seq reads stalling every other session.
   const broadcastQueues = new Map<
     string,
     {
@@ -99,8 +96,6 @@ export function createTranscriptUpdateBroadcastHandler(params: {
   const unresolvedQueueKeys = new Set<string>();
   return (update: InternalSessionTranscriptUpdate): Promise<false | void> => {
     const projection = params.getSessionRowProjection?.();
-    // Capture legacy ownership before the async queue can cross a same-id reset;
-    // committed producer ownership always wins over a later session-store read.
     const suppliedRevision = normalizeOptionalString(update.lifecycleRevision);
     const lifecycleOwner =
       !suppliedRevision && update.message !== undefined
@@ -128,7 +123,6 @@ export function createTranscriptUpdateBroadcastHandler(params: {
     if (agentScope === null) {
       return Promise.resolve();
     }
-    // Without an original incarnation, notify history instead of retargeting inline bytes.
     const queuedUpdate =
       projection &&
       legacyMarker &&
@@ -139,15 +133,12 @@ export function createTranscriptUpdateBroadcastHandler(params: {
         : lifecycleRevision
           ? { ...update, lifecycleRevision }
           : update;
-    // Raw global is per-agent storage identity; its qualified aliases must share a lane.
     const laneKey =
       sessionKey && agentScope?.[1]
         ? resolveSessionSubscriptionKey(sessionKey, agentScope[1])
         : (sessionKey ?? normalizeOptionalString(update.sessionFile) ?? "");
     const queueKey = `${sessionKey ? "key" : "file"}:${laneKey}`;
     const tail = broadcastQueues.get(queueKey);
-    // Only exact committed incarnations may share a reset. Unknown legacy
-    // ownership and diagnostic-only assistant errors retain their existing path.
     const target = queuedUpdate.target;
     const identity =
       target?.storePath &&
@@ -177,7 +168,6 @@ export function createTranscriptUpdateBroadcastHandler(params: {
       return tail.task;
     }
     const pending = { identity, projection, update: queuedUpdate, coalesced: false };
-    // Unresolved legacy updates dispatch through the marker's logical owner.
     const queueAgentId =
       agentScope?.[1] ??
       (legacyMarker
@@ -185,21 +175,19 @@ export function createTranscriptUpdateBroadcastHandler(params: {
         : agentId
           ? normalizeAgentId(agentId)
           : undefined);
-    // Capture only earlier lane tails: resolving a marker must never wait on its successors.
-    const earlier = sessionKey
+    const earlierLaneTails = sessionKey
       ? [
           ...(tail ? [tail] : []),
           ...[...unresolvedQueueKeys].flatMap((key) => broadcastQueues.get(key) ?? []),
         ]
       : broadcastQueues.values();
-    const predecessors = [...new Set(earlier)].filter((queue) => {
+    const predecessors = [...new Set(earlierLaneTails)].filter((queue) => {
       if (queue === tail) {
         return true;
       }
       if (queue.key !== undefined) {
         return !sessionKey || queue.key === laneKey;
       }
-      // Different IDs prove distinct keys only inside the marker's original physical store.
       const current =
         sessionKey &&
         projection &&
@@ -228,7 +216,6 @@ export function createTranscriptUpdateBroadcastHandler(params: {
       keyReady.resolve(key);
       const canonicalQueueKey = `key:${key}`;
       const canonicalTail = broadcastQueues.get(canonicalQueueKey);
-      // A newer keyed tail already depends on this marker; never replace that successor.
       if (!canonicalTail || predecessors.includes(canonicalTail)) {
         broadcastQueues.set(canonicalQueueKey, reservation);
       }
@@ -257,13 +244,8 @@ export function createTranscriptUpdateBroadcastHandler(params: {
           markerCaptured,
           sessionKey ? undefined : joinQueue,
         );
-        // A reset requests history reconciliation, not delivery of each collapsed
-        // message. Keep its source fallback until history actually replaces it.
         return pending.coalesced ? false : published;
       } catch (error) {
-        // A rejected publication cannot prove delivery: invalidate history so followers
-        // refetch the durable transcript. The caller still logs and keeps the source fallback.
-        // Pending assistant errors keep their deferral; marker-only legacy updates name no session.
         if (sessionKey && agentScope && !isPendingAssistantError(pending.update.message)) {
           try {
             const { connIds, broadcastKeys } = resolveSessionEventAudience(
@@ -319,7 +301,6 @@ export function createTranscriptUpdateBroadcastHandler(params: {
       unresolvedQueueKeys.add(queueKey);
     }
     void settled.then(() => {
-      // Drop drained lanes so idle sessions do not accumulate map entries.
       for (const key of new Set([queueKey, `key:${resolvedKey}`])) {
         if (broadcastQueues.get(key) === reservation) {
           broadcastQueues.delete(key);
@@ -447,7 +428,6 @@ async function handleTranscriptUpdateBroadcast(
     if (
       !hasSessionChangeReceivers(connIds) ||
       (update.message !== undefined &&
-        // This probe checks visibility only; it does not publish sender labels.
         projectChatDisplayMessage(update.message, { resolveCronJobName: () => undefined }))
     ) {
       return;
@@ -484,8 +464,6 @@ async function handleTranscriptUpdateBroadcast(
   let messageSeq = asPositiveSafeInteger(update.messageSeq);
   let transcriptPosition: TranscriptDisplayPosition | undefined;
   if (message !== undefined && update.messageId && completeTarget && targetSessionId) {
-    // A queued append can cross a rewrite. Read content and placement together;
-    // never attach a new generation to the producer's stale queued payload.
     try {
       const stored = await readSessionMessageByIdAsync(
         {
@@ -512,9 +490,6 @@ async function handleTranscriptUpdateBroadcast(
       publicationFailed = true;
     }
   } else if (message !== undefined && messageSeq === undefined) {
-    // Updates from raw transcript events may not carry seq; fall back to the
-    // current transcript line count for cursor-compatible live history.
-    // Prepared rows reconcile pending facts, including entries left unread by store discovery.
     const query = routingAgentId
       ? { agentId: routingAgentId, key: sessionKey, storePath: publicationStorePath }
       : undefined;
@@ -567,7 +542,6 @@ async function handleTranscriptUpdateBroadcast(
       if (!markerIsCurrent()) {
         return;
       }
-      // A reset can retain sessionId; consume current ownership after awaited reads.
       if (!lifecycleIsCurrent()) {
         return;
       }
@@ -593,7 +567,6 @@ async function handleTranscriptUpdateBroadcast(
         agentId: eventAgentId,
         activeRunState,
       });
-      // Read live connection preferences and every exact observer at delivery time.
       const omitMessage = (client: GatewayClient) =>
         hasGatewayClientCap(
           client.connect.caps,
@@ -603,18 +576,6 @@ async function handleTranscriptUpdateBroadcast(
         !broadcastKeys.some((key) =>
           params.sessionMessageSubscribers.get(key).has(client.connId ?? ""),
         );
-      const broadcastOptions = {
-        sessionEventSubscriptionKeys: broadcastKeys,
-        prepareSessionProjection:
-          read && projection
-            ? prepareSessionEventProjection(projection, read, {
-                ancestors,
-                encodeMessage: true,
-                reuseEnvelope: true,
-                omitMessage,
-              })
-            : undefined,
-      };
       const messageProjectionParams =
         message === undefined
           ? undefined
@@ -631,8 +592,6 @@ async function handleTranscriptUpdateBroadcast(
             };
       const projected =
         messageProjectionParams && projectSessionMessagePayload(messageProjectionParams);
-      // Do not invalidate history for a recoverable attempt: a refetch could
-      // publish its durable error row before the owning run settles.
       if (projected?.deferredAssistantError) {
         return;
       }
@@ -640,6 +599,36 @@ async function handleTranscriptUpdateBroadcast(
         message === undefined ||
         projected?.requiresHistoryReset ||
         (Boolean(projected?.payload) && requiresChannelMentionDisplayRead(message));
+      const tool = asOptionalRecord(message);
+      const receipt =
+        tool?.role === "toolResult"
+          ? tool
+          : tool?.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE
+            ? asOptionalRecord(tool.details)
+            : undefined;
+      const broadcastOptions = {
+        sessionEventSubscriptionKeys: broadcastKeys,
+        prepareSessionProjection:
+          read && projection
+            ? prepareSessionEventProjection(projection, read, {
+                ancestors,
+                encodeMessage: true,
+                reuseEnvelope: true,
+                omitMessage,
+                skipRosterFrame:
+                  !historyReset &&
+                  activeRunState?.active === true &&
+                  !sessionRow?.incognito &&
+                  receipt !== undefined &&
+                  receipt.isError !== true &&
+                  !receipt.subagentCompletions &&
+                  !receipt.subagentCollectionErrors &&
+                  receipt.toolName !== "agents_wait" &&
+                  receipt.toolName !== "sessions_spawn" &&
+                  !parseCronRunScopeSuffix(sessionKey).runId,
+              })
+            : undefined,
+      };
       if (!historyReset && projected?.payload) {
         params.broadcastToConnIds("session.message", projected.payload, connIds, broadcastOptions);
         return;
@@ -670,7 +659,6 @@ async function handleTranscriptUpdateBroadcast(
         }
       }
 
-      // Resets invalidate both audiences; hidden messages notify only broad session listeners.
       const recipients = historyReset ? connIds : params.sessionEventSubscribers.getAll();
       if (!historyReset && !hasSessionChangeReceivers(recipients)) {
         return;

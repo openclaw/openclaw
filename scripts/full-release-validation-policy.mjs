@@ -111,14 +111,11 @@ const MAX_URL_LENGTH = 1024;
 const EXACT_TARGET_EVIDENCE_REUSE_POLICY = "exact-target-full-validation-v1";
 const CHANGELOG_ONLY_EVIDENCE_REUSE_POLICY = "changelog-only-release-v1";
 export const SPLIT_CHANGELOG_EVIDENCE_REUSE_POLICY = "split-changelog-release-v1";
-// GitHub can leave runnerless same-name copies after any rerun request; they never settle.
 export const GHOST_JOBS_ADVICE =
   "conflicting job identities; inspect the exact executions before another targeted retry";
 
 export function assertReleasePublicationKnownBudget(plan, context, reusedManifest) {
   serializeReleaseArtifact(plan);
-  // Only these future fields have finite bounds in the existing plan normalizers.
-  // Complete future jobs/attempts and candidate receipts are not covered here.
   const issue = normalizeIssue(
     Object.fromEntries(
       ["child", "conclusion", "job", "kind", "message", "runId", "url"].map((key) => [
@@ -156,8 +153,6 @@ export function assertReleasePublicationKnownBudget(plan, context, reusedManifes
   buildReleaseValidationManifest({ plan: reserved, context, reusedManifest });
 }
 
-// A split-layout receipt is bound to one selected release, never the directory.
-// Historical root-file receipts retain their original exact-path contract.
 export function isSplitChangelogEvidenceDelta(paths, version) {
   if (typeof version !== "string" || !version || version === "Unreleased") {
     return false;
@@ -165,8 +160,6 @@ export function isSplitChangelogEvidenceDelta(paths, version) {
   try {
     const targetVersion = version.replace(/^v/u, "");
     const parsedVersion = parseReleaseVersion(targetVersion);
-    // Historical beta receipts selected the base section; new beta receipts
-    // may select their exact delta. A receipt still binds only one section.
     const versions = [targetVersion];
     if (parsedVersion?.channel === "beta") {
       versions.push(parsedVersion.baseVersion);
@@ -449,8 +442,6 @@ function releaseGhTransportErrorText(error) {
 }
 
 export function releaseGhRateLimitRetryAt(error, now = Date.now(), failures = 0) {
-  // gh retains successful pages before the failed response. Its final frame owns
-  // the throttle deadline; earlier quota headers must not override that failure.
   const output = String(error?.stdout ?? "");
   const response = parseGithubResponse(
     output.split(/(?=^HTTP\/\d+(?:\.\d+)? [1-5]\d{2}\b)/mu).at(-1),
@@ -485,8 +476,6 @@ export function classifyReleaseGhTransportError(error) {
 }
 
 export function evidenceReadRetryDelay(args, error, attempt) {
-  // Only these argument shapes are GETs; fields, input, methods, and GraphQL
-  // can mutate state and must never acquire retries through this read wrapper.
   const isGet =
     args[0] === "api" &&
     /^(?:repos\/|rate_limit$)/u.test(args[1] ?? "") &&
@@ -503,10 +492,6 @@ export function evidenceReadRetryDelay(args, error, attempt) {
   return 2_000 * 2 ** attempt;
 }
 
-// GitHub can persistently 5xx one page size of an attempt-jobs listing (for example a
-// rerun attempt carrying forward hundreds of jobs) while smaller pages of the same
-// listing succeed. Each size reads the complete paginated listing, so results never
-// mix page sizes; only the final size spends its caller's full transient-retry budget.
 const RELEASE_JOB_LISTING_PAGE_SIZES = [100, 50, 30];
 const GH_SERVER_ERROR_PATTERN = /\(HTTP 5[0-9][0-9]\)|^HTTP\/\d+(?:\.\d+)? 5[0-9][0-9]\b/mu;
 
@@ -581,8 +566,6 @@ function booleanValue(value) {
   return value === true || value === "true";
 }
 
-// Qualification and receipt recovery must derive the same scope from the
-// original version/context, not confuse a validation profile with a track.
 export function resolveReleaseQualificationScope(input) {
   const version = parseReleaseVersion(input.targetVersion);
   if (!version) {
@@ -629,8 +612,6 @@ export function resolveReleaseQualificationScope(input) {
   };
 }
 
-// Omission retains the historical full inventory. Reduced coverage is an
-// explicit release decision, bound to the exact version and sealed plan.
 export function normalizeReleaseCoveragePolicy({
   coveragePolicy,
   releaseProfile,
@@ -640,7 +621,6 @@ export function normalizeReleaseCoveragePolicy({
   candidateVersion,
   crossOsSuiteFilter = "",
 }) {
-  // Full qualification requires install and upgrade proof on every supported OS.
   if (rerunGroup === "all" && !hasRequiredCrossOsSuites(crossOsSuiteFilter)) {
     throw new Error(
       "release coverage policy requires all Linux, Windows, and macOS cross-OS suites",
@@ -703,7 +683,7 @@ export function releaseChildSpec(key) {
   return spec;
 }
 
-function normalizedAttemptJob(job, runAttempt) {
+export function normalizeReleaseAttemptJob(job, runAttempt) {
   const name = boundedString(job?.name, MAX_LABEL_LENGTH);
   if (!name) {
     throw new Error(`release child attempt ${runAttempt} contains an unnamed job`);
@@ -722,8 +702,6 @@ function normalizedAttemptJob(job, runAttempt) {
 }
 
 export function compareReleaseJobsByName(left, right) {
-  // Composite evidence is hashed and revalidated across runners, so its order
-  // must not depend on the host's locale collation.
   return left.name === right.name ? 0 : left.name < right.name ? -1 : 1;
 }
 
@@ -768,9 +746,6 @@ export function releaseCompositeJobsSha256(value) {
   return jsonSha256(sortJsonValueKeys({ effectiveRunAttempt, jobs, plannedRunAttempt }));
 }
 
-// A frozen v1 producer may have sealed the same complete job inventory before
-// it carried step evidence. Accept that exact projection without changing the
-// original hash, and keep using the live jobs for policy evaluation.
 export function matchesReleaseChildAttemptEvidence(sealed, live) {
   const matches = (candidate) =>
     Object.entries(candidate).every(([key, value]) =>
@@ -790,9 +765,6 @@ export function matchesReleaseChildAttemptEvidence(sealed, live) {
   return matches(legacy);
 }
 
-// GitHub may expose runnerless queued projections beside a single real execution.
-// Only that unambiguous execution can replace prior evidence; queued-only sets and
-// two actual executions are still conflicts, regardless of their conclusions.
 export function resolveReleaseAttemptJobs(jobs, runAttempt, { allowRunning = false } = {}) {
   const groups = new Map();
   for (const job of jobs) {
@@ -874,31 +846,29 @@ export function composeReleaseAttemptJobs(attempts, expected = {}) {
       allowRunning,
     })) {
       const prior = accepted.get(rawJob.name);
-      // A rerun listing re-IDs retained jobs. Keep the authenticated execution's
-      // original URL/attempt, not the later API projection of identical work.
       if (prior && sameJobExecution(prior.rawJob, rawJob)) {
         continue;
       }
-      accepted.set(rawJob.name, { rawJob, job: normalizedAttemptJob(rawJob, expectedAttempt) });
+      accepted.set(rawJob.name, {
+        rawJob,
+        job: normalizeReleaseAttemptJob(rawJob, expectedAttempt),
+      });
     }
   }
 
-  // Existing sealed receipts can name a later API projection of the same execution.
-  // Preserve that exact authenticated identity only after matching every recorded
-  // field and the execution timestamps/steps; never substitute another execution.
   for (const recorded of expected.recordedJobs ?? []) {
     const selected = accepted.get(recorded.name);
     const attempt = normalizedAttempts.find(
       (entry) => entry.runAttempt === recorded.acceptedRunAttempt,
     );
     const raw = attempt?.jobs.find((job) => {
-      const normalized = normalizedAttemptJob(job, attempt.runAttempt);
+      const normalized = normalizeReleaseAttemptJob(job, attempt.runAttempt);
       return Object.entries(normalized).every(([key, value]) => recorded[key] === value);
     });
     if (selected && raw && sameJobExecution(selected.rawJob, raw)) {
       accepted.set(recorded.name, {
         rawJob: raw,
-        job: normalizedAttemptJob(raw, attempt.runAttempt),
+        job: normalizeReleaseAttemptJob(raw, attempt.runAttempt),
       });
     }
   }
@@ -1293,8 +1263,6 @@ function hasExactKeys(value, expectedKeys) {
   );
 }
 
-// Published validation artifacts contain empty retired retry metadata. Preserve
-// those bytes for digest verification without accepting a retry allowance.
 export function validateRetiredReleaseRetryFields(value) {
   for (const key of ["knownFlakyJobs", "automaticRetries"]) {
     if (Object.hasOwn(value, key) && (!Array.isArray(value[key]) || value[key].length !== 0)) {
@@ -1360,7 +1328,6 @@ function executionPlanDigestPayload(plan) {
         publicationAdmission: plan.publicationAdmission,
       }
     : {};
-  // JSON insertion order is part of the sealed coverage-plan digest.
   const coverage = Object.hasOwn(plan, "coveragePolicy")
     ? { targetVersion: plan.targetVersion, coveragePolicy: plan.coveragePolicy }
     : {};
@@ -1590,7 +1557,6 @@ function validatePlanPublicationAdmission(plan, expected) {
 }
 
 function validatePlanSourceAdmission(plan, expected) {
-  // Failed resolution still seals an honest failure plan, never successful source evidence.
   if (
     plan.sourceAdmissionContract === FULL_RELEASE_SOURCE_ADMISSION_CONTRACT &&
     plan.sourceAdmission === null &&
@@ -1668,7 +1634,6 @@ function validateCandidatePlanBinding(plan, expectedCandidateRequest) {
           ...request,
           toolingSha: retainedPublicationArtifactSource(plan)?.workflow.sha ?? request.toolingSha,
         }) ||
-      // Historical strict plans omitted targetVersion; absence grants no waiver.
       (Object.hasOwn(plan, "targetVersion") && plan.targetVersion !== candidate.package.version)
     ) {
       throw new Error("release candidate binding request differs from the execution plan");
@@ -1840,9 +1805,6 @@ export function planReleaseChildRerun({ childKey, jobs }) {
   if (failed.length === 0) {
     throw new Error(`${childKey} has no blocking failed job to rerun`);
   }
-  // Plugin packs and their readback evidence are attempt-bound. The planning
-  // root owns every pack/verification/seal dependency, so rerun it rather than
-  // mixing a retried leaf with packages from the original attempt.
   if (childKey === "artifact:plugin-npm") {
     const root = jobs.filter((job) => job.name === "preview_plugins_npm");
     if (
@@ -1854,13 +1816,9 @@ export function planReleaseChildRerun({ childKey, jobs }) {
     }
     return { failed, mode: "producer", producer: "preview_plugins_npm" };
   }
-  // Receipt publication is best-effort at the workflow boundary. A green child
-  // can therefore need only this failed metadata job, never its passing workloads.
   if (failed.length === 1 && failed[0] === FULL_RELEASE_CHILD_EVIDENCE_JOB) {
     return { failed, mode: "receipt", producer: FULL_RELEASE_CHILD_EVIDENCE_JOB };
   }
-  // The artifact seal depends on the entire npm stage. Retrying its one failed
-  // leaf also reruns the seal; neither failure is waived or posted separately.
   const npmLeaf = failed.filter((name) => name.startsWith("Prepare npm artifacts / "));
   if (
     childKey === "artifact:npm" &&
@@ -2250,8 +2208,6 @@ function validateExecutionPlanChildBindings(children, payload, expectedCoverage)
     }
     for (const spec of coverage.children) {
       const child = children.find((entry) => entry.key === spec.key);
-      // Reuse retains the original producer. Strict validation authenticates
-      // either its sealed child evidence or the whole-root changelog delta.
       const producer =
         child.source === "reused"
           ? (payload.childReuse?.[spec.key] ?? reusedProducer ?? payload)
@@ -2290,7 +2246,6 @@ function validateExecutionPlanChildBindings(children, payload, expectedCoverage)
     throw new Error("Execution plan omitted admitted frozen qualification coverage");
   }
   const expectedKeys = (payload.attemptEvidenceVersion === 3 ? CHILD_SPECS : UNPHASED_CHILD_SPECS)
-    // Older phase-three receipts predate this additive child inventory.
     .filter(
       (spec) =>
         spec.key !== "stableClientCompatibility" ||
@@ -2696,7 +2651,6 @@ function verifyStateStructure(state, executionPlan, label, effectiveGates) {
   }
   const snapshots = selected.map((child) => {
     if (!child.runId || !child.runAttempt) {
-      // No child evidence exists; re-evaluate the sealed dispatch slot.
       return Object.assign({}, child, { jobs: [], status: "missing" });
     }
     const snapshot = state.children[child.key];
@@ -2861,8 +2815,6 @@ function verifyStateTransition(decision, drain, executionPlan) {
     );
   }
   if (decision.state.startsWith("blocked_") && drain.state === "blocked_complete") {
-    // Display rows are capped and can shift as earlier-sorted jobs finish. The
-    // complete index owns retention; child evidence owns permitted replacements.
     const transitionBlockers = (state) => {
       const children = Object.entries(state.children).map(([key, child]) =>
         Object.assign({}, child, { key, jobs: child.timing.jobs }),
@@ -2895,8 +2847,6 @@ function verifyStateTransition(decision, drain, executionPlan) {
           blocker &&
           current.some(
             (candidate) =>
-              // A verified newer attempt can replace a job URL while retaining
-              // the same blocker. Both URLs belong to accepted job evidence.
               (executionPlan.attemptEvidenceVersion !== undefined &&
                 JSON.stringify({ ...candidate, url: blocker.url }) === JSON.stringify(blocker) &&
                 acceptedJobBlockerAttempt(drain, candidate) >
@@ -3117,7 +3067,7 @@ function normalCiAndroidOverride(parentWorkflowSource, ciReleaseScope) {
   }
   const androidLines = lines.filter((line) => line.includes("include_android"));
   if (args[0] === argsPrefix + argsSuffix && androidLines.length === 0) {
-    return undefined; // Gateway FRV omitted this input; use frozen ci.yml's default.
+    return undefined;
   }
   const legacyArgs = argsPrefix + ' -f include_android="$include_android"' + argsSuffix;
   if (
@@ -3133,8 +3083,6 @@ function normalCiAndroidOverride(parentWorkflowSource, ciReleaseScope) {
   throw new Error("Unrecognized frozen Normal CI Android dispatch");
 }
 
-// Derive operands from the independently admitted request, not caller-supplied
-// receipt.inputs. The immutable Q workflow supplies all unsupplied defaults.
 export function qualificationChildDispatchInputs(
   role,
   admission,

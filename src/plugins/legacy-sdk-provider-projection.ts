@@ -7,7 +7,6 @@ import type { PluginInstanceConsumer } from "./plugin-instance.types.js";
 import { getPluginRegistryInspectionResources } from "./registry-inspection-resources.js";
 import type { PluginRegistry } from "./registry-types.js";
 
-/** One selection checks source admission; adopted host views retain their exact consumers. */
 export function createLegacyPluginSdkProviderProjection() {
   let host: ReturnType<typeof getLegacyPluginSdkResourceHost> | undefined;
   const selected = new Map<object, LegacyPluginSdkProviderProjection>();
@@ -22,7 +21,6 @@ export function createLegacyPluginSdkProviderProjection() {
       host.assertOpen();
       let projection = selected.get(source);
       if (!projection) {
-        // New operations still check inspection admission even when the host already has views.
         const physical = source.retain();
         const owner = host;
         projection = owner.getProviderProjection(source, () => {
@@ -36,7 +34,6 @@ export function createLegacyPluginSdkProviderProjection() {
                 release: () => {
                   if (!released) {
                     if (--references === 0) {
-                      // Instance disposal waits for consumers; close views before the final claim.
                       consumers.forEach((consumer) => consumer.release());
                       consumers.clear();
                       owner.forgetProviderProjection(source, shared);

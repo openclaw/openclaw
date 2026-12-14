@@ -1,5 +1,3 @@
-// BENCH_URL and BENCH_CONTROL_URL are private dashboard handoffs from two isolated
-// Gateways. Do not print or publish them. Both must resolve the same public release.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { loadavg } from "node:os";
@@ -37,7 +35,6 @@ try {
     });
     const target = new URL(release, url.origin);
     target.hash = url.hash;
-    // Pair outside the timed interval. A fresh handoff is single-use.
     await page.goto(target.href);
     await page.locator(".templates-personality").waitFor({ timeout: 45000 });
     target.hash = "";

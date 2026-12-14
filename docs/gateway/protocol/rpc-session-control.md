@@ -36,15 +36,18 @@ Attachments, commands through `chat.send`, and per-message overrides use the sam
 check. Reusing a recorded key with different content returns `INVALID_REQUEST`
 with `details.reason: "chat-request-conflict"`.
 
-A duplicate returns the cached acknowledgment when available, otherwise
-`{ runId, status: "in_flight" }` for accepted or recorded input with a live owner, or
-`{ runId, status: "ok" }` for a recorded submission without a live owner.
+A duplicate returns the cached response when available. Otherwise, queued input
+or accepted input with a live owner returns `{ runId, status: "in_flight" }`.
+For a recorded submission without a live owner, a saved failure returns
+`UNAVAILABLE` with `status: "error"`. Other recorded submissions return
+`{ runId, status: "ok" }`, even if there is no saved outcome. This confirms
+acceptance only. It does not guarantee completion or automatic restart recovery.
+
 An admission reservation without accepted or recorded input returns a retryable
-error so the sender retains its pending payload.
-This confirms acceptance, not completion or automatic restart recovery. The
-guarantee lasts while the user row or input receipt remains in that session;
-it does not cross a deleted or replaced session. RPC methods other than
-`chat.send` retain their own retry contracts.
+error so the sender retains its pending payload. Duplicate protection lasts while
+the user row or input receipt remains in that session. It ends if the session
+is deleted or replaced. RPC methods other than `chat.send` retain their own retry
+contracts.
 A same-key retry reconciles the recorded submission without appending another
 user message. It does not revive legacy interrupted input or grant new execution
 authority. Only queued user input IDs captured in the graceful-shutdown marker

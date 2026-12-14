@@ -1,4 +1,3 @@
-/** Registers typed feature operations on existing host-owned tools, commands, and actions. */
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { TSchema } from "typebox";
@@ -65,14 +64,11 @@ export type DefineFeaturePluginOptions<C extends FeatureContract> = {
   contract: C;
   name: string;
   description: string;
-  /** Registration is synchronous; long-lived work belongs to api.registerService. */
   setup: (api: OpenClawPluginApi, events: FeatureEventEmitter<C>) => FeatureHandlers<C>;
-  /** Return false to omit this operation's tool from the current run (not its session action). */
   isToolAvailable?: (
     operation: FeatureOperationName<C>,
     context: OpenClawPluginToolContext,
   ) => boolean;
-  /** Ordered pure argument adapters. Undefined means this input cannot select that operation. */
   toolRoutes?: Partial<{
     [K in FeatureOperationName<C>]: Partial<
       Record<FeatureOperationName<C>, (input: FeatureInput<C, K>) => unknown>
@@ -125,7 +121,6 @@ function validateFeatureValue(
   return value;
 }
 
-/** One implementation serves each declared surface without relaying through privileged RPC. */
 export function defineFeaturePlugin<C extends FeatureContract>(
   definition: DefineFeaturePluginOptions<C>,
 ) {

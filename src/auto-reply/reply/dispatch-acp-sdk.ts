@@ -8,14 +8,8 @@ import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { hasExplicitCommandContextText } from "./context-text.js";
 import { finalizeInboundContextForSdk, isFinalizedInboundContext } from "./inbound-context.js";
 
-// ACP dispatch pulls in session/media/manager code; keep it lazy so
-// startup-loaded plugin surfaces stay light and concurrent hooks share one load.
 const loadDispatchAcpRuntime = createLazyRuntimeModule(() => import("./dispatch-acp.runtime.js"));
 
-/**
- * Dispatch a plugin reply hook through ACP when the event targets an ACP-bound session.
- * Returns a handled result only when ACP consumes the reply; otherwise callers continue normal delivery.
- */
 export async function tryDispatchAcpReplyHookCore(
   event: PluginHookReplyDispatchEvent,
   ctx: PluginHookReplyDispatchContext,
@@ -23,9 +17,6 @@ export async function tryDispatchAcpReplyHookCore(
   const finalizedCtx = isFinalizedInboundContext(event.ctx)
     ? event.ctx
     : finalizeInboundContextForSdk(event.ctx);
-  // Under sendPolicy: "deny", ACP-bound sessions still need their turns to flow
-  // through acpManager.runTurn so session state, tool calls, and memory stay
-  // consistent. Delivery suppression is handled by the ACP delivery path.
   if (
     event.sendPolicy === "deny" &&
     !event.suppressUserDelivery &&
@@ -77,7 +68,6 @@ export async function tryDispatchAcpReplyHookCore(
     originatingAccountId: event.originatingAccountId,
     originatingThreadId: event.originatingThreadId,
     originatingChatType: event.originatingChatType,
-    // Boolean-only events remain valid inputs to this released SDK helper.
     shouldSendToolSummaries: async () =>
       event.shouldSendToolSummariesAsync
         ? await event.shouldSendToolSummariesAsync()

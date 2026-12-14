@@ -89,7 +89,12 @@ function createCompletionRuntime(wrap = false) {
   });
   const limit = (organization: string, retryAfterMs: number) =>
     responseStream(rateLimit(organization, retryAfterMs), false);
-  const embedded = async (apiKey: string, transport = streamSimple, signal?: AbortSignal) => {
+  const embedded = async (
+    apiKey: string,
+    transport = streamSimple,
+    signal?: AbortSignal,
+    assertCurrent?: () => void,
+  ) => {
     const { resolveEmbeddedAgentStream } =
       await import("../agents/embedded-agent-runner/stream-resolution.js");
     return resolveEmbeddedAgentStream({
@@ -100,6 +105,7 @@ function createCompletionRuntime(wrap = false) {
       sessionId: "seed",
       resolvedApiKey: apiKey,
       signal,
+      assertCurrent,
     }).streamFn;
   };
   return { model: boundModel, runtime, message, providerStream, run, limit, rateLimit, embedded };
@@ -119,7 +125,6 @@ it.each([
   const { entry, floor, sendAt } = scenario;
   const enclosing = "enclosing" in scenario ? scenario.enclosing : undefined;
   const { model, message, run, providerStream, rateLimit } = createCompletionRuntime();
-  // Warm the runtime before controlling queue time. The fixture provider replays one rejected send.
   await run();
   vi.useFakeTimers();
   const key = ["fixture", entry, floor, sendAt, enclosing].join("-");
@@ -258,7 +263,6 @@ it.each(
             options,
             assertCurrent,
           });
-    // Even a warm transport host yields before it invokes the provider.
     current = authority !== "retired";
     if (authority === "aborted") {
       controller.abort(authorityError);
@@ -304,7 +308,6 @@ it("leaves unkeyed and inherited stream consumers intact while gating a changed 
       });
       expect(inherited[Symbol.asyncIterator]).toBe(sourceIterate);
       expect(inherited).toHaveProperty("result", sourceResult);
-      // A delegated request using a different account still owns its observation.
       const changedOptions = { ...admittedOptions, apiKey: "synthetic-changed-account" };
       return admitProviderRateLimitStream(model, changedOptions, (forwarded) => {
         expect(forwarded).not.toBe(changedOptions);
@@ -386,7 +389,6 @@ it("paces 30 shared-account sessions once per request and admits interactive wor
   ]);
   expect(stoppedWaiting).toHaveBeenCalledTimes(10);
 
-  // Ongoing successful traffic must not keep the recovery gate alive forever.
   await vi.advanceTimersByTimeAsync(60_000 - performance.now());
   const active = run({ apiKey: "synthetic-priority-key" });
   await vi.advanceTimersByTimeAsync(0);
@@ -462,7 +464,6 @@ it("spends a targeted admission once and retires only the verified floor", async
     errorMessage: "429 Too many requests",
     retryAfterMs: 3_600_000,
   };
-  // A request admitted before the check can observe a new 429 during it.
   const prior = request();
   prior.observe?.(limited);
   const verify = (after?: () => void | Promise<void>, bearer = options.apiKey) =>
@@ -595,17 +596,24 @@ it("cancels admission and rechecks authority without sending queued requests", a
     }
   });
   const retiredProof = expect(retired).rejects.toThrow("retired");
+  const retiredStream = await embedded(options.apiKey, providerStream, undefined, () => {
+    if (!current) {
+      throw new Error("retired stream");
+    }
+  });
+  const retiredStreamProof = expect(
+    Promise.resolve(retiredStream(model, emptyContext)),
+  ).rejects.toThrow("retired stream");
   await vi.advanceTimersByTimeAsync(1);
   controller.abort(new Error("stopped"));
   current = false;
   await vi.advanceTimersByTimeAsync(1250);
-  await Promise.all([abortProof, embeddedAbortProof, retiredProof]);
+  await Promise.all([abortProof, embeddedAbortProof, retiredProof, retiredStreamProof]);
   expect(providerStream).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(60_000);
 });
 
 it("releases callbacks across completion, retry, and abandoned consumption", async ({ signal }) => {
-  // V8 collection proof runs in Node even when the surrounding suite uses Bun.
   const result = await runNodeScript(
     [
       "--expose-gc",

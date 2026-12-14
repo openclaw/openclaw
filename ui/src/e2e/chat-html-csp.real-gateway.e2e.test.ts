@@ -1,4 +1,3 @@
-// File admission, resource delivery, browser policy and grant retirement are native paths.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -203,7 +202,6 @@ suite.define(() => {
         },
       },
     );
-    // Pair before recording so the single-use handoff never appears in proof media.
     const setup = await suite.newBrowserContext({
       viewport,
       permissions: ["local-network-access"],
@@ -291,7 +289,6 @@ suite.define(() => {
           });
           await writeFile(path.join(artifactDir, name), frame.png);
         };
-        // The same scenario captures the honest uninitialized base before its decisive assertion.
         await capture("preview-initial.png");
         await expect.poll(() => document.locator("#count").textContent()).toBe("3");
         expect(await document.locator("#order").textContent()).toBe("data → app; DOM ready");
@@ -429,7 +426,6 @@ suite.define(() => {
           .filter({ hasText: "index.html" })
           .click();
         await heading.waitFor();
-        // Exercise the native element's existing mode input while retaining its real Gateway owner.
         const preview = panel.locator("openclaw-chat-html-preview");
         const beforeStrictAsset = new URL("app.js", (await outer.getAttribute("src"))!).href;
         expect((await page.request.get(beforeStrictAsset)).status()).toBe(200);

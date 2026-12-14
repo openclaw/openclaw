@@ -1,4 +1,3 @@
-/** Health belongs to the exact service instance, including across registry publications. */
 import { formatErrorMessage } from "../infra/errors.js";
 import type { OpenClawPluginServiceHealth } from "./plugin-registration.types.js";
 import type { PluginServiceRegistration, PluginRegistry } from "./registry-types.js";
