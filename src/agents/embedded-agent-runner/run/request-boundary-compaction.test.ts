@@ -498,15 +498,19 @@ describe("warm text compaction at the request boundary", () => {
   );
 
   it.each([
-    ["ollama", 1_200, 3_000, 1_024, 1],
-    ["ollama", 3_000, 1_200, 1_024, 0],
-    ["anthropic-messages", 3_000, 1_200, 1_024, 1],
-    ["google-generative-ai", 3_000, 1_200, undefined, 1],
-    ["google-generative-ai", 3_000, 1_200, 256, 0],
-    ["google-vertex", 3_000, 1_200, 1_024, 1],
+    ["ollama", "local", 1_200, 3_000, 1_024, 1],
+    ["ollama", "local", 3_000, 1_200, 1_024, 0],
+    ["anthropic-messages", model.id, 1_200, 3_000, undefined, 1],
+    ["bedrock-converse-stream", "us.anthropic.claude-opus-4-8", 1_200, 3_000, undefined, 1],
+    ["anthropic-messages", model.id, 3_000, 1_200, 1_024, 0],
+    ["anthropic-messages", "claude-sonnet-4-5", 3_000, 1_200, 1_024, 1],
+    ["anthropic-messages", "claude-sonnet-4-5", 3_000, 1_200, 256, 0],
+    ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, undefined, 1],
+    ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 0],
+    ["google-vertex", "gemini-2.5-pro", 3_000, 1_200, 1_024, 1],
   ] as const)(
-    "reserves the reply on %s (%i to %i, thinking budget %s)",
-    async (api, limit, maxTokens, budget, count) => {
+    "reserves the reply on %s/%s (%i to %i, thinking budget %s)",
+    async (api, id, limit, maxTokens, budget, count) => {
       const history = SessionManager.inMemory();
       await history.appendMessageAsync({
         role: "user",
@@ -515,13 +519,7 @@ describe("warm text compaction at the request boundary", () => {
       });
       const f = await fixture({
         history,
-        model: {
-          ...model,
-          api,
-          id: api.startsWith("google-") ? "gemini-2.5-pro" : model.id,
-          reasoning: true,
-          maxTokens: limit,
-        },
+        model: { ...model, api, id, reasoning: true, maxTokens: limit },
       });
       f.session.agent.state.tools[0]!.description = "Read a record. ".repeat(1_400);
       const compact = vi

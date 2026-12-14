@@ -1,6 +1,9 @@
 import type { Api, Model, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
-import { resolveCompletionTokenReservation } from "./anthropic-transport-options.js";
+import {
+  applyAnthropicThinkingOptions,
+  resolveCompletionTokenReservation,
+} from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
@@ -53,8 +56,27 @@ function createProviderOwnedGoogleTransportStreamFn(
     : undefined;
 }
 
+type OutputReservation = (
+  ...args: Parameters<typeof resolveCompletionTokenReservation>
+) => number | Promise<number>;
+
+const reserveGenerateContent: OutputReservation = async (
+  model,
+  maxTokens,
+  reasoning,
+  thinkingBudgets,
+) => {
+  if (!model.reasoning) {
+    return maxTokens;
+  }
+  const { buildGoogleGenerationConfig, buildGoogleSimpleThinking } =
+    await import("../providers/google-shared.js");
+  const thinking = buildGoogleSimpleThinking(model, { reasoning, thinkingBudgets });
+  return buildGoogleGenerationConfig(model, thinking, maxTokens).maxOutputTokens ?? maxTokens;
+};
+
 type TransportDispatch = {
-  generateContent?: true;
+  reserveOutput?: OutputReservation;
   create?: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
   cachePrewarm?: true;
 };
@@ -70,28 +92,41 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
     "azure-openai-responses",
     { create: createAzureOpenAIResponsesTransportStreamFn, cachePrewarm: true },
   ],
-  ["anthropic-messages", { create: createAnthropicMessagesTransportStreamFn, cachePrewarm: true }],
+  [
+    "anthropic-messages",
+    {
+      create: createAnthropicMessagesTransportStreamFn,
+      cachePrewarm: true,
+      reserveOutput(model, maxTokens, reasoning, thinkingBudgets) {
+        const resolved = { maxTokens };
+        applyAnthropicThinkingOptions(
+          model as Model<"anthropic-messages">,
+          resolved,
+          { reasoning, thinkingBudgets },
+          "transport",
+        );
+        return resolved.maxTokens;
+      },
+    },
+  ],
   [
     "google-generative-ai",
     {
       create: createProviderOwnedGoogleTransportStreamFn,
-      generateContent: true,
+      reserveOutput: reserveGenerateContent,
     },
   ],
-  ["google-vertex", { generateContent: true }],
+  ["google-vertex", { reserveOutput: reserveGenerateContent }],
 ]);
 
 export async function resolveRequestOutputTokens(
   ...args: Parameters<typeof resolveCompletionTokenReservation>
 ): Promise<number> {
-  const [model, maxTokens, reasoning, thinkingBudgets] = args;
-  if (!model.reasoning || !TRANSPORT_STREAM_FACTORIES.get(model.api)?.generateContent) {
-    return resolveCompletionTokenReservation(...args);
-  }
-  const { buildGoogleGenerationConfig, buildGoogleSimpleThinking } =
-    await import("../providers/google-shared.js");
-  const thinking = buildGoogleSimpleThinking(model, { reasoning, thinkingBudgets });
-  return buildGoogleGenerationConfig(model, thinking, maxTokens).maxOutputTokens ?? maxTokens;
+  const [model, maxTokens] = args;
+  const reserve = TRANSPORT_STREAM_FACTORIES.get(model.api)?.reserveOutput;
+  return reserve
+    ? reserve(...args)
+    : Math.max(maxTokens, resolveCompletionTokenReservation(...args));
 }
 
 function createSupportedTransportStreamFn(
