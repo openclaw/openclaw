@@ -599,8 +599,9 @@ public enum OpenClawChatGatewayRequests {
             timeoutMs: 4000)
     }
 
-    /// Gateway protocol ceiling for `chat.message.get` (`CHAT_MESSAGE_MAX_CHARS`).
-    public static let fullMessageMaxChars = 8_000_000
+    /// Largest retry the native socket can receive. Its 16 MiB message limit (GatewayWebSocketTransport) leaves
+    /// room for three-byte CJK text and JSON escaping at roughly 4,000,000 characters.
+    public static let fullMessageRetryMaxChars = 4_000_000
 
     public static func fullMessage(
         sessionKey: String,

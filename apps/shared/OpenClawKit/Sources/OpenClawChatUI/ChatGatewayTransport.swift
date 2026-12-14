@@ -95,7 +95,7 @@ extension OpenClawChatGatewayTransport {
                 sessionKey: target.sessionKey,
                 agentID: target.agentID,
                 messageID: messageID,
-                maxChars: OpenClawChatGatewayRequests.fullMessageMaxChars))
+                maxChars: OpenClawChatGatewayRequests.fullMessageRetryMaxChars))
         return widened ?? message
     }
 
