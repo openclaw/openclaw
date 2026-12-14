@@ -234,6 +234,27 @@ export function observeTranscriptOffset(
   let maintenanceTarget: number | null = null;
   let maintenanceRevision = 0;
   let maintenanceFrame: number | null = null;
+  const acknowledgeMaintenanceOffset = (offset: number) => {
+    maintenanceTarget = owner.state.maintenanceScrollOffset = offset;
+    maintenanceRevision += 1;
+  };
+  const retireMaintenanceOffset = () => {
+    if (owner.state.maintenanceScrollOffset === null) {
+      return;
+    }
+    const revision = maintenanceRevision;
+    if (maintenanceFrame !== null) {
+      cancelAnimationFrame(maintenanceFrame);
+    }
+    // Later native listeners can run after microtasks from this observer.
+    // Retire every delivered receipt, including idle and explicit synchronization.
+    maintenanceFrame = requestAnimationFrame(() => {
+      maintenanceFrame = null;
+      if (revision === maintenanceRevision) {
+        owner.state.maintenanceScrollOffset = null;
+      }
+    });
+  };
   type CapturedNativeScroll = {
     scroll: TranscriptNativeScroll;
     before: number;
@@ -285,10 +306,19 @@ export function observeTranscriptOffset(
       return;
     }
     const atEnd = max - offset <= CHAT_TRANSCRIPT_END_THRESHOLD_PX;
-    owner.state.maintenanceScrollOffset = offset;
+    acknowledgeMaintenanceOffset(offset);
+    retireMaintenanceOffset();
+    const revision = maintenanceRevision;
     owner.state.scrollCommand = null;
     publishReaderIntent(atEnd);
-    if (!atEnd && command.anchor) {
+    if (
+      !atEnd &&
+      command.anchor &&
+      currentViewport() &&
+      owner.state.recordProgrammaticScroll === recordVirtualizerScroll &&
+      maintenanceRevision === revision &&
+      !owner.state.hasPendingCommand
+    ) {
       owner.pinMessage?.(command.anchor);
     }
   };
@@ -310,8 +340,7 @@ export function observeTranscriptOffset(
       owner.state.nativeInputActive = false;
       inputGesture = false;
       nativePolicyOffset = after;
-      maintenanceTarget = owner.state.maintenanceScrollOffset = after;
-      maintenanceRevision += 1;
+      acknowledgeMaintenanceOffset(after);
       const captured = capturedNativeScroll;
       if (captured) {
         // Publishing the original root fact must not rewind a newer owned write.
@@ -465,20 +494,7 @@ export function observeTranscriptOffset(
     if (owner.state.touchActive !== owner.state.renderedTouchActive) {
       owner.invalidate();
     }
-    if (owner.state.maintenanceScrollOffset !== null) {
-      const revision = maintenanceRevision;
-      if (maintenanceFrame !== null) {
-        cancelAnimationFrame(maintenanceFrame);
-      }
-      // Later native listeners can run after microtasks from this observer.
-      // Retire every delivered receipt, including idle and explicit synchronization.
-      maintenanceFrame = requestAnimationFrame(() => {
-        maintenanceFrame = null;
-        if (revision === maintenanceRevision) {
-          owner.state.maintenanceScrollOffset = null;
-        }
-      });
-    }
+    retireMaintenanceOffset();
   };
   const syncOffset = (measurement = false) => {
     if (!element || element !== owner.getScrollElement() || instance.scrollElement !== element) {

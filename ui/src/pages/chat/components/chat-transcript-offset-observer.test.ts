@@ -6,6 +6,7 @@ import { canAutoFollowChat, handleChatScroll, handleChatScrollTakeover } from ".
 import { contact } from "../test-helpers/chat-transcript-native.tsx";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
+import { scheduledCallbacks } from "./chat-transcript-layout.test-support.ts";
 import {
   createOffsetVirtualizer,
   recordOffsets,
@@ -60,7 +61,8 @@ it.each(["instant", "smooth", "cancelled", "end"] as const)(
       scrollHeight: { value: 1000 },
     });
     const state = new TranscriptOffsetState();
-    const virtualizer = offsetVirtualizer(element, 100);
+    const virtualizer = createOffsetVirtualizer(element, { estimateSize: () => 100 }, false);
+    virtualizer.scrollElement = element;
     virtualizer.targetWindow = window;
     const pinMessage = vi.fn();
     const onReaderScroll = vi.fn();
@@ -100,6 +102,127 @@ it.each(["instant", "smooth", "cancelled", "end"] as const)(
         expect(onReaderScroll).toHaveBeenCalledWith(true);
       }
     }
+  },
+);
+
+it.each(["dispose", "reconnect", "command", "write"] as const)(
+  "does not pin a completed reveal after its reader callback changes ownership: %s",
+  (boundary) => {
+    const element = document.createElement("div");
+    Object.defineProperties(element, {
+      clientHeight: { value: 300 },
+      scrollHeight: { value: 1000 },
+    });
+    const state = new TranscriptOffsetState();
+    const virtualizer = createOffsetVirtualizer(element, {}, false);
+    virtualizer.scrollElement = element;
+    virtualizer.targetWindow = window;
+    let pinMessage = vi.fn();
+    const originalPinMessage = pinMessage;
+    const replacementCommand = { target: "end", behavior: "smooth", offset: 700 } as const;
+    let replace = true;
+    let disconnect = () => {};
+    const owner = offsetOwner(state, element, {
+      pinMessage: (anchor) => pinMessage(anchor),
+      onReaderScroll: () => {
+        if (!replace) {
+          return;
+        }
+        replace = false;
+        if (boundary === "dispose" || boundary === "reconnect") {
+          disconnect();
+          if (boundary === "reconnect") {
+            pinMessage = vi.fn();
+            disconnect = observeTranscriptOffset(owner, virtualizer, vi.fn());
+          }
+        } else if (boundary === "command") {
+          state.scrollCommand = replacementCommand;
+        } else {
+          element.scrollTop = 420;
+          state.recordProgrammaticScroll?.(400, 420, true);
+        }
+      },
+    });
+    disconnect = observeTranscriptOffset(owner, virtualizer, vi.fn());
+    onTestFinished(() => disconnect());
+    state.scrollCommand = {
+      target: "message-offset",
+      behavior: "instant",
+      offset: 400,
+      anchor: { messageKey: "original", rowKey: "original-row", top: 150 },
+    };
+    element.scrollTop = 400;
+    state.recordProgrammaticScroll?.(0, 400, false);
+
+    expect(originalPinMessage).not.toHaveBeenCalled();
+    expect(pinMessage).not.toHaveBeenCalled();
+    if (boundary === "command") {
+      expect(state.scrollCommand).toBe(replacementCommand);
+    }
+    if (!state.recordProgrammaticScroll) {
+      disconnect = observeTranscriptOffset(owner, virtualizer, vi.fn());
+    }
+    const anchor = { messageKey: "successor", rowKey: "successor-row", top: 120 };
+    state.scrollCommand = {
+      target: "message-offset",
+      behavior: "instant",
+      offset: element.scrollTop,
+      anchor,
+    };
+    state.recordProgrammaticScroll?.(element.scrollTop, element.scrollTop, false);
+    expect(pinMessage).toHaveBeenCalledExactlyOnceWith(anchor);
+  },
+);
+
+it.each([false, true])(
+  "retires the current reveal receipt while preserving delayed native echoes (new write: %s)",
+  (newWrite) => {
+    const animation = scheduledCallbacks(false);
+    const element = document.createElement("div");
+    Object.defineProperties(element, {
+      clientHeight: { value: 300 },
+      scrollHeight: { value: 1000 },
+    });
+    const state = new TranscriptOffsetState();
+    const virtualizer = createOffsetVirtualizer(element, {}, false);
+    virtualizer.scrollElement = element;
+    virtualizer.targetWindow = window;
+    const pinMessage = vi.fn();
+    const onReaderScroll = vi.fn();
+    const onNativeScroll = vi.fn();
+    onTestFinished(
+      observeTranscriptOffset(
+        offsetOwner(state, element, { pinMessage, onReaderScroll, onNativeScroll }),
+        virtualizer,
+        vi.fn(),
+      ),
+    );
+    const anchor = { messageKey: "original", rowKey: "original-row", top: 150 };
+    state.scrollCommand = { target: "message-offset", behavior: "smooth", offset: 400, anchor };
+    element.scrollTop = 400;
+    element.dispatchEvent(new Event("scroll"));
+    expect(pinMessage).toHaveBeenCalledExactlyOnceWith(anchor);
+    expect(state.maintenanceScrollOffset).toBe(400);
+    expect(animation.frames.size).toBe(1);
+    const retire = animation.takeFrame();
+    if (newWrite) {
+      element.scrollTop = 420;
+      state.recordProgrammaticScroll?.(400, 420, true);
+    }
+    retire();
+    expect(state.maintenanceScrollOffset).toBe(newWrite ? 420 : null);
+
+    onNativeScroll.mockClear();
+    element.dispatchEvent(new Event("scroll"));
+    expect(onNativeScroll).toHaveBeenCalledOnce();
+    expect(onNativeScroll.mock.calls[0]![0]).toMatchObject({
+      programmatic: true,
+      maintenance: true,
+    });
+    expect(pinMessage).toHaveBeenCalledExactlyOnceWith(anchor);
+    expect(onReaderScroll).toHaveBeenCalledExactlyOnceWith(false);
+    animation.takeFrame()();
+    expect(state.maintenanceScrollOffset).toBeNull();
   },
 );
 
