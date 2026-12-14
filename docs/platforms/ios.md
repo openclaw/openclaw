@@ -370,11 +370,10 @@ but can't be opened.
 
 ## Sources in chat
 
-Completed answers show up to eight compact **Sources** cards for cited pages
-returned by web search or web fetch during that answer's run. Tap a card to read
-the recorded **Search snippet** or **Page excerpt**, then choose **Open source**
-to visit the page. A card says when no recorded excerpt is available. Opening
-the preview does not retrieve the page again.
+Tap the source count below a completed answer to see up to eight cited pages
+returned by web search or web fetch during that answer's run. Select a page to
+read its recorded **Search snippet** or **Page excerpt**, if available. Choose
+**Open source** to visit the page. Opening the preview does not retrieve it again.
 
 Source icons follow the Gateway's automatic favicon preference and use the
 Gateway's authenticated favicon service. A globe appears when icons are disabled
