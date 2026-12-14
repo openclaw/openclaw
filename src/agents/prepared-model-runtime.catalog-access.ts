@@ -73,7 +73,6 @@ import type {
 export const MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS = 1;
 const limitFullModelCatalogBuild = pLimit(MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS);
 
-// Persistent callbacks must not retain the build guard's batch and retired sibling owners.
 export function createPersistentModelCatalogAccess(
   { seedInventory, ...params }: PreparedModelRuntimeCatalogAccessParams,
   normalizeProvider: ReturnType<typeof createPreparedModelCatalogProviderNormalizer>,
@@ -111,13 +110,14 @@ export function createPersistentModelCatalogAccess(
     providerSources,
     unretainedProviders,
     inventoryKey,
+    attemptKey,
     nativeSource,
     pluginFingerprint,
   } = prepareRetainedProviderCatalog(params, normalizeProvider, eligibleProviders, seedInventory);
   const currentAuth = { ...initialAuth, oauthRefreshProviders: retainedOAuthRefreshProviders };
   const attempt = createCatalogAttemptReporter(
     params.inventoryOwner,
-    { key: inventoryKey, pluginFingerprint, credentials: params.agentFacts.credentials },
+    { key: attemptKey, pluginFingerprint, credentials: params.agentFacts.credentials },
     params.isCurrent,
   );
   if (retainedInventory) {
@@ -208,8 +208,6 @@ export function createPersistentModelCatalogAccess(
         inventory.catalog,
         getPreparedModelFullCatalogAuth(candidate.inventory.catalog) ?? currentAuth,
       );
-      // Commit the current counterpart synchronously. A worker's promise settlement leaves a
-      // microtask gap in which native selection may publish, even after discovery has finished.
       const baseline = source === "native" ? (previous.catalog ?? staticCatalog) : undefined;
       next = preparePublication(
         inventory,
@@ -218,7 +216,6 @@ export function createPersistentModelCatalogAccess(
       );
       assertCurrent();
       if (baseline && next.catalog) {
-        // Native completion changes readiness, not the provider facts already visible to readers.
         baseline.authoritative = next.catalog.authoritative;
         if (isPreparedModelCatalogFull(next.catalog)) {
           markPreparedModelCatalogFull(baseline);
@@ -309,7 +306,6 @@ export function createPersistentModelCatalogAccess(
             provider,
             {
               source,
-              // Record satisfied generation inputs; worker auth below owns account retention.
               credentials: preparedProviderCatalogCredentials(
                 params.agentFacts,
                 provider,
@@ -384,7 +380,6 @@ export function createPersistentModelCatalogAccess(
           selection,
           catalogAcquired: published.nativeCatalogAcquired,
         });
-      // Readiness invokes plugin code, which may close the captured authority.
       assertObservationCurrent();
       return ready ? snapshot : undefined;
     };
@@ -455,15 +450,11 @@ export function createPersistentModelCatalogAccess(
         assertObservationCurrent();
         return catalog;
       }
-      // Selected native membership is a foreground harness fact, not a provider-auth refresh.
-      // Full inventory acquisition alone discovers additional paired provider credentials.
       const nativeAuth =
         !selection && completed && discoveredProviders.length
           ? await worker.loadAuth({ providerIds: discoveredProviders })
           : undefined;
       assertCurrent();
-      // Provider renewal may finish during native discovery. Commit native observations onto
-      // that latest provider publication; a captured pre-await inventory must never replace it.
       const latest = published;
       const latestInventory = latest.inventory;
       const auth =
@@ -580,7 +571,6 @@ export function createPersistentModelCatalogAccess(
     trigger: "request" | "expiry" = "request",
   ): Promise<ModelCatalogSnapshot> => {
     assertCurrent();
-    // Expiry renews in the background: no pending check, and fresh sibling feeds stay valid.
     const refreshResponses = options.refresh === true && trigger === "request";
     const requireNativeProviderOwnership = options.requireNativeProviderOwnership === true;
     if (
@@ -606,8 +596,6 @@ export function createPersistentModelCatalogAccess(
           options.providerIds,
         )
       : requestedProviders;
-    // Native and scoped acquisitions do not cover hosted rows for uncredentialed providers.
-    // The first unscoped demand must still acquire complete provider inventory.
     const fullRefresh =
       !options.providerIds && (!options.changedOnly || !published.inventory?.fullProviderDiscovery);
     const includeNative =
@@ -635,13 +623,11 @@ export function createPersistentModelCatalogAccess(
       return acquireCatalog(options, trigger);
     }
     if (trigger === "request") {
-      // A replacement owns the scoped replay across both the provider and native phases.
       attempt.setPending(
         fullRefresh || providers.length ? providers : undefined,
         requireNativeProviderOwnership ? "replay" : "provider",
       );
     }
-    // Each failed demand advances backoff once; worker recovery and rejection share it.
     let providerFailureRecorded = false;
     const failProvider = (error: unknown, scope: readonly string[]) => {
       if (
@@ -658,8 +644,6 @@ export function createPersistentModelCatalogAccess(
       }
       attempt.failed(error, scope, "provider");
     };
-    // Generation custody spans both phases so native demand never finds it retired; custody
-    // holds no plugin, so a slow native lookup does not defer reloads.
     const promise = runWithPreparedPluginGeneration(params, async () => {
       if (fullRefresh || providers.length) {
         const candidate = await acquireProviderCatalog(
@@ -670,8 +654,6 @@ export function createPersistentModelCatalogAccess(
           failProvider(error, providers);
           throw error;
         });
-        // Provider facts belong to their completed demand; optional native failure cannot
-        // discard them. Native discovery starts from this accepted publication.
         attempt.published(demand.providers, "provider", () =>
           publishCatalog(candidate, "provider"),
         );
@@ -684,7 +666,6 @@ export function createPersistentModelCatalogAccess(
             requireNativeProviderOwnership,
           )
         : (published.catalog ?? staticCatalog);
-      // Completed discovery cannot satisfy a later refresh while generation custody settles.
       if (pending) {
         pending.refresh = false;
       }
@@ -733,7 +714,6 @@ export function createPersistentModelCatalogAccess(
       return published.inventory?.runtimeModels;
     },
     loadNativeModelCatalog,
-    // Standalone commands cannot publish background discovery after their process exits.
     loadFullModelCatalog: (options) =>
       retry.waitForDiscovery(
         acquireCatalog(options),

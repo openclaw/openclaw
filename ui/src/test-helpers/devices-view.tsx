@@ -9,7 +9,6 @@ const fixtures = new Map<HTMLElement, (props: DevicesProps) => void>();
 afterEach(() => fixtures.clear());
 
 export function openDeviceDisclosures(container: ParentNode) {
-  // Rendering tests inspect body controls; reveal them through the native event contract.
   for (;;) {
     const closed = container.querySelectorAll<HTMLDetailsElement>(
       "details.device-entry:not([open])",

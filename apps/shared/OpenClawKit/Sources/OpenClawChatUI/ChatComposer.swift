@@ -1,6 +1,7 @@
 import CoreTransferable
 import Foundation
 import Observation
+import OpenClawKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -25,10 +26,17 @@ private struct OpenClawSendableCameraImage: @unchecked Sendable {
 struct OpenClawChatAttachmentCaptureOwner {
     let viewModel: OpenClawChatViewModel
     let session: OpenClawChatViewModel.SessionSnapshot
+}
 
+extension OpenClawChatAttachmentCaptureOwner {
     init(viewModel: OpenClawChatViewModel) {
-        self.viewModel = viewModel
-        self.session = viewModel.currentSessionSnapshot()
+        self.init(viewModel: viewModel, session: viewModel.currentSessionSnapshot())
+    }
+
+    func setReload(_ id: UUID?, _ load: @escaping @MainActor (Self) async -> Void) {
+        self.viewModel.setAttachmentPreparationReload(id) { [session] model in
+            await load(Self(viewModel: model, session: session))
+        }
     }
 
     func addAttachments(urls: [URL]) {
@@ -119,6 +127,7 @@ struct OpenClawChatComposer: View {
     #if os(iOS)
     /// UIKit owns first responder; its bridge needs stored state, not an unbound SwiftUI FocusState.
     @State var isFocused = false
+    @State private var focusedEditor: UITextView?
     @Environment(\.isEnabled) var interactionEnabled
     @Environment(\.openClawChatComposerPanels) var composerPanels
     @State var showsPermissionsSheet = false
@@ -128,6 +137,7 @@ struct OpenClawChatComposer: View {
     /// The draft had the keyboard when the "+" sheet opened; it gets it back once the sheet, or the picker
     /// it opened, closes.
     @State var addSheetReturnsFocus = false
+    @State private var addSheetBranchFocusOwner: OpenClawChatComposerPresentationOwner?
     @State var pickedAttachmentFocusIDs: Set<UUID> = []
     /// Text or an attachment tile keeps the composer open when the keyboard goes down; only an empty
     /// composer closes to one row.
@@ -215,7 +225,7 @@ struct OpenClawChatComposer: View {
         // Presented from here, not from the shield: the shield leaves the hierarchy while capabilities reload.
             .chatComposerPermissionsSheet(isPresented: self.$showsPermissionsSheet, viewModel: self.viewModel)
         .modifier(ChatNewDraftFocus(composer: self))
-        .sheet(isPresented: self.$showsAddSheet, onDismiss: self.addSheetDidDismiss) {
+        .sheet(isPresented: self.$showsAddSheet, onDismiss: self.addSheetDidDismissRestoringBranchFocus) {
             ChatComposerAddSheet(
                 viewModel: self.viewModel,
                 isAttachmentInputEnabled: self.isAttachmentInputEnabled,
@@ -226,7 +236,8 @@ struct OpenClawChatComposer: View {
                         assets,
                         owner: OpenClawChatAttachmentCaptureOwner(viewModel: self.viewModel))
                 },
-                onClose: self.closeAddSheet)
+                onClose: self.closeAddSheet,
+                onBranchSwitch: self.closeAddSheetForBranchSwitch)
                 .id(self.viewModel.composerCapabilityOwnerID)
         }
         // A picker counts as gone once it starts to leave, so the keyboard is asked for then, not after its tile
@@ -391,6 +402,11 @@ struct OpenClawChatComposer: View {
                 self.viewModel.loadSlashCommandsIfNeeded()
             }
             .onChange(of: self.presentationOwner) { _, _ in
+                #if os(iOS)
+                if let owner = self.addSheetBranchFocusOwner, !self.canRestoreBranchFocus(for: owner) {
+                    self.addSheetBranchFocusOwner = nil
+                }
+                #endif
                 ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
                 #if !os(macOS)
                 self.dismissAttachmentCapture()
@@ -401,6 +417,9 @@ struct OpenClawChatComposer: View {
                 self.stageCompletedVoiceNoteIfNeeded()
             }
             .onDisappear {
+                #if os(iOS)
+                self.addSheetBranchFocusOwner = nil
+                #endif
                 ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
                 #if !os(macOS)
                 self.dismissAttachmentCapture()
@@ -904,8 +923,9 @@ struct OpenClawChatComposer: View {
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.
                 minHeight: self.composerChrome == .clean ? 0 : self.textMinHeight,
                 maxHeight: self.textMaxHeight,
-                onFocusChange: { focused in
-                    self.isFocused = focused
+                onFocusChange: { editor in
+                    self.focusedEditor = editor
+                    self.isFocused = editor != nil
                 },
                 onHistoryUp: {
                     !self.isSlashPopoverPresented && self.inputModel?.recallPreviousInput(caretOnFirstLine: $0) == true
@@ -1363,6 +1383,7 @@ extension OpenClawChatComposer {
     #if os(iOS)
     /// The "+" sheet opens with the keyboard down, and over any open panel.
     func openAddSheet() {
+        self.addSheetBranchFocusOwner = nil
         self.addSheetReturnsFocus = self.isFocused
         self.addSheetFollowUp = nil
         self.composerPanels?.dismiss()
@@ -1370,6 +1391,28 @@ extension OpenClawChatComposer {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         self.pickedAttachmentFocusIDs.removeAll()
         self.showsAddSheet = true
+    }
+
+    private func closeAddSheetForBranchSwitch() {
+        if self.addSheetReturnsFocus {
+            self.addSheetBranchFocusOwner = self.presentationOwner
+            self.addSheetReturnsFocus = false
+        }
+        self.closeAddSheet(nil)
+    }
+
+    private func addSheetDidDismissRestoringBranchFocus() {
+        if let owner = self.addSheetBranchFocusOwner {
+            self.addSheetBranchFocusOwner = nil
+            if self.canRestoreBranchFocus(for: owner) { self.focusDraft() }
+        }
+        self.addSheetDidDismiss()
+    }
+
+    private func canRestoreBranchFocus(for owner: OpenClawChatComposerPresentationOwner) -> Bool {
+        let current = self.presentationOwner
+        return !self.viewModel.isTransportDetached && current.viewModelID == owner.viewModelID &&
+            (current.session == owner.session || self.viewModel.didRecoverBranch(from: owner.session))
     }
     #endif
 
@@ -1575,7 +1618,7 @@ extension OpenClawChatComposer {
         // session update cannot adopt this camera result under a new owner.
         self.cameraEncodingTask = viewModel.runAttachmentPreparation([preparation]) { @MainActor in
             let data = await Task.detached(priority: .userInitiated) {
-                sendableImage.value.jpegData(compressionQuality: 0.92)
+                try? ChatImageProcessor.processForUpload(image: sendableImage.value)
             }.value
             guard !Task.isCancelled,
                   self.viewModel === viewModel,
@@ -1588,12 +1631,7 @@ extension OpenClawChatComposer {
                     preparation: preparation)
                 return
             }
-            await viewModel.addImageAttachment(
-                data: data,
-                fileName: fileName,
-                mimeType: "image/jpeg",
-                for: session,
-                preparation: preparation)
+            await viewModel.addProcessedCameraImage(data, fileName: fileName, for: session, preparation: preparation)
         }
     }
     #endif
@@ -1649,9 +1687,7 @@ extension OpenClawChatComposer {
                 fileName: "\(baseName).\(metadata.fileExtension)",
                 mimeType: metadata.mimeType)
             let pick = OpenClawPhotosPick(item: item, type: type, baseName: baseName, preparation: preparation)
-            viewModel.setAttachmentPreparationReload(preparation) {
-                await pick.load(owner: owner)
-            }
+            owner.setReload(preparation, pick.load)
             return pick
         }
         viewModel.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
@@ -1668,6 +1704,12 @@ extension OpenClawChatComposer {
     func sendDraftIfEnabled(queueMode: OpenClawChatQueueMode? = nil) {
         guard self.canSendMessage else { return }
         ChatBehaviorProbe.mark("send")
+        #if os(iOS)
+        self.inputModel?.send(queueMode: queueMode) { [weak editor = self.focusedEditor] in
+            editor?.resignFirstResponder()
+        }
+        #else
         self.inputModel?.send(queueMode: queueMode)
+        #endif
     }
 }

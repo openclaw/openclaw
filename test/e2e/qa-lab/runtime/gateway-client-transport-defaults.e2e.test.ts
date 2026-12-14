@@ -80,7 +80,6 @@ async function connectWithFakeTime(
     throw new Error("gateway client defaults server did not get a TCP address");
   }
   server?.once("connection", (socket) => {
-    // Establish the real transport before timers become deterministic.
     vi.useFakeTimers({
       toFake: ["Date", "clearInterval", "clearTimeout", "setInterval", "setTimeout"],
     });
@@ -185,7 +184,6 @@ describe("GatewayClient transport defaults", () => {
     });
     initialSocket.close(1012, "retry");
 
-    // A midpoint draw observes jitter, including its shifted interval at the cap.
     const expectedDelays = [1_100, 2_200, 4_400, 8_800, 17_600, 27_500, 27_500];
     for (const [index, delayMs] of expectedDelays.entries()) {
       await waitForCondition(() => closeEvents.length >= index + 1, `close event ${index + 1}`);

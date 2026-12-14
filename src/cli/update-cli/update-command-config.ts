@@ -1,4 +1,3 @@
-// Config snapshots and pre/post-update config restoration.
 import fs from "node:fs/promises";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -42,7 +41,6 @@ import { captureUpdateCommandExecutorAuthority } from "./update-command-executor
 
 const PRE_UPDATE_CONFIG_SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
-/** Native ownership binds the updater's config/index journal across its local phases. */
 export async function withUpdatePluginCohortConfigCapture<T>(
   opts: Pick<UpdateCommandOptions, "run">,
   operation: () => Promise<T>,
@@ -69,7 +67,6 @@ export async function withUpdatePluginCohortConfigCapture<T>(
   );
 }
 
-/** Update preparation keeps Doctor's retained inputs available until plugin convergence. */
 export async function readUpdateConfigFileSnapshot(
   options: Parameters<typeof readConfigFileSnapshot>[0] = {},
 ) {
@@ -91,7 +88,6 @@ export function capturePreUpdateSourceConfig(
     : undefined;
 }
 
-/** Preserve captured path ownership while adding the update's original executor. */
 export function withUpdateConfigWriteAuthority(
   writeOptions: ConfigWriteOptions,
   assertCurrent?: () => void,
@@ -273,9 +269,6 @@ export async function persistValidatedDowngradeConfig(
     snapshot.valid &&
     shouldWarnOnTouchedVersion(VERSION, snapshot.sourceConfig.meta?.lastTouchedVersion)
   ) {
-    // Strict target validation permits this write even when Doctor execution failed.
-    // Committing unchanged config through its normal writer stamps the target version,
-    // so same-channel downgrades retain ordinary restart eligibility.
     await withPluginLifecycleLease({ assertCurrent }, async () => {
       assertCurrent?.();
       const deferredPluginMigrations = await readDeferredPluginMigrationsAsync();
@@ -346,7 +339,6 @@ export async function persistRequestedUpdateChannel(params: {
   return createUpdatedConfigSnapshot(mutation.snapshot, mutation.nextConfig);
 }
 
-/** Capture write provenance in the process that will converge plugins, after any channel write. */
 export async function preparePostCorePluginConfig(params: {
   requestedChannel: UpdateChannel | null;
   preUpdateConfig?: PreUpdateConfigRestoreInput;
@@ -414,7 +406,6 @@ function createUpdatedConfigSnapshot(
   return updated;
 }
 
-/** Read-only startup configuration, retaining the authored snapshot alongside any projection. */
 export async function readUpdateChannelConfig(
   channelRequested: boolean,
   options?: { tolerateReadFailure?: boolean; dryRun?: boolean },
@@ -425,7 +416,6 @@ export async function readUpdateChannelConfig(
     configSnapshot = await readUpdateConfigFileSnapshot({
       skipPluginValidation: true,
       observe: false,
-      // Malformed previews cannot choose an engine for persisted migration facts.
       deferredPluginMigrations:
         options?.dryRun && !getScopedDatabaseEngineSelection() ? [] : undefined,
     });
@@ -467,7 +457,6 @@ export async function readUpdateChannelConfig(
   };
 }
 
-/** Preserve authored bytes during target admission; the projection grants no write authority. */
 async function planUpdateChannelLegacyConfig(snapshot: ConfigFileSnapshot): Promise<{
   configSnapshot: ConfigFileSnapshot;
   legacyConfigPlan?: LegacyConfigUpdatePlan;
@@ -558,9 +547,7 @@ async function readPostCoreSourceConfigFile(
         if (isRecord(resolved)) {
           resolvedSourceConfig = resolved as OpenClawConfig;
         }
-      } catch {
-        // A legacy authored handoff still supplies recovery input when includes cannot resolve.
-      }
+      } catch {}
     }
     return { sourceConfig: resolvedSourceConfig, authoredConfig: authored };
   } catch {
@@ -600,7 +587,6 @@ export async function readPostCorePreUpdateSourceConfig(params: {
     const preUpdateConfig = await readPostCoreSourceConfigFile(snapshotPath, {
       configPath: params.currentSnapshot.path,
     });
-    // A fresh explicit snapshot is authoritative, even if it cannot restore channels.
     if (!preUpdateConfig) {
       return undefined;
     }

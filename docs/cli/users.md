@@ -35,6 +35,10 @@ With `--json`, Ctrl-C or SIGTERM stops a pending list without printing a late
 result; the CLI exits with status 130 or 143. Without `--json`, Ctrl-C cancels the
 progress spinner and the CLI exits with status 0.
 
+If the source runner reports `EACCES` or `EROFS` while preparing
+`.artifacts/run-node-build.lock`, the query did not reach the Gateway. For an
+installed release, use its installed `openclaw users list --json` command.
+
 ## Link an email alias
 
 ```bash

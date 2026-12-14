@@ -133,7 +133,6 @@ async function seedCompletedUsageSession(state: OpenClawTestState) {
 it("projects usage and memory over authenticated RPC", { timeout: TEST_TIMEOUT_MS }, async () => {
   const portClaim = await acquireGatewayE2ePortBlock();
   const { port } = portClaim;
-  // Released here until the started Gateway owns the claim.
   let unstartedPortClaim: typeof portClaim | undefined = portClaim;
   const token = `gateway-usage-memory-${process.pid}-${process.env.VITEST_POOL_ID ?? "0"}`;
   const state = await createOpenClawTestState({

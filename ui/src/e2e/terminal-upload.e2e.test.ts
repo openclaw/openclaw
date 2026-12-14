@@ -123,12 +123,22 @@ suite.define(() => {
         const progress = page.locator(".tp-upload-progress");
         await expect.poll(async () => await progress.getAttribute("aria-valuenow")).toBe("0");
         await expect.poll(async () => await progress.getAttribute("aria-valuemax")).toBe("2");
+        const fill = progress.locator(".tp-upload-progress__fill");
+        const fillBoxWidth = await fill.evaluate((element) => element.clientWidth);
+        const halfTrack = await progress.evaluate((element) => {
+          const track = element.getBoundingClientRect();
+          return track.left + track.width / 2;
+        });
 
         await gateway.deferNext("terminal.upload");
         await gateway.resolveDeferred("terminal.upload", { path: stagedPath, size: 4 });
         await expectRequestCount(gateway, "terminal.upload", 2, 10_000);
         await page.getByText("Uploading 2 of 2").waitFor();
         await expect.poll(async () => await progress.getAttribute("aria-valuenow")).toBe("1");
+        await expect
+          .poll(() => fill.evaluate((element) => element.getBoundingClientRect().right))
+          .toBeCloseTo(halfTrack, 0);
+        expect(await fill.evaluate((element) => element.clientWidth)).toBe(fillBoxWidth);
         const relativeLockDirectory = ".openclaw\\tmp\\openclaw\\terminal-upload-lock";
         const privatePath = "C:\\Users\\operator\\private\\request.log";
         const recoveryMessage =

@@ -555,7 +555,6 @@ describe("durable session tab registry", () => {
       expect(touched).toBe(false);
       releaseRead.resolve();
       await dispatched.promise;
-      // The network response is still held; activity must now be able to settle.
       await touch;
       expect(touched).toBe(true);
       finishClose.resolve();

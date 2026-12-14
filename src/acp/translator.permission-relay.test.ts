@@ -156,6 +156,13 @@ it("relays raw approval requests once before the later agent approval event", as
     sessionId: "session-1",
     toolCall: {
       toolCallId: "exec:approval-raw",
+      title: "exec: command: echo hydrated, host: gateway",
+      content: [
+        {
+          type: "content",
+          content: { type: "text", text: "Command: echo hydrated\nHost: gateway" },
+        },
+      ],
       rawInput: { command: "echo hydrated" },
     },
   });
@@ -204,7 +211,11 @@ it("correlates concurrent approvals by a unique execute tool call and fails clos
   await h.expectResolution("approval-shared");
   expectSingleCall(h.requestPermission, {
     sessionId: "session-2",
-    toolCall: { toolCallId: "tool-second", title: expect.stringContaining("echo second") },
+    toolCall: {
+      toolCallId: "tool-second",
+      title: "exec: command: echo hydrated, host: gateway",
+      rawInput: { command: "echo hydrated" },
+    },
   });
   await h.send(rawApproval("approval-mismatch", "tool-missing"));
   for (const runId of h.runIds) {

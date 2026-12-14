@@ -70,7 +70,6 @@ export function selectStoredGitHubIdentities(
     .selectFrom("user_profile_identities")
     .innerJoin("user_profiles", "user_profiles.id", "user_profile_identities.profile_id")
     .select(["profile_id", "subject", "canonical_login"])
-    // Read-only catalog projections must not initialize a pre-feature database.
     .select((eb) => [
       tableHasColumn(db, "user_profiles", "primary_github_account_id")
         ? "user_profiles.primary_github_account_id"
@@ -85,7 +84,6 @@ export function selectStoredGitHubIdentities(
   return projectStoredGitHubIdentities(executeSqliteQuerySync(db, query).rows);
 }
 
-/** One statement keeps canonical ownership, role, and verified login in the same snapshot. */
 export function selectUserProfileRoleAuthority(
   db: EngineConnection,
   profileId: string,
@@ -230,7 +228,6 @@ function resolveCachedGitHubIdentityInDatabase(
   const accounts = profile
     ? selectStoredGitHubIdentities(db, [profile.id]).get(profile.id)?.accounts
     : undefined;
-  // A login alias stays reusable only while its profile's verified account still holds that login.
   return profile &&
     accounts?.some((account) =>
       login
@@ -246,7 +243,6 @@ export function githubAuthenticationSubject(login: string): string {
   if (!normalized) {
     throw new TypeError("GitHub login is invalid");
   }
-  // Login aliases and immutable numeric account IDs share one SQLite keyspace.
   return `${GITHUB_LOGIN_SUBJECT_PREFIX}${normalized}`;
 }
 
@@ -291,7 +287,6 @@ function projectGitHubIdentity(primary: StoredGitHubIdentity): UserProfileGitHub
   };
 }
 
-/** Resolves current verified identities and public-credit preferences without initializing storage. */
 export async function resolveUserProfileGitHubAttribution(
   profileIds: readonly string[],
   options: OpenClawStateDatabaseOptions & {
@@ -313,7 +308,6 @@ type PreparedGitHubAttribution = {
 
 const preparedGitHubAttributions = new Map<string, PreparedGitHubAttribution>();
 
-/** Bind public credit to its live profile owner before any later publication awaits. */
 export async function prepareUserProfileGitHubAttribution(
   profileIds: readonly string[],
   options: OpenClawStateDatabaseOptions & {
@@ -359,7 +353,6 @@ export async function prepareUserProfileGitHubAttribution(
     ]);
     if (isCurrent) {
       const identities: UserProfileGitHubAttribution = reply?.identities ?? new Map();
-      // Absent profiles have no owner publication to invalidate a later first creation.
       if (selectedProfileIds.every((profileId) => identities.has(profileId))) {
         preparedGitHubAttributions.set(key, {
           identities: structuredClone(identities),
@@ -400,13 +393,11 @@ export function readUserProfileGitHubCommand(
       command.githubAvailability,
     ),
   });
-  // Public attribution is one snapshot statement; Enterprise also reads verified bindings.
   return !command.host || command.host === "github.com"
     ? read()
     : runSqliteReadSnapshotSync(db, read);
 }
 
-/** Retain every account; the merge target owns primary choice and its coauthor consent. */
 export function prepareUserProfileGitHubMerge(
   db: EngineConnection,
   sourceProfileIds: readonly string[],
@@ -425,7 +416,6 @@ export function prepareUserProfileGitHubMerge(
       : undefined);
   const enterpriseIdentities = selectEnterpriseGitHubProfileIdsForMerge(db, sourceProfileIds);
   const profileIds = [targetProfileId, ...sourceProfileIds];
-  // Match preference transfer: the target keeps its organization pair when present.
   const suppliedPairs = selectUserPreferenceValues(
     db,
     profileIds,
@@ -441,13 +431,11 @@ export function prepareUserProfileGitHubMerge(
       GIT_COAUTHOR_PREFERENCE_KEY,
     );
     if (choices.get(suppliedOwner) !== true && choices.get(targetProfileId) === true) {
-      // Consent to another address cannot activate the inherited pair. Target opt-out still wins.
       deleteUserPreference(db, targetProfileId, GIT_COAUTHOR_PREFERENCE_KEY);
     }
   }
   for (const sourceProfileId of sourceProfileIds) {
     const sourceIdentity = identities.get(sourceProfileId)?.primary;
-    // Retained enterprise accounts keep consent even while merged bindings need fresh sign-in.
     if (
       suppliedOwner
         ? sourceProfileId !== suppliedOwner
@@ -540,7 +528,6 @@ function assertCompatibleGitHubEmailBinding(
   }
 }
 
-/** The email owner checks the same conflicts even when optional GitHub metadata is unavailable. */
 export function assertGitHubEmailIdentityBinding(
   db: EngineConnection,
   email: string,
@@ -591,7 +578,6 @@ export function applyVerifiedGitHubIdentity(params: {
       : undefined;
   const currentProfileId = reusableAliasProfileId ?? existingProfileId ?? params.createProfile();
   const targetProfileId = existingProfileId ?? currentProfileId;
-  // An email linked by older code must not turn shared owner attribution into a person.
   if (
     aliasIdentity?.profile_id === GATEWAY_OWNER_PROFILE_ID ||
     existing?.profile_id === GATEWAY_OWNER_PROFILE_ID ||
@@ -627,7 +613,6 @@ export function applyVerifiedGitHubIdentity(params: {
     currentProfileId === targetProfileId
       ? currentIdentity
       : selectStoredGitHubIdentities(db, [targetProfileId]).get(targetProfileId);
-  // A secondary sign-in never selects public credit or repairs an ambiguous primary.
   const primaryAccountId =
     !targetAccounts || targetAccounts.primary
       ? (targetAccounts?.primary?.accountId ?? params.identity.accountId)

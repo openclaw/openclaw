@@ -319,7 +319,6 @@ describe("ChatAudioPlayer", () => {
     expect(new Set(voiceHeights).size).toBeGreaterThan(1);
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(decodeAudioData).toHaveBeenCalledOnce();
-    // Do not interrupt the active stream to adopt the newly prepared waveform Blob.
     expect(media.getAttribute("src")).toBe("https://example.com/waveform-reuse.mp3");
 
     media.pause();

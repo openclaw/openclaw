@@ -1,7 +1,11 @@
+import { writeSync } from "node:fs";
+import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
+import { hasErrnoCode } from "../infra/errors.js";
 import { enterAgentExecCgroup } from "./linux-exec-cgroup.js";
 import type { TerminalPtyControl, TerminalPtyEvent } from "./terminal-pty-protocol.js";
 import { prepareTerminalPty, type TerminalPtyHandle } from "./terminal-pty.js";
 
+const outputRetry = new Int32Array(new SharedArrayBuffer(4));
 let pty: TerminalPtyHandle | undefined;
 let starting = false;
 let parentLost = false;
@@ -14,6 +18,21 @@ function report(message: TerminalPtyEvent, done?: () => void): void {
     return;
   }
   process.send?.(message, () => done?.());
+}
+
+function writeBunOutput(data: string): void {
+  const bytes = Buffer.from(data);
+  for (let offset = 0; offset < bytes.length;) {
+    try {
+      offset += writeSync(1, bytes, offset);
+    } catch (error) {
+      if (!hasErrnoCode(error, "EAGAIN")) {
+        close();
+        return;
+      }
+      Atomics.wait(outputRetry, 0, 0, 2);
+    }
+  }
 }
 
 function finish(message: TerminalPtyEvent): void {
@@ -41,14 +60,13 @@ process.once("SIGTERM", close);
 process.once("SIGINT", close);
 process.stdout.on("error", close);
 process.stdout.on("drain", () => pty?.resume());
-// Only the spawning host writes this channel; launch authority is checked separately.
 process.on("message", (message: TerminalPtyControl) => {
   if (message.type === "start" || message.type === "prepare") {
     if (starting || parentLost) {
       return;
     }
     starting = true;
-    if (process.versions.bun) {
+    if (process.versions.bun && !isStandaloneRuntimeExecutable()) {
       finish({
         type: "error",
         message: "Terminal worker requires Node; PATH resolves node to Bun.",
@@ -83,7 +101,9 @@ process.on("message", (message: TerminalPtyControl) => {
       (handle) => {
         pty = handle;
         pty.onData((data) => {
-          if (!process.stdout.write(data)) {
+          if (process.versions.bun) {
+            writeBunOutput(data);
+          } else if (!process.stdout.write(data)) {
             handle.pause();
           }
         });
@@ -110,5 +130,4 @@ process.on("message", (message: TerminalPtyControl) => {
   }
 });
 
-// A source loader can yield before installing the IPC listener; admit starts only now.
 report({ type: "boot" });

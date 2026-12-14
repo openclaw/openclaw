@@ -5,6 +5,7 @@ import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
+import { visitDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
@@ -13,6 +14,7 @@ import {
   capturePackageReleaseSlot,
   switchPackageReleaseLink,
 } from "../infra/package-release-slot.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
@@ -34,7 +36,6 @@ export type Trial = {
     buildId?: string;
     reason?: string;
     stderrTail?: string;
-    /** Launcher-measured monotonic ms from the old Gateway's exit to the new one's ready. */
     downtimeMs?: number;
     at: number;
   };
@@ -46,7 +47,6 @@ export type UpdateLock = {
   pid: number;
   startedAt: number;
   deadlineMs: number;
-  /** Absent for older writers; null means this writer could not observe its birth identity. */
   starttime?: number | null;
 };
 
@@ -54,7 +54,6 @@ export function resolvePrefix(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), "git-install");
 }
 
-/** A published release or trial keeps the resident owner, including before first activation. */
 export async function hasReleaseUpdateOwner(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
@@ -76,9 +75,40 @@ export async function allocateStaging(
 
 export async function publishStaging(staging: Staging): Promise<string> {
   const destination = path.join(path.dirname(staging.path), staging.id);
+  const links = await stagingLinks(staging);
   await fs.rename(staging.path, destination);
+  const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
+  for (const link of links) {
+    await fs.unlink(moved(link.path));
+    await fs.symlink(moved(link.target), moved(link.path), link.type);
+  }
   await syncDirectoryIfSupported(path.dirname(destination));
-  return path.join(destination, path.relative(staging.path, staging.releaseRoot));
+  return moved(staging.releaseRoot);
+}
+
+async function stagingLinks(staging: Staging) {
+  const found: string[] = [];
+  visitDirectoryTreeStrictSync(
+    staging.releaseRoot,
+    ({ relativePath, dirent }) => {
+      if (dirent.isSymbolicLink()) {
+        found.push(path.join(staging.releaseRoot, relativePath));
+      }
+    },
+    { maxEntries: Number.MAX_SAFE_INTEGER },
+  );
+  const links: Array<{ path: string; target: string; type: "junction" | "file" }> = [];
+  for (const link of found) {
+    const target = await fs.readlink(link);
+    if (!path.isAbsolute(target) || !isPathInside(staging.path, target)) {
+      continue;
+    }
+    const stat = await fs.stat(target).catch(() => undefined);
+    if (stat) {
+      links.push({ path: link, target, type: stat.isDirectory() ? "junction" : "file" });
+    }
+  }
+  return links;
 }
 
 async function readJson<T>(file: string): Promise<T | null> {
@@ -115,6 +145,11 @@ export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void
   return atomicJson(path.join(prefix, "releases", ".trial"), trial);
 }
 
+export async function removeTrial(prefix = resolvePrefix()): Promise<void> {
+  await fs.rm(path.join(prefix, "releases", ".trial"), { force: true });
+  await syncDirectoryIfSupported(path.join(prefix, "releases"));
+}
+
 export async function createTrialPending(
   input: Pick<
     Trial,
@@ -139,8 +174,6 @@ export async function createTrialPending(
 }
 
 function ownerDead(lock: Record<string, unknown>): boolean {
-  // v2026.12.1-beta.2 wrote no birth identity. Preserve those locks' existing expiry
-  // until retired; new writers include starttime even when identity is unknown.
   return (
     isLockOwnerDefinitelyStale({ payload: lock }) ||
     (lock.starttime === undefined &&
@@ -195,8 +228,6 @@ async function takeUpdateLock(
       : null;
   };
   try {
-    // Birth identity protects live owners; the provider serializes reclamation
-    // and binds release to this acquisition, preserving any successor.
     const held = await acquireFileLock(file, {
       managerKey: "openclaw.update.prepare",
       lockPath: file,
@@ -206,13 +237,11 @@ async function takeUpdateLock(
       shouldReclaim: ({ payload }) => Boolean(reclaimableLock(payload)),
       shouldRemoveStaleLock: ({ payload }) => {
         const incumbent = reclaimableLock(payload);
-        // Capture under the reclaim guard; an earlier snapshot can miss an exiting owner.
         if (incumbent && typeof incumbent.runId === "string") {
           reclaimedRunId = incumbent.runId;
         }
         return Boolean(incumbent);
       },
-      // Gateway readiness must still find an interrupted preparer's run after exit.
       retainOnExit: true,
     });
     return { acquired: true, lock, release: () => held.release(), reclaimedRunId };
@@ -227,12 +256,10 @@ async function takeUpdateLock(
   }
 }
 
-/** A stale readiness observation may retire only that dead owner, never its successor. */
 export async function retireDeadUpdateLock(
   { runId, pid, startedAt, deadlineMs, starttime }: UpdateLock,
   prefix = resolvePrefix(),
 ) {
-  // Observations also carry a derived dead flag; compare only canonical custody metadata.
   const expected = { runId, pid, startedAt, deadlineMs, starttime };
   const held = await takeUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
   if (held.acquired) {

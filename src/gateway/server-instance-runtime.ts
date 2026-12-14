@@ -17,7 +17,6 @@ import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-// HTTP agent ingress can finish before the lazy agent.wait handler loads its recorder.
 import "./agent-turn/agent-job.js";
 import { createInternalAgentTurnFacade } from "./agent-turn/internal-facade.js";
 import type { InternalAgentTurnPrincipalOptions } from "./agent-turn/internal-facade.types.js";
@@ -53,7 +52,6 @@ const loadOutboundMessageRuntime = createLazyRuntimeModule(
   () => import("../infra/outbound/message.js"),
 );
 
-// Persisted outbound notice IDs retain their namespace for delivery deduplication.
 const LIFECYCLE_NOTICE_COMPLETION_RETENTION = {
   idPrefix: "main-session-restart-recovery:",
   maxAgeMs: 24 * 60 * 60_000,
@@ -67,7 +65,6 @@ type GatewayInstanceRuntimeOptions = {
   logError?: (message: string) => void;
 };
 
-/** Creates closed internal principals bound to one concrete Gateway lifecycle. */
 export function createGatewayInstanceRuntime(
   options: GatewayInstanceRuntimeOptions,
 ): GatewayInstanceRuntime {
@@ -123,7 +120,6 @@ export function createGatewayInstanceRuntime(
       params.assertCurrent?.();
     };
     assertCurrent();
-    // These closed principals own accepted lifecycle/approval work independently of a turn.
     const result = await withoutGatewayToolCallerIdentity(() =>
       dispatchGatewayRequestInProcess<T>(params.method, params.payload, {
         client: params.client,
@@ -295,7 +291,6 @@ export function createGatewayInstanceRuntime(
         reusePendingDeliveryIntent: true,
         completionRetention: LIFECYCLE_NOTICE_COMPLETION_RETENTION,
         onPlatformSendDispatch: async () => assertNoticeCurrent(),
-        // Provider throttles may wait after the asynchronous dispatch check.
         assertDirectAdapterHandoff: assertNoticeCurrent,
         abortSignal: AbortSignal.timeout(10_000),
       });
@@ -328,7 +323,6 @@ export function createGatewayInstanceRuntime(
           if (!(await subscriber.shouldHandle(request))) {
             continue;
           }
-          // Resolution, unsubscription, or Gateway close can retire delivery while eligibility waits.
           if (closed || pendingApprovalPublications.get(request.id) !== publications) {
             break;
           }
@@ -404,7 +398,6 @@ export function createGatewayInstanceRuntime(
             continue;
           }
           if (typeof accepted !== "boolean") {
-            // Observe started preparation even though this publication cannot await it.
             void accepted.catch((error: unknown) => {
               options.logError?.(`internal approval subscriber failed: ${String(error)}`);
             });

@@ -1,4 +1,3 @@
-// QA channel tests cover QA channel runtime behavior and mocked message delivery.
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 const loadBundledPluginPublicSurfaceModuleSyncCore = vi.hoisted(() => vi.fn());

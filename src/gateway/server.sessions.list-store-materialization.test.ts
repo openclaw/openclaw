@@ -41,7 +41,6 @@ test("sessions.list retains stored titles and transcript previews beyond the dat
       displayName: `Title ${agentId}`,
     });
     if (index === 0) {
-      // Publish fixture config once; the remaining stores only need pristine row seeding.
       await writeSessionStore({ agentId, entries: { [sessionKey]: entry }, storePath });
     } else {
       sessionAccessor.replaceSessionEntrySync({ agentId, sessionKey, storePath }, entry);

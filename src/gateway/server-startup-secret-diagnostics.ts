@@ -1,4 +1,3 @@
-/** Aggregates redacted SecretRef degradation diagnostics at the Gateway activation boundary. */
 import { isProviderScopedSecretResolutionError } from "../secrets/resolve-errors.js";
 import {
   formatSecretDegradationRetryHint,
@@ -63,7 +62,6 @@ function logSecretProviderDegradation(
   );
 }
 
-/** Logs one provider diagnostic per failed provider and owner diagnostics for ref failures. */
 export function logPreparedSecretDegradations(
   log: GatewayStartupLog,
   owners: DegradedSecretOwner[],
@@ -105,7 +103,6 @@ export function logPreparedSecretDegradations(
   }
 }
 
-/** Logs typed thrown failures with the same provider-level aggregation as prepared snapshots. */
 export function logThrownSecretDegradations(
   log: GatewayStartupLog,
   error: unknown,

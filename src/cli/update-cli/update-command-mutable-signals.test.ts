@@ -319,8 +319,6 @@ it.skipIf(process.platform === "win32").for([
             child.send("publish");
           }
         });
-        // The fixture is removed before Vitest renders failures; retain diagnostics without
-        // inviting its stack parser to source-map the already-retired generated script.
         const childDiagnostics = () =>
           stderr
             .split("\n")

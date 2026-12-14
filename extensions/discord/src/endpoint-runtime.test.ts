@@ -115,7 +115,6 @@ describe("Discord endpoint runtime", () => {
         if (request.method === "POST") {
           controller.abort(reason);
         }
-        // A broken cancellation path must finish normally, not hang until a timeout.
         response
           .writeHead(200, { "content-type": "application/json" })
           .end(
@@ -220,7 +219,6 @@ describe("createDiscordRestClient proxy support", () => {
   it("serializes multipart media with undici-compatible FormData for proxy fetches", async () => {
     const { baseUrl, requests } = await startServer();
     const proxy = await startServer();
-    // Exercise the production ProxyAgent's CONNECT tunnel and FormData rebuild.
     proxy.server.on("connect", (req, clientSocket, head) => {
       assert(req.url, "proxy CONNECT request missing target");
       const targetUrl = new URL(`http://${req.url}`);

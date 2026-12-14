@@ -126,6 +126,20 @@ describe("cron run diagnostics", () => {
     );
   });
 
+  it.each(["exec", "node_exec", "gateway_exec", "sandbox_exec"])(
+    "records an unresolved %s without persisting raw tool data",
+    (toolName) => {
+      expect(
+        extract(
+          { meta: { toolSummary: { unresolvedError: { toolName, error: "private command" } } } },
+          { ...fixedClock, finalStatus: "ok" },
+        ),
+      ).toEqual(
+        diagnostic(`${toolName} tool failed`, { source: "exec", severity: "warn", toolName }),
+      );
+    },
+  );
+
   it("does not duplicate a recorded exec error or report unrelated tools", () => {
     const diagnostics = extract(
       {

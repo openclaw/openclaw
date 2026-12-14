@@ -23,16 +23,13 @@ export type ChatPullRequestsProps = {
   presented?: PresentationValue;
   dismissed?: boolean;
   branch?: ControlUiSessionBranch;
-  /** Hides the branch row and its idle publish offer; retained publication outcomes stay visible. */
   branchDismissed?: boolean;
   status: ControlUiSessionPullRequestSnapshot["status"];
   onDismiss: (pullRequest: Pick<ControlUiSessionPullRequest, "owner" | "repo" | "number">) => void;
   onDismissBranch?: (branch: ControlUiSessionBranch) => void;
   onOpenSessionDiff?: () => void;
   publication?: GitHubPublicationView;
-  /** Compact row in the user-opened Details surface; actions keep their owners. */
   compact?: boolean;
-  /** Keep publication work in Environment; only completed receipts and PRs belong here. */
   publishedOnly?: boolean;
 };
 export const STATE_LABEL_KEYS = {

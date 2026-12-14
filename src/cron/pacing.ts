@@ -2,7 +2,6 @@ import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion"
 import { parseDurationMs } from "../cli/parse-duration.js";
 import type { CronPacing } from "./types.js";
 
-/** Parsed positive pacing bounds used for validation and next-run clamping. */
 type CronPacingBounds = {
   minMs?: number;
   maxMs?: number;
@@ -14,13 +13,10 @@ function parsePositivePacingDuration(value: string, field: "min" | "max"): numbe
     if (durationMs > 0) {
       return durationMs;
     }
-  } catch {
-    // Normalize parser details into the cron configuration contract below.
-  }
+  } catch {}
   throw new Error(`cron pacing ${field} must be a positive duration`);
 }
 
-/** Validates pacing strings and returns their millisecond bounds. */
 export function parseCronPacingBounds(pacing: CronPacing): CronPacingBounds {
   if (pacing.min === undefined && pacing.max === undefined) {
     throw new Error("cron pacing requires at least one of min or max");
@@ -35,7 +31,6 @@ export function parseCronPacingBounds(pacing: CronPacing): CronPacingBounds {
   return { minMs, maxMs };
 }
 
-/** Clamps one successful run's proposal against its job-local pacing bounds. */
 export function resolvePacedNextRunAtMs(params: {
   nowMs: number;
   delayMs: number;

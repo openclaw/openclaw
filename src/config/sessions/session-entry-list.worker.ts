@@ -9,10 +9,15 @@ import {
   getNodeSqliteKysely,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import {
+  SQLITE_BYTE_PAGE_BYTES,
+  SQLITE_BYTE_PAGE_ROWS,
+  takeSqliteBytePage,
+} from "../../infra/sqlite-byte-page.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
-import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
+import { isCronRunSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import {
   withOpenClawAgentDatabaseReadOnly,
@@ -49,8 +54,6 @@ import {
 import { LEGACY_SESSION_ENTRY_STATE_FIELDS } from "./session-entry-state-format.js";
 import type { SessionEntrySnapshotRow } from "./session-entry-storage.types.js";
 
-const PAGE_ROWS = 128;
-const PAGE_BYTES = 8 * 1024 * 1024;
 const RESTART_RECOVERY_ROW_BYTES = 64 * 1024;
 const sessionEntryJson = expressionBuilder<DB, "session_nodes">().ref("entry_json");
 const canonicalFields = {
@@ -102,6 +105,7 @@ function readSessionEntryPage(
   assertCanonicalSqliteSessionKeysCurrent(database);
   const db = getNodeSqliteKysely<DB>(database.db);
   const {
+    activeSubagentCandidates,
     cleanup,
     cronRetention,
     expiredCronRuns,
@@ -112,7 +116,10 @@ function readSessionEntryPage(
   const exactKeys =
     scope.sessionKeys ?? (keySelection?.kind === "exact" ? keySelection.keys : undefined);
   const after = scope.afterSessionKey ?? cronRetention?.afterSessionKey;
-  const limit = Math.min(PAGE_ROWS, Math.max(1, cronRetention?.limit ?? PAGE_ROWS));
+  const limit = Math.min(
+    SQLITE_BYTE_PAGE_ROWS,
+    Math.max(1, activeSubagentCandidates ?? cronRetention?.limit ?? SQLITE_BYTE_PAGE_ROWS),
+  );
   const cron = cronRetention || expiredCronRuns;
   const filtered =
     exactKeys !== undefined ||
@@ -128,10 +135,14 @@ function readSessionEntryPage(
   let candidates = db
     .selectFrom("session_nodes")
     .select(["session_key", "current_session_id", "updated_at"])
+    .$if(activeSubagentCandidates !== undefined, (query) => query.select("created_via"))
     .orderBy("session_key")
     .limit(limit);
   if (after !== undefined) {
     candidates = candidates.where("session_key", ">", after);
+  }
+  if (activeSubagentCandidates !== undefined) {
+    candidates = candidates.where("archived_at", "is", null);
   }
   if (filtered) {
     candidates = candidates.where((eb) =>
@@ -149,22 +160,27 @@ function readSessionEntryPage(
   }
 
   const identities = executeSqliteQuerySync(database.db, candidates).rows;
-  const selected = identities.filter(({ session_key: key, current_session_id: id }) => {
-    if (isInternalSessionEffectsKey(key)) {
-      return false;
-    }
-    if (cronRetention || expiredCronRuns) {
+  const selected = identities.filter(
+    ({ session_key: key, current_session_id: id, created_via }) => {
+      if (isInternalSessionEffectsKey(key)) {
+        return false;
+      }
+      if (activeSubagentCandidates !== undefined) {
+        return isSubagentSessionKey(key) || created_via === "spawn";
+      }
+      if (cronRetention || expiredCronRuns) {
+        return (
+          isCronRunSessionKey(key) &&
+          (!expiredCronRuns ||
+            normalizeAgentId(parseAgentSessionKey(key)!.agentId) === expiredCronRuns.agentId)
+        );
+      }
       return (
-        isCronRunSessionKey(key) &&
-        (!expiredCronRuns ||
-          normalizeAgentId(parseAgentSessionKey(key)!.agentId) === expiredCronRuns.agentId)
+        (!keySelection || matchesSessionEntryKey(key, keySelection)) &&
+        (!cleanup || matchesPluginHostCleanupSession(key, { sessionId: id }, cleanup.sessionKey))
       );
-    }
-    return (
-      (!keySelection || matchesSessionEntryKey(key, keySelection)) &&
-      (!cleanup || matchesPluginHostCleanupSession(key, { sessionId: id }, cleanup.sessionKey))
-    );
-  });
+    },
+  );
   const fields = restartRecovery
     ? ({
         ...canonicalFields,
@@ -261,24 +277,12 @@ function readSessionEntryPage(
             })
             .orderBy("session_key"),
         ).rows;
-  const accepted: string[] = [];
-  let remaining = PAGE_BYTES;
-  let deferred = false;
-  for (const row of sizes) {
-    if (row.bytes > (restartRecovery ? RESTART_RECOVERY_ROW_BYTES : PAGE_BYTES)) {
-      if (accepted.length === 0) {
-        throw new Error("Session listing metadata exceeds its worker row byte budget");
-      }
-      deferred = true;
-      break;
-    }
-    if (row.bytes > remaining) {
-      deferred = true;
-      break;
-    }
-    remaining -= row.bytes;
-    accepted.push(row.session_key);
-  }
+  const { rows, deferred } = takeSqliteBytePage(
+    sizes,
+    () => new Error("Session listing metadata exceeds its worker row byte budget"),
+    restartRecovery ? RESTART_RECOVERY_ROW_BYTES : SQLITE_BYTE_PAGE_BYTES,
+  );
+  const accepted = rows.map((row) => row.session_key);
 
   const entries: ListPage["entries"] = [];
   const promptCacheKeys: string[] = [];

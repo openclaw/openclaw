@@ -144,6 +144,29 @@ it("previews and restores the exact remembered session behind six newer prefix a
     });
   });
 }, 65_000);
+it("sends after reconnect when a live message identifies a recreated chat before history", async ({
+  signal,
+}) => {
+  const fixture = await createFixture({
+    env: {
+      OPENCLAW_TUI_PTY_DISCONNECT_REASON: "transport loss",
+      OPENCLAW_TUI_PTY_RECONNECT_OUTCOME: "recreated",
+    },
+  });
+  await withFixture(fixture, async () => {
+    await fixture.output("local ready");
+    await fixture.write("/followup queued message\r");
+    await fixture.output("Your message is queued");
+    await fixture.write("/gateway-status\r");
+    await fixture.output("gateway reconnected after transport loss");
+    await fixture.write("next message\r");
+    const rows = await fixture.rows((frame) =>
+      frame.some((row) => /agent is busy|PTY_RESPONSE: next message/.test(row)),
+    );
+    expect(rows.join("\n")).toContain("PTY_RESPONSE: next message");
+    expect((await fixture.call("recreatedHistory", signal)).payload).toEqual({ inputRunIds: [] });
+  });
+}, 65_000);
 it("hides a stale approval when startup restores the remembered session", async ({ signal }) => {
   const stateDir = tempDirs.make("openclaw-tui-identity-");
   await seedRememberedSession(stateDir);
@@ -371,8 +394,6 @@ it("clears the provisional label after a remembered lookup error and retries wit
     await fixture.write(previewDraft);
     await fixture.containing("session picker-target", previewDraft);
     await fixture.releaseStartup();
-    // After fallback the header/footer must agree with the send target, not
-    // retain the stale provisional label.
     const rows = await fixture.containing("local ready");
     expect(rows.join("\n")).toContain("session main");
     expect(rows.join("\n")).not.toContain("session picker-target");
@@ -548,17 +569,14 @@ it.for([
   },
 );
 it("starts normally when the pre-render state read throws", async () => {
-  // Future schemas must fail inside the rendered UI, not reject before tui.start().
   const stateDir = tempDirs.make("openclaw-tui-future-state-");
   await seedRememberedSession(stateDir);
-  // Make the seeded DB unreadable to the current schema owner before any query runs.
   const dbPath = path.join(stateDir, "state", "openclaw.sqlite");
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA user_version = 999");
   db.close();
   const fixture = await sessionFixture(stateDir, { OPENCLAW_TUI_PTY_RESTORE_DELAY_MS: "10000" });
   await withFixture(fixture, async () => {
-    // The failed read must leave the default label visible.
     const rows = await fixture.rows(
       (frame) =>
         frame.some((row) => row.includes("session main")) &&

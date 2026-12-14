@@ -17,7 +17,6 @@ const first = "The first accepted preview sentence.";
 const final = `${first} The complete final answer replaces pending previews.`;
 
 beforeAll(async () => {
-  // Load after collection to avoid other suites' session, SDK, and fetch doubles.
   vi.resetModules();
   ({ createFeishuReplyDispatcher } = await import("./reply-dispatcher.js"));
 });
@@ -89,7 +88,6 @@ it("replaces obsolete previews with the final reply during delayed native CardKi
     throw new Error("Owned server did not receive a TCP port");
   }
   let restoreRuntime = () => {};
-  // Trust the fixture CA without disabling TLS/hostname checks; restore it in finally.
   const previousCertificates = getCACertificates("default");
   let idle: Promise<void> | undefined;
   let cleanup: (() => void) | undefined;
@@ -113,7 +111,6 @@ it("replaces obsolete previews with the final reply during delayed native CardKi
       accountId,
       runtime: {
         log: (message) => {
-          // Fail the barrier if transport rejects before its first write.
           if (!heldFirstWrite && String(message).includes("Update failed:")) {
             firstWriteStarted.reject(new Error(String(message)));
           }
@@ -130,7 +127,6 @@ it("replaces obsolete previews with the final reply during delayed native CardKi
     cleanup = dispatcher.dispatcherOptions.onCleanup;
     dispatcher.replyOptions.onPartialReply?.({ text: first });
     await withinTest(firstWriteStarted.promise, signal);
-    // Hold the first real write while queued snapshots and the final arrive.
     for (const text of queuedPreviews) {
       dispatcher.replyOptions.onPartialReply?.({ text });
     }

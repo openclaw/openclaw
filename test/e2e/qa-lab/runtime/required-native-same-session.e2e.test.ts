@@ -129,7 +129,6 @@ it.skipIf(process.platform === "win32")(
     const requests: string[] = [];
     const providerErrors: unknown[] = [];
     const observationFailure = createDeferred<never>();
-    // Fail immediately when an asynchronous observer's assertion fails.
     const checkpoint = (promise: PromiseLike<void>) =>
       withinTest(Promise.race([promise, observationFailure.promise]), signal);
     let onNativeRequest: ((marker: string) => void) | undefined;
@@ -263,7 +262,6 @@ it.skipIf(process.platform === "win32")(
         expect(await operator.request("sessions.subscribe", {})).toMatchObject({
           subscribed: true,
         });
-        // Node and Gateway have independent agent rosters; the configured path maps qa to node main.
         const nodeConfig = validateConfigObject({
           agents: { entries: { main: { workspace: remoteAgentWorkspace } } },
           plugins: { allow: ["file-transfer"], entries: { "file-transfer": { enabled: true } } },
@@ -364,7 +362,6 @@ it.skipIf(process.platform === "win32")(
               }
               const placement = event.session?.placement;
               if (event.phase === "error" || event.reason === "chat.dispatch-error") {
-                // Queued follow-up execution IDs are not known until native HTTP entry.
                 throw new Error(
                   `${creation} ${timing} run failed before settlement: ${JSON.stringify({
                     phase: event.phase,
@@ -373,7 +370,6 @@ it.skipIf(process.platform === "win32")(
                 );
               }
               if (bRun && placement?.state === "active" && !placement.workspaceResultReconciling) {
-                // A delayed snapshot from A cannot prove that B released its workspace.
                 const current = readSettlement(gateway, key);
                 if (!current.pending && current.placement?.turn_claim_id === null) {
                   bWorkspaceSettled.resolve();
@@ -405,7 +401,6 @@ it.skipIf(process.platform === "win32")(
               ) {
                 return;
               }
-              // Ordinary node workspaces bind physical sessionId, not sessionKey.
               const state = readSettlement(gateway, key);
               if (input.sessionId !== state.placement?.session_id) {
                 return;
@@ -416,7 +411,6 @@ it.skipIf(process.platform === "win32")(
                 .findLast(
                   (item) => item.descriptor.assignment.runId === state.placement?.turn_claim_run_id,
                 );
-              // Input refresh also quiesces; these barriers own completed-turn settlement.
               if (!launch) {
                 return;
               }
@@ -463,8 +457,6 @@ it.skipIf(process.platform === "win32")(
             expect(await aWait).toMatchObject({ status: "ok" });
             const settlement = readSettlement(gateway, key);
             const placed = settlement.placement!;
-            // The display is advisory; the matching durable worker claim and result
-            // prove reconciliation is in progress while quiescence is held.
             expect(settlement).toMatchObject({
               placement: {
                 state: "active",
@@ -494,7 +486,6 @@ it.skipIf(process.platform === "win32")(
               });
               expectCursorAdvance(placed, retained);
             }
-            // An owned empty worktree has a real HEAD, but no source origin or user files.
             const workspace = current.workspaceDir!;
             const git = async (...args: string[]) =>
               (await execFileAsync("git", ["-C", workspace, ...args])).stdout.trim();
@@ -528,7 +519,6 @@ it.skipIf(process.platform === "win32")(
               await send(key, markers.B);
             }
             await checkpoint(bEntered.promise);
-            // Wait on the adopted execution claim, not chat.send's queue-cancellation ID.
             expect(await wait(bRun!)).toMatchObject({ status: "ok" });
             await checkpoint(bWorkspaceSettled.promise);
             const final = readSettlement(gateway, key);

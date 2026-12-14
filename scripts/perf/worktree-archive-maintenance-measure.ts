@@ -1,25 +1,3 @@
-/**
- * Synthetic archive maintenance through the real projection/store/filesystem owners.
- * Prepare once (outside measurement), then reuse serially from fresh processes:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worktree-archive-maintenance-measure.ts \
- *   --output <owned-directory> --prepare --worktrees 60 --files 10000
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worktree-archive-maintenance-measure.ts \
- *   --output <owned-directory> --report <new-report.json> [--mode allocation] [--profile]
- * OPENCLAW_BENCH_BASELINE_DIR selects a sparse original-source overlay in every worker.
- * Run two identical-code controls, then at least five interleaved A/B pairs per mode.
- * Acceptance: identical archive decisions/roots, no host manifest parsing, lower main
- * CPU/allocation/blocking, and report any total CPU/wall regression over 20 percent.
- * All registered worktrees have real Git checkouts, separately prepared projections,
- * and 10k+ source files. Warmup, fixture creation, verification and forced GC are excluded.
- * The timed flow prepares each archive without deleting it, so exactly the same
- * files and owner state can be reused by both arms. Ordinary GC runs separately
- * with recent owners and must retain every checkout. This does not measure actual
- * checkout deletion, retention expiry, Docker, model turns, or whole-Gateway latency.
- * After the paired archive runs, --cleanup ages all 60 records through the registry
- * and runs real service.gc; --restore restores them through the service between
- * baseline and candidate cleanup proofs. Compare removed IDs and snapshot tree IDs,
- * not cleanup timings: the second cleanup follows a different restore lifecycle.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

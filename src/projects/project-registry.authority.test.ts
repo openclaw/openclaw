@@ -19,7 +19,6 @@ import { removeClonedProjectCheckout } from "./project-clone.js";
 import { selectStoredProjectRegistry } from "./project-registry.js";
 import type { ProjectRegistryRecord } from "./project-registry.types.js";
 
-// Capture before fake timers: settlement needs a real event-loop turn.
 const nextMessageTurn = setImmediate;
 type LeaseStorage = ReturnType<
   typeof import("../state/openclaw-state-lease-worker-storage.js").createOpenClawStateLeaseWorkerStorage
@@ -320,7 +319,6 @@ it.each(["callback", "drain"] as const)(
       expect(error).toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
       expect(collectNestedErrorCandidates(error)).toContain(abortCause);
       expect(fixture.release).toHaveBeenCalledOnce();
-      // Cancellation can mask callback assertions; verify them independently.
       if (phase === "callback") {
         expect(inspect).toHaveReturned();
       }
