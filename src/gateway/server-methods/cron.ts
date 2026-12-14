@@ -26,6 +26,7 @@ import {
   resolveCronOperatorExecutionRevision,
   resolveCronScriptCopyEditRevision,
 } from "../../cron/service/jobs-tool-policy.js";
+import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
@@ -60,7 +61,7 @@ import { cronHistoryHandler } from "./cron-history.js";
 import {
   assertHumanCronJobAccess,
   assertHumanCronExecutionAccess,
-  prepareHumanCronTargetAccess,
+  assertHumanCronTargetAccess,
   canHumanManageCronJob,
   cronTransferRecipient,
   prepareCronOwnerChange,
@@ -92,6 +93,7 @@ import { cronScratchHandlers } from "./cron-scratch.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { cronWakeHandler } from "./cron-wake.js";
 import type { GatewayReadErrorHandler } from "./prepared-read.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -111,7 +113,6 @@ export const cronHandlers: GatewayRequestHandlers = {
     {
       allowCurrentJob: true,
       checkVisibility: true,
-      // Shipped CLI matchers parse this wording for name lookup fallback.
       preserveCronGetWireMessage: true,
     },
   ),
@@ -119,16 +120,11 @@ export const cronHandlers: GatewayRequestHandlers = {
   ...cronScratchHandlers,
   "cron.add": cronAddHandler,
   "cron.bind": cronBindHandler,
-  "cron.update": async ({
-    params,
-    respond,
-    context,
-    client,
-    signal,
-    sessionMutationCommitGuard,
-    hasCurrentClientAuthority,
-  }) => {
-    sessionMutationCommitGuard?.();
+  "cron.update": async (request) => {
+    const { params, respond, context, client, signal, hasCurrentClientAuthority } = request;
+    const { assertCurrent: sessionMutationCommitGuard } =
+      readGatewayRequestMutationAuthority(request);
+    sessionMutationCommitGuard();
     let candidate: unknown;
     let normalizedPatch: CronJobPatch | null;
     try {
@@ -144,14 +140,8 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondInvalidCronParams(respond, "cron.update", "patch did not normalize");
       return;
     }
-    const p = candidate as {
-      id?: string;
-      jobId?: string;
-      patch: Record<string, unknown>;
-      expectedConfigRevision?: string;
-    };
     const callerScope = readCronCallerScope(client);
-    const jobId = resolveCronJobId(p);
+    const jobId = resolveCronJobId(candidate);
     if (!jobId) {
       respondMissingCronJobId(respond, "cron.update");
       return;
@@ -174,11 +164,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    // Acceptance is one explicit, revision-bound operation by the offered person. An
-    // invitation alone must never authorize a different patch, tool call, or manual run.
+    const singleField = Object.keys(patch).length === 1;
     const acceptingOwner =
-      p.expectedConfigRevision &&
-      Object.keys(patch).length === 1 &&
+      candidate.expectedConfigRevision &&
+      singleField &&
       patch.ownerProfileId &&
       patch.ownerProfileId === cronTransferRecipient(client, currentJob)
         ? patch.ownerProfileId
@@ -187,19 +176,16 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    // Released clients choose a reminder's account with a model-only agent-turn patch. A system
-    // event uses its main session's model and account, so that patch only removes an older pin.
-    const accountOnly =
+    const accountModel =
       currentJob.payload.kind === "systemEvent" &&
       patch.payload?.kind === "agentTurn" &&
       typeof patch.payload.model === "string" &&
-      Object.keys(patch).length === 1 &&
-      Object.keys(patch.payload).length === 2;
-    if (
-      accountOnly &&
-      patch.payload?.kind === "agentTurn" &&
-      splitTrailingAuthProfile(patch.payload.model ?? "").profile
-    ) {
+      singleField &&
+      Object.keys(patch.payload).length === 2
+        ? patch.payload.model
+        : undefined;
+    const accountOnly = accountModel !== undefined;
+    if (accountOnly && splitTrailingAuthProfile(accountModel).profile) {
       respondInvalidCronParams(
         respond,
         "cron.update",
@@ -216,7 +202,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     let keepExecutionSource = false;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     const expectedRevision =
-      p.expectedConfigRevision ??
+      candidate.expectedConfigRevision ??
       (personalEdit || accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
@@ -232,25 +218,26 @@ export const cronHandlers: GatewayRequestHandlers = {
     }
     let offerOwnerProfileId: string | null | undefined;
     const transferTo = patch.ownerProfileId;
-    const takingOwnership = Boolean(
-      transferTo &&
-      transferTo !== currentJob.ownerProfileId &&
-      (currentJob.enabled || Boolean(acceptingOwner)) &&
-      (acceptingOwner ||
-        (client?.authenticatedUserProfile?.profileId === transferTo && !callerScope)),
-    );
+    const changingOwner = Boolean(transferTo && transferTo !== currentJob.ownerProfileId);
+    const takingOwnership =
+      changingOwner &&
+      Boolean(
+        acceptingOwner ||
+        (currentJob.enabled &&
+          client?.authenticatedUserProfile?.profileId === transferTo &&
+          !callerScope),
+      );
     if (transferTo) {
       definitionPatch.ownerProfileId = transferTo;
-      if (transferTo !== currentJob.ownerProfileId) {
+      if (changingOwner) {
         delete definitionPatch.enabled;
       }
       if (
-        !takingOwnership &&
+        changingOwner &&
         currentJob.enabled &&
-        transferTo !== currentJob.ownerProfileId &&
-        !(Object.keys(patch).length === 1 && canRetainCronRecipientSource(currentJob, transferTo))
+        !takingOwnership &&
+        !(singleField && canRetainCronRecipientSource(currentJob, transferTo))
       ) {
-        // Keep the existing owner, credentials and schedule until a runnable handoff can commit.
         offerOwnerProfileId = transferTo;
         delete definitionPatch.ownerProfileId;
       } else if (currentJob.pendingOwnerProfileId) {
@@ -271,11 +258,11 @@ export const cronHandlers: GatewayRequestHandlers = {
           assertOperatorSourceCurrent?: () => void;
         })
       | undefined;
-    // The native process is authorized by whoever approves it now; the payload keeps its requester.
     let processSource: CronStoredJob["streamOperatorSource"];
     let operatorSourceExecutionRevision: string | undefined;
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
+    let captureNativeStreamSource: boolean;
     let creatorSessionId: string | undefined;
     if (respondCronPatchOutsideCallerScope(patch, callerScope, respond)) {
       return;
@@ -303,19 +290,18 @@ export const cronHandlers: GatewayRequestHandlers = {
         return;
       }
     }
+    const toolsAllow = patch.payload?.toolsAllow;
     const touchesToolRuntime = patch.payload !== undefined || Object.hasOwn(patch, "trigger");
     const narrowsTrustedJob = cronUpdateNarrowsTrustedJob(currentJob, patch, callerScope);
     let adoptPersonalOwner: CronUpdateOptions["adoptPersonalOwner"];
     if (
       personalEdit &&
       callerScope?.sessionKey &&
-      (narrowsTrustedJob ||
-        (!currentJob.scheduledToolPolicy && patch.payload?.toolsAllow !== undefined)) &&
+      (narrowsTrustedJob || (!currentJob.scheduledToolPolicy && toolsAllow !== undefined)) &&
       (currentJob.owner?.sessionKey !== callerScope.sessionKey ||
         currentJob.owner.accountId !== callerScope.accountId)
     ) {
       const agentId = resolveCronJobEffectiveAgentId(currentJob, context.cron.getDefaultAgentId());
-      // Narrow a legacy job to its own durable route, not to the shared or private chat editing it.
       adoptPersonalOwner = {
         agentId,
         accountId: callerScope.accountId,
@@ -329,7 +315,6 @@ export const cronHandlers: GatewayRequestHandlers = {
       | Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">
       | undefined;
     let deliveryPreview: CronDeliveryPreview | undefined;
-    let targetAccess: Awaited<ReturnType<typeof prepareHumanCronTargetAccess>>;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
       assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
@@ -341,8 +326,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob: jobToUpdate,
         patch: definitionPatch,
         adoptPersonalOwner,
-        // A verified personal edit seals the policy it will save. Other callers still need
-        // the ownership checks below before the store may apply their requested policy.
         toolOptions: personalEdit ? toolOptions : undefined,
       });
       if (
@@ -351,11 +334,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         clearCronOwnerAccountPins(nextJob);
       }
-      targetAccess?.release();
-      targetAccess = undefined;
-      targetAccess = await prepareHumanCronTargetAccess(
+      await assertHumanCronTargetAccess(
         client,
-        () => context.getRuntimeConfig(),
+        cfg,
         jobToUpdate,
         nextJob,
         context.cron.getDefaultAgentId(),
@@ -364,19 +345,16 @@ export const cronHandlers: GatewayRequestHandlers = {
       if (
         callerScope?.manageAll &&
         creatorScope &&
-        patch.payload?.toolsAllow?.length &&
-        // Without a fresh capture, only a job holding app authority would lose it.
+        toolsAllow?.length &&
         ((!capture && jobToUpdate.runtimeAuthority !== undefined) ||
           jobToUpdate.owner?.sessionKey !== creatorScope.sessionKey ||
           !cronJobMatchesCallerScope({ job: jobToUpdate, callerScope: creatorScope }) ||
           !cronCreateMatchesCallerScope({ job: nextJob, callerScope: creatorScope }))
       ) {
         throw new TypeError(
-          `Cannot authorize toolsAllow: ${patch.payload?.toolsAllow?.join(", ") ?? ""}. Recreate the automation from a fresh authenticated owner turn to capture app authority.`,
+          `Cannot authorize toolsAllow: ${toolsAllow.join(", ")}. Recreate the automation from a fresh authenticated owner turn to capture app authority.`,
         );
       }
-      // The locked definition decides; a job that became trusted (or stopped being) while this
-      // update waited would otherwise keep a narrowing decision made for a different authority.
       if (cronUpdateNarrowsTrustedJob(jobToUpdate, patch, callerScope) !== narrowsTrustedJob) {
         throw new TypeError(
           "This automation changed while the update was pending. Read it again and retry.",
@@ -390,6 +368,13 @@ export const cronHandlers: GatewayRequestHandlers = {
         : undefined;
       if (refusal) {
         throw new TypeError(refusal);
+      }
+      if (!personalEdit && toolOptions) {
+        applyJobPatch(nextJob, definitionPatch, {
+          ...toolOptions,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+          cronConfig: cfg.cron,
+        });
       }
       return nextJob;
     };
@@ -428,17 +413,15 @@ export const cronHandlers: GatewayRequestHandlers = {
         };
       }
       const nextJob = await validateUpdate(currentJob);
+      const scriptExecutionChanged = () =>
+        resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+        resolveCronOperatorExecutionRevision(currentJob);
       if (transferredCreator || callerScope?.personalEditsOnly) {
-        // Editing a schedule from a guest or private chat must not replace the authority
-        // already running it. A creator changing a transferee’s executable still needs consent.
         const changesExecution =
           accountOnly ||
           (currentJob.ownerTransferPending === true && patch.enabled === true) ||
           (nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name) ||
-          resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
-            resolveCronOperatorExecutionRevision(currentJob);
-        // A paused transfer without an execution source can still be edited as data.
-        // Do not attach the guest/private chat as a source just to save the new prompt.
+          scriptExecutionChanged();
         const savesPendingTransfer =
           !transferredCreator &&
           currentJob.ownerTransferPending === true &&
@@ -466,26 +449,19 @@ export const cronHandlers: GatewayRequestHandlers = {
         requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
-          ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
-            resolveCronOperatorExecutionRevision(currentJob)
+          ? scriptExecutionChanged()
           : creatorScope ||
             (!sealed &&
-              client?.internal?.authenticatedOperator === true &&
-              (nextJob.payload.kind === "script" || nextJob.trigger !== undefined) &&
               (patch.enabled === true ||
-                resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
-                  resolveCronOperatorExecutionRevision(currentJob))) ||
-            // Explicit UI enable also reauthorizes historical jobs that predate source capture.
-            // The capture owner still validates the live direct-device authority.
-            (!sealed &&
-              patch.enabled === true &&
-              client?.internal?.authenticatedControlUi === true) ||
+                (nextJob.payload.kind === "script" || nextJob.trigger !== undefined
+                  ? scriptExecutionChanged()
+                  : operatorSourceExecutionRevision !==
+                    resolveCronOperatorExecutionRevision(currentJob)))) ||
             (sourceBound &&
-              (requiresStreamExec ||
-                patch.enabled === true ||
+              (patch.enabled === true ||
                 sealed?.executionRevision !== operatorSourceExecutionRevision ||
                 accountOnly)));
-      const captureNativeStreamSource =
+      captureNativeStreamSource =
         requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
       if (
         captureSource &&
@@ -503,15 +479,10 @@ export const cronHandlers: GatewayRequestHandlers = {
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
             retainExecutionSource: keepExecutionSource ? true : undefined,
             scriptExecutionUnchanged:
-              currentJob.operatorSource &&
-              !takingOwnership &&
-              resolveCronScriptCopyEditRevision(currentJob, nextJob) ===
-                resolveCronOperatorExecutionRevision(currentJob)
+              currentJob.operatorSource && !takingOwnership && !scriptExecutionChanged()
                 ? true
                 : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
-            // A legacy dashboard job need not borrow the editor’s conversation to retain
-            // the verified human’s own bounded Gateway source.
             captureIndependentOperatorSource:
               takingOwnership ||
               (personalEdit &&
@@ -538,6 +509,13 @@ export const cronHandlers: GatewayRequestHandlers = {
             context,
           });
         }
+        if (
+          (operatorCapture.operatorSource || creatorScope) &&
+          operatorCapture.sourceConversation
+        ) {
+          nextJob.sourceConversation = operatorCapture.sourceConversation;
+          operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
+        }
       }
       assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
         { client, context, signal },
@@ -545,31 +523,25 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
-      targetAccess?.release();
       respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
       return;
     }
     const commitGuard = resolveCronMutationCommitGuard(
-      client,
-      context,
+      request,
       { callerScope, jobId, allowPersonalEdit: true, acceptingOwner },
       {
-        sessionMutationCommitGuard: () => {
-          sessionMutationCommitGuard?.();
+        assertCurrent: () => {
           assertOwnerSelectionCurrent?.();
-          targetAccess?.assertCurrent();
           capture?.assertCurrent();
           assertPersonalModelSelectionCurrent?.();
           operatorCapture?.assertOperatorSourceCurrent?.();
         },
-        hasCurrentClientAuthority,
         modelJobPolicy: { config: cfg, jobId, patch },
       },
     );
     const operatorSource = keepExecutionSource
       ? currentJob.operatorSource?.source
       : operatorCapture?.operatorSource;
-    // A timing edit by another requester retains the stored source; that is not a fresh capture.
     const operatorSourceCaptured =
       operatorCapture?.operatorSource !== undefined &&
       operatorCapture.operatorSource !== currentJob.operatorSource?.source;
@@ -579,7 +551,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
       ...(operatorSource ? { operatorSource, operatorSourceExecutionRevision } : {}),
-      // Only a source captured by this request reauthorizes a transferred job.
+      ...((operatorSource || creatorScope) && operatorCapture?.sourceConversation
+        ? { sourceConversation: operatorCapture.sourceConversation }
+        : {}),
       ...(operatorSourceCaptured ? { operatorSourceCaptured: true } : {}),
       ...toolOptions,
       ...(accountOnly ? { inferenceBinding: null } : {}),
@@ -588,7 +562,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     };
     let job: Awaited<ReturnType<typeof context.cron.update>>;
     try {
-      if (requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext) {
+      if (captureNativeStreamSource) {
         if (!processSource) {
           throw new TypeError(
             "Reauthorize this stream from a current authenticated Gateway operator.",
@@ -607,9 +581,6 @@ export const cronHandlers: GatewayRequestHandlers = {
           sessionMutationCommitGuard,
           retainExecutionPolicy: true,
         });
-        if (!updateOptions) {
-          throw new TypeError("A stream change requires its current creator authority.");
-        }
         if (streamExecPolicy.sandboxContext) {
           if (!creator.session) {
             throw new TypeError("A sandbox stream requires its current creator session.");
@@ -630,7 +601,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         updateOptions.sessionEntryCurrent = creator.sessionEntryCurrent;
         creatorSessionId = creator.session?.entry.sessionId;
         updateOptions.commitGuard = () => {
-          commitGuard?.();
+          commitGuard();
           creator.assertCurrent();
           streamExecPolicy?.assertCurrentSource?.();
         };
@@ -640,10 +611,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         client,
         creatorSessionId,
         sandboxContext: streamExecPolicy?.sandboxContext,
-        assertCurrent: () => updateOptions?.commitGuard?.(),
+        assertCurrent: () => updateOptions.commitGuard?.(),
         onApprovalCommitted: (receipt) => streamExecPolicy?.onApprovalCommitted?.(receipt),
         mutate: (streamExecApproval) => {
-          if (updateOptions && streamExecApproval) {
+          if (streamExecApproval) {
             updateOptions.streamExecApproval = streamExecApproval;
           }
           return context.cron.updateWithPrecondition(
@@ -683,16 +654,12 @@ export const cronHandlers: GatewayRequestHandlers = {
                 defaultAgentId: context.cron.getDefaultAgentId(),
                 job: nextJob,
               });
-              if (updateOptions) {
-                updateOptions.execPolicy = execPolicy;
-                // Approval resumes in the resolver's async context. Keep the
-                // admitted requester's provenance; commitGuard still checks liveness.
-                updateOptions.toolsAllowProvenance = currentJob.requiresOperatorSource
-                  ? undefined
-                  : keepExecutionSource
-                    ? currentJob.toolsAllowProvenance
-                    : resolveCronRequesterProvenanceForJob(lockedJob, callerScope);
-              }
+              updateOptions.execPolicy = execPolicy;
+              updateOptions.toolsAllowProvenance = currentJob.requiresOperatorSource
+                ? undefined
+                : keepExecutionSource
+                  ? currentJob.toolsAllowProvenance
+                  : resolveCronRequesterProvenanceForJob(lockedJob, callerScope);
             },
             updateOptions,
           );
@@ -725,22 +692,24 @@ export const cronHandlers: GatewayRequestHandlers = {
       return;
     } finally {
       operatorCapture?.disposeOperatorSource?.();
-      targetAccess?.release();
     }
     context.logGateway.info("cron: job updated", { jobId });
+    const { warning, ...updatedJob } = job;
     respond(
       true,
-      { ...cronJobReadView(job), ...(deliveryPreview ? { deliveryPreview } : {}) },
+      {
+        ...cronJobReadView(updatedJob),
+        ...(deliveryPreview ? { deliveryPreview } : {}),
+        ...(warning ? { warning } : {}),
+      },
       undefined,
     );
   },
   "cron.remove": scopedCronJobHandler(
     "cron.remove",
     validateCronRemoveParams,
-    async (
-      { params, respond, context, client, sessionMutationCommitGuard, hasCurrentClientAuthority },
-      { jobId, callerScope, job },
-    ) => {
+    async (request, { jobId, callerScope, job }) => {
+      const { params, respond, context, client } = request;
       const defaultAgentId = context.cron.getDefaultAgentId();
       const usesCurrentJobCapability = !cronJobMatchesCallerScope({
         job,
@@ -753,19 +722,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       const removalRevision = params.expectedConfigRevision ?? expectedConfigRevision;
       let result: Awaited<ReturnType<typeof context.cron.remove>>;
       try {
-        let commitGuard = resolveCronMutationCommitGuard(
-          client,
-          context,
-          {
-            callerScope,
-            jobId,
-            allowCurrentJob: usesCurrentJobCapability,
-            expectedConfigRevision,
-          },
-          { sessionMutationCommitGuard, hasCurrentClientAuthority },
-        );
+        let commitGuard = resolveCronMutationCommitGuard(request, {
+          callerScope,
+          jobId,
+          allowCurrentJob: usesCurrentJobCapability,
+          expectedConfigRevision,
+        });
         const identity = client?.internal?.agentRuntimeIdentity;
-        if (identity && commitGuard && callerScope?.currentJobId === jobId) {
+        if (identity && callerScope?.currentJobId === jobId) {
           commitGuard = bindCronSelfRemovalCommitGuard(
             jobId,
             identity.operationalRunInstance,
@@ -779,15 +743,10 @@ export const cronHandlers: GatewayRequestHandlers = {
             },
           );
         }
-        result =
-          commitGuard || removalRevision !== undefined
-            ? await context.cron.remove(jobId, {
-                ...(commitGuard ? { commitGuard } : {}),
-                ...(removalRevision !== undefined
-                  ? { expectedConfigRevision: removalRevision }
-                  : {}),
-              })
-            : await context.cron.remove(jobId);
+        result = await context.cron.remove(jobId, {
+          commitGuard,
+          ...(removalRevision !== undefined ? { expectedConfigRevision: removalRevision } : {}),
+        });
       } catch (error) {
         if (error instanceof CronJobConfigRevisionConflictError) {
           respondCronJobConfigRevisionConflict(respond, error);
@@ -813,7 +772,6 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.runs": cronRunsHandler,
 };
 
-// The existing one-use management grant remains request-scoped.
 for (const [method, handler] of Object.entries(cronHandlers)) {
   const invoke: GatewayRequestHandler = async (args) => {
     const identity = args.client?.internal?.agentRuntimeIdentity;
@@ -826,8 +784,6 @@ for (const [method, handler] of Object.entries(cronHandlers)) {
       await handler({
         ...args,
         respond: (...response) => {
-          // Reads release data here; mutations already checked at commit. A late
-          // acknowledgement must not turn a committed effect into a retryable denial.
           if (
             method === "cron.list" ||
             method === "cron.get" ||

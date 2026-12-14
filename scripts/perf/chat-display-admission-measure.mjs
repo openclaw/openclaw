@@ -1,20 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/chat-display-admission-measure.mjs
- * Add --allocation for a separate sampled-allocation pass (including collected objects).
- * Add --owner-source <saved-core.ts> to load a baseline at the canonical owner URL.
- * Add --message-mib 5 (or 20) --operations 5 --warmups 1 for a giant code-heavy reply.
- * Add --shape mixed for many short fences and inline spans instead of one large fence.
- * Add --shape fallback for the pathological mixed-code and blockquote fixture.
- * Add --regions-source <saved-regions.ts> to compare code-region implementations.
- * Add --count-scans for a separate work-count pass, outside timing/allocation comparisons.
- * Add --inspection recovery|native|tts|full-row for residual full-text consumers (default preview).
- * Add --source-root <snapshot> to restore baseline modules at their canonical source URLs.
- * Run baseline/candidate in alternating order with identical --operations (default 3000).
- * Acceptance: bounded display work under 50 ms; unchanged normal output and no material harm.
- * Giant output may change at the display cap; full input must remain unchanged.
- * Measures the real display owner on a synthetic 200-row Team-shaped history page, not RPC
- * latency: user/assistant/tool output, attachments, compaction, commentary, and display content.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -221,7 +204,6 @@ const messages = Array.from({ length: 200 }, (_, index) => {
   }
 });
 if (messageMiB > 0) {
-  // One media directive activates the real display path without multiplying directive lookups.
   const fencedCode =
     [
       'const reply = "[[reply_to_current]]";',
@@ -289,7 +271,6 @@ const inputHash = hash(JSON.stringify(messages));
 const coldCpuStart = process.threadCpuUsage();
 const coldProcessCpuStart = process.cpuUsage();
 const coldStart = performance.now();
-// A queued timer captures the very first blocked turn, unlike a sampled delay histogram.
 const coldDelay = setTimeout(0).then(() => performance.now() - coldStart);
 const initial = await project(messages, options);
 const coldMs = performance.now() - coldStart;

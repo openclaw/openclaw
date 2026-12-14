@@ -22,6 +22,7 @@ import {
 import { LruCache } from "./lru-cache.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import type { UsageCostCollectionAccess } from "./session-cost-usage-collection.js";
+import { isInheritedHistoryHeader } from "./session-cost-usage-fork-recount.worker.js";
 import type { UsageCostPartition } from "./session-cost-usage-partitions.js";
 import {
   USAGE_COST_ROLLUP_SCOPE,
@@ -40,7 +41,6 @@ type StatsCheckpoint = Pick<
 >;
 type RollupInput = {
   row: SessionCostUsageRollupRow;
-  /** `quarterDates` lists partitions whose report quarter row is current. */
   body?: {
     blob: Uint8Array | null;
     partitions: UsageCostPartition[];
@@ -48,8 +48,6 @@ type RollupInput = {
   };
 };
 
-// The refresh worker retains only its bounded working set. Retirement drops it;
-// physical database identity and committed write receipts cover reuse across tasks.
 const rollups = new LruCache<{ receipt: string; value: RollupInput }>(64, {
   maxBytes: 8 * 1024 * 1024,
   sizeOf: ({ value }) =>
@@ -61,7 +59,6 @@ const rollups = new LruCache<{ receipt: string; value: RollupInput }>(64, {
     ) ?? 0),
 });
 
-// Capture a fixed tail before paging. Later appends belong to their next publication.
 const transcriptStatsQueries = createSqliteQueryCache((database) => ({
   header: prepareSqliteQueryTakeFirstSync<
     string,
@@ -170,7 +167,6 @@ export function createUsageCostCollectionAccess(params: {
     if (read.found) {
       return read.value;
     }
-    // Refresh prunes absent identities; an unavailable schema cannot certify absence.
     if (operation.kind === "refresh" && read.reason === "schema-missing") {
       throw new SessionMetadataUnavailableError(read.reason);
     }
@@ -218,7 +214,6 @@ export function createUsageCostCollectionAccess(params: {
                   )
                   .where("transcript_updated_at", "is not", null)
                   .$narrowType<{ transcript_updated_at: number }>()
-                  // Admit recent transcripts before reading sizes; reports preserve this order.
                   .orderBy("transcript_updated_at", "desc")
                   .orderBy("session_id", "asc"),
               )
@@ -247,7 +242,6 @@ export function createUsageCostCollectionAccess(params: {
       for (const [index, marker] of markers.entries()) {
         const checkpoint = checkpoints[index];
         const mutation = mutations[index];
-        // Unchanged durable rollups already own these exact statistics.
         if (checkpoint && mutation && matchesUsageCostSqliteMutation(checkpoint, mutation)) {
           result[index] = {
             eventCount: checkpoint.eventCount,
@@ -289,7 +283,6 @@ export function createUsageCostCollectionAccess(params: {
                 let count = 0;
                 let bytes = 0;
                 let lastSeq = afterSeq;
-                // Finish the cursor before yielding: one oversized legacy row is the only exception.
                 for (const row of queries.page({ sessionId: marker.sessionId, afterSeq, maxSeq })) {
                   count++;
                   bytes += row.bytes + 1;
@@ -335,10 +328,7 @@ export function createUsageCostCollectionAccess(params: {
     },
   };
 
-  /** Last mutation time and rewrite generation, without scanning transcript events. */
-  const readFreshness = async (markers: readonly SqliteSessionFileMarker[]) => {
-    const result: Array<{ mtimeMs: number; generation: string | null; cold: boolean } | undefined> =
-      Array(markers.length);
+  const groupByStore = (markers: readonly SqliteSessionFileMarker[]) => {
     const groups = new Map<string, Array<{ marker: SqliteSessionFileMarker; index: number }>>();
     for (const [index, marker] of markers.entries()) {
       const key = JSON.stringify(target(marker.agentId, marker.storePath));
@@ -346,7 +336,69 @@ export function createUsageCostCollectionAccess(params: {
       group.push({ marker, index });
       groups.set(key, group);
     }
-    for (const group of groups.values()) {
+    return groups.values();
+  };
+
+  const readLiveForks = async (
+    markers: readonly SqliteSessionFileMarker[],
+    everySession: boolean,
+  ) => {
+    const result: boolean[] = Array(markers.length).fill(false);
+    for (const group of groupByStore(markers)) {
+      const { marker } = group[0]!;
+      const database = target(marker.agentId, marker.storePath);
+      const ids = [...new Set(group.map((item) => item.marker.sessionId))];
+      const rows = await readStore(marker.agentId, marker.storePath, () =>
+        sourceRows(
+          withOpenClawAgentDatabaseReadOnly(
+            (opened) => {
+              const query = getSessionKysely(opened.db)
+                .selectFrom("session_windows as window")
+                .innerJoin("transcript_events as header", (join) =>
+                  join
+                    .onRef("header.session_id", "=", "window.session_id")
+                    .on("header.seq", "=", 0),
+                )
+                .leftJoin(
+                  "session_transcript_cold_archives as cold",
+                  "cold.session_id",
+                  "window.session_id",
+                )
+                .select(["window.session_id", "header.event_json"])
+                .where("cold.session_id", "is", null)
+                .where("header.event_json", "like", '%"inheritedThrough"%');
+              return everySession
+                ? executeSqliteQuerySync(opened.db, query).rows
+                : chunkItems(ids, 2_000).flatMap(
+                    (chunk) =>
+                      executeSqliteQuerySync(
+                        opened.db,
+                        query.where("window.session_id", "in", chunk),
+                      ).rows,
+                  );
+            },
+            { ...database, env },
+          ),
+        ),
+      );
+      const forks = new Set(
+        rows.flatMap((row) =>
+          row.event_json !== null && isInheritedHistoryHeader(JSON.parse(row.event_json))
+            ? [row.session_id]
+            : [],
+        ),
+      );
+      for (const { marker: item, index } of group) {
+        result[index] = forks.has(item.sessionId);
+      }
+    }
+    return result;
+  };
+
+  const readFreshness = async (markers: readonly SqliteSessionFileMarker[]) => {
+    const result: Array<{ mtimeMs: number; generation: string | null; cold: boolean } | undefined> =
+      Array(markers.length);
+    for (const group of groupByStore(markers)) {
       const { marker } = group[0]!;
       const database = target(marker.agentId, marker.storePath);
       const ids = [...new Set(group.map((item) => item.marker.sessionId))];
@@ -380,8 +432,6 @@ export function createUsageCostCollectionAccess(params: {
                     .selectFrom("session_windows")
                     .select((eb) => eb.fn.countAll<number>().as("count")),
                 ).rows[0]?.count ?? 0);
-            // Overview reads ask for most sessions; one scan beats thousands of key probes.
-            // Both paths return every window, including those without a transcript update time.
             return scanAll
               ? executeSqliteQuerySync(opened.db, query).rows
               : chunkItems(ids, 2_000).flatMap(
@@ -413,6 +463,7 @@ export function createUsageCostCollectionAccess(params: {
   return {
     access,
     readFreshness,
+    readLiveForks,
     readFacts: (marker: SqliteSessionFileMarker) => transcriptFacts.get(transcriptKey(marker)),
   };
 }

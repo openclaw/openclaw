@@ -32,8 +32,6 @@ const upstream = vi.hoisted(() => ({
 }));
 
 vi.unmock("node:child_process");
-// The Responses endpoint is the only synthetic hop: the first reply calls the
-// denied tool and an allowed control tool in one batch.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
   return {
@@ -115,9 +113,6 @@ function callOutput(body: JsonObject | undefined, callId: string): string {
     : JSON.stringify(output);
 }
 
-// Real OpenClaw tool construction, real Codex app-server binary. Core policy
-// preparation is covered by src/agents/harness/codex-subagent-tool-policy.test.ts;
-// this proves what an exact safe deny leaves on the native Codex surface.
 describe("native Codex exact tool denies", () => {
   it.each<{ denied: ToolCall; control: ToolCall }>([
     {
@@ -221,7 +216,6 @@ describe("native Codex exact tool denies", () => {
         params.permissionMode = "full";
         assert(params.config);
         params.config = { ...params.config, tools: { ...params.config.tools, deny: [denied] } };
-        // Core admits an exact deny on the native surface only when the harness audits it.
         const restricted = !(CODEX_TOOL_POLICY_SAFE_DENY_NAMES as readonly string[]).includes(
           denied,
         );
@@ -237,7 +231,6 @@ describe("native Codex exact tool denies", () => {
         });
         expect(result.assistantTexts.join("\n").trim()).toBe("DONE");
 
-        // Native code mode stays declared with shell, exec and image viewing nested in it.
         const additionalTools = (
           Array.isArray(upstream.bodies[0]?.input) ? upstream.bodies[0].input : []
         ).filter((entry) => isJsonObject(entry) && entry.type === "additional_tools");
@@ -249,8 +242,6 @@ describe("native Codex exact tool denies", () => {
           isJsonObject(entry) ? toolNames(entry.tools) : [],
         );
         expect(declared).toContain("functions.exec");
-        // The denied tool is neither declared nor handed to Codex for discovery;
-        // the allowed control tool is.
         const qualified = (call: ToolCall) =>
           call.namespace ? `${call.namespace}.${call.name}` : call.name;
         expect(threadStarts).toHaveLength(1);
@@ -259,7 +250,6 @@ describe("native Codex exact tool denies", () => {
         expect(dynamicTools).not.toContain(qualified(deniedCall));
         expect(declared).not.toContain(qualified(deniedCall));
         expect(nativeExec).not.toContain(`### \`${denied}\``);
-        // A model call to the denied tool is rejected; the control call is dispatched.
         expect(callOutput(upstream.bodies[1], "call-0")).toMatch(/^unsupported call/);
         expect(callOutput(upstream.bodies[1], "call-1")).not.toMatch(/^unsupported call/);
       } finally {
@@ -275,4 +265,127 @@ describe("native Codex exact tool denies", () => {
     },
     120_000,
   );
+
+  it("disables native web search and user questions without restricting the turn", async () => {
+    const native = await createCodexNativeTestState(path.join(tempDir, "native"));
+    const childEnv = Object.fromEntries(
+      Object.entries(native.env).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
+    );
+    for (const [name, value] of Object.entries(native.env)) {
+      if (name !== "PATH") {
+        vi.stubEnv(name, value);
+      }
+    }
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(tempDir, "state"));
+    await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
+    upstream.bodies = [];
+    upstream.calls = [];
+    const threadStarts: JsonObject[] = [];
+    let client: CodexAppServerClient | undefined;
+    let closeHost: (() => void) | undefined;
+    try {
+      await fs.writeFile(
+        path.join(native.codexHome, "config.toml"),
+        [
+          `model="${MODEL}"`,
+          'model_provider="safe-deny-fixture"',
+          'cli_auth_credentials_store="ephemeral"',
+          'web_search="live"',
+          'approval_policy="never"',
+          'sandbox_mode="read-only"',
+          "allow_login_shell=false",
+          "[features]",
+          "shell_snapshot=false",
+          "default_mode_request_user_input=true",
+          "[tools.experimental_request_user_input]",
+          "enabled=true",
+          "[analytics]",
+          "enabled=false",
+          "[feedback]",
+          "enabled=false",
+          "[model_providers.safe-deny-fixture]",
+          'name="OpenAI"',
+          'base_url="https://api.openai.com/v1"',
+          'wire_api="responses"',
+          "requires_openai_auth=false",
+          "supports_websockets=false",
+          "request_max_retries=0",
+          "stream_max_retries=0",
+        ].join("\n"),
+      );
+      const factory: CodexAppServerClientFactory = async (options) => {
+        const startOptions = options?.startOptions;
+        assert(startOptions);
+        client ??= await createIsolatedCodexAppServerClient({
+          ...options,
+          startOptions: {
+            ...startOptions,
+            managedCommandOrder: "package-only",
+            transport: "stdio",
+            args: startOptions.args ?? ["app-server"],
+            cwd: native.cwd,
+            headers: {},
+            env: childEnv,
+            clearEnv: Object.keys(process.env).filter((name) => !(name in childEnv)),
+          },
+        });
+        const request = client.request.bind(client);
+        vi.spyOn(client, "request").mockImplementation(((method: string, ...rest: unknown[]) => {
+          const [requestParams] = rest;
+          if (method === "thread/start" && isJsonObject(requestParams)) {
+            threadStarts.push(requestParams);
+          }
+          return (request as (...args: unknown[]) => unknown)(method, ...rest);
+        }) as typeof client.request);
+        return client;
+      };
+      const deny = ["web_search", "ask_user"];
+      const params = createParams(path.join(tempDir, "session.jsonl"), native.cwd, {
+        prompt: "Reply DONE.",
+      });
+      params.modelId = MODEL;
+      params.model = { ...params.model, id: MODEL, name: MODEL };
+      params.timeoutMs = 60_000;
+      params.permissionMode = "full";
+      assert(params.config);
+      params.config = { ...params.config, tools: { ...params.config.tools, deny } };
+      expect(CODEX_TOOL_POLICY_SAFE_DENY_NAMES).toEqual(expect.arrayContaining(deny));
+      params.pluginHarnessToolPolicyRestricted = false;
+      params.pluginHarnessToolPolicySafeDeniedTools = deny;
+      setCodexTestModelSupportsTools(params, true);
+      setAgentWorkspaceForTest(params, native.cwd);
+      setRuntimeConfigSnapshot(params.config);
+      closeHost = await bindProductionHarnessHostCapabilitiesForTest(params);
+      const result = await runCodexAppServerAttempt(params, {
+        clientFactory: factory,
+        pluginConfig: { appServer: { homeScope: "user", args: ["app-server"] } },
+      });
+      expect(result.promptError).toBeFalsy();
+      expect(threadStarts).toHaveLength(1);
+      expect(threadStarts[0]?.config).toMatchObject({
+        web_search: "disabled",
+        "features.standalone_web_search": false,
+        "features.web_search_cached": false,
+        "features.web_search_request": false,
+        "features.default_mode_request_user_input": false,
+        "tools.experimental_request_user_input.enabled": false,
+      });
+      const body = JSON.stringify(upstream.bodies[0]);
+      for (const nested of ["exec_command", "write_stdin", "view_image"]) {
+        expect(body).toContain(`### \`${nested}\``);
+      }
+      expect(body).not.toContain('"type":"web_search"');
+    } finally {
+      try {
+        if (client) {
+          expect(await client.closeAndWait()).toMatchObject({ exited: true });
+        }
+      } finally {
+        closeHost?.();
+        clearRuntimeConfigSnapshot();
+      }
+    }
+  }, 120_000);
 });

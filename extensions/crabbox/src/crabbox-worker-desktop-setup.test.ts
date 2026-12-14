@@ -11,8 +11,6 @@ const browserClosures: Promise<unknown>[] = [];
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirectories) => {
   afterEach(async () => {
     try {
-      // Timeout starts afterEach before body finally settles; retain the browser's stop
-      // marker until Python has reaped every adopted child and closed its pipes.
       await Promise.all(browserClosures.splice(0));
     } finally {
       cleanupDirectories();
@@ -151,8 +149,6 @@ function desktopFixture(
     renderers,
     renderer === "missing" ? "" : renderer === "multiple" ? "101\n102\n" : "101\n",
   );
-  // OS roots and commands are fixtures; the complete generated Bash and its
-  // binding/reload decisions execute unchanged, including their failure exits.
   const commands: Record<string, string> = {
     getent: 'printf "fixture:x:%s:%s::%s:/bin/bash\\n" "$(id -u)" "$(id -g)" "$FIXTURE_ROOT/home"',
     sudo: 'shift 2; exec "$@"',
@@ -172,7 +168,6 @@ printf 'kill:%s\\n' "$1" >>"$FIXTURE_ROOT/events"
 : >"$FIXTURE_ROOT/renderers"`,
     nohup: `echo launch >>"$FIXTURE_ROOT/events"
 exec "$@"`,
-    // A disabled renderer cannot become ready; only live launches need time to settle.
     sleep: `echo settle >>"$FIXTURE_ROOT/events"
 if [ "$FIXTURE_LAUNCH" = true ]; then /bin/sleep "$@"; fi`,
     "xfconf-query": `if [ "$3" = "-l" ]; then
@@ -268,7 +263,6 @@ describe.skipIf(process.platform !== "linux")("Crabbox desktop renderer setup", 
       const [code] = await withinTest(closed, signal);
       expect(code, stderr).toBe(0);
     } finally {
-      // Python owns the adopted browser; let its finally stop and reap the whole fixture.
       if (child.exitCode === null && child.signalCode === null) {
         child.kill("SIGTERM");
       }

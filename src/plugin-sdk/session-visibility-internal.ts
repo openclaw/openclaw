@@ -1,4 +1,3 @@
-/** Core-private spawned-session ownership lookup; not a published plugin SDK subpath. */
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeLowercaseStringOrEmpty } from "../../packages/normalization-core/src/string-coerce.js";
@@ -38,7 +37,6 @@ export type SessionVisibilityDecisionMode = "self" | "tree" | "agent" | "all";
 export type SessionVisibilityDecisionPolicy = {
   enabled: boolean;
   isAllowed: (requesterAgentId: string, targetAgentId: string) => boolean;
-  /** Undefined inherits visibility; true/false is an explicit outbound-only decision. */
   resolveSendAccess?: (requesterAgentId: string, targetAgentId: string) => boolean | undefined;
 };
 export type SessionVisibilityDecisionRow = {
@@ -47,22 +45,13 @@ export type SessionVisibilityDecisionRow = {
   ownerSessionKey?: string;
   spawnedBy?: string;
   parentSessionKey?: string;
-  /** Canonical Gateway relationship projection; raw display lineage is not a fallback when present. */
   childOwnerSessionKeys?: readonly string[];
-  /** Gateway sharing decision that the authenticated requester created this row. */
   requesterCreated?: boolean;
-  /** Group and channel rows collect many senders; creator reads never admit them. */
   chatType?: string;
 };
-/**
- * Sandbox reads of the authenticated requester's own sessions. Set only when the sandbox
- * clamps visibility to the spawn tree; `visibility` is the configured, unclamped mode.
- */
 export type SessionCreatorReads = {
   visibility: SessionVisibilityDecisionMode;
-  /** Only the requester reads the current session, so its transcript may hold their sessions. */
   privateAudience: boolean;
-  /** Locates the multi-sender hubs: the agent main row and, under `session.scope=global`, `global`. */
   config: OpenClawConfig;
 };
 export type SessionVisibilityDenialReason =
@@ -128,7 +117,6 @@ export function resolveIncognitoSessionAccessDecision(
     : undefined;
 }
 
-/** Draft sessions outside group and channel chats have no reader but their creator. */
 export function isPrivateSessionAudience(session: {
   visibility?: string;
   chatType?: string;
@@ -153,13 +141,11 @@ function rowOwnedByRequester(
 }
 
 const nativeChildKeyRest = /^\s*(?:acp|subagent):/i;
-// The core row owner lends parsed key facts. SDK callers supply only the row.
 type CheckSessionVisibility = (
   row: SessionVisibilityDecisionRow,
   parsedKey?: ParsedAgentSessionKey | null,
 ) => SessionVisibilityDecision;
 
-/** Core-private policy owner; public SDK wrappers only render this decision. */
 export function createSessionVisibilityDecisionChecker(params: SessionVisibilityDecisionParams): {
   check: CheckSessionVisibility;
 } {
@@ -180,8 +166,6 @@ export function createSessionVisibilityDecisionChecker(params: SessionVisibility
       const parsed = parsedKey === undefined ? parseAgentSessionKey(row.key) : parsedKey;
       const chatType =
         row.chatType ?? deriveSessionChatTypeFromKey(row.key, undefined, parsed?.rest ?? null);
-      // Creator reads admit a session the requester created, except multi-sender hubs: the agent
-      // main row, `global` under session.scope=global, and group or channel chats.
       if (
         chatType === "group" ||
         chatType === "channel" ||
@@ -193,7 +177,6 @@ export function createSessionVisibilityDecisionChecker(params: SessionVisibility
       ) {
         return decision;
       }
-      // A creator read copies the session into this transcript; every reader here must be the creator.
       const created = creator.check(row, parsed);
       return created.allowed && !creator.privateAudience
         ? denied(
@@ -254,8 +237,6 @@ function createRowCheck(params: SessionVisibilityDecisionParams): {
         (params.visibility === "tree" &&
           targetAgentId === requesterAgentId &&
           params.requesterSessionKey === params.mainSessionKey);
-      // Native child lineage can authorize a cross-agent backend without
-      // weakening ordinary cross-agent session policy.
       if (
         !isRequesterSession &&
         isRequesterOwned &&
@@ -281,8 +262,6 @@ function createRowCheck(params: SessionVisibilityDecisionParams): {
                 ["requesterAgentId", "targetAgentId"],
               )
             : undefined;
-        // Status historically reports the explicit fixed-store owner's A2A
-        // gate before generic visibility; retain that operator contract here.
         if (params.action === "status" && params.explicitTargetAgentOwnership && a2aDenial) {
           return a2aDenial;
         }
@@ -297,7 +276,6 @@ function createRowCheck(params: SessionVisibilityDecisionParams): {
             ["requesterAgentId", "targetAgentId"],
           );
         }
-        // A send edge grants its reply, never observation of unrelated future turns.
         if (params.visibility !== "all" && sendAccess !== true) {
           return denied(
             "cross_agent_visibility_restricted",
@@ -342,7 +320,6 @@ function actionPrefix(action: SessionVisibilityDecisionPresentationAction): stri
   return `Session ${action}`;
 }
 
-/** Creator-scoped reads withheld because this transcript has readers besides the creator. */
 export function renderCreatorReadAudienceRefusal(
   action: SessionVisibilityDecisionPresentationAction,
   targetSessionKey?: string,
@@ -353,7 +330,6 @@ export function renderCreatorReadAudienceRefusal(
   );
 }
 
-/** Preserve the established public/tool prose without making prose the policy fact. */
 export function renderSessionVisibilityDenial(
   denial: Extract<SessionVisibilityDecision, { allowed: false }>,
   params: {
@@ -469,7 +445,6 @@ export function logSessionOwnershipLookupFailure(params: {
   );
 }
 
-/** List sessions spawned by the requester through the gateway session list method. */
 export async function listSpawnedSessionKeysWithResult(params: {
   requesterSessionKey: string;
   limit?: number;

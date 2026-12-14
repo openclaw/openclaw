@@ -124,7 +124,6 @@ const artifactTypes = new Map([
   ["input_file", "file"],
 ]);
 
-/** Generates a stable id from transcript position plus display metadata. */
 function artifactId(parts: {
   sessionKey: string;
   messageSeq: number;
@@ -210,8 +209,6 @@ function collectArtifactsFromMessage(
     if (!isArtifactBlock(block)) {
       continue;
     }
-    // Fallback titles participate in existing artifact IDs. Count omitted roles
-    // too so adding a role filter cannot rename an otherwise identical artifact.
     params.collection.count += 1;
     if (params.messageRole && msg.role !== params.messageRole) {
       continue;
@@ -247,11 +244,9 @@ function collectArtifactsFromMessage(
             title,
             type,
           });
-    // Preserve the first match without inspecting or normalizing sibling payloads.
     if (params.downloadArtifactIds && !params.downloadArtifactIds.delete(id)) {
       continue;
     }
-    // Size inline payloads before materializing them so discovery never decodes large screenshots.
     const sized = params.imagesOnly
       ? resolveBlockDownload(attachment ?? block, { includeData: false })
       : undefined;
@@ -260,7 +255,6 @@ function collectArtifactsFromMessage(
       sized.mode !== "bytes" ||
       (sized.payloadSizeBytes ?? 0) <= IMAGE_INLINE_PREVIEW_MAX_BYTES;
     if (params.imagesOnly && !previewable && !transcriptImage) {
-      // Preserve omitted slots so notices follow the cursor's actual scan window.
       params.collection.artifacts.push(undefined);
       continue;
     }
@@ -370,7 +364,6 @@ const summaryLists = new WeakMap<
   Map<string, { revision: string; result: Extract<SessionArtifactReadResult, { kind: "list" }> }>
 >();
 
-/** Reuse metadata only after admission and revision selection in the worker's current snapshot. */
 export function readArtifactSummariesFromProjection(
   projection: CurrentTranscriptProjection,
   query: Extract<SessionArtifactReadQuery, { kind: "list" }>,
@@ -419,7 +412,6 @@ export function readArtifactSummariesFromProjection(
   const result = { kind: "list" as const, artifacts, ...(attachments ? { attachments } : {}) };
   if (cacheable && cache) {
     cache.delete(key);
-    // Bound both metadata bytes and query variants; transcript payloads never enter this cache.
     if (Buffer.byteLength(JSON.stringify(result)) <= 256 * 1024) {
       cache.set(key, { revision, result });
       pruneMapToMaxSize(cache, 32);
@@ -438,7 +430,6 @@ async function readArtifactList(
   return artifacts;
 }
 
-/** Select transcript artifacts inside the caller's admitted read owner. */
 export async function selectSessionArtifacts(
   scope: SessionTranscriptReadScope,
   query: SessionArtifactReadQuery,
@@ -512,7 +503,6 @@ export async function selectSessionArtifacts(
       captureReadWindow: true,
       expectedReadWindow: query.readWindow,
     });
-    // Image cursors also address positions within a message; that contract requires restarting.
     if (page.windowReset) {
       throw new SessionTranscriptProjectionUnavailableError(scope.sessionId, "window-changed");
     }

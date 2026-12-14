@@ -290,7 +290,6 @@ export function buildOpenAIClientHeaders(
       : undefined;
   const sendSessionIdHeader =
     configuredSessionHeaderPolicy ?? usesNativeOpenAICodexResponsesBackend(model);
-  // Preserve Responses session affinity for native routes and explicitly compatible proxies.
   if (
     sessionId &&
     cacheRetention !== "none" &&
@@ -299,9 +298,6 @@ export function buildOpenAIClientHeaders(
       (key) => normalizeLowercaseStringOrEmpty(key) === "session_id",
     )
   ) {
-    // The backend derives its prompt cache key from this header and enforces
-    // OpenAI's 64-char limit server-side; long internal session ids
-    // (companion/btw effects sessions) 400 without this clamp.
     resolvedHeaders.session_id = clampOpenAIPromptCacheKey(sessionId) ?? sessionId;
   }
   return (
@@ -322,8 +318,6 @@ export function buildOpenAISdkRequestOptions(
   | {
       signal?: AbortSignal;
       timeout?: number;
-      // Always 0: the embedded runner's failover controller is the only retry
-      // owner; SDK-internal retries would hide attempts from its budget.
       maxRetries: 0;
       headers?: Record<string, string>;
     }
@@ -356,7 +350,6 @@ export function getCompat(model: OpenAIModeModel) {
   };
 }
 
-/** The documented minimum prompt-cache lifetime of a Responses request on this route, if any. */
 export function resolveOpenAIResponsesPromptCacheLifetimeMs(
   model: OpenAIModeModel,
   cacheRetention: CacheRetention,

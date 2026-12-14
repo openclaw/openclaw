@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Runs the packaged Gateway/code-mode/MCP API-file smoke against a live OpenAI
-# provider so the real agent has to discover and use the virtual declarations.
+
+
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -47,8 +47,8 @@ if [ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ]; then
   openclaw_prepublish_plugin_registry_configure_docker_args "$OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR"
 fi
 
-# Pass only the selected provider's credentials into the container; importing
-# the whole profile there also enables unrelated providers during startup.
+
+
 unset OPENCLAW_TESTBOX
 
 echo "Running live Docker Gateway code-mode MCP API-file smoke..."

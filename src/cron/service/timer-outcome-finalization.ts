@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -37,7 +37,7 @@ async function retryContendedFinalization<T>(
     try {
       return await write();
     } catch (error) {
-      if (!isSqliteLockError(error) || !canRetry()) {
+      if (classifyGatewayStorageFailure(error) === undefined || !canRetry()) {
         throw error;
       }
       await delay(250);
@@ -45,7 +45,6 @@ async function retryContendedFinalization<T>(
   }
 }
 
-/** Sends terminal facts to the worker; the host only publishes committed results. */
 export async function finalizeCompletedCronRunOutcomes(
   state: CronServiceState,
   outcomes: readonly TimedCronRunOutcome[],
@@ -172,6 +171,23 @@ export async function finalizeCompletedCronRunOutcomes(
           continue;
         }
         finalized.push(outcome);
+        const toMs = plan.job.state.nextRunAtMs;
+        const noticeIds = outcome.activeJobMarker?.deferredNoticeIds;
+        if (
+          toMs !== undefined &&
+          noticeIds &&
+          !outcome.request?.preserveCadence &&
+          !outcome.activeJobMarker?.scheduleMutated
+        ) {
+          try {
+            await state.deps.rescheduleDeferredSessionEvents?.(plan.job.id, noticeIds, toMs);
+          } catch (error) {
+            state.deps.log.warn(
+              { jobId: plan.job.id, err: String(error) },
+              "cron: deferred notices could not follow the next check",
+            );
+          }
+        }
         const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
         if (!quietTrigger || outcome.request?.runId) {
           let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);
@@ -184,8 +200,6 @@ export async function finalizeCompletedCronRunOutcomes(
               admissionDeferredReason: outcome.admissionDeferredReason,
             };
           }
-          // The terminal event publishes this wake time; only a different resident
-          // schedule (or a quiet evaluation without an event) still needs publication.
           state.durableNextRunAtMsByJobId.set(plan.job.id, plan.job.state.nextRunAtMs);
           emit(
             state,
@@ -216,9 +230,11 @@ export async function finalizeCompletedCronRunOutcomes(
     };
     const committed = await retryContendedFinalization(
       () => locked(state, commit),
-      () => !committedSuccessfully && canRetry(),
+      () => {
+        noteCronJobsStoreCommit(storeKey);
+        return !committedSuccessfully && canRetry();
+      },
     );
-    // Notification failures cannot hold the writer or undo terminal accounting.
     void runPostPersistCronNotifications(state, committed.notifications).catch((error: unknown) => {
       state.deps.log.warn({ err: String(error) }, "cron: post-run notification failed");
     });
@@ -250,10 +266,6 @@ export async function finalizeCompletedCronRunOutcomes(
     }
     return finalized;
   } finally {
-    if (!committedSuccessfully) {
-      // A lost reply may hide a committed result. Refresh views without replaying the run.
-      noteCronJobsStoreCommit(storeKey);
-    }
     for (const outcome of outcomes) {
       if (outcome.request) {
         clearManualCronJobActive(state, outcome.jobId, outcome.activeJobMarker);

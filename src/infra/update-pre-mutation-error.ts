@@ -34,7 +34,6 @@ export class UpdatePreMutationError<Reason extends string = string> extends Erro
     this.origin = options?.origin;
     this.nextAction = options?.nextAction;
     this.recoverySteps = options?.recoverySteps;
-    // Completed attempts are diagnostics, never recovery authority or enumerable error output.
     this.#stepResult = options?.stepResult
       ? { steps: options.stepResult.steps, failedStep: options.stepResult.failedStep }
       : undefined;

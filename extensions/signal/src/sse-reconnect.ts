@@ -82,7 +82,6 @@ export async function runSignalSseLoop({
         onEvent: async (event: SignalSseEvent) => {
           reconnectAttempts = 0;
           await onEvent(event);
-          // Resume only after receive accepted the event, including durable ingress.
           if (event.id !== undefined) {
             lastEventId = event.id || undefined;
           }
@@ -102,8 +101,6 @@ export async function runSignalSseLoop({
         return;
       }
       runtime.error?.(`Signal stream error: ${String(err)}`);
-      // signal-cli uses other 4xx responses for request/configuration rejection.
-      // These three statuses explicitly permit a later retry.
       if (
         err instanceof SignalSseRejectionError &&
         err.status >= 400 &&

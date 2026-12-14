@@ -1,4 +1,3 @@
-// Doctor cleanup for state left by the retired experimental Workspaces plugin.
 import { lstat, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { listAgentEntries } from "../agents/agent-scope-config.js";

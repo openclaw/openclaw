@@ -15,7 +15,6 @@ it.each(["read", "copy"] as const)(
         const cacheRoot = state.statePath("snapshot-cache");
         process.env.XDG_CACHE_HOME = cacheRoot;
         await state.createDatabase();
-        // Selection uses another worker; keep the cron reader cold for these faults.
         await resolveCronStoreKeyAsync(state.storePath, state.env);
         const originalBytes = await state.bytes();
         const fault = await installCronSnapshotFaults(state, failureStage);

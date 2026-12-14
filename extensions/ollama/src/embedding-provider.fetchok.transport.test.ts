@@ -1,6 +1,3 @@
-// Real-transport regression proof for Ollama embedding error redaction.
-// Drives the production embedding path through the real SSRF guard and loopback
-// sockets, without mocking global fetch, SSRF runtime, or logging redaction.
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";

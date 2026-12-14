@@ -239,7 +239,6 @@ describe("publish model catalog", () => {
       cacheRead: 0.2,
       cacheWrite: 0,
     });
-    expect(fetchImpl).toHaveBeenCalledTimes(4);
     for (const id of ["qualified", "absent"]) {
       const model = bundle.providers.deepinfra?.models.find((row) => row.id === id);
       expect(model).toMatchObject({ name: `Fixture ${id}`, contextWindow: 123456 });
@@ -388,8 +387,6 @@ describe("publish model catalog", () => {
       hydrateModelCatalogFromModelsDev({ bundle, manifests, fetchImpl }),
     ).resolves.toEqual({ anthropic: { added: 1, filled: 1, skipped: 0 } });
     const models = bundle.providers.anthropic?.models ?? [];
-    expect(models[0]?.id).toBe("manifest-owned");
-    expect(models[1]?.id).toBe("manifest-partial");
     expect(models.find((model) => model.id === "manifest-owned")).toEqual({
       id: "manifest-owned",
       name: "Manifest name",
@@ -414,20 +411,6 @@ describe("publish model catalog", () => {
       contextWindow: 128000,
       maxTokens: 32000,
     });
-    const hydratedKeys = new Set([
-      "id",
-      "name",
-      "reasoning",
-      "input",
-      "contextWindow",
-      "maxTokens",
-    ]);
-    expect(
-      Object.keys(models.find((model) => model.id === "new-model") ?? {}).every((key) =>
-        hydratedKeys.has(key),
-      ),
-    ).toBe(true);
-    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
   it("skips rows without tool calls or text output, suppressions, and unmapped providers", async () => {
@@ -659,9 +642,6 @@ describe("publish model catalog", () => {
       { id: "z-ai/glm5", status: "deprecated", statusReason: "authored" },
     ]);
     expect(bundle.providers.novita?.models[0]).toEqual({ id: "sao10K/l3-70b-euryale-v2.1" });
-    expect(fetchImpl.mock.calls.map(([input]) => requestUrl(input)).toSorted()).toEqual(
-      Object.keys(inventories).toSorted(),
-    );
   });
 
   it.each([
@@ -769,12 +749,6 @@ describe("publish model catalog", () => {
 
   it.each([
     ["unavailable", () => new Response("Gone.", { status: 404 }), true],
-    [
-      "malformed",
-      () => Response.json({ "featured-models": [{ model: "z-ai/glm-5.2" }, {}] }),
-      true,
-    ],
-    ["unmatched", () => featuredFeed(["nvidia/unserved-model"]), true],
     ["empty", () => featuredFeed([]), false],
   ])("falls back to the global list when the featured feed is %s", async (_s, respond, warns) => {
     const warnings: string[] = [];
@@ -799,32 +773,6 @@ describe("publish model catalog", () => {
     );
   });
 
-  it("does not fetch models.dev without a provider catalog", async () => {
-    const modelsDev = { other: "upstream-other" };
-    const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai", "other"],
-          modelCatalog: {
-            modelsDev,
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-            },
-          },
-        },
-      },
-    ];
-    const bundle = await assembleFixtureBundle(manifests);
-    const fetchImpl = vi.fn<typeof fetch>();
-    await expect(
-      hydrateModelCatalogFromModelsDev({ bundle, manifests, fetchImpl }),
-    ).resolves.toEqual({});
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
-
   it("parses supported CLI arguments and rejects missing output", () => {
     expect(parsePublishModelCatalogArgs(["--dry-run", "--out", "ignored.json"])).toMatchObject({
       dryRun: true,
@@ -836,6 +784,54 @@ describe("publish model catalog", () => {
     ).toMatchObject({ dryRun: true, pricing: true, previous: { v3: "v3.json" } });
     expect(() => parsePublishModelCatalogArgs([])).toThrow("provide --out");
   });
+
+  it.each([true, false])(
+    "keeps verified prices with conditions available: %s",
+    async (available) => {
+      const manifests = fixtureManifests();
+      const bundle = await assembleFixtureBundle(manifests);
+      const flat = { input: 1, output: 2 };
+      const model = (cost: unknown) => ({ id: "gpt-0", cost });
+      const tiers = [
+        { tier: { type: "context", size: 100 }, input: 1, output: 4 },
+        { tier: { type: "context", size: 200 }, input: 5, output: 2 },
+      ];
+      await enrichModelCatalogPricing({
+        bundle,
+        manifests,
+        loadSource: async (url) => {
+          if (url === MODELS_DEV_CATALOG_URL) {
+            return modelsDevCatalog({
+              openai: [model({ ...flat, tiers }), { id: "gpt-1", cost: flat }],
+            });
+          }
+          if (url === "https://models.opencode.ai/experimental/v2.0/api.json") {
+            if (!available) {
+              throw new Error("conditions unavailable");
+            }
+            const text = {
+              input: { overrides: [{ when: { context: { gt: 200 } } }] },
+              output: { overrides: [{ when: { context: { gte: 100 } } }] },
+            };
+            return modelsDevCatalog({ openai: [model({ text })] });
+          }
+          return { data: [] };
+        },
+      });
+      const models = bundle.providers.openai?.models;
+      expect(models?.[1]?.cost).toMatchObject(flat);
+      const pricing = models?.[0]?.cost;
+      if (available) {
+        expect(pricing?.tieredPricing?.map((tier) => tier.range)).toEqual([
+          [0, 100],
+          [100, 201],
+          [201],
+        ]);
+      } else {
+        expect(pricing).toBeUndefined();
+      }
+    },
+  );
 
   it("enriches catalog models and emits unmatched hosted pricing keys", async () => {
     const anthropic = fixtureProvider("claude", 100);

@@ -1,5 +1,3 @@
-// Shared media runner test utilities create temporary audio/video fixtures and
-// attachment caches with host tool discovery disabled.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,7 +5,6 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { MIN_AUDIO_FILE_BYTES } from "./defaults.constants.js";
 import { createMediaAttachmentCache, normalizeMediaAttachments } from "./runner.attachments.js";
 
-// Temp-file fixtures for media runner tests; keep cache roots scoped to generated files.
 type MediaFixtureParams = {
   ctx: { media: Array<{ path: string; contentType: string }> };
   mediaPath: string;
@@ -15,7 +12,6 @@ type MediaFixtureParams = {
   cache: ReturnType<typeof createMediaAttachmentCache>;
 };
 
-/** Creates a temporary media file, cache, and normalized context for a test callback. */
 export async function withMediaFixture(
   params: {
     filePrefix: string;
@@ -38,7 +34,6 @@ export async function withMediaFixture(
   });
 
   try {
-    // Avoid accidentally finding host audio/video tools during unit tests.
     await withEnvAsync({ PATH: "" }, async () => {
       await run({ ctx, mediaPath: tmpPath, media, cache });
     });
@@ -48,7 +43,6 @@ export async function withMediaFixture(
   }
 }
 
-/** Creates a safe WAV fixture above the minimum audio-byte threshold. */
 export async function withAudioFixture(
   filePrefix: string,
   run: (params: MediaFixtureParams) => Promise<void>,
@@ -64,14 +58,12 @@ export async function withAudioFixture(
   );
 }
 
-/** Allocates a deterministic audio buffer large enough to skip tiny-file guards. */
 export function createSafeAudioFixtureBuffer(size?: number, fill = 0xab): Buffer {
   const minSafeSize = MIN_AUDIO_FILE_BYTES + 1;
   const finalSize = Math.max(size ?? minSafeSize, minSafeSize);
   return Buffer.alloc(finalSize, fill);
 }
 
-/** Creates a small MP4-labeled fixture for video runner tests. */
 export async function withVideoFixture(
   filePrefix: string,
   run: (params: MediaFixtureParams) => Promise<void>,

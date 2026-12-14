@@ -35,7 +35,6 @@ function launch(
 }
 async function measure(workerOwned: boolean) {
   const { port1, port2 } = new MessageChannel();
-  // The first word remains the production close fence; the second records starvation.
   const state = new SharedArrayBuffer(8);
   const shared = new Int32Array(state);
   const ready = createDeferred<void>();
@@ -70,9 +69,7 @@ async function measure(workerOwned: boolean) {
         await ready.promise;
         Atomics.store(shared, 1, 1);
         const until = performance.now() + 500;
-        while (performance.now() < until) {
-          /* deliberate main-thread starvation */
-        }
+        while (performance.now() < until) {}
         Atomics.store(shared, 1, 0);
         await consumed.promise;
         return { samples, acknowledged: await acknowledged.promise };

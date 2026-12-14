@@ -165,7 +165,6 @@ describe("configured catalog authority", () => {
     name: "New model",
     api: "openai-responses" as const,
     contextWindow: 128_000,
-    // Only the provider's unknown-model fallback opts into replacement.
     contextWindowSource: "synthetic" as const,
   };
   const discovered = {

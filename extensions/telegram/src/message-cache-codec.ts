@@ -64,8 +64,6 @@ export function isGroupMessage(msg: Message): boolean {
 
 export function resolveReplyMessage(msg: Message) {
   if (msg.reply_to_message) {
-    // Telegram links each plain forum-topic message to the topic's service
-    // message. That link is not a reply and carries nothing to quote.
     return isTelegramForumServiceMessage(msg.reply_to_message) ? undefined : msg.reply_to_message;
   }
   const externalReply = msg.external_reply;
@@ -302,7 +300,6 @@ export function mergeCachedMessageNode(
     existing.senderId === "0" && incoming.sourceMessage.sender_chat
       ? existing.sourceMessage.from
       : undefined;
-  // sender_chat pairs with a fake `from`; preserve our outbound-only id=0 sentinel.
   const sourceMessage = syntheticOutboundFrom
     ? { ...mergedSourceMessage, from: syntheticOutboundFrom }
     : mergedSourceMessage;

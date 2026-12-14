@@ -37,38 +37,24 @@ import {
 export { projectScrubbedPlainTextToolCallMessage } from "./stream-normalizer-snapshot.js";
 export type { PlainTextToolCallNameMatcher } from "./contracts.js";
 
-/** Result of repairing the final message carried by a provider stream `done` event. */
 export type PlainTextToolCallMessageNormalization =
   | (PlainTextToolCallMessageProjection & { kind: "promoted" | "scrubbed" })
   | undefined;
 
 export type PlainTextToolCallStreamNormalizerOptions = {
-  /** Expands a promoted final message into provider-native tool-call stream events. */
   createPromotedToolCallEvents(message: Record<string, unknown>): Iterable<unknown>;
-  /** Tool-name matcher scoped to the exact request being normalized. */
   matcher: PlainTextToolCallNameMatcher;
-  /** Resolves source ranges that must remain literal user-visible text. */
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver;
-  /**
-   * Opts a fence-based `resolveProtectedRanges` into the incremental fast path so a
-   * candidate-shaped delta can skip a full re-parse (see protection-fast-path.ts's safety
-   * contract). Leave unset for any resolver whose protected ranges are not exactly CommonMark
-   * fenced/indented/inline code spans — the fast path only tracks fence state, so trusting it
-   * for a differently defined resolver would silently drop that resolver's protection.
-   */
   protectedRangesFenceCompatible?: boolean;
-  /** Promotes an eligible terminal snapshot or scrubs every recognized candidate. */
   normalizeTerminalMessage(params: {
     allowPromotion: boolean;
     message: unknown;
     preserveEmptyTextBlocks?: boolean;
   }): PlainTextToolCallMessageNormalization;
-  /** Stop after the first normalized done event when the wrapped provider has completed. */
   stopAfterDone?: boolean;
 };
 
 const MAX_PENDING_EVENTS = 256;
-// Retain bounded visible history only for split Markdown ownership; terminal snapshots stay canonical.
 const MAX_PROTECTION_CONTEXT_CHARS = 1_000_000;
 
 type CandidatePendingState = {
@@ -76,7 +62,6 @@ type CandidatePendingState = {
   bufferBytes: number;
   entryBytes: number;
   entries?: Record<string, unknown>[];
-  /** Buffer offsets of queued entries, used to keep replayed output in arrival order. */
   entryOffsets?: WeakMap<Record<string, unknown>, number>;
   kind: "candidate";
   nextScanChars: number;
@@ -84,7 +69,6 @@ type CandidatePendingState = {
   sequenceOverCap: boolean;
   snapshotOffset: number;
   template: Record<string, unknown>;
-  /** Latest text template per content block, used to replay prefix segments in place. */
   templates?: Map<number, Record<string, unknown>>;
 };
 
@@ -105,7 +89,6 @@ function isTextStreamEvent(event: Record<string, unknown>): boolean {
   return event.type === "text_start" || event.type === "text_delta" || event.type === "text_end";
 }
 
-/** A confirmed preceding-context verdict, keyed by the partial's own reported length. */
 type PrecedingContextVerdict = { precedingLength: number; trusted: boolean };
 
 function resolvePartialProtectionCheck(params: {
@@ -294,7 +277,6 @@ type PendingClassification =
   | {
       candidate: StandalonePlainTextToolCallCandidate;
       kind: "trim";
-      /** Decided prefix, replayed at its original block and event offsets. */
       replayedText?: string;
       removedRanges?: readonly TextRange[];
     };
@@ -359,7 +341,6 @@ function classifyPending(
     const activeStart =
       sequences.at(-1)?.activeStart ?? findTrailingCallPrefix(view, matcher, leading.end)?.start;
     if (!finalize && activeStart !== undefined) {
-      // Retain only the undecided tail; completed calls and prose must not grow its buffer.
       return {
         candidate: sliceCandidateFrom(candidate, activeStart),
         kind: "trim",
@@ -379,9 +360,6 @@ function classifyPending(
   }
   const firstSequence = sequences[0];
   if (firstSequence && firstSequence.start > 0) {
-    // An earlier chunk can buffer a line that looked candidate-shaped before later text
-    // proved it is not a call. Replay only that false-positive prefix: call text stays
-    // private, and an active tail keeps buffering for the same repair decision.
     if (firstSequence.activeStart !== undefined) {
       return {
         candidate: sliceCandidateFrom(candidate, firstSequence.activeStart),
@@ -395,9 +373,6 @@ function classifyPending(
     ) {
       return { kind: "stripped", text: createRangeRemover(sequences)(candidate.text) };
     }
-    // Nothing visible follows the call yet, but a later chunk can still deliver the
-    // block's trailing line break. Stripping now would make that break visible, so keep
-    // the call buffered exactly like a leading complete call does.
     return {
       candidate: sliceCandidateFrom(candidate, firstSequence.start),
       kind: "trim",
@@ -406,9 +381,6 @@ function classifyPending(
   }
   const trailingPrefix = findTrailingCallPrefix(view, matcher);
   if (trailingPrefix && trailingPrefix.start > 0 && (!finalize || trailingPrefix.named)) {
-    // A line-start tail can still complete into a call on a later chunk ("<funct" plus
-    // "ion=read>"). Keep only that tail private and re-surface the prefix, so the call
-    // decision stops depending on where the provider's chunks happen to split.
     return {
       candidate: sliceCandidateFrom(candidate, trailingPrefix.start),
       kind: "trim",
@@ -430,7 +402,6 @@ function classifyPending(
     : { kind: "false-positive" };
 }
 
-/** Coordinates bounded candidate buffering; terminal snapshots remain the source of truth. */
 export async function* normalizePlainTextToolCallStreamEvents(
   source: AsyncIterable<unknown>,
   options: PlainTextToolCallStreamNormalizerOptions,
@@ -450,9 +421,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
   let protectionContextOverflow = false;
   let protectionBlockContentIndex: number | undefined;
   let protectionBlockStart = 0;
-  // Reset per block; a changed preceding length invalidates the cached verdict.
   let protectionBlockPrefixVerdict: PrecedingContextVerdict | undefined;
-  // Authoritative snapshots restart at the block prefix; deltas use the live scan.
   let protectionScan = createProtectionScanState();
   let protectionScanAtBlockStart = createProtectionScanState();
 
@@ -509,7 +478,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
     const context = protectionChunks.join("");
     return authoritative ? context.slice(0, protectionBlockStart) : context;
   };
-  // Joining the growing current block to read its fixed prefix would be quadratic.
   const materializeBoundedPrefix = (length: number): string => {
     let result = "";
     for (const chunk of protectionChunks) {
@@ -607,8 +575,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
     template: Record<string, unknown>;
     text: string;
   }> => {
-    // Buffered entries mark where reasoning and text arrived, so replay can split the
-    // decided prefix at those boundaries instead of emitting it as one late segment.
     const boundaries = new Set<number>();
     for (const entry of state.entries ?? []) {
       const offset = state.entryOffsets?.get(entry);
@@ -629,8 +595,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
       if (end <= start) {
         continue;
       }
-      // Each block keeps its own offset origin so unit accounting follows the block that
-      // actually streamed the text, and each segment reuses its block's event template.
       const blockStart = part.start === 0 ? state.snapshotOffset : 0;
       const template = state.templates?.get(part.contentIndex) ?? state.template;
       const cuts = [start, ...cutsByPart.filter((cut) => cut > start && cut < end), end];
@@ -661,7 +625,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
     classification: Extract<PendingClassification, { kind: "trim" }>,
     projection?: PlainTextToolCallMessageProjection,
   ): Record<string, unknown>[] => {
-    // Replay decided prose without calls, preserving its order with auxiliary events.
     const trimmed = classification.candidate;
     const output: Record<string, unknown>[] = [];
     const replayChunks =
@@ -701,9 +664,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
     }
     flushReplayBefore(Number.POSITIVE_INFINITY);
     const trimmedOffset = state.buffer.length - trimmed.text.length;
-    // A trim can drop earlier blocks whole, so the retained suffix may start inside a later
-    // block. Its origin belongs to that block, not to the concatenated buffer: replay
-    // slicing and authoritative snapshots both count offsets from the block's own start.
     let retainedBlockOffset = 0;
     if (classification.replayedText !== undefined && trimmedOffset > 0) {
       for (const part of state.parts) {
@@ -730,7 +690,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
     return output;
   };
 
-  // Count at emission without a second async iterator hop for every provider event.
   const emit = (event: unknown): unknown => {
     const record = asOptionalObjectRecord(event);
     if (record?.type === "text_delta" && typeof record.delta === "string") {
@@ -869,17 +828,9 @@ export async function* normalizePlainTextToolCallStreamEvents(
           let callStart = findPotentialCallStart(incoming, atLineStart, options.matcher);
           if (callStart !== null && options.resolveProtectedRanges) {
             if (protectionContextOverflow) {
-              // Bounded live history no longer proves ownership. Preserve bytes and let the
-              // authoritative terminal snapshot decide instead of deleting literal content.
               callStart = null;
             } else {
-              // Only opted-in CommonMark resolvers can use carried fence state.
-              // Otherwise the caller's full parse remains authoritative.
               const carriedScan = authoritative ? protectionScanAtBlockStart : protectionScan;
-              // Event order can differ from content-index order when providers interleave
-              // blocks or omit earlier deltas. Trust carried state only when the partial's
-              // preceding text agrees. Missing partials reuse the verdict, or trust an
-              // uncached scan. Changed lengths need a fresh, bounded prefix comparison.
               const partial = incomingRecord.partial;
               const contentIndex = eventContentIndex(incomingRecord);
               const trackedLength = protectionBlockStart;
@@ -900,8 +851,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
                   ? resolveProtectionFastPath(carriedScan, incoming, callStart)
                   : undefined;
               if (!isProtectedAt) {
-                // Prefer a matching provider snapshot when carried state cannot prove
-                // protection. Parsing it before the fast path would be quadratic.
                 isProtectedAt = resolvePartialProtectionCheck({
                   authoritative,
                   contentIndex: eventContentIndex(incomingRecord),
@@ -1043,13 +992,9 @@ export async function* normalizePlainTextToolCallStreamEvents(
                         end: entry.end + lengthDelta,
                       },
               );
-              // The extended buffer still starts where it did in the content block, so
-              // keep its block offset: replay slicing and later snapshots share that origin.
               pending.template = eventTemplate(incomingRecord);
               pending.templates?.set(contentIndex, pending.template);
             } else {
-              // A text_end snapshot is authoritative for its own content block. Carry a
-              // newly observed block into classification or visible text can vanish at EOF.
               appendPendingText(pending, incoming, incomingRecord);
             }
           } else {
@@ -1139,8 +1084,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
             sanitizedText ? contentIndex : undefined,
           ),
         );
-        // Provider text deltas append to the cumulative text_end snapshot. Count UTF-16
-        // units so slicing uses the same offsets without retaining streamed text.
         const emittedUnits = emittedTextUnits.get(key) ?? 0;
         const novelOffset = projectedText
           ? emittedUnits
@@ -1167,7 +1110,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
     }
 
     if (type === "done") {
-      // Keep a later visible suffix at the content index used by its streamed delta.
       const requestedNormalization = options.normalizeTerminalMessage({
         allowPromotion: record.reason === "stop" || record.reason === "toolUse",
         message: record.message,
@@ -1215,11 +1157,15 @@ export async function* normalizePlainTextToolCallStreamEvents(
           );
           if (classification.kind === "trim") {
             yield* emitAll(applyCandidateTrim(pending, classification, normalized));
-          } else if (classification.kind === "stripped" && classification.text) {
+          } else if (
+            classification.kind === "false-positive" ||
+            (classification.kind === "stripped" && classification.text)
+          ) {
             const template = projectEventIndex(pending.template, normalized);
             if (template) {
               const projectedText = projectedTextForEvent(pending.template, normalized);
-              const sanitizedText = projectedText ?? classification.text;
+              const sanitizedText =
+                projectedText ?? (classification.kind === "stripped" ? classification.text : "");
               const emittedUnits = emittedTextUnits.get(eventContentIndex(pending.template)) ?? 0;
               const novelText = sanitizedText.slice(projectedText ? emittedUnits : 0);
               if (novelText) {
@@ -1266,9 +1212,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
       protectionContextOverflow = false;
       protectionBlockContentIndex = undefined;
       protectionBlockStart = 0;
-      // Carried block state belongs to the completion that just ended. Without this a
-      // following completion would start inside its fence while the materialized
-      // context is empty, and the fast path would call its first line protected.
       protectionScan = createProtectionScanState();
       protectionScanAtBlockStart = createProtectionScanState();
       if (options.stopAfterDone) {
@@ -1326,7 +1269,6 @@ export async function* normalizePlainTextToolCallStreamEvents(
             : undefined;
         if (pending.kind === "candidate" && classification?.kind === "false-positive") {
           yield* emitAll(replayFalsePositiveCandidate(pending));
-          // Replayed text can open a fence that protects later candidates.
           advanceProtectionContext(pending.buffer);
           pending = undefined;
           continue;

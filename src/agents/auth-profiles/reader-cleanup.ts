@@ -2,7 +2,6 @@ import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { withSqliteWorkerCleanupFailure } from "../../infra/sqlite-worker-broker-reply.js";
 import { withAuthProfileCleanup } from "./operation-cleanup.js";
 
-/** Dispose every captured reader and retain the original read failure when cleanup also fails. */
 export function withAuthProfileReaderCleanup<T>(
   operation: () => Promise<T>,
   readers: Iterable<{ dispose(): Promise<void> }>,

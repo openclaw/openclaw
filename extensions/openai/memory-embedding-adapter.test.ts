@@ -51,7 +51,6 @@ beforeEach(() => {
 });
 
 it("keeps native cache identity independent of OpenClaw attribution and credentials", async () => {
-  // Attribution construction belongs to embeddings-remote-client.test.ts in memory-host-sdk.
   const forVersion = (version: string) =>
     cache(nativeUrl, {
       Authorization: "Bearer fixture-secret",

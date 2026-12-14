@@ -47,7 +47,6 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
   oomScoreWrapperSelected: boolean;
   onWorkerMessage?: (message: unknown) => void;
   windowsShellCommand?: string;
-  /** Hand off descendants after root exit; ignored where custody cannot be handed off. */
   releaseOnRootExit?: true;
   retainNativeCustody?: true;
 } & (
@@ -63,14 +62,12 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
 export type ServiceChildRelayAdapter = SpawnProcessAdapter<NodeJS.Signals | null> & {
   treeOwnership?: "linux-subreaper";
   waitForExtinction: () => Promise<ProcessRelease | void>;
-  /** Present when the owner can hand off a running root; resolves undefined if cancellation won. */
   release?: () => Promise<ReleasedProcess[] | undefined>;
   confirmExtinction: () => boolean;
   openStartGate?: () => Promise<void>;
   closeStartGate?: () => void;
 } & Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">>;
 
-/** Transport and target launches share the caller's current synchronous policy. */
 export function assertServiceChildSpawn(
   params: ServiceChildRelayParams,
   onAbort?: () => void,
@@ -83,7 +80,6 @@ export function assertServiceChildSpawn(
   params.beforeSpawn?.();
 }
 
-/** Join startup and private input without replacing admission failure with pipe errors. */
 export function startServiceChildRelayInput(options: {
   params: ServiceChildRelayParams;
   preparation: ReturnType<typeof prepareServiceChildRelay>;
@@ -161,7 +157,6 @@ export function startServiceChildRelayInput(options: {
   return { stdin, ready };
 }
 
-/** Prepare transport facts; the host revalidates authority immediately before spawning. */
 export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
   const nativeProcessOwner =
     getInheritedNativeProcessOwner() ??
@@ -212,7 +207,6 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
       : getInheritedProcessLineageFds().map((fd) => reserveStdioEntry(stdio, fd));
     reserveStdioEntry(stdio, "ipc");
     return {
-      // Enclosing worker lineage would stay held by survivors; keep strict cleanup there.
       releaseOnRootExit:
         params.releaseOnRootExit === true &&
         !params.ownedWorker &&
@@ -235,6 +229,7 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
           : { lineageFd, parentLineageFds },
       spawn: {
         executionIntent: params.executionIntent,
+        sandboxTransport: params.sandboxTransport,
         workerUrl:
           useLinuxSubreaper && !retainNativeCustody
             ? new URL(nativeProcessOwner!)
@@ -258,7 +253,6 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
   }
 }
 
-/** Build the anchor's first frame; prepare frames wait for a separate launch grant. */
 export function createServiceChildStart(
   params: ServiceChildRelayParams,
   preparation: Pick<
@@ -281,6 +275,7 @@ export function createServiceChildStart(
     command: params.command,
     args: params.args,
     argv0: params.argv0,
+    sandboxTransport: params.sandboxTransport,
     cwd: params.cwd,
     env: toStringEnv(params.env ?? process.env),
     stdinMode: params.stdinMode,
@@ -297,7 +292,6 @@ export function createServiceChildStart(
   };
 }
 
-/** Grant a prepared anchor its launch frame after final caller policy checks. */
 export function grantServiceChildLaunch(options: {
   params: ServiceChildRelayParams;
   isStarting: () => boolean;

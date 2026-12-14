@@ -30,7 +30,6 @@ function seedLegacyReplay(db: EngineConnection) {
       event.run(id, seq, "key😀\0", seq % 2 ? null : "run-\udc00", update, estimate);
     }
   }
-  // Even already-correct event estimates must contribute to a repaired aggregate.
   event.run("session-0-漢\0\ud800", 4, "ascii", null, "{}", 56);
   db.exec(
     "UPDATE schema_meta SET app_version = 'synthetic-previous-build' WHERE meta_key = 'primary'",
