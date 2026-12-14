@@ -85,6 +85,7 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
+  options?: { includeObservedSeqs?: boolean },
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
@@ -269,13 +270,16 @@ export function readCompactedModelContextNavigation(
       return {
         rows,
         entries,
-        observedSeqs: readCompactedModelContextPageSequences(
-          database,
-          sessionId,
-          start,
-          projection.state.indexedSeq,
-          window,
-        ),
+        observedSeqs:
+          options?.includeObservedSeqs === false
+            ? []
+            : readCompactedModelContextPageSequences(
+                database,
+                sessionId,
+                start,
+                projection.state.indexedSeq,
+                window,
+              ),
       };
     });
     return result.kind === "value" ? result.value : undefined;

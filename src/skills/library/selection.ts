@@ -11,8 +11,9 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import { runSkillLibraryFilesystemTask } from "../runtime/refresh.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { SkillEntry } from "../types.js";
-import { readSkillLibraryManifestTree, skillLibraryRevisionDir } from "./bundle.js";
+import { readSkillLibraryManifestTree } from "./bundle.js";
 import { materializeSkillLibrarySelection } from "./filesystem.kernel.js";
+import { skillLibraryRevisionDir } from "./paths.js";
 import type { SkillLibraryReadQueries } from "./read.contract.js";
 import {
   readSkillLibrarySelectionDescriptions,

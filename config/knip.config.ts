@@ -435,6 +435,7 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/npm-onboard-channel-agent/memory-fingerprint.mjs!",
   "scripts/e2e/lib/npm-telegram-live/prepare-package.mts!",
   "scripts/e2e/lib/onboard/assert-config.mjs!",
+  "scripts/e2e/lib/onboard/reachable-unhealthy-gateway.mjs!",
   "scripts/e2e/lib/onboard/write-config.mjs!",
   "scripts/e2e/lib/openai-chat-tools/client.mjs!",
   "scripts/e2e/lib/openai-chat-tools/cold-recall.mjs!",
@@ -604,6 +605,8 @@ const repositoryScriptEntries = [
   "scripts/pr-lib/review-transition-state.mjs!",
   // worktree.sh invokes explicit, supervised checkout-file salvage by path.
   "scripts/pr-lib/review-transition-recovery.mjs!",
+  // worktree.sh owns interrupted-cleanup planning and confirmed publication.
+  "scripts/pr-lib/worktree-recovery.mjs!",
   "scripts/pr-lib/process-group-runner.mjs!",
   "scripts/pr-lib/dependency-hold-release.mjs!",
   // worktree.sh launches the locked cold-worktree adapter by path.
@@ -916,6 +919,8 @@ const rootEntries = [
   "src/mcp/openclaw-tools-serve.ts!",
   // Spawned by ACPX and QA Lab from a generated plugin-tool MCP command line.
   "src/mcp/plugin-tools-serve.ts!",
+  // Spawned by ACP agents without HTTP MCP to reach their turn's loopback server.
+  "src/mcp/loopback-stdio-bridge.ts!",
   // Dedicated tsdown entry exercised against built plugin singletons.
   "src/plugins/build-smoke-entry.ts!",
   // Required metadata readers load this tsdown entry by computed source/dist path.

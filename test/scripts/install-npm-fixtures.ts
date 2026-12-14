@@ -1,4 +1,3 @@
-// NPM CLI fixture writers used by installer shell-script tests.
 import { chmodSync, writeFileSync } from "node:fs";
 
 export function writeNpmInstallRetryFixture(path: string) {
@@ -28,7 +27,6 @@ export function writeNpmInstallRetryFixture(path: string) {
       "  fi",
       "  exit 0",
       "fi",
-      // npm expands --silent after the installer's configured error log level.
       'for arg in "$@"; do [[ "$arg" == "--silent" ]] && exit 1; done',
       'printf "%s (attempt %s)\\n" "$NPM_FAKE_ERROR" "$attempt" >&2',
       "exit 1",

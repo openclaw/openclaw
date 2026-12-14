@@ -39,7 +39,6 @@ import {
   scheduleFollowupDrainAfterReplyOperationClear,
   type RunReplyAgentParams,
 } from "./agent-runner-core.js";
-import { resolveModelFallbackOptions } from "./agent-runner-run-params.js";
 import type { MessageInjectionRuntimeReason } from "./message-injection-authority.js";
 import {
   admitFollowupRunLifecycle,
@@ -48,6 +47,7 @@ import {
   scheduleFollowupDrain,
   type FollowupRun,
 } from "./queue.js";
+import { consumePendingGroupHistory, retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { isFollowupRunAborted } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -161,6 +161,7 @@ export async function runActiveReplySteer(
   if (!parked) {
     return "handled";
   }
+  retainQueuedHistory(followupRun);
   const mailbox = expectDefined(followupRun.controllerInput, "Parked steer source").mailbox;
   const owner = mailbox.owner.active;
   if (owner) {
@@ -323,9 +324,6 @@ export async function runActiveReplySteer(
                 run: followupRun.run,
                 sessionEntry: params.sessionEntry,
               }),
-              selectedRoute: { provider: followupRun.run.provider, model: followupRun.run.model },
-              fallbackAvailability: resolveModelFallbackOptions(followupRun.run)
-                .modelFallbackAvailability,
             }
           : undefined,
     });
@@ -382,8 +380,15 @@ export async function runActiveReplySteer(
     const text = followupRun.prompt;
     const queueIdentity = resolveAcceptedSteerRunId(params);
     const steerNow = { target: injectionTarget, queueIdentity };
+    const context = followupRun.currentInboundContext;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
-      currentInboundContext: followupRun.currentInboundContext,
+      currentInboundContext:
+        followupRun.pendingGroupHistory?.active && context
+          ? {
+              ...context,
+              consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
+            }
+          : context,
       inboundAudio: followupRun.currentInboundAudio === true,
       assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(

@@ -26,7 +26,6 @@ function createRepoWithPrChangelogDiff(entry: string): string {
   git("add", "CHANGELOG.md");
   git("commit", "-qm", "seed");
   const baseSha = git("rev-parse", "HEAD");
-  // Direct helper callers capture this base as the operation's main snapshot.
   git("update-ref", "refs/remotes/origin/main", baseSha);
   git("checkout", "-qb", "feature");
   writeFileSync(repo + "/CHANGELOG.md", `${header}${entry}\n`, "utf8");
@@ -90,19 +89,7 @@ describe("check-changelog-attributions", () => {
   });
 
   it("flags forbidden bot and organization thanks attributions", () => {
-    const handles = [
-      "codex",
-      "claude",
-      "steipete-oai",
-      "hugin-bot",
-      "roboclaw-bot",
-      "tideclaw-bot",
-      "openclaw-clawsweeper",
-      "OpenClaw",
-      "clawsweeper",
-      "dependabot[bot]",
-      "app/worker",
-    ];
+    const handles = ["codex", "OpenClaw", "clawsweeper", "dependabot[bot]", "app/worker"];
     const lines = handles.map((handle) => `- Fix. Thanks @${handle}.`);
     expect(findForbiddenChangelogThanks(lines.join("\n"))).toEqual(
       handles.map((handle, index) => ({

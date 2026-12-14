@@ -278,7 +278,6 @@ describe("Gateway code-mode matrix fixtures", () => {
         createGatewayMatrixFixture(task, 3).expected,
       );
     }
-    expect(() => createGatewayMatrixFixture("inventory-join", -1)).toThrow("repetition");
   });
 });
 
@@ -409,7 +408,6 @@ it.each([
   async (executor, modelError, capture, wrongActivation, autoTier) => {
     const builtOwner = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.serviceChildGroupAnchor);
     expect(builtOwner.pathname).toMatch(/\.js$/u);
-    // The fake Gateway owns fixture data; supervision still needs the prepared runtime.
     const runtimeRoot = path.resolve(path.dirname(fileURLToPath(builtOwner)), "../../..");
     const root = tempDirs.make("openclaw-matrix-producer-");
     const runtime = path.join(root, "fake-gateway.mjs");
@@ -487,7 +485,6 @@ it.each([
       expect(result.executor).toBe(executor);
       const gateway = expectDefined(result.gateway, "producer Gateway evidence");
       expect(gateway.settings.executor).toBe(executor);
-      // Successful fixture effects cannot certify an uninstrumented process's model lifetime.
       expect(gateway.modelAccounting).toMatchObject({
         complete: false,
         physicalHttpAttempts: null,

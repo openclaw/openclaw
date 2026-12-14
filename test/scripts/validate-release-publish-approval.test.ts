@@ -7,7 +7,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const SCRIPT_PATH = "scripts/validate-release-publish-approval.mjs";
 const tempRoots = useAutoCleanupTempDirTracker(afterEach);
-// Android publication runs on Ubuntu and executes Bash workflow steps.
 const androidIt = it.skipIf(process.platform === "win32");
 
 const approvalEnv = {

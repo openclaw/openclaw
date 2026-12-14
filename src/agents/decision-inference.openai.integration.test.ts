@@ -160,6 +160,7 @@ it.each([
               preferBuiltPluginArtifacts: false,
               pluginSdkResolution: "src",
             });
+            await harness.warmRegisteredDecisionProvider(registry, "openai");
             const agentId = resolveDefaultAgentId(config);
             await using prepared =
               route === "unresolved header"

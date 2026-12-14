@@ -386,7 +386,6 @@ it.for(cases)(
                 ? mintMessageActionTurnCapability({
                     ...target,
                     runId,
-                    expiresWithRun: true,
                     promptReactionSource: { source, recorder },
                   })
                 : undefined;

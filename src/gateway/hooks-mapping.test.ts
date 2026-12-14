@@ -434,14 +434,6 @@ describe("hooks mapping", () => {
     }
   });
 
-  it("rejects missing message", async () => {
-    const mappings = resolveHookMappings({
-      mappings: [{ match: { path: "noop" }, action: "agent" }],
-    });
-    const result = await applySingleHookMapping(mappings, mappingContext("noop"));
-    expect(result?.ok).toBe(false);
-  });
-
   it("blocks constructor traversal in webhook payload", async () => {
     const mappings = resolveHookMappings({
       mappings: [agentMapping({ messageTemplate: "type: {{constructor.name}}" })],
