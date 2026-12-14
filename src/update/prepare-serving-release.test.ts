@@ -789,7 +789,11 @@ describe("preparing the selected Git release", () => {
         expect(channelWrite).not.toHaveBeenCalled();
       }
       expect(allocate).not.toHaveBeenCalled();
-      expect((await getUpdateRunAsync(lockedRunId))?.reason).toBe(
+      const record = await getUpdateRunAsync(lockedRunId);
+      if (scenario === "unreadable") {
+        expect(record?.before.version).toBeNull();
+      }
+      expect(record?.reason).toBe(
         scenario === "late answer" || scenario === "slow channel write"
           ? "timeout"
           : "downgrade-confirmation-required",
@@ -827,14 +831,15 @@ describe("preparing the selected Git release", () => {
         before: { version: invoker === "serving" ? servingVersion : targetVersion },
       });
 
-      const result = await prepareUpdate({
+      const update = {
         runId: run.runId,
         runningRoot: fixture[invoker],
         runningVersion: invoker === "serving" ? servingVersion : targetVersion,
         channel: "dev",
         sha: fixture.targetSha,
         node,
-      });
+      } satisfies Parameters<typeof prepareUpdate>[0];
+      const result = await prepareUpdate(update);
 
       expect(result.status).toBe("pending");
       expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
@@ -856,6 +861,17 @@ describe("preparing the selected Git release", () => {
       expect(worktrees).toContain(`worktree ${fixture.updater}\n`);
       if (invoker === "checkout") {
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("selected-release");
+        const pin = await createUpdateRunAsync({ trigger: "cli" });
+        await prepareUpdate({
+          ...update,
+          runId: pin.runId,
+          sha: fixture.servingSha,
+          gitPin: { ref: fixture.servingSha, yes: true, json: true },
+        });
+        const next = path.resolve(fixture.prefix, (await readTrial())!.target);
+        expect((await fixture.git("-C", next, "rev-parse", "HEAD")).stdout.trim()).toBe(
+          fixture.servingSha,
+        );
       }
     },
   );
@@ -1011,7 +1027,7 @@ describe("preparing the selected Git release", () => {
     expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
   });
 
-  it.each(["owned-marker", "foreign-marker", "missing-slot"] as const)(
+  it.each(["owned-marker", "foreign-marker", "missing-slot", "first-pending"] as const)(
     "handles a source rollback with %s without adopting the updater",
     async (state) => {
       const fixture = await selectedRelease();
@@ -1019,6 +1035,9 @@ describe("preparing the selected Git release", () => {
       let restored = path.join(root, "restored");
       await fixture.git("worktree", "add", "--detach", restored, fixture.servingSha);
       restored = await fs.realpath(restored);
+      await fs.cp(path.join(fixture.serving, "dist"), path.join(restored, "dist"), {
+        recursive: true,
+      });
       await fs.writeFile(
         path.join(restored, ".openclaw-launcher"),
         `${path.join(fixture.prefix, state === "foreign-marker" ? "other-launcher.mjs" : "openclaw-launcher.mjs")}\n`,
@@ -1027,34 +1046,53 @@ describe("preparing the selected Git release", () => {
       await writeTrial({
         v: 2,
         runId: "rolled-back-update",
-        phase: "rolled-back",
+        phase: state === "first-pending" ? "pending" : "rolled-back",
         target: path.relative(fixture.prefix, fixture.serving),
         previous: path.relative(fixture.prefix, restored),
         version: targetVersion,
         createdAt: 0,
-        attempts: 1,
+        attempts: state === "first-pending" ? 0 : 1,
       });
       const previousTrial = await readTrial();
       if (state === "missing-slot") {
         await fs.unlink(path.join(fixture.prefix, "openclaw"));
+      }
+      if (state === "owned-marker") {
+        const gateway = await createUpdateRunAsync({ trigger: "api" });
+        const current = await prepareUpdate({
+          runId: gateway.runId,
+          runningRoot: restored,
+          runningVersion: servingVersion,
+          channel: "dev",
+          sha: fixture.servingSha,
+          node,
+        });
+        expect(current.status).toBe("current");
+        expect((await getUpdateRunAsync(gateway.runId))?.reason).toBe("already-current");
+        expect(await readTrial()).toEqual(previousTrial);
       }
       const run = await createUpdateRunAsync({
         trigger: "cli",
         before: { version: targetVersion },
       });
 
+      const requested = state === "owned-marker" ? fixture.servingSha : fixture.targetSha;
       const result = await prepareUpdate({
         runId: run.runId,
         runningRoot: fixture.updater,
         runningVersion: targetVersion,
         channel: "dev",
-        sha: fixture.targetSha,
+        sha: requested,
+        gitPin: state === "owned-marker" ? { ref: requested, yes: true, json: true } : undefined,
         node,
       });
 
-      if (state === "owned-marker") {
+      if (state === "owned-marker" || state === "first-pending") {
         expect(result.status).toBe("pending");
-        expect(path.resolve(fixture.prefix, (await readTrial())!.previous)).toBe(restored);
+        const pending = (await readTrial())!;
+        expect(path.resolve(fixture.prefix, pending.previous)).toBe(restored);
+        const next = path.resolve(fixture.prefix, pending.target);
+        expect((await fixture.git("-C", next, "rev-parse", "HEAD")).stdout.trim()).toBe(requested);
       } else {
         expect(result).toMatchObject({
           status: "failed",

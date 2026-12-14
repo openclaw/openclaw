@@ -40,7 +40,11 @@ export type ServingRelease = {
   version: string;
   sha: string | null;
   schemas: OpenClawSchemaVersions | undefined;
-  selection?: { slot: string; capture: Extract<PackageReleaseSlotCapture, { kind: "link" }> };
+  selection?: {
+    slot: string;
+    capture: Extract<PackageReleaseSlotCapture, { kind: "link" }>;
+    sourceRollback: boolean;
+  };
 };
 
 async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undefined> {
@@ -58,18 +62,16 @@ export async function captureServingRelease(params: {
   env: NodeJS.ProcessEnv;
 }): Promise<ServingRelease> {
   const trial = params.trial;
-  const trialRoot =
-    trial && (trial.phase === "committed" || trial.phase === "rolled-back")
-      ? await fs
-          .realpath(
-            path.resolve(
-              params.prefix,
-              trial.phase === "rolled-back" ? trial.previous : trial.target,
-            ),
-          )
-          .catch(ignoreMissingPath)
+  const selectsPrevious = trial?.phase === "pending" || trial?.phase === "rolled-back";
+  const selectedTarget = selectsPrevious
+    ? trial.previous
+    : trial?.phase === "committed"
+      ? trial.target
       : undefined;
-  const rollbackRoot = trial?.phase === "rolled-back" ? trialRoot : undefined;
+  const trialRoot = selectedTarget
+    ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch(ignoreMissingPath)
+    : undefined;
+  const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = path.join(params.prefix, "openclaw");
   const selected = readPackageReleaseSlotSync(slot);
   // A first-conversion rollback can select its original source outside releases/.
@@ -107,7 +109,7 @@ export async function captureServingRelease(params: {
   if (trial && trialRoot !== capture.release.path) {
     throw new ServingReleaseError(
       "release-selection-mismatch",
-      "The selected release disagrees with the completed trial. Repair the release selection before updating.",
+      "The selected release disagrees with the trial. Repair the release selection before updating.",
     );
   }
   return {
@@ -115,7 +117,7 @@ export async function captureServingRelease(params: {
     version: capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
     schemas: await readSchemas(capture.release.path),
-    selection: { slot, capture },
+    selection: { slot, capture, sourceRollback: !selected },
   };
 }
 

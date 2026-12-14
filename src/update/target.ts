@@ -10,6 +10,7 @@ import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
+import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
@@ -47,6 +48,16 @@ export type UpdateTarget =
       schemaVersions?: OpenClawSchemaVersions;
       archivePath?: string;
     };
+
+export function localGitCommit(opts: {
+  restart: boolean;
+  channel?: UpdateChannel | null;
+  sha?: string;
+}) {
+  return !opts.restart && !opts.channel && opts.sha && isFullGitObjectId(opts.sha)
+    ? opts.sha
+    : undefined;
+}
 
 export function resolveGitReleaseTag({
   tag,
@@ -322,6 +333,9 @@ export async function resolveTarget(params: {
     throw new Error("No Git release is available for this channel.");
   }
   const upstream = await git(["rev-parse", "--verify", `${ref}^{commit}`]);
+  if (params.sha && isFullGitObjectId(params.sha) && upstream !== params.sha.toLowerCase()) {
+    throw new Error("The requested SHA must identify a Git commit.");
+  }
   const resolveLocalDevRevision = async (): Promise<{ sha: string; replayedRoot?: string }> => {
     // A linked or private checkout's HEAD is not the operator's dev branch.
     const main = await git(
