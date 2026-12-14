@@ -77,6 +77,7 @@ let root: string;
 let agentWorkspace: string;
 let mounts: Array<{ Type: string; Source: string; Destination: string; RW: boolean }>;
 let legacyExists: boolean;
+let legacyBackend: "docker" | "podman";
 let runtimeConfigHash: string | undefined;
 let runtimeSessionKey: string;
 let podmanStore: string;
@@ -101,6 +102,7 @@ beforeEach(async () => {
   };
   setRuntimeConfigSnapshot(config);
   legacyExists = true;
+  legacyBackend = "docker";
   runtimeConfigHash = undefined;
   runtimeSessionKey = "shared";
   podmanStore = "/var/lib/containers/storage";
@@ -128,7 +130,7 @@ beforeEach(async () => {
             })
           : "migration-test-daemon";
     } else if (args[0] === "ps") {
-      stdout = legacyExists ? `${runtimeId}\tlegacy-shared\n` : "";
+      stdout = legacyExists && _engine.id === legacyBackend ? `${runtimeId}\tlegacy-shared\n` : "";
     } else if (args[0] === "rm") {
       expect(args).toEqual(["rm", "-f", legacyId]);
       legacyExists = false;
@@ -379,6 +381,7 @@ async function registerLegacy(
   recordIdentity = true,
 ) {
   runtimeSessionKey = scope;
+  legacyBackend = backend;
   await updateRegistry({
     containerName: "legacy-shared",
     backendId: backend,
@@ -492,6 +495,47 @@ it("checks a writable agent workspace beneath a legacy parent mount", async () =
   expect((await prepare())?.workspaceDir).toBe(agentWorkspace);
   expect(legacyExists).toBe(false);
 });
+
+it("checks a read-only agent workspace beneath a historical shared root", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
+  config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "new-sandboxes");
+  agentWorkspace = path.join(root, "private-agent");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
+});
+
+it.each(["docker", "podman"] as const)(
+  "finds an unregistered %s parent mount after switching to SSH",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    legacyBackend = backend;
+    config.agents!.defaults!.sandbox!.backend = "ssh";
+    await expect(prepare()).rejects.toThrow("another or unfinished state owner");
+    expect(legacyExists).toBe(true);
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["docker", "podman"] as const)(
+  "preserves intentionally shared writable workspaces with legacy %s custody",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    config.agents!.defaults!.workspace = agentWorkspace;
+    config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
+    await registerLegacy("agent:main:main", backend, false);
+    const entry = (await readRegistry()).entries[0]!;
+    await updateRegistry({ ...entry, backendTarget: undefined, workspaceDir: agentWorkspace });
+    mounts[0]!.Source = agentWorkspace;
+    expect((await prepare())?.workspaceDir).toBe(agentWorkspace);
+    expect(legacyExists).toBe(true);
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  },
+);
 
 it("preserves an expressly configured legacy custom bind", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

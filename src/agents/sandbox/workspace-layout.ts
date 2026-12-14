@@ -71,11 +71,11 @@ export async function ensureSandboxWorkspaceLayout(
   });
 
   assertCurrent?.();
-  if (cfg.workspaceAccess === "rw") {
+  if (cfg.workspaceAccess !== "none") {
     await assertLegacySharedWorkspaceRetired({
       cfg,
       config: params.config,
-      rootDir: workspaceDir,
+      rootDir: agentWorkspaceDir,
       scopeKey,
       guard,
       assertCurrent: assertCurrent ?? (() => {}),

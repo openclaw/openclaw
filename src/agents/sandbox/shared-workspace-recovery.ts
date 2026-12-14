@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveStateDir } from "../../config/state-dir.js";
-import { publishFileNoClobber, sha256File } from "../../infra/directory-durability.js";
+import {
+  publishFileNoClobber,
+  requireDirectorySync,
+  sha256File,
+  syncDirectory,
+} from "../../infra/directory-durability.js";
 import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
 import { stripGatewayAllocatorEnv } from "../../process/child-env.js";
 import { spawnProcessToFile } from "../../process/spawn-to-file.js";
@@ -190,6 +195,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
       } finally {
         await mounts.close();
       }
+      requireDirectorySync(await syncDirectory(attempt), "Sandbox recovery manifest directory");
       files.push({
         path: mountsPath,
         bytes: (await fs.stat(mountsPath)).size,
