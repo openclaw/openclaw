@@ -592,6 +592,21 @@ describe("buildGatewayInstallPlan", () => {
     expect(plan.environment.NODE_OPTIONS).toBeUndefined();
   });
 
+  it("does not persist process-local provider credential sentinels", async () => {
+    const sentinel = "oc-sent-v2.fixture.end";
+    const plan = await buildNodePlan({
+      env: isolatedPlanEnv({ OPENAI_API_KEY: sentinel, ANTHROPIC_API_KEY: "durable-key" }),
+      existingEnvironment: { GOOGLE_API_KEY: sentinel, ANTHROPIC_API_KEY: sentinel },
+      existingEnvironmentValueSources: { GOOGLE_API_KEY: "file", ANTHROPIC_API_KEY: "file" },
+      platform: "linux",
+      config: {},
+    });
+    expect(plan.environment.OPENAI_API_KEY).toBeUndefined();
+    expect(plan.environment.GOOGLE_API_KEY).toBeUndefined();
+    expect(plan.environment.ANTHROPIC_API_KEY).toBe("durable-key");
+    expect(plan.environmentValueSources?.ANTHROPIC_API_KEY).toBe("file");
+  });
+
   it("does not let enabled third-party plugins capture ambient provider API keys", async () => {
     const pluginId = "third-party-provider";
     const pluginRoot = path.join(isolatedHome, pluginId);

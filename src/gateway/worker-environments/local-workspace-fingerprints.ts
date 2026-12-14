@@ -168,11 +168,8 @@ export function prepareLocalWorkspaceFingerprints(
         }
         const observed = changed.get(entryPath);
         if (!observed) {
-          if (invalidatedPaths) {
-            bytes.writeBigInt64LE(RACY_CTIME_NS, targetOffset + 8);
-            continue;
-          }
-          return null;
+          bytes.writeBigInt64LE(RACY_CTIME_NS, targetOffset + 8);
+          continue;
         }
         const fields = observed.identity.split(":");
         const statDev = sourceDevice(BigInt(fields[1]!));

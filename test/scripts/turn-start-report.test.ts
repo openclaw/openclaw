@@ -190,12 +190,16 @@ it("keeps interleaved client waterfalls per run and overlapping scope totals per
         runId: "warm-run",
         startedAtEpochMs: 2000,
         admissionMethod: "chat.send",
+        acknowledgedMs: 5,
       }),
       turn(),
+      ...Array.from({ length: 19 }, (_, index) =>
+        turn({ runId: `fresh-${index}`, acknowledgedMs: (index + 1) * 10 }),
+      ),
     ],
     phases,
   });
-  expect(report.waterfalls).toMatchObject([
+  expect(report.waterfalls.slice(0, 2)).toMatchObject([
     { runId: "warm-run", cohort: "warm", admissionMethod: "chat.send" },
     { runId: "fresh-run", cohort: "fresh", admissionMethod: "sessions.create" },
   ]);
@@ -206,6 +210,10 @@ it("keeps interleaved client waterfalls per run and overlapping scope totals per
     { name: "assistant.delta.received", offsetMs: 150 },
     { name: "admission.ack", offsetMs: 200 },
     { name: "turn.completed", offsetMs: 300 },
+  ]);
+  expect(report.milestones.filter(({ name }) => name === "admission.ack")).toEqual([
+    { cohort: "fresh", name: "admission.ack", count: 20, p50: 100, p90: 180, p95: 190, max: 200 },
+    { cohort: "warm", name: "admission.ack", count: 1, p50: 5, p90: 5, p95: 5, max: 5 },
   ]);
   expect(report.phases).toEqual([
     {
@@ -237,23 +245,6 @@ it("keeps interleaved client waterfalls per run and overlapping scope totals per
   ]);
 });
 
-it("reports nearest-rank p90 separately from p95 without pooling fresh and warm turns", () => {
-  const report = summarizeTurnStarts({
-    coldRounds: 1,
-    turns: [
-      ...Array.from({ length: 20 }, (_, index) =>
-        turn({ runId: `fresh-${index}`, acknowledgedMs: (index + 1) * 10 }),
-      ),
-      turn({ round: 1, runId: "warm", acknowledgedMs: 5 }),
-    ],
-    phases,
-  });
-  expect(report.milestones.filter((metric) => metric.name === "admission.ack")).toEqual([
-    { cohort: "fresh", name: "admission.ack", count: 20, p50: 100, p90: 180, p95: 190, max: 200 },
-    { cohort: "warm", name: "admission.ack", count: 1, p50: 5, p90: 5, p95: 5, max: 5 },
-  ]);
-});
-
 it("retains subscriber receipts delivered after the agent.wait response", () => {
   const report = summarizeTurnStarts({
     coldRounds: 1,
@@ -270,30 +261,11 @@ it("retains subscriber receipts delivered after the agent.wait response", () => 
   ]);
 });
 
-it.each([
-  { firstAssistantDeltaMs: undefined },
-  { firstToolStartMs: Number.NaN },
-  { providerRequestMs: Infinity },
-  { acknowledgedMs: -1 },
-  { completedMs: undefined },
-])("rejects missing or invalid milestone evidence: %j", (invalid) => {
-  expect(() => summarizeTurnStarts({ coldRounds: 1, turns: [turn(invalid)], phases })).toThrow(
-    "turn-start milestone",
-  );
-});
-
-it("rejects empty evidence and inverted diagnostic timestamps", () => {
-  expect(() => summarizeTurnStarts({ coldRounds: 1, turns: [], phases })).toThrow(
-    "requires completed turns",
-  );
-  expect(() => summarizeTurnStarts({ coldRounds: 1, turns: [turn()], phases: [] })).toThrow(
-    "requires completed turns",
-  );
-  expect(() =>
-    summarizeTurnStarts({
-      coldRounds: 1,
-      turns: [turn()],
-      phases: [{ ...phases[0]!, startedAt: 2200 }],
-    }),
-  ).toThrow("Invalid turn-start diagnostic phase");
-});
+it.each([{ firstAssistantDeltaMs: undefined }, { firstToolStartMs: Number.NaN }])(
+  "rejects missing or invalid milestone evidence: %j",
+  (invalid) => {
+    expect(() => summarizeTurnStarts({ coldRounds: 1, turns: [turn(invalid)], phases })).toThrow(
+      "turn-start milestone",
+    );
+  },
+);

@@ -47,6 +47,7 @@ import {
   classifySessionKeyShape,
   isUnscopedSessionKeySentinel,
   normalizeAgentId,
+  normalizeAgentIdStrict,
   resolveAgentIdFromSessionKey,
   scopeLegacySessionKeyToAgent,
 } from "../routing/session-key.js";
@@ -740,6 +741,11 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
     if (value !== undefined && !value.trim()) {
       throwExpectedCliError(`${flag} must not be blank`);
     }
+  }
+  if (opts.agent !== undefined && !normalizeAgentIdStrict(opts.agent).ok) {
+    throwExpectedCliError(
+      `Invalid --agent id. Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
+    );
   }
   if (opts.json === true) {
     routeLogsToStderr();
