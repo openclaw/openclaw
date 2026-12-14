@@ -38,6 +38,69 @@ function resolveRoute(baseUrl: string) {
 }
 
 describe("configured model proxy routing", () => {
+  const chatGPT = {
+    api: "openai-chatgpt-responses",
+    baseUrl: "https://chatgpt.com/backend-api/codex",
+  } as const;
+  const platform = { api: "openai-responses", baseUrl: "https://api.openai.com/v1" } as const;
+  const subscriptionCompat = { cachesInstructions: false, codeMode: "preferred" } as const;
+  const override = { cachesInstructions: true, codeMode: "capable" } as const;
+  const platformCompat = { supportsTemperature: false };
+
+  it.each([
+    { name: "ChatGPT", route: chatGPT, expected: subscriptionCompat },
+    { name: "explicit settings", route: chatGPT, compat: override, expected: override },
+    {
+      name: "partial override",
+      route: chatGPT,
+      compat: { cachesInstructions: true },
+      expected: { ...subscriptionCompat, cachesInstructions: true },
+    },
+    {
+      name: "custom endpoint",
+      route: { ...chatGPT, baseUrl: "https://proxy.example.com" },
+      expected: undefined,
+    },
+    { name: "public API", route: platform, expected: platformCompat },
+  ])(
+    "uses route-specific capabilities for an explicit OpenAI row: $name",
+    ({ route, compat, expected }) => {
+      const id = "gpt-6.2-astra";
+      const model = { ...catalogModel, provider: "openai", id, name: id, contextWindow: 32_000 };
+      const resolved = applyConfiguredProviderOverrides({
+        provider: "openai",
+        modelId: id,
+        discoveredModel: {
+          ...model,
+          ...route,
+          maxTokensSource: "configured",
+          compat: subscriptionCompat,
+        },
+        providerConfig: {
+          ...route,
+          models: [
+            {
+              id,
+              name: id,
+              input: ["text"],
+              reasoning: true,
+              cost: model.cost,
+              maxTokens: 512,
+              compat,
+            },
+          ],
+        },
+        manifestAlias: { provider: "openai" },
+        providerMetadataOwners,
+        preferDiscoveredModelMetadata: true,
+        getStaticCatalogModel: () => ({ ...model, ...platform, compat: platformCompat }),
+        runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+      });
+      expect(resolved?.maxTokens).toBe(512);
+      expect(resolved?.compat).toEqual(expected);
+    },
+  );
+
   it.each([
     ["https://api.anthropic.com", "preferred"],
     ["https://proxy.example.com", undefined],

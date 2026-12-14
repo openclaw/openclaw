@@ -24,7 +24,10 @@ import {
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "../model-compat-catalog.js";
 import { modelKey } from "../model-ref-shared.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
@@ -546,6 +549,34 @@ export function applyConfiguredProviderOverrides(params: {
     if (staticCatalogModel && modelTransportRoutesMatch(staticCatalogModel, resolvedTransport)) {
       catalogModel = staticCatalogModel;
       hasCatalogOwnedModel = true;
+    }
+  }
+  // A configured output limit doesn't identify the owner of runtime capabilities.
+  // Ask for the provider's own routes, without admitting configured relays as defaults.
+  if (
+    configuredModel &&
+    params.preferDiscoveredModelMetadata &&
+    discoveredModel?.maxTokensSource === "configured" &&
+    discoveredModel.api === "openai-chatgpt-responses" &&
+    discoveredModel.compat &&
+    catalogModel &&
+    !modelTransportRoutesMatch(catalogModel, resolvedTransport) &&
+    modelTransportRoutesPhysicallyMatch(discoveredModel, resolvedTransport)
+  ) {
+    const routes = resolveProviderModelRoutes({ provider: params.provider, modelId, env: {} });
+    if (
+      routes?.kind === "routes" &&
+      routes.routes.some((route) => modelTransportRoutesPhysicallyMatch(route, discoveredModel))
+    ) {
+      const { cachesInstructions, codeMode } = metadataOverrideModel?.compat ?? {};
+      catalogModel = {
+        ...discoveredModel,
+        compat: {
+          ...discoveredModel.compat,
+          ...(cachesInstructions !== undefined ? { cachesInstructions } : {}),
+          ...(codeMode !== undefined ? { codeMode } : {}),
+        },
+      };
     }
   }
   const catalogRoute = {
