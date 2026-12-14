@@ -1281,6 +1281,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     text: "Read complete",
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
+  const usage: AcpRuntimeEvent = {
+    type: "status",
+    text: "usage updated",
+    tag: "usage_update",
+    used: 10_000,
+    size: 1_048_576,
+  };
   it.each([
     {
       name: "one visible message split into chunks",
@@ -1404,22 +1411,84 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       text: "NO_\n\nREPLY is literal.",
       visible: "NO_\n\nREPLY is literal.",
     },
+    {
+      name: "silent Antigravity wake-up replies after a response",
+      agent: "antigravity",
+      events: [
+        chunk("Started."),
+        usage,
+        chunk("\n\nNO_REPLY"),
+        usage,
+        chunk("\n\nNO_"),
+        chunk("REPLY"),
+        usage,
+      ],
+      text: "Started.",
+      visible: "Started.",
+    },
+    {
+      name: "a wake-up reply that leads with the silent token",
+      agent: "antigravity",
+      events: [
+        chunk("Opened "),
+        chunk("the PR."),
+        usage,
+        chunk("\n\nNO_REPLY"),
+        usage,
+        chunk("\n\nNO_"),
+        chunk("REPLY"),
+        chunk("\n⚠ NOT_FOUND (code 404)\n"),
+        usage,
+      ],
+      text: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+      visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+    },
+    {
+      name: "a visible Antigravity wake-up reply",
+      agent: "antigravity",
+      events: [chunk("Started."), usage, chunk("\n\nAll "), chunk("done."), usage],
+      text: "Started.\n\nAll done.",
+      visible: "Started.\n\nAll done.",
+    },
+    {
+      name: "a usage update inside another agent's anonymous message",
+      events: [chunk("Fir"), usage, chunk("st.")],
+      text: "First.",
+      visible: "First.",
+    },
+    {
+      name: "literal paragraphs in one Antigravity response",
+      agent: "antigravity",
+      events: [chunk("Example:\n\nNO_REPLY\n\nEnd."), usage],
+      text: "Example:\n\nNO_REPLY\n\nEnd.",
+      visible: "Example:\n\nNO_REPLY\n\nEnd.",
+    },
   ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
     streamMock.consume.mockImplementation(
       async (params: {
         onPromptStarted?: () => void;
+        onEvent?: (event: AcpRuntimeEvent) => void;
         onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
       }) => {
         params.onPromptStarted?.();
         for (const event of scenario.events) {
-          await params.onOutputEvent?.(event);
+          if (event.type === "status") {
+            params.onEvent?.(event);
+          } else {
+            await params.onOutputEvent?.(event);
+          }
         }
         return { sawOutput: true, terminalStatus: "completed" };
       },
     );
     const onAgentEvent = vi.fn();
     const onPartialReply = vi.fn();
-    const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
+    const result = await runAttempt(
+      makeInput({ onAgentEvent, onPartialReply }),
+      makeRuntime(),
+      ["fixture"],
+      "agent" in scenario ? scenario.agent : "fixture",
+    );
     expect(result.terminal.kind).toBe("ok");
     expect(result.assistantTexts).toEqual(scenario.text ? [scenario.text] : []);
     expect(result.lastAssistant?.content).toEqual([
