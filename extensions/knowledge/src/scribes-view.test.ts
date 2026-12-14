@@ -1196,11 +1196,13 @@ it("excludes a completed Memory import from the count when stopped after its rep
 
 it("skips the older page when the completed result cannot change the count", async () => {
   const label = "Scribe · Learn from Memory";
-  const session = { key: "memory", displayName: label, lastRunId: "question" };
-  const { ui, render, calls } = fixture({
+  const lastRunId = "knowledge:scribe:memory:memory:first";
+  const session = { key: "memory", displayName: label, lastRunId };
+  const previous: unknown[] = [{ ...userText("Import"), idempotencyKey: lastRunId }];
+  const { ui, render, calls, scribesTab } = fixture({
     sessions: { [label]: session },
-    history: { memory: [statusLine("done", "Checked."), userText("What changed?")] },
-    olderHistory: { messages: [], olderCursor: "earlier" },
+    history: { memory: [statusLine("done", "Checked.")] },
+    olderHistory: { messages: previous, olderCursor: "earlier" },
   });
   const olderReads = () =>
     calls.filter(([method, params]) => method === "chat.history" && params?.cursor).length;
@@ -1211,6 +1213,15 @@ it("skips the older page when the completed result cannot change the count", asy
   ui.s.scribe = "";
   await render();
   expect(olderReads()).toBe(1);
+  session.lastRunId = "question";
+  previous.push(statusLine("failed", "First attempt."), {
+    ...userText("Show an example."),
+    idempotencyKey: "question",
+  });
+  expect((await render()).textContent).toContain("Failing");
+  expect(scribesTab.querySelector(".knowledge-tab-count")?.textContent).toBe("1");
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(1);
+  expect(olderReads()).toBe(3);
 });
 
 it("targets only a confirmed running import when two are active", async () => {

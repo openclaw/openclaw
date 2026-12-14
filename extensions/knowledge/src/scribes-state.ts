@@ -456,7 +456,9 @@ function selectMemoryReport(
   if (!owner && !prompt) {
     const state = memoryImportState(session, history);
     const matched = memoryImportState(session, history, current, inWindow ?? true);
-    const needsOlder = canReadOlder && (visible || isOn(matched.status) !== isOn(state.status));
+    const mayHideReport = state.status === "available" && !lastRun?.startsWith(key);
+    const needsOlder =
+      canReadOlder && (visible || mayHideReport || isOn(matched.status) !== isOn(state.status));
     return { ...answer, result: undefined, state, needsOlder };
   }
   const needsOlder =
