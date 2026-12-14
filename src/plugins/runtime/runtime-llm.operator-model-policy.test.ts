@@ -846,6 +846,8 @@ it("binds an authorized session action through the lazy SDK without enabling ove
 });
 
 it.each([
+  ["preparation", "direct"],
+  ["preparation", "isolated"],
   ["loading", "direct"],
   ["provider", "direct"],
   ["loading", "isolated"],
@@ -900,7 +902,19 @@ it.each([
           {
             pluginId: "knowledge",
             target,
-            captureOperator: async () => ({ authority, stopTarget: target }),
+            captureOperator: async () => ({
+              authority,
+              stopTarget:
+                phase === "preparation"
+                  ? {
+                      prepare: async () => {
+                        loaded.resolve();
+                        await resume.promise;
+                        return target;
+                      },
+                    }
+                  : target,
+            }),
           },
           () =>
             createRuntimeLlmFacade(() => cfg).complete({
@@ -924,7 +938,10 @@ it.each([
       ).cancel();
       captureExecRequestCancellation(target, () => false).cancel();
       expect(signal?.aborted ?? false).toBe(false);
-      const stop = captureExecRequestCancellation(target, matchesRequester);
+      const stop = captureExecRequestCancellation(
+        phase === "preparation" ? {} : target,
+        matchesRequester,
+      );
       expect(stop.cancel()).toBe(true);
       resume.resolve();
       await stop.settle();

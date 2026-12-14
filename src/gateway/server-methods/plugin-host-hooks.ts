@@ -29,8 +29,6 @@ import {
 import { authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
 import { captureAmbientGatewayOperatorAuthority } from "../operator-invocation-authority.js";
 import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
-import { retainGatewayOperatorInvocation } from "../operator-run-invocation.js";
-import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
@@ -230,60 +228,34 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
                     new Error("Plugin model completion requires its current Gateway binding."),
                   retainInherited: true,
                 });
-                if (!selected || !target || preparedTarget) {
-                  return { ...captured, stopTarget: preparedTarget };
-                }
-                try {
-                  const source = captureQueuedOperatorRecoverySource(captured.authority);
-                  const read = await (
-                    await import("../session-sharing-preparation.js")
-                  ).prepareSessionMutationFacts({
-                    ...target,
-                    cfg: context.getRuntimeConfig(),
-                    allowMissing: true,
-                  });
-                  try {
-                    const stopTarget = {
-                      ...target,
-                      storePath: read.storageTarget.storePath,
-                      sessionId: read.readCurrent(context.getRuntimeConfig()).target?.entry
-                        .sessionId,
-                    };
-                    const admitted = captured.authority
-                      ? await (
-                          await import("../operator-run-recovery.js")
-                        ).restoreGatewayQueuedOperatorRecovery({
-                          source,
-                          liveAuthority: captured.authority,
-                          agentId: target.agentId,
-                          context,
-                          assertCurrent: captured.assertInvocationCurrent ?? (() => {}),
-                          requiredQueuedStartScope: "operator.write",
-                        })
-                      : undefined;
-                    try {
-                      return {
-                        ...captured,
-                        ...(admitted
-                          ? retainGatewayOperatorInvocation(admitted, {
-                              assertCurrent: captured.assertInvocationCurrent ?? (() => {}),
-                              signal: captured.authority?.signal,
-                              release: captured.release,
-                            })
-                          : {}),
-                        stopTarget,
-                      };
-                    } catch (error) {
-                      admitted?.release();
-                      throw error;
-                    }
-                  } finally {
-                    read.release();
-                  }
-                } catch (error) {
-                  captured.release?.();
-                  throw error;
-                }
+                return {
+                  ...captured,
+                  ...(selected && target
+                    ? {
+                        stopTarget: preparedTarget ?? {
+                          prepare: async () => {
+                            const read = await (
+                              await import("../session-sharing-preparation.js")
+                            ).prepareSessionMutationFacts({
+                              ...target,
+                              cfg: context.getRuntimeConfig(),
+                              allowMissing: true,
+                            });
+                            try {
+                              return {
+                                ...target,
+                                storePath: read.storageTarget.storePath,
+                                sessionId: read.readCurrent(context.getRuntimeConfig()).target
+                                  ?.entry.sessionId,
+                              };
+                            } finally {
+                              read.release();
+                            }
+                          },
+                        },
+                      }
+                    : {}),
+                };
               },
             },
             () => registration.action.handler(action),

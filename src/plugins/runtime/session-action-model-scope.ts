@@ -10,13 +10,19 @@ export type SessionActionModelScope = Readonly<{
   captureOperator: (selected?: true) => Promise<CapturedSessionActionModelOperator>;
 }>;
 
+type SessionActionModelStopTarget = Readonly<{
+  agentId: string;
+  sessionKey: string;
+  storePath: string;
+  sessionId?: string;
+}>;
+
 type CapturedSessionActionModelOperator = CapturedGatewayOperatorAuthority & {
-  stopTarget?: Readonly<{
-    agentId: string;
-    sessionKey: string;
-    storePath: string;
-    sessionId?: string;
-  }>;
+  stopTarget?:
+    | SessionActionModelStopTarget
+    | {
+        prepare: () => Promise<SessionActionModelStopTarget>;
+      };
 };
 
 export type CapturedSessionActionModelScope = SessionActionModelScope &

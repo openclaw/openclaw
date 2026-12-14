@@ -273,6 +273,34 @@ export function adoptExecRequestSession(params: {
   }
 }
 
+export function bindExecRequestSessionTarget(target: {
+  agentId: string;
+  sessionKey: string;
+  storePath: string;
+  sessionId?: string;
+}): void {
+  const active = state.context.getStore();
+  if (
+    !active ||
+    active.identity.agentId !== target.agentId ||
+    active.identity.sessionKey !== target.sessionKey ||
+    (active.identity.storePath !== undefined &&
+      !sameSessionTranscriptStorePath(active.identity.storePath, target.storePath)) ||
+    (active.identity.sessionId !== undefined && active.identity.sessionId !== target.sessionId)
+  ) {
+    throw new Error("Exec request physical session changed");
+  }
+  const previous = active.identity;
+  for (const turn of state.turns) {
+    if (turn.owners === active.owners && matchesExecRequestTurn(turn.identity, previous)) {
+      turn.identity = { ...turn.identity, ...target };
+    }
+  }
+  for (const owner of active.owners) {
+    owner.identity = Object.freeze({ ...owner.identity, ...target });
+  }
+}
+
 export function retainExecRequestProcess(
   owners: readonly ExecRequestOwner[] | undefined,
   settlement: Promise<void>,

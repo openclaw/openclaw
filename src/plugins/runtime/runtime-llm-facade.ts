@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../../config/config.js";
 import {
+  bindExecRequestSessionTarget,
   captureExecRequestOwners,
   execRequestAbortSignal,
   retainExecRequestProcess,
@@ -60,21 +61,27 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
           resources.defer(release);
         }
         onAcquired({ release: () => resources.dispose() });
-        const complete = async (signal: AbortSignal | undefined) => {
-          const llm = await loadLlm();
+        const assertNotAborted = (signal: AbortSignal | undefined) => {
           if (signal?.aborted && params.execution?.mode === "isolated-agent-runtime") {
             throw createLlmCompletionAbortedError(signal.reason);
           }
           signal?.throwIfAborted();
+        };
+        const complete = async (signal: AbortSignal | undefined) => {
+          const llm = await loadLlm();
+          assertNotAborted(signal);
           return llm.complete(
             { ...params, signal },
             { ...source, action: { ...action, operator } },
           );
         };
-        if (!stopTarget) {
+        if (!selected || !stopTarget) {
           return complete(params.signal);
         }
-        const identity = { ...stopTarget, initiatingPersonalOperator: operator.authority };
+        const identity = {
+          ...("prepare" in stopTarget ? selected : stopTarget),
+          initiatingPersonalOperator: operator.authority,
+        };
         const result = createDeferredCore<Awaited<ReturnType<typeof complete>>>();
         void trackAsyncWork(() =>
           withExecRequestTurn({ identity }, async () => {
@@ -86,7 +93,15 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
             if (signal?.aborted) {
               stop();
             }
-            const running = work.track(() => complete(signal));
+            const running = work.track(async () => {
+              assertNotAborted(signal);
+              if ("prepare" in stopTarget) {
+                const target = await stopTarget.prepare();
+                assertNotAborted(signal);
+                bindExecRequestSessionTarget(target);
+              }
+              return complete(signal);
+            });
             void running.then(result.resolve, result.reject);
             const settlement = AsyncWorkScope.runWhenAllIdle(
               () => [work],
