@@ -8636,6 +8636,53 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.input } == "/release Check the release")
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `a pending skill activation respects a newer command`(sending: Bool) async throws {
+        let skill = OpenClawChatComposerSkill(
+            key: "first",
+            name: "First",
+            baseEnabled: true,
+            missingDependencies: false,
+            blocked: false,
+            agentFiltered: true)
+        let gate = AsyncGate()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            sessionsResponses: [sessionsResponse([sessionEntry(key: "main", updatedAt: 1)])],
+            sessionSettingsPatchHook: { _ in
+                await gate.wait()
+                return nil
+            },
+            composerCapabilityCatalog: .init(
+                sessionSettingsAvailable: true,
+                skills: [skill],
+                skillsAvailable: true,
+                toolOverrideMutationAvailable: true))
+        try await loadAndWaitBootstrap(vm: vm)
+        await vm.loadComposerCapabilities()
+        vm.input = "draft"
+        let activation = Task { await vm.turnOnComposerSkillAndInsert(skill) }
+        await transport.waitForState { !$0.sessionSettingsPatches.isEmpty }
+        let submission: Task<Void, Never>?
+        if sending {
+            vm.preparingAttachments = [
+                .init(id: UUID(), fileName: "photo.jpg", mimeType: "image/jpeg", preview: nil, durationSeconds: nil),
+            ]
+            submission = vm.send()
+            #expect(submission != nil)
+        } else {
+            vm.input = "/second draft"
+            submission = nil
+        }
+        await gate.open()
+
+        #expect(await activation.value == false)
+        #expect(vm.composerSkillEnabled(skill))
+        #expect(vm.input == (sending ? "" : "/second draft"))
+        submission?.cancel()
+        await submission?.value
+    }
+
     @Test func `old gateway hides capability controls and rejects their mutations`() async throws {
         let skill = OpenClawChatComposerSkill(
             key: "weather",
