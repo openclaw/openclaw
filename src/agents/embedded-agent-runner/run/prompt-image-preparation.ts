@@ -11,10 +11,8 @@ type PromptExecutionAttempt = Pick<
 > & { model: { input?: string[] } };
 type PromptImageResult = Awaited<ReturnType<typeof detectAndLoadPromptImages>>;
 
-/** Prepares ordered prompt images using the admitted media and filesystem policy. */
 export async function prepareEmbeddedAttemptPromptExecution(input: {
   attempt: PromptExecutionAttempt;
-  /** Prepared run owner; scopes media roots without re-resolving session identity. */
   mediaOwnerAgentId: string;
   effectiveFsWorkspaceOnly: boolean;
   effectiveWorkspace: string;
@@ -73,7 +71,6 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   return {
     ...result,
     imageOrder: result.images.length ? result.images.map(() => "inline" as const) : undefined,
-    // Images are already inline; native harnesses still need admitted file sources.
     media: media?.length ? media : undefined,
   };
 }

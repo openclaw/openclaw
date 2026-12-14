@@ -102,7 +102,6 @@ export function isChannelProgressDraftWorkToolName(name: string | null | undefin
 }
 
 export type ChannelProgressLineOptions = {
-  /** Whether generated tool details should use Markdown formatting. */
   markdown?: boolean;
   detailMode?: "explain" | "raw";
   commandText?: ChannelStreamingCommandTextMode;
@@ -122,20 +121,14 @@ function isAgentPlanStepStatus(value: unknown): value is AgentPlanStepStatus {
   return value === "pending" || value === "in_progress" || value === "completed";
 }
 
-/**
- * TODO(remove): normalizes the pre-2026.7.2 string plan-step wire shape to
- * pending typed steps. Bundled producers all emit typed steps, and
- * @openclaw/codex is force-updated with core, so this only covers a plugin
- * pinned against an update. Delete once that cannot happen.
- */
 export function normalizeAgentPlanSteps(value: unknown): AgentPlanStep[] | undefined {
   if (!Array.isArray(value)) {
     return undefined;
   }
   return value.flatMap((entry) => {
     if (typeof entry === "string") {
-      const step = entry.trim();
-      return step ? [{ step, status: "pending" as const }] : [];
+      const legacyStep = entry.trim();
+      return legacyStep ? [{ step: legacyStep, status: "pending" as const }] : [];
     }
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       return [];
@@ -245,7 +238,6 @@ function buildNamedProgressLine(
 ): ChannelProgressDraftLine {
   const normalizedName = name?.trim() || "tool_call";
   const compactMetas = compactStrings(metas ?? []);
-  // The formatter owns both halves: taking the detail from it keeps the line's
   const { text, detail } = formatToolAggregateParts(
     normalizedName,
     compactMetas.length ? compactMetas : undefined,
@@ -361,7 +353,6 @@ function buildCommandOutputProgressLine(
   const name = input.name ?? "exec";
   const correlationKey = resolveCommandProgressCorrelationKey(input);
   const detail = options?.commandText === "raw" ? compactStrings([input.title]) : [];
-  // Compare a possible restatement before the formatter moves flags or adds Markdown.
   const commandMeta = detail[0]?.match(/^command\s+(.+)$/i)?.[1];
   const commandDetailCandidate = commandMeta
     ? formatToolAggregateParts(name, [commandMeta], { markdown: options?.markdown }).detail
@@ -618,21 +609,28 @@ export function resolveChannelStreamingPreviewChunk(
   return (chunk as BlockStreamingChunkConfig | null) ?? undefined;
 }
 
+export function readChannelStreamingToolProgress(
+  entry: StreamingCompatEntry | null | undefined,
+  mode: StreamingMode,
+): boolean | undefined {
+  const config = getChannelStreamingConfigObject(entry);
+  if (mode === "progress") {
+    return asBoolean(config?.progress?.toolProgress) ?? asBoolean(config?.preview?.toolProgress);
+  }
+  return asBoolean(config?.preview?.toolProgress);
+}
+
 export function resolveChannelStreamingPreviewToolProgress(
   entry: StreamingCompatEntry | null | undefined,
   defaultValue = true,
   mode?: StreamingMode,
 ): boolean {
-  const config = getChannelStreamingConfigObject(entry);
-  const effectiveMode = mode ?? resolveChannelPreviewStreamMode(entry, "partial");
-  if (effectiveMode === "progress") {
-    return (
-      asBoolean(config?.progress?.toolProgress) ??
-      asBoolean(config?.preview?.toolProgress) ??
-      defaultValue
-    );
-  }
-  return asBoolean(config?.preview?.toolProgress) ?? defaultValue;
+  return (
+    readChannelStreamingToolProgress(
+      entry,
+      mode ?? resolveChannelPreviewStreamMode(entry, "partial"),
+    ) ?? defaultValue
+  );
 }
 
 export function resolveChannelStreamingProgressCommentary(
@@ -1034,7 +1032,6 @@ type ChannelProgressDraftTextParams = {
   lines: Array<string | ChannelProgressDraftLine>;
   seed?: string;
   random?: () => number;
-  /** Optional formatter applied after line compaction. */
   formatLine?: (line: string) => string;
   formatPlainText?: (text: string) => string;
   onPreparedBlocks?: (blocks: Array<{ text: string; format: "plain" | "markdown" }>) => void;

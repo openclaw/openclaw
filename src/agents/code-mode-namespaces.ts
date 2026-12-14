@@ -1,4 +1,3 @@
-/** MCP namespace descriptors, API files, and their catalog-bound invocation runtime. */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { tokTypes } from "acorn";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.js";
@@ -52,8 +51,6 @@ const RESERVED_NAMESPACE_GLOBALS = new Set([
   "tools",
   "yield_control",
 ]);
-// API declarations use function names, so JS keywords and TypeScript's `enum`
-// must be escaped even though those words are valid MCP tool identifiers.
 const RESERVED_NAMESPACE_FUNCTION_IDENTIFIERS = new Set([
   ...Object.values(tokTypes).flatMap((token) => (token.keyword ? [token.keyword] : [])),
   "enum",
@@ -69,7 +66,6 @@ type McpNamespaceCall = {
   tool?: { catalogId: string; toolName: string };
 };
 
-/** JSON-serializable descriptor value emitted to the code-mode runtime. */
 export type SerializedCodeModeNamespaceValue =
   | { kind: "array"; items: SerializedCodeModeNamespaceValue[] }
   | { kind: "function"; path: string[] }
@@ -92,7 +88,6 @@ type CodeModeNamespaceCatalogEntry = {
   mcp?: PluginToolMcpMeta;
 };
 
-/** Discovery routes derive from the same model that installs namespace functions. */
 type CodeModeMcpCatalogBinding = {
   callableName: string;
   namespaceId: "mcp";
@@ -109,7 +104,6 @@ export type CodeModeNamespaceRuntime = {
     namespaceId: string,
     path: string[],
     args: unknown[],
-    // The bridge owns JSON normalization and detachment of executed MCP results.
     executeTool: (params: {
       toolName: string;
       catalogId: string;
@@ -152,10 +146,6 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
 
 export class McpNamespaceSchemaInputError extends Error {}
 
-/**
- * True when a property schema can hold null, so a declared null default stays meaningful.
- * Unknown constraints are treated as accepting null to keep prior behavior.
- */
 function schemaAcceptsNull(descriptor: Record<string, unknown>): boolean {
   if (descriptor.nullable === true) {
     return true;
@@ -188,15 +178,11 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     if (
       !isRecord(descriptor) ||
       !Object.hasOwn(descriptor, "default") ||
-      // A null default the property's own schema cannot hold would fail validation, and an
-      // omitted property means the same thing to the server: let it apply its default instead
-      // of rejecting ours. Null defaults that the schema does accept stay injected.
       (descriptor.default === null && !schemaAcceptsNull(descriptor)) ||
       (Object.hasOwn(input, key) && input[key] !== undefined)
     ) {
       continue;
     }
-    // MCP schemas are untrusted; defining an own key keeps __proto__ a value, not a setter.
     Object.defineProperty(input, key, {
       value: descriptor.default,
       enumerable: true,
@@ -238,7 +224,6 @@ function mcpNamespaceServerKey(mcp: NonNullable<CodeModeNamespaceCatalogEntry["m
     : JSON.stringify(["gateway", mcp.safeServerName]);
 }
 
-// Prompt preparation needs the same server names without building tool scopes or schema docs.
 function createMcpNamespacePlan(catalog: readonly CodeModeNamespaceCatalogEntry[]) {
   const mcpEntries = catalog
     .filter((entry) => entry.source === "mcp" && entry.id && entry.mcp)
@@ -392,7 +377,6 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
     });
   }
   const docs = Array.from(servers.values(), ({ doc: server }) => {
-    // The model owns these rows until namespace/API publication.
     server.tools = server.tools.toSorted((a, b) => a.method.localeCompare(b.method));
     return server;
   }).toSorted((a, b) => a.identifier.localeCompare(b.identifier));
@@ -459,8 +443,6 @@ export function describeCodeModeNamespacesForPrompt(
       const nodeLabel = server.node ? mcpNodeLabel(server.node) : undefined;
       return `${server.identifier}${nodeLabel ? ` (node: ${nodeLabel})` : ""}`;
     });
-  // Node-backed servers keep the gateway-style name when unique. Collisions
-  // use the existing node-id fragment prefix idiom, then a numeric suffix.
   return [
     "MCP namespace globals are available in code mode:",
     "- MCP: MCP server tools grouped by server.",

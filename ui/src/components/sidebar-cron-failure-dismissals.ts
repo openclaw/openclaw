@@ -26,9 +26,7 @@ function readDeferredFailures(key: string): Map<string, number> {
         deferred.set(pendingKey.slice(prefix.length), at);
       }
     }
-  } catch {
-    // Browser storage can be denied while the Gateway remains available.
-  }
+  } catch {}
   return deferred;
 }
 
@@ -73,8 +71,6 @@ export async function importCronFailureDismissals(
           storage.removeItem(pendingKey);
         }
       }
-    } catch {
-      // Leave unconfirmed browser records for a later connection to retry.
-    }
+    } catch {}
   }
 }

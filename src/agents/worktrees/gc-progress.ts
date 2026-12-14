@@ -46,7 +46,6 @@ export class WorktreeGcProgress {
     this.result.issueCount += 1;
     const { issues } = this.result;
     if (outcome === "failed" && issues.length === MAX_WORKTREE_GC_ISSUES) {
-      // Keep the first failures visible even if protected worktrees filled the report.
       const lastNonFailure = issues.findLastIndex((issue) => issue.outcome !== "failed");
       if (lastNonFailure >= 0) {
         issues.splice(lastNonFailure, 1);
@@ -65,7 +64,6 @@ export class WorktreeGcProgress {
     } else if (outcome === "deferred") {
       this.result.deferredCount += 1;
     }
-    // Retired checkout files still need manual recovery.
     this.result.outcome = this.result.failedCount > 0 ? "partial" : "deferred";
   }
 

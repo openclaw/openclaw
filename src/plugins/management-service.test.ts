@@ -73,7 +73,6 @@ vi.mock("./plugin-metadata-snapshot.js", () => ({
 }));
 
 vi.mock("./installed-plugin-index-records.js", async (importOriginal) => ({
-  // Keep the pure config/record helpers real; only record IO is stubbed.
   ...(await importOriginal<typeof import("./installed-plugin-index-records.js")>()),
   loadInstalledPluginIndexInstallRecords: (...args: unknown[]) => mocks.installRecords(...args),
   readPersistedInstalledPluginIndexInstallRecordsAsync: (...args: unknown[]) =>

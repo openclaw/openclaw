@@ -9,8 +9,6 @@ const publicSurfaceLoaderMocks = vi.hoisted(() => ({
 
 vi.mock("../plugins/public-surface-loader.js", () => publicSurfaceLoaderMocks);
 
-// Installed-plugin discovery is out of scope for the bundled fast path; keep these
-// tests independent of the host plugin metadata graph.
 vi.mock("../plugins/plugin-metadata-snapshot.runtime.js", () => ({
   getCurrentPluginMetadataSnapshotRuntime: () => undefined,
   resolvePluginMetadataSnapshotRuntime: () => undefined,

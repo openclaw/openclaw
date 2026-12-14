@@ -167,7 +167,6 @@ async function readTaskLauncher(
     /^Set shell = CreateObject\("WScript\.Shell"\)\n(?:shell\.Environment\("Process"\)\("OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER"\) = "wscript"\n)?WScript\.Quit shell\.Run\("((?:""|[^"])*)", 0, True\)$/i.exec(
       body,
     );
-  // v2026.9.2 and v2026.9.3 generated a direct synchronous wrapper.
   const synchronous =
     /^WScript\.Quit CreateObject\("WScript\.Shell"\)\.Run\("((?:""|[^"])*)", 0, True\)$/i.exec(
       body,

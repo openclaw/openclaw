@@ -18,7 +18,6 @@ import {
 } from "./update-command-config.js";
 import type { UpdateFinalizationPhase } from "./update-finalization-lifecycle.js";
 
-/** Finalization's source config and channel, read before Doctor can change them. */
 export async function prepareUpdateFinalization(
   opts: UpdateFinalizeOptions,
   root: string,
@@ -50,10 +49,6 @@ export async function prepareUpdateFinalization(
   const storedChannel = configSnapshot.valid
     ? normalizeUpdateChannel(configSnapshot.config.update?.channel)
     : null;
-  // Effective channel the core update actually ran on (e.g. git/dev for an
-  // unconfigured source update), passed by the caller via env. Used only as a
-  // convergence fallback; it is never persisted (that stays gated on
-  // `requestedChannel`), so a default source update does not write update.channel.
   const effectiveChannel = normalizeUpdateChannel(
     process.env[UPDATE_EFFECTIVE_CHANNEL_ENV]?.trim(),
   );

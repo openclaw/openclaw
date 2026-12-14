@@ -21,10 +21,6 @@ import type {
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 
-/**
- * `channels.modelByChannel` from the session's persisted conversation facts, gated like the
- * reply path: a session model pick or a model lock keeps the mapping out.
- */
 function resolveSessionChannelModelRef(
   params: {
     cfg: OpenClawConfig;
@@ -75,7 +71,6 @@ export function resolveSessionSelectedModelRef(
     sessionKey?: string;
     rowContext?: Pick<SessionListRowContext, "configuredDefaultModelByAgent">;
     allowPluginNormalization?: boolean;
-    /** Null records a worker-prepared absence; undefined retains final-authority reads. */
     preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
   } & ModelManifestNormalizationContext,
 ):
@@ -83,7 +78,6 @@ export function resolveSessionSelectedModelRef(
       storedOverrideSource: StoredModelOverride["source"] | null;
     })
   | undefined {
-  // Native ownership remains session-specific even when configured defaults are shared.
   const ownership =
     params.preparedRuntimeOwnership === undefined
       ? readSessionRuntimeOwnership({
@@ -102,7 +96,6 @@ export function resolveSessionSelectedModelRef(
     configuredDefaultModelByAgent: params.rowContext?.configuredDefaultModelByAgent,
   });
   const storedOverride = resolveStoredModelOverrideCore({
-    // A prepared miss is authoritative; the presentation store can contain another owner's alias.
     loadSessionEntry: params.source.readSourceEntry,
     sessionEntry: params.source.entry,
     sessionKey: params.sessionKey,
@@ -112,7 +105,6 @@ export function resolveSessionSelectedModelRef(
     manifestPlugins: params.manifestPlugins,
   });
   if (!storedOverride) {
-    // No stored, channel-mapped or configured model: the session has none.
     const selected =
       resolveSessionChannelModelRef({
         cfg: params.cfg,
@@ -131,7 +123,6 @@ export function resolveSessionSelectedModelRef(
   };
 }
 
-/** Ordinary preparation reads native ownership through the harness's worker-owned contract. */
 export async function resolveSessionSelectedModelRefAsync(
   params: Omit<Parameters<typeof resolveSessionSelectedModelRef>[0], "preparedRuntimeOwnership"> & {
     assertCurrent?: () => void;

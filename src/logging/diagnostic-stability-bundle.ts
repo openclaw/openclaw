@@ -238,7 +238,6 @@ function readProcessBuildIdentity(source: Record<string, unknown>) {
     DiagnosticStabilityBundle["process"],
     "openclawVersion" | "buildId" | "commit"
   > = {};
-  // Preserve SemVer metadata and generated build IDs without importing paths,
   for (const [field, pattern] of [
     ["openclawVersion", /^[A-Za-z0-9.+_-]{1,256}$/u],
     ["buildId", /^[A-Za-z0-9._-]{1,96}$/u],

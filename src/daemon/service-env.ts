@@ -189,7 +189,6 @@ export function getMinimalServicePathPartsFromEnv(
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   if (platform === "win32") {
-    // Windows scheduled tasks inherit PATH from the task host; generated cmd
     return [];
   }
 

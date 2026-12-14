@@ -86,12 +86,9 @@ async function hoverPrefetch(page: Page, gateway: MockGatewayControls, sample: S
   const checkpoint = async (cycle: number) => {
     expect((await gateway.getRequests("chat.startup")).length).toBe(startupReads);
     await sample(cycle);
-    // The collector clears fixture requests before GC; callers may also inject
-    // a collector which leaves them intact. Compare within each interval.
     startupReads = (await gateway.getRequests("chat.startup")).length;
   };
 
-  // Exercise real pointer intent without following links or manufacturing events.
   await selectSidebarView(page, "pages");
   const navigation = sidebar.locator('.sidebar-pages [data-sidebar-entry^="route:"] a[href]');
   const navigationCount = await navigation.count();
@@ -103,8 +100,6 @@ async function hoverPrefetch(page: Page, gateway: MockGatewayControls, sample: S
   expect(page.url()).toBe(route);
   await selectSidebarView(page, "sessions");
 
-  // The visible-row limit and the virtual window are separate owners. Expand
-  // through the public control, then scroll the window as each row is needed.
   const rosterMore = sidebar.locator(".sidebar-session-pagination--roster button");
   for (let pageIndex = 0; pageIndex < 10 && (await rosterMore.count()) > 0; pageIndex++) {
     await rosterMore.click();
@@ -148,7 +143,6 @@ async function hoverPrefetch(page: Page, gateway: MockGatewayControls, sample: S
       await checkpoint(index);
     }
   }
-  // Repeated cached intent retires expired bookkeeping without another read.
   await page.waitForTimeout(31_000);
   const cachedKey = "agent:main:interaction-100";
   const match = { sessionKey: cachedKey };
@@ -202,7 +196,6 @@ async function scrollLongSession(page: Page, _gateway: MockGatewayControls, samp
       )
       .toBeLessThanOrEqual(2);
     expect(seenMessages.size).toBe(400);
-    // Verify that a full traversal did not turn virtualization into retained DOM.
     const mountedRows = await thread.locator("[data-virtual-row-key]").count();
     expect(mountedRows).toBeGreaterThan(0);
     expect(mountedRows).toBeLessThan(400);
@@ -238,8 +231,6 @@ async function idle(page: Page, sample: Sample, hidden: boolean) {
           `[retention] ${visibility} idle ${Math.round((performance.now() - started) / 1000)}s`,
         );
       }
-      // Hidden samples intentionally stay minimized; the collector must not
-      // await animation frames or bring the page to the foreground.
       await sample(checkpoint / 1_000);
     }
   } finally {
@@ -254,7 +245,6 @@ async function idle(page: Page, sample: Sample, hidden: boolean) {
   }
 }
 
-/** Report-only additions; heap growth requires retained-path attribution. */
 export const performanceRetentionScenes: readonly PerformanceRetentionScene[] = [
   { id: "intent-prefetch", timeoutMs: 300_000, fixture: prefetchFixture, run: hoverPrefetch },
   {
@@ -278,7 +268,6 @@ export const performanceRetentionScenes: readonly PerformanceRetentionScene[] = 
   },
 ];
 
-/** Fresh runner-owned Chromium profile; normal Playwright contexts force visibility. */
 export async function launchRetentionNativeVisibilityContext(directory: string) {
   const profile = await mkdtemp(path.join(directory, "native-chromium-"));
   const child = spawn(
@@ -296,7 +285,6 @@ export async function launchRetentionNativeVisibilityContext(directory: string) 
   );
   const stderrPath = path.join(directory, `native-browser-${child.pid ?? "launch"}.stderr.log`);
   const stderrFd = openSync(stderrPath, "w", 0o600);
-  // Preserve Chromium's crash report locally while still reading its endpoint.
   child.stderr.on("data", (data: Buffer) => writeSync(stderrFd, data));
   const stopped = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
     child.once("close", (code, signal) => resolve({ code, signal }));

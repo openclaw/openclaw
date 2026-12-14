@@ -44,7 +44,6 @@ describe("telegram poll registry", () => {
       threadSpec: { scope: "forum", id: 88 },
     });
 
-    // Publish expiry through the native owner so cached reads see the same deadline.
     const clock = vi.spyOn(Date, "now").mockReturnValue(1);
     try {
       createPluginStateSyncKeyedStoreForTests<TelegramPollRegistryEntry>(

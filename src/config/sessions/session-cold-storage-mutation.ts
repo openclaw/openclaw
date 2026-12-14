@@ -53,8 +53,6 @@ export async function runColdMutation(
           assertCurrent?.();
         };
         if (plan.kind === "cold-sweep" && execution) {
-          // Derived FTS cleanup can reuse the canonical writer. Offline maintenance
-          // keeps its existing exclusive-custody worker path below.
           const admitted = createSessionWorkerExecutionSource(
             assertOpeningCurrent,
             "Cold transcript cleanup retired",
@@ -64,14 +62,17 @@ export async function runColdMutation(
             plan.databaseOptions,
             async () => {
               const sweep = await execution.runExisting(admitted, (worker) =>
-                worker.execute({
-                  type: "session.cold.sweep",
-                  input: {
-                    sessionId: plan.sessionId,
-                    afterSeq: plan.afterSeq,
-                    maxRows: plan.maxRows,
+                worker.execute(
+                  {
+                    type: "session.cold.sweep",
+                    input: {
+                      sessionId: plan.sessionId,
+                      afterSeq: plan.afterSeq,
+                      maxRows: plan.maxRows,
+                    },
                   },
-                }),
+                  { signal },
+                ),
               );
               if (!sweep) {
                 throw new Error("Cold transcript cleanup lost its database");
@@ -231,6 +232,7 @@ export async function runColdMutation(
               }),
             assertAllowed,
             source,
+            signal,
           );
         } else if (
           completed.result.restored &&
@@ -238,7 +240,6 @@ export async function runColdMutation(
           (executionClaim || (retained?.found && retained.claim.isCurrent()))
         ) {
           assertAllowed();
-          // Receipt publications update facts only; display readers also need the committed notification.
           sessionChanges.emit({
             storePath: retained?.found ? retained.database.path : plan.databaseOptions.path,
             sessionKey: completed.result.sessionKey,

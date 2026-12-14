@@ -20,7 +20,6 @@ export type OpenClawStateReadContext = ReturnType<
   typeof captureOpenClawStateReadContextWithAdmission
 >;
 
-/** Capture read authority without constructing a worker environment. */
 export function captureOpenClawStateReadContext(
   pathname = resolveOpenClawStateSqlitePath(),
   preparedIdentity?: DatabasePathIdentity,
@@ -33,7 +32,6 @@ export function captureOpenClawStateReadContext(
   );
 }
 
-/** Read-only workers need resolved runtime facts, not the initialization environment. */
 export function captureOpenClawStateReadWorkerContext(
   options: { path?: string; env?: NodeJS.ProcessEnv } = {},
 ): OpenClawStateWorkerContext {
@@ -44,7 +42,6 @@ export function captureOpenClawStateReadWorkerContext(
   );
 }
 
-/** Resident readers retain their source and schema policy without re-admitting each publication. */
 export function prepareOpenClawStateReadSource(input: { path: string; env?: NodeJS.ProcessEnv }) {
   const env = cloneEnvWithPlatformSemantics(input.env ?? process.env);
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);

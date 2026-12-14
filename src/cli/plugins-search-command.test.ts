@@ -82,7 +82,6 @@ describe("plugins search command", () => {
         () => runPluginsSearchCommand(["calendar"], { limit: 5 }, mocks.runtime),
       );
 
-      // catalog-search.test.ts owns the catalog request; assert rendered results here.
       const output = mocks.logs.join("\n");
       expect(output).toContain("openclaw-calendar-bundle");
       expect(output).toContain(packageName);
@@ -91,7 +90,6 @@ describe("plugins search command", () => {
   );
 
   it("formats catalog version labels while preserving raw JSON values", async () => {
-    // Version normalization variants are owned by skills-search-cli.test.ts.
     const results = ["1.2.3", undefined].map((latestVersion, index) =>
       result(`plugin-${index}`, { latestVersion }),
     );

@@ -17,7 +17,6 @@ vi.mock("../../../media/image-ops.js", async (importOriginal) => {
   return {
     ...actual,
     resizeToJpeg: (params: Parameters<typeof actual.resizeToJpeg>[0]) => {
-      // A 1 px encode is the sanitizer's full-decode check; anything else is a resize.
       if (params.maxSide === 1) {
         imageWork.decodeChecks++;
       } else {
@@ -40,7 +39,6 @@ beforeEach(() => {
 });
 afterEach(() => envSnapshot.restore());
 
-/** Wider than the 1200 px limit, so every original needs a resize. Distinct bytes per width. */
 const oversizedPng = (index: number) => createNoisyPngBuffer(1250 + index, 8);
 const images = (messages: readonly { content: unknown }[]) =>
   messages.flatMap((message) =>
@@ -49,7 +47,6 @@ const images = (messages: readonly { content: unknown }[]) =>
       : [],
   );
 
-/** One model request as the embedded runner builds it: context hydration, then the provider handoff. */
 async function modelRequest(messages: AgentMessage[]) {
   const imageSessionKey = promptImageSessionKey({ sessionId: "s", workspaceDir: stateDir });
   const hydrated = await hydratePromptMediaMessages(messages, {
@@ -81,7 +78,6 @@ it("resizes each managed history image once and sends its stored copy on every l
     } as unknown as AgentMessage);
   }
 
-  // An attachment first resized late in its retention window.
   const aged = new Date(Date.now() - 23 * 60 * 60_000);
   await fs.utimes(path.join(inboundDir, "shot-1.png"), aged, aged);
 
@@ -98,12 +94,10 @@ it("resizes each managed history image once and sends its stored copy on every l
   expect(imageWork).toEqual({ resizes: 120, decodeChecks: 0 });
   expect(sent[0]).toHaveLength(120);
   expect(sent[0]!.every((image) => image.mimeType === "image/jpeg")).toBe(true);
-  // The provider prompt cache needs the same bytes for an image on every request.
   for (const later of sent.slice(1)) {
     expect(later).toEqual(sent[0]);
   }
 
-  // The media TTL prune expires by mtime: the copy must not outlive its original.
   const derivatives = path.join(stateDir, "media", "image-derivatives", "inbound");
   const [original, copy] = await Promise.all([
     fs.stat(path.join(inboundDir, "shot-1.png")),
@@ -119,7 +113,6 @@ it("resizes each managed history image once and sends its stored copy on every l
 it("still sanitizes an inline image that has no stored copy", async () => {
   const inline = {
     type: "image" as const,
-    // Bytes no other test resizes, so the in-memory verified-image cache cannot answer for it.
     data: oversizedPng(500).toString("base64"),
     mimeType: "image/png",
   };
@@ -130,7 +123,6 @@ it("still sanitizes an inline image that has no stored copy", async () => {
     __openclaw: { media: [{ kind: "image" }] },
   } as unknown as AgentMessage;
 
-  // The provider handoff alone, as for a block that never passed context hydration.
   const provider = await materializeProviderContext({
     context: { messages: convertToLlm([message]) },
     workspaceDir: stateDir,

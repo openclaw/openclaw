@@ -10,7 +10,6 @@ import type { NodeExecutionContext } from "./node-execution-context.js";
 
 export const WORKER_TOOL_CONFIG = { plugins: { enabled: false } } satisfies OpenClawConfig;
 
-/** Gateway definition preparation and placement execution use the same constructors. */
 export function createWorkerPlacementTools(params: {
   policy: WorkerToolSurface["policy"];
   cwd: string;
@@ -26,7 +25,6 @@ export function createWorkerPlacementTools(params: {
   skillsSnapshot?: SkillSnapshot;
   createApprovalTransport?: ExecToolDefaults["createApprovalTransport"];
 }) {
-  // Workers have no node/sandbox execution transport; host approval grants are not portable.
   const execUnavailable =
     params.execAuthority === undefined ||
     params.execAuthority.host === "sandbox" ||
@@ -55,7 +53,6 @@ export function createWorkerPlacementTools(params: {
     shellTools: execUnavailable ? "patch-only" : "full",
     execDefaults: {
       ...params.policy.execDefaults,
-      // Only the node can authorize an executable directory on its own filesystem.
       pathPrepend: params.policy.execDefaults?.pathPrepend?.filter((dir) =>
         params.nodeExecution?.pathPrepend?.includes(dir),
       ),
@@ -78,14 +75,11 @@ export function createWorkerPlacementTools(params: {
       autoReviewer: () => {
         throw new Error("Worker automatic review requires the Gateway approval transport");
       },
-      // Definition preparation has no connection; it must never fall back to local RPC.
       nonInteractiveApproval: !params.createApprovalTransport,
       approvalFollowupText:
         "Worker exec approval is unavailable. Reconnect to an updated Gateway and retry.",
       config: WORKER_TOOL_CONFIG,
-      // The Gateway secret store is not delegated to the worker's scratch state.
       preparedStoreEnvironment: {},
-      // Synthetic worker keys have no lineage in the Gateway's session database.
       preparedSubagentExecution: false,
       ...(params.github ? { preparedRunEnvironment: params.github } : {}),
       commandHighlighting: false,

@@ -62,7 +62,6 @@ function parseMarkdownSessionUrl(
   const mount = basePath ?? resolveControlUiPaths(globalThis.location.pathname)[0];
   const released = releasedSessionQuery(url, mount);
   if (released) {
-    // Unqualified keys belong to startup, which can resolve their agent.
     const pathname = released.path("", mainKey);
     if (!pathname) {
       return null;
@@ -86,7 +85,6 @@ export function parseLocalMarkdownSessionUrl(
 }
 
 export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
-  // Capture cleaned hrefs before file decoration can claim session-shaped paths.
   markdownParser.core.ruler.before("file-links", "session-links", (state) => {
     if (state.env?.sessionLinks !== true) {
       return;
@@ -98,7 +96,6 @@ export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
         return false;
       }
       if (path) {
-        // The context-aware titler also recognizes the Gateway's configured public origin.
         token.attrSet("data-session-href", raw);
         if (path.url.origin !== globalThis.location.origin) {
           return false;
@@ -208,7 +205,6 @@ export function markdownSessionLinkFromEvent(
   if (sessionKey && !anchor.dataset.sessionHref) {
     return parseSessionLinkKey(sessionKey);
   }
-  // Routing must not wait for the lazy hovercard provider to upgrade.
   const context = anchor.closest<HTMLElement & { context?: ApplicationContext | null }>(
     "openclaw-session-progress-hovercard-provider",
   )?.context;

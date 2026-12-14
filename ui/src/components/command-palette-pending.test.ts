@@ -106,7 +106,6 @@ describe("CommandPalette pending searches", () => {
       expectPalettePromptMode(palette);
       expect(input.value).toBe(prompt);
 
-      // An automatic Compose holds until the draft is emptied.
       setInputValue(input, "zzfixtureunique");
       await palette.updateComplete;
       expectPalettePromptMode(palette);
@@ -114,7 +113,6 @@ describe("CommandPalette pending searches", () => {
       setInputValue(input, "zzfixtureunique");
       await palette.updateComplete;
       expect(query('[inert][aria-hidden="true"]')).toBeNull();
-      // Emptying the draft settled the navigation list; no stale row may return.
       expect(palette.querySelector('[role="listbox"]')?.textContent).not.toContain("stale");
       expect(query(".cmd-palette__source-error")).toBeNull();
       expect(list).toHaveBeenCalledTimes(dispatched ? 1 : 0);

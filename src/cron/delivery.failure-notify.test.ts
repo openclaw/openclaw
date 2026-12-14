@@ -1,4 +1,3 @@
-// Strict cron announcement transport tests cover scheduler-authorized alert delivery.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as deliveryQueue from "../infra/delivery-queue-sqlite.js";
 import type { InternalDeliverOutboundPayloadsParams as DeliverOutboundPayloadsParams } from "../infra/outbound/deliver-contracts.js";

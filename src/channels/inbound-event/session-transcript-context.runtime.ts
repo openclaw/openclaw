@@ -168,7 +168,6 @@ export async function mergeSessionTranscriptContext(params: {
     sessionKey: params.sessionKey,
     storePath: params.storePath,
     limit,
-    // A session-generated window must retain delivered close-outs alongside
     ...(windows.length === 0 && options?.chatWindow === true
       ? {
           includeCronDirectDeliveryContext: true,

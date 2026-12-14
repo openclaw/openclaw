@@ -113,7 +113,7 @@ it.each(["persistent", "incognito"] as const)(
           .spyOn(metadataRuntime, "withSessionMetadataWorker")
           .mockImplementationOnce(async (...args) => {
             const reply = await withWorker(...args);
-            manager.resetLeaf(); // Change local navigation between commit and adoption.
+            manager.resetLeaf();
             return reply;
           });
         const failure = await manager

@@ -126,7 +126,6 @@ export function readSessionActorMemoryRawDelta(
   };
 }
 
-/** History readers borrow rows and materialize only the selected response. */
 export function readSessionActorMemoryProjection(
   window: SessionActorMemoryWindow,
   scope: SessionActorMemoryHistoryScope,
@@ -469,7 +468,6 @@ export function readSessionActorMemoryProjection(
         Math.max(1024, Math.floor(limit)),
         (index, remainingBytes) => {
           const candidate = rows[index]!;
-          // Projection tests the raw row, not its larger response envelope.
           return candidate.serializedBytes > standInAboveBytes ||
             options.maxBytes === undefined ||
             candidate.serializedBytes > remainingBytes

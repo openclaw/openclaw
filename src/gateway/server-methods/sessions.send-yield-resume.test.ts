@@ -1,4 +1,3 @@
-// Preserve native worker fixture mocks before production consumers load the registry.
 // oxfmt-ignore
 import {
   runSubagentStateWorkerOperation,
@@ -265,7 +264,6 @@ it("continues a yielded child and wakes its original parent once per result of t
   };
   await complete(siblingRunId, siblingSessionKey, "Sibling result is ready.");
   expectCompletedRun(siblingRunId, "Sibling result is ready.");
-  // The finished sibling wakes the parent while the paused child keeps its cohort wake.
   expect(dispatch).toHaveBeenCalledTimes(1);
   expect(dispatch.mock.calls[0]?.[1]?.message).toContain("Sibling result is ready.");
   expect(subagentRuns.get(siblingRunId)?.requesterSettleWake).toBeUndefined();

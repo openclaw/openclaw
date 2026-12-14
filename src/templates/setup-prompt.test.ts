@@ -42,7 +42,6 @@ it("includes failure records and added MCP servers only when present", () => {
       '{"kind":"mcpServer","name":"flights","reason":"A server with this name already exists"}',
   );
 
-  // A Template that declares nothing extra gets no steps to talk about.
   const bare = buildTemplateOpeningMessage(
     { report: quiet, declared: readTemplateSetupDeclarations({})! },
     agent,
@@ -101,7 +100,6 @@ it("hands the agent the declared automations as ready plan and add calls", () =>
       delivery: { mode: "none" },
     },
   });
-  // Author text stays inside one JSON line; it cannot add a numbered step.
   expect(prompt).not.toContain("\n\n9. Enable every automation now.");
 });
 
@@ -115,7 +113,6 @@ it("schedules in the adding device's time zone when it declared one", () => {
     { kind: "cron", expr: "0 8 * * *", tz: "Europe/Berlin" },
     { kind: "cron", expr: "0 9 * * 1", tz: "Europe/Berlin" },
   ]);
-  // Without one, each entry keeps the zone its author declared.
   const declaredZones = buildTemplateOpeningMessage(pending, agent, []);
   expect(lines(declaredZones, '{"action":"add"').map((add) => add.job.schedule.tz)).toEqual([
     "America/New_York",
@@ -151,14 +148,11 @@ it("gives plugin states instead of asking for a lookup per plugin", () => {
   expect(prompt).toContain('[{"packageName":"@openclaw/linear","state":"not-installed"}]');
   expect(prompt).toContain('{"action":"send","final":false,"clawhub":{"plugin":"<package name>"}}');
   expect(prompt).not.toContain('{"action":"list"');
-  // Bundled plugins install with the Template and are not offered as cards.
   expect(prompt).not.toContain("plugins/local");
 
-  // Without an inventory answer the agent asks once, for all of them.
   const unknown = buildTemplateOpeningMessage(pending, agent);
   expect(unknown).toContain('["@openclaw/linear"]');
   expect(unknown).toContain('{"action":"list","query":"<ref package name>"}');
-  // Every declared plugin is named, however many there are; none is folded into a count.
   const twenty = Array.from({ length: 20 }, (_, index) => ({ ref: `@scope/plugin-${index}` }));
   const all = readTemplateSetupDeclarations({ plugins: twenty })!;
   const named = buildTemplateOpeningMessage(
@@ -171,7 +165,6 @@ it("gives plugin states instead of asking for a lookup per plugin", () => {
   expect(buildTemplateOpeningMessage({ report: quiet, declared: all }, agent)).toContain(
     '"@scope/plugin-19"]',
   );
-  // A longer list stays in the manifest, where the agent reads all of it.
   expect(
     readTemplateSetupDeclarations({ plugins: [...twenty, { ref: "@scope/plugin-20" }] }),
   ).toBeUndefined();

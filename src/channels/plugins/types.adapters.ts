@@ -210,12 +210,7 @@ export type ChannelGatewayContext<ResolvedAccount = unknown> = {
   getStatus: () => ChannelAccountSnapshot;
   setStatus: (next: ChannelAccountSnapshot) => void;
   invalidateDirectoryCache?: () => void;
-  /**
-   * Host-provided channel helpers for dispatch, routing, sessions, text, media,
-   * command authorization, groups, and pairing. Present when Gateway startup
-   * has a runtime resolver; external plugins must handle its absence.
-   * @since Plugin SDK 2026.2.19
-   */
+  /** @since Plugin SDK 2026.2.19 */
   channelRuntime?: ChannelRuntimeSurface;
 };
 
@@ -365,6 +360,7 @@ export type ChannelCommandAdapter = {
   nativeCommandsAutoEnabled?: boolean;
   nativeSkillsAutoEnabled?: boolean;
   preferSenderE164ForCommands?: boolean;
+  resolveOwnerComparisonKey?: (identity: string) => string | undefined;
   resolveNativeCommandName?: (params: {
     commandKey: string;
     defaultName: string;
@@ -679,6 +675,9 @@ type ChannelSecurityDmRouteContext<ResolvedAccount> = ChannelSecurityContext<Res
 };
 
 export type ChannelSecurityAdapter<ResolvedAccount = unknown> = {
+  resolveOpenGroupAccess?: (
+    ctx: ChannelSecurityContext<ResolvedAccount>,
+  ) => { detail: string; remediation: string } | null;
   resolveDirectToolPolicy?: (
     ctx: ChannelDirectToolPolicyContext,
   ) => GroupToolPolicyConfig | undefined;

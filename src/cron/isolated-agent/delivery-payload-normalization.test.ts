@@ -24,8 +24,6 @@ import {
 } from "./delivery-payload-normalization.js";
 import { resolveCronPayloadOutcome } from "./helpers.js";
 
-// Keep the production TTS policy and provider adapter; only audio persistence
-// is replaced so this owner-boundary proof creates no media or channel sends.
 vi.mock("../../tts/tts.runtime.js", () => ({
   maybeApplyTtsToPayload: (params: Parameters<typeof maybeApplyTtsToPayloadCore>[0]) =>
     maybeApplyTtsToPayloadCore(params, async () => "/tmp/cron-speech-proof.ogg"),

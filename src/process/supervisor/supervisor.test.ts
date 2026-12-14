@@ -14,14 +14,10 @@ const { child, pty, readMemory } = vi.hoisted(() => ({
   pty: vi.fn(),
   readMemory: vi.fn<(path: string) => Buffer>(),
 }));
-vi.mock("../../../node-version.mjs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../node-version.mjs")>();
-  return {
-    ...actual,
-    parseNodeReleaseVersion: (version: string) =>
-      actual.parseNodeReleaseVersion(version === process.versions.node ? "24.22.1" : version),
-  };
-});
+vi.mock("../small-kernel-file.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../small-kernel-file.js")>()),
+  readSmallKernelFile: async (file: string) => readMemory(file),
+}));
 vi.mock("./adapters/child.js", () => ({
   createChildAdapter: async (
     ...args: Parameters<typeof import("./adapters/child.js").createChildAdapter>
@@ -31,17 +27,6 @@ vi.mock("./adapters/child.js", () => ({
   }),
 }));
 vi.mock("./adapters/pty.js", () => ({ createPtyAdapter: pty }));
-vi.mock("node:fs", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:fs")>()),
-  readFile: (
-    path: string,
-    optionsOrCallback: { buffer: Buffer } | ((error: null, content: Buffer) => void) | undefined,
-    callback?: (error: null, content: Buffer) => void,
-  ) => {
-    const done = typeof optionsOrCallback === "function" ? optionsOrCallback : callback!;
-    done(null, readMemory(path));
-  },
-}));
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
   readdir: async () => [],
@@ -109,7 +94,6 @@ afterEach(() => {
 
 describe("process supervisor", () => {
   it("keeps the cleanup error identity without retaining its expired caller", async () => {
-    // Neither Vite's formatter nor a spy's recorded CallSite arguments may retain the caller.
     const formatter = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
     Reflect.deleteProperty(Error, "prepareStackTrace");
     onTestFinished(() => {

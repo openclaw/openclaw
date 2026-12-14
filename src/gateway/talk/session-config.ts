@@ -182,8 +182,6 @@ export async function buildTalkRealtimeConfig(
     provider,
     providers: providerConfigs,
     model,
-    // talk.realtime.voice is not a schema key (strictObject rejects it);
-    // provider-level `voice` compat is owned by each provider's normalizer.
     voice:
       normalizeOptionalString(talkRealtime?.speakerVoice) ??
       normalizeOptionalString(talkRealtime?.speakerVoiceId),
@@ -210,7 +208,6 @@ export async function buildTalkTranscriptionConfig(
   const requestProvider = normalizeOptionalString(requestedProvider);
   const talkProvider = normalizeOptionalString(config.talk?.transcription?.provider);
   if (!requestProvider && talkProvider === "media-understanding") {
-    // An explicit media selection must not fall back to streaming when unavailable.
     return {
       provider: undefined,
       providers: {},
@@ -236,8 +233,6 @@ export async function buildTalkTranscriptionConfig(
     Object.keys(providerConfigs).length === 0
       ? await (fileTranscription ?? resolveTalkFileTranscriptionConfig(config, agentId))
       : undefined;
-  // A voice-note model nobody can run must not take Talk from a streaming
-  // provider that can; it keeps the path only to report what is missing.
   if (
     file &&
     !file.ready &&
@@ -253,11 +248,6 @@ export async function buildTalkTranscriptionConfig(
     providers: providerConfigs,
     model: voiceModelDefault?.model,
     file,
-    // The path chosen above, reported by talk.catalog so clients need not
-    // re-derive this precedence from config. `talk`: `talk.transcription.provider`
-    // named it. `streaming-auto`: nothing names a provider, so the runtime picks
-    // the first realtime provider with a key, whether or not the Voice Call
-    // config holds options for some of them.
     source: file
       ? ("media-understanding" as const)
       : !provider && voiceModelDefault
@@ -293,8 +283,6 @@ export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
         (provider) => provider !== undefined,
       )
     : listTalkTranscriptionProviders(params.config, Object.keys(params.providerConfigs));
-  // An explicit provider is authoritative; automatic selection is stable by
-  // provider order so the same config picks the same transcription backend.
   const orderedProviders = normalizedConfigured
     ? providers
     : providers.toSorted((a, b) => (a.autoSelectOrder ?? 1000) - (b.autoSelectOrder ?? 1000));
@@ -346,8 +334,6 @@ export function buildRealtimeInstructions(configuredInstructions?: string): stri
   if (!extra) {
     return DEFAULT_REALTIME_INSTRUCTIONS;
   }
-  // Keep the tool-use contract first, then append operator customization so
-  // provider sessions preserve the same control-tool behavior.
   return `${DEFAULT_REALTIME_INSTRUCTIONS}\n\nAdditional realtime instructions:\n${extra}`;
 }
 
@@ -366,8 +352,6 @@ export function buildRealtimeVoiceLaunchOptions(params: {
   requested: RealtimeVoiceLaunchOptionInput;
   defaults: RealtimeVoiceLaunchOptions;
 }): RealtimeVoiceLaunchOptions {
-  // Per-request browser controls override config defaults, but only when they
-  // are valid primitive values the realtime provider can consume.
   return {
     ...pickRealtimeVoiceLaunchOptions(params.defaults),
     ...pickRealtimeVoiceLaunchOptions(params.requested),
@@ -393,7 +377,6 @@ function pickRealtimeVoiceLaunchOptions(
   return options;
 }
 
-/** Select control from the effective model, never from the client's requested brain. */
 export function resolveTalkRealtimeControl(
   capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
   surface: "browser-session" | "gateway-relay",

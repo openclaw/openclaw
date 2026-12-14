@@ -1,4 +1,3 @@
-// Control UI tests prove locale chunk recovery through a real browser reconnect.
 import type { BrowserContext, Page, Route } from "playwright";
 import { expect, it } from "vitest";
 import {

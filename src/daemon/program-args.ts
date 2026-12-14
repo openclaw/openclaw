@@ -119,7 +119,6 @@ async function resolveCliEntrypointPathForService(
         `Cannot find built CLI launcher beside ${normalized}. Reinstall OpenClaw and retry.`,
       );
     }
-    // since symlinks like node_modules/openclaw -> .pnpm/openclaw@X.Y.Z/...
     if (
       isGatewayDistEntrypointPath(normalized) &&
       normalized !== resolvedPath &&

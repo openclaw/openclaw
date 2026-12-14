@@ -106,7 +106,6 @@ export function resolveAndroidBuildVersion(
     canonicalVersion = storePlan.version;
     versionCode = storePlan.versionCode;
   } else if (plan.schemaVersion === undefined) {
-    // Retained pre-cutover plans must still reproduce their original artifacts.
     canonicalVersion = normalizeAndroidVersion(plan.version);
     versionCode = normalizeAndroidVersionCode(plan.versionCode, canonicalVersion);
     if (plan.wearVersionCode !== versionCode + 50) {

@@ -163,7 +163,6 @@ it("keeps Allow Once executable during approval bookkeeping", async () => {
       databaseOptions,
     }),
   ).toMatchObject({ outcome: "consumed" });
-  // Terminal Web Push performs this lookup while the approved command reaches its final guard.
   expect(
     await store.getOperatorApprovalDetailed({ id: input.id, nowMs: 2002, databaseOptions }),
   ).toMatchObject({ outcome: "found", record: { decision: "allow-once" } });

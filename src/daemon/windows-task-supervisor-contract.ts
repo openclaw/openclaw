@@ -1,4 +1,3 @@
-/** Internal argument used by generated Windows Gateway service launchers. */
 export const WINDOWS_TASK_SUPERVISOR_FLAG = "--task-supervisor";
 
 export const WINDOWS_TASK_LAUNCHER_ENV = "OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER";

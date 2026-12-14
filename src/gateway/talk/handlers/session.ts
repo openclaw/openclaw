@@ -355,11 +355,9 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           autoRespondToAudio: !forceAgentConsultOnFinalTranscript,
         });
         if (launchError) {
-          // GPT-Live delegates natively; forced transcript consults are a GA-model mode.
           return respondInvalidRequest(respond, launchError);
         }
         const capabilities = resolution.capabilities;
-        // Shipped clients request agent-consult even for direct providers.
         const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
           capabilities,
           "gateway-relay",
@@ -447,7 +445,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           hasCurrentClientAuthority,
         }).then((runAuthority) => {
           try {
-            // The realtime model runs on the Gateway's provider credential under the caller's role.
             if (runAuthority.operatorAuthority?.modelPolicy) {
               admitOperatorTurnModel(
                 runAuthority.operatorAuthority,
@@ -536,8 +533,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         }
         const assertCurrent = () => {
           requester.assertCurrent();
-          // Retain the admitted session authority, not only its routing facts:
-          // provider callbacks can arrive after deletion, replacement, or revocation.
           sessionMutationAuthorization?.assertCurrent();
           if (target) {
             target.assertCurrent(context.getRuntimeConfig());
@@ -566,7 +561,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               requestedModel: normalizeOptionalString(params.model),
               defaultModel: transcriptionConfig.model,
             });
-        // The streaming transcription model runs on the Gateway's provider credential under the caller's role.
         if ("provider" in resolution) {
           const runAuthority = await retainTalkClientRunAuthority({
             client,
@@ -792,7 +786,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         respondInvalidRequest(respond, "talk.session.steer requires an agent-backed Talk session");
         return;
       }
-      // Managed rooms have no client admission route; creating a handoff grants no run authority.
       if (client?.connId) {
         getTalkHandoff(session.handoffId);
       }
@@ -833,7 +826,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         getTalkHandoff(session.handoffId);
         revokeTalkHandoff(session.handoffId);
       }
-      // Transcription owns its final drain and accepts discard until that drain ends.
       if (session.kind !== "transcription-relay") {
         forgetUnifiedTalkSession(params.sessionId);
       }

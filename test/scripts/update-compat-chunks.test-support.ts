@@ -10,7 +10,6 @@ export const previousReleaseInventory = readUpdateCompatibilityInventory(
   fileURLToPath(new URL("../../scripts/lib/update-compat-inventory.json", import.meta.url)),
 );
 
-/** A compiler-shaped candidate for the recorded release ABI, without loading a Gateway. */
 export function writeUpdateCompatibilityBuildFixture(rootDir: string): void {
   const distDir = path.join(rootDir, "dist");
   fs.mkdirSync(distDir, { recursive: true });

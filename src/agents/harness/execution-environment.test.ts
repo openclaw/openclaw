@@ -146,7 +146,6 @@ it.each([true, false])(
 it.each([
   ["an owner chat with unset modes", {}, true, true],
   ["a guest chat with unset modes", {}, false, false],
-  // A stored spawn receipt is not current owner authority.
   ["a subagent with only an owner spawn receipt", { spawnedBySenderIsOwner: true }, false, false],
   ["an explicit Full Access chat", { permissionMode: "full", sandboxMode: "off" }, false, true],
   ["an owner chat with explicit workspace mode", { permissionMode: "workspace" }, true, "refused"],
@@ -184,7 +183,6 @@ it.each([
       return;
     }
     await expect(preflight).resolves.toBe(expected);
-    // Admission (chat.send) classifies the stored chat with the same owner rule.
     const restriction = resolveAgentHarnessSessionExecutionRestriction({
       harness,
       cfg: config,

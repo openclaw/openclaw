@@ -70,7 +70,6 @@ it.each([
   }));
   const container = mountGallery({ data: routeData(rows), filters: { ...filters, view, group } });
 
-  // Inspect the first render, before browser geometry admits virtual tracks.
   const cards = container.querySelectorAll("[data-dashboard-session]");
   expect(cards).toHaveLength(12);
   expect(cards[11]?.getAttribute("data-dashboard-session")).toBe("agent:main:dashboard:volume-11");
@@ -161,7 +160,6 @@ it.each(["", "/openclaw"])("navigates dashboard links with base path %s", (baseP
   let intercepted = false;
   container.addEventListener("click", (event) => {
     intercepted = event.defaultPrevented;
-    // Observe the card's routing decision without navigating the jsdom document.
     event.preventDefault();
   });
   link.dispatchEvent(click());

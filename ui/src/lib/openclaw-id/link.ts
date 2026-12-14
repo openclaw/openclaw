@@ -1,6 +1,3 @@
-// "Make reachable" ceremony in the browser (owner-key spec section 4). The
-// kit secret S and owner root R exist only inside this module while the dialog
-// is open; the Gateway receives public keys and signed statements only.
 import {
   deriveRootSigner,
   displayFingerprint,
@@ -17,7 +14,6 @@ import {
   type StatementSigner,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 
-/** What the Gateway asks the owner root to sign (`openclawId.authority` prepare). */
 export type OpenClawIdLinkPreparation = {
   claw_id: string;
   hostname: string;
@@ -27,29 +23,23 @@ export type OpenClawIdLinkPreparation = {
   root_epoch: typeof ROOT_EPOCH;
 };
 
-/** A freshly generated recovery kit, shown once. */
 export type OpenClawIdKit = {
-  /** `OCK1-...` text the owner saves. */
   text: string;
-  /** fp(R) in 4x5 Crockford groups, printed on the kit and pinned by the Gateway. */
   rootFingerprint: string;
   rootPub: Ed25519PublicKey;
 };
 
-/** The signed result sent to `openclawId.authority` commit. */
 export type OpenClawIdLinkStatements = {
   rootPub: Ed25519PublicKey;
   ownerDevice: SignedStatement<"MembershipChange">;
   binding: SignedStatement<"ServerBinding">;
 };
 
-/** Holds S and R for one dialog; `discard` drops them. */
 export function createOpenClawIdCeremony() {
   let secret: Uint8Array | undefined;
   let root: StatementSigner | undefined;
   let creating: Promise<OpenClawIdKit> | undefined;
 
-  // Derives one kit from local S and R, then publishes both together.
   const generate = async (): Promise<OpenClawIdKit> => {
     const nextSecret = generateKitSecret();
     const nextRoot = await deriveRootSigner(nextSecret);
@@ -66,10 +56,6 @@ export function createOpenClawIdCeremony() {
   };
 
   return {
-    /**
-     * Generates S, derives R and returns the kit to show. Overlapping calls share one
-     * kit, so the kit shown is always the one whose R signs the link.
-     */
     async createKit(): Promise<OpenClawIdKit> {
       creating ??= generate().finally(() => {
         creating = undefined;
@@ -77,10 +63,6 @@ export function createOpenClawIdCeremony() {
       return await creating;
     },
 
-    /**
-     * Signs, with R, owner device D1's certificate (as MembershipChange
-     * add_owner_device, seq 1) and ServerBinding(seq 1).
-     */
     async sign(
       prep: OpenClawIdLinkPreparation,
       device: StatementSigner,
@@ -94,7 +76,6 @@ export function createOpenClawIdCeremony() {
         "OwnerDeviceCert",
         {
           device_pub: formatEd25519PublicKey(device.publicKey),
-          // This origin reaches the Gateway on loopback; it has no tunnel peer key.
           peer_keys: [],
           label: deviceLabel,
           scope: "owner",
@@ -126,7 +107,6 @@ export function createOpenClawIdCeremony() {
       return { rootPub: formatEd25519PublicKey(root.publicKey), ownerDevice, binding };
     },
 
-    /** Wipes S and drops R (the non-extractable key can only be dereferenced). */
     discard(): void {
       secret?.fill(0);
       secret = undefined;
@@ -135,10 +115,6 @@ export function createOpenClawIdCeremony() {
   };
 }
 
-/**
- * The OpenClaw ID page that hands the signed-in owner a one-time enrollment
- * code for this claw's loader domain (https://claws.<loaderDomain>/link).
- */
 export function linkCodePageUrl(loaderDomain: string): string {
   return `https://claws.${loaderDomain}/link`;
 }

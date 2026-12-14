@@ -17,7 +17,6 @@ const ESCAPED_MARKDOWN_RE = /\\[\\`*_{}[\]()#+\-.!|>~]/gu;
 const MARKDOWN_ENTITY_RE = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]+);/giu;
 const TOKEN_END = "\u{E002}";
 
-// Teams supports strikethrough on desktop and iOS, but not Android.
 const MSTEAMS_FORMAT_CAPABILITIES = FormatCapabilityProfile.define({
   mechanism: "markdown",
   constructs: {
@@ -40,7 +39,6 @@ const MSTEAMS_MARKERS = {
 } as const;
 
 function restoreTokens(text: string, prefix: string, values: readonly string[]): string {
-  // Empty value tables can still have matching markers after normalization.
   if (!text.includes(prefix)) {
     return text;
   }
@@ -176,7 +174,6 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
   const images: string[] = [];
   const mentions: string[] = [];
   const entities: string[] = [];
-  // A fresh UUID makes authored-placeholder collisions best-effort, without a second parse.
   const tokenPrefix = `\u{E000}msteamsformat-${randomUUID()}\u{E001}`;
   const entitiesProtected = markdown.replace(MARKDOWN_ENTITY_RE, (entity) => {
     const index = entities.push(entity) - 1;
@@ -206,7 +203,6 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     let cursor = 0;
     for (const table of tables) {
       const source = expectDefined(getMarkdownTableSource(table), "Markdown table source");
-      // Preserve raw indentation and CRLF trivia without hiding the enclosing quote markers.
       const lineStart =
         Math.max(
           tableInput.lastIndexOf("\n", source.start - 1),
@@ -303,8 +299,6 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
         quoteDepth > 0
           ? `${"> ".repeat(quoteDepth)}${rendered.replaceAll("\n", `\n${"> ".repeat(quoteDepth)}`)}`
           : rendered;
-      // In a list item the next item follows a code block directly, and a closing fence with
-      // text after it does not close the block.
       const followedByText =
         codeStyle === "code_block" &&
         span.end < parsed.text.length &&

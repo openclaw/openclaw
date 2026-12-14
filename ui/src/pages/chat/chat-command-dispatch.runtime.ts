@@ -30,8 +30,6 @@ function isChatCommandModelCacheOwnerCurrent(
   if (!isChatCommandConnectionCurrent(host, target)) {
     return false;
   }
-  // The selected-agent global session shares one UI cache key across agents.
-  // Keep delayed results out when that selection changes on the same Gateway.
   return (
     !isUiSelectedGlobalSessionKey(host, target.sessionKey) ||
     resolveUiSelectedGlobalAgentId(host) === target.agentId

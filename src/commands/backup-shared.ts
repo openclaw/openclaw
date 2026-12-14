@@ -60,11 +60,8 @@ import { buildCleanupPlan } from "./cleanup-utils.js";
 import { isDoctorMigrationBackupPath } from "./doctor-migration-backup-names.js";
 import { resolveLegacyConfigSnapshotForBackup } from "./doctor/shared/automatic-config-repair.js";
 
-// DEFLATE can legitimately encode zero-filled sparse ranges just over 1000:1.
-// Keep bounded headroom without disabling node-tar's decompression bomb guard.
 export const BACKUP_MAX_DECOMPRESSION_RATIO = 1100;
 
-/** Route only the ledger write; archive creation keeps its existing backup owner. */
 async function recordBackupRunOutcomeWithOwner(
   params: Omit<Parameters<typeof recordBackupRunOutcome>[0], "env">,
 ): Promise<void> {
@@ -82,7 +79,6 @@ async function recordBackupRunOutcomeWithOwner(
     params: { outcome },
     target: "backup outcome ledger",
     recoveryCommand: "openclaw gateway call backup.status",
-    // Config loading must not recreate a database removed while ownership was acquired.
     assertTargetCurrent: () => {
       if (!existsSync(databasePath)) {
         throw new Error("The state database disappeared; the backup outcome was not recorded.");
@@ -98,7 +94,6 @@ export async function recordBackupOutcomeBestEffort(
   params: Parameters<typeof recordBackupRunOutcomeWithOwner>[0],
 ): Promise<void> {
   try {
-    // A rejected private input must not be reopened for best-effort outcome writes.
     assertNotUpdateCapturePath(resolveOpenClawStateSqlitePath(), resolveStateDir());
     await recordBackupRunOutcomeWithOwner(params);
   } catch (error) {
@@ -170,7 +165,6 @@ const BACKUP_ASSET_PRIORITY = {
   "managed skill": 5,
 } satisfies Record<BackupAssetKind, number>;
 
-/** Format a filesystem-safe local timestamp with explicit UTC offset for backup names. */
 export function buildBackupArchiveRoot(nowMs = Date.now()): string {
   const offsetMinutes = -new Date(nowMs).getTimezoneOffset();
   const shifted = nowMs + offsetMinutes * 60_000;
@@ -193,7 +187,6 @@ export function buildBackupArchiveBasename(nowMs = Date.now()): string {
   return `${buildBackupArchiveRoot(nowMs)}.tar.gz`;
 }
 
-/** Resolve a backup plan from explicit paths, deduplicating assets already covered by parents. */
 async function resolveBackupPlanFromPaths(params: {
   stateDir: string;
   configPath: string;
@@ -241,11 +234,6 @@ async function resolveBackupPlanFromPaths(params: {
     workspaceDirs: await Promise.all(
       workspaceDirs.map((workspaceDir) => canonicalizePathForContainment(workspaceDir)),
     ),
-    // Walker sees lexical state-tree names. A workspace-root symlink's
-    // canonical target does not contain that entry; keep both so
-    // --no-include-workspace still excludes it before the symlink guard.
-    // Drop any alias that is the state root or contains it — otherwise
-    // ordinary state/config/credential files disappear from the archive.
     excludedWorkspaceDirs: (
       await Promise.all(
         excludedWorkspaceDirs.map(async (workspaceDir) =>
@@ -347,7 +335,6 @@ async function resolveBackupPlanFromPaths(params: {
     { kind: "credentials" as const, sourcePath: path.resolve(oauthDir) },
   ]) {
     if (isSymlinkPath(configuredPath.sourcePath)) {
-      // The target owns content; the lexical path owns the portable link.
       candidates.push({
         ...configuredPath,
         canonicalPath: configuredPath.sourcePath,
@@ -372,7 +359,6 @@ async function resolveBackupPlanFromPaths(params: {
   const skipped: SkippedBackupAsset[] = [];
   const seenCanonicalPaths = new Set<string>();
   for (const candidate of candidates.toSorted(compareCandidates)) {
-    // Check both the original selection and the already resolved target before deduplication.
     const privateSelection = isUpdateCapturePath(candidate.sourcePath, stateDir);
     const privateTarget =
       candidate.canonicalPath !== candidate.sourcePath &&
@@ -487,8 +473,6 @@ function compareCandidates(left: BackupAssetCandidate, right: BackupAssetCandida
   );
 }
 
-// Managed skill roots support operator-created directory links outside the root.
-// The archive guard requires each such target to be a declared asset.
 function resolveManagedSkillSymlinkTargetCandidates(params: {
   stateDir: string;
   ownerRoots: readonly string[];
@@ -503,7 +487,6 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
     allowedSymlinkTargetRealPaths: [],
   });
   for (const candidate of discovered.candidates) {
-    // Preserve the operator's lexical selection before promoting its real target.
     if (isUpdateCapturePath(candidate.skillDir, params.stateDir)) {
       continue;
     }
@@ -526,8 +509,6 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
     ) {
       continue;
     }
-    // The archive preserves every lexical link component, so each external
-    // ancestor target needs its own asset before the accepted skill can restore.
     const components = [managedSkillsDir];
     for (const segment of relativeSkillDir.split(path.sep).filter(Boolean)) {
       components.push(path.join(components.at(-1) ?? managedSkillsDir, segment));
@@ -537,8 +518,6 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
         continue;
       }
       const targetPath = tryRealpath(component);
-      // A broader target must not swallow another owner root during dedupe.
-      // An inner target is already covered and needs no separate asset.
       if (
         !targetPath ||
         params.ownerRoots.some(
@@ -553,8 +532,6 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
   return [...targets];
 }
 
-/** Resolve symlinks in the existing prefix while retaining a not-yet-created suffix. */
-/** Backup roots and sources compare in the shared containment owner's spelling. */
 export const canonicalizePathForContainment = canonicalizeContainmentRoot;
 
 export async function resolveBackupAgentRoot(
@@ -577,9 +554,7 @@ export async function resolveBackupAgentRoots(config: OpenClawConfig): Promise<B
   );
 }
 
-// Only Doctor's exact sibling names: update cleanup still owns their retention.
 async function listDoctorMigrationBackups(databasePaths: readonly string[]): Promise<string[]> {
-  // Doctor names originals beside physical databases; retained locators can be file aliases.
   const physicalPaths = await Promise.all(databasePaths.map(realpathOrResolve));
   const listed = await Promise.all(
     [...new Set([...databasePaths, ...physicalPaths])].map(async (configuredPath) => {
@@ -618,7 +593,6 @@ export async function resolveBackupPlanFromDisk(
     };
   }
   assertNotUpdateCapturePath(resolveOpenClawStateSqlitePath(), resolveStateDir());
-  // Admit the engine choice without opening state before its stable discovery snapshot.
   const configSnapshot = await createConfigIO({
     observe: false,
     pluginValidation: "core-only",
@@ -658,7 +632,6 @@ async function resolveBackupPlanFromState(params: {
     });
   }
 
-  // Backup discovery must not initialize or migrate the state DB before snapshot validation.
   const postgresState = getDatabaseEngineInput("state") !== undefined;
   const configOptions = {
     observe: false,
@@ -694,8 +667,6 @@ async function resolveBackupPlanFromState(params: {
         ).preparePostgresBackupDiscovery(discoveryInput)
       ).pluginInventory
     : resolveActivatedPluginBackupInventory(discoveryInput);
-  // Effective agent workspaces omit managed chat worktrees and can omit their shared base.
-  // Keep these exclusions here so full backups and destructive cleanup retain their selection.
   if (!includeWorkspace && discoverySnapshot.valid) {
     discoveredWorkspaceDirs.push(...(await readExistingWorktreePaths(process.env)));
     const sharedWorkspaceBase = discoverySnapshot.config.agents?.defaults?.workspace?.trim();
@@ -703,8 +674,6 @@ async function resolveBackupPlanFromState(params: {
       discoveredWorkspaceDirs.push(resolveUserPath(sharedWorkspaceBase));
     }
   }
-  // The registry owns exact template generations, including previous/custom roots.
-  // Never infer exclusions from .templates names or the whole checkout directory.
   const templates = params.excludeWorktreeTemplates
     ? await executeExistingOpenClawStateRead(
         { env: process.env },

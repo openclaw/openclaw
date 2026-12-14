@@ -74,14 +74,10 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
   assertDeadline?.();
   const sourceEnv = params.env ?? process.env;
   const env = { ...sourceEnv, ...(params.runId ? { [UPDATE_RUN_ID_ENV]: params.runId } : {}) };
-  // Ordinary activation remains with the parent. Stale-instance recovery below
-  // retains custody through offline repair and verified restoration.
   const repairMode = resolveDoctorRepairMode(params.options, env);
   const updateRepair = isDoctorUpdateRepairMode(repairMode);
   const waitForMaintenance = updateRepair || params.waitForMaintenance === true;
   const parentActivation = updateRepair ? resolveUpdateParentGatewayActivation(env) : undefined;
-  // Repair discovery can execute plugins and open writable state. Establish
-  // ownership for every admitted repair before running those inspections.
   let stopped: PreManagedServiceStop | undefined;
   let serviceVerdict: PreManagedServiceStop["serviceUpdateVerdict"];
   let stopDeadline: number | undefined;
@@ -100,7 +96,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
   };
   const failureFacts: UpdateFailureFact[] = [];
   let repairStoresMayBeOpen = false;
-  // Service safety outlives database handles released for an update child.
   let retainStoppedInstallation = false;
   let inspectingActivation = false;
   let staleReplacement: DoctorStaleGateway | undefined;
@@ -128,7 +123,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
       return await withCommandProcessScope(operation);
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
-        // Later caller cleanup cannot resume autostart after an uncertain native effect.
         cleanupFailure ??= { error };
       }
       throw error;
@@ -148,7 +142,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
       throw failure;
     }
   };
-  // A settled state cleanup failure is reported only after Doctor restores what it stopped.
   const releaseAndRestoreAutoStart = (assertCustody?: () => void) =>
     settle(async () => {
       const settledFailure = await state.release();
@@ -186,8 +179,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         before,
         serviceEnv: before.serviceEnv,
         root,
-        // Custody consent restores our own stop; it does not authorize starting
-        // a service the operator had already stopped. Explicit repair retains recovery.
         leaveStopped:
           resolveDoctorMode(cfg) === "remote" ||
           (params.interactiveRepair &&
@@ -331,7 +322,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
   const admitRepair = async () => {
     inspectingActivation = false;
     await assertLegacyGatewayStoppedForMaintenance(state.env);
-    // Retain one process owner across every migration and its resource drainage.
     await admitDoctorAgentLeases({
       state,
       wait: waitForMaintenance,
@@ -346,7 +336,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
       signal: exit.signal,
       log: params.runtime.log,
     });
-    // Lease admission can wait longer than the parent Doctor phase allows.
     assertDeadline?.();
     repairStoresMayBeOpen = true;
   };
@@ -358,10 +347,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
       throw error;
     }
     try {
-      // Discovery has not run yet; restore a service parked before admission failed.
       if (stopped?.stopped) {
-        // A native stop can fail after bootout too. Use the same remaining stop
-        // budget before restoration, even when admission was never reached.
         try {
           await acquireStoppedMaintenanceResources();
         } catch (ownershipError) {
@@ -407,7 +393,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
       legacyLock && updateRepair
         ? `The update didn't finish. Keep the Gateway stopped and retry the same update. When it succeeds, start the Gateway with ${formatCliCommand("openclaw gateway", env)}.\n`
         : "";
-    // Released Git drivers consume the original refusal prefix and recovery tail.
     const refusal =
       error instanceof DoctorMaintenanceRefusalError
         ? error
@@ -422,7 +407,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
             },
           );
     if (newerSchema && process.platform === "darwin") {
-      // Lazy: launchd readers load only for this macOS refusal.
       const { describeCompatibleGatewayCli } = await import("./doctor-maintenance-gateway-cli.js");
       const gatewayCli = await describeCompatibleGatewayCli(env, process.argv).catch(
         () => undefined,
@@ -441,7 +425,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
     }
     throw refusal;
   };
-  // Admission can stop the service before returning a maintenance handle.
   const exit = holdDoctorMaintenanceExit((message) => {
     warnings.push(message);
     params.runtime.error(message);
@@ -502,11 +485,8 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
           );
         }
         if (serviceVerdict?.kind === "unavailable") {
-          // State admission may refuse a live owner before a maintenance handle exists.
           warn(serviceVerdict.message);
         }
-        // An offline service is not proof that no update owns it: the package updater
-        // replaces the live tree after its stop, outside the service operation lock.
         const observationSignal = resolveCommandProcessSignal(exit.signal) ?? exit.signal;
         const readDuringStartup = async <T>(read: () => T | Promise<T>): Promise<T> => {
           if (!repairMode.updateInProgress) {
@@ -534,7 +514,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                 resolveDoctorUpdateAdmission(env, undefined, params.legacyPostCore),
               );
         if (admitted) {
-          // Storage guards can run inside a transaction; receipts belong to service admission.
           assertUpdateAdmissionReadCurrent = () => assertAuthority(admitted.assertCurrent);
           const checkAndRecord = () => assertAuthority(admitted.recordContinuation);
           assertUpdateAdmissionCurrent = () =>
@@ -567,8 +546,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
             if (state.owner || hasCommandProcessCleanupError(error)) {
               return { error };
             }
-            // A running managed Gateway legitimately owns this state until its
-            // service is stopped. Any other holder is knowable before that mutation.
             const servingOwner = await readDoctorGatewayOwnerLease(state.env, observationSignal);
             const legacyGatewayLock = servingOwner
               ? undefined
@@ -610,7 +587,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
           if (inspection.serviceEnv) {
             assertDoctorServiceSelection(env, inspection.serviceEnv);
           }
-          // Even an owning continuation leaves native activation with its parent.
           if (parentActivation === undefined || staleReplacement) {
             inspection.serviceUpdateVerdict.refreshDefinition =
               inspection.serviceUpdateVerdict.requiresInstallRootRefresh === true;
@@ -643,11 +619,9 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                           onStopped: (before) => {
                             stopped = before;
                             assertServiceCurrent = assertStopCustody;
-                            // Reported when the native stop completes; preparation kept serving.
                             stoppedAtMs ??= Date.now();
                           },
                         });
-                      // The drain's auth probe borrows state custody acquired before stopping.
                       stopped = await (state.resources
                         ? state.resources.run(stopService)
                         : stopService());
@@ -682,7 +656,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                     if (stopped?.stopped) {
                       stoppedAtMs ??= Date.now();
                       params.runtime.log("Stopped the managed Gateway for Doctor repair.");
-                      // Forced termination cannot run our restoration finalizer.
                       params.runtime.log(
                         `Doctor stopped it because its repairs write state that the running Gateway also writes, and restores it after repairs settle. If forcibly terminated: ${formatDoctorRecoveryHint(stopped.serviceEnv ?? env)}`,
                       );
@@ -691,10 +664,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                     assertStopCustody();
                   });
                 } catch (error) {
-                  // Recovery handles can retain the stop assertion (Windows autostart).
                   assertServiceCurrent = assertStopCustody;
-                  // No repair ran. Reverse only our own stop under its retained
-                  // native grant; normal finish still requires update admission.
                   await failAdmission(error, assertStopCustody);
                 }
               },

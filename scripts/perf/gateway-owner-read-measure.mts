@@ -1,7 +1,3 @@
-// Isolated owner measurement; never point --state-dir at operator state.
-// node --import ./scripts/tsx.mjs scripts/perf/gateway-owner-read-measure.mts --state-dir <synthetic-state> [--subject <module>] [--samples 2]
-// Compare two baseline controls and five serial baseline/candidate pairs. The RPC flow
-// is measured separately: a fresh owner read must create zero private DB images.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";

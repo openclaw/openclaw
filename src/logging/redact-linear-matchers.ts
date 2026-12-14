@@ -379,13 +379,11 @@ function makeUserInfoMatcher(
 const URL_USERINFO_MATCHER = makeUserInfoMatcher(
   "url-userinfo (linear)",
   URL_USERINFO_SCHEMES,
-  // `[^\/\s@]+` stops at a slash, whitespace, or the terminating `@`.
   (char) => char === "/" || char === "@" || isJsWhitespaceChar(char),
 );
 const CONNECTION_STRING_MATCHER = makeUserInfoMatcher(
   "connection-string (linear)",
   CONNECTION_STRING_SCHEMES,
-  // `[^@\s]+` stops at whitespace or the terminating `@`; slashes stay inside the value.
   (char) => char === "@" || isJsWhitespaceChar(char),
 );
 

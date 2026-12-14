@@ -45,7 +45,6 @@ function registerIdentities(
   }
 }
 
-/** The write records canonical addresses once; later authority reads only these stored rows. */
 export function syncSessionActorMemoryConversations(
   state: SessionActorMemoryState,
   shared: SessionActorMemoryConversationOwner,
@@ -116,7 +115,6 @@ export function syncSessionActorMemoryConversations(
   }
   const now = entry.updatedAt;
   registerIdentities(shared, [identity], now);
-  // Incognito dashboard keys are individual contexts, never the shared-main DM root.
   const role = isInheritedGroupAddress(entry, identity) ? "related" : "primary";
   const previous = state.conversationLinks.get(identity.conversationRef);
   const inherited = previous ?? previousWindow?.conversationLinks.get(identity.conversationRef);
@@ -159,7 +157,6 @@ type ConversationReadContext = Pick<
   "conversations" | "entries" | "get"
 >;
 
-/** Match the durable catalogue's current-binding preference without parsing transcript payloads. */
 export function selectSessionActorMemoryConversations(
   context: ConversationReadContext,
   query: ConversationReadQuery,
@@ -199,7 +196,6 @@ export function selectSessionActorMemoryConversations(
         const associationIsCurrent = Boolean(
           entry && window.hot.entry?.sessionId === entry.sessionId,
         );
-        // Matches the durable reader: only chat sessions (recorded chat type) answer for an address.
         if (query.deliveryAddress && (!associationIsCurrent || !entry?.chatType)) {
           continue;
         }

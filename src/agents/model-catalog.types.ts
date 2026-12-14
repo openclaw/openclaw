@@ -35,6 +35,7 @@ export type ModelCatalogEntry = {
   configuredReasoning?: boolean;
   thinkingPolicyProvider?: string;
   thinkingLevelMap?: ThinkingLevelMap;
+  catalogReasoningEfforts?: boolean;
   input?: ModelInputType[];
   params?: Record<string, unknown>;
   compat?: ModelCompatConfig & Pick<OpenAIResponsesCompat, "supportedServiceTiers">;

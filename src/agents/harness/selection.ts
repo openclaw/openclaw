@@ -11,7 +11,11 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { registerTurnObject, runWithTurnObjectCensus } from "../../infra/turn-object-census.js";
+import {
+  bindTurnObjectScope,
+  registerTurnObject,
+  runWithTurnObjectCensus,
+} from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import {
@@ -109,7 +113,6 @@ export function selectAgentHarness(
   return selectAgentHarnessDecision(params).harness;
 }
 
-/** Selects one harness that can preserve every prepared route/auth retry candidate. */
 export function selectAgentHarnessForPreparedModelProviders(
   params: Omit<AgentHarnessSelectionParams, "modelProvider"> & {
     modelProviders: readonly AgentHarnessPreparedModelProvider[];
@@ -133,8 +136,6 @@ export function selectAgentHarnessForPreparedModelProviders(
   ) {
     return first?.harness ?? selectAgentHarness(selectionParams);
   }
-  // One embedded runtime owns the complete retry set. Auto selection and plugin-declared
-  // fallbacks may resolve individual prepared routes to different harnesses.
   return (
     decisions.find((decision) => decision.selectedHarnessId === "openclaw")?.harness ??
     createOpenClawAgentHarness()
@@ -151,7 +152,6 @@ function selectAgentHarnessDecision(
   };
 }
 
-/** Runs the selected harness's fail-closed settled-turn finalization operation. */
 export async function runAgentHarnessSettledTurnFinalization(
   params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   settledAttempt: EmbeddedRunAttemptResult,
@@ -185,7 +185,6 @@ export async function runAgentHarnessSettledTurnFinalization(
       {
         ...internalParams,
         operation: "settled-tool-finalization",
-        // This tool-free projection must not replace the conversation's cache or history baseline.
         promptCacheKey: `finalization:${sha256HexPrefixCore(params.runId, 32)}`,
         abortSignal: modelExecution
           ? params.abortSignal
@@ -241,8 +240,6 @@ export async function runAgentHarnessAttempt(
       model: params.modelId,
     });
   }
-  // A bound native connection owns the real route. Outer model config cannot
-  // redirect its transcript or credentials through a second support decision.
   const selection =
     nativeSessionRuntime?.auth === "native"
       ? {
@@ -275,6 +272,13 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
+  const censusHarness = selection.builtIn
+    ? "embedded"
+    : harness.id === "codex"
+      ? "codex"
+      : selection.ownerPluginId === "acpx"
+        ? "acp"
+        : undefined;
   if (
     !hasAgentHarnessThinkingLevel(params) &&
     !(
@@ -287,8 +291,6 @@ export async function runAgentHarnessAttempt(
       "Thinking omission requires the captured native V3 harness.",
     );
   }
-  // Capture this registration before any awaited preparation; IDs and dispatch methods
-  // do not establish that an external sink understands separate question permission.
   const queueInputAdapter = selection.builtIn
     ? "human-and-question-permission"
     : resolveAgentHarnessQueueInputAdapter(harness);
@@ -334,8 +336,6 @@ export async function runAgentHarnessAttempt(
         async (attempt) => {
           registerTurnObject("attempt_context", attempt);
           if (harness.executionEnvironment === "host-only") {
-            // Prepared turns can outlive agent consent; the live config owner
-            // must still authorize native work after all asynchronous setup.
             const currentConsent = await assertAgentHarnessExecutionEnvironment(harness, {
               ...params,
               config: readRuntimeConfig(),
@@ -420,12 +420,10 @@ export async function runAgentHarnessAttempt(
       throw new Error("agent harness requires active admitted run authority");
     }
     assertCurrent();
-    // Agent callbacks can write workspace files even when the turn never runs a tool.
     await awaitBaseline?.();
     internalParams.abortSignal?.throwIfAborted();
     assertCurrent();
     if (recorder) {
-      // Promote approved input before the host binds annotation to its exact stored row.
       await recorder.persistApproved({ cwd: internalParams.cwd ?? internalParams.workspaceDir });
       assertCurrent();
     }
@@ -447,11 +445,9 @@ export async function runAgentHarnessAttempt(
   let result: EmbeddedRunAttemptResult;
   let assembly: ContextEngineAssemblySnapshot | undefined;
   try {
-    const run = () =>
+    const run = (execute: typeof runPreparedAttempt) =>
       runAgentHarnessOperation(harness, params, () =>
         runWithAgentRingZeroTools(ringZeroTools, async () => {
-          // Resolve plugin policy after entering the host scope. Ring-zero tools are
-          // trusted setup authority and must survive ordinary deny-all policy.
           const hostOpenClawAuthority =
             isHostScopedAgentToolActive("openclaw") &&
             isSystemAgentOnlyAllowlist(pluginAttempt.params.toolsAllow);
@@ -468,7 +464,6 @@ export async function runAgentHarnessAttempt(
                 nativePermissionsConsented,
                 pluginAttempt.setInputAttachmentReadAllowed,
                 attemptParams.runtimePluginToolGrant !== undefined,
-                // Pending native supervision has no model identity to prepare against yet.
                 nativeSessionRuntime?.auth === "native"
                   ? (nativeSessionRuntime.modelRef ?? null)
                   : undefined,
@@ -489,7 +484,6 @@ export async function runAgentHarnessAttempt(
             preparedToolPolicies &&
               (() => describeAgentHarnessToolPolicyBlock(preparedToolPolicies, harness)),
           );
-          // Load the calculator only after admission and final host policy preparation.
           return import("./tool-authority.runtime.js").then(
             ({ withPreparedEmbeddedRunToolAuthority }) => {
               const toolAuthorityParams = {
@@ -526,21 +520,22 @@ export async function runAgentHarnessAttempt(
                         ? { ...input, toolsAllow: [] }
                         : input;
                     },
-                (prepared) => pluginAttempt.runWithHostScope(() => runPreparedAttempt(prepared)),
+                (prepared) => pluginAttempt.runWithHostScope(() => execute(prepared)),
               );
             },
           );
         }),
       );
     ({ result, assembly } = await runWithTurnObjectCensus(
-      harness.id === "codex" ? "codex" : selection.builtIn ? "embedded" : undefined,
+      censusHarness,
       resolveRunCensusTrigger(internalParams),
       undefined,
       () => {
         if (harness.id === "codex") {
           registerTurnObject("host_capability_snapshot", pluginAttempt.params.hostCapabilities);
         }
-        return runWithContextEngineAssemblyAttempt(run);
+        const execute = bindTurnObjectScope(runPreparedAttempt);
+        return runWithContextEngineAssemblyAttempt(() => run(execute));
       },
       ({ result: attemptResult }) => {
         const terminal = projectAgentRunAttemptTerminal(attemptResult.terminal);
@@ -555,7 +550,7 @@ export async function runAgentHarnessAttempt(
           ? "error"
           : "ok";
       },
-      internalParams.abortSignal,
+      { signal: internalParams.abortSignal },
     ));
   } finally {
     pluginAttempt.closeHostCapabilities();
@@ -615,7 +610,6 @@ async function runAgentHarnessOperation<T>(
   execute: () => Promise<T>,
 ): Promise<T> {
   const builtIn = isBuiltInOpenClawAgentHarness(harness);
-  // Embedded prompt assembly refreshes this at consumption; plugin host capabilities need it here.
   if (!builtIn) {
     await prepareActiveNodeContext(readRunOperatorAuthority(params)?.profileId);
   }
@@ -644,8 +638,6 @@ function withoutPluginHarnessPrivateState(
     __openclawSourceReplyDeliveryRuntime?: unknown;
   },
 ) {
-  // Keep host admission and preparation state behind one projection for every handoff.
-  // The released replyOperation reference delegates to the same controller owner.
   const {
     admittedRunContext: _admittedRunContext,
     thinkingExplicit: _thinkingExplicit,
@@ -712,8 +704,6 @@ async function withoutInternalHarnessAuthority(
 }> {
   if (builtIn) {
     return {
-      // The caller hands us its fresh rest object; extend it without copying again.
-      // Only plugin handoffs need the private-state projection below.
       params: Object.assign(params, {
         operationalRunInstance: params.admittedRunContext.operationalRunInstance,
       }) as import("./types.js").AgentHarnessAttemptParamsV2,

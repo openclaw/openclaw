@@ -84,7 +84,6 @@ function waitForPresence(socket: WebSocket, matches: (entry: SystemPresence) => 
   );
 }
 
-// withGatewayServer closes admitted and pending sockets in its shutdown owner.
 test("publishes an HTTP node replacing an undelivered WebSocket presence row", async () => {
   await withGatewayServer(async ({ port }) => {
     const reader = await openBrowser(port, "http-presence-reader");
@@ -183,7 +182,6 @@ test.each(["accepted", "denied"] as const)(
       ) {
         Reflect.apply(originalSend, this, args);
         if (typeof args[0] === "string" && JSON.parse(args[0]).method === "connect") {
-          // Append at the actual connect write, after the helper has prepared device auth.
           expect(frames.some((frame) => frame.payload?.type === "hello-ok")).toBe(false);
           for (const request of requests) {
             Reflect.apply(originalSend, this, [JSON.stringify(request)]);

@@ -7,7 +7,6 @@ import {
 } from "./session-config.js";
 
 const mocks = vi.hoisted(() => {
-  // "saved-only" is ready only once named, like a provider whose one key is a saved key.
   const provider = (
     id: string,
     autoSelectOrder: number,

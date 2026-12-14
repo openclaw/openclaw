@@ -14,7 +14,6 @@ import type {
 } from "./session-transcript-worker.types.js";
 import { SessionWorkStartChangedError } from "./work-start-error.js";
 
-/** Pair one active entry with the exact hydrated view without traversing transcript history. */
 export function readSessionTranscriptCurrentTurnEntry(
   scope: SessionTranscriptRuntimeTarget,
   options: SessionTranscriptCurrentTurnEntryRequest & {

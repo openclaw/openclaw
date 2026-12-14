@@ -243,7 +243,6 @@ export async function inspectInstalledTaskAuthority(params: {
         await saved.restore();
         await recordProgress("authority:definition-restored");
         assert.deepEqual(await fs.readFile(task.configPath), originalConfig);
-        // The snapshot checks config, launcher, and all generated scripts against filesBefore.
         await snapshot("restored");
       },
       "Native autostart authority fixture failed",

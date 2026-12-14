@@ -33,7 +33,6 @@ export function restoreQueuedDeliveryCustody(
   params: InternalDeliverOutboundPayloadsParams,
   entry: QueuedDelivery,
 ): InternalDeliverOutboundPayloadsParams {
-  // A regenerated caller owns current runtime authority, never the durable
   const {
     id: _id,
     enqueuedAt: _enqueuedAt,
@@ -100,7 +99,6 @@ export async function stageAndEnqueueOutboundDelivery(
       params.deliveryQueueStateContext,
     );
     if (existing) {
-      // Durable custody owns its already-staged media. A regenerated TTS or
       return { id: existing.id, created: false };
     }
   }

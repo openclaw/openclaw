@@ -16,6 +16,7 @@ import { claimAgentRunContext } from "../infra/agent-run-registry.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readReplyOperationAcceptedUserReply } from "./reply-operation-accepted-reply.js";
+import { hasUnansweredSteeredUserInput } from "./reply-operation-steered-input.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import type { ReplyBackendHandle } from "./session-controller.contracts.js";
 import { captureReplyExecutionSelection } from "./session-controller.execution-selection.js";
@@ -208,8 +209,6 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
           kind: "continuation",
           caller,
           config: cfg,
-          selectedRoute: { provider: incoming.run.provider, model: incoming.run.model },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
           executionSelection: captureReplyExecutionSelection({
             run: incoming.run,
             sessionEntry: entry,
@@ -253,6 +252,9 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
         expect(readReplyOperationAcceptedUserReply(operation)).toBe(
           outcome === "accepted" ? "required" : undefined,
         );
+        expect(hasUnansweredSteeredUserInput(operation)).toBe(outcome === "accepted");
+        operation.markSourceReplyDelivered();
+        expect(hasUnansweredSteeredUserInput(operation)).toBe(false);
         expect(operation.toolAuthorityFingerprint).toBe(fingerprint);
         expect(cancel).not.toHaveBeenCalled();
         expect(getSessionControllerOperation("agent:main:subagent:child")).toBeUndefined();

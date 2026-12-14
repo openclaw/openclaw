@@ -47,7 +47,6 @@ export {
   type OperatorScope,
 };
 
-/** Default scopes granted to CLI/operator clients when no narrower local policy is known. */
 export const CLI_DEFAULT_OPERATOR_SCOPES: OperatorScope[] = [
   ADMIN_SCOPE,
   READ_SCOPE,
@@ -58,7 +57,6 @@ export const CLI_DEFAULT_OPERATOR_SCOPES: OperatorScope[] = [
   TALK_SECRETS_SCOPE,
 ];
 
-/** These handlers enforce the authenticated runtime's account and conversation boundary. */
 export function resolveAgentRuntimeCronScope(method: string): typeof CRON_SCOPE | undefined {
   switch (method) {
     case "cron.add":
@@ -78,7 +76,6 @@ export function resolveAgentRuntimeCronScope(method: string): typeof CRON_SCOPE 
 }
 
 function resolveScopedMethod(method: string): OperatorScope | undefined {
-  // Node/dynamic sentinels are not operator scopes.
   const explicitScope = resolveCoreOperatorGatewayMethodScope(method);
   if (explicitScope) {
     return explicitScope;
@@ -115,8 +112,6 @@ function resolveSessionActionRegisteredScopes(params: unknown): OperatorScope[] 
     return undefined;
   }
   const requiredScopes = registration.action.requiredScopes;
-  // Registered session actions default to write scope when they omit a custom
-  // requirement; this preserves the historical mutation boundary.
   return requiredScopes && requiredScopes.length > 0 ? [...requiredScopes] : [WRITE_SCOPE];
 }
 
@@ -130,10 +125,6 @@ function resolveSessionActionLeastPrivilegeScopes(params: unknown): OperatorScop
     const pluginId = normalizeOptionalString(record.pluginId);
     const actionId = normalizeOptionalString(record.actionId);
     if (pluginId && actionId) {
-      // A standalone CLI/tool caller may be talking to a gateway whose live
-      // plugin registry is not present in this local process. Avoid under-scoping
-      // valid dynamic actions when we cannot determine the exact requirement
-      // locally.
       return [...CLI_DEFAULT_OPERATOR_SCOPES];
     }
   }
@@ -144,8 +135,6 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
   method: string,
   params: unknown,
 ): OperatorScope[] {
-  // Dynamic methods derive authorization from params and live plugin registrations instead of
-  // a single static method scope.
   if (method === "plugins.sessionAction") {
     return resolveSessionActionLeastPrivilegeScopes(params);
   }
@@ -158,8 +147,6 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
   }
   if (method === "node.invoke") {
     const command = record?.command;
-    // Invalid persistent-profile mutations must reach the handler's precise fail-closed
-    // rejection instead of being disguised as an admin-scope failure.
     if (
       isBrowserProxyNodeInvokeCommand(command) &&
       isForbiddenBrowserProxyMutation(record?.params)
@@ -177,7 +164,6 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
   }
   if (method === "environments.list") {
     const runtimeId = record && "runtimeId" in record ? record.runtimeId : undefined;
-    // Match the handler: every nonempty runtime ID needs command eligibility access.
     return typeof runtimeId === "string" && runtimeId ? [WRITE_SCOPE] : [READ_SCOPE];
   }
   if (method === "channels.pairing.approve") {
@@ -222,11 +208,9 @@ export function resolveLeastPrivilegeOperatorScopesForMethod(
   if (requiredScope) {
     return [requiredScope];
   }
-  // Default-deny for unclassified methods.
   return [];
 }
 
-/** Projects requested scopes through the original grant and this call's exact scope policy. */
 export function projectOperatorScopesForMethod(params: {
   method: string;
   requestParams: unknown;
@@ -250,8 +234,6 @@ export function projectOperatorScopesForMethod(params: {
     ) {
       return [requestedScope];
     }
-    // Only the method's required scope may use its narrow alternative. Unrelated
-    // requested permissions and params-sensitive admin calls cannot borrow it.
     if (!isOperatorScope(requestedScope) || !requiredScopes.includes(requestedScope)) {
       return [];
     }
@@ -265,11 +247,6 @@ export function projectOperatorScopesForMethod(params: {
   });
 }
 
-/**
- * Narrows a least-privilege request to a stored grant only when the method's
- * session-scoped alternative authorizes it. Any other gap keeps the request,
- * so the Gateway's scope-upgrade flow still applies.
- */
 export function fitOperatorScopesToGrant(params: {
   method: string;
   requestParams: unknown;
@@ -312,8 +289,6 @@ export function authorizeOperatorScopesForMethod(
         const pluginId = normalizeOptionalString(record.pluginId);
         const actionId = normalizeOptionalString(record.actionId);
         if (!pluginId || !actionId) {
-          // Malformed dynamic params cannot be matched to a plugin action. Any valid operator scope
-          // may proceed so the handler can return the precise validation error.
           return scopes.some((scope) => isOperatorScope(scope))
             ? { allowed: true }
             : { allowed: false, missingScope: WRITE_SCOPE };
@@ -360,7 +335,6 @@ export function authorizeOperatorScopesForRequiredScope(
       ((requiredScope === WRITE_SCOPE ||
         requiredScope === TALK_SCOPE ||
         (requiredScope === QUESTIONS_SCOPE && method?.startsWith("question.")) ||
-        // The handler binds a non-admin restore to the caller's own session worktree.
         (requiredScope === ADMIN_SCOPE && method === "worktrees.restore")) &&
         sessionScope === "operator.sessions.write")) &&
     operatorScopeSatisfied(sessionScope, scopes)
@@ -370,7 +344,6 @@ export function authorizeOperatorScopesForRequiredScope(
   return { allowed: false, missingScope: requiredScope };
 }
 
-/** Pending target-bound requirement, never an operator scope or an implicit creation grant. */
 export function requiresSessionParticipation(
   method: string,
   scopes: readonly string[],

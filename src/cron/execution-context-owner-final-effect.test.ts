@@ -72,14 +72,7 @@ afterEach(() => {
   releaseProfiles = undefined;
 });
 
-/**
- * Runs `nodes approve` on an admitted scheduled run's embedded tools against the
- * real in-process Gateway dispatch and pairing handlers. `revokeDuringList`
- * removes the requester's owner status inside `node.pair.list`, the await the
- * tool makes before `node.pair.approve`.
- */
 async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuringList: boolean) {
-  // A node device paired at the device layer asks for its node surface.
   const nodeId = `node-${runtime}-${revokeDuringList ? "revoked" : "owner"}`;
   const device = await requestDevicePairing({
     deviceId: nodeId,
@@ -118,7 +111,6 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
       },
     ],
   ]);
-  // No node is connected; approval only publishes to Gateway clients.
   Object.assign(context, { nodeRegistry: { get: () => undefined }, broadcast: () => {} });
   const occurrence = await admitScheduledOccurrence({
     cfg: CFG,
@@ -133,7 +125,6 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
     sessionKey: RUN_KEY,
     jobId: stored.id,
     deliveryAttemptFence: null,
-    // The Gateway binds its request context to the admitted run, as cron does.
     resolveGatewayContext: () => context,
     scheduledExecution: await occurrence.mint({
       cfg: CFG,
@@ -180,7 +171,6 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
     if (!nodes) {
       throw new Error("the owner run was not offered nodes");
     }
-    // Both runners execute tools under the admitted run's Gateway caller.
     const caller = createAdmittedGatewayToolCallerIdentity({
       admittedRunContext: admitted,
       agentId: "main",

@@ -329,7 +329,6 @@ it("delivers batched WebSocket metrics without allocating diagnostic events and 
     setDiagnosticsEnabledForProcess(false);
     expect(recordGatewayWsEvent("chat", 1)).toBe(false);
     setDiagnosticsEnabledForProcess(true);
-    // Revocation between collection and flush removes the borrowed-data consumer.
     recordGatewayWsEvent("chat", 1);
     lease.revoke();
     await yieldImmediate();

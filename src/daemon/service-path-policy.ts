@@ -115,7 +115,6 @@ export function mergeServicePath(
       : normalized;
   };
   if (platform === "darwin") {
-    // LaunchAgents keep only regenerated entries, but the installed order among them
     const rank = new Map<string, number>();
     for (const segment of existingPath?.split(path.delimiter) ?? []) {
       const key = normalizeOrderEntry(segment.trim());
@@ -134,7 +133,6 @@ export function mergeServicePath(
     return ordered.length > 0 ? ordered.join(path.delimiter) : undefined;
   }
   addPath(existingPath, { preserve: true });
-  // Regenerated entries are already admitted even when existing-only filters reject them.
   const admitted = new Map(segments.map((segment) => [normalizeOrderEntry(segment), segment]));
   const preserved = (existingPath?.split(path.delimiter) ?? []).flatMap((segment) => {
     const trimmed = segment.trim();

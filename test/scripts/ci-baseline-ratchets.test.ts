@@ -40,6 +40,7 @@ it("keeps large database checks apart while two slots drain all checks", async (
   expect(run.mock.calls.map(([command]) => command.args)).toEqual([
     ["check:database-worker-ratchet", "--base", "exact-base", "--no-merge-base"],
     ["check:env-var-count", "--base", "exact-base", "--no-merge-base"],
+    ["check:updater-size", "--base", "exact-base", "--no-merge-base"],
     ["check:lint-disables"],
     ["check:assertion-safety", "--base", "exact-base", "--no-merge-base"],
     ["check:session-identity-ratchet", "--base", "exact-base", "--no-merge-base"],

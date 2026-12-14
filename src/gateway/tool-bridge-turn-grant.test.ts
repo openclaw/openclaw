@@ -20,11 +20,6 @@ import { createOperatorWsClient } from "./server/ws-connection/authenticated-req
 import { prepareGatewayConnectOperatorAccess } from "./server/ws-connection/connect-operator-access.js";
 import { roleClient } from "./session-sharing.test-utils.js";
 
-// Team incidents R11/R12: "message failed" / "github_publish failed: missing scope: operator.write".
-// The agent tool reaches the Gateway through the in-process bridge with the turn grant's scopes,
-// for a Control UI turn (the person's socket is the request scope) and a channel turn (no socket).
-// The Gateway method then decides from that grant: these write actions reach owner and admin, and
-// a member's refusal names the tool and the next step instead of a scope id.
 const ROLE_SCOPES = {
   owner: ["operator.admin"],
   admin: ["operator.admin"],
@@ -70,7 +65,6 @@ describe("agent tools reach the Gateway with the turn grant", () => {
       setRuntimeConfigSnapshot(cfg);
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       context.resolveGatewayContext = () => context;
-      // The real core descriptors decide each method's scope; only the handlers are stubs.
       const registry = createGatewayMethodRegistry(
         createCoreGatewayMethodDescriptors({
           "message.action": handler,
@@ -80,7 +74,6 @@ describe("agent tools reach the Gateway with the turn grant", () => {
       context.getGatewayMethodRegistry = () => registry;
       let client: GatewayClient;
       if (principal === "owner") {
-        // The owner signs in with the shared token: a System-actor socket on the owner profile.
         const owner = createOperatorWsClient({
           connId: "bridge-owner",
           scopes: ["operator.admin"],

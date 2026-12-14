@@ -500,7 +500,6 @@ describe("application mention Inbox", () => {
       expect(request).toHaveBeenCalledTimes(3);
       expect(request).toHaveBeenLastCalledWith("mentions.list", {});
 
-      // Resolve the old read only after reconnect, when its transport facts match again.
       stale.resolve(result(99, []));
       await flushMicrotasks();
       expect(capability.snapshot).toMatchObject({ phase: "loading", items: [mention] });

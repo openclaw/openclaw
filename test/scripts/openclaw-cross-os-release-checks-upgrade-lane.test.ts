@@ -30,7 +30,6 @@ vi.mock("../../scripts/lib/cross-os-release-checks/shared.ts", async (importOrig
 
 vi.mock("node:net", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:net")>();
-  // Native socket prototypes outlive a test file in shared workers.
   return { ...actual, createServer: vi.fn(actual.createServer) };
 });
 
@@ -70,7 +69,6 @@ vi.mock(import("../../scripts/lib/cross-os-release-checks/install.ts"), async (i
   readInstalledVersion: mocks.readInstalledVersion,
   runBundledPluginPostinstall: mocks.runBundledPluginPostinstall,
   runInstalledBrowserOverrideImportSmoke: async ({ prefixDir }) => {
-    // The tarball install is simulated, so the package probe belongs to the same fixture.
     expect(mocks.installTarballPackage).toHaveBeenCalledWith(
       expect.objectContaining({
         tgzPath: candidate.candidateTgz,
@@ -145,7 +143,6 @@ function gatewayFixture(logPath = "/tmp/upgrade-gateway.log") {
   return { child: {}, closeLog: vi.fn(), launchLogOffset: 0, logPath, waitForClose: vi.fn() };
 }
 
-// Use the host's environment semantics even when a test mocks process.platform.
 const tempKeys = ["TEMP", "TMP", "TMPDIR", ...(process.platform === "win32" ? [] : ["Temp"])];
 
 function tempEnv(path: string) {
@@ -359,7 +356,6 @@ describe("cross-OS manual gateway lane evidence", () => {
           }
         }
       } finally {
-        // restoreAllMocks does not reset module spies' custom implementations.
         vi.mocked(createServer).mockRestore();
       }
     });
@@ -428,7 +424,6 @@ describe("cross-OS manual gateway lane evidence", () => {
           });
           expect(mocks.startGateway).not.toHaveBeenCalled();
         }
-        // Failure cleanup and the spawn boundary both relinquish the same port.
         expect(port).toBeGreaterThan(0);
         expectReservationClosed(port);
       },
@@ -605,7 +600,6 @@ describe("cross-OS manual gateway lane evidence", () => {
         status: outcome === "failed" ? 1 : 0,
         signal: null,
       });
-      // A failed taskkill must never target an actual host PID while checking leader liveness.
       vi.spyOn(process, "kill").mockReturnValue(true);
       mocks.runCommand.mockImplementationOnce(realProcess.runCommand);
       mocks.runOpenClaw.mockImplementationOnce(realRuntime.runOpenClaw);
@@ -749,7 +743,6 @@ describe("cross-OS manual gateway lane evidence", () => {
       });
       expect(installOrder).toEqual(["settled update", "installed companion", "agent turn"]);
       expectPhases(result, { "start-gateway": "pass", "verify-prepared-activation": "pass" });
-      // The baseline package directory is intentionally left in place.
       expect(mocks.readInstalledMetadata).not.toHaveBeenCalled();
       expect(mocks.runBundledPluginPostinstall).toHaveBeenCalledTimes(1);
       expect(mocks.runAgentTurn).toHaveBeenCalledTimes(1);
@@ -840,7 +833,6 @@ describe("cross-OS manual gateway lane evidence", () => {
       windows();
       const params = {
         ...upgradeParams(),
-        // Recovery must use the installed baseline, even when selected by a moving tag.
         baselineSpec: "openclaw@latest",
         build: { ...candidate, candidateVersion: "2026.9.7" },
       };

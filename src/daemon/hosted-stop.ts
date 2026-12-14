@@ -53,7 +53,6 @@ export async function prepareHostedGatewayStop(
     owner.supervisor === null ||
     (process.platform === "win32" && owner.supervisor === "schtasks")
   ) {
-    // The generated Windows task supervisor propagates clean exit after extinction;
     return {
       async execute(assertCurrent) {
         signal.throwIfAborted();

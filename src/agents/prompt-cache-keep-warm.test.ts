@@ -1,7 +1,9 @@
 import { symlink } from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../config/config.js";
+import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
@@ -15,6 +17,7 @@ import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js"
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
+import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
 import {
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
@@ -115,11 +118,9 @@ describe("readObservedPromptCacheTtlMs", () => {
         route,
       ),
     ).toBe(60 * 60_000);
-    // A pure read keeps the tier an earlier response proved; a proxy that forces 1h shows here.
     expect(
       readObservedPromptCacheTtlMs([reply({ cacheWrite1h: 10 }), reply({ cacheRead: 90 })], route),
     ).toBe(60 * 60_000);
-    // Both tiers in one response: the shorter one expires first.
     expect(readObservedPromptCacheTtlMs([reply({ cacheWrite1h: 5, cacheWrite5m: 5 })], route)).toBe(
       5 * 60_000,
     );
@@ -146,11 +147,9 @@ describe("readObservedPromptCacheTtlMs", () => {
 });
 
 describe("resolvePromptCacheKeepWarmMaxPings", () => {
-  // Opus 5.5 list prices per million: input 4, cache read 0.2, 5m write 5.
   const opus = { input: 4, cacheRead: 0.2, cacheWrite: 5 };
   it("keeps all pings below half of one cache rewrite", () => {
     expect(resolvePromptCacheKeepWarmMaxPings(opus, 5 * 60_000)).toBe(12);
-    // The 1h tier writes at 2x input.
     expect(resolvePromptCacheKeepWarmMaxPings(opus, 60 * 60_000)).toBe(19);
     expect(
       resolvePromptCacheKeepWarmMaxPings(
@@ -193,7 +192,6 @@ describe("readStoredPromptCacheKeepWarm", () => {
   });
 
   it("keeps the budget across an automation turn and renews it on a human turn", () => {
-    // A wake or cron reply re-anchors: the old prewarm no longer touched this prefix.
     expect(readStoredPromptCacheKeepWarm(entry(5_000), "reply-2", route)).toEqual({
       pings: 4,
       pingedAt: 0,
@@ -270,7 +268,6 @@ describe("keep-warm eligibility", () => {
   > & {
     name: string;
     promptTokens?: number;
-    /** The registry restarts from its stored rows before the run. */
     restart?: true;
     slot?: "ping" | "none";
   };
@@ -283,63 +280,30 @@ describe("keep-warm eligibility", () => {
     agentRuntimeOverride?: string;
     fastMode?: "auto" | "ultrafast";
     replyTimestamp: number;
-    /**
-     * The last turn called sessions_yield: `handoff` yielded, `declined` found nothing to wait
-     * on, and `running` still has a call unanswered.
-     */
     tail?: "handoff" | "declined" | "running" | "already pending";
-    /**
-     * With an `already pending` tail: the awaited child the yield found, whose earlier wake
-     * resumes the session unless paused.
-     */
     pendingChild?: "running" | "paused";
-    /** The session's last run finished without yielding. */
     runDone?: true;
-    /** Automation started the last turn: the row's last human interaction is an hour older. */
     automation?: true;
-    /** Input provenance of the last turn's user message. */
     inputProvenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
-    /** Another session's message joined the running turn before it yielded. */
     steeredPeer?: true;
-    /** Input provenance of the turn before the last. */
     originProvenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
-    /**
-     * Earlier turns that spawned children, oldest first: a person's unless given provenance,
-     * spawning from inside an exec call in code mode.
-     */
     delegations?: ReadonlyArray<{
       runId: string;
       provenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
       codeMode?: true;
     }>;
-    /** How long before the last turn's input the newest delegation's input arrived. */
     delegatedAgoMs?: number;
-    /**
-     * Children the registry records for this chat, by the delegation that spawned them; `null`
-     * records no spawning run, `reported` has delivered its completion.
-     */
     children?: ReadonlyArray<{ delegation: number | null; reported?: true; retired?: true }>;
-    /**
-     * Peer mail around a yield: `withdrawn` was still queued when the turn yielded and sits
-     * between the results and the marker, as the runtime persists it; `after marker` arrived
-     * once the turn ended; `person` is a person's input in the withdrawn position.
-     */
     peerMail?: "withdrawn" | "after marker" | "person";
-    /**
-     * How the delegations' inputs were recorded: `none` leaves the spawning run without an input
-     * row of its own; `run tagged` also stamps the run on the input row.
-     */
     delegationInput?: "none" | "run tagged";
-    /** The spawning turn yielded: its run moved from the children to their frozen batch wake. */
     batchYielded?: true;
-    /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
+    earlierCacheWrite5m?: number;
     direct?: true;
-    /**
-     * What a yield with no delegations given still awaits: by default one running child of its
-     * own; `retired` that child once no live task owns it; `none` after its last child was
-     * cancelled; `command` a wake-armed background command.
-     */
+    firstAnswer?: { provider: string; bytes: number };
+    middleProvider?: string;
+    signedReasoning?: number;
+    copiedFork?: true;
     awaiting?: "none" | "command" | "retired";
   }) {
     execYieldWake.armed = params.awaiting === "command";
@@ -354,7 +318,6 @@ describe("keep-warm eligibility", () => {
     const delegatedAt = (index: number) =>
       inputAt - (params.delegatedAgoMs ?? 90_000) - (delegations.length - 1 - index) * 1_000;
     const personDelegation = delegations.findLastIndex((turn) => !turn.provenance);
-    // A child's report is no interaction: the person's last one is their delegation.
     const lastInteractionAt = delegations.length
       ? personDelegation < 0
         ? params.replyTimestamp - 3_600_000
@@ -374,6 +337,12 @@ describe("keep-warm eligibility", () => {
       ...(params.agentRuntimeOverride ? { agentRuntimeOverride: params.agentRuntimeOverride } : {}),
       ...(params.fastMode ? { fastMode: params.fastMode } : {}),
       ...(params.direct ? { chatType: "direct" as const } : {}),
+      ...(params.copiedFork
+        ? {
+            forkSource: { sessionId: "copied-parent", sessionKey: "agent:main:parent" },
+            createdVia: "operator" as const,
+          }
+        : {}),
       ...(params.pings
         ? {
             promptCacheKeepWarm: {
@@ -387,8 +356,20 @@ describe("keep-warm eligibility", () => {
         : {}),
     });
     const manager = await SessionManager.openAsync(scope);
-    // Earlier turns give an idle summary history to compact before the kept tail.
     for (let turn = 0; turn < 3; turn++) {
+      const provider =
+        (turn === 0 ? params.firstAnswer?.provider : undefined) ??
+        (turn === 1 ? params.middleProvider : undefined) ??
+        "openai";
+      if (params.signedReasoning) {
+        // Each request records the model it ran on; a change is a model switch.
+        await manager.appendCustomEntryAsync("model-snapshot", {
+          timestamp: earlierAt + turn * 2,
+          provider,
+          modelApi: "openai-responses",
+          modelId: "gpt-5.6",
+        });
+      }
       await manager.appendMessageAsync({
         role: "user",
         content: `earlier question ${turn}`,
@@ -397,20 +378,42 @@ describe("keep-warm eligibility", () => {
       });
       await manager.appendMessageAsync({
         role: "assistant",
-        content: [{ type: "text", text: `earlier answer ${turn}. `.repeat(200) }],
+        content: [
+          ...(turn === 0 && params.signedReasoning
+            ? [
+                {
+                  type: "thinking" as const,
+                  thinking: "r".repeat(params.signedReasoning),
+                  thinkingSignature: JSON.stringify({ type: "reasoning", id: "rs_earlier" }),
+                },
+              ]
+            : []),
+          {
+            type: "text" as const,
+            text:
+              turn === 0 && params.firstAnswer
+                ? "x".repeat(params.firstAnswer.bytes)
+                : `earlier answer ${turn}. `.repeat(200),
+          },
+        ],
         api: "openai-responses",
-        provider: "openai",
+        provider,
         model: "gpt-5.6",
         usage: {
           input: 10,
           output: 2,
           cacheRead: 0,
-          cacheWrite: 0,
+          cacheWrite: params.earlierCacheWrite5m ?? 0,
+          ...(params.earlierCacheWrite5m ? { cacheWrite5m: params.earlierCacheWrite5m } : {}),
           totalTokens: 12,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         },
         stopReason: "stop",
         timestamp: earlierAt + turn * 2 + 1,
+        // The current model's first request after another model's answer was served a switch view.
+        ...(turn === 1 && params.firstAnswer
+          ? { __openclaw: { contextHandoff: { previousModel: "anthropic/gpt-5.6", omitted: 1 } } }
+          : {}),
       });
     }
     for (const [index, delegation] of delegations.entries()) {
@@ -579,8 +582,6 @@ describe("keep-warm eligibility", () => {
             role: "toolResult",
             toolCallId: id,
             toolName,
-            // Like jsonResult: the payload is both the text and the details, which the
-            // model's view of history drops.
             content: [{ type: "text", text: JSON.stringify(payloadFor(status)) }],
             details: payloadFor(status),
             isError: false,
@@ -600,7 +601,6 @@ describe("keep-warm eligibility", () => {
         await manager.appendMessageAsync(mail);
       }
       if (yieldStatus === "yielded" && answered.includes("call-yield")) {
-        // The runtime's record that sessions_yield ended the turn.
         await manager.appendCustomMessageEntryAsync(
           "openclaw.sessions_yield",
           "Turn yielded.",
@@ -640,7 +640,6 @@ describe("keep-warm eligibility", () => {
       storePath: params.storePath,
       dueAtMs: params.replyTimestamp + 28 * 60_000,
     });
-    // The last message, which a series anchors on.
     return manager.getBranch().findLast((item) => item.type === "message")!.id;
   }
 
@@ -652,9 +651,7 @@ describe("keep-warm eligibility", () => {
       promptTokens: 160_000,
       slot: "ping",
     },
-    // A child no live task owns, as a restart leaves it, can no longer complete the wait.
     { name: "a person's turn waiting on a retired child", tail: "handoff", awaiting: "retired" },
-    // Its only child was cancelled: nothing resumes the session.
     {
       name: "a person's turn whose awaited child was cancelled",
       tail: "handoff",
@@ -669,7 +666,6 @@ describe("keep-warm eligibility", () => {
     { name: "a turn with a tool call still running", tail: "running", slot: "none" },
     { name: "a turn whose yield found nothing to wait on", tail: "declined", slot: "none" },
     { name: "an automation turn waiting on its children", tail: "handoff", automation: true },
-    // A person used the chat a moment before the job ran, inside the interaction tolerance.
     {
       name: "a scheduled job's turn waiting on its children",
       tail: "handoff",
@@ -686,8 +682,6 @@ describe("keep-warm eligibility", () => {
       tail: "handoff",
       inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
     },
-    // A child's report starts a turn that waits on the rest of the delegation. It arrives
-    // well after the person's last interaction and never extends it.
     {
       name: "a child's report that waits on the rest of a person's delegation",
       ...report,
@@ -765,7 +759,6 @@ describe("keep-warm eligibility", () => {
       delegatedAgoMs: 12 * 3_600_000,
       children: [{ delegation: 0 }],
     },
-    // A report's yield that finds the earlier wake still armed ends the turn with no marker.
     {
       name: "a child's report whose yield found the person's yielded delegation still pending",
       ...report,
@@ -803,7 +796,6 @@ describe("keep-warm eligibility", () => {
       delegations: [scheduledJob],
       children: [{ delegation: 0, reported: true }, { delegation: 0 }],
     },
-    // Peer mail still queued when the turn yielded is saved between its results and marker.
     {
       name: "a person's turn waiting on its children with withdrawn peer mail",
       tail: "handoff",
@@ -845,7 +837,6 @@ describe("keep-warm eligibility", () => {
       delegationInput: "none",
       children: [{ delegation: 0, reported: true }, { delegation: 0 }],
     },
-    // Restored children no live task owns can no longer complete or attribute a wait.
     {
       name: "a person's turn waiting on its children after a restart",
       tail: "handoff",
@@ -914,7 +905,6 @@ describe("keep-warm eligibility", () => {
           slot: params.cachePrewarm ? "ping" : "summary",
           through: params.source.entryId,
         }));
-        // The prewarm reads through the children's handoff, every call answered.
         expect(sent).toEqual(slot === "ping" ? [{ slot: "ping", through: anchorEntryId }] : []);
       } finally {
         promptCacheKeepWarmState.candidates.clear();
@@ -928,12 +918,10 @@ describe("keep-warm eligibility", () => {
 
   it.each([
     ["declaring every tier", undefined],
-    // The request wrapper refuses Ultrafast here instead of substituting Fast.
     ["restricted to default and priority", ["default", "priority"]],
   ] as const)(
     "skips an ultrafast session on a model %s before sending, so the provider's other sessions still get pings",
     async (_label, supportedServiceTiers) => {
-      // Skip logs are remembered per session across runs, so each row uses its own sessions.
       const row = supportedServiceTiers ? "restricted" : "all-tiers";
       await withSessionState("keep-warm-ultrafast", async ({ scope, state: fixtureState }) => {
         const recovered = promptCacheKeepWarmState.recovered;
@@ -984,7 +972,6 @@ describe("keep-warm eligibility", () => {
           vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
             workspaceDir: fixtureState.workspaceDir,
           });
-          // The provider's answer to a prewarm on the ultrafast tier.
           const forkSpy = vi
             .spyOn(sessionForkRun, "runSessionFork")
             .mockImplementation(async (params, settle) =>
@@ -1015,8 +1002,6 @@ describe("keep-warm eligibility", () => {
           expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
           expect(skipReasons()).toEqual(["prewarm unsupported on the ultrafast tier"]);
 
-          // The same session skipped again logs nothing new; a replacement session under the
-          // same key logs its own skip.
           promptCacheKeepWarmState.candidates.set("main\u0000agent:main:dashboard:ultrafast", {
             agentId: "main",
             sessionKey: "agent:main:dashboard:ultrafast",
@@ -1073,8 +1058,6 @@ describe("keep-warm eligibility", () => {
           vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
           const modelResolver = await import("./embedded-agent-runner/model.js");
           const untiered = resolvedTestModel(400_000);
-          // A Responses-compatible route that carries no OpenAI service tier, as on Anthropic,
-          // where ultrafast maps to the provider's ordinary fast mode.
           vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
             ...untiered,
             model: { ...untiered.model, provider: "example-proxy" },
@@ -1113,6 +1096,88 @@ describe("keep-warm eligibility", () => {
         }
       },
     );
+  });
+
+  const anthropic = {
+    api: "anthropic-messages" as const,
+    provider: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+  };
+  it.each([
+    ["a transport without prewarm", { api: "openai-completions" as const }, undefined, 0],
+    [
+      "a transport without prewarm after cache writes",
+      { api: "bedrock-converse-stream" as const },
+      undefined,
+      10,
+    ],
+    ["disabled retention", {}, { cacheRetention: "none" }, 0],
+    ["disabled retention after cache writes", anthropic, { cacheRetention: "none" }, 10],
+    ["a lifetime longer than an hour", {}, { promptCacheTtl: "12h" }, 0],
+    ["anthropic-messages after cache writes", anthropic, { cacheRetention: "short" }, 10],
+  ])("decides the prewarm on %s", async (label, modelOverride, params, earlierCacheWrite5m) => {
+    await withSessionState("keep-warm-unrenewable", async ({ scope, state: fixtureState }) => {
+      const recovered = promptCacheKeepWarmState.recovered;
+      promptCacheKeepWarmState.recovered = true;
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.providerBackoffUntil.clear();
+      const replyTs = 1_700_000_000_000;
+      keepWarmInfo.mockClear();
+      try {
+        await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: `agent:main:dashboard:${label.replaceAll(" ", "-")}`,
+          sessionId: `${label.replaceAll(" ", "-")}-sid`,
+          promptTokens: 100_000,
+          replyTimestamp: replyTs,
+          earlierCacheWrite5m,
+        });
+        for (const candidate of promptCacheKeepWarmState.candidates.values()) {
+          candidate.dueAtMs = replyTs;
+        }
+        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+          agents: {
+            defaults: {
+              model: { primary: "openai/gpt-5.6" },
+              ...(params ? { models: { "openai/gpt-5.6": { params } } } : {}),
+            },
+          },
+        });
+        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+        vi.spyOn(Date, "now").mockReturnValue(
+          replyTs + (earlierCacheWrite5m ? 4 : 28) * 60_000 + 1_000,
+        );
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        const resolved = resolvedTestModel(400_000);
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
+          ...resolved,
+          model: { ...resolved.model, ...modelOverride },
+        });
+        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+          workspaceDir: fixtureState.workspaceDir,
+        });
+        const forkSpy = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (_params, settle) =>
+            settle({ ok: false, error: new Error("not sent"), cancelled: true }),
+          );
+        const renews = label.startsWith("anthropic-messages");
+
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(forkSpy).toHaveBeenCalledTimes(renews ? 1 : 0);
+        expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+        expect(
+          keepWarmInfo.mock.calls
+            .filter(([message]) => message === "Prompt cache keep-warm skipped")
+            .map(([, meta]) => (meta as { reason: string }).reason),
+        ).toEqual(renews ? [] : ["no known warmable lifetime"]);
+      } finally {
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        promptCacheKeepWarmState.recovered = recovered;
+        vi.restoreAllMocks();
+      }
+    });
   });
 
   it("skips non-embedded runtimes, auto fast mode, and sessions near the compaction threshold", async () => {
@@ -1477,6 +1542,14 @@ describe("keep-warm eligibility", () => {
       slot: "summary",
     },
     { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
+    // The switch turn's runner opens the session by its logical store locator.
+    {
+      name: "a large session whose switch turn opens it by its store locator",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      switchByLocator: true,
+    },
     {
       name: "a large automation session",
       promptTokens: 160_000,
@@ -1514,7 +1587,6 @@ describe("keep-warm eligibility", () => {
       group: true,
       slot: "summary",
     },
-    // Turned off, keep-warm sends today's prewarm series and keeps the interactive gate.
     {
       name: "idle compaction off",
       promptTokens: 160_000,
@@ -1537,6 +1609,114 @@ describe("keep-warm eligibility", () => {
       idleOff: true,
       heldBefore: true,
       slot: "ping",
+    },
+    // Its history fits whole, so no switch view reads the other model's summary: it retires and
+    // this route takes its own summary slot.
+    {
+      name: "a large session switched away from its held summary's model",
+      promptTokens: 160_000,
+      pings: 2,
+      heldOther: true,
+      retiresHeld: true,
+      slot: "summary",
+    },
+    // Its own summary would replace the one the switch view reads, so it waits.
+    {
+      name: "a large session whose switch view reads another model's held summary",
+      promptTokens: 160_000,
+      pings: 2,
+      heldOther: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "ping",
+    },
+    // Another model's large answer makes this route's next request a switch view, so it pings.
+    {
+      name: "a large session another model answered earlier, beyond the switch cap",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 200_000 },
+      slot: "ping",
+    },
+    // The summary request reads only the history window, and its cut would replace the
+    // earlier turns the window left out, so the session pings instead.
+    {
+      name: "a large group session whose history window leaves out earlier turns",
+      promptTokens: 160_000,
+      pings: 2,
+      historyLimit: 1,
+      slot: "ping",
+    },
+    {
+      name: "a large group session whose history window covers its history",
+      promptTokens: 160_000,
+      pings: 2,
+      historyLimit: 50,
+      slot: "summary",
+    },
+    // The DM's per-peer window, resolved as the foreground reads it, leaves out another
+    // model's answer that the summary's cut would replace.
+    {
+      name: "a large DM whose per-peer history window excludes another model's answer",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 200_000 },
+      routePeer: "direct:peer",
+      slot: "ping",
+    },
+    // The final transcript byte cut leaves out earlier messages the summary would replace.
+    {
+      name: "byte limit below a large session's history",
+      promptTokens: 160_000,
+      pings: 2,
+      maxBytes: 4_000,
+      slot: "ping",
+    },
+    // A warm return replays the whole history, so the idle summary stays eligible.
+    {
+      name: "a large session that returned warm from another model",
+      promptTokens: 160_000,
+      pings: 2,
+      middleProvider: "anthropic",
+      slot: "summary",
+    },
+    // The request drops reasoning written before the switch back, so the history fits the byte
+    // limit and the idle summary stays eligible.
+    {
+      name: "a session that returned warm from another model, past its pre-switch reasoning",
+      promptTokens: 160_000,
+      pings: 2,
+      middleProvider: "anthropic",
+      signedReasoning: 200_000,
+      maxBytes: 100_000,
+      slot: "summary",
+    },
+    // The same, when that answer lies before the bounded suffix the plan reads: the summary
+    // refuses on the full source and the slot pings instead.
+    {
+      name: "a large session another model answered before the planning window",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "ping",
+    },
+    // The full source refuses the summary, and the copied chat still gets no ping.
+    {
+      name: "a copied chat another model answered before the planning window",
+      promptTokens: 160_000,
+      pings: 2,
+      copiedFork: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
+    // A fallback answered while the held summary's model stays selected: the fallback's switch
+    // view reads that summary, so maintenance keeps it.
+    {
+      name: "a session a fallback answered while its held summary's model stays selected",
+      promptTokens: 100_000,
+      pings: 2,
+      heldOther: true,
+      fallbackAnswered: true,
+      slot: "none",
     },
     {
       name: "inputs appended through a store alias during generation and validation",
@@ -1587,7 +1767,6 @@ describe("keep-warm eligibility", () => {
       retryHit: false,
       slot: "summary",
     },
-    // The cache expires while the summary waits in the runner's queue: nothing is sent.
     {
       name: "a summary queued past expiry",
       promptTokens: 160_000,
@@ -1595,7 +1774,6 @@ describe("keep-warm eligibility", () => {
       late: "queued",
       slot: "summary",
     },
-    // A summary whose model call started warm finishes after the expiry margin.
     {
       name: "a summary still generating at expiry",
       promptTokens: 160_000,
@@ -1611,7 +1789,12 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
       const replyTs = 1_700_000_000_000;
-      const sessionKey = "agent:main:dashboard:slot-session";
+      const sessionKey =
+        "historyLimit" in row
+          ? "agent:main:telegram:group:slot-group"
+          : "routePeer" in row
+            ? "agent:main:telegram:direct:direct:peer"
+            : "agent:main:dashboard:slot-session";
       const target = captureSessionTranscriptTargetBinding({
         ...scope,
         ...("receipt" in row
@@ -1633,6 +1816,10 @@ describe("keep-warm eligibility", () => {
           pings: row.pings,
           ...("automation" in row ? { automation: true as const } : {}),
           ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
+          ...("firstAnswer" in row ? { firstAnswer: row.firstAnswer } : {}),
+          ...("middleProvider" in row ? { middleProvider: row.middleProvider } : {}),
+          ...("signedReasoning" in row ? { signedReasoning: row.signedReasoning } : {}),
+          ...("copiedFork" in row ? { copiedFork: true as const } : {}),
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
@@ -1653,19 +1840,27 @@ describe("keep-warm eligibility", () => {
             replyTs,
           );
         }
-        if ("heldBefore" in row) {
+        if ("heldBefore" in row || "heldOther" in row) {
+          // The fallback's reply follows the turn the summary was held at.
+          const heldEntryId =
+            "fallbackAnswered" in row
+              ? (await SessionManager.openAsync({ ...scope, sessionKey, sessionId: "slot-sid" }))
+                  .getBranch()
+                  .filter((item) => item.type === "message" && item.message.role === "assistant")
+                  .at(-2)?.id
+              : anchorEntryId;
           const source = await readActiveTranscriptEntryAnchorAsync({
             ...scope,
             sessionKey,
             sessionId: "slot-sid",
-            entryId: anchorEntryId,
+            entryId: expectDefined(heldEntryId, "held reply"),
           });
           if (!source) {
             throw new Error("Missing original reply");
           }
           promptCacheKeepWarmState.held.prepare(key, target, source.storePath).hold({
             source,
-            route: { provider: "openai", model: "gpt-5.6" },
+            route: { provider: "heldOther" in row ? "anthropic" : "openai", model: "gpt-5.6" },
             expiresAt: replyTs + 30 * 60_000,
             endedAt: replyTs,
             result: {
@@ -1747,18 +1942,39 @@ describe("keep-warm eligibility", () => {
             dueAtMs: replyTs + 28 * 60_000,
           });
         }
+        const routePeer: string | undefined = "routePeer" in row ? row.routePeer : undefined;
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
           agents: {
             defaults: {
-              model: { primary: "openai/gpt-5.6" },
+              model: {
+                primary: "fallbackAnswered" in row ? "anthropic/gpt-5.6" : "openai/gpt-5.6",
+                ...("fallbackAnswered" in row ? { fallbacks: ["openai/gpt-5.6"] } : {}),
+              },
               compaction: {
                 keepRecentTokens: 100,
                 ...("idleOff" in row ? { idle: false } : {}),
                 ...("compactionOff" in row ? { enabled: false } : {}),
+                ...("maxBytes" in row ? { maxActiveTranscriptBytes: row.maxBytes } : {}),
               },
             },
           },
+          ...("historyLimit" in row
+            ? { channels: { telegram: { historyLimit: row.historyLimit } } }
+            : {}),
+          ...(routePeer
+            ? {
+                channels: {
+                  telegram: { dmHistoryLimit: 50, dms: { [routePeer]: { historyLimit: 1 } } },
+                },
+              }
+            : {}),
         });
+        if (routePeer) {
+          vi.spyOn(
+            conversationRegistry,
+            "resolveCurrentSessionPrimaryConversation",
+          ).mockResolvedValue({ routeContext: { peerId: routePeer } } as never);
+        }
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
         const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
         const lateAt = replyTs + 3 * 3_600_000;
@@ -1847,7 +2063,6 @@ describe("keep-warm eligibility", () => {
               controller.abort();
             }
             if ("late" in row && params.cachedReply) {
-              // The runner rechecks the caller at its source fences, including after its queue.
               if (row.late === "generating") {
                 params.onExecutionPhase?.({ phase: "model_call_started" });
               }
@@ -1903,6 +2118,34 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("switchByLocator" in row) {
+          const held = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
+          const locator = {
+            ...target,
+            storePath: path.join(
+              path.dirname(path.dirname(target.storePath)),
+              "sessions",
+              "sessions.json",
+            ),
+          };
+          const runner = await SessionManager.openAsync(locator);
+          const runnerTarget = expectDefined(runner.getSessionTarget(), "runner target");
+          expect(runnerTarget.storePath).not.toBe(held.source.storePath);
+          expect(promptCacheKeepWarmState.held.get(key, runnerTarget)).toBe(held);
+          await expect(readsForeignIdleSummary(held, runner)).resolves.toBe(true);
+        }
+        if ("heldOther" in row) {
+          expect(promptCacheKeepWarmState.held.get(key, target)?.route.provider).toBe(
+            "idleOff" in row ? undefined : "retiresHeld" in row ? "openai" : "anthropic",
+          );
+        }
+        if (row.slot === "ping") {
+          // The ping rebuilds the source's switch view, held summary included.
+          expect(forkSpy.mock.calls.at(-1)?.[0].sourceTarget).toMatchObject({
+            sessionKey,
+            sessionId: "slot-sid",
+          });
+        }
         if (row.slot === "ping" && !("pending" in row)) {
           expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheExpiresAt).toBe(
             replyTs + 28 * 60_000 + 1_000 + 30 * 60_000,
@@ -2040,7 +2283,7 @@ describe("keep-warm eligibility", () => {
               followupRun: { run: { provider: "openai", model: "gpt-5.6" } },
             });
           }
-        } else if (!("pending" in row && row.pending === "alias")) {
+        } else if (!("pending" in row && row.pending === "alias") && !("heldOther" in row)) {
           expect(held).toBeUndefined();
           if (row.slot !== "summary") {
             expect(scheduled).not.toHaveBeenCalled();

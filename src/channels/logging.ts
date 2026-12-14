@@ -2,10 +2,6 @@ import { createDedupeCache } from "../infra/dedupe.js";
 
 const inboundDropWarnings = createDedupeCache({ ttlMs: 0, maxSize: 512 });
 
-/**
- * Shared channel diagnostic formatters exposed through the plugin SDK.
- * Keep messages compact and stable enough for plugin logs without making them machine contracts.
- */
 export type LogFn = (message: string) => void;
 
 export function logInboundDrop(params: {

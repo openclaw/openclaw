@@ -10,7 +10,6 @@ import type { NewSessionPageOwner } from "./new-session-page-owner.ts";
 
 registerNewSessionSetupEnglish();
 
-/** Matches the docked layout in new-session.css, where the inline notice would move the draft. */
 export const NEW_SESSION_DOCKED_LAYOUT_QUERY =
   "(max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
 
@@ -69,7 +68,6 @@ function VisibilityToggle(props: {
   );
 }
 
-/** Bare toggles; chat's phone header puts them in its capsule, with the on state on the icon alone. */
 export function NewSessionVisibilityToggles(props: {
   submission: NewSessionVisibilityControl;
   draftAvailable: boolean;
@@ -123,7 +121,6 @@ export function NewSessionIncognitoNotice(props: {
   );
 }
 
-/** Reuse the hint slot, or float status-only help so Incognito never moves the identity. */
 export function DraftWelcomeHint(props: {
   page: NewSessionPageOwner;
   open: boolean;
@@ -158,7 +155,7 @@ export function DraftWelcomeHint(props: {
             open={props.open}
             onOpenChange={props.setOpen}
           >
-            {/* Read-only, and it can cover the composer on short screens: any tap dismisses it. */}
+            {}
             <div onClick={() => props.setOpen(false)}>
               <p>{t("sessionsView.incognitoDescription")}</p>
               <p>{t("sessionsView.incognitoLimits")}</p>

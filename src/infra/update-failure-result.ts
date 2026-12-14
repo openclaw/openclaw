@@ -5,7 +5,6 @@ import { updateRunStepKey } from "./update-run-step-key.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
-/** Terminal outcomes need facts even when no command ran or its diagnostic is private. */
 export function completeUpdateFailureSummary(
   reason: string | null | undefined,
   failureFacts: UpdateFailureFact[] | undefined,
@@ -22,7 +21,6 @@ export function completeUpdateFailureSummary(
   };
 }
 
-/** Normalize once before a terminal result leaves its owner, including history-free refusals. */
 export function normalizeUpdateFailureResult(
   result: UpdateRunResult,
   cause?: unknown,

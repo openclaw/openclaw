@@ -36,7 +36,6 @@ afterEach(() => {
 });
 
 async function settle() {
-  // Row refs and the retained root's commit each cross a microtask boundary.
   for (let turn = 0; turn < 6; turn++) {
     await Promise.resolve();
     flush();
@@ -263,7 +262,6 @@ async function transcriptFixture(
     },
     async frame(count = 1, measure = true, timestampLag = 0) {
       for (let index = 0; index < count; index++) {
-        // A cold tail fills the viewport one posted task at a time.
         if (initialOffset === null && host.initialRange.pending) {
           await yieldChatTask();
         }
@@ -353,7 +351,6 @@ it("bounds initial HTML warming and keeps distant rows out of the DOM", async ()
     await view.frame(2, false);
   }
   await view.frame(1, false);
-  // Cover the first gesture without preparing the whole untouched transcript.
   expect(prewarmGroupedMessage(view.groups[96]!.messages[0]!.message, {})).toBe(false);
   expect(prewarmGroupedMessage(view.groups[200]!.messages[0]!.message, {})).toBe(true);
   expect(view.container.querySelector('[data-virtual-row-key="fragment:9"]')).not.toBeNull();
@@ -609,7 +606,6 @@ it.each([
   { direction: "down", initialOffset: 0, destination: 60 },
   { direction: "up", initialOffset: 24_000, destination: 180.25 },
 ])(
-  // An unmeasured row's estimated slot is not where it lands; painting it there shows text that moves.
   "prepares the $direction forecast outside active flow, unpainted until measured",
   async ({ direction, initialOffset, destination }) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -674,7 +670,6 @@ it("retains nearby geometry while scrolling back into the prepared window", asyn
   await view.scrollTo(250);
   await view.frame(320);
   expect(transcriptRows(view.container).some((row) => Number(row.dataset.index) < 250)).toBe(true);
-  // Retained rows share the DOM with the active viewport and its neighbours.
   expect(view.container.querySelectorAll("[data-prepared-row]").length).toBeLessThanOrEqual(12);
   expect(transcriptRows(view.container).length).toBeLessThanOrEqual(22);
   const ahead = view.container.querySelector('[data-virtual-row-key="fragment:246"]');
@@ -748,10 +743,8 @@ it("continues idle warming when the viewport fills the retained DOM budget", asy
 });
 
 it("stops preparing when the predicted DOM window has no retainable rows", async () => {
-  // Drain preparation tasks with the fixture clock before sampling their work count.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const view = await transcriptFixture(0, true, false, true);
-  // Optional module readiness must precede the DOM-preparation work-count boundary.
   await waitForSolid(() => expect(view.host.renderer.prewarmRow(0)).not.toBeUndefined());
   await view.updateRow(24, 24);
   await view.scrollTo(10);
