@@ -459,8 +459,7 @@ async function stagePreparedPendingInput(
       cancelledSourceTurn.request_hash !== requestHash &&
       !options.requestFingerprint
     ) {
-      requestHash =
-        matchRedeliveredSourceTurnMedia(message, cancelledSourceTurn, scope.env) ?? requestHash;
+      requestHash = matchRedeliveredSourceTurnMedia(message, cancelledSourceTurn) ?? requestHash;
     }
     const reclaimsCancelledSourceTurn = cancelledSourceTurn?.request_hash === requestHash;
     const reopensCancelled =

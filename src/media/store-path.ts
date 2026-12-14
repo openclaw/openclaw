@@ -15,8 +15,8 @@ export function parseSavedMediaId(id: string): { name?: string; ext: string } | 
   return match ? { name: match[1], ext } : undefined;
 }
 
-export function readSavedInboundMediaId(filePath: string, env?: NodeJS.ProcessEnv) {
-  if (path.dirname(filePath) !== path.join(getMediaDir(env), "inbound")) {
+export function readSavedInboundMediaId(filePath: string) {
+  if (path.dirname(filePath) !== path.join(getMediaDir(), "inbound")) {
     return undefined;
   }
   return parseSavedMediaId(path.basename(filePath));

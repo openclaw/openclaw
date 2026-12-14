@@ -89,16 +89,13 @@ function readMediaStoreId(url: unknown): string | undefined {
   }
 }
 
-function readGeneratedInboundMediaId(
-  fact: Record<string, unknown> | undefined,
-  env: NodeJS.ProcessEnv | undefined,
-) {
+function readGeneratedInboundMediaId(fact: Record<string, unknown> | undefined) {
   const location = fact?.path;
   if (typeof location !== "string") {
     return undefined;
   }
   if (fact?.url === undefined || fact.url === location) {
-    return readSavedInboundMediaId(location, env);
+    return readSavedInboundMediaId(location);
   }
   const id = readMediaStoreId(fact.url);
   const saved = id && parseSavedMediaId(id);
@@ -115,15 +112,13 @@ function readGeneratedInboundMediaId(
     directory &&
     typeof workspace === "string" &&
     location === path.join(workspace, directory, stagedInputFileName(id));
-  const stored =
-    path.basename(location) === id && readSavedInboundMediaId(location, env) !== undefined;
+  const stored = path.basename(location) === id && readSavedInboundMediaId(location) !== undefined;
   return staged || stored ? saved : undefined;
 }
 
 export function matchRedeliveredSourceTurnMedia(
   message: PersistedUserTurnMessage,
   accepted: Pick<SessionPendingInputRow, "request_hash" | "message_json">,
-  env?: NodeJS.ProcessEnv,
 ): string | undefined {
   const retryMedia = message["__openclaw"]?.media;
   const acceptedMedia = parseSessionPendingInputMessage(accepted.message_json)["__openclaw"]?.media;
@@ -139,8 +134,8 @@ export function matchRedeliveredSourceTurnMedia(
   for (const [index, entry] of retryMedia.entries()) {
     const retry = asOptionalRecord(entry);
     const original = asOptionalRecord(acceptedMedia[index]);
-    const incoming = readGeneratedInboundMediaId(retry, env);
-    const saved = readGeneratedInboundMediaId(original, env);
+    const incoming = readGeneratedInboundMediaId(retry);
+    const saved = readGeneratedInboundMediaId(original);
     if (
       !retry ||
       !original ||

@@ -65,8 +65,10 @@ const saved = async (name?: string) => staged(path.basename(await download(name)
 
 beforeEach(async () => {
   const stateDir = path.resolve(fixture.sessionsDir(), "../../..");
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  expect(getMediaDir()).toBe(path.join(stateDir, "media"));
+  vi.stubEnv("OPENCLAW_HOME", stateDir);
+  vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "config", "openclaw.json"));
+  expect(getMediaDir()).toBe(path.join(stateDir, "config", "media"));
   setRuntimeConfigSnapshot({ session: { store: fixture.storePath() } });
   await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1 });
 });
