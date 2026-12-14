@@ -755,8 +755,8 @@ const loopbackOwnerScenarios: Array<[string, LoopbackOwnerScenario]> = [
     { owner: "admin", effective: "none", route: "steer", expected: "allowed" },
   ],
   [
-    "a same-chat steer without any owner authority",
-    { owner: "none", effective: "none", route: "steer", expected: "refused" },
+    "a same-chat steer from a chat without owner status",
+    { owner: "write", effective: "same", route: "steer", expected: "refused" },
   ],
   [
     "a cross-chat steer owner",
