@@ -843,8 +843,8 @@ changes, inconsistent gate evidence, stale observations, or unavailable exact-ru
 or fallback evidence restart the complete evaluation within the existing
 three-restart budget. Once verified CI run observations exist, an unavailable,
 malformed, or overflowing workflow-run rediscovery also uses this recovery path.
-Initial discovery retains normal API error classification, and invalid run
-identities remain validation failures. Exhaustion leaves the required gate pending
+Initial discovery retains normal API error classification and validation failures.
+Exact-run identity validation remains unchanged. Exhaustion leaves the required gate pending
 and fails the evaluation job, so a scheduled pass does not advance the
 reconciliation anchor past unresolved evidence. For pull-request CI
 runs, later scheduled passes can retry within the existing twelve-hour completion
@@ -869,9 +869,11 @@ preparation step analyzes dependencies and completes both guards in one process
 when no lockfile cleanup is needed. A cleanup candidate still passes through the
 existing App-token/autoscrub steps and a fresh final enforcement. Only a completed
 evaluation can skip the duplicate enforcement process; errors and ineligible PRs
-leave that step active. Preparation accumulates verified CI observations across
-retries, then writes one `ci_observations` snapshot to `GITHUB_OUTPUT` after the
-entire evaluation settles, including failure or recovery exhaustion. Final
+leave that step active. Successful publication of preparation’s `completed=true`
+output skips enforcement and omits the unused CI handoff. Otherwise, preparation
+accumulates verified CI observations across retries, then writes exactly one
+`ci_observations` snapshot to `GITHUB_OUTPUT` after the entire evaluation settles,
+including failure or recovery exhaustion. Final
 enforcement receives that output as `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS`, so
 it cannot forget a newer run or attempt after preparation fails. The same trusted
 checkout produces and consumes this job-local, current-head handoff: it contains

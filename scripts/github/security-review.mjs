@@ -159,9 +159,9 @@ function observeCiRun(run) {
   }
 }
 
-async function readCiEvidence(api, path) {
+async function readCiEvidence(request) {
   try {
-    return await api.request(path);
+    return await request;
   } catch (error) {
     if (error instanceof GitHubRateLimitError || error instanceof ObsoleteReviewError) {
       throw error;
@@ -265,29 +265,29 @@ async function ciState(review) {
   }
   const root = `/repos/${owner}/${repo}`;
   const runsPath = `${root}/actions/workflows/ci.yml/runs?head_sha=${pullRequest.head.sha}&per_page=100`;
-  const response =
-    observedCiRuns.size > 0 ? await readCiEvidence(api, runsPath) : await api.request(runsPath);
-  if (!Array.isArray(response.workflow_runs) || response.total_count > 100) {
-    throw observedCiRuns.size > 0
-      ? new GitHubCiEvidenceError("Cannot identify the current CI run.")
-      : new Error("Cannot identify the current CI run.");
-  }
-  // A same-named status alone must never stand in for absent or unfinished CI.
-  // Use the latest real CI run, not arbitrary checks posted under its job name.
-  const candidates = response.workflow_runs.filter(
-    (candidate) =>
-      (candidate.event === "pull_request" ||
-        (candidate.event === "workflow_dispatch" &&
-          candidate.display_title === `CI release gate ${pullRequest.head.sha}`)) &&
-      candidate.path === ".github/workflows/ci.yml" &&
-      candidate.head_sha === pullRequest.head.sha &&
-      candidate.head_branch === pullRequest.head.ref &&
-      candidate.repository?.id === pullRequest.base.repo.id,
-  );
-  // GitHub increments the workflow run number for each new run. Database IDs can arrive out of order.
-  for (const candidate of candidates) {
-    ciRunState(candidate);
-  }
+  const discovery = api.request(runsPath).then((response) => {
+    if (!Array.isArray(response?.workflow_runs) || response.total_count > 100) {
+      throw new Error("Cannot identify the current CI run.");
+    }
+    // A same-named status alone must never stand in for absent or unfinished CI.
+    // Use the latest real CI run, not arbitrary checks posted under its job name.
+    const candidates = response.workflow_runs.filter(
+      (candidate) =>
+        (candidate.event === "pull_request" ||
+          (candidate.event === "workflow_dispatch" &&
+            candidate.display_title === `CI release gate ${pullRequest.head.sha}`)) &&
+        candidate.path === ".github/workflows/ci.yml" &&
+        candidate.head_sha === pullRequest.head.sha &&
+        candidate.head_branch === pullRequest.head.ref &&
+        candidate.repository?.id === pullRequest.base.repo.id,
+    );
+    // GitHub increments the workflow run number for each new run. Database IDs can arrive out of order.
+    for (const candidate of candidates) {
+      ciRunState(candidate);
+    }
+    return candidates;
+  });
+  const candidates = observedCiRuns.size > 0 ? await readCiEvidence(discovery) : await discovery;
   // Delayed draft events can create wholly skipped PR runs after runnable CI.
   let run;
   for (const candidate of candidates.toSorted(
@@ -306,7 +306,7 @@ async function ciState(review) {
     ) {
       observeCiRun(candidate);
     }
-    const current = await readCiEvidence(api, `${root}/actions/runs/${candidate.id}`);
+    const current = await readCiEvidence(api.request(`${root}/actions/runs/${candidate.id}`));
     ciRunState(current);
     assertCiRunIdentity(current, candidate);
     observeCiRun(current);
@@ -317,7 +317,7 @@ async function ciState(review) {
   }
   const observed = run && observedCiRuns.get(run.id);
   if (observed && run.run_attempt < observed.run_attempt) {
-    const current = await readCiEvidence(api, `${root}/actions/runs/${run.id}`);
+    const current = await readCiEvidence(api.request(`${root}/actions/runs/${run.id}`));
     ciRunState(current);
     assertCiRunIdentity(current, run);
     run = current;
@@ -401,7 +401,7 @@ async function ciState(review) {
         throw error;
       }
       try {
-        const current = await readCiEvidence(api, `${root}/actions/runs/${run.id}`);
+        const current = await readCiEvidence(api.request(`${root}/actions/runs/${run.id}`));
         const currentState = ciRunState(current);
         assertCiRunIdentity(current, run);
         observeCiRun(current);
@@ -429,7 +429,7 @@ async function ciState(review) {
         });
       }
     }
-    const current = await readCiEvidence(api, `${root}/actions/runs/${run.id}`);
+    const current = await readCiEvidence(api.request(`${root}/actions/runs/${run.id}`));
     const currentState = ciRunState(current);
     assertCiRunIdentity(current, run);
     observeCiRun(current);
@@ -593,6 +593,7 @@ async function main() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   (async () => {
+    let completed = false;
     try {
       await withSecurityReviewRecovery(
         async () => {
@@ -604,6 +605,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
             process.env.GITHUB_OUTPUT
           ) {
             await appendFile(process.env.GITHUB_OUTPUT, "completed=true\n");
+            completed = true;
           }
         },
         {
@@ -615,7 +617,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         },
       );
     } finally {
-      await writeCiObservations();
+      if (!completed) {
+        await writeCiObservations();
+      }
     }
   })().catch(
     /** @param {unknown} error */ async (error) => {
