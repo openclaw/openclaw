@@ -101,7 +101,8 @@ export async function settleGitObservations<const T extends readonly unknown[]>(
   if (failures.length) {
     throw failures[0]!.reason;
   }
-  return settled.map((result) => (result as PromiseFulfilledResult<unknown>).value) as {
+  // SAFETY: allSettled preserves tuple order and length; every rejection was thrown above.
+  return settled.map((result) => (result.status === "fulfilled" ? result.value : undefined)) as {
     -readonly [P in keyof T]: Awaited<T[P]>;
   };
 }

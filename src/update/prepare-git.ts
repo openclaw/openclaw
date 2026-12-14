@@ -130,9 +130,9 @@ export async function prepareGit(params: {
       onStepStart: async ({ name: stepName }) => {
         await params.onStep?.(stepName, "in_progress");
       },
-      onStepComplete: async (step) => {
-        if (!isFailedUpdateStep(step)) {
-          await params.onStep?.(step.name, "completed");
+      onStepComplete: async (completedStep) => {
+        if (!isFailedUpdateStep(completedStep)) {
+          await params.onStep?.(completedStep.name, "completed");
         }
       },
     },
