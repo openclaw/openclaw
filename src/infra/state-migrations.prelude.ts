@@ -29,7 +29,7 @@ export function buildUnresolvedBlockedPreludeSteps(
   invocationPurpose: LegacyStateMigrationInvocationPurpose,
 ): LegacyStateMigrationStep[] {
   const ids = [
-    ...(mode === "doctor"
+    ...(mode === "doctor" && invocationPurpose === "doctor"
       ? [
           "session-entry-state-preparation",
           "media-persistence",
@@ -259,7 +259,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
     params.inspectedSessionEntryPaths?.filter((pathname) => !versionMigrationPaths.has(pathname)),
   );
   const steps: LegacyStateMigrationStep[] = [];
-  if (params.mode === "doctor") {
+  if (params.mode === "doctor" && params.invocationPurpose === "doctor") {
     steps.push(
       sharedStep(
         "session-entry-state-preparation",

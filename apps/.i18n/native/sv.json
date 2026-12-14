@@ -539,6 +539,7 @@
     "native.android.4580522d689b458a": "Inbyggt Talk: Gateway-vidarebefordran är inte tillgänglig för den här konfigurationen; enhetens taligenkänning och den konfigurerade Talk-rösten används.",
     "native.android.45bec804a626b06c": "Länkad",
     "native.android.45c6f55256b33df9": "Meddelandegränssnitt anslutna till denna Gateway.",
+    "native.android.45d5127f5d98a9ad": "Välj en agentkonversation för att starta Talk.",
     "native.android.45f04c306ee1c618": "events",
     "native.android.4608f3640e7fca6f": "Leverantörskatalog",
     "native.android.4687112738251d73": "Kunde inte öppna konfigurationsguiden.",
