@@ -19,7 +19,6 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../sessions/session-row-changes.js";
-import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import { isAgentDatabaseDeletionSnapshotChangedError } from "../state/agent-deletion-journal.read.js";
 import { isOpenClawAgentDatabaseRegistryChange } from "../state/openclaw-agent-db-registry-listing.js";
@@ -57,11 +56,8 @@ function startPromptCacheKeepWarm(signal: AbortSignal) {
     nextPromptCacheSweepAtMs = now + 60_000;
     return;
   }
-  promptCacheKeepWarmPass = runOutsideAsyncWorkScope(() =>
-    import("../agents/prompt-cache-keep-warm.js").then(({ runPromptCacheKeepWarm }) =>
-      runPromptCacheKeepWarm(signal),
-    ),
-  )
+  promptCacheKeepWarmPass = import("../agents/prompt-cache-keep-warm.js")
+    .then(({ runPromptCacheKeepWarm }) => runPromptCacheKeepWarm(signal))
     .then(
       (next) => {
         nextPromptCacheSweepAtMs = Math.min(nextPromptCacheSweepAtMs, next);

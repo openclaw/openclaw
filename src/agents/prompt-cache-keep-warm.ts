@@ -13,7 +13,6 @@ import { getRuntimeConfig } from "../config/config.js";
 import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
 import { observeSessionTranscriptDatabase } from "../config/sessions/prepared-session-store.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
-import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "../config/sessions/session-accessor.sqlite-visible-cursor.js";
 import { isExplicitChatFork } from "../config/sessions/session-entry-lineage.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
@@ -116,7 +115,7 @@ import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "./tools/sessions-yield-tool.js";
 import { resolveTranscriptPolicy } from "./transcript-policy.js";
-import { COMPACTION_ATTEMPT_CUSTOM_TYPE, type NormalizedUsage } from "./usage.js";
+import type { NormalizedUsage } from "./usage.js";
 
 const log = createSubsystemLogger("agents/prompt-cache-keep-warm");
 
@@ -759,14 +758,6 @@ async function summarizeIdleSession(params: {
   let failure: SlotOutcome | undefined;
   let endedAt: number | undefined;
   let expiresAt = params.expiresAt;
-  const billed: Record<string, unknown>[] = [];
-  const record = (summaryUsage: object) =>
-    billed.push({
-      usage: summaryUsage,
-      provider: model.provider,
-      model: model.model,
-      timestamp: Date.now(),
-    });
   const result = await runCheckpointCompaction({
     preparation,
     source: {
@@ -811,10 +802,6 @@ async function summarizeIdleSession(params: {
         async (settled) => settled,
       );
       if (!outcome.ok) {
-        const measured = forkSummaryUsage(outcome.result?.meta.agentMeta?.usage);
-        if (measured) {
-          record(measured);
-        }
         failure ??= outcome;
         throw outcome.error;
       }
@@ -825,25 +812,19 @@ async function summarizeIdleSession(params: {
       }
       const { meta } = outcome.result;
       const text = meta.finalAssistantMessageRawText ?? "";
-      const forkUsage = forkSummaryUsage(meta.agentMeta?.usage);
       return {
         content: text ? [{ type: "text", text }] : [],
         stopReason: meta.stopReason === "stop" ? "stop" : "error",
         errorMessage: meta.stopReason,
-        ...(forkUsage ? { usage: forkUsage } : {}),
       };
     },
     signal,
-    recordUsage: record,
   }).catch((error: unknown) => {
     if (!failure && !signal.aborted) {
       log.warn(`Prompt cache idle summary failed: ${formatErrorMessage(error)}`);
     }
     return undefined;
   });
-  if (billed.length > 0) {
-    await recordIdleSummaryUsage(source, billed);
-  }
   if (failure) {
     return failure;
   }
@@ -864,40 +845,6 @@ async function summarizeIdleSession(params: {
         }
       : {}),
   };
-}
-
-function forkSummaryUsage(usage: NormalizedUsage | undefined) {
-  if (!usage) {
-    return undefined;
-  }
-  const cost =
-    usage.cost && usage.costStatus !== "unavailable"
-      ? { ...usage.cost, status: usage.costStatus }
-      : { total: 0, status: "unavailable" as const };
-  return { ...usage, cost };
-}
-
-async function recordIdleSummaryUsage(
-  source: TranscriptEntryAnchor,
-  receipts: Record<string, unknown>[],
-): Promise<void> {
-  const key = candidateKey(source.agentId, source.sessionKey);
-  const scheduled = state.candidates.get(key);
-  try {
-    const manager = await SessionManager.openAsync(source, undefined, {
-      maxBytes: TRANSCRIPT_LIMITS.maxBytes,
-      maxEvents: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
-    });
-    for (const receipt of receipts) {
-      await manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt);
-    }
-  } catch (error) {
-    log.warn(`Prompt cache idle summary usage was not recorded: ${formatErrorMessage(error)}`);
-  } finally {
-    if (scheduled) {
-      state.candidates.set(key, scheduled);
-    }
-  }
 }
 
 async function scheduleIdleMemoryFlush(

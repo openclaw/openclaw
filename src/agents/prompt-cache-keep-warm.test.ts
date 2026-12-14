@@ -33,7 +33,6 @@ import * as sessionForkRun from "./session-fork-run.js";
 import * as sessionMaintenance from "./session-maintenance/run.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "./sessions/compaction/checkpoint.js";
 import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
-import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "./usage.js";
 
 const keepWarmInfo = vi.hoisted(() => vi.fn());
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
@@ -1685,28 +1684,6 @@ describe("keep-warm eligibility", () => {
       switchByLocator: true,
     },
     {
-      name: "a summary whose usage receipt reports a transcript change",
-      promptTokens: 160_000,
-      pings: 2,
-      slot: "summary",
-      receiptNotifies: true,
-    },
-    {
-      name: "a failed summary whose usage receipts report a transcript change",
-      promptTokens: 160_000,
-      pings: 2,
-      slot: "summary",
-      receiptNotifies: true,
-      failedChecks: true,
-    },
-    {
-      name: "a summary whose fork run fails after a measured call",
-      promptTokens: 160_000,
-      pings: 2,
-      slot: "summary",
-      failedRun: true,
-    },
-    {
       name: "a large automation session",
       promptTokens: 160_000,
       pings: 2,
@@ -2151,14 +2128,11 @@ describe("keep-warm eligibility", () => {
           .mockImplementation(() => {});
         let secondAppend: string | null | undefined;
         let summaryCall = 0;
-        let notifyReceipt: (() => void) | undefined;
         const controller = new AbortController();
         const forkSpy = vi
           .spyOn(sessionForkRun, "runSessionFork")
           .mockImplementation(async (params, settle) => {
             summaryCall++;
-            notifyReceipt = () =>
-              notePromptCacheKeepWarmChange({ ...params.source, scope: "transcript" }, Date.now());
             if ("retryHit" in row) {
               now.mockReturnValue(replyTs + 28 * 60_000 + 1_000 + summaryCall * 10_000);
             }
@@ -2221,25 +2195,6 @@ describe("keep-warm eligibility", () => {
             if ("cancel" in row) {
               controller.abort();
             }
-            if ("failedRun" in row && params.cachedReply) {
-              return settle({
-                ok: false,
-                error: new Error("Session fork model run aborted."),
-                cancelled: false,
-                result: {
-                  meta: {
-                    durationMs: 1,
-                    aborted: true,
-                    agentMeta: {
-                      sessionId: "fork",
-                      provider: "openai",
-                      model: "gpt-5.6",
-                      usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 5 },
-                    },
-                  },
-                },
-              });
-            }
             if ("late" in row && params.cachedReply) {
               if (row.late === "generating") {
                 params.onExecutionPhase?.({ phase: "model_call_started" });
@@ -2258,7 +2213,7 @@ describe("keep-warm eligibility", () => {
                   durationMs: 1,
                   stopReason: "stop",
                   finalAssistantMessageRawText: params.cachedReply
-                    ? ("retryHit" in row && summaryCall === 1) || "failedChecks" in row
+                    ? "retryHit" in row && summaryCall === 1
                       ? "Missing sections"
                       : checkpointText({ Goal: "Answer the greeting." })
                     : "",
@@ -2286,46 +2241,7 @@ describe("keep-warm eligibility", () => {
             });
           });
 
-        const openManager = SessionManager.openAsync.bind(SessionManager);
-        const receiptChange =
-          "receiptNotifies" in row
-            ? vi.spyOn(SessionManager, "openAsync").mockImplementation(async (...args) => {
-                const manager = await openManager(...args);
-                const append = manager.appendCustomEntryAsync.bind(manager);
-                vi.spyOn(manager, "appendCustomEntryAsync").mockImplementation(async (...entry) => {
-                  const id = await append(...entry);
-                  notifyReceipt?.();
-                  return id;
-                });
-                return manager;
-              })
-            : undefined;
         await runPromptCacheKeepWarm(controller.signal);
-        receiptChange?.mockRestore();
-        if ("failedChecks" in row) {
-          expect(
-            forkSpy.mock.calls.map(
-              ([params]) =>
-                Boolean(params.cachedReply) &&
-                params.prompt.includes(CHECKPOINT_INSTRUCTION_MARKER),
-            ),
-          ).toEqual([true, true]);
-          expect(
-            (await SessionManager.openAsync(target))
-              .getEntries()
-              .filter(
-                (entry) =>
-                  entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE,
-              ),
-          ).toHaveLength(2);
-          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
-          expect(promptCacheKeepWarmState.candidates.has(key)).toBe(false);
-          now.mockReturnValue(replyTs + 60 * 60_000);
-          await runPromptCacheKeepWarm(new AbortController().signal);
-          expect(forkSpy).toHaveBeenCalledTimes(2);
-          expect(promptCacheKeepWarmState.candidates.has(key)).toBe(false);
-          return;
-        }
         const sent = forkSpy.mock.calls.map(([params]) =>
           params.cachedReply && params.prompt.includes(CHECKPOINT_INSTRUCTION_MARKER)
             ? "summary"
@@ -2391,11 +2307,7 @@ describe("keep-warm eligibility", () => {
             expect(promptCacheKeepWarmState.held.get(key, bounded.getSessionTarget())).toBe(held);
             expect(promptCacheKeepWarmState.held.get(key, foregroundScope)).toBeUndefined();
           }
-          expect(foreground.getBranch().at(-1)).toMatchObject({
-            type: "custom",
-            customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
-            parentId: anchorEntryId,
-          });
+          expect(foreground.getLeafId()).toBe(anchorEntryId);
           const model = resolvedTestModel(200_000).model;
           const { createTestSession, createAutoCompactionSettings } =
             await import("./sessions/agent-session-loop-correctness.test-support.js");
@@ -2473,8 +2385,7 @@ describe("keep-warm eligibility", () => {
           !("late" in row && row.late === "queued") &&
           !("rewrite" in row) &&
           !("optOut" in row) &&
-          !("cancel" in row) &&
-          !("failedRun" in row)
+          !("cancel" in row)
         ) {
           if ("retryHit" in row) {
             expect(held?.expiresAt).toBe(
@@ -2492,27 +2403,6 @@ describe("keep-warm eligibility", () => {
             expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
           }
           expect(held?.result.summary).toContain("Answer the greeting.");
-          expect(
-            (await SessionManager.openAsync(target))
-              .getEntries()
-              .flatMap((entry) =>
-                entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
-                  ? [entry.data]
-                  : [],
-              ),
-          ).toEqual(
-            Array.from({ length: "noUsage" in row ? 0 : "retryHit" in row ? 2 : 1 }, () =>
-              expect.objectContaining({
-                provider: "openai",
-                model: "gpt-5.6",
-                usage: expect.objectContaining({
-                  input: 10,
-                  output: 300,
-                  cost: { total: 0, status: "unavailable" },
-                }),
-              }),
-            ),
-          );
           expect(held?.endedAt).toBe(
             "late" in row
               ? lateAt
@@ -2529,22 +2419,6 @@ describe("keep-warm eligibility", () => {
           }
         } else if (!("pending" in row && row.pending === "alias") && !("heldOther" in row)) {
           expect(held).toBeUndefined();
-          if ("failedRun" in row) {
-            expect(
-              (await SessionManager.openAsync(target))
-                .getEntries()
-                .flatMap((entry) =>
-                  entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
-                    ? [entry.data]
-                    : [],
-                ),
-            ).toEqual([
-              expect.objectContaining({
-                provider: "openai",
-                usage: expect.objectContaining({ input: 10, output: 5 }),
-              }),
-            ]);
-          }
           if (row.slot !== "summary") {
             expect(scheduled).not.toHaveBeenCalled();
           }
