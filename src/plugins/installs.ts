@@ -9,19 +9,22 @@ import { parseRegistryNpmSpec, type NpmSpecResolution } from "../infra/npm-regis
 import { resolveUserPath } from "../utils.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
 
-/** Plugin install record update with the target plugin id attached. */
 export type PluginInstallUpdate = PluginInstallRecord & { pluginId: string };
 
 export { buildNpmResolutionFields as buildNpmResolutionInstallFields } from "../infra/npm-registry-spec.js";
 
+export const PLUGIN_INSTALL_TIMESTAMP_KEYS = [
+  "resolvedAt",
+  "installedAt",
+  "acceptedSurfaceAt",
+] as const satisfies readonly (keyof PluginInstallRecord)[];
+
+const UNSET_PLUGIN_INSTALL_TIMESTAMPS = Object.fromEntries(
+  PLUGIN_INSTALL_TIMESTAMP_KEYS.map((key) => [key, undefined]),
+);
+
 export const artifactKey = (record: PluginInstallRecord | undefined) =>
-  record &&
-  hashStableJson({
-    ...record,
-    resolvedAt: undefined,
-    installedAt: undefined,
-    acceptedSurfaceAt: undefined,
-  });
+  record && hashStableJson({ ...record, ...UNSET_PLUGIN_INSTALL_TIMESTAMPS });
 
 type NpmInstallPathRecord = Pick<PluginInstallRecord, "source" | "installPath">;
 
@@ -69,8 +72,6 @@ export function reconcileNpmPluginLoadPath(params: {
   }
   const existingNextAt = existing.findIndex((entry) => resolveUserPath(entry) === nextResolved);
 
-  // An explicit reference to the prior managed root carries precedence intent.
-  // Preserve an existing target slot; otherwise move the prior slot with the record.
   const paths = existing.flatMap((entry, index) => {
     const resolved = resolveUserPath(entry);
     if (existingNextAt >= 0) {
@@ -122,7 +123,6 @@ export function recordPluginInstallInRecords(
   return installs;
 }
 
-/** Replaces a plugin install record with the authoritative completed install. */
 export function recordPluginInstall(
   cfg: OpenClawConfig,
   update: PluginInstallUpdate,

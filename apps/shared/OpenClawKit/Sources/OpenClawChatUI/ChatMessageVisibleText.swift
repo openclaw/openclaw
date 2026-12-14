@@ -1,5 +1,26 @@
 import Foundation
 
+extension OpenClawChatDisplayOptions {
+    func isMessageVisible(_ message: OpenClawChatMessage, activeRunIDs: Set<String>) -> Bool {
+        if let shown = self.presetVisibility(of: message, activeRunIDs: activeRunIDs) { return shown }
+        if message.content.contains(where: \.isInlineAttachment) {
+            return true
+        }
+
+        if message.isToolResult {
+            return self.contains(.toolActivity) && message.hasDisplayableToolActivity
+        }
+
+        if ChatMessageVisibleText.hasVisibleText(
+            in: message, includeThinking: self.contains(.reasoning), isUser: message.role.lowercased() == "user")
+        {
+            return true
+        }
+
+        return self.contains(.toolActivity) && message.hasDisplayableToolActivity
+    }
+}
+
 /// Plain-text projection of a transcript message: exactly what the reader sees
 /// in the bubble, with tool traces and non-text blocks removed. Shared by the
 /// transcript exporter and the Listen action so exported and spoken text
@@ -34,9 +55,30 @@ public enum ChatMessageVisibleText {
     }
 
     static func hasVisibleText(in message: OpenClawChatMessage) -> Bool {
-        !self.visibleText(in: message)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .isEmpty
+        let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return self.hasVisibleText(in: message, includeThinking: false, isUser: role == "user")
+    }
+
+    fileprivate static func hasVisibleText(
+        in message: OpenClawChatMessage,
+        includeThinking: Bool,
+        isUser: Bool) -> Bool
+    {
+        // Later tags cannot hide text already visible on the first line. Let the
+        // full projection handle tags, delivery envelopes, errors and runtime headers.
+        if message.role == "assistant" || message.role == "user",
+           let block = message.content.first, block.type == "text", let text = block.text,
+           let start = text.unicodeScalars.firstIndex(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
+        {
+            let first = text.unicodeScalars[start]
+            if first != "<", first != "≮", first != "[", !text[start...].hasPrefix(ChatInternalContext.header) {
+                return true
+            }
+        }
+        let text = self.displayText(in: message, includeThinking: includeThinking)
+        return isUser ? !text.isEmpty : AssistantTextParser.hasVisibleContent(
+            in: text,
+            includeThinking: includeThinking)
     }
 
     static func displayText(in message: OpenClawChatMessage, includeThinking: Bool) -> String {

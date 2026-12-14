@@ -41,7 +41,6 @@ export function executeDeliveryQueueEnqueue(
   try {
     return runOpenClawStateWriteTransaction(
       (database) => {
-        // Idempotent/conflicting enqueues may wake one harmless, coalesced recovery check.
         deferSqliteWorkerCommitReceipt(database.db, true);
         stageSqliteTransactionState(database.db, {
           stage: () => {
@@ -54,7 +53,6 @@ export function executeDeliveryQueueEnqueue(
             rolledBack = true;
           },
         });
-        // Random inserts need the same rollback evidence as staged enqueues.
         if (input.kind === "random" && !input.mediaStageId) {
           upsertDeliveryQueueEntryInDatabase({ queueName, entry }, database);
           return "created" as const;
@@ -98,7 +96,6 @@ export function executeDeliveryQueueEnqueue(
       { operationLabel: "enqueue outbound delivery" },
     );
   } catch (cause) {
-    // Coordinator cleanup happens after commit publication and cannot prove rollback.
     if (rolledBack) {
       const error = encodeOpenClawStateWorkerError(cause, { includeOrdinary: true });
       if (error) {

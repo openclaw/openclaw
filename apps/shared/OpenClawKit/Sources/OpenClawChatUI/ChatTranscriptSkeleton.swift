@@ -31,9 +31,9 @@ struct ChatTranscriptLoadingPlaceholder: View {
 
 extension View {
     /// Brings the transcript in after the skeleton on iOS; a no-op elsewhere.
-    func chatTranscriptReveal(isWaiting: Bool) -> some View {
+    func chatTranscriptReveal(isWaiting: Bool, session: OpenClawChatSessionTarget, isCached: Bool) -> some View {
         #if os(iOS)
-        self.modifier(ChatTranscriptReveal(isWaiting: isWaiting))
+        self.modifier(ChatTranscriptReveal(state: .init(isWaiting: isWaiting, session: session, isCached: isCached)))
         #else
         self
         #endif
@@ -117,7 +117,13 @@ struct ChatTranscriptReveal: ViewModifier {
     static let duration = 0.2
     static let reducedMotionDuration = 0.15
 
-    let isWaiting: Bool
+    struct Phase: Equatable {
+        let isWaiting: Bool
+        let session: OpenClawChatSessionTarget
+        let isCached: Bool
+    }
+
+    let state: Phase
     @State private var progress: CGFloat = 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -125,11 +131,12 @@ struct ChatTranscriptReveal: ViewModifier {
         content
             .opacity(self.progress)
             .blur(radius: self.reduceMotion ? 0 : (1 - self.progress) * Self.blurRadius)
-            .onChange(of: self.isWaiting, initial: true) { _, isWaiting in
-                if isWaiting {
+            .onChange(of: self.state, initial: true) { previous, next in
+                let cachedSwitch = previous.session != next.session && next.isCached && !next.isWaiting
+                if next.isWaiting || cachedSwitch {
                     var hidden = Transaction()
                     hidden.disablesAnimations = true
-                    withTransaction(hidden) { self.progress = 0 }
+                    withTransaction(hidden) { self.progress = next.isWaiting ? 0 : 1 }
                 } else if self.progress < 1 {
                     let animation = self.reduceMotion
                         ? Animation.easeOut(duration: Self.reducedMotionDuration)

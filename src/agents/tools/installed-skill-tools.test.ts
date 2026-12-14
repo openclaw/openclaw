@@ -8,6 +8,12 @@ import {
 import type { InstalledSkill } from "../installed-skill-catalog.js";
 import { fakeTool } from "../test-helpers/fake-tool.js";
 import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
+import {
+  createToolSearchCatalogRef,
+  createToolSearchTools,
+  registerHeadlessToolSearchCatalog,
+  TOOL_CALL_RAW_TOOL_NAME,
+} from "../tool-search.js";
 import { createInstalledSkillTools } from "./installed-skill-tools.js";
 
 const guideMetadata = {
@@ -218,9 +224,26 @@ it.each([true, false])(
     const tools = createInstalledSkillTools([skill({ source })], {
       modelContextWindowTokens: 128_000,
     });
-    finalizeAgentToolAvailability(withRead ? [...tools, fakeTool("read", "Read files")] : tools);
-    const result = await expectDefined(tools[1], "read").execute("oversized", { name: "guide" });
-    const text = (result.content[0] as { text: string }).text;
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: withRead ? [...tools, fakeTool("read", "Read files")] : tools,
+    });
+    const dispatch = expectDefined(
+      createToolSearchTools({ catalogRef, modelContextWindowTokens: 128_000 }).find(
+        (t) => t.name === TOOL_CALL_RAW_TOOL_NAME,
+      ),
+      "dispatch",
+    );
+    const result = await dispatch.execute("oversized", {
+      id: "skills_read",
+      args: { name: "guide" },
+    });
+    const block = result.content[0];
+    if (block?.type !== "text") {
+      throw new Error("Expected the dispatched skill text");
+    }
+    const { text } = block;
     const shown = Number(/showing lines 1-(\d+) of 6001/u.exec(text)?.[1]);
     const next = withRead
       ? `read({"path":"/skills/guide/SKILL.md","offset":${shown + 1}})`
@@ -229,10 +252,9 @@ it.each([true, false])(
     expect(text).toContain(`\n${lines[shown - 1]}\n\n[Skill instructions incomplete:`);
     expect(text).toContain(next);
     expect(text).not.toContain("FINAL CANARY");
-    // Deferred dispatch wraps this text as a JSON string; that form must still fit.
-    expect(JSON.stringify(text).length).toBeLessThan(
+    expect(block.text.length).toBeLessThanOrEqual(
       resolveLiveToolResultMaxChars({ contextWindowTokens: 128_000 }),
     );
-    expect(result.details).toMatchObject({ content });
+    expect(result.details).toMatchObject({ result: { details: { content } } });
   },
 );

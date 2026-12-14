@@ -1,4 +1,3 @@
-/** Detect Azure OpenAI-compatible embedding hosts. */
 function isAzureOpenAICompatibleHost(hostname: string): boolean {
   return (
     hostname.endsWith(".openai.azure.com") ||
@@ -7,7 +6,6 @@ function isAzureOpenAICompatibleHost(hostname: string): boolean {
   );
 }
 
-// Normalize only the outgoing target; configured headers remain part of the cache identity.
 export function resolveAzureApiVersionRequestTarget(params: {
   url: string;
   headers: Record<string, string>;

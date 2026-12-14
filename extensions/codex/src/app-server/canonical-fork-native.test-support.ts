@@ -27,7 +27,6 @@ import {
 import { codexForkTurn, forkResponse } from "./upstream-session-fork.test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-/** External transport/discovery is synthetic; clients, metadata, handshakes and leases are real. */
 export async function createCanonicalForkNativeFixture(
   home: string,
   cwd: string,
@@ -45,10 +44,10 @@ export async function createCanonicalForkNativeFixture(
     developerInstructions?: string;
   };
   const threads = new Map<string, NativeThread>();
+  const effectiveConfig: JsonObject = {};
   const calls: Array<{ client: number; method: string; params: Record<string, unknown> }> = [];
   const clients: CodexAppServerClient[] = [];
   const subscriptions = new Set<string>();
-  // Codex rollout/src/writer_lock.rs: one loaded writer per thread across processes on a home.
   const writers = new Map<string, number>();
   let ignoreCut = false;
   let competingSubscriber = false;
@@ -224,7 +223,9 @@ export async function createCanonicalForkNativeFixture(
         case "configRequirements/read":
           return { requirements: null };
         case "config/read":
-          return { config: {}, origins: {}, layers: [] };
+          return { config: effectiveConfig, origins: {}, layers: [] };
+        case "account/read":
+          return { account: { type: "apiKey" }, requiresOpenaiAuth: true };
         case "modelProvider/capabilities/read":
           return { webSearch: true };
       }
@@ -367,7 +368,6 @@ export async function createCanonicalForkNativeFixture(
           throw new Error("Native unsubscribe fault");
         }
         subscriptions.delete(`${clientIndex}:${id}`);
-        // Unsubscribe keeps the thread loaded until its idle unload delay (default 60s) elapses.
         if (value.config?.thread_unload_delay_secs === 0) {
           unload(id);
           closedAfterUnsubscribe.add(id);
@@ -442,7 +442,6 @@ export async function createCanonicalForkNativeFixture(
       exitCode: null as number | null,
       kill: () => {},
     });
-    // Process exit drops every writer lock it held.
     process.on("exit", () => {
       for (const id of loaded) {
         unload(id);
@@ -464,6 +463,7 @@ export async function createCanonicalForkNativeFixture(
   return {
     home,
     sessionsRoot,
+    effectiveConfig,
     source,
     threads,
     calls,

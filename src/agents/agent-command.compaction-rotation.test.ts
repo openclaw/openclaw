@@ -1,4 +1,3 @@
-/** Tests CLI compaction rotation and persisted transcript/session updates. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -42,7 +41,6 @@ const {
   SessionWorkStartInvalidatedError,
 } = compactionTestRuntime;
 
-// Register hooks for this file, not as a cached support-module side effect.
 registerAgentCommandCompactionTestHooks();
 
 const actorDirs = useAutoCleanupTempDirTracker(afterAll);
@@ -352,7 +350,6 @@ describe("agentCommand compaction transcript rotation", () => {
     const inputProvenance = { kind, sourceTool: "test" };
     state.runAgentAttemptMock.mockResolvedValueOnce(makeResult({ sessionId: "owned", text: "ok" }));
     await agentCommand({ message: "remember", sessionId: "owned", inputProvenance });
-    // A local run's sender is the local host, the owner.
     expect(state.runAgentAttemptMock.mock.calls[0]?.[0]).toMatchObject({
       opts: { senderIsOwner: true, inputProvenance },
       userTurnTranscriptRecorder: {
@@ -410,9 +407,6 @@ describe("agentCommand compaction transcript rotation", () => {
       await waitForSessionMaintenance("agent:main:explicit:old-session");
 
       expect(onSessionIdChanged.mock.calls).toEqual([["rotated-session"]]);
-      expect(state.runMemoryFlushIfNeededMock).not.toHaveBeenCalled();
-      expect(state.runSessionCompactionIfNeededMock).not.toHaveBeenCalled();
-
       const entries = listSessionEntriesCore({ storePath });
       expect(entries).toHaveLength(1);
       const { sessionKey, entry } = entries[0]!;

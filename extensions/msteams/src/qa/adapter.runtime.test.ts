@@ -110,7 +110,6 @@ it("sends ready ingress to the prepared Gateway, not the Lab origin, and cleans 
   });
   const ready = { accountId: "default", running: true, connected: true, lifecycle: "ready" };
   const statuses = [
-    // A new task can retain its predecessor's connected flag until it publishes readiness.
     { ...ready, lifecycle: "starting" },
     { ...ready, connected: false },
     { ...ready, restartPending: true },
@@ -181,7 +180,6 @@ it("sends ready ingress to the prepared Gateway, not the Lab origin, and cleans 
       conversation: { id: `qa-${kind}`, kind },
     });
     expect(inboundActivity).toMatchObject({ conversation: { conversationType } });
-    // Team/channel markers make a personal chat fail the Gateway's scope admission.
     expect(inboundActivity).toHaveProperty("channelData", { tenant: { id: "qa-msteams-tenant" } });
   }
   expect(lab).not.toHaveBeenCalled();

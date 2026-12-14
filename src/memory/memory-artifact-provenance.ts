@@ -39,8 +39,6 @@ function normalizeWorkspaceKey(workspaceDir: string): string {
   const resolved = path.resolve(workspaceDir);
   let canonical = resolved;
   try {
-    // Provenance follows the physical workspace so symlink or junction aliases
-    // cannot split the writer and reader into different trust records.
     canonical = realpathSync.native(resolved);
   } catch (error) {
     if (!isMissingPathError(error)) {
@@ -51,7 +49,6 @@ function normalizeWorkspaceKey(workspaceDir: string): string {
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
-/** Root MEMORY.md/USER.md and personal USER.md: records certify only the bytes they hashed. */
 function isCuratedMemoryArtifactPath(relativePath: string): boolean {
   return (
     ["MEMORY.md", "memory.md", "USER.md"].includes(relativePath) ||
@@ -156,9 +153,6 @@ export async function recordMemoryArtifactWriteProvenance(params: {
   let observation = await store.observe(address.storeKey);
   for (;;) {
     previous = normalizeStoredProvenance(observation.value, address);
-    // A stale curated record means an unrecorded writer (Control UI, editor,
-    // sync) replaced the bytes it certified; classify as if no record exists.
-    // Daily files keep the record sticky so flush quarantine survives edits.
     const certified =
       isCuratedMemoryArtifactPath(address.relativePath) && previous?.fileHash !== beforeHash
         ? undefined
@@ -208,11 +202,6 @@ export async function recordMemoryArtifactWriteProvenance(params: {
   };
 }
 
-/**
- * Automatic rewrite of a curated file (dreaming promotion, memory forget). The owner reads the
- * current bytes itself, so the new bytes inherit their class: a caller cannot mark untrusted
- * content trusted. Daily files are not recorded; their quarantine stays sticky.
- */
 export async function recordCuratedMemoryArtifactRewrite(params: {
   workspaceDir: string;
   relativePath: string;
@@ -242,7 +231,6 @@ export async function recordCuratedMemoryArtifactRewrite(params: {
 async function readCurrentBytes(workspaceDir: string, relativePath: string): Promise<Uint8Array> {
   const access = getAgentWorkspaceAccess(workspaceDir);
   const filePath = path.join(workspaceDir, relativePath);
-  // Memory maintenance reads curated files whole; the document bridge applies the bootstrap cap.
   const maintenance = access?.memoryFiles?.maintenance;
   if (maintenance) {
     return await maintenance.readFile(filePath);
@@ -282,6 +270,7 @@ export async function clearMemoryArtifactProvenance(params: {
 export async function readMemoryArtifactProvenance(params: {
   workspaceDir: string;
   relativePath: string;
+  fileHash?: string;
 }): Promise<MemoryArtifactProvenance | undefined> {
   const address = resolveAddress(params);
   if (!address) {
@@ -292,12 +281,13 @@ export async function readMemoryArtifactProvenance(params: {
     return undefined;
   }
   if (isCuratedMemoryArtifactPath(address.relativePath)) {
-    // An unreadable file keeps its recorded class.
-    const current = await readCurrentBytes(params.workspaceDir, address.relativePath).catch(
-      () => undefined,
-    );
-    // The record certifies only the bytes it hashed; other bytes are owner-controlled.
-    if (current && sha256Hex(current) !== stored.fileHash) {
+    const currentHash =
+      params.fileHash ??
+      (await readCurrentBytes(params.workspaceDir, address.relativePath).then(
+        sha256Hex,
+        () => undefined,
+      ));
+    if (currentHash && currentHash !== stored.fileHash) {
       return undefined;
     }
   }
@@ -308,14 +298,12 @@ export async function listMemoryArtifactProvenance(params: {
   workspaceDir: string;
 }): Promise<Array<{ relativePath: string; provenance: MemoryArtifactProvenance }>> {
   const workspaceKey = sha256Hex(normalizeWorkspaceKey(params.workspaceDir));
-  // The adjacent ASCII separators bound exactly this workspace's key prefix.
   const entries = await openStore().entriesInKeyRange({
     keyStartInclusive: `${workspaceKey}:`,
     keyEndExclusive: `${workspaceKey};`,
     limit: Number.MAX_SAFE_INTEGER,
     order: "asc",
   });
-  // Stable sorting preserves the store's key order when creation times tie.
   return entries
     .toSorted((left, right) => left.createdAt - right.createdAt)
     .flatMap((entry) => {

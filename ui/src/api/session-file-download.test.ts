@@ -65,7 +65,6 @@ it.each([
       expect(request).not.toHaveBeenCalled();
     } else if (change !== "none") {
       await expect(result).resolves.toBeNull();
-      // Scope replacement suppresses the stale grant; only its UI owner aborts transport.
       expect(controller.signal.aborted).toBe(false);
     } else {
       await expect(result).resolves.toEqual({

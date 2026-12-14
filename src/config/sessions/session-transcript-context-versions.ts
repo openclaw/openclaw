@@ -6,7 +6,6 @@ import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { readTranscriptContextFacts } from "./session-transcript-context-facts.js";
 
-/** Retain actor facts and empty/cold semantics while reading a selected batch in one statement. */
 export function readTranscriptContextVersionsInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionIds: readonly string[],
@@ -23,7 +22,6 @@ export function readTranscriptContextVersionsInTransaction(
       missing.push(sessionId);
     }
   }
-  // Inline cleanup can be exhaustive; keep its statement bindings bounded too.
   for (let offset = 0; offset < missing.length; offset += 64) {
     const batch = missing.slice(offset, offset + 64);
     const rows = executeSqliteQuerySync(

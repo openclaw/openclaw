@@ -112,7 +112,6 @@ describe("ollama web search provider", () => {
     expect(fetchRequest(1).init?.body).toBe(JSON.stringify({ query: "openclaw", max_results: 7 }));
   });
 
-  // A valid fallback stays available; only cancellation may prevent dispatch.
   it.each(["before dispatch", "between attempts"] as const)(
     "does not start requests after caller cancellation: %s",
     async (phase) => {
@@ -240,6 +239,7 @@ describe("ollama web search provider", () => {
       "Ollama Web Search requires Ollama to be running.\nExpected host: http://ollama.local:11434\nStart Ollama before using this provider.",
     ],
     ["unsigned", "Ollama Web Search requires `ollama signin`.\nhttps://ollama.com/signin"],
+    ["unverified", "Ollama could not verify cloud sign-in. Try again later."],
   ])("warns during %s setup without cancelling", async (state, message) => {
     if (state === "unreachable") {
       fetchWithSsrFGuardMock.mockRejectedValueOnce(new Error("connect failed"));
@@ -247,10 +247,9 @@ describe("ollama web search provider", () => {
       fetchWithSsrFGuardMock
         .mockResolvedValueOnce(guardedResponse({ models: [] }))
         .mockResolvedValueOnce(
-          guardedResponse(
-            { error: "not signed in", signin_url: "https://ollama.com/signin" },
-            { status: 401 },
-          ),
+          state === "unsigned"
+            ? guardedResponse({ signin_url: "https://ollama.com/signin" }, { status: 401 })
+            : guardedResponse({ error: "account unavailable" }, { status: 503 }),
         );
     }
     await expectSetupNote(createOllamaConfig(), message);

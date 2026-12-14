@@ -11,6 +11,14 @@ function catalog(tools: Tool[], classify?: Parameters<typeof normalizeMcpToolCat
   return normalizeMcpToolCatalog(tools, createMcpJsonSchemaValidator(), classify);
 }
 
+it("rejects a relisted definition only when its input schema still matches the dispatched schema", () => {
+  const current = catalog([tool("same"), tool("changed")]).metadata;
+  current.rejectInputSchema(tool("same"));
+  current.rejectInputSchema(tool("changed", { inputSchema: { type: "object", required: ["id"] } }));
+  expect(() => current.inputSchemaForCall("same")).toThrow("waiting for its updated input schema");
+  expect(current.inputSchemaForCall("changed")).toEqual({ type: "object" });
+});
+
 const draft2020 = "https://json-schema.org/draft/2020-12/schema";
 
 it("keeps the catalog available when a refreshed input schema exceeds stringify depth", () => {

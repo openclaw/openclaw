@@ -190,7 +190,6 @@ function PickerDialog(props: {
                             provider={group().id}
                             label={group().label}
                             hint={
-                              // A provider with only a key has one way in, so its row stays quiet.
                               group().choices.length
                                 ? [
                                     ...group().choices.map((choice) => choice.label),
@@ -270,12 +269,11 @@ function PickerDialog(props: {
                             }
                           }}
                           label={
-                            // A combined card names each key's owner so the key reaches the right one.
                             provider().apiKeyProviders.length > 1
                               ? t("modelProviders.login.apiKeyFor", {
                                   provider: providerDisplayLabel(apiKeyProvider()),
                                 })
-                              : t("modelProviders.status.apiKey")
+                              : (provider().apiKeyLabel ?? t("modelProviders.status.apiKey"))
                           }
                           hint={t("modelProviders.login.apiKeyHint")}
                           apiKey
@@ -326,7 +324,6 @@ function LoginOption(props: {
   hint?: string;
   provider?: string;
   apiKey?: boolean;
-  /** Connection methods are cards; catalog providers are plain rows. */
   card?: boolean;
   disabled: boolean;
   onClick: () => void;

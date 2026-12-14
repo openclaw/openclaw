@@ -6,7 +6,6 @@ import {
 import { resolveGatewayStateOwnerPath } from "../../infra/gateway-state-owner.js";
 import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
 
-// A generic sidecar holds custody without registering schema authority in this process.
 export function createUnregisteredStateOwner(
   databasePath: string,
   role: GatewayLockRole,

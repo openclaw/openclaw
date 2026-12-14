@@ -49,11 +49,14 @@ import { refreshChatSessionListForTarget } from "./chat-session.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
 import { formatConnectError } from "./connect-error.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
-import { adoptStartedChatRun, reconcileChatRunLifecycle } from "./run-lifecycle.ts";
+import {
+  adoptStartedChatRun,
+  hasDirectSessionRun,
+  reconcileChatRunLifecycle,
+} from "./run-lifecycle.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
-// The transport already depends on the drain. Outbox wakeups load them through one entry.
 export {
   flushStoredChatOutbox,
   resumeStoredChatOutboxes,
@@ -191,7 +194,6 @@ export async function sendPreparedChatQueueItem(
         sendState: "sending",
         sendRequestStartedAtMs: requestStartedAtMs,
         sessionKey,
-        // A reconnect must not replay an old attempt into a replacement session.
         sessionId:
           item.sessionId ??
           (visibleSessionMatches(host, sessionKey, prepared.agentId)
@@ -234,7 +236,6 @@ export async function sendPreparedChatQueueItem(
       if (isVisible()) {
         host.chatSendingScopeKey = storedChatOutboxScopeKey(scope);
         host.chatSending = true;
-        // Keep the current run intact until an ACK or live event owns its replacement.
         if (!host.chatRunId) {
           resetToolStream(host);
           host.providerPolicyNotice = null;
@@ -242,7 +243,6 @@ export async function sendPreparedChatQueueItem(
         setChatError(host, null);
         reconcileChatRunLifecycle(host, {
           clearRunStatus: true,
-          // A send has not replaced the active run; its progress and approvals still belong to it.
           clearIndicators: !host.chatRunId,
         });
       }
@@ -289,6 +289,8 @@ export async function sendPreparedChatQueueItem(
             );
           }
         }
+        const steersSessionRun =
+          prepared.queueMode === "steer" && !host.chatRunId && hasDirectSessionRun(host);
         const ack = await requestChatSend(host, {
           message,
           workContext: prepared.workContext,
@@ -301,6 +303,7 @@ export async function sendPreparedChatQueueItem(
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
           ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
+          ...(prepared.widgetPrompt ? { widgetPrompt: true } : {}),
           ...(prepared.queueMode !== "steer" && deliveryLeafEntryId !== undefined
             ? { expectedLeafEntryId: deliveryLeafEntryId }
             : {}),
@@ -318,8 +321,6 @@ export async function sendPreparedChatQueueItem(
           if (steerSubmission) {
             steerSubmission.pending = false;
           }
-          // Release in-flight ownership before publishing Retry; an immediate click
-          // must not see this completed send as the run that blocks its replacement.
           finishScopedChatSending(host, scope);
           const restoreCommand =
             options?.restoreOnTerminalFailure === true &&
@@ -355,17 +356,13 @@ export async function sendPreparedChatQueueItem(
           });
           return "failed";
         }
-        // Publish accepted run activity before retiring its queued progress across an await.
-        // Steering keeps the active run; only an explicit interrupt replaces it here.
         if (
           isNonTerminalAgentRunStatus(ack.status) &&
           isVisible() &&
-          (!host.chatRunId || prepared.queueMode === "interrupt")
+          ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt")
         ) {
           adoptStartedChatRun(host, ack.runId, startedAt);
         }
-        // Durable delivery hands complete display bytes to the existing shared owner.
-        // Memory-only admission has no stored row and retains its local projection.
         const inputConsumed = ack.status === "ok" && ack.messageSeq !== undefined;
         const projectedMessage =
           storageMode === "memory" && !inputConsumed ? buildSubmittedUserMessage() : null;
@@ -376,7 +373,6 @@ export async function sendPreparedChatQueueItem(
           if (retirement === "stale" || !requestConnectionIsCurrent()) {
             return "pending";
           }
-          // A peer may have retired durable custody while this pane still displays its local row.
           chatOutboxOwner(host).syncHost(host);
         }
         if (storageMode === "memory") {
@@ -404,7 +400,6 @@ export async function sendPreparedChatQueueItem(
             );
           }
           if (ack.status === "ok") {
-            // A replayed input receipt does not complete another run in this session.
             const ownsLocalRun = host.chatRunId === ack.runId;
             reconcileChatRunLifecycle(host, {
               outcome: "done",
@@ -421,8 +416,6 @@ export async function sendPreparedChatQueueItem(
               flushStoredChatOutbox(host, chatOutboxDrainDependencies),
             );
           } else if (isNonTerminalAgentRunStatus(ack.status)) {
-            // Hydrate approved custody during setup without changing ordinary send
-            // reconciliation or steering, whose ACK does not identify a new input.
             const setupHeld =
               prepared.sessionId &&
               host.sessionsResult?.sessions.some(
@@ -464,7 +457,6 @@ export async function sendPreparedChatQueueItem(
           steerSubmission.pending = false;
         }
         if (prepared.queueMode === "steer" && isVisible()) {
-          // The retained outbox row owns pending and rejected-delivery feedback.
           reduceChatSessionProjection(
             host,
             { type: "sendFailed", runId },
@@ -482,7 +474,6 @@ export async function sendPreparedChatQueueItem(
             : undefined;
         if (restriction) {
           const error = formatConnectError(err);
-          // Keep the exact outbox input through confirmation; never retry a newer draft.
           finishScopedChatSending(host, scope);
           const failed = setState("failed", error);
           const canRetry = allowNativeRecovery

@@ -93,12 +93,12 @@ describe("AppSidebar footer identity menu", () => {
     expect(navigate).toHaveBeenCalledWith("updates", undefined);
   });
 
-  it("shows account identity, utilities, and pairing access", async () => {
+  it("shows account identity and utilities", async () => {
     const fullName = "Ada Lovelace With A Deliberately Long Display Name";
     const email = "ada.with.a.deliberately.long.address@example.test";
     const avatarUrl = "/api/users/self/avatar?v=1";
     const { gateway, dom, open } = await mountIdentity();
-    await dom.update({ connected: true, canPairDevice: false });
+    await dom.update({ connected: true });
     gateway.publish({ selfUser: { id: "self", name: fullName, email, avatarUrl } });
     await dom.update();
 
@@ -123,13 +123,11 @@ describe("AppSidebar footer identity menu", () => {
     expect(view.attr(".sidebar-identity-menu__avatar", "aria-hidden")).toBe("true");
     const shortcut = view.query('[data-value="command:settings"] .session-menu__shortcut');
     expect(shortcut?.textContent?.replace(/\s+/gu, "").trim()).toMatch(/^(⌘⇧,|Ctrl⇧,)$/u);
-    expect(view.query(".sidebar-pair-mobile")?.hasAttribute("disabled")).toBe(true);
 
     expect(
       [...view.all(":scope > [role=menuitem]")].map((item) => item.getAttribute("data-value")),
     ).toEqual([
       "command:profile",
-      "command:pair-mobile",
       "command:apps",
       "command:settings",
       "command:updates",
@@ -149,7 +147,7 @@ describe("AppSidebar footer identity menu", () => {
   it("keeps one account avatar and photo while the open menu rebuilds", async () => {
     const avatarUrl = "/api/users/self/avatar?v=1";
     const { gateway, dom, open } = await mountIdentity();
-    await dom.update({ connected: true, canPairDevice: false });
+    await dom.update({ connected: true });
     const user = { id: "self", name: "Ada", email: "ada@example.test", avatarUrl };
     gateway.publish({ selfUser: user });
     await dom.update();
@@ -158,10 +156,6 @@ describe("AppSidebar footer identity menu", () => {
     const mounted = photo();
     expect(mounted?.getAttribute("src")).toBe(avatarUrl);
 
-    await dom.update({ canPairDevice: true });
-    await waitForSolid(() => {
-      expect(dom.query(".sidebar-pair-mobile")?.hasAttribute("disabled")).toBe(false);
-    });
     gateway.publish({ selfUser: { ...user, name: "Ada Lovelace" } });
     await waitForSolid(() => {
       expect(dom.query(".sidebar-identity-menu__name")?.textContent).toBe("Ada Lovelace");
@@ -171,7 +165,7 @@ describe("AppSidebar footer identity menu", () => {
 
   it("wraps between Profile and the footer while reconnecting", async () => {
     const { dom, open } = await mountIdentity();
-    await dom.update({ connected: true, canPairDevice: false, connectionStatus: "reconnecting" });
+    await dom.update({ connected: true, connectionStatus: "reconnecting" });
     await open();
     const profile = dom.query<HTMLElement>('[data-value="command:profile"]');
     const theme = dom.query<HTMLButtonElement>(".sidebar-identity-menu .theme-mode-toggle");

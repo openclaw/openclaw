@@ -145,7 +145,6 @@ it("uses the supervisor deadline after preparation and returns its timeout as a 
   expect(child.kill).not.toHaveBeenCalled();
 
   await vi.advanceTimersByTimeAsync(deadline - Date.now());
-  // Deadline decisions wait one timer turn for pending child exit notifications.
   await vi.advanceTimersToNextTimerAsync();
   const result = await execution;
   expect(result.details).toMatchObject({ status: "failed", failureKind: "overall-timeout" });
@@ -211,7 +210,6 @@ it("releases foreground liveness when exec backgrounds without removing its proc
   controller.abort();
   expect(child.kill).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_000);
-  // Drain the deferred supervisor decision before checking background termination.
   await vi.advanceTimersToNextTimerAsync();
   expect(child.kill).toHaveBeenCalledOnce();
 });
@@ -242,4 +240,45 @@ it.each([
     child.completed.resolve({ code: 0, signal: null });
     await waitForExecScope(scopeKey);
   }
+});
+
+it("returns a handle at a model timeout below the default and keeps the command running", async () => {
+  const scopeKey = "model-timeout-handle";
+  const tool = execTool({ allowBackground: true, timeoutSec: 1800, scopeKey });
+  const execution = tool.execute("short", {
+    command: "sleep 60",
+    yieldMs: 120_000,
+    timeoutSeconds: 30,
+  });
+  await child.ready();
+  expect(child.spawn.mock.calls[0]?.[0].timeoutMs).toBe(1_800_000);
+  await vi.advanceTimersByTimeAsync(30_000);
+  const result = await execution;
+  const { sessionId } = runningSession(result.details);
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining("process kill") });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(child.kill).not.toHaveBeenCalled();
+  expect(getSession(sessionId)?.exited).toBe(false);
+  child.completed.resolve({ code: 0, signal: null });
+  await waitForExecScope(scopeKey);
+  expect(getFinishedSession(sessionId)).toMatchObject({ terminalStatus: "completed" });
+});
+
+it.each([
+  ["a larger model timeout extends the kill deadline", { timeoutSeconds: 3600 }, true, 3_600_000],
+  [
+    "awaitResults keeps the model timeout as the kill deadline",
+    { awaitResults: true },
+    true,
+    30_000,
+  ],
+  ["no process tool keeps the model timeout as the kill deadline", {}, false, 30_000],
+] as const)("%s", async (scopeKey, args, allowBackground, timeoutMs) => {
+  const tool = execTool({ allowBackground, timeoutSec: 1800, scopeKey });
+  const execution = tool.execute("bounded", { command: "sleep 60", timeoutSeconds: 30, ...args });
+  await child.ready();
+  expect(child.spawn.mock.calls[0]?.[0].timeoutMs).toBe(timeoutMs);
+  child.completed.resolve({ code: 0, signal: null });
+  await execution;
+  await waitForExecScope(scopeKey);
 });

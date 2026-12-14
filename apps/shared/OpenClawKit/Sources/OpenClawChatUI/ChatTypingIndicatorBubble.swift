@@ -3,7 +3,7 @@ import SwiftUI
 @MainActor
 struct ChatTypingIndicatorBubble: View {
     @Environment(\.openClawAssistantRunContent) private var isRunContent
-    private var column = ChatTranscriptIconColumn()
+    private(set) var column = ChatTranscriptIconColumn()
     let showsAssistantAvatar: Bool
     #if os(iOS)
     /// The run's phase, or “Thinking” after output that is not answer text; nil shows the claw alone.
@@ -84,7 +84,7 @@ struct ChatTypingIndicatorBubble: View {
                 // One style in every state, the transcript's reading size, as the tool rows beside it.
                 .font(OpenClawChatTypography.transcriptBody)
                 .modifier(ChatTextShimmer(
-                    active: !self.reduceMotion,
+                    active: !self.reduceMotion && !self.visibleStatus.isEmpty,
                     base: Color(uiColor: .secondaryLabel),
                     highlight: self.reduceMotion ? Color(uiColor: .secondaryLabel) : OpenClawChatTheme.assistantText))
                 .opacity(self.opacity)

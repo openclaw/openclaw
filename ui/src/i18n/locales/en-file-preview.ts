@@ -4,13 +4,14 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     detailPanel: {
-      filePreviewUnavailable: "This file is not previewable inline.",
+      filePreviewUnavailable:
+        "This file can’t be previewed here. Choose Download file to save a copy.",
       filePreviewPath: "- Path: {path}",
       filePreviewType: "- Type: {type}",
       filePreviewSize: "- Size: {size}",
       filePreviewUpdated: "- Updated: {date}",
       sameOrigin: "File downloads require a same-origin Gateway connection.",
-      invalidUrl: "Invalid file download URL",
+      invalidUrl: "This page can’t use the file’s download link.",
       close: "Close sidebar",
       copyPath: "Copy path",
       copyRelativePath: "Copy relative path",
@@ -24,14 +25,16 @@ const catalog = {
       searchInFile: "Search in file",
       showInFiles: "Show in files",
       toggleTree: "Toggle file tree",
-      unavailable: "Couldn’t open file",
-      attachmentOffline: "Reconnect to open this attachment.",
+      unavailable: "Couldn’t load this view",
+      attachmentOffline:
+        "OpenClaw isn’t connected to the Gateway. Open the attachment again once you’re connected.",
       attachmentUnavailable:
-        "This attachment is unavailable in this session. Ask the sender to share it again.",
+        "This attachment isn’t available in this session. If you can reply, ask for a new copy here.",
       outsideSessionBoundary: "This file is outside {session}’s workspace, so you can’t open it.",
-      assetsUnavailable: "Couldn’t load {count} assets. Try again.",
+      assetsUnavailable:
+        "Linked files missing from Preview: {count}. Switch to Source to see the HTML.",
       cspPreviewUnsupported:
-        "This security policy or resource setup does not support relative resources in Preview. Use Source or Download for the original file.",
+        "Preview can’t load this file’s linked resources with its current setup. Switch to Source to see the HTML.",
       previousMatch: "Previous match",
       nextMatch: "Next match",
       overwrite: "Overwrite",
@@ -52,14 +55,15 @@ const catalog = {
       noPreviewableMarkdown: "No Markdown preview available.",
       noContent: "No content available",
       copyContents: "Copy file contents",
-      fileChanged: "File changed on disk since it was loaded.",
+      fileChanged: "The saved file changed. Your unsaved edits are still here.",
       renderPreview: "Render preview",
       imagePreview: "Image preview",
       file: "File",
       markdownPreview: "Markdown preview",
       toolDetails: "Tool details",
       reloadFailed: "Couldn’t reload the file. Try again.",
-      reloadBlocked: "Save or discard your file edits before reloading.",
+      reloadBlocked:
+        "This page can’t reload while you have unsaved file edits. Select Review file drafts.",
       draftRecovery: {
         review: "Review file drafts",
         description:
@@ -81,7 +85,7 @@ const catalog = {
       open: "Open full file",
       openTooltip: "Open file",
       loading: "Loading skill file…",
-      unavailable: "Skill file unavailable",
+      unavailable: "Couldn’t load the skill preview",
       unavailableHint: "The skill may have moved or is not installed for this agent.",
       lines: "L1–{count} / {total}",
     },

@@ -11,7 +11,6 @@ import {
   stopChild,
 } from "./gateway-node-mcp.test-support.js";
 
-// Tree signaling joins dispatch, not the foreign descendant's waitpid completion.
 async function waitForDescendantExit(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (processIsAlive(pid)) {
@@ -61,6 +60,18 @@ it("kills a spawned fixture when readiness validation fails", async (context) =>
   );
   await expect(starting).rejects.toThrow("invalid readiness");
   expect(processIsAlive(await readPid())).toBe(false);
+});
+
+it("reports the final stderr from a fixture that exits before readiness", async (context) => {
+  const { starting } = await startOwnedFixture(
+    context,
+    "mcp-fixture-early-exit-",
+    () =>
+      'import { writeSync } from "node:fs"; process.on("exit", () => writeSync(2, "final fixture diagnostic"));',
+  );
+  await expect(starting).rejects.toThrow(
+    /exited before readiness:[\s\S]*final fixture diagnostic/u,
+  );
 });
 
 it("kills task-owned fixture descendants when stopping the captured root", async (context) => {

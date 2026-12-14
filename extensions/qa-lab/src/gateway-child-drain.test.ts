@@ -47,7 +47,6 @@ function fixture() {
   const lifetime = new QaGatewayChildLifecycle();
   lifetime.register(child, null);
   lifetime.tempRoot = "/fixture/qa-gateway";
-  // The fixture uses an in-memory sink with the same writable close boundary.
   lifetime.logStreams.push(["stdout", log as unknown as WriteStream]);
   return {
     child,

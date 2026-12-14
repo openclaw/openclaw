@@ -36,7 +36,6 @@ export type TranscriptReport =
   | {
       kind: "custom";
       customTypes: readonly string[];
-      /** Pure selection; a definite concurrent transcript change may repeat it. */
       selectReport: (
         latest: CustomMessageReport | undefined,
       ) => CustomMessageReportAppend | undefined;
@@ -75,7 +74,7 @@ export type TranscriptReportWorkerOperations = {
   };
   prepare: {
     input: TranscriptReportSelection;
-    output: Result<PreparedTranscriptReport, TranscriptAppendRefusal>;
+    output: Result<PreparedTranscriptReport | "cold", TranscriptAppendRefusal>;
   };
   append: {
     input: Extract<SelectedTranscriptReport, { kind: "custom" }>;

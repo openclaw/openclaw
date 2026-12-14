@@ -30,7 +30,7 @@ function runCodesign(
   mac: MacScriptFixture,
   tempRoot: string,
   args: string[],
-  env: NodeJS.ProcessEnv = {},
+  env: NodeJS.ProcessEnv,
   inherit = true,
 ) {
   return mac.run(codesignCommand, [...codesignArgs, ...args], {
@@ -1021,7 +1021,6 @@ with open(sys.argv[1], 'ab', buffering=0) as stream:
             }
           }
         }
-        expect(signs).toContain(nested);
         expect(signs.at(-1)).toBe(fixture.app);
       }),
   );

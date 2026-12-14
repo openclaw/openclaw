@@ -49,7 +49,6 @@ it("resolves session IDs without loading unrelated saved snapshots", async () =>
     await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
     const database = openNodeSqliteDatabase(storePath);
     try {
-      // A cold payload that cannot be parsed proves the lookup never materializes that row.
       database
         .prepare("UPDATE session_entry_snapshots SET value_json = ? WHERE session_key = ?")
         .run("{", "agent:main:unrelated");
@@ -215,9 +214,6 @@ it.each([
     } satisfies OpenClawConfig;
 
     const first = await resolveSession({ cfg, sessionKey });
-    // Supersedes #142746, which returned the request spelling. The nested embedded run claims
-    // the session under the persisted locator, so a request-cased key reached the session
-    // controller as a second alias and the run waited on its own turn.
     expect(first.sessionKey).toBe(canonicalKey);
     expect(first.sessionEntry).toBeUndefined();
     expect(first.isNewSession).toBe(true);

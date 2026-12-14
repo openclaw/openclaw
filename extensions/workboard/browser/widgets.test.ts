@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createWorkboardCard } from "./lib/workboard/test/index-helpers.ts";
@@ -7,7 +8,12 @@ import { createViewContext } from "./test/host.ts";
 import { createWorkboardWidget } from "./widgets.tsx";
 import { WorkboardWidgetModel } from "./widgets/runtime.ts";
 
-function mountWidget(canMutate = true, presented = true, kind: "mini" | "card" | "board" = "card") {
+function mountWidget(
+  canMutate = true,
+  presented = true,
+  kind: "mini" | "card" | "board" = "card",
+  widgetProps?: { cardId?: string },
+) {
   const fixture = workboardTestHost();
   fixture.connection.connected = true;
   installDomComponents(fixture.host);
@@ -16,7 +22,7 @@ function mountWidget(canMutate = true, presented = true, kind: "mini" | "card" |
   const request = vi.fn(async () => ({ cards: [card] }));
   fixture.host.request = request as typeof fixture.host.request;
   const container = document.body.appendChild(document.createElement("div"));
-  const widget = { name: "Card", props: { cardId: card.id } };
+  const widget = { name: "Card", props: widgetProps ?? { cardId: card.id } };
   const props = { sessionKey: "main", widget, canMutate, canGrant: true };
   const context = createViewContext(fixture.host, props, presented);
   const mounted = createWorkboardWidget(fixture.host, kind)(container, context);
@@ -91,6 +97,22 @@ it.each([false, true])("blocks read-only/hidden mutations (canMutate=%s)", async
   }
 });
 
+it.each([
+  { cardId: undefined, role: "alert", message: "No Workboard card is linked to this widget." },
+  {
+    cardId: "unmatched-card",
+    role: null,
+    message: "The linked Workboard card isn’t available here.",
+  },
+])("distinguishes missing and unmatched card links (cardId=$cardId)", async (testCase) => {
+  const { container, title } = mountWidget(true, true, "card", { cardId: testCase.cardId });
+  await title(testCase.message);
+  expect(container.querySelector(".workboard-widget__state")?.getAttribute("role")).toBe(
+    testCase.role,
+  );
+  expect(container.querySelector("button, a")).toBeNull();
+});
+
 it("offers retry after an owner request fails, then replaces the error with cards", async () => {
   const { request, present, title, container } = mountWidget(true, false);
   request.mockRejectedValueOnce(new Error("Catalog temporarily unavailable"));
@@ -99,6 +121,26 @@ it("offers retry after an owner request fails, then replaces the error with card
   container.querySelector<HTMLButtonElement>("button")!.click();
   await title();
   expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("stops refused widget reads and recovers when read access returns", async () => {
+  const w = mountWidget(true, false);
+  w.request.mockRejectedValueOnce(
+    new GatewayProtocolRequestError({ code: "FORBIDDEN", message: "Workboard read denied" }),
+  );
+  w.present(true);
+  await w.title("Workboard read denied");
+  w.emit("plugin.workboard.changed", {});
+  await Promise.resolve();
+  expect(w.request).toHaveBeenCalledTimes(1);
+
+  w.connection.canRead = false;
+  w.notify();
+  expect(w.request).toHaveBeenCalledTimes(1);
+  w.connection.canRead = true;
+  w.notify();
+  await w.title();
+  expect(w.request).toHaveBeenCalledTimes(2);
 });
 
 it.each(["mini", "board"] as const)(

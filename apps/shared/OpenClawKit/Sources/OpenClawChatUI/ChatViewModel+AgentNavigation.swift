@@ -27,7 +27,7 @@ extension OpenClawChatViewModel {
         self.switchSession(to: self.mainSessionKey(forAgent: agent.id))
     }
 
-    func mainSessionKey(forAgent agentID: String) -> String {
+    public func mainSessionKey(forAgent agentID: String) -> String {
         let routing = OpenClawChatSessionRoutingContract.parse(
             self.agentCatalog?.sessionRoutingContract ?? self.sessionRoutingContract)
         let mainKey: String

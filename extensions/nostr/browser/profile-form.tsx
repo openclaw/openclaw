@@ -18,7 +18,7 @@ export interface NostrProfileFormState {
 
 export interface NostrProfileFormCallbacks {
   onFieldChange: (field: keyof NostrProfileType, value: string) => void;
-  onSave: () => void;
+  onSave: () => Promise<void>;
   onImport: () => void;
   onCancel: () => void;
   onToggleAdvanced: () => void;
@@ -46,13 +46,37 @@ const ADVANCED_FIELDS = [
   ["lud16", "lightningAddress", "placeholders.lightningAddress", "lightningHelp", "text"],
 ] as const satisfies readonly ProfileField[];
 
+export function linkedProfileFieldGroup(id: string) {
+  const matches = ([field]: ProfileField) => id === `plugin.nostr.profile.${field}`;
+  if (ADVANCED_FIELDS.some(matches)) {
+    return "advanced";
+  }
+  return BASIC_FIELDS.some(matches) ? "basic" : null;
+}
+
 export function createNostrProfileForm(t: Translator) {
   return function NostrProfileForm(params: {
     state: NostrProfileFormState;
     callbacks: NostrProfileFormCallbacks;
     accountId: string;
     connected: boolean;
+    usernameRef: (input: HTMLInputElement) => void;
   }): JSX.Element {
+    const controls = new Map<keyof NostrProfileType, HTMLInputElement | HTMLTextAreaElement>();
+    async function save(saveButton: HTMLButtonElement) {
+      await params.callbacks.onSave();
+      const { activeElement, body } = saveButton.ownerDocument;
+      if (!saveButton.isConnected || (activeElement !== body && activeElement !== saveButton)) {
+        return;
+      }
+      for (const [field] of [...BASIC_FIELDS, ...ADVANCED_FIELDS]) {
+        const control = controls.get(field);
+        if (params.state.fieldErrors[field] && control?.isConnected) {
+          control.focus();
+          break;
+        }
+      }
+    }
     const isDirty = createMemo(() =>
       [...BASIC_FIELDS, ...ADVANCED_FIELDS].some(
         ([field]) => params.state.values[field] !== params.state.original[field],
@@ -73,6 +97,9 @@ export function createNostrProfileForm(t: Translator) {
       const multiline = type === "textarea";
       const control = multiline ? (
         <textarea
+          ref={(element) => {
+            controls.set(field, element);
+          }}
           id={inputId}
           class="settings-input"
           value={value()}
@@ -86,6 +113,12 @@ export function createNostrProfileForm(t: Translator) {
         />
       ) : (
         <input
+          ref={(element) => {
+            controls.set(field, element);
+            if (field === "name") {
+              params.usernameRef(element);
+            }
+          }}
           id={inputId}
           class="settings-input"
           type={type}
@@ -100,9 +133,13 @@ export function createNostrProfileForm(t: Translator) {
       );
 
       return (
-        <div class="settings-row settings-row--stacked">
+        <div class="settings-row settings-row--stacked" id={`plugin.nostr.profile.${field}`}>
           <div class="settings-row__text">
-            <label class="settings-row__title" for={inputId}>
+            <label
+              class="settings-row__title"
+              id={`plugin.nostr.profile.${field}-title`}
+              for={inputId}
+            >
               {t(`channels.nostr.${labelKey}`)}
             </label>
             {help() ? (
@@ -124,6 +161,7 @@ export function createNostrProfileForm(t: Translator) {
     return (
       <>
         <SettingsRow
+          info
           title={t("channels.nostr.editProfile")}
           description={
             <>
@@ -137,7 +175,7 @@ export function createNostrProfileForm(t: Translator) {
           </div>
         ) : undefined}
         {params.state.success ? (
-          <div class="settings-row" role="status">
+          <div class="settings-row" role="status" data-settings-info>
             <div class="settings-row__text">
               <span class="settings-row__desc">{params.state.success}</span>
             </div>
@@ -145,6 +183,7 @@ export function createNostrProfileForm(t: Translator) {
         ) : undefined}
         {params.state.values.picture ? (
           <SettingsRow
+            info
             title={t("channels.nostr.profilePicturePreview")}
             control={
               <img
@@ -169,12 +208,12 @@ export function createNostrProfileForm(t: Translator) {
         {BASIC_FIELDS.map(renderField)}
         {params.state.showAdvanced ? (
           <>
-            <SettingsRow title={t("channels.nostr.advanced")} />
+            <SettingsRow info title={t("channels.nostr.advanced")} />
             {ADVANCED_FIELDS.map(renderField)}
           </>
         ) : undefined}
 
-        <div class="settings-row settings-row--stacked">
+        <div class="settings-row settings-row--stacked" data-settings-info>
           <div class="settings-row__text">
             {isDirty() ? (
               <span class="settings-row__desc">{t("common.unsavedChanges")}</span>
@@ -183,8 +222,10 @@ export function createNostrProfileForm(t: Translator) {
           <div class="settings-row__control">
             <button
               class="btn primary"
-              onClick={() => params.callbacks.onSave()}
-              disabled={!params.connected || params.state.saving || !isDirty()}
+              onClick={(event) => void save(event.currentTarget)}
+              disabled={
+                !params.connected || params.state.saving || params.state.importing || !isDirty()
+              }
             >
               {params.state.saving ? t("common.saving") : t("channels.nostr.saveAndPublish")}
             </button>

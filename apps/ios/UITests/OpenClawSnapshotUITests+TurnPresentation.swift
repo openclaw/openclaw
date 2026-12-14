@@ -1,6 +1,27 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testShortDragAwayFromLatestKeepsReadingPosition() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-chat-switch-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let latest = app.staticTexts["OPENCLAW_SWITCH_A_LATEST"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 8))
+        let transcript = try self.chatTranscript(in: app)
+        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let initialY = latest.frame.minY
+        self.attachScreenshot(named: "short-drag-at-end")
+        // Hold before lifting so the reader moves less than the jump button's 48-point threshold.
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: start.withOffset(CGVector(dx: 0, dy: 36)),
+            withVelocity: 80,
+            thenHoldForDuration: 0.4)
+        let distance = latest.frame.minY - initialY
+        self.attachScreenshot(named: "short-drag-released")
+        XCTAssertGreaterThan(distance, 5, "Releasing the drag must not pull the reader back to the end")
+        XCTAssertLessThan(distance, 48)
+    }
+
     func testExpandingLongPromptKeepsVisibleListItemInPlace() throws {
         self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-numbered-prompt-fixture"])
         let app = try XCTUnwrap(self.app)

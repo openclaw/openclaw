@@ -80,7 +80,7 @@ describe("Zalo polling image handling", () => {
         });
         expect(convertMarkdownTables).toHaveBeenCalledWith("| a |\n| - |", "code");
         expect(await delivery.durable({ text: "hello" }, { kind: "final" })).toEqual({
-          to: "chat-123",
+          to: "zalo:chat-123",
         });
         expect(
           await delivery.durable(

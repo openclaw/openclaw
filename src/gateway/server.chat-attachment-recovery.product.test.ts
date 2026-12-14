@@ -1,4 +1,3 @@
-// Load real Gateway/model owners before the scenario deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID } from "node:crypto";
@@ -50,8 +49,6 @@ it(
     const document = `Read this selection and report its verification phrase: ${sentinel}.\n`;
     const resolveWorkspace = workspaceSandbox.resolveAttemptWorkspaceSandbox;
     const setupFailures = new Set([sessionKey, rewrittenKey]);
-    // Inject only the known preparation failure; admission, extraction, persistence,
-    // the later attempt and its serialized provider request use the real owners.
     const setup = vi
       .spyOn(workspaceSandbox, "resolveAttemptWorkspaceSandbox")
       .mockImplementation(async (params) => {
@@ -148,7 +145,6 @@ it(
       const fresh = await send(other.key, "", `Report the verification phrase ${control}.`);
       expect(await wait(fresh.runId)).toMatchObject({ status: "ok" });
       expect(requests).toHaveLength(2);
-      // Establish that real extraction ran and the second session did not inherit the first input.
       expect(requests[1]).toContain(control);
       expect(requests[1]).not.toContain(sentinel);
       expect(errors).toEqual([]);

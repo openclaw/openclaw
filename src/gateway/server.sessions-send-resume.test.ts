@@ -1,4 +1,3 @@
-/** Real isolated Gateway: model-facing resume transfers a paused task before execution. */
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -68,7 +67,6 @@ beforeAll(async () => {
   );
 });
 afterAll(async () => {
-  // Stop registry timers before the Gateway releases their database lifecycle.
   await resetSubagentRegistryForTests({ persist: false });
   await server.close();
 });
@@ -82,7 +80,6 @@ async function mockSubagentAnnounce() {
     .mockResolvedValue("delivered");
 }
 
-// Each case owns distinct durable identities while sharing the isolated Gateway.
 async function arrangeAuthorityProof(
   name: string,
   root = tempDirs.make(`openclaw-resume-${name}-`),
@@ -129,7 +126,7 @@ async function arrangeAuthorityProof(
   const send = (
     caller = parent,
     approvalSignal?: AbortSignal,
-    options: { mode?: "resume"; timeoutSeconds?: number; watch?: boolean } = {},
+    options: { mode?: "resume"; timeoutSeconds?: number } = {},
     idempotencyKey: string | null = runId,
   ) => {
     const tool = createSessionsSendTool({
@@ -267,7 +264,7 @@ it.for([
           "preparing successor abort controller",
         );
         entry.adapter.abortStopReason = "rpc";
-        expect(requestRpcSourceCancellation(entry)).toBe(true);
+        expect(requestRpcSourceCancellation(entry, undefined)).toBe(true);
       }
       release.resolve();
       const result = await sending;
@@ -301,9 +298,8 @@ it.for([
   },
 );
 
-it("fences a cancelled successor after adoption before queued input consumption", async ({
-  signal,
-}) => {
+const resumeChanges = ["cancelled-successor", "queued-sibling"] as const;
+it.for(resumeChanges)("checks resume input custody after %s", async (scenario, { signal }) => {
   const adopted = createDeferred();
   const release = createDeferred();
   const releaseExecution = () => release.resolve();
@@ -327,7 +323,7 @@ it("fences a cancelled successor after adoption before queued input consumption"
     });
   using announce = await mockSubagentAnnounce();
   try {
-    const proof = await arrangeAuthorityProof("cancelled-successor");
+    const proof = await arrangeAuthorityProof(scenario);
     const result = await proof.send();
     expect(result.details).toMatchObject({
       status: "accepted",
@@ -340,8 +336,35 @@ it("fences a cancelled successor after adoption before queued input consumption"
     expect(subagentRuns.has(proof.previousRunId)).toBe(false);
     expect(subagentRuns.get(proof.runId)).toMatchObject({ taskRunId: proof.previousRunId });
     await proof.expectInputs("queued");
-    // Use registry cancellation without aborting the Gateway signal: the successor
-    // ownership fence, not a generic aborted-signal check, must stop dispatch.
+    if (scenario === "queued-sibling") {
+      await registerSubagentRun({
+        runId: "queued-parent-report",
+        childSessionKey: proof.child,
+        childAgentId: "main",
+        sessionEntry: { sessionId: proof.scope.sessionId },
+        requesterSessionKey: proof.parent,
+        requesterDisplayKey: proof.parent,
+        requesterTurnRunId: "different-parent-turn",
+        completionTarget: "parent",
+        task: "Report to the parent",
+        cleanup: "keep",
+        expectsCompletionMessage: true,
+        queued: true,
+      });
+      let persisted = false;
+      agentCommandMock.mockImplementationOnce(async (opts) => {
+        const command = opts as AgentCommandGatewayIngressOpts;
+        const recorder = expectDefined(command.userTurnTranscriptRecorder, "resume input recorder");
+        await recorder.persistApproved();
+        persisted = recorder.hasPersisted();
+        return { payloads: [], meta: { durationMs: 1 } };
+      });
+      release.resolve();
+      await executionCompletion;
+      expect(persisted).toBe(true);
+      expect(subagentRuns.get("queued-parent-report")?.execution.status).toBe("queued");
+      return;
+    }
     expect(
       await markSubagentRunTerminated({
         runId: proof.runId,
@@ -361,7 +384,6 @@ it("fences a cancelled successor after adoption before queued input consumption"
       ],
       expect.anything(),
     );
-    // Custody remains unconsumed while cancellation records an ordinary failed send.
     await proof.expectInputs("cancelled");
     await proof.expectReceipts([{ state: "pending", cancelled: true }]);
     expect(agentCommandMock).not.toHaveBeenCalled();
@@ -386,7 +408,6 @@ it.each(["explicit", "automatic"] as const)(
     try {
       const proof = await arrangeAuthorityProof(`resume-gateway-${mode}`, root);
       const { parent, child, previousRunId } = proof;
-      // Success follows real input custody; admission and recorder fences stay production code.
       agentCommandMock.mockImplementation(async (opts) => {
         const command = opts as AgentCommandGatewayIngressOpts;
         const runId = expectDefined(command.runId, "resume execution run id");
@@ -427,7 +448,7 @@ it.each(["explicit", "automatic"] as const)(
           proof.send(
             parent,
             undefined,
-            mode === "explicit" ? { mode: "resume" } : { timeoutSeconds: 30, watch: true },
+            mode === "explicit" ? { mode: "resume" } : { timeoutSeconds: 30 },
             null,
           ),
       );

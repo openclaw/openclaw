@@ -1,9 +1,3 @@
-/**
- * Claude CLI sign-in writes `agents.*.models["anthropic/*"]` with the `claude-cli` runtime so any
- * typed Claude ID runs through Claude Code. In catalog decisions that wildcard lights up only the
- * models the Claude CLI catalog lists; authored rows keep their availability and typed refs still
- * run. Other provider wildcards are unchanged.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { modelKey } from "../shared/model-key.js";
@@ -15,11 +9,6 @@ import { resolveModelRuntimePolicy } from "./model-runtime-policy.js";
 const CLAUDE_CLI_RUNTIME_ID = "claude-cli";
 const ANTHROPIC_WILDCARD_REF = "anthropic/*";
 
-/**
- * Project the account menu onto canonical identities without admitting hosted-only models.
- * `loadCatalogRows` supplies the effective catalog (bundled plus hosted): it describes a listed
- * ID the snapshot holds no Anthropic row for, and never lists one. It runs only for a listing.
- */
 export function projectClaudeCliNativeCatalog(
   snapshot: ModelCatalogSnapshot,
   cliOnly: boolean,
@@ -54,7 +43,6 @@ export function projectClaudeCliNativeCatalog(
       name: entry.name,
       reasoning: entry.reasoning,
       thinkingLevelMap: entry.thinkingLevelMap,
-      // Hosted rows may declare document input, which registry rows never carry.
       input: donor?.input?.filter((item) => item !== "document") ?? entry.input,
     };
     enrichedNativeRows.push(enriched);
@@ -75,7 +63,6 @@ export function projectClaudeCliNativeCatalog(
   };
 }
 
-/** Builds one decisions-scoped check; catalog and configured refs are read once, on first use. */
 export function createUnlistedClaudeCliWildcardCheck(params: {
   cfg: OpenClawConfig;
   agentId: string;

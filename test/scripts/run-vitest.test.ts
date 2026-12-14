@@ -12,12 +12,14 @@ import {
   DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
   resolveDefaultVitestNoOutputTimeoutMs,
   resolveRunVitestSpawnEnv,
+  resolveSharedVitestCompilerEnv,
 } from "../../scripts/lib/vitest-process-env.mts";
 import * as testRuntime from "../../scripts/lib/vitest-test-runtime.mts";
 import {
   createVitestUnhandledErrorDetector,
   writeVitestUnhandledErrorSummary,
 } from "../../scripts/lib/vitest-unhandled-errors.mts";
+import { batchVitestWork, observeVitestWork } from "../../scripts/lib/vitest-work-progress.mts";
 import {
   installVitestNoOutputWatchdog,
   resolveBoundedVitestInvocations,
@@ -130,6 +132,7 @@ async function proveRuntimeCache(native: boolean) {
     : testRuntime.resolveVitestTestCommand([...flags, ...operands], env);
   expect(expectedCommand).toEqual({
     command: process.execPath,
+    runtime: "bun",
     envOverrides: { NODE_DISABLE_COMPILE_CACHE: "1", PATH: nodePath.dirname(process.execPath) },
     args: native
       ? [
@@ -539,6 +542,15 @@ registerHooks({resolve(specifier, context, nextResolve) {
     }
   });
 
+  it("uses the shortest enabled group deadline for shared compiler progress", () => {
+    const shared = resolveSharedVitestCompilerEnv([
+      watchdogEnv(20_000),
+      watchdogEnv(0),
+      watchdogEnv(750),
+    ]);
+    expect(shared.OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS).toBe("750");
+  });
+
   it.each<[string[], NodeJS.ProcessEnv, number | null]>([
     [["run", "-t", "watch"], baseEnv, 120000],
     [["--watch=false"], baseEnv, 120000],
@@ -583,6 +595,7 @@ registerHooks({resolve(specifier, context, nextResolve) {
       const nativeCommand = vi.spyOn(testRuntime, "resolveNativeBunTestCommand").mockReturnValue({
         command: process.execPath,
         args: fixtureArgs,
+        runtime: process.versions.bun ? "bun" : "node",
       });
       const { handle: watched, clock } = captureWatchdog(() => {
         try {
@@ -806,6 +819,25 @@ fs.writeSync(2, [
       });
       return { stdout, onTimeout, onForceKill, log, watchdog };
     }
+
+    it("counts a new progress receipt on arrival and ignores a replay", () => {
+      const { onTimeout, watchdog } = setup();
+      const receive = observeVitestWork(watchdog.recordActivity);
+      let receipt: unknown;
+      const work = batchVitestWork((message) => {
+        receipt = message;
+      }, watchdogEnv(1000));
+      work.record();
+      vi.advanceTimersByTime(600);
+      receive(receipt);
+      vi.advanceTimersByTime(999);
+      receive(receipt);
+      expect(onTimeout).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onTimeout).toHaveBeenCalledOnce();
+      work.stop();
+      watchdog.teardown();
+    });
 
     it("does not cancel force-kill on late output", () => {
       const { stdout, onTimeout, onForceKill, watchdog } = setup();

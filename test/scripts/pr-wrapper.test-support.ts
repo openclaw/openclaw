@@ -2,6 +2,8 @@ import { spawnSync, type StdioOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
+  copyFileSync,
   cpSync,
   mkdtempSync,
   openSync,
@@ -17,6 +19,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { ANCHOR_PREFIX, withDependencyCacheLock } from "../../scripts/pr-lib/cache-lifetime.mjs";
+import { copyTreeCloseOnExec } from "../helpers/close-on-exec-copy.js";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 
 // A policy launcher deliberately discovers its backend with bare Git. Bound
@@ -73,8 +76,13 @@ export function copyPrWrapperSources(destination: string): string[] {
     ...readFileSync("scripts/pr-lib/wrapper-components.txt", "utf8").trim().split("\n"),
   ];
   for (const component of components) {
-    mkdirSync(dirname(join(destination, component)), { recursive: true });
-    cpSync(component, join(destination, component), { recursive: true });
+    const target = join(destination, component);
+    mkdirSync(dirname(target), { recursive: true });
+    if (lstatSync(component).isFile()) {
+      copyFileSync(component, target, constants.COPYFILE_FICLONE);
+    } else {
+      copyTreeCloseOnExec(component, target);
+    }
   }
   return components;
 }
@@ -122,6 +130,7 @@ export function linkPrWrapperDependencies(destination: string): void {
     "commander",
     "croner",
     "dotenv",
+    "entities",
     "execa",
     "hosted-git-info",
     "import-meta-resolve",

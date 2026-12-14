@@ -1,27 +1,36 @@
 import { randomUUID } from "node:crypto";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   createClaudeCliProcessOwner,
   type ClaudeCliProcessContext,
   type ClaudeCliSecretInput,
 } from "./cli-process.js";
 
-// Match the host's per-record JSONL budget, including large image/tool records.
 const MAX_LINE_CHARS = 8 * 1024 * 1024;
-// Leave room for process exit and Windows taskkill completion inside the host's 5s close budget.
 const CLOSE_GRACE_MS = 500;
 const KILL_GRACE_MS = 1_000;
+const REPLY_USAGE_GRACE_MS = 2_000;
 
 export type ClaudeCliTransport = {
   close(): void;
+  drainReplyUsage(emit: (frame: Record<string, unknown>) => Promise<void>): Promise<unknown>;
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
 };
 
-/** One Claude Code subprocess and its bidirectional stream-json control channel. */
-export async function createClaudeCliTransport(params: {
+export async function createClaudeCliTransport({
+  context: launchContext,
+  args,
+  secretInput,
+  currentContext,
+  initialize,
+  onMessage,
+  onRequest,
+  onError,
+}: {
   context: ClaudeCliProcessContext;
   args: string[];
   initialize: Record<string, unknown>;
@@ -31,17 +40,17 @@ export async function createClaudeCliTransport(params: {
   onRequest: (request: Record<string, unknown>, signal: AbortSignal) => Promise<() => unknown>;
   onError: (error: unknown) => void;
 }): Promise<ClaudeCliTransport> {
-  const owner = createClaudeCliProcessOwner(params.currentContext, params.secretInput);
+  const owner = createClaudeCliProcessOwner(currentContext, secretInput);
   let child: Awaited<ReturnType<typeof owner.spawn>>;
   try {
-    const env = { ...params.context.env };
+    const env = { ...launchContext.env };
     delete env.NODE_OPTIONS;
     delete env.DEBUG;
     child = await owner.spawn({
-      ...params.context,
-      args: params.args,
+      ...launchContext,
+      args,
       env,
-      signal: params.context.abortSignal,
+      signal: launchContext.abortSignal,
     });
   } catch (error) {
     owner[Symbol.dispose]();
@@ -54,9 +63,9 @@ export async function createClaudeCliTransport(params: {
     resolve: resolveReady,
     reject: rejectReady,
   } = createDeferred<Record<string, unknown>>();
-  // A child can fail before its caller reaches initialize().
   void ready.catch(() => {});
   let closed = false;
+  let afterReply: ((message: Record<string, unknown>) => Promise<void>) | undefined;
   let shutdownStarted = false;
   let forcedExit = false;
   let hasExited = false;
@@ -88,8 +97,6 @@ export async function createClaudeCliTransport(params: {
     shutdownStarted = true;
     abortRequests();
     if (process.platform === "win32" && !hasExited) {
-      // /T without /F can fail, and EOF would then erase the root before escalation.
-      // Force the owned tree while its root exists and await taskkill's completion.
       forcedExit = true;
       child.kill("SIGKILL");
       void child.waitForExtinction?.().then(
@@ -97,7 +104,6 @@ export async function createClaudeCliTransport(params: {
         () => {},
       );
     } else {
-      // On POSIX the private process group survives root exit. Let native flush on EOF first.
       child.stdin?.end();
     }
     if (process.platform !== "win32" && !hasExited) {
@@ -119,17 +125,13 @@ export async function createClaudeCliTransport(params: {
     exitError ??
     new Error("Claude CLI live session exited unexpectedly without a terminal result.");
   const settleInputError = (error: unknown): Promise<unknown> | undefined => {
-    // Windows must terminate the tree immediately while its root is still present.
     if (process.platform === "win32" || !isRecord(error) || error.code !== "EPIPE") {
       return undefined;
     }
-    const context = params.currentContext();
-    // Pipe failure can precede the exit event. Share settlement across both stdin
-    // notifications, retaining diagnostics until the existing shutdown owner joins.
+    const context = currentContext();
     inputFailure ??= Promise.resolve()
       .then(async () => {
         beginShutdown();
-        // Owner loss rejects cleanup without emitting an exit event.
         await Promise.race([exited, child.waitForExtinction?.() ?? child.wait()]);
         const failure = context?.abortSignal?.aborted
           ? context.abortSignal.reason
@@ -149,7 +151,7 @@ export async function createClaudeCliTransport(params: {
     const diagnostic = await (inputFailure ?? owner.withDiagnostics(error));
     if (!closed) {
       rejectReady(diagnostic);
-      params.onError(diagnostic);
+      onError(diagnostic);
       close();
     }
   };
@@ -160,7 +162,6 @@ export async function createClaudeCliTransport(params: {
     hasExited = true;
     clearTimeout(terminateTimer);
     clearTimeout(killTimer);
-    // Descendants can hold pipes and process-owned resources after the root exits.
     if (process.platform !== "win32" || !closed) {
       child.kill("SIGKILL");
     }
@@ -183,7 +184,7 @@ export async function createClaudeCliTransport(params: {
         throw error;
       });
     }
-    if (closed || shutdownStarted) {
+    if (closed || shutdownStarted || afterReply) {
       return Promise.reject(new Error("Claude CLI control channel is closed."));
     }
     return new Promise((resolve, reject) => {
@@ -202,7 +203,6 @@ export async function createClaudeCliTransport(params: {
     });
   };
   const dispatch = async (id: string, request: Record<string, unknown>) => {
-    // Redelivered in-flight requests must not open a second operator approval.
     if (requests.has(id)) {
       return;
     }
@@ -211,7 +211,7 @@ export async function createClaudeCliTransport(params: {
     try {
       let response: () => Record<string, unknown>;
       try {
-        const reply = await params.onRequest(request, controller.signal);
+        const reply = await onRequest(request, controller.signal);
         response = () => ({
           subtype: "success",
           request_id: id,
@@ -224,7 +224,7 @@ export async function createClaudeCliTransport(params: {
           error: "OpenClaw could not handle this Claude control request.",
         });
       }
-      if (!closed) {
+      if (!closed && !afterReply) {
         await send({ type: "control_response", response: response() });
       }
     } finally {
@@ -234,17 +234,20 @@ export async function createClaudeCliTransport(params: {
     }
   };
   const acceptLine = async (line: string) => {
-    if (inputFailure || !line.trim()) {
+    if (closed || inputFailure || !line.trim()) {
       return;
     }
     let message: unknown;
     try {
       message = JSON.parse(line);
     } catch {
-      // CLI launchers can emit plain diagnostics. Never echo native stdout in errors.
       return;
     }
     if (!isRecord(message)) {
+      return;
+    }
+    if (afterReply) {
+      await afterReply(message);
       return;
     }
     if (message.type === "control_response") {
@@ -260,14 +263,13 @@ export async function createClaudeCliTransport(params: {
       if (typeof message.request_id !== "string" || !isRecord(message.request)) {
         throw new Error("Claude CLI sent a malformed control request.");
       }
-      // Permission callbacks can await the operator; keep reading cancellation and output.
       void dispatch(message.request_id, message.request).catch(fail);
     } else if (message.type === "control_cancel_request") {
       if (typeof message.request_id === "string") {
         requests.get(message.request_id)?.abort();
       }
     } else if (message.type !== "keep_alive") {
-      await params.onMessage(message);
+      await onMessage(message);
     }
   };
   const read = async () => {
@@ -292,7 +294,7 @@ export async function createClaudeCliTransport(params: {
       await acceptLine(pending);
     }
     await exited;
-    if (!closed) {
+    if (!closed && !afterReply) {
       throw inputFailure ? await inputFailure : processExitError();
     }
   };
@@ -307,6 +309,55 @@ export async function createClaudeCliTransport(params: {
   void reading.catch(fail);
   return {
     close,
+    async drainReplyUsage(emit) {
+      const result = createDeferred<unknown>();
+      afterReply = async (frame) => {
+        if (frame.parent_tool_use_id != null) {
+          return;
+        }
+        if (frame.type === "result") {
+          if (!isRecord(frame.origin) || frame.origin.kind !== "task-notification") {
+            result.resolve(frame.usage);
+          }
+          return;
+        }
+        const event =
+          frame.type === "stream_event" && isRecord(frame.event) ? frame.event : undefined;
+        const message =
+          frame.type === "assistant"
+            ? frame.message
+            : event?.type === "message_start"
+              ? event.message
+              : undefined;
+        if (isRecord(message)) {
+          const header = { id: message.id, model: message.model, usage: message.usage };
+          await emit(
+            event
+              ? { type: "stream_event", event: { type: "message_start", message: header } }
+              : { type: "assistant", message: header },
+          );
+        } else if (event?.type === "message_delta" && isRecord(event.usage)) {
+          await emit({
+            type: "stream_event",
+            event: { type: "message_delta", usage: event.usage },
+          });
+        }
+      };
+      abortRequests();
+      if (process.platform !== "win32") {
+        child.stdin?.end();
+      }
+      try {
+        return await raceWithTimeout(
+          Promise.race([result.promise, reading]),
+          REPLY_USAGE_GRACE_MS,
+          () => undefined,
+          { signal: currentContext()?.abortSignal },
+        );
+      } finally {
+        close();
+      }
+    },
     waitForExit: async () => {
       const extinct = Promise.all([
         child.wait().catch(() => undefined),
@@ -320,8 +371,6 @@ export async function createClaudeCliTransport(params: {
           );
         },
       );
-      // A lost process owner reports an error and never an exit event, so `exited` alone would
-      // wait forever. Its extinction outcome still settles; a rejection means closure is unconfirmed.
       await Promise.race([exited, extinct]);
       await extinct;
       child.dispose();
@@ -331,7 +380,7 @@ export async function createClaudeCliTransport(params: {
       await send({
         type: "control_request",
         request_id: initializeId,
-        request: { subtype: "initialize", ...params.initialize },
+        request: { subtype: "initialize", ...initialize },
       });
       return await ready;
     },

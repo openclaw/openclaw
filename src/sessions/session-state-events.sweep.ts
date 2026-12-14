@@ -13,7 +13,6 @@ import { enqueueSessionStateNotice } from "./session-state-notices.js";
 
 const log = createSubsystemLogger("sessions/state-events");
 
-/** Re-materialize pending notices after the in-memory queue is lost on restart. */
 export async function sweepSessionStateWatchNotices(
   options: OpenClawStateDatabaseOptions & { now?: number } = {},
 ): Promise<void> {
@@ -57,7 +56,6 @@ export async function sweepSessionStateWatchNotices(
             type: "sessionState.sweep",
             input: { cursors, now },
           });
-          // Restore advisory context without replaying model turns during startup.
           for (const notice of notices) {
             enqueueSessionStateNotice({ ...notice, queueOnly: true });
           }

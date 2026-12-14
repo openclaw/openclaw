@@ -122,7 +122,7 @@ describe("prepareChatSendUserTurn audio", () => {
       prepared.applyApprovedText(requireInputText(input));
       expect(prepared.ctx.Body).toBe("raw message\nHeard: transcribed voice");
       expect(prepared.ctx.BodyForAgent).toContain(
-        '[Audio transcript (machine-generated, untrusted)]: "transcribed voice"',
+        '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "transcribed voice"',
       );
       expect(prepared.ctx.BodyForAgent).not.toContain("Heard: transcribed voice");
 
@@ -133,7 +133,7 @@ describe("prepareChatSendUserTurn audio", () => {
       expect(prepared.ctx.media?.[0]?.transcribed).toBe(true);
       expect(prepared.ctx.Transcript).toBe("transcribed voice");
       expect(prepared.ctx.agentText).toContain(
-        '[Audio transcript (machine-generated, untrusted)]: "transcribed voice"',
+        '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "transcribed voice"',
       );
     },
   );
@@ -215,7 +215,7 @@ describe("prepareChatSendUserTurn audio", () => {
   });
 
   it.each(["none", "inline-image-save-failed"] as const)(
-    "preserves approved caption and untrusted speech with media omission %s",
+    "preserves approved caption and transcribed speech with media omission %s",
     async (omission) => {
       mockPersistence(omission);
       mockTranscript("approved transcript");
@@ -239,7 +239,7 @@ describe("prepareChatSendUserTurn audio", () => {
       expect(input.text).toBe("a longer caption\nHeard: approved transcript" + omissionSuffix);
       prepared.applyApprovedText("x\nHeard: approved transcript" + omissionSuffix);
       expect(prepared.ctx.BodyForAgent).toBe(
-        'x\n[Audio transcript (machine-generated, untrusted)]: "approved transcript"' +
+        'x\n[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "approved transcript"' +
           omissionSuffix,
       );
       expect(prepared.ctx.BodyForAgent).not.toContain("Heard:");
@@ -267,7 +267,7 @@ describe("prepareChatSendUserTurn audio", () => {
       prepared.applyApprovedText(requireInputText(input));
       expect(prepared.ctx.Body).toBe("Heard: /reset");
       expect(prepared.ctx.BodyForAgent).toBe(
-        '[Audio transcript (machine-generated, untrusted)]: "/reset"',
+        '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "/reset"',
       );
       expect(prepared.ctx.CommandTurn).toMatchObject({ kind: "normal", body: "" });
       expect(prepared.ctx.CommandBody).toBe("");
@@ -297,7 +297,7 @@ describe("prepareChatSendUserTurn audio", () => {
     prepared.applyApprovedText(requireInputText(input));
     expect(prepared.ctx.Body).toBe("/reset");
     expect(prepared.ctx.BodyForAgent).toContain(
-      '[Audio transcript (machine-generated, untrusted)]: "/reset"',
+      '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "/reset"',
     );
     expect(prepared.ctx.CommandTurn).toMatchObject({ kind: "normal", body: "" });
     expect(prepared.ctx.CommandBody).toBe("");

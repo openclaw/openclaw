@@ -61,8 +61,11 @@ extension OpenClawSnapshotUITests {
         app.descendants(matching: .any).matching(identifier: "chat-agent-identity").firstMatch
     }
 
-    func readinessMarker(in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)[Self.appReadinessAccessibilityIdentifier]
+    func readinessMarker(in app: XCUIApplication, destination: String? = nil) -> XCUIElement {
+        let markers = app.otherElements.matching(identifier: Self.appReadinessAccessibilityIdentifier)
+        guard let destination else { return markers.element }
+        // Match the value in the app's accessibility snapshot, not in a second runner-side lookup.
+        return markers.matching(NSPredicate(format: "value == %@", "ready:\(destination)")).element
     }
 
     func destinationAnchor(in app: XCUIApplication, destination: String) -> XCUIElement {
@@ -96,13 +99,10 @@ extension OpenClawSnapshotUITests {
         if screenshotMode {
             self.dismissScreenshotNotificationPrompt()
         }
-        let readiness = self.readinessMarker(in: app)
+        let readiness = self.readinessMarker(in: app, destination: screenshotMode ? target.initialDestination : nil)
         XCTAssertTrue(
             readiness.waitForExistence(timeout: 8),
-            "OpenClaw root readiness marker did not appear")
-        if screenshotMode {
-            self.waitForValue("ready:\(target.initialDestination)", of: readiness, timeout: 8)
-        }
+            "OpenClaw root did not become ready for \(target.name)")
     }
 
     func configuredApp(
@@ -288,7 +288,7 @@ extension OpenClawSnapshotUITests {
     }
 
     func selectSidebarDestination(
-        _ title: String,
+        _ name: String,
         file: StaticString = #filePath,
         line: UInt = #line) throws
     {
@@ -300,14 +300,13 @@ extension OpenClawSnapshotUITests {
         }
 
         let destination = app.buttons.matching(NSPredicate(
-            format: "label == %@ OR label BEGINSWITH %@",
-            title,
-            "\(title),")).firstMatch
+            format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@",
+            name, name, "\(name),")).firstMatch
         XCTAssertTrue(destination.waitForExistence(timeout: 5), file: file, line: line)
         self.waitForHittable(true, of: destination)
         destination.tap()
 
-        if title == "Settings" {
+        if name == "Settings" {
             XCTAssertTrue(
                 app.descendants(matching: .any)["SettingsHub.Native"].waitForExistence(timeout: 5),
                 file: file,

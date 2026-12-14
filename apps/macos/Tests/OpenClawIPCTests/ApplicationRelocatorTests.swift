@@ -239,6 +239,37 @@ struct ApplicationRelocatorTests {
         #expect(action == .unchanged)
     }
 
+    @Test(.testWaitLimit)
+    func `an incomplete installation releases recovery until the next bundle change`() async {
+        let snapshot = ApplicationRelocator.BundleReplacementSnapshot(
+            bundleURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).app"),
+            bundleIdentifier: self.current.bundleIdentifier,
+            codeDirectoryHash: Data([10]),
+            requirementData: Data())
+        await ApplicationRelocator.reconcileInstalledBundle(snapshot)
+        #expect(!Task.isCancelled)
+    }
+
+    @Test(.testWaitLimit)
+    func `publishing a staged bundle wakes its watcher using the volume's filename rules`() async throws {
+        let directory = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let installed = directory.appendingPathComponent("OpenClaw.app")
+        let staged = directory.appendingPathComponent("Staged.app")
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: false)
+        let volume = try directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        let published = volume.volumeSupportsCaseSensitiveNames == false
+            ? directory.appendingPathComponent("openclaw.app")
+            : installed
+
+        let changed = AsyncTestGate()
+        let watcher = try #require(ApplicationRelocator.installedBundleWatcher(at: installed) { changed.open() })
+        try #require(watcher.start())
+        defer { watcher.stop() }
+        try FileManager.default.moveItem(at: staged, to: published)
+        try await changed.wait("staged app published at the installed bundle path")
+    }
+
     @Test
     func `missing or untrusted replacement waits`() {
         let launched = Data([10])

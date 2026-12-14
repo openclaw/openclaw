@@ -8,6 +8,7 @@ public struct OpenClawChatEffortControl: View {
     private let thinkingOptions: [OpenClawChatThinkingLevelOption]
     private let thinkingLevel: String?
     private let thinkingIsInherited: Bool
+    private let keepsSessionDefaultVisible: Bool
     private let fastModeEnabled: Bool
     private let fastModeIsInherited: Bool
     private let showsFastMode: Bool
@@ -21,6 +22,10 @@ public struct OpenClawChatEffortControl: View {
     @State private var isPresented = false
     @State private var isHovered = false
     @State private var previewIndex: Int?
+
+    private var showsThinkingPanel: Bool {
+        self.keepsSessionDefaultVisible || !self.thinkingOptions.isEmpty
+    }
 
     private var selectedIndex: Int? {
         self.thinkingOptions.firstIndex { $0.id == self.thinkingLevel }
@@ -41,7 +46,7 @@ public struct OpenClawChatEffortControl: View {
     }
 
     private var accessibilityValue: String {
-        guard !self.thinkingOptions.isEmpty else {
+        guard self.showsThinkingPanel else {
             return self.fastModeEnabled ? String(localized: "Fast mode on") : String(localized: "Fast mode off")
         }
         let effort = self.thinkingIsInherited
@@ -66,6 +71,7 @@ public struct OpenClawChatEffortControl: View {
         fastModeIsInherited: Bool,
         showsFastMode: Bool,
         supportsFastMode: Bool,
+        keepsSessionDefaultVisible: Bool = false,
         isEnabled: Bool = true,
         controlHeight: CGFloat = 30,
         showsLabel: Bool = true,
@@ -75,6 +81,7 @@ public struct OpenClawChatEffortControl: View {
         self.thinkingOptions = thinkingOptions
         self.thinkingLevel = thinkingLevel
         self.thinkingIsInherited = thinkingIsInherited
+        self.keepsSessionDefaultVisible = keepsSessionDefaultVisible
         self.fastModeEnabled = fastModeEnabled
         self.fastModeIsInherited = fastModeIsInherited
         self.showsFastMode = showsFastMode
@@ -87,7 +94,7 @@ public struct OpenClawChatEffortControl: View {
     }
 
     public var body: some View {
-        if !self.thinkingOptions.isEmpty || self.showsFastMode {
+        if self.showsThinkingPanel || self.showsFastMode {
             Button {
                 self.previewIndex = nil
                 self.isPresented.toggle()
@@ -112,17 +119,17 @@ public struct OpenClawChatEffortControl: View {
 
     private var triggerLabel: some View {
         HStack(spacing: 6) {
-            if !self.thinkingOptions.isEmpty {
+            if self.showsThinkingPanel {
                 ChatEffortGauge(angle: self.needleAngle, isOff: self.thinkingLevel == "off")
                     .animation(self.reduceMotion ? nil : .easeOut(duration: 0.18), value: self.needleAngle)
             }
-            if self.fastModeEnabled || self.thinkingOptions.isEmpty {
+            if self.fastModeEnabled || !self.showsThinkingPanel {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.tint)
             }
             if self.showsLabel {
-                Text(self.thinkingOptions.isEmpty ? String(localized: "Fast") : self.thinkingLabel)
+                Text(self.showsThinkingPanel ? self.thinkingLabel : String(localized: "Fast"))
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
@@ -141,11 +148,11 @@ public struct OpenClawChatEffortControl: View {
 
     private var popoverContent: some View {
         VStack(spacing: 0) {
-            if !self.thinkingOptions.isEmpty {
+            if self.showsThinkingPanel {
                 self.thinkingPanel
             }
             if self.showsFastMode {
-                if !self.thinkingOptions.isEmpty {
+                if self.showsThinkingPanel {
                     Divider()
                 }
                 self.fastModePanel
@@ -166,7 +173,12 @@ public struct OpenClawChatEffortControl: View {
                 Text(self.thinkingLabel)
                     .fontWeight(.semibold)
                     .foregroundStyle(.tint)
-                    .accessibilityHidden(true)
+                    .accessibilityHidden(!self.thinkingOptions.isEmpty || self.thinkingIsInherited)
+                if self.thinkingOptions.isEmpty, !self.thinkingIsInherited {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
+                }
             }
             if self.thinkingOptions.count > 1 {
                 ChatEffortSlider(
@@ -187,13 +199,15 @@ public struct OpenClawChatEffortControl: View {
                 .padding(.horizontal, 4)
                 .accessibilityHidden(true)
             } else if let option = self.thinkingOptions.first {
+                let optionIsSelected = self
+                    .selectedIndex == 0 && !(self.keepsSessionDefaultVisible && self.thinkingIsInherited)
                 Button {
                     self.commitThinking(0)
                 } label: {
                     HStack {
                         Text(option.label)
                         Spacer()
-                        if self.selectedIndex == 0 {
+                        if optionIsSelected {
                             Image(systemName: "checkmark")
                                 .foregroundStyle(.tint)
                         }
@@ -202,9 +216,9 @@ public struct OpenClawChatEffortControl: View {
                     .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(self.selectedIndex == 0 ? .isSelected : [])
+                .accessibilityAddTraits(optionIsSelected ? .isSelected : [])
             }
-            self.defaultControl(isInherited: self.thinkingIsInherited) {
+            self.defaultControl(isInherited: self.thinkingIsInherited, alwaysVisible: self.keepsSessionDefaultVisible) {
                 self.previewIndex = nil
                 self.onSelectThinkingLevel(nil)
             }
@@ -234,6 +248,9 @@ public struct OpenClawChatEffortControl: View {
                 }
             }
             .toggleStyle(.switch)
+            #if os(iOS)
+            .tint(OpenClawChatTheme.switchOn)
+            #endif
             .controlSize(.small)
             .disabled(!self.supportsFastMode)
             .accessibilityLabel("Fast mode")
@@ -246,12 +263,22 @@ public struct OpenClawChatEffortControl: View {
     }
 
     @ViewBuilder
-    private func defaultControl(isInherited: Bool, action: @escaping @MainActor () -> Void) -> some View {
-        if !isInherited {
-            Button("Use session default", action: action)
-                .buttonStyle(.plain)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+    private func defaultControl(
+        isInherited: Bool, alwaysVisible: Bool = false, action: @escaping @MainActor () -> Void) -> some View
+    {
+        if alwaysVisible || !isInherited {
+            Button(action: action) {
+                HStack {
+                    Text("Use session default")
+                    if isInherited {
+                        Image(systemName: "checkmark").accessibilityHidden(true)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 10))
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(isInherited ? .isSelected : [])
         }
     }
 

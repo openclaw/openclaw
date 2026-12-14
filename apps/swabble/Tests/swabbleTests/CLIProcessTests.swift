@@ -67,33 +67,45 @@ final class CLIProcessTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        // A hand edit that drops the closing brace must not be replaced with defaults.
         let config = directory.appendingPathComponent("config.json")
-        var settings = SwabbleConfig()
-        settings.hook.command = "/usr/bin/say"
-        try ConfigLoader.save(settings, at: config)
-        let saved = try String(contentsOf: config, encoding: .utf8)
-        let edited = String(saved.dropLast())
-        try edited.write(to: config, atomically: true, encoding: .utf8)
+        let commands = ["/usr/bin/say", #"聲音 "quoted" \path"# + "\nnext"]
+        for (profile, command) in commands.enumerated() {
+            var settings = SwabbleConfig()
+            settings.hook.command = command
+            settings.hook.args = [command]
+            try ConfigLoader.save(settings, at: config)
+            let saved = try Data(contentsOf: config)
+            var wrongSchema = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+            wrongSchema["hook"] = command
+            let cases: [(String, Data)] = [
+                ("missing brace", Data(saved.dropLast())),
+                ("invalid UTF-8", Data([0xff]) + saved),
+                ("array root", Data("[".utf8) + saved + Data("]".utf8)),
+                ("scalar hook", try JSONSerialization.data(withJSONObject: wrongSchema)),
+            ]
+            for (name, edited) in cases {
+                let context = "profile=\(profile), \(name)"
+                try edited.write(to: config, options: .atomic)
+                let process = Process()
+                process.executableURL = executable
+                process.arguments = ["serve", "--config", config.path]
+                process.currentDirectoryURL = directory
+                process.environment = ["HOME": directory.path, "TMPDIR": directory.path, "PATH": "/usr/bin:/bin"]
+                process.standardInput = FileHandle.nullDevice
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
+                let completed = self.expectation(description: "swabble serve exits: \(context)")
+                process.terminationHandler = { _ in completed.fulfill() }
+                try process.run()
+                self.wait(for: [completed], timeout: 10)
+                if process.isRunning {
+                    process.terminate()
+                }
+                process.waitUntilExit()
 
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = ["serve", "--config", config.path]
-        process.currentDirectoryURL = directory
-        process.environment = ["HOME": directory.path, "TMPDIR": directory.path, "PATH": "/usr/bin:/bin"]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        let completed = self.expectation(description: "swabble serve exits")
-        process.terminationHandler = { _ in completed.fulfill() }
-        try process.run()
-        self.wait(for: [completed], timeout: 10)
-        if process.isRunning {
-            process.terminate()
+                XCTAssertEqual(process.terminationStatus, 1, context)
+                XCTAssertEqual(try Data(contentsOf: config), edited, context)
+            }
         }
-        process.waitUntilExit()
-
-        XCTAssertEqual(process.terminationStatus, 1)
-        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), edited)
     }
 }

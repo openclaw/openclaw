@@ -1,4 +1,3 @@
-// Owner-authorized detection and Doctor-only replacement for invalid device identity rows.
 import fs from "node:fs";
 import path from "node:path";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
@@ -37,13 +36,11 @@ const IDENTITY_SOURCES = [
 
 type CanonicalIdentity = "readable" | "invalid" | "unreadable";
 type IdentityKey = LegacyDeviceIdentitySource["identityKey"];
-/** What detection needs from the local credential store, read in one inspection custody. */
 export type ClientCredentialFacts = {
   legacyImports: ClientCredentialReceipt["legacyImports"];
   canonical: Record<IdentityKey, CanonicalIdentity>;
 };
 
-/** `invalid` is the Doctor-repairable storage error; any other failure is `unreadable`. */
 function classifyCanonicalRead(read: () => unknown): CanonicalIdentity {
   try {
     read();
@@ -53,19 +50,11 @@ function classifyCanonicalRead(read: () => unknown): CanonicalIdentity {
   }
 }
 
-/**
- * The importers' receipt reader and the canonical identity rows, under one inspection custody
- * whose admission runs the importers' readiness policy read-only. A rollback journal (custody
- * would recover it through a writer) or any failure yields no claims, so the import is planned
- * as from file presence; with a journal, rows are read as before this change. Bounded: one
- * open of the small local credential store; no agent database.
- */
 export function readClientCredentialFacts(env: NodeJS.ProcessEnv): ClientCredentialFacts {
   const facts: ClientCredentialFacts = {
     legacyImports: {},
     canonical: { primary: "unreadable", node: "unreadable", shareExtension: "unreadable" },
   };
-  // Planning must preserve WAL/SHM files as well as SQLite rows.
   withArtifactPreservingStateReads(() => {
     if (fs.existsSync(`${resolveClientCredentialStorePath(env)}-journal`)) {
       for (const [identityKey] of IDENTITY_SOURCES) {
@@ -90,23 +79,15 @@ export function readClientCredentialFacts(env: NodeJS.ProcessEnv): ClientCredent
           ),
         );
       }
-    } catch {
-      /* Admission failed: no claims, every row unreadable. */
-    }
+    } catch {}
   });
   return facts;
 }
 
-/** A retained file used to send boot through the pass that repairs an invalid identity row. */
 export function canonicalDeviceIdentitiesReadable(facts: ClientCredentialFacts): boolean {
   return Object.values(facts.canonical).every((state) => state === "readable");
 }
 
-/**
- * Detect retired paths for an authorized importer; only Doctor may rotate invalid SQLite state.
- * Retained JSON is consumed, not pending, when the receipt records its import, no claim file
- * remains and every canonical row reads valid.
- */
 export function detectLegacyDeviceIdentity(params: {
   stateDir: string;
   env?: NodeJS.ProcessEnv;
@@ -152,7 +133,6 @@ export function detectLegacyDeviceIdentity(params: {
   };
 }
 
-/** Pending import work at this source: a claim file, or retained JSON not yet consumed. */
 export function hasLegacyDeviceIdentityPath(detected: LegacyDeviceIdentitySource): boolean {
   return (
     pathMayExistSync(detected.claimPath) ||
@@ -161,7 +141,6 @@ export function hasLegacyDeviceIdentityPath(detected: LegacyDeviceIdentitySource
   );
 }
 
-/** Generate a replacement only after the caller acquires Doctor's exclusive state lock. */
 export async function repairInvalidCanonicalIdentity(
   env: NodeJS.ProcessEnv,
   identityKey: LegacyDeviceIdentitySource["identityKey"],

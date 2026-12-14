@@ -13,8 +13,6 @@ const sessionStateNoticesKey = Symbol.for("openclaw.sessionStateNotices");
 const resetKey = Symbol.for("openclaw.globalSingletonLifecycleResets");
 const retainedCustodyKey = Symbol.for("openclaw.sqliteTestRetainedCustody");
 
-// These owners retain module closures and each other's lifecycle callbacks.
-// Keep their native custody intact through drainage, then retire the whole generation.
 export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbol[]> = new Map([
   [source("src/sessions/session-state-notices.ts"), [sessionStateNoticesKey]],
   [
@@ -31,6 +29,10 @@ export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbo
     source("src/infra/device-pairing-publication.ts"),
     [Symbol.for("openclaw.devicePairingPublications")],
   ],
+  [
+    source("src/agents/session-placement-admission.ts"),
+    [Symbol.for("openclaw.sessionPlacementAdmissionState")],
+  ],
   [source("src/state/openclaw-state-db-cache.ts"), [stateKey]],
   [
     source("src/state/openclaw-state-db-snapshot-owner.ts"),
@@ -43,7 +45,6 @@ export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbo
     source("src/state/openclaw-agent-db-borrower.ts"),
     [Symbol.for("openclaw.agentDatabaseBorrowers")],
   ],
-  // Entry points install a once-per-process role; a later file must not inherit it.
   [
     source("src/infra/database-engine/admission-scope.ts"),
     [Symbol.for("openclaw.databaseProcessRole")],
@@ -121,12 +122,9 @@ export function hasRetainedSqliteTestCustody(): boolean {
 }
 
 export function retainSqliteTestCustody(): void {
-  // A non-main-thread broker refusal leaves its lease for the process-death stale-lease sweep.
-  // Until retirement facts exist, later files must not retry the closer or retire its broker.
   retainedCustody().sqlite = true;
 }
 
-/** Settle independent owners before shared storage; a failure retains its dependent family. */
 export async function drainSqliteTestSingletons(
   onError: (phase: string, error: unknown) => void,
   canRetireSource?: (key: symbol) => boolean,
@@ -138,7 +136,6 @@ export async function drainSqliteTestSingletons(
   const entries = [...(resets ?? [])].filter(
     ([, reset]) => reset.lifecycle !== "plugin-registry" && !failedResets.has(reset),
   );
-  // Notice callbacks retain their module graph, but must drain before the storage they use.
   const sqliteKeys = new Set(
     [...sqliteTestSingletonPublications.values()]
       .flat()
@@ -156,7 +153,6 @@ export async function drainSqliteTestSingletons(
         }
       }),
   );
-  // Native resources finish their accepted work before the shared broker closes.
   const closeOrder = (key: symbol) => Number(key === brokerKey);
   const sqlite = entries
     .filter(([key]) => sqliteKeys.has(key))
@@ -171,7 +167,6 @@ export async function drainSqliteTestSingletons(
         const owner = (globalThis as Record<PropertyKey, unknown>)[key] as
           | DiskBudgetOwner
           | undefined;
-        // Rotation joins scans; closing also releases the pool's captured module generation.
         await owner?.pool.close();
       }
     } catch (error) {
@@ -181,7 +176,6 @@ export async function drainSqliteTestSingletons(
   }
 }
 
-/** Preserve the verified owner's closer before a test hook can reset its module exports. */
 export function rememberSqliteTestAgentOwner(
   modules: Iterable<EvaluatedModuleNode>,
   executions: ReadonlyMap<string, { external?: boolean }>,
@@ -210,7 +204,6 @@ export function rememberSqliteTestAgentOwner(
   }
 }
 
-/** Agent lease cleanup still needs its original shared-state owner and broker. */
 export async function drainSqliteTestAgentOwner(
   modules: Iterable<EvaluatedModuleNode>,
   executions: ReadonlyMap<string, { external?: boolean }>,
@@ -243,8 +236,6 @@ export async function drainSqliteTestAgentOwner(
   if (close) {
     await close();
   }
-  // A module reset can erase the real closer. Never load a replacement under the
-  // file's mocks or abandon handles just to make the next file start cleanly.
   if (hasCustody()) {
     throw new Error(
       `SQLite test teardown cannot retire agent owners with unsettled database custody from ${testFiles}: ${JSON.stringify(custody())}`,
@@ -252,12 +243,6 @@ export async function drainSqliteTestAgentOwner(
   }
 }
 
-/**
- * Wait for agent database closes a finished test scheduled without awaiting. The
- * synchronous test closer only schedules Worker retirement; left running, a lease release
- * overlaps the next test, and a Vitest thread cannot retire an escaped lease afterwards.
- * A failed close stays in its owner's custody (logged, retried by the file drain).
- */
 export async function settleSqliteTestAgentCloses(): Promise<void> {
   const resources = (globalThis as Record<PropertyKey, unknown>)[
     Symbol.for("openclaw.agentDatabaseAsyncResources")
@@ -271,7 +256,6 @@ export async function settleSqliteTestAgentCloses(): Promise<void> {
     return;
   }
   const joined = new Set<Promise<unknown>>();
-  // A settled close can start dependent retirement; wait until nothing new is pending.
   while (true) {
     const pending = [...resources.closing.values(), ...resources.selections.values()].filter(
       (operation): operation is Promise<unknown> =>
@@ -287,7 +271,6 @@ export async function settleSqliteTestAgentCloses(): Promise<void> {
   }
 }
 
-/** Called only for an evaluated source generation, after successful owner drainage. */
 export function retireSqliteTestSingleton(key: symbol, testFiles: string): void {
   const globalStore = globalThis as Record<PropertyKey, unknown>;
   const resets = globalStore[resetKey] as Map<symbol, unknown> | undefined;

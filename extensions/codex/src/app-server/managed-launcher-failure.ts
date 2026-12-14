@@ -3,7 +3,6 @@ import { recordCodexAppServerSpawnFailure } from "./spawn-error.js";
 import type { CodexStdioChild } from "./stdio-worker.js";
 import type { CodexAppServerTransport } from "./transport.js";
 
-/** The official npm launcher prints the native spawn error and exits before initialization. */
 export function observeManagedCodexLauncherFailure(
   child: CodexStdioChild,
   nativeCommand: string,
@@ -22,9 +21,7 @@ export function observeManagedCodexLauncherFailure(
     if (launchCode || prefix.length >= 16_384) {
       return;
     }
-    // Retain the error fields, not the potentially large spawnargs printed after them.
     prefix = (prefix + stripVTControlCharacters(chunk.toString())).slice(0, 16_384);
-    // Node 24 aborts on execve failure without printing the native path or error fields.
     execveAbortCode =
       /^process\.execve failed with error code (ENOENT|EACCES|EBADARCH|Unknown system error -86)\r?$/mu.exec(
         prefix,
@@ -64,8 +61,6 @@ export function observeManagedCodexLauncherFailure(
   const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
     const failureCode =
       code === null && signal === "SIGABRT" ? execveAbortCode : code === 1 ? launchCode : undefined;
-    // Exit can precede pipe data; registration already drains that data before
-    // choosing its failure. Keep observing until the diagnostic or pipe close.
     if ((code === 1 || (code === null && signal === "SIGABRT")) && !failureCode) {
       return;
     }

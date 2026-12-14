@@ -1,9 +1,3 @@
-/**
- * Tool display metadata registry.
- *
- * Agent UIs use this config to map tool names/actions to stable titles,
- * icons, and detail keys without embedding presentation data in tool handlers.
- */
 import type { ToolDisplaySpec as ToolDisplaySpecBase } from "./tool-display-common.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
@@ -21,7 +15,6 @@ function displayTool(icon: string, title: string, detailKeys?: string[]): ToolDi
   return detailKeys === undefined ? { icon, title } : { icon, title, detailKeys };
 }
 
-/** Tool identity readers never load the per-action detail and progress specifications. */
 export const TOOL_DISPLAY_BASE = {
   version: 1,
   fallback: {
@@ -82,8 +75,8 @@ export const TOOL_DISPLAY_BASE = {
     canvas: displayTool("image", "Canvas"),
     dashboard: displayTool("layoutDashboard", "Dashboard", ["action", "tabId", "name", "title"]),
     nodes: displayTool("monitorSmartphone", "Nodes"),
-    cron: displayTool("calendarClock", "Cron"),
-    [AUTOMATIONS_TOOL_NAME]: displayTool("calendarClock", "Automations"),
+    cron: displayTool("automations", "Cron"),
+    [AUTOMATIONS_TOOL_NAME]: displayTool("automations", "Automations"),
     get_goal: displayTool("target", "Get Goal", []),
     create_goal: displayTool("target", "Create Goal", ["objective", "token_budget"]),
     update_goal: displayTool("target", "Update Goal", ["status"]),
@@ -166,11 +159,8 @@ export const TOOL_DISPLAY_BASE = {
     web_fetch: displayTool("globe", "Web Fetch", ["url", "extractMode", "maxChars"]),
     code_execution: displayTool("braces", "Code Execution", ["task"]),
     decision_evaluate: displayTool("shieldCheck", "Decision Evaluation", []),
-    /** Display metadata for the transport-neutral message action surface. */
     message: displayTool("mail", "Message"),
     apply_patch: displayTool("fileDiff", "Apply Patch", []),
-    // Historical transcripts retain the old name. This display-only entry
-    // preserves their presentation without restoring a runtime tool alias.
     image: displayTool("image", "Image", ["path", "paths", "url", "urls", "prompt", "model"]),
     view_image: displayTool("image", "View Image", [
       "path",

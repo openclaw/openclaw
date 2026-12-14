@@ -1,4 +1,4 @@
-import { showsChatMachineMenu } from "../chat-pane-placement.ts";
+import { hasDesktopDetailsMachine } from "./chat-details-content-presence.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
 import { retainedPublication, showWorkRow } from "./chat-pull-requests.ts";
@@ -23,7 +23,6 @@ export function detailsEnvironmentWork<
   >,
 >(candidate: Work | undefined): Work | undefined {
   const publication = candidate?.publication;
-  // A live PR replaces the branch unless an unresolved publication still needs attention.
   if (
     !candidate ||
     publication?.result?.status === "published" ||
@@ -52,17 +51,12 @@ export function detailsEnvironmentChanges(
 }
 
 export function hasDesktopEnvironment(chat: ChatDetailsProps) {
-  const placement = chat.environment?.placement;
-  const session = placement?.session ?? chat.selectedSession;
-  const state = session?.placement?.state;
   const work = detailsEnvironmentWork(detailsEnvironmentWorkInput(chat));
   const facts =
     (!chat.sessionFactsReady && chat.cachedDetails?.environment) ||
     detailsEnvironmentLive(chat, work?.branch?.branch);
   return Boolean(
-    (showsChatMachineMenu(session) &&
-      (placement ||
-        (state !== "local" && state !== "requested" && session?.placement?.environmentId))) ||
+    hasDesktopDetailsMachine(chat) ||
     facts.branch ||
     facts.worktree ||
     work ||

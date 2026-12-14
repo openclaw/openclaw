@@ -7,7 +7,6 @@ import { pathToFileURL } from "node:url";
 import { closeDefaultRetainedNativeWorkerSource } from "./worker-native-lifecycle.js";
 import { createOwnedWorkerTaskPool, WorkerTaskError, WorkerTaskPool } from "./worker-task-pool.js";
 
-// Attribute known tasks without publishing source paths or arbitrary input labels.
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), "private-task-attribution-"));
 const workerPath = path.join(directory, "manager-index.worker.mjs");
 await fs.writeFile(
@@ -115,7 +114,11 @@ try {
           throw Object.assign(new Error("original worker fault", { cause: new Error("root cause") }), { code: "E_WORKER_FIXTURE" });
         }
         if (input === "exit") process.exit(77);
-        if (input === "close") return port.close();
+        if (input === "close") {
+          // Keep the worker alive so only the task channel closes.
+          parentPort.ref();
+          return port.close();
+        }
         if (input === "oom") {
           const allocations = [];
           for (;;) allocations.push(new Array(131072).fill(allocations.length));

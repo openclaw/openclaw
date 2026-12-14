@@ -138,7 +138,9 @@ Classify a transport by the recovery guarantee at its receive boundary:
 If the same receiver also handles direct interactions such as Slack buttons or
 shortcuts, call `monitor.dispatchDirect(() => dispatch(event))` before the
 listener acknowledges the delivery. Each call owns independent Gateway work
-until dispatch finishes. New calls are rejected during Gateway drain, after
+until dispatch finishes, detached from the transport request that carried it:
+an HTTP webhook connection closing after the acknowledgement does not abort
+the dispatch. New calls are rejected during Gateway drain, after
 the plugin owner quiesces, or after account stop; stop waits for accepted listeners.
 Direct interactions are never
 written to the ingress queue, so they cannot be replayed after process loss.

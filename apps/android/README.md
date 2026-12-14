@@ -22,6 +22,45 @@ OpenClaw Android is the officially released Google Play app. It connects to an O
 - Manage installed skills and Gateway-verified ClawHub releases, and inspect or edit automations with the required Gateway access.
 - Use the Wear OS companion for sessions, replies, aborts, and realtime Talk through the paired phone without storing Gateway credentials on the watch.
 
+## HTTPS reverse-proxy login
+
+During manual or QR/setup-code onboarding, confirm the destination and choose
+**Proxy authentication → HTTP Basic → Configure**. Edit saved logins under
+**Settings → Gateway**. Proxy credentials are separate from Gateway tokens,
+passwords, and pairing; **None** remains the default.
+
+The destination must use HTTPS with a certificate trusted by Android and a
+matching hostname. Existing certificate pins remain enforced, and authenticated
+requests never follow redirects. The reverse proxy must authenticate Basic and
+forward the separate Gateway authentication header. See
+[HTTP authentication behind a proxy](https://docs.openclaw.ai/gateway/config-gateway#http-authentication-behind-a-proxy).
+
+Newer Gateways advertise support for independent HTTP credentials. Android then
+retains the proxy login while authenticating image and source-preview requests
+to the Gateway. Older Gateways keep their existing behavior. If chat connects
+but images fail, update the Gateway and check that the proxy forwards
+`X-OpenClaw-Gateway-Authorization` unchanged on every Gateway-owned route.
+
+Once connected or paired, the proxy username is locked. Password changes and
+**Remove** preserve Gateway pairing; changing usernames requires **Forget Gateway**
+and adding it again. Forget clears local credentials, pins, and cached chat data,
+not the phone identity, server-side pairing, or server history.
+
+Basic login does not establish Gateway user identity or isolate users. Named
+operator roles also require trusted identity forwarding on WebSocket upgrades.
+If onboarding asks for an authenticated setup code, generate it with
+`openclaw qr --url` using that proxy's `wss://` address. Browser-only SSO does not
+authenticate the Android app. Mutually untrusted users need separate, isolated
+Gateways; see the [Gateway trust model](https://docs.openclaw.ai/gateway/security/trust-model#scope-one-trust-boundary-per-gateway).
+
+Failed credential writes preserve the saved login and Gateway authentication.
+Cancel discards the draft; changing accounts requires successful local cleanup.
+Proxy credentials never enter setup codes or Gateway token/password fields.
+Image requests retain the proxy login instead of replacing it with a Gateway
+Bearer token. They require the proxy to authenticate those HTTP routes to the
+Gateway too; an ingress-only proxy can leave images unavailable. Chat attachments
+keep their existing authenticated media path.
+
 ## Certificate-pinned Gateways
 
 Use the app's native screens when a Gateway connection uses a stored TLS
@@ -52,7 +91,7 @@ Long-press a row on the **Threads** page and choose **Color**, then select a swa
 
 ## Session snooze
 
-Long-press an eligible session on **Threads** and choose **Snooze**, then **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local). Next week is omitted on Sundays because it matches Tomorrow. Archived, child, and protected sessions cannot be snoozed.
+Long-press an eligible session on **Threads** and choose **Snooze**, then **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local). Next week is omitted on Sundays because it matches Tomorrow. You can snooze a child thread without snoozing its parent. Archived and protected sessions cannot be snoozed.
 
 Snoozed sessions leave **Recent**, **Current**, and sidebar recents. Open the **Snoozed** pill to see their **Wakes** times, or long-press and choose **Wake session** to bring one back early. The Gateway saves the wake time across clients. A session wakes at its deadline, when a real message arrives, or when a run completes; pinning or archiving also clears its snooze. Snooze never stops a run, blocks messages, or disables an automation.
 

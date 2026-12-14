@@ -957,6 +957,23 @@ describe("mock OpenAI response markers", () => {
     });
   });
 
+  it("calls the cron MCP cleanup probe once, then reports its result", async (ctx) => {
+    await withMockServer(ctx, async (baseUrl) => {
+      const input = inputMessage("Cron MCP cleanup probe check: call the probe once, then stop.");
+      const firstBody = await requestResponse(baseUrl, [input], {
+        tools: [functionTool("cronCleanupProbe__cleanup_probe")],
+      });
+      expect(firstBody.output?.[0]).toMatchObject({
+        arguments: "{}",
+        name: "cronCleanupProbe__cleanup_probe",
+        type: "function_call",
+      });
+
+      const secondBody = await requestResponse(baseUrl, [input, toolResult("cron-mcp-cleanup-ok")]);
+      expect(responseText(secondBody)).toBe("CRON_MCP_CLEANUP_PROBE_OK");
+    });
+  });
+
   it("routes bundle discovery, activity recaps and subsequent user turns", async (ctx) => {
     await withMockServer(ctx, async (baseUrl) => {
       const runtimeContext = inputMessage(internalText("Current fixture context"));

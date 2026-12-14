@@ -9,6 +9,7 @@ import { Menu, type MenuEntry } from "../../../components/solid/menu.tsx";
 import { RefreshButton } from "../../../components/solid/refresh-button.tsx";
 import { SettingsSelect } from "../../../components/solid/settings-select.tsx";
 import {
+  type SettingIdentifier,
   SettingsEmpty,
   SettingsGroup,
   SettingsLoadingSkeleton,
@@ -28,7 +29,6 @@ import { DiaryEmpty, DreamingRead, formatCompactDateTime } from "./view-shared.t
 import type { DreamingProps } from "./view-types.ts";
 import { ImportedInsightsContent, WikiPreviewOverlay, WikiOverviewContent } from "./view-wiki.tsx";
 
-/** One sweep runs these in order, so that is the order they read in. */
 const SWEEP_PHASES = ["light", "rem", "deep"] as const;
 
 const MAINTENANCE_ACTIONS = [
@@ -96,6 +96,7 @@ function DreamingControls(props: DreamingProps) {
   return (
     <SettingsGroup>
       <SettingsToggleRow
+        setting="agentsPage.dreaming"
         title={t("dreaming.header.toggle")}
         description={
           <span class="dreams-controls__status">
@@ -105,7 +106,6 @@ function DreamingControls(props: DreamingProps) {
         checked={props.active}
         disabled={!props.header.canUpdateConfig || props.header.configuredDreaming.engineOff}
         saving={props.header.loading}
-        // The owner asks for confirmation first; the switch moves once the write lands.
         onChange={(enabled) => {
           props.onSetEnabled(enabled);
           return false;
@@ -119,7 +119,7 @@ function DreamingControls(props: DreamingProps) {
           />
         }
       />
-      <div class="settings-row dreams-controls__phases-row">
+      <div data-settings-info class="settings-row dreams-controls__phases-row">
         <div class="settings-row__text">
           <span class="settings-row__title">{t("dreaming.phase.title")}</span>
         </div>
@@ -182,7 +182,6 @@ function parseDiaryEntries(raw: string): DiaryEntry[] {
 
     for (const line of lines) {
       const trimmed = line.trim();
-      // Date lines are wrapped in *asterisks* like: *April 5, 2026, 3:00 AM*
       if (!date && trimmed.startsWith("*") && trimmed.endsWith("*") && trimmed.length > 2) {
         date = trimmed.slice(1, -1);
         continue;
@@ -203,34 +202,28 @@ function parseDiaryEntries(raw: string): DiaryEntry[] {
   return entries;
 }
 
-// Strip source citations like [memory/2026-04-09.md:9] and section headings,
-// flatten structured diary entries into plain paragraphs.
 function flattenDiaryBody(body: string): string[] {
-  return (
-    body
-      .split("\n")
-      .map((line) => line.trim())
-      // Remove section headings that leak implementation.
-      .filter(
-        (line) =>
-          line.length > 0 &&
-          line !== "What Happened" &&
-          line !== "Reflections" &&
-          line !== "Candidates" &&
-          line !== "Possible Lasting Updates",
-      )
-      .map((line) =>
-        line
-          .replace(/\s*\[memory\/[^\]]+\]/g, "")
-          .replace(/^(?:\d+\.\s+|-\s+(?:\[[^\]]+\]\s+)?(?:[a-z_]+:\s+)?)/i, "")
-          .replace(/^(?:likely_durable|likely_situational|unclear):\s+/i, "")
-          .trim(),
-      )
-      .filter((line) => line.length > 0)
-  );
+  return body
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line.length > 0 &&
+        line !== "What Happened" &&
+        line !== "Reflections" &&
+        line !== "Candidates" &&
+        line !== "Possible Lasting Updates",
+    )
+    .map((line) =>
+      line
+        .replace(/\s*\[memory\/[^\]]+\]/g, "")
+        .replace(/^(?:\d+\.\s+|-\s+(?:\[[^\]]+\]\s+)?(?:[a-z_]+:\s+)?)/i, "")
+        .replace(/^(?:likely_durable|likely_situational|unclear):\s+/i, "")
+        .trim(),
+    )
+    .filter((line) => line.length > 0);
 }
 
-/** Turns the diary's pages: newest first, with every date a jump away. */
 function DiaryPager(props: {
   entries: DiaryEntry[];
   selectedPage: number;
@@ -253,7 +246,9 @@ function DiaryPager(props: {
           value={String(props.selectedPage)}
           options={props.entries.map((entry, index) => ({
             value: String(index),
-            label: entry.date ? formatDiaryDate(entry.date) : String(props.entries.length - index),
+            label: entry.date
+              ? formatCompactDateTime(entry.date, "if-different")
+              : String(props.entries.length - index),
           }))}
           onChange={(event) => props.onSelect(Number(event.currentTarget.value))}
         />
@@ -274,23 +269,6 @@ function DiaryPager(props: {
       </Show>
     </div>
   );
-}
-
-/** The select's room is small on a phone, and a diary date reads fine shortened. */
-function formatDiaryDate(date: string): string {
-  const parsed = parseDateStringTimestampMs(date);
-  if (parsed === undefined) {
-    return date;
-  }
-  const entry = new Date(parsed);
-  return entry.toLocaleString([], {
-    month: "short",
-    day: "numeric",
-    // Most entries are recent; the year only earns its width when it differs.
-    ...(entry.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" as const }),
-    hour: "numeric",
-    minute: "2-digit",
-  });
 }
 
 function DreamDiaryContent(props: {
@@ -316,7 +294,7 @@ function DreamDiaryContent(props: {
           selectedPage={props.selectedPage}
           onSelect={props.onSelect}
         />
-        {/* Keyed by entry so each turned page replays its reveal; the pager keeps focus. */}
+        {}
         <Show when={selected()} keyed>
           {(entry) => (
             <div class="dreams-diary__prose">
@@ -349,6 +327,7 @@ function DreamingDiarySection(props: DreamingProps) {
         <DreamingRead
           on={[props.selectedAgentId, initialLoading()]}
           errorClass="dreams-diary__error"
+          onRetry={props.onRefreshDiary}
           fallback={<DiaryEmpty message={t("dreaming.diary.reloading")} />}
         >
           {(() => {
@@ -375,6 +354,7 @@ function DreamingDiarySection(props: DreamingProps) {
 }
 
 function ReviewRow(props: {
+  setting: SettingIdentifier;
   owner: DreamingProps;
   panel: DreamingReviewPanel;
   title: string;
@@ -388,6 +368,7 @@ function ReviewRow(props: {
     <>
       <button
         type="button"
+        id={props.setting}
         class="settings-row settings-row--nav dreams-review__row"
         aria-expanded={open() ? "true" : "false"}
         aria-controls={panelId()}
@@ -521,6 +502,7 @@ function DreamingReview(props: DreamingProps) {
     >
       <DreamingRead on={props.selectedAgentId} fallback={<SettingsLoadingSkeleton rows={3} />}>
         <ReviewRow
+          setting="agentsPage.dreamingWaiting"
           owner={props}
           panel="waiting"
           title={t("dreaming.advanced.shortTermTitle")}
@@ -560,6 +542,7 @@ function DreamingReview(props: DreamingProps) {
           />
         </ReviewRow>
         <ReviewRow
+          setting="agentsPage.dreamingPromotions"
           owner={props}
           panel="promotions"
           title={t("dreaming.advanced.promotedTitle")}
@@ -584,6 +567,7 @@ function DreamingReview(props: DreamingProps) {
           />
         </ReviewRow>
         <ReviewRow
+          setting="agentsPage.dreamingDailyLog"
           owner={props}
           panel="dailyLog"
           title={t("dreaming.advanced.stagedTitle")}
@@ -623,6 +607,7 @@ function DreamingReview(props: DreamingProps) {
         when={props.memoryWikiEnabled}
         fallback={
           <SettingsRow
+            info
             title={t("dreaming.wiki.unavailable")}
             description={
               <>
@@ -646,6 +631,7 @@ function DreamingReview(props: DreamingProps) {
         }
       >
         <ReviewRow
+          setting="agentsPage.dreamingInsights"
           owner={props}
           panel="insights"
           title={t("dreaming.wiki.insightsTab")}
@@ -657,12 +643,14 @@ function DreamingReview(props: DreamingProps) {
               props.wikiImportInsights === null && props.wikiImportInsightsLoading,
             ]}
             errorClass="dreams-diary__error"
+            onRetry={props.onRefreshImports}
             fallback={<DiaryEmpty message={t("dreaming.wiki.loadingInsights")} />}
           >
             <ImportedInsightsContent owner={props} data={props.readImports()} />
           </DreamingRead>
         </ReviewRow>
         <ReviewRow
+          setting="agentsPage.dreamingWiki"
           owner={props}
           panel="wiki"
           title={t("dreaming.wiki.wikiTab")}
@@ -675,7 +663,7 @@ function DreamingReview(props: DreamingProps) {
           <Show when={props.onOpenKnowledge}>
             {(open) => (
               <form
-                class="row wrap items-center gap-2"
+                class="row dreams-review__search"
                 role="search"
                 aria-label={t("dreaming.wiki.searchKnowledge")}
                 onSubmit={(event) => {
@@ -707,6 +695,7 @@ function DreamingReview(props: DreamingProps) {
           <DreamingRead
             on={[props.selectedAgentId, props.wikiOverview === null && props.wikiOverviewLoading]}
             errorClass="dreams-diary__error"
+            onRetry={props.onRefreshWikiOverview}
             fallback={<DiaryEmpty message={t("dreaming.wiki.loadingWiki")} />}
           >
             <WikiOverviewContent owner={props} data={props.readOverview()} />

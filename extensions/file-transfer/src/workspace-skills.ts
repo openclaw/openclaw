@@ -26,7 +26,6 @@ type SkillsAccess = Required<
   >
 >;
 
-/** Native Skills retain discovery and installation; this adapter supplies node IO. */
 export function createNodeWorkspaceSkills(options: NodeWorkspaceWorkerOptions): SkillsAccess {
   function workspace(value: string) {
     if (path.resolve(value) !== options.workspaceDir) {
@@ -138,8 +137,6 @@ export function createNodeWorkspaceSkills(options: NodeWorkspaceWorkerOptions): 
     return envelope.result as T;
   }
   async function read<T>(operation: string, request: unknown, signal?: AbortSignal): Promise<T> {
-    // Pairing approvals advance the generation and node.invoke returns retryable PAIRING_CHANGED.
-    // Retry reads against the new generation; revoked nodes still fail after the bound.
     for (let retries = 0; ; retries += 1) {
       try {
         return await call<T>(operation, request, signal);
@@ -154,7 +151,6 @@ export function createNodeWorkspaceSkills(options: NodeWorkspaceWorkerOptions): 
     async applySkillRoot(params) {
       workspace(params.workspaceDir);
       params.beforePersistentApply?.();
-      // Reuse the file plugin's bounded archive producer and binary upload protocol.
       const archive = await handleDirFetch({ path: params.extractedRoot, followSymlinks: false });
       if (!archive.ok) {
         throw new Error(archive.message);
@@ -264,7 +260,6 @@ export function createNodeWorkspaceSkills(options: NodeWorkspaceWorkerOptions): 
         },
       );
     },
-    // Resource identities already belong to the node that discovered the Skills.
     skillResources: {
       readInstructions: (filePath, { signal }) => read("readInstructions", { filePath }, signal),
       resolveExplicitSkill: (selection) => read("resolveResource", selection),

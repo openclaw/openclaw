@@ -26,7 +26,6 @@ function templatesFlag(templates?: boolean) {
   };
 }
 
-// The tabs show only in the native apps, which have no Customize sidebar.
 beforeEach(() => {
   Object.assign(window, { __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor: "phone" } });
 });

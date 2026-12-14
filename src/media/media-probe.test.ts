@@ -50,7 +50,26 @@ beforeEach(() => {
   runFfprobe.mockReset();
 });
 
-async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<MediaProbeResult> {
+function mockPalVideoProbe(sampleAspectRatio: string, rotation: number) {
+  runFfprobe.mockResolvedValueOnce(
+    JSON.stringify({
+      streams: [
+        {
+          codec_type: "video",
+          width: 720,
+          height: 576,
+          sample_aspect_ratio: sampleAspectRatio,
+          side_data_list: [{ rotation }],
+        },
+      ],
+    }),
+  );
+}
+
+async function probeMediaFile(
+  filePath: string,
+  kind: MediaProbeKind | "image",
+): Promise<MediaProbeResult> {
   const [result] = await probeMediaFilesWithinBudget([{ filePath, kind }], {
     budgetMs: 3000,
     concurrency: 1,
@@ -60,6 +79,32 @@ async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<M
 }
 
 describe("probeMediaFile", () => {
+  it("leaves JPEG dimensions unknown until the first scan", async () => {
+    const incomplete = path.join(testDir, "incomplete.jpg");
+    await fs.writeFile(
+      incomplete,
+      Buffer.from("ffd8ffc00011080280012803011100021100031100", "hex"),
+    );
+    await expect(probeMediaFile(incomplete, "image")).resolves.toEqual({});
+    expect(runFfprobe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["video/webm", "audio/webm"],
+    ["video/mp4", "audio/mp4"],
+  ] as const)(
+    "identifies audio-only %s without admitting video with a soundtrack",
+    async (containerMime, audioMime) => {
+      const { probeAudioContainerMime } = await import("./media-probe.js");
+      const audio = { index: 0, codec_type: "audio" };
+      const video = { index: 1, codec_type: "video" };
+      runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio] }));
+      await expect(probeAudioContainerMime(voicePath, containerMime)).resolves.toBe(audioMime);
+      runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio, video] }));
+      await expect(probeAudioContainerMime(voicePath, containerMime)).resolves.toBeUndefined();
+    },
+  );
+
   it("returns audio duration from one bounded file probe", async () => {
     runFfprobe.mockResolvedValueOnce(JSON.stringify({ format: { duration: "12.3456" } }));
 
@@ -128,19 +173,7 @@ describe("probeMediaFile", () => {
   ])(
     "returns display dimensions for SAR $sampleAspectRatio at rotation $rotation",
     async (testCase) => {
-      runFfprobe.mockResolvedValueOnce(
-        JSON.stringify({
-          streams: [
-            {
-              codec_type: "video",
-              width: 720,
-              height: 576,
-              sample_aspect_ratio: testCase.sampleAspectRatio,
-              side_data_list: [{ rotation: testCase.rotation }],
-            },
-          ],
-        }),
-      );
+      mockPalVideoProbe(testCase.sampleAspectRatio, testCase.rotation);
       const display = { width: testCase.width, height: testCase.height };
       await expect(probeMediaFile(clipPath, "video")).resolves.toEqual(display);
     },
@@ -206,7 +239,6 @@ describe("probeMediaFile", () => {
       "fd option unrecognized",
       "Unrecognized option 'fd'.\nError splitting the argument list: Option not found",
     ],
-    // ffprobe 4.4 (Ubuntu 22.04) and 5.x report the `-fd` option this way.
     ["fd option value rejected", "Failed to set value '0' for option 'fd': Option not found"],
   ])(
     "falls back to pipe input when older ffprobe lacks fd support (%s)",
@@ -347,19 +379,7 @@ describe("probeMediaFilesWithinBudget", () => {
 describe("probeVideoDimensions", () => {
   it("returns rotated anamorphic display dimensions through the buffer probe", async () => {
     const buffer = Buffer.from("video");
-    runFfprobe.mockResolvedValueOnce(
-      JSON.stringify({
-        streams: [
-          {
-            codec_type: "video",
-            width: 720,
-            height: 576,
-            sample_aspect_ratio: "64:45",
-            side_data_list: [{ rotation: -90 }],
-          },
-        ],
-      }),
-    );
+    mockPalVideoProbe("64:45", -90);
 
     await expect(probeVideoDimensions(buffer)).resolves.toEqual({ width: 576, height: 1024 });
     expect(runFfprobe).toHaveBeenCalledWith(

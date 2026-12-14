@@ -26,7 +26,6 @@ export {
   type CrabboxRuntimeInstallationIdentity,
 } from "./src/crabbox-worker-runtime-verification.js";
 
-// Local staging and binary discovery do not need the command and PTY runtime.
 export async function ensureManagedCrabboxBinary(
   params?: Parameters<
     typeof import("./src/crabbox-managed-binary.js").ensureManagedCrabboxBinary

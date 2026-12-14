@@ -111,6 +111,12 @@ requires [`uv`/`uvx`](https://docs.astral.sh/uv/getting-started/installation/).
   A detached one-shot run without a surviving runtime session owns its MCP
   lifetime and retires its runtimes at run end; retained transcripts alone do
   not keep them alive.
+- Sessions share the tool list of a configured stdio MCP server with the same
+  configuration. When no session has listed that server yet, one short-lived
+  process lists it for every session waiting at that moment and then exits.
+  Each session starts its own process on its first call to that server (tool,
+  resource or prompt), so sessions that never call a stdio server do not hold a
+  process for it. Remote (HTTP/SSE) servers keep connecting at discovery.
 - `mcp.sessionIdleTtlMs`: optional idle eviction in milliseconds. Unset or `0`
   keeps the session lifetime above unless capacity eviction is needed. Positive finite values opt into TTL eviction;
   fractions round down. For example, `mcp: { sessionIdleTtlMs: 3600000 }` evicts

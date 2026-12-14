@@ -196,7 +196,6 @@ it.each(["process", "sdk"] as const)(
         expect(cleanup.outcome).toBe("uncertain");
         expect(close).toHaveBeenCalledOnce();
       } finally {
-        // The fixture owns the synthetic refusal and must retire it after the assertion.
         close.mockReset().mockResolvedValue(undefined);
         await resources?.close();
       }
@@ -239,7 +238,6 @@ it.each([60_000, -60_000])(
       using elapsedClock = vi.spyOn(performance, "now").mockReturnValue(1_000);
       const entry = mocks.entry.getMockImplementation()!;
       mocks.entry.mockImplementationOnce((...args) => {
-        // Preparation consumes 250 ms regardless of a simultaneous NTP correction.
         wallClock.mockReturnValue(initialTime + 250 + jumpMs);
         elapsedClock.mockReturnValue(1_250);
         return entry(...args);
@@ -264,6 +262,7 @@ it("keeps disposable selectors but rejects hostile overrides before child execut
       OPENCLAW_STATE_DIR: state.stateDir,
       OPENCLAW_CONFIG_PATH: state.configPath,
       OPENCLAW_WORKSPACE_DIR: state.workspaceDir,
+      OPENCLAW_SUPERVISOR_MODE: "external",
       PATH: before.PATH,
     };
     const overrides = {

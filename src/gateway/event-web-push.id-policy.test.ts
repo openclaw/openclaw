@@ -8,7 +8,9 @@ import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.wor
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { createEventWebPushDelivery } from "./event-web-push.js";
+import { createWebPushNotificationDestination } from "./event-web-push.js";
+import { createNotificationDelivery } from "./notification-delivery.js";
+import { openclawIdAttentionIntent } from "./notification-intent.js";
 import { setDeviceTokenBindingOwner } from "./openclaw-id/device-token-binding.js";
 import {
   setOpenClawIdMemberAccountLookup,
@@ -19,24 +21,51 @@ import {
 const mocks = vi.hoisted(() => ({ subscriptions: vi.fn(), paired: vi.fn(), send: vi.fn() }));
 let authorityCompleted = createDeferred();
 
-// Membership, canonical profile roles and session visibility use their real owners.
 // mock-isolation: Select synthetic paired subscriptions and capture provider delivery.
 vi.mock("../infra/push-web.js", () => ({
-  withBoundWebPushSubscriptions: (async (_stateDir, prepare) => {
-    try {
-      return (await prepare(mocks.subscriptions(), () => {}))?.start();
-    } finally {
+  getWebPushEventBindings: (async (mayNotify) => {
+    const subscriptions: readonly BoundWebPushSubscription[] = await mocks.subscriptions();
+    if (!subscriptions.some(mayNotify)) {
       authorityCompleted.resolve();
+      return undefined;
     }
-  }) satisfies typeof import("../infra/push-web.js").withBoundWebPushSubscriptions,
-  hasBoundWebPushSubscriptions: async () => true,
+    return {
+      subscriptions,
+      withCurrent: async (prepare, start) => {
+        if (prepare) {
+          await prepare();
+        }
+        try {
+          return start(
+            (await mocks.subscriptions()).filter((current: BoundWebPushSubscription) =>
+              subscriptions.some(
+                (original) =>
+                  original.subscriptionId === current.subscriptionId &&
+                  original.userProfileId === current.userProfileId &&
+                  original.deviceId === current.deviceId,
+              ),
+            ),
+          );
+        } finally {
+          authorityCompleted.resolve();
+        }
+      },
+    };
+  }) satisfies typeof import("../infra/push-web.js").getWebPushEventBindings,
   prepareWebPushNotificationSender: async () => mocks.send,
 }));
 vi.mock("../infra/device-pairing-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/device-pairing-worker.js")>()),
-  withCurrentDevicePairingSnapshot: (async (_stateDir, prepare, preparePublication) => {
+  withCurrentDevicePairingSnapshot: (async (
+    _stateDir,
+    prepare,
+    preparePublication,
+    withPublication,
+  ) => {
     await preparePublication?.();
-    return prepare(mocks.paired())?.start();
+    const paired = mocks.paired();
+    const start = () => ({ value: prepare(paired)?.start() });
+    return (withPublication ? await withPublication(start) : start()).value;
   }) satisfies typeof import("../infra/device-pairing-worker.js").withCurrentDevicePairingSnapshot,
 }));
 
@@ -49,7 +78,7 @@ function makeSubscription(deviceId: string, userProfileId: string): BoundWebPush
     updatedAtMs: 1,
     deviceId,
     userProfileId,
-    devicePreferences: { enabled: true, label: "", categories: { agentFinished: true } },
+    devicePreferences: { enabled: true, label: "", categories: { scheduledTaskFailed: true } },
   };
 }
 function pairedOperator(deviceId: string, scopes: string[]) {
@@ -184,9 +213,9 @@ describe("Web Push ID canonical profile policy", () => {
             ? undefined
             : () => (membership === "removed" ? undefined : principal),
         );
-        createEventWebPushDelivery(() => cfg).handleEvent(
-          "chat",
-          { state: "final", runId: "membership-run" },
+        createNotificationDelivery([createWebPushNotificationDestination(() => cfg)]).handleEvent(
+          "cron",
+          { action: "finished", status: "error", jobId: "membership-job" },
           { agentId: "main", sessionKeys: [sessionKey] },
         );
         await authorityCompleted.promise;
@@ -208,4 +237,62 @@ describe("Web Push ID canonical profile policy", () => {
       });
     },
   );
+});
+
+describe("Web Push OpenClaw ID owner alerts", () => {
+  it("reaches only the claw's current owner devices", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const owner = ensureProfileForEmail("push-owner@example.test");
+      const cfg: OpenClawConfig = { gateway: { openclawId: { enabled: true } } };
+      setRuntimeConfigSnapshot(cfg);
+      const ownerBrowser = {
+        ...makeSubscription("owner-browser", owner.id),
+        devicePreferences: { enabled: true, label: "", agentIds: ["research"] },
+      };
+      const memberBrowser = makeSubscription("member-browser", owner.id);
+      const localBrowser = makeSubscription("local-browser", owner.id);
+      setSubscriptions(ownerBrowser, memberBrowser, localBrowser);
+      setPaired(
+        pairedOperator("owner-browser", ["operator.admin"]),
+        pairedOperator("member-browser", ["operator.admin"]),
+        pairedOperator("local-browser", ["operator.admin"]),
+      );
+      const peers: Record<string, string> = {
+        "owner-browser": `iroh:${"b".repeat(64)}`,
+        "member-browser": `iroh:${"c".repeat(64)}`,
+      };
+      setDeviceTokenBindingOwner({
+        lookup: (deviceId) => peers[deviceId],
+        record: async () => {},
+        forget: async () => {},
+        reportMismatch: () => {},
+      });
+      setOpenClawIdTunnelPrincipalLookup((peerKey) =>
+        peerKey === peers["owner-browser"]
+          ? { kind: "owner", peerKey }
+          : { kind: "member", peerKey, accountId: "member", role: "admin" },
+      );
+
+      createNotificationDelivery([createWebPushNotificationDestination(() => cfg)]).deliver(
+        openclawIdAttentionIntent({
+          item: { kind: "keys", id: "keys:claw:key_mismatch", reason: "key_mismatch" },
+          ownerProfileId: owner.id,
+          isOwnerCurrent: () => true,
+          isCurrent: () => true,
+        }),
+      );
+      await authorityCompleted.promise;
+
+      expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          subscriptions: [ownerBrowser],
+          payload: expect.objectContaining({
+            title: "OpenClaw ID remote access needs attention",
+            body: "OpenClaw ID needs your attention.",
+            url: "?openclawId=move-keys",
+          }),
+        }),
+      );
+    });
+  });
 });

@@ -52,22 +52,24 @@ extension ChatInfoVisit {
             sessionagentid: isProfile ? nil : agent,
             includedisabled: true,
             limit: isProfile ? 3 : 2,
+            sortby: AnyCodable("name"),
+            sortdir: AnyCodable("asc"),
             agentid: isProfile ? agent : nil,
             compact: true)
     }
 
     @MainActor func loadAutomations(in app: NodeAppModel) async -> ChatInfoRead<[ChatInfoAutomation]> {
         guard let query = Self.automationQuery(for: self.catalogTarget, isProfile: self.isProfile)
-        else { return .failed }
+        else { return .loading }
         if app.isLocalChatFixtureEnabled {
             return await ScreenshotFixtureMode.infoRead("automations") { ScreenshotFixtureMode.infoAutomations(query) }
         }
         struct Page: Decodable { let jobs: [ChatInfoAutomation]
             let total: Int
         }
-        guard let gatewayID = self.catalogGatewayID,
-              let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID),
-              let bytes = try? JSONEncoder().encode(query), let json = String(bytes: bytes, encoding: .utf8),
+        guard app.isOperatorGatewayConnected, let gatewayID = self.catalogGatewayID,
+              let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return .loading }
+        guard let bytes = try? JSONEncoder().encode(query), let json = String(bytes: bytes, encoding: .utf8),
               let data = try? await app.operatorSession.request(
                   method: "cron.list",
                   paramsJSON: json,
@@ -81,8 +83,9 @@ extension ChatInfoVisit {
 struct ChatInfoAutomations: View {
     let visit: ChatInfoVisit
     @Environment(NodeAppModel.self) private var app
-    @State private var automations: ChatInfoRead<[ChatInfoAutomation]> = .loading
-    @State private var attempt = 0
+    @Environment(ChatInfoCatalog.self) private var catalog
+    @State private var failed = false
+    @State private var attempt: UInt64 = 0
     @State private var detail: ChatInfoAutomation?
 
     private func discovery(_ state: ChatInfoDiscoveryRow.State) -> some View {
@@ -93,14 +96,14 @@ struct ChatInfoAutomations: View {
             failure: String(localized: "Couldn’t load automations"),
             state: state)
         {
-            self.automations = .loading
+            self.failed = false
             self.attempt += 1
         }
     }
 
     var body: some View {
         Group {
-            switch self.automations {
+            switch self.catalog.automations.replaced(by: self.failed ? .failed : .loading) {
             case .loading: self.discovery(.loading)
             case .failed: self.discovery(.failed)
             case let .loaded(jobs) where jobs.isEmpty: self.discovery(.empty)
@@ -115,9 +118,15 @@ struct ChatInfoAutomations: View {
                 }
             }
         }
-        .task(id: self.attempt) {
-            let automations = await self.visit.loadAutomations(in: self.app)
-            if !Task.isCancelled { self.automations = self.automations.replaced(by: automations) }
+        .task(id: [self.app.operatorAuthorityGeneration, self.attempt]) {
+            self.failed = false
+            let jobs = await self.visit.loadAutomations(in: self.app)
+            guard !Task.isCancelled else { return }
+            switch jobs {
+            case .loaded: self.catalog.automations = jobs
+            case .failed: self.failed = true
+            case .loading: break
+            }
         }
         .sheet(item: self.$detail, onDismiss: { self.attempt += 1 }, content: { job in
             let fixture = self.app.isLocalChatFixtureEnabled

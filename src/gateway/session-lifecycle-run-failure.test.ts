@@ -19,12 +19,15 @@ import { makeTerminalInput } from "../agents/embedded-agent-runner/run/terminal-
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { renderAssistantRequestFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
+import { resolveReplyFailoverFacts } from "../agents/failover/request-error-facts.js";
+import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
   createAgentLifecycleTerminalBackstop,
   resolveAgentLifecycleTerminalMetadata,
 } from "../auto-reply/reply/agent-lifecycle-terminal.js";
+import { buildExternalRunFailureReply } from "../auto-reply/reply/agent-runner-failure-reply.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -33,10 +36,12 @@ import {
   loadSessionEntry,
   loadTranscriptEvents,
   patchSessionEntryCore,
+  readActiveTranscriptEntryAnchor,
   resolveSessionTranscriptRuntimeTarget,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { amendSessionFailureNotice } from "../config/sessions/session-run-failure-notice.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import {
   SessionTranscriptWriterClaimReboundError,
@@ -112,7 +117,105 @@ function emitCommandResult(
   }
 }
 
+function terminalHarness(id: string) {
+  let persistence: Promise<void> | undefined;
+  const h = createAgentEventTestHarness({
+    lifecycleErrorRetryGraceMs: 0,
+    persistGatewaySessionLifecycleEventForEvent: (params) =>
+      persistGatewaySessionLifecycleEvent({ ...params, ...target }),
+    trackTrackedRunTerminalPersistence: (params) => {
+      persistence = params.persistence;
+    },
+  });
+  onTestFinished(() => h.handler.dispose());
+  h.register(id, target.sessionKey, id, { agentId: target.agentId });
+  const deliveries: Promise<void>[] = [];
+  function deliver({ stream, data }: Pick<AgentEventPayload, "stream" | "data">) {
+    deliveries.push(Promise.resolve(h.emit(id, stream, data, { ...target, seq: 2, ts: 2_000 })));
+  }
+  async function persisted() {
+    await Promise.all(deliveries);
+    assert(persistence);
+    await persistence;
+  }
+  return { h, deliver, persisted };
+}
+
 describe("durable pre-reply run failure", () => {
+  it("keeps runner-produced mount timeout guidance in saved Chat", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const failure = toSandboxProvisioningError(
+        new Error("Sandbox container mount inspection timed out.", {
+          cause: new DOMException("Aborted", "AbortError"),
+        }),
+        "docker",
+      );
+      const reply = buildExternalRunFailureReply(
+        { message: failure.message, error: failure },
+        {
+          failoverFacts: resolveReplyFailoverFacts(failure, failure.message),
+          shouldSurfaceToControlUi: true,
+        },
+      );
+      const { deliver, persisted } = terminalHarness(runId);
+      createAgentLifecycleTerminalBackstop({
+        runId,
+        sessionKey: target.sessionKey,
+        startedAt: 1_000,
+        getLifecycleGeneration: getAgentEventLifecycleGeneration,
+        resolveTerminationFields: () => ({}),
+        onTerminalEvent: deliver,
+      }).emit("error", failure, { errorNotice: reply.text });
+      await persisted();
+      const notice =
+        "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.";
+      const visible = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "mount timeout notice" }),
+      );
+      expect(visible.at(-1)).toMatchObject({ openclawRunError: { runId, summary: notice } });
+      expect(reply).toEqual({ text: notice, isGenericRunnerFailure: false });
+      expect(await reports()).toMatchObject([{ content: notice, details: { runId } }]);
+    });
+  });
+
+  it("keeps the original failure before delivery and amends the same receipt after a rewrite", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const original = "Choose another model.";
+      await persistGatewaySessionLifecycleEvent({
+        ...target,
+        event: {
+          ...event,
+          data: { ...event.data, errorNotice: original, desktopErrorNotice: original },
+        },
+      });
+      const [before] = await reports();
+      assert(isRecord(before));
+      expect(before).toMatchObject({ content: original, details: { runId, error } });
+      const notice = "Please try this request again later.";
+      const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
+      assert(input);
+      await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
+      expect(await reports()).toEqual([
+        expect.objectContaining({
+          id: before.id,
+          content: notice,
+          details: { runId, error, summaryAsTitle: true },
+        }),
+      ]);
+      expect(loadSessionEntry(target)).toMatchObject({
+        lastRunId: runId,
+        lastRunError: notice,
+        status: "failed",
+        endedAt: event.ts,
+        goal: { status: "active" },
+      });
+    });
+  });
+
   it.each(["embedded", "command-rpc"] as const)(
     "keeps an internal missing result failed without blaming the prior successful user request through %s",
     async (route) => {
@@ -137,7 +240,6 @@ describe("durable pre-reply run failure", () => {
               ...target,
               runId: attemptRunId,
               messageChannel: "internal",
-              // Parent completion inputs are optional unless this turn owes a result.
               terminalReplyExpectation: "result-required",
               inputProvenance: {
                 kind: "inter_session",
@@ -155,18 +257,7 @@ describe("durable pre-reply run failure", () => {
             terminalReplyExpectation: "result-required",
             error: { kind: "incomplete_turn" },
           });
-          let persistence: Promise<void> | undefined;
-          const h = createAgentEventTestHarness({
-            lifecycleErrorRetryGraceMs: 0,
-            persistGatewaySessionLifecycleEventForEvent: (params) =>
-              persistGatewaySessionLifecycleEvent({ ...params, ...target }),
-            trackTrackedRunTerminalPersistence: (params) => {
-              persistence = params.persistence;
-            },
-          });
-          onTestFinished(() => h.handler.dispose());
-          h.register(attemptRunId, target.sessionKey, attemptRunId, { agentId: target.agentId });
-          const deliveries: Promise<void>[] = [];
+          const { h, deliver, persisted } = terminalHarness(attemptRunId);
           const onTerminalEvent = (terminalEvent: Pick<AgentEventPayload, "stream" | "data">) => {
             expect(
               classifyAgentRunTerminalOutcome(
@@ -176,15 +267,7 @@ describe("durable pre-reply run failure", () => {
                 }),
               ),
             ).toBe("failure");
-            deliveries.push(
-              Promise.resolve(
-                h.emit(attemptRunId, terminalEvent.stream, terminalEvent.data, {
-                  ...target,
-                  seq: 2,
-                  ts: 2_000,
-                }),
-              ),
-            );
+            deliver(terminalEvent);
           };
           if (route === "command-rpc") {
             emitCommandResult(resolved.result, attemptRunId, onTerminalEvent);
@@ -203,8 +286,7 @@ describe("durable pre-reply run failure", () => {
               resolveAgentLifecycleTerminalMetadata(resolved.result.meta),
             );
           }
-          await Promise.all(deliveries);
-          await persistence;
+          await persisted();
           expect(h.chat().map(([, payload]) => payload)).toMatchObject([
             { state: "error", suppressErrorNotice: true },
           ]);
@@ -285,33 +367,9 @@ describe("durable pre-reply run failure", () => {
       assert(resolved.action === "complete");
       const result = resolved.result;
       const notice = "No answer was returned. Ask again if you still need one.";
-      let persistence: Promise<void> | undefined;
-      const h = createAgentEventTestHarness({
-        lifecycleErrorRetryGraceMs: 0,
-        persistGatewaySessionLifecycleEventForEvent: (params) =>
-          persistGatewaySessionLifecycleEvent({ ...params, ...target }),
-        trackTrackedRunTerminalPersistence: (params) => {
-          persistence = params.persistence;
-        },
-      });
-      onTestFinished(() => h.handler.dispose());
-      h.register(runId, target.sessionKey, runId, {
-        agentId: target.agentId,
-      });
-      const deliveries: Promise<void>[] = [];
-      emitCommandResult(result, runId, (terminalEvent) => {
-        deliveries.push(
-          Promise.resolve(
-            h.emit(runId, terminalEvent.stream, terminalEvent.data, {
-              ...target,
-              seq: 2,
-              ts: 2_000,
-            }),
-          ),
-        );
-      });
-      await Promise.all(deliveries);
-      await persistence;
+      const { h, deliver, persisted } = terminalHarness(runId);
+      emitCommandResult(result, runId, deliver);
+      await persisted();
 
       expect(h.chat().map(([, payload]) => payload)).toEqual([
         expect.objectContaining({ runId, state: "error", errorMessage: notice }),
@@ -384,8 +442,9 @@ describe("durable pre-reply run failure", () => {
         try {
           expect(
             abortChatRunById(ops, {
+              diagnosticReason:
+                stopReason === "timeout" ? "timeout" : stopReason === "restart" ? "restart" : "rpc",
               runId: queuedRunId,
-              sessionKey: target.sessionKey,
               stopReason,
             }),
           ).toEqual({ aborted: true });
@@ -468,13 +527,9 @@ describe("durable pre-reply run failure", () => {
         },
         () => persistGatewaySessionLifecycleEvent({ ...target, event }),
       );
-      const pausedGoal = loadSessionEntry(target)?.goal;
-      expect(pausedGoal).toMatchObject({
-        id: "failure-goal",
-        status: "paused",
-        pausedAt: 2_000,
-        lastStatusNote: `Paused after an error. Resume to continue. ${error}`,
-      });
+      const goal = loadSessionEntry(target)?.goal;
+      expect(goal).toMatchObject({ id: "failure-goal", status: "active" });
+      expect(goal?.lastStatusNote).toBeUndefined();
       expect(await reports()).toMatchObject([
         {
           type: "custom_message",
@@ -495,7 +550,7 @@ describe("durable pre-reply run failure", () => {
         },
       });
       expect(await reports()).toHaveLength(1);
-      expect(loadSessionEntry(target)?.goal).toEqual(pausedGoal);
+      expect(loadSessionEntry(target)?.goal).toEqual(goal);
     });
   });
 
@@ -563,6 +618,39 @@ describe("durable pre-reply run failure", () => {
         });
         expect(JSON.stringify(report)).not.toContain(secret);
         expect(JSON.stringify(visible)).not.toContain(secret);
+      });
+    },
+  );
+
+  it.each(["full", "incomplete"])(
+    "presents a %s placeholder refusal through a goal failure",
+    async (kind) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const prefix =
+          "unexpected status 403 Forbidden: A credential placeholder in the request body cannot be forwarded.";
+        const full = kind === "full";
+        const raw = full
+          ? `${prefix} Remove the reference from conversation history or restore provider access; body credential rewriting is disabled., url: https://example.invalid/responses, request id: req_fixture`
+          : prefix;
+        const guidance =
+          "A credential placeholder blocked the request. Check what ran. If the placeholder is in history, start a new chat without that output.";
+        const expected = full ? guidance : prefix;
+        const { h, deliver, persisted } = terminalHarness(runId);
+        deliver({ stream: "lifecycle", data: { ...event.data, error: raw } });
+        await persisted();
+        expect(h.chat().map(([, payload]) => payload)).toMatchObject([
+          { state: "error", errorMessage: expected },
+        ]);
+        expect(loadSessionEntry(target)).toMatchObject({
+          status: "failed",
+          lastRunError: expected,
+          goal: { status: "active" },
+        });
+        expect(await reports()).toMatchObject([
+          { content: full ? guidance : expect.not.stringContaining(guidance) },
+        ]);
       });
     },
   );
@@ -704,9 +792,8 @@ describe("durable pre-reply run failure", () => {
       expect(lastRunError).toMatch(/upload failed$/);
       expect(lastRunError?.length).toBeLessThanOrEqual(160);
       const goal = loadSessionEntry(target)?.goal;
-      expect(goal?.status).toBe("paused");
-      expect(goal?.lastStatusNote).toContain(lastRunError);
-      expect(goal?.lastStatusNote).not.toContain(secret);
+      expect(goal?.status).toBe("active");
+      expect(goal?.lastStatusNote).toBeUndefined();
     });
   });
 

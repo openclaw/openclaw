@@ -23,7 +23,6 @@ async function withSocketServer(
   server: net.Server,
   run: (socketPath: string) => Promise<void>,
 ): Promise<void> {
-  // macOS sockaddr_un cannot hold the test runner's nested temporary path.
   await withTestDir({ prefix: "oc-jsonl-", parentDir: "/tmp" }, async (dir) => {
     const socketPath = path.join(dir, "socket.sock");
     const sockets: net.Socket[] = [];
@@ -54,8 +53,6 @@ async function withSocketServer(
   });
 }
 
-// Bind the module's node:timers imports to Vitest's fake clock so deadlines only
-// advance when a test says so.
 async function withControlledTimers(run: () => Promise<void>): Promise<void> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const schedule = vi.mocked(timers.setTimeout).mockImplementation(setTimeout);
@@ -237,8 +234,6 @@ describe.runIf(process.platform !== "win32")("exec host JSONL framing", () => {
           controller.abort();
           await expect.poll(() => completed.mock.calls.length, { timeout: 1_000 }).toBe(1);
           expect(completed).toHaveBeenCalledWith(null);
-          // EOF already arrived from the normal half-close. A failed peer write
-          // proves cancellation also closed the client's remaining read side.
           const writeError = vi.fn();
           socket.once("error", writeError);
           socket.write(replyLine(success));
@@ -284,7 +279,6 @@ describe.runIf(process.platform !== "win32")("exec host JSONL framing", () => {
   it("classifies an oversized reply as response loss after submission", async () => {
     const server = replyServer((socket) => {
       socket.on("error", () => {});
-      // Leave the response open: the byte bound, not peer EOF, must settle the request.
       socket.write("x".repeat(16 * 1024 * 1024 + 1));
     }, true);
     await withSocketServer(server, async (socketPath) => {
@@ -312,7 +306,6 @@ describe.runIf(process.platform !== "win32")("exec host JSONL framing", () => {
   it("settles response loss without waiting for the deadline and clears its timer", async () => {
     const server = replyServer((socket) => socket.destroy());
     await withSocketServer(server, async (socketPath) => {
-      // Leave the deadline frozen: only the real socket close can settle this request.
       await withControlledTimers(async () => {
         const pending = requestExec(socketPath, { timeoutMs: 250 });
         expect(vi.getTimerCount()).toBe(1);

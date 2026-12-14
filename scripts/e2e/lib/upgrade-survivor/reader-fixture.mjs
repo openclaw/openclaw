@@ -99,9 +99,7 @@ async function waitReady(fixture, gateway) {
       if (response.ok) {
         return;
       }
-    } catch {
-      // Connection refusal is normal until this release opens its Gateway listener.
-    }
+    } catch {}
     await delay(Math.min(250, Math.max(0, deadline - Date.now())));
   }
   throw new Error("Reader Gateway did not become ready within 120 seconds");
@@ -200,7 +198,6 @@ function historyMessages(history) {
 }
 
 function cronContent(job) {
-  // Exclude scheduling observations/timestamps; retain authored identity and content verbatim.
   return Object.fromEntries(
     [
       "id",
@@ -272,7 +269,6 @@ export async function createReaderFixture({ codeRoot, root, port, env = process.
   };
   const stateDir = fixtureEnv.OPENCLAW_STATE_DIR;
   const configPath = fixtureEnv.OPENCLAW_CONFIG_PATH;
-  // Refuse to reuse a previous run's state rather than silently contaminating the baseline.
   await fs.mkdir(path.dirname(home), { recursive: true });
   await fs.mkdir(home, { mode: 0o700 });
   await fs.mkdir(stateDir, { mode: 0o700 });
@@ -382,7 +378,6 @@ export async function createReaderFixture({ codeRoot, root, port, env = process.
   return fixture;
 }
 
-// Read the resident's real rollback target; its lifecycle belongs to the controller.
 export async function smokeRunningReaderFixture(codeRoot, fixture, resident) {
   return await checkRunningGateway(fixture, codeRoot, resident, () =>
     readFixture(fixture, codeRoot),
