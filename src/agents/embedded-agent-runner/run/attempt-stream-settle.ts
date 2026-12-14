@@ -477,10 +477,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const {
     streamFn,
     strategy: streamStrategy,
+    resolveOutputTokens,
     wrapApiKey,
   } = selectEmbeddedAgentStream({
     currentStreamFn: defaultSessionStreamFn,
     providerStreamFn,
+    providerOutputTokens: input.getProviderRuntimeHandle().plugin?.resolveRequestOutputTokens,
     sessionId: attempt.sessionId,
     promptCacheKey: attempt.promptCacheKey,
     signal: input.abortSignal,
@@ -723,5 +725,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     effectivePromptCacheRetention,
     providerTextTransforms,
     streamStrategy,
+    ...(resolveOutputTokens ? { resolveOutputTokens } : {}),
   };
 }

@@ -1,11 +1,10 @@
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { resolveRequestOutputTokens } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
-import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
+import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
@@ -104,7 +103,7 @@ export function createRequestBoundaryCompaction(params: {
     onRequested: () => void;
   };
   maxOutputTokens?: number;
-  streamStrategy?: string;
+  resolveOutputTokens?: ProviderPlugin["resolveRequestOutputTokens"];
   runId?: string;
   isToolBoundarySafe?: () => boolean;
   /**
@@ -132,7 +131,7 @@ export function createRequestBoundaryCompaction(params: {
   streamFn: (
     ...args: [...Parameters<StreamFn>, extendsRequest?: MeasuredRequestContext]
   ) => ReturnType<StreamFn>,
-  model: Model & Pick<ProviderRuntimeModel, "compactionOutputTokens">,
+  model: Model,
   context: Context,
   options: Parameters<StreamFn>[2],
   requestAnchor?: MeasuredRequestContext,
@@ -398,23 +397,18 @@ export function createRequestBoundaryCompaction(params: {
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
     const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
-    const reservation =
-      model.compactionOutputTokens !== undefined
-        ? requestedMaxTokens || model.compactionOutputTokens
-        : await resolveRequestOutputTokens(
-            model,
-            {
-              maxTokens: requestedMaxTokens,
-              reasoning: options?.reasoning,
-              thinkingBudgets: options?.thinkingBudgets,
-            },
-            params.streamStrategy,
-          );
+    const reservation = await params.resolveOutputTokens?.(model, {
+      maxTokens: requestedMaxTokens,
+      reasoning: options?.reasoning,
+      thinkingBudgets: options?.thinkingBudgets,
+    });
+    assertActive();
+    const bounded =
+      typeof reservation === "number" && Number.isFinite(reservation) && reservation > 0;
     if (
       !afterToolResult &&
       !requestAnchor &&
-      typeof reservation === "number" &&
-      reservation > 0 &&
+      bounded &&
       outgoing.estimatedPromptTokens + reservation <= contextTokens &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
@@ -425,8 +419,10 @@ export function createRequestBoundaryCompaction(params: {
     }
     const maxOutputTokens =
       reservation === null
-        ? (model.contextWindow ?? params.contextTokenBudget)
-        : (reservation ?? Math.max(model.maxTokens, requestedMaxTokens ?? 0));
+        ? Number.POSITIVE_INFINITY
+        : bounded
+          ? reservation
+          : Math.max(model.maxTokens, requestedMaxTokens ?? 0);
     if (
       !failed &&
       afterToolResult &&

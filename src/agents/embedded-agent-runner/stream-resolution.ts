@@ -1,11 +1,15 @@
 import type { LlmRuntime } from "@openclaw/ai";
 import { notifyLlmRequestActivity, onLlmRequestActivity } from "@openclaw/ai/internal/runtime";
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
-import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
+import {
+  createBoundaryAwareStreamFnForModel,
+  resolveRequestOutputTokens,
+} from "@openclaw/ai/transports";
 import { hasNonEmptyString as hasResolvedRuntimeApiKey } from "@openclaw/normalization-core/string-coerce";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { admitProviderRateLimitStream } from "../../llm/provider-rate-limit-stream.js";
 import { getProviderRequestAuth } from "../../plugins/provider-auth-authority.js";
+import type { ProviderPlugin } from "../../plugins/provider-plugin.types.js";
 import type { ProviderCreateStreamFnContext } from "../../plugins/provider-transport.types.js";
 import { configureAiTransportRuntimeHost } from "../ai-transport-runtime-host.js";
 import { createAnthropicVertexStreamFnForModel } from "../anthropic-vertex-stream.js";
@@ -72,6 +76,7 @@ export async function resolveEmbeddedAgentApiKey(params: {
 
 type EmbeddedAgentStreamParams = EmbeddedStreamRuntimeOwner & {
   providerStreamFn?: StreamFn;
+  providerOutputTokens?: ProviderPlugin["resolveRequestOutputTokens"];
   sessionId: string;
   promptCacheKey?: string;
   signal?: AbortSignal;
@@ -94,6 +99,7 @@ export function resolveEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
 export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   streamFn: StreamFn;
   strategy: string;
+  resolveOutputTokens?: ProviderPlugin["resolveRequestOutputTokens"];
   wrapApiKey: (streamFn: StreamFn) => StreamFn;
 } {
   configureAiTransportRuntimeHost();
@@ -120,14 +126,21 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     streamFn: StreamFn,
     options: Parameters<typeof wrapEmbeddedAgentStreamFn>[1],
     strategy: string,
+    resolveOutputTokens?: ProviderPlugin["resolveRequestOutputTokens"],
   ) => ({
+    resolveOutputTokens,
     streamFn: wrapEmbeddedAgentStreamFn(streamFn, options),
     strategy,
     wrapApiKey: wrapRunApiKey,
   });
   const keepStreamAuth = (streamFn: StreamFn) => streamFn;
   if (params.providerStreamFn) {
-    return wrapCredentialedStream(params.providerStreamFn, wrapOptions, "provider");
+    return wrapCredentialedStream(
+      params.providerStreamFn,
+      wrapOptions,
+      "provider",
+      params.providerOutputTokens,
+    );
   }
 
   const currentStreamFn = params.currentStreamFn ?? llmRuntime.streamSimple;
@@ -142,6 +155,7 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
             })
           : vertexStreamFn,
       strategy: "anthropic-vertex",
+      resolveOutputTokens: params.providerOutputTokens,
       wrapApiKey: keepStreamAuth,
     };
   }
@@ -180,6 +194,7 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
         boundaryAwareStreamFn,
         { ...wrapOptions, sessionId: params.sessionId },
         `boundary-aware:${params.model.api}`,
+        resolveRequestOutputTokens,
       );
     }
   }

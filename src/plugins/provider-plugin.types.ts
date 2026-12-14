@@ -180,6 +180,13 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
     ctx: ProviderExtraParamsForTransportContext,
   ) => ProviderExtraParamsForTransportResult | null | undefined;
   createStreamFn?: (ctx: ProviderCreateStreamFnContext) => StreamFn | null | undefined;
+  resolveRequestOutputTokens?: (
+    model: Parameters<StreamFn>[0],
+    options: Pick<
+      NonNullable<Parameters<StreamFn>[2]>,
+      "maxTokens" | "reasoning" | "thinkingBudgets"
+    >,
+  ) => number | null | undefined | Promise<number | null | undefined>;
   transportIgnoresBaseUrl?: boolean;
   supportsSystemPromptCacheBoundary?: boolean;
   wrapStreamFn?: (ctx: ProviderWrapStreamFnContext) =>

@@ -15,7 +15,6 @@ export type ProviderRuntimeModel = Omit<Model, "compat"> & {
   params?: Record<string, unknown>;
   requestTimeoutMs?: number;
   toolSearchMode?: "tools" | false;
-  compactionOutputTokens?: number | null;
   compactionThinkingDefault?: NonNullable<ProviderThinkingProfile["defaultLevel"]>;
   mediaInput?: ModelMediaInputConfig;
 };

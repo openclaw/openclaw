@@ -232,7 +232,7 @@ describe("ollama compaction policy", () => {
     },
   ] as const)(
     "prepares compaction thinking and output for $provider/$id at $baseUrl ($api)",
-    ({ expected, ...route }) => {
+    async ({ expected, ...route }) => {
       const provider = registerProviders({}).find((entry) => entry.id === route.provider);
       const model: ProviderRuntimeModel = {
         provider: route.provider,
@@ -255,7 +255,8 @@ describe("ollama compaction policy", () => {
           config,
         }) ?? model;
       expect(resolved.compactionThinkingDefault).toBe(expected);
-      expect(resolved.compactionOutputTokens).toBe(route.reservation);
+      expect(await provider.resolveRequestOutputTokens?.(model, {})).toBe(route.reservation);
+      expect(await provider.resolveRequestOutputTokens?.(model, { maxTokens: 1_200 })).toBe(1_200);
       expect(resolved).toMatchObject(model);
       expect(model).not.toHaveProperty("compactionThinkingDefault");
     },

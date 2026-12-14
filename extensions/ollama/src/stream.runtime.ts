@@ -116,11 +116,15 @@ function resolveOllamaNativeNumCtx(model: ProviderRuntimeModel): number | undefi
   return effective !== undefined && effective > 0 ? Math.floor(effective) : undefined;
 }
 
-function resolveOllamaModelOptions(model: ProviderRuntimeModel): Record<string, unknown> {
+export function resolveOllamaModelOptions(
+  model: ProviderRuntimeModel,
+  maxTokens?: number,
+): Record<string, unknown> {
   const numCtx = resolveOllamaNativeNumCtx(model);
   return {
     num_predict: model.maxTokens,
     ...pickOllamaParams(model.params, OLLAMA_OPTION_PARAM_KEYS),
+    ...(typeof maxTokens === "number" ? { num_predict: maxTokens } : {}),
     ...(numCtx !== undefined ? { num_ctx: numCtx } : {}),
   };
 }
@@ -439,10 +443,12 @@ function createRawOllamaStreamFn(
         );
         const ollamaTools = extractOllamaTools(context.tools);
 
-        const ollamaOptions: Record<string, unknown> = resolveOllamaModelOptions(model);
+        const ollamaOptions: Record<string, unknown> = resolveOllamaModelOptions(
+          model,
+          options?.maxTokens,
+        );
         for (const [option, wireKey] of [
           ["temperature", "temperature"],
-          ["maxTokens", "num_predict"],
           ["topP", "top_p"],
           ["frequencyPenalty", "frequency_penalty"],
           ["presencePenalty", "presence_penalty"],

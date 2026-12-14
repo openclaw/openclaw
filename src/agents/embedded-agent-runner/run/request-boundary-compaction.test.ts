@@ -1,5 +1,6 @@
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
+import { resolveRequestOutputTokens } from "@openclaw/ai/transports";
 import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
@@ -20,6 +21,8 @@ import {
 } from "../../../sessions/user-turn-transcript.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
+import { registerSingleProviderPlugin } from "../../../test-utils/plugin-registration.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
@@ -283,6 +286,16 @@ const isSummaryRequest = (payload: Payload) =>
     CHECKPOINT_INSTRUCTION_MARKER,
   );
 
+async function outputResolver(provider?: string | null) {
+  if (!provider) {
+    return provider === null ? undefined : resolveRequestOutputTokens;
+  }
+  const entry = await loadBundledPluginFacade<{
+    default: Parameters<typeof registerSingleProviderPlugin>[0];
+  }>({ pluginId: provider, artifactBasename: "index.js" });
+  return (await registerSingleProviderPlugin(entry.default)).resolveRequestOutputTokens;
+}
+
 async function fixture(
   options: {
     boundary?: boolean;
@@ -293,10 +306,10 @@ async function fixture(
     ) => Parameters<typeof submitEmbeddedAttemptPrompt>[0]["compactBeforeRequest"];
     history?: SessionManager;
     extension?: NonNullable<Parameters<typeof createTestSession>[0]>["extension"];
-    model?: Parameters<ReturnType<typeof createRequestBoundaryCompaction>>[1];
+    model?: Model;
     maxOutputTokens?: number;
     contextTokenBudget?: number;
-    streamStrategy?: string;
+    outputProvider?: string | null;
     systemPrompt?: string;
     runtimeContext?: string;
     timeoutMs?: number;
@@ -370,7 +383,7 @@ async function fixture(
           session,
           engineRequest: options.engineRequest,
           maxOutputTokens: options.maxOutputTokens,
-          streamStrategy: options.streamStrategy ?? `boundary-aware:${activeModel.api}`,
+          resolveOutputTokens: await outputResolver(options.outputProvider),
           contextTokenBudget,
           reserveTokens: contextTokenBudget / 4,
           isToolBoundarySafe: () => options.toolSafe ?? true,
@@ -453,11 +466,9 @@ describe("warm text compaction at the request boundary", () => {
     { retry: "guided", maxTokens: 1_870, compact: true },
     { retry: "measured", maxTokens: 1_820, compact: true },
     { retry: "zero override", maxTokens: 1_870, compact: true },
-    { retry: "native cap", maxTokens: 1_820, compactionOutputTokens: 3_000, compact: true },
-    { retry: "unlimited", maxTokens: 1_820, compactionOutputTokens: null, compact: true },
   ])(
     "reserves reply space when tools alone reach the threshold ($retry, reply $maxTokens)",
-    async ({ retry, maxTokens, compactionOutputTokens, compact }) => {
+    async ({ retry, maxTokens, compact }) => {
       const recovery = retry !== "plain";
       const history = SessionManager.inMemory();
       await history.appendMessageAsync({ role: "user", content: "Look it up", timestamp: 1 });
@@ -477,7 +488,7 @@ describe("warm text compaction at the request boundary", () => {
       const f = await fixture({
         history,
         recorder,
-        model: { ...model, maxTokens, compactionOutputTokens },
+        model: { ...model, maxTokens },
         maxOutputTokens: retry === "zero override" ? 0 : undefined,
         replayCurrentTranscript: recovery ? "with_tool_failure_instruction" : true,
       });
@@ -504,32 +515,32 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
-  const pluginStream = { strategy: "provider" };
-  const vertexStream = { window: 110_000, strategy: "anthropic-vertex" };
+  const pluginStream = { provider: null };
+  const vertexStream = { window: 110_000, provider: "anthropic-vertex" };
   it.each([
     ["anthropic-messages", model.id, 128_000, undefined, undefined, 0, { window: 110_000 }],
     ["anthropic-messages", model.id, 128_000, 50_000, undefined, 1, { window: 110_000 }],
     ["anthropic-messages", model.id, 128_000, undefined, undefined, 1, vertexStream],
     ["anthropic-messages", model.id, 128_000, 32_000, undefined, 0, vertexStream],
-    [
-      "openai-chatgpt-responses",
-      "gpt-5.4",
-      3_000,
-      256,
-      undefined,
-      1,
-      { strategy: "openclaw-native-codex-responses" },
-    ],
+    ["openai-chatgpt-responses", "gpt-5.4", 3_000, 256, undefined, 1, pluginStream],
     ["openai-completions", "local", 1_200, 3_000, undefined, 0],
     ["openai-completions", "local", 1_200, undefined, undefined, 0],
     ["openai-completions", "local", 1_200, undefined, undefined, 1, { nativeLimit: 3_000 }],
     ["openai-responses", "local", 3_000, undefined, undefined, 1],
     ["openai-responses", "local", 1_200, undefined, undefined, 0],
     ["google-generative-ai", "gemini-2.5-pro", 1_200, undefined, undefined, 1],
-    ["ollama", "local", 1_200, 3_000, 1_024, 1],
-    ["ollama", "local", 3_000, 1_200, 1_024, 0, { ...pluginStream, nativeLimit: 3_000 }],
+    ["ollama", "local", 1_200, 3_000, 1_024, 1, { provider: "ollama" }],
+    ["ollama", "local", 3_000, 1_200, 1_024, 0, { provider: "ollama", nativeLimit: 3_000 }],
     ["anthropic-messages", model.id, 1_200, 3_000, undefined, 1],
-    ["bedrock-converse-stream", "us.anthropic.claude-opus-4-8", 1_200, 3_000, undefined, 1],
+    [
+      "bedrock-converse-stream",
+      "us.anthropic.claude-opus-4-8",
+      1_200,
+      3_000,
+      undefined,
+      1,
+      { provider: "amazon-bedrock" },
+    ],
     ["anthropic-messages", model.id, 3_000, 1_200, 1_024, 0],
     ["anthropic-messages", model.id, 3_000, 1_200, 1_024, 1, pluginStream],
     ["anthropic-messages", "claude-sonnet-4-5", 3_000, 1_200, 1_024, 1],
@@ -546,9 +557,9 @@ describe("warm text compaction at the request boundary", () => {
       maxTokens,
       budget,
       count,
-      route: { window?: number; strategy?: string; nativeLimit?: number } = {},
+      route: { window?: number; provider?: string | null; nativeLimit?: number } = {},
     ) => {
-      const { window: contextTokenBudget = 8_000, strategy: streamStrategy, nativeLimit } = route;
+      const { window: contextTokenBudget = 8_000, provider: outputProvider, nativeLimit } = route;
       const history = SessionManager.inMemory();
       await history.appendMessageAsync({
         role: "user",
@@ -558,14 +569,13 @@ describe("warm text compaction at the request boundary", () => {
       const f = await fixture({
         history,
         contextTokenBudget,
-        streamStrategy,
+        outputProvider,
         model: {
           ...model,
           api,
           id,
-          provider: streamStrategy ?? model.provider,
-          compactionOutputTokens: streamStrategy ? nativeLimit : undefined,
-          params: { maxTokens: nativeLimit },
+          provider: outputProvider ?? model.provider,
+          params: api === "ollama" ? { num_predict: nativeLimit } : { maxTokens: nativeLimit },
           reasoning: true,
           maxTokens: limit,
           contextWindow: contextTokenBudget,
@@ -792,6 +802,13 @@ describe("warm text compaction at the request boundary", () => {
     reasoning: true,
   };
   const native = { ...model, api: "ollama", provider: "ollama", maxTokens: 1_200 };
+  const converse = {
+    ...model,
+    api: "bedrock-converse-stream",
+    provider: "amazon-bedrock",
+    id: "us.anthropic.claude-opus-4-8",
+    maxTokens: 3_000,
+  };
   const googleOptions = {
     maxTokens: 1_200,
     reasoning: "low",
@@ -800,20 +817,22 @@ describe("warm text compaction at the request boundary", () => {
   it.each([
     [model, { maxTokens: 512 }, true, false],
     [model, { maxTokens: 512 }, true, true],
-    [{ ...google, maxTokens: 1_800 }, googleOptions, true, false, "provider"],
-    [{ ...google, maxTokens: 3_000 }, googleOptions, false, false, "provider"],
-    [{ ...native, compactionOutputTokens: 3_000 }, {}, false, false, "provider"],
-    [{ ...native, compactionOutputTokens: null }, {}, false, false, "provider"],
+    [{ ...google, maxTokens: 1_800 }, googleOptions, true, false, null],
+    [{ ...google, maxTokens: 3_000 }, googleOptions, false, false, null],
+    [{ ...native, params: { num_predict: 3_000 } }, {}, false, false, "ollama"],
+    [{ ...native, params: { num_predict: -1 } }, {}, false, false, "ollama"],
+    [converse, { maxTokens: 1_200, reasoning: "off" }, true, false, "amazon-bedrock"],
+    [converse, { maxTokens: 3_000, reasoning: "off" }, false, false, "amazon-bedrock"],
     [
       { ...model, api: "openai-chatgpt-responses", provider: "openai", maxTokens: 3_000 },
       { maxTokens: 256 },
       false,
       false,
-      "openclaw-native-codex-responses",
+      null,
     ],
   ] as const)(
     "defers once across rebuilt attempt boundaries only with room for the reply %#",
-    async (selected, options, defer, carrier, streamStrategy?: string) => {
+    async (selected, options, defer, carrier, outputProvider?: string | null) => {
       const f = await fixture({ history: SessionManager.inMemory() });
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
@@ -832,12 +851,13 @@ describe("warm text compaction at the request boundary", () => {
         content: "context",
         timestamp: 2,
       };
+      const resolveOutputTokens = await outputResolver(outputProvider);
       const send = () => {
         const messages = carrier ? [result, context] : [result];
         return createRequestBoundaryCompaction({
           session: f.session,
           runId: "pr205959-check-" + String(carrier),
-          streamStrategy,
+          resolveOutputTokens,
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
           isToolBoundarySafe: () => true,
@@ -848,7 +868,7 @@ describe("warm text compaction at the request boundary", () => {
         })(f.session.agent.streamFn, selected, { messages }, options, {
           requestIndex: 1,
           messageCount: messages.length,
-          contextTokens: streamStrategy ? 6_100 : 6_988,
+          contextTokens: outputProvider === undefined ? 6_988 : 6_100,
         });
       };
       await expect(send()).resolves.toBeUndefined();

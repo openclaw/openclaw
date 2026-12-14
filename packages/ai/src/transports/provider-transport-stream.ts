@@ -1,10 +1,6 @@
 import type { Api, Model, SimpleStreamOptions, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
-import { clampMaxTokensToModel } from "../providers/simple-options.js";
-import {
-  applyAnthropicThinkingOptions,
-  resolveAnthropicTransportOptions,
-} from "./anthropic-transport-options.js";
+import { resolveAnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import { resolveCompletionsMaxTokens } from "./openai-completions-params.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
@@ -131,26 +127,8 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
   ],
 ]);
 
-export async function resolveRequestOutputTokens(
-  model: Model,
-  options: OutputOptions,
-  strategy: string | undefined,
-): Promise<number | undefined> {
-  if (strategy === "anthropic-vertex") {
-    // SAFETY: The selected Vertex stream uses the Anthropic Messages contract.
-    const transportModel = model as Model<"anthropic-messages">;
-    const resolved = {
-      maxTokens: Math.floor(
-        clampMaxTokensToModel(transportModel, options.maxTokens ?? transportModel.maxTokens),
-      ),
-    };
-    applyAnthropicThinkingOptions(transportModel, resolved, options, "provider");
-    return resolved.maxTokens;
-  }
-  return strategy === `boundary-aware:${model.api}`
-    ? TRANSPORT_STREAM_FACTORIES.get(model.api)?.reserveOutput?.(model, options)
-    : undefined;
-}
+export const resolveRequestOutputTokens: OutputReservation = (model, options) =>
+  TRANSPORT_STREAM_FACTORIES.get(model.api)?.reserveOutput?.(model, options);
 
 function createSupportedTransportStreamFn(
   model: Model,
