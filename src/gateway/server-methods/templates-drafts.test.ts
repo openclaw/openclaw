@@ -406,6 +406,27 @@ describe("Template draft reviewed publication", () => {
     expect(fixture.uploads).toHaveLength(0);
   });
 
+  it.each([
+    ["tools/run", "Keep the script extension in the destination name for tools/run"],
+    ["x/".repeat(16) + "run.py", "Shorten the path to x/"],
+  ])("explains how to fix a script destination during draft review: %s", async (target, remedy) => {
+    const { workspaceDir, draft } = await publicationFixture();
+    await writeFile(
+      draft.path,
+      JSON.stringify({
+        ...proposal,
+        manifest: proposal.manifest.replace(
+          "---\nCompare",
+          `workspace:\n  files: [{source: helper.py, path: ${target}}]\n---\nCompare`,
+        ),
+        files: [{ path: "helper.py", content: "print(1)" }],
+      }),
+    );
+    const [ok, , error] = await requestDraft("review", workspaceDir, { draftId: draft.draftId });
+    expect(ok).toBe(false);
+    expect(error?.message).toContain(remedy);
+  });
+
   it("publishes exactly the reviewed selections under the personal publisher", async () => {
     const fixture = await publicationFixture("@maker/public-researcher");
     const { workspaceDir, draft, uploads } = fixture;

@@ -6,6 +6,7 @@ import { root as fsSafeRoot } from "../infra/fs-safe.js";
 import { inspectTemplateBundledSkill } from "./bundled-skill-metadata.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { TEMPLATE_SCRIPTS } from "./manifest-contract.js";
+import { TemplateProjectError } from "./project.js";
 import { conflictsWithTemplatePath, portableTemplatePathKey } from "./schema-portability.js";
 import { MAX_MANAGED_FILE_BYTES, MAX_TEMPLATE_DIRECTORY_DEPTH } from "./source-limits.js";
 import type { TemplateReadResult } from "./types.js";
@@ -46,7 +47,10 @@ export async function separatePublicTemplateScripts(
     purpose === "publish" &&
     (occupied.length || snapshot.workspaceSources.some((file) => reserved(file.sourcePath)))
   ) {
-    throw new Error("Optional scripts must be separate from workspace files and bundled folders.");
+    throw new TemplateProjectError(
+      "project_invalid",
+      "Keep template-scripts/ separate from workspace files and bundled folders.",
+    );
   }
   const removed = new Set<string>();
   const occupiedPath = async (destination: string) => {
@@ -108,12 +112,18 @@ export async function separatePublicTemplateScripts(
     }
     if (kind === "bootstrap") {
       if (purpose === "publish") {
-        throw new Error("A script cannot also be an instruction or a required package file.");
+        throw new TemplateProjectError(
+          "project_invalid",
+          `A script cannot also be an instruction or a required package file. Use a separate text document for ${target}.`,
+        );
       }
       return true;
     }
     if (purpose === "publish" && !text) {
-      throw new Error("Only text scripts can be shared in a Template.");
+      throw new TemplateProjectError(
+        "project_invalid",
+        `Only text scripts can be shared in a Template. Save ${target} as UTF-8 text.`,
+      );
     }
     if (
       purpose === "publish" &&
@@ -121,7 +131,8 @@ export async function separatePublicTemplateScripts(
       !scriptPath.test(target) &&
       !executableScript(target, stat.mode)
     ) {
-      throw new Error(
+      throw new TemplateProjectError(
+        "project_invalid",
         `Keep the script extension in the destination name for ${target} or start the file with an interpreter line (#!).`,
       );
     }
@@ -135,11 +146,15 @@ export async function separatePublicTemplateScripts(
       withheldSkillSources.push(source);
     }
     if (
-      purpose === "import" &&
-      (owned(destination) ||
-        target.split("/").length > MAX_TEMPLATE_DIRECTORY_DEPTH ||
-        (await occupiedPath(destination)))
+      target.split("/").length > MAX_TEMPLATE_DIRECTORY_DEPTH ||
+      (purpose === "import" && (owned(destination) || (await occupiedPath(destination))))
     ) {
+      if (purpose === "publish") {
+        throw new TemplateProjectError(
+          "project_invalid",
+          `Shorten the path to ${target}. Move the script closer to the top of its folder.`,
+        );
+      }
       ambiguous.add(portableTemplatePathKey(target));
       return true;
     }
@@ -217,9 +232,6 @@ export async function separatePublicTemplateScripts(
   for (const path of automatic) {
     removed.delete(path);
   }
-  for (const path of removed) {
-    await root.remove(path);
-  }
   if (purpose === "import") {
     for (const file of manifest.workspace.files) {
       if (file.source !== TEMPLATE_SCRIPTS + "/" + file.path) {
@@ -250,7 +262,10 @@ export async function separatePublicTemplateScripts(
       conflictsWithTemplatePath(targets, key)
     ) {
       if (purpose === "publish") {
-        throw new Error("An optional script has an unsafe or conflicting destination.");
+        throw new TemplateProjectError(
+          "project_invalid",
+          `Choose a different destination for ${path}. Use a visible folder and a name that no other file uses.`,
+        );
       }
       continue;
     }

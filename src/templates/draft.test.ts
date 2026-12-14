@@ -138,20 +138,6 @@ describe("agent-created Template drafts", () => {
     expect(manifestText(published)).not.toContain("notes/index.js");
   });
 
-  it("catches a renamed script that would disappear on import", async () => {
-    const draft = await draftFixture({
-      ...proposal,
-      manifest: proposal.manifest.replace(
-        "---\nCompare",
-        "workspace:\n  files: [{source: helper.py, path: tools/run}]\n---\nCompare",
-      ),
-      files: [{ path: "helper.py", content: "print(1)" }],
-    });
-    await expect(draft.prepare()).rejects.toThrow(
-      "Keep the script extension in the destination name for tools/run",
-    );
-  });
-
   it.each(["bundled", "clawhub"] as const)(
     "excludes only the selected %s skill when its path matches a registry ref",
     async (source) => {

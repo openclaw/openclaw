@@ -230,7 +230,9 @@ it.each(["chat", "reviewed"])("keeps optional scripts off during %s Add", async 
       await exists(path.join(gateway.workspace(chatAdd.agentId), "skills/itinerary/SKILL.md")),
     ).toBe(true);
     expect(await exists(target)).toBe(false);
-    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.mkdir(target, { recursive: true });
+    expect((await request())[1]).toMatchObject({ conflict: true });
+    await fs.rmdir(target);
     await fs.writeFile(target, "my own script");
     expect.soft((await request())[1] ?? {}).toMatchObject({ conflict: true });
     expect(await fs.readFile(target, "utf8")).toBe("my own script");

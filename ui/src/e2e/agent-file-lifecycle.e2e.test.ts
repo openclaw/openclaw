@@ -177,7 +177,7 @@ suite.define(() => {
       async ({ page, gateway }) => {
         const review = page.getByRole("button", { name: "Review script", exact: true });
         await review.click();
-        await page.getByText(/A different file already has this name/).waitFor();
+        await page.getByText(/A file or folder already has this name/).waitFor();
         await gateway.setMethodResponse("templates.scripts.review", {
           content: "print(1)",
           enabled: false,
