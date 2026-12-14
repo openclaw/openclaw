@@ -470,7 +470,17 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
               const result = await snapshotRoleViaCdpSession({ send });
               expect(result.snapshot).toContain("visible@example.test");
               expect(JSON.stringify(result)).not.toContain("SECRET-PIN");
-              if (!failure) {
+              if (failure) {
+                await page
+                  .locator("input[type=password]")
+                  .evaluate((input) => input.setAttribute("type", "text"));
+                const revealed = await snapshotRoleViaCdpSession({ send });
+                expect(revealed.snapshot).toContain("visible@example.test");
+                expect(JSON.stringify(revealed)).not.toContain("SECRET-PIN");
+                await page
+                  .locator("input[type=text]")
+                  .evaluate((input) => input.setAttribute("type", "password"));
+              } else {
                 expect(JSON.stringify(replies)).toContain("SECRET-PIN");
                 expect(JSON.stringify(replies)).not.toContain("visible@example.test");
               }
@@ -536,6 +546,13 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           const revealedAria = await snapshotAriaViaPlaywright(opts);
           expect(JSON.stringify([revealed, revealedAria])).not.toContain("SECRET-PIN");
           expect(revealed.snapshot).toContain('button "[redacted]"');
+
+          await page.setContent(
+            '<input autocomplete="one-time-code" aria-label="654321" value="654321">',
+          );
+          const ai = await snapshotRoleViaPlaywright({ ...opts, refsMode: "aria" });
+          expect(JSON.stringify(ai)).not.toContain("654321");
+          expect(ai.snapshot).toContain('textbox "[redacted]"');
         },
       );
     }, 30_000);

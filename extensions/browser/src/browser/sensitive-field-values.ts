@@ -11,8 +11,13 @@ export const VALUE_FIELD_ROLES: ReadonlySet<string> = new Set([
   "textbox",
 ]);
 
-export const SENSITIVE_AUTOCOMPLETE =
+const SENSITIVE_AUTOCOMPLETE =
   /(?:^|\s)(?:cc-csc|cc-number|current-password|new-password|one-time-code)(?:$|\s)/i;
+
+export const SNAPSHOT_FIELD_POLICY = {
+  passwordMarker: "data-openclaw-password",
+  autocompletePattern: SENSITIVE_AUTOCOMPLETE.source,
+};
 
 export type FieldDescriptor = {
   tagName: string;
@@ -31,32 +36,26 @@ type SnapshotValueNode = {
 
 export function describeSnapshotField(
   element: Element,
-  sensitiveAutocomplete: RegExp,
+  policy: typeof SNAPSHOT_FIELD_POLICY,
 ): FieldDescriptor | null {
   let field: FieldDescriptor | null = null;
   try {
     if (!(element instanceof Element)) {
       return null;
     }
-    let type = Element.prototype.getAttribute.call(element, "type");
-
-    if (element instanceof HTMLInputElement) {
-      // Remember identity even on non-extensible inputs, before a value lookup
-      // can fail. The document retains neither field values nor detached nodes.
-      const key = Symbol.for("openclaw.browser.passwordInputs");
-      const owner: Document & { [key]?: WeakSet<HTMLInputElement> } = element.ownerDocument;
-      if (type?.toLowerCase() === "password") {
-        (owner[key] ??= new WeakSet()).add(element);
-      } else if (owner[key]?.has(element)) {
-        type = "password";
-      }
-    }
-    if (element instanceof HTMLInputElement && type?.toLowerCase() === "password") {
+    const type = Element.prototype.getAttribute.call(element, "type");
+    const marked = Element.prototype.hasAttribute.call(element, policy.passwordMarker);
+    if (element instanceof HTMLInputElement && (marked || type?.toLowerCase() === "password")) {
       field = { tagName: "INPUT", type: "password", autocomplete: null };
+      // An empty DOM marker is also visible to native CDP when the page
+      // runtime fails after reveal. Never put a field value in the marker.
+      if (!marked) {
+        Element.prototype.setAttribute.call(element, policy.passwordMarker, "");
+      }
     } else {
       const autocomplete = Element.prototype.getAttribute.call(element, "autocomplete");
       field = { tagName: element.tagName, type, autocomplete };
-      if (!sensitiveAutocomplete.test(autocomplete ?? "")) {
+      if (!new RegExp(policy.autocompletePattern, "i").test(autocomplete ?? "")) {
         return field;
       }
     }
@@ -82,7 +81,7 @@ function normalizeSnapshotText(text: string): string {
 }
 
 // CDP and Chrome MCP evaluate the same descriptor as Playwright in the page.
-export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotField.toString()})(element, ${SENSITIVE_AUTOCOMPLETE.toString()})`;
+export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotField.toString()})(element, ${JSON.stringify(SNAPSHOT_FIELD_POLICY)})`;
 
 export class SensitiveSnapshotValues {
   private readonly values = new Set<string>();
@@ -246,7 +245,10 @@ async function describeFieldViaCdp(
   };
   const field = {
     tagName: node.nodeName,
-    type: attribute("type"),
+    type:
+      attribute(SNAPSHOT_FIELD_POLICY.passwordMarker) !== undefined
+        ? "password"
+        : attribute("type"),
     autocomplete: attribute("autocomplete"),
   };
   if (field.tagName.toLowerCase() !== "input") {

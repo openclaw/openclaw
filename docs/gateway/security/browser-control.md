@@ -19,7 +19,7 @@ Enabling browser control gives the model a real browser. If that profile already
 - Disable browser sync/password managers in the agent profile if possible.
 - Snapshots replace password, one-time-code, and card number/security code field values with `[redacted]` across managed and Chrome MCP existing-session profiles. They also mask labels and descriptions that repeat a captured value, including coincidental matches across frames. A scoped snapshot can still show a copy from a field outside the selection.
 - If Chromium reports only password bullets and the field cannot be inspected, the snapshot hides names and descriptions across the capture. Retry the snapshot to recover labels. You can still use element refs.
-- When a snapshot sees a filled password input, later snapshots keep masking that input if the page reveals it as text. A password revealed before capture or shown in a replacement text input can still be readable. Masking reduces accidental exposure. Keep using a dedicated profile.
+- Snapshots mark observed password inputs with an empty `data-openclaw-password` attribute so they stay masked if revealed. The page can see, remove, or copy the marker. A clone with the marker is masked too. A password revealed before inspection or shown in a replacement input without the marker can still be readable. Masking reduces accidental exposure. Keep using a dedicated profile.
 - For remote gateways, "browser control" is equivalent to "operator access" to whatever that profile can reach.
 - Keep Gateway and node hosts tailnet-only; avoid exposing browser control ports to LAN or public internet.
 - Disable browser proxy routing when not needed (`gateway.nodes.browser.mode="off"`).

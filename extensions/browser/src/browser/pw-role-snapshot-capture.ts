@@ -26,7 +26,7 @@ import {
 } from "./pw-snapshot-page.js";
 import {
   describeSnapshotField,
-  SENSITIVE_AUTOCOMPLETE,
+  SNAPSHOT_FIELD_POLICY,
   SensitiveSnapshotValues,
 } from "./sensitive-field-values.js";
 import { appendSnapshotUrls } from "./snapshot-urls.js";
@@ -104,7 +104,7 @@ export async function snapshotRoleViaPlaywright(opts: {
           async (ref) => {
             return await page
               .locator(`aria-ref=${ref}`)
-              .evaluate(describeSnapshotField, SENSITIVE_AUTOCOMPLETE, {
+              .evaluate(describeSnapshotField, SNAPSHOT_FIELD_POLICY, {
                 timeout: Math.max(1, Math.ceil(captureDeadline - performance.now())),
               })
               .catch(() => null);
