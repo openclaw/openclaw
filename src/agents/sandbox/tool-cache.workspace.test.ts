@@ -16,7 +16,6 @@ import { buildSandboxCreateArgs } from "./container-allocation.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Opt in with a local Node image; no downloads or registry access are needed.
 it.runIf(process.env.OPENCLAW_TEST_TOOL_CACHE_IMAGE)(
   "captures npm task results without temporary or pre-upgrade caches and still rejects user files",
   async () => {

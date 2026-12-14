@@ -307,6 +307,7 @@ infer support from the protocol version or method list. Examples:
   [Chat input reconciliation](/gateway/protocol/rpc-session-control#chat-input-reconciliation).
 - `chat-send-routing-contract`: chat send routing; see
   [Session control](/gateway/protocol/rpc-session-control).
+- `ios-agent-finished-v1`: opt-in agent completion alerts for the [iOS app](/platforms/ios#agent-finished-alerts).
 - `control-ui-browser-focus`: bundled Control UI focus routing; omitted for
   configured UI roots or a disabled Control UI.
 
@@ -326,6 +327,13 @@ unsupported capability declarations.
 | `ultrafast`                | Accepts the explicit `"ultrafast"` value. Without it, session responses/events project it as Fast (`true`) for released decoders; stored selection and execution are unchanged. |
 | `chat-only-assistant-text` | Renders assistant text from `chat`, omitting redundant assistant-text `agent` events. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).   |
 | `chat-queue-status`        | Displays authoritative pending-input receipts instead of transient successful queue acknowledgments. Refusals, drops, and errors remain visible.                                |
+
+Clients advertising `session-editor-attachment-warnings` can receive
+`editorAttachmentsIncomplete: true` in `sessions.fork` and `sessions.rewind` results.
+Show the notice with the restored draft and its surviving attachments. The Gateway
+omits the field for other clients and for complete results. It restores stored files within the
+receiving composer’s file and frame limits. The current upload policy applies when
+the person sends the draft.
 
 For one-shot `agent` requests with `modelRun: true`, a client can declare
 `model-run-output` in `connect.params.caps`. If `hello-ok.features.events`
@@ -438,7 +446,9 @@ descriptors with `node.pluginTools.update` after a successful connect or
 reconnect. Headless node hosts restart to apply declarative MCP inventory
 changes. This update method is the only publication path; plugin tool descriptors are not accepted in
 `connect` params. Each descriptor must use a provider-safe tool `name` and name
-a `command` in the node's current command allowlist. The Gateway trusts descriptor
+a `command` in the node's current command allowlist. Descriptors cannot claim the
+built-in `core` plugin ID. Names that collide with core tools or tools already
+assembled for the agent receive a node-prefixed alias. The Gateway trusts descriptor
 metadata from the paired node, filters descriptors outside the approved command
 surface, removes them when the node disconnects, and rejects operator attempts
 to mutate another node's catalog. Set `gateway.nodes.pluginTools.enabled: false`

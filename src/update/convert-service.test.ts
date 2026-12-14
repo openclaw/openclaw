@@ -17,6 +17,11 @@ const mocks = vi.hoisted(() => ({
   matches: vi.fn(),
   reconcile: vi.fn(),
   pin: { pin: undefined },
+  task: vi.fn<() => boolean | null>(() => true),
+}));
+vi.mock("../daemon/schtasks-state-probe.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/schtasks-state-probe.js")>()),
+  probeScheduledTaskExists: mocks.task,
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof Service>()),
@@ -130,6 +135,16 @@ it("leaves system-owned and foreign definitions on their forwarding entries", as
   await stageReleaseService(params);
   expect(mocks.reconcile).not.toHaveBeenCalled();
   expect(mocks.stage).not.toHaveBeenCalled();
+});
+
+it("leaves a Windows login item without a Scheduled Task on its forwarding entry", async () => {
+  mockProcessPlatform("win32");
+  mocks.task.mockReturnValueOnce(false);
+  await stageReleaseService(params);
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  mocks.task.mockReturnValueOnce(true);
+  await stageReleaseService(params);
+  expect(mocks.reconcile).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])(

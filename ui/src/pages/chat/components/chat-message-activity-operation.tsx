@@ -69,12 +69,12 @@ export function ActivityOperation(props: ActivityOperationProps & { hideSummary?
   );
 }
 
-/** A recorded outcome can survive without its raw call in the loaded history page. */
 export function PreparedActivityRow(props: {
   activity: AgentActivityItem;
   options: Pick<ActivityOperationProps["options"], "pluginToolIcons">;
 }) {
   const operationCopy = createToolOperationCopy();
+  const isDeliveryReport = () => props.activity.kind === "subagent-delivery";
   const detail = () =>
     props.activity.error || props.activity.summary || props.activity.progressText;
   return (
@@ -83,9 +83,11 @@ export function PreparedActivityRow(props: {
         <span class="chat-tool-msg-summary__icon" aria-hidden="true">
           <ChatToolIcon
             name={
-              props.activity.commandBearing
-                ? "squareTerminal"
-                : resolveToolDisplayIcon(props.activity.name ?? "")
+              isDeliveryReport()
+                ? "bot"
+                : props.activity.commandBearing
+                  ? "squareTerminal"
+                  : resolveToolDisplayIcon(props.activity.name ?? "")
             }
             tool={{
               toolName: props.activity.name ?? "",
@@ -96,26 +98,38 @@ export function PreparedActivityRow(props: {
         </span>
         <span class="chat-tool-disclosure__content">
           <span class="chat-tool-row__title">
-            {operationCopy.preparedAutomationLabel(props.activity.name, props.activity.title) ??
-              (props.activity.title || resolveToolDisplayIdentity(props.activity.name ?? "").label)}
+            {isDeliveryReport()
+              ? t("chat.toolCards.subagentResult")
+              : (operationCopy.preparedAutomationLabel(props.activity.name, props.activity.title) ??
+                (props.activity.title ||
+                  resolveToolDisplayIdentity(props.activity.name ?? "").label))}
           </span>
         </span>
-        <span
-          class={{
-            "chat-tool-failure": props.activity.status === "failed",
-            "chat-tool-skipped": props.activity.status === "skipped",
-            muted: props.activity.status !== "failed" && props.activity.status !== "skipped",
-          }}
-        >
-          {t(`chat.toolCards.${!props.activity.status ? "outcomeUnknown" : props.activity.status}`)}
-        </span>
+        <Show when={!isDeliveryReport()}>
+          <span
+            class={{
+              "chat-tool-failure": props.activity.status === "failed",
+              "chat-tool-skipped": props.activity.status === "skipped",
+              muted: props.activity.status !== "failed" && props.activity.status !== "skipped",
+            }}
+          >
+            {t(
+              `chat.toolCards.${!props.activity.status ? "outcomeUnknown" : props.activity.status}`,
+            )}
+          </span>
+        </Show>
       </div>
-      <Show when={detail()}>{(text) => <div class="chat-tool-msg-body">{text()}</div>}</Show>
+      <Show when={detail()}>
+        {(text) => (
+          <div class={isDeliveryReport() ? "chat-tool-card__block-content" : "chat-tool-msg-body"}>
+            {text()}
+          </div>
+        )}
+      </Show>
     </div>
   );
 }
 
-/** Adjacent historical events share a line; its first call retains disclosure ownership. */
 export function LifecycleOperations(props: {
   operations: ActivityOperationProps[];
   kind: "launch" | "stop";
@@ -142,7 +156,6 @@ export function LifecycleOperations(props: {
             ? launch?.label
             : addressedSession(card, subagents?.subagentSessions, subagents?.recordedStopNames)
                 ?.name,
-        // A stop receipt names the stopped child's session, so its name opens it too.
         key:
           props.kind === "launch" ? launch?.childKey : readSubagentCancellation(card)?.sessionKey,
         open: (child?.session?.listed && subagents?.onOpenSubagent) || subagents?.onOpenSession,

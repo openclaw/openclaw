@@ -487,6 +487,13 @@ OpenClaw's Anthropic adapter converts a forced tool choice to `auto`
 when thinking is enabled. State in the prompt when a particular tool must run;
 see Anthropic's [migration guide](https://platform.claude.com/docs/en/models/fable-5-1/migration-guide).
 
+Opus 5.5, Sonnet 5.5, Fable, and Mythos return
+[progress updates](https://platform.claude.com/docs/en/build-with-claude/thinking#progress-updates)
+(the short notes they write between tool calls) as signed `thinking` blocks.
+OpenClaw shows them as normal replies, so what the model says while it keeps
+working appears in chat. On the next request, OpenClaw sends the original signed
+block back unchanged.
+
 Fable 5.1 binds retained thinking to the preceding system prompt, tools, and
 chat history. Changing that prefix can invalidate later thinking blocks.
 OpenClaw pins the complete system prompt on every Anthropic route and preserves
@@ -1021,8 +1028,9 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
     list, agents keep only `WebSearch`: Claude Code's server-side search, billed to
     the Claude login, so no OpenClaw search provider is needed. It is kept only
     while the agent's tool policy allows `web_search`, web search is enabled, and
-    no OpenClaw search provider is configured; a configured provider keeps search
-    on OpenClaw's `web_search`. `default` applies to every agent and replaces the
+    no OpenClaw search provider is pinned; it then replaces OpenClaw's managed
+    `web_search`, even when a provider's credentials are configured. A pinned
+    `tools.web.search.provider` keeps search on OpenClaw's `web_search`. `default` applies to every agent and replaces the
     built-in list; `agents.<id>` replaces it for one agent. Set `default: []` to
     turn native web search off, or `[]` for one agent.
     Accepted values: `Agent`, `Workflow`, `WebSearch`.

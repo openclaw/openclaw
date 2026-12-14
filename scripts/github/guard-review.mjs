@@ -452,7 +452,8 @@ async function approverRole(guard, user, { author = false } = {}) {
       return "admin";
     }
     if (author && permission?.role_name === "maintain") {
-      const { isDependencyFile, isDependencyManifest } = loadSecurityReviewPolicy();
+      const { isDependencyFile, isDependencyManifest, isPackageLockfile } =
+        loadSecurityReviewPolicy();
       // Native merge admission has no workflow analysis; use the same pinned diff.
       const files = guard.files ?? (await readGuardFileSnapshot(guard)).files;
       if (
@@ -460,7 +461,7 @@ async function approverRole(guard, user, { author = false } = {}) {
           [file.filename, file.previous_filename].some(
             (path) =>
               typeof path === "string" &&
-              (isDependencyFile(path) ||
+              ((isDependencyFile(path) && (!isPackageLockfile(path) || file.previous_filename)) ||
                 // Metadata-only manifests can be absent from the protected-field diff.
                 (isDependencyManifest(path) &&
                   ["added", "removed", "copied"].includes(file.status))),
@@ -475,7 +476,11 @@ async function approverRole(guard, user, { author = false } = {}) {
         });
         if (
           guard.dependencyManifestChanges.length > 0 &&
-          guard.dependencyManifestChanges.every((change) => change.releaseVersionOnly)
+          guard.dependencyManifestChanges.every((change) => change.maintainerUpdateOnly) &&
+          (!files.some((file) => isPackageLockfile(file.filename)) ||
+            guard.dependencyManifestChanges.some((change) =>
+              change.fields.some((field) => field !== "version"),
+            ))
         ) {
           return "maintain";
         }

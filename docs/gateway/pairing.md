@@ -284,6 +284,12 @@ previously relied on broader host or session tool access may need adjustment.
 This hardening keeps node events from escalating into host-level tool access
 beyond what the node's trust boundary permits.
 
+An `agent.request` node event can deliver a reply and a standard receipt through
+the named session's saved channel route. If that session has no saved route, the
+agent request still runs without external delivery. Clients that need to choose
+another recipient or send custom text must use the operator-authorized `agent`
+or `send` RPC.
+
 Durable node presence updates follow the same identity boundary: the
 `node.presence.alive` event is accepted only from authenticated node device
 sessions, and updates pairing metadata only when the device/node identity is
@@ -477,6 +483,9 @@ removal event is broadcast.
 
 Boundaries:
 
+- Each browser profile and each macOS or Linux desktop install keeps its own
+  pairing, even on a shared computer. If you stop using one, remove its pairing
+  with `openclaw devices remove <deviceId>`.
 - Only records whose latest approval was same-host local (`silent`) are
   eligible, as trigger and as target. Trusted-CIDR and SSH-verified pairings
   cross hosts where display metadata is not a machine identity, so they are
@@ -500,13 +509,22 @@ device family must still match.
 
 When an already-paired device reconnects with only non-sensitive metadata
 changes (for example display name or client platform hints), OpenClaw treats
-that as a `metadata-upgrade`. Silent auto-approval is narrow: it applies only
-to trusted non-browser local reconnects that already proved possession of
-local or shared credentials, including same-host native app reconnects after
-OS version metadata changes. Browser/Control UI clients and remote clients
-still use the explicit re-approval flow. Scope upgrades (read to
-write/admin) and public key changes are **not** eligible for
-metadata-upgrade auto-approval; they stay explicit re-approval requests.
+that as a `metadata-upgrade`. Trusted non-browser local reconnects, including
+same-host native app reconnects after OS version metadata changes, retain their
+existing silent refresh behavior even when
+`gateway.nodes.pairing.autoApproveLocal` is `false`.
+
+For Control UI and WebChat clients, metadata upgrades follow the local
+scope-upgrade rule: the connection must be local, local auto-approval must not
+be disabled, and the current handshake must use `none`, shared `token`, or
+`password` authentication. This avoids an approval prompt that the same local
+caller could bypass by pairing a fresh browser key.
+
+Remote browser clients and browser handshakes authenticated with a device token,
+Tailscale, or trusted proxy still require explicit metadata approval.
+`gateway.nodes.pairing.autoApproveLocal: false` also keeps browser metadata
+changes explicit. This does not change the separate approval rules for scope
+upgrades, role upgrades, or public-key changes.
 
 The Gateway loads paired devices once during startup. Reconnects use those
 committed, process-owned records for pairing lookups. Pairing writes publish updated records before the next authorization

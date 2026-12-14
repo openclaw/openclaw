@@ -258,6 +258,30 @@ describe("grouped plugin settings", () => {
     await update({ model: { ...model, configHints: {} } });
     expect(query(".plugin-editor__nav")).toBeNull();
   });
+  it("contains a long group link on desktop without wrapping the compact rail", async () => {
+    const { editor, query } = await mount({
+      configHints: {
+        [prefix]: {
+          groups: [{ id: "capture", title: "W".repeat(200), properties: ["enabled"] }],
+        },
+      },
+    });
+    const nav = query<HTMLElement>(".plugin-editor__nav")!;
+    const link = nav.querySelector("a")!;
+    const text = document.createRange();
+    text.selectNodeContents(link);
+
+    editor.style.width = "769px";
+    expect(text.getClientRects().length).toBeGreaterThan(1);
+    expect(text.getBoundingClientRect().right).toBeLessThanOrEqual(
+      nav.getBoundingClientRect().right,
+    );
+
+    editor.style.width = "768px";
+    expect(text.getClientRects()).toHaveLength(1);
+    nav.scrollLeft = nav.scrollWidth;
+    expect(nav.scrollLeft).toBeGreaterThan(0);
+  });
   it("does not persist inherited values or automatic placeholders on blur", async () => {
     const { model, query } = await mount({
       configHints: { [`${prefix}.automatic`]: { placeholder: "Automatic" } },
@@ -365,6 +389,19 @@ describe("grouped plugin settings", () => {
       ["plugins", "entries", "fixture", "config", "targets"],
       [],
     );
+  });
+  it.each([1000, 390])("keeps an unbroken field title in its column at %i px", async (width) => {
+    const title = "W".repeat(200);
+    const { editor, query } = await mountFields({ timeZone: { type: "string", title } });
+    editor.style.width = `${width}px`;
+    const label = query<HTMLElement>(".plugin-editor__title")!;
+    expect(label.textContent).toBe(title);
+
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const column = label.parentElement!.getBoundingClientRect();
+    expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(column.right + 1);
+    expect(range.getClientRects().length).toBeGreaterThan(1);
   });
   it("keeps a strict object-schema credential atomic", async () => {
     const { query, all } = await mountFields(

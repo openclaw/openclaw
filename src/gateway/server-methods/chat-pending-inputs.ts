@@ -27,11 +27,8 @@ import {
 import type { GatewayContextResolver } from "./types.js";
 
 const PENDING_INPUT_DISPLAY_MAX_BYTES = 128 * 1024;
-// Correlation is useful for browser UUIDs, but arbitrary external run IDs must
-// not turn a bounded display page into an unbounded payload. Never truncate IDs.
 const PENDING_INPUT_CORRELATION_MAX_CHARS = 256;
 
-/** Capture follow-up queue correlation within the selected Gateway and the chat's owner. */
 export function captureQueuedChatInputRunIds(
   scope: SessionRuntimeScope & { sessionKey: string; agentId?: string },
 ): ReadonlySet<string> {
@@ -57,7 +54,6 @@ export function projectPendingInputMessage(
   resolveCronJobName?: (jobId: string) => string | undefined,
 ) {
   if (input.state === "cancelled" && input.message.display === false) {
-    // Retire retained client copies without returning a withdrawn prompt's content.
     return {
       role: "user",
       content: [],
@@ -170,6 +166,9 @@ export async function readChatPendingInputs(
           getRpcSourceForGateway(item.runId, options.resolveGatewayContext, chat);
         if (source) {
           display.steerNow = readSessionControllerSteerNow(source.input);
+          if (display.queued && !source.input.injection) {
+            display.steerOutcome = source.input.steerOutcome;
+          }
         }
       }
       return display;

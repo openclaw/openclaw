@@ -199,7 +199,6 @@ describe("sessions.patch", () => {
           presentation: "expanded",
         });
         expect(saved.details).toEqual({ ok: true, sessionKey, defaultPresentation: "expanded" });
-        // Finish the saved row's publication before the durability probe closes storage.
         await flushPendingSessionsChangedEvents(requestContext);
         const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
         expect(await closeOpenClawAgentDatabaseByPathAsync(database.path)).toBe(true);
@@ -301,6 +300,7 @@ describe("sessions.patch", () => {
           });
           expectSuccess(respond, expect.any(Object));
           expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("read-only");
+          expect(readEntry(state.env, sessionKey)?.fullAccessConsentSessionId).toBeUndefined();
           expect(handles[0]!.applyPermissionMode).toHaveBeenCalledTimes(selectedActive ? 1 : 0);
           expect(handles[1]!.applyPermissionMode).not.toHaveBeenCalled();
           for (const handle of handles) {
@@ -360,6 +360,30 @@ describe("sessions.patch", () => {
         clearActiveEmbeddedRun(sessionId, handle, sessionKey);
       }
     }));
+
+  it.each([false, true])(
+    "records same-mode Full consent only for the explicit operator (synthetic=%s)",
+    (synthetic) =>
+      withSessionMutationState(async (state) => {
+        const sessionId = "full-mode-reselection";
+        const sessionKey = `agent:main:${sessionId}`;
+        await seedEntry(state.env, sessionKey, { sessionId, permissionMode: "full" });
+        const requestClient = client();
+        requestClient.connect.scopes = ["operator.admin"];
+        if (synthetic) {
+          requestClient.internal = { ...requestClient.internal, syntheticClient: true };
+        }
+        const respond = await mutate(
+          "sessions.patch",
+          { key: sessionKey, permissionMode: "full" },
+          { client: requestClient },
+        );
+        expectSuccess(respond, expect.any(Object));
+        expect(readEntry(state.env, sessionKey)?.fullAccessConsentSessionId).toBe(
+          synthetic ? undefined : sessionId,
+        );
+      }),
+  );
 
   it("saves the mode beside a run that cannot apply it and leaves the run alone", () =>
     withSessionMutationState(async (state) => {
@@ -438,6 +462,7 @@ describe("sessions.patch", () => {
           expect(responses[0]).not.toHaveBeenCalled();
           expect(isSessionPermissionChangePending(sessionId)).toBe(true);
           expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("full");
+          expect(readEntry(state.env, sessionKey)?.fullAccessConsentSessionId).toBe(sessionId);
           second = patch("read-only", 1);
           await Promise.resolve();
           expect(applyPermissionMode).toHaveBeenCalledTimes(1);
@@ -500,8 +525,6 @@ describe("sessions.patch", () => {
         keys.forEach((key, index) => setActiveEmbeddedRun(key, handles[index]!, key));
         let revoked = false;
         const respond = vi.fn();
-        // This continuation belongs to an independent lifecycle writer, outside
-        // the handler's reentrant writer context.
         const lifecycleWrite = catalog.entered.then(async () => {
           await patchSessionEntryCore(scope(keys[1]!), () => ({
             startedAt: 2,
@@ -716,7 +739,6 @@ describe("sessions.assignOwner", () => {
       await invoke({ key: sessionKey, owner: researchAgent() });
       const assignedAt = readEntry(state.env, sessionKey)?.owner?.assignedAt;
       expect(assignedAt).toEqual(expect.any(Number));
-      // Hold the clock past the first assignment so a refreshed time would differ.
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
         vi.setSystemTime(assignedAt! + 60_000);

@@ -4,11 +4,23 @@ import type { EmbeddedFullAccessBlockedReason } from "../../agents/embedded-agen
 import { updateAmbientTranscriptWatermark } from "../../config/sessions/ambient-transcript-watermark.js";
 import { isImageMediaFact, type MediaFact } from "../../media/media-facts.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import type { CommandAuthorization } from "../command-auth.js";
 import type { MsgContext, TemplateContext } from "../templating.js";
 import type { ElevatedLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import type { ReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import type { TypingController } from "./typing.js";
+
+export function resolveProviderFailureAudience(
+  command: Pick<CommandAuthorization, "ownerList" | "senderId" | "senderIsOwner">,
+  channel: string | undefined,
+): "owner" | "member" | undefined {
+  if (!channel || isInternalMessageChannel(channel) || !command.ownerList.length) {
+    return undefined;
+  }
+  return command.senderIsOwner ? "owner" : command.senderId ? "member" : undefined;
+}
 
 export function buildPersistedMediaImageLayout(params: {
   ctx: MsgContext;
@@ -60,12 +72,6 @@ export function buildPersistedMediaImageLayout(params: {
   };
 }
 
-/**
- * Marks prompt-media facts whose original ctx positions are unresolved so every
- * downstream runner skips them instead of attempting (and failing) hydration.
- * Uses position identity, not path/URL, so distinct facts sharing the same path
- * are not conflated.
- */
 export function suppressUnresolvedPromptMedia(params: {
   promptMedia: MediaFact[];
   inboundMediaIndexes: readonly number[];
@@ -103,8 +109,6 @@ export async function updateRoomEventAmbientTranscriptWatermark(params: {
   if (!params.storePath || !params.sessionKey || !key || !messageId) {
     return;
   }
-  // Advance only after the transcript row exists; Telegram windows exclude
-  // everything at or before this durable boundary on later turns.
   await updateAmbientTranscriptWatermark({
     storePath: params.storePath,
     sessionKey: params.sessionKey,

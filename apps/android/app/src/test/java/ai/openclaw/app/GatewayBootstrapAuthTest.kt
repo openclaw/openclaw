@@ -861,6 +861,39 @@ class GatewayBootstrapAuthTest {
     }
 
   @Test
+  fun connect_distinguishesEstablishedPlatformTrustFromFirstContact() {
+    val endpoint = tlsGatewayEndpoint()
+
+    fun capture(previouslyConnected: Boolean): NodeRuntime.GatewayTrustPrompt {
+      val (_, prefs, runtime) =
+        gatewayFixture { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = "bb".repeat(32)) }
+      neutralizeColdStartAutoConnect(runtime)
+      if (previouslyConnected) {
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+        prefs.gatewayRegistry.markConnected(endpoint.stableId, 42L)
+      }
+      runtime.connect(endpoint, auth(token = "test-token-placeholder"))
+      val prompt = waitForGatewayTrustPrompt(runtime)
+      assertNull(prefs.loadGatewayTlsFingerprint(endpoint.stableId))
+      assertNull(desiredConnection(runtime, "nodeSession"))
+      assertNull(desiredConnection(runtime, "operatorSession"))
+      assertEquals(previouslyConnected, prompt.systemTrustLost)
+      if (previouslyConnected) {
+        runtime.acceptGatewayTrustPrompt(prompt)
+        val desired = waitForDesiredConnection(runtime, "nodeSession")
+        assertEquals("bb".repeat(32), readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
+        assertEquals("bb".repeat(32), prefs.loadGatewayTlsFingerprint(endpoint.stableId))
+        assertEquals("test-token-placeholder", readField<String?>(desired, "token"))
+      }
+      return prompt
+    }
+
+    val firstContact = capture(false)
+    val established = capture(true)
+    assertFalse("An established Gateway must not be indistinguishable from first contact", firstContact == established)
+  }
+
+  @Test
   fun connect_systemTrustedCandidateWithoutStoredPinUsesPlatformTrust() {
     val (_, prefs, runtime) =
       gatewayFixture { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = "bb".repeat(32), systemTrusted = true) }

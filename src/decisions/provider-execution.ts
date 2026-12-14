@@ -5,7 +5,6 @@ import type { DecisionProviderV2 } from "./provider-types.js";
 import { validateAdmittedDecisionResultV2 } from "./result-validation.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
 
-/** Invoked and awaited within the prepared model's lifetime, with host-owned validation facts. */
 export async function evaluatePreparedDecisionProvider(params: {
   provider: DecisionProviderV2;
   batch: DecisionBatchV2;

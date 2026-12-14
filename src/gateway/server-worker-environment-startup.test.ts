@@ -308,9 +308,9 @@ it.each([false, true])(
   "verifies the actual checkout before adopting it (source changed: %s)",
   async (changed) => {
     await withPreparedNodeAcknowledgement(await preparedRoot("ack"), async (f) => {
+      await f.register();
       if (changed) {
         await fs.writeFile(path.join(f.prepared.workspaceDir, "source.txt"), "changed source\n");
-        await f.register();
         await f.attach();
         await expect(f.bind()).rejects.toThrow("source does not match its manifest");
         expect(await f.preparedStore.find(f.record.environmentId)).toMatchObject({
@@ -319,7 +319,6 @@ it.each([false, true])(
         });
         return;
       }
-      await f.register();
       await f.attach();
       await f.bind();
       expect(f.received.map((response) => response.ok)).toEqual([true, true]);
@@ -356,7 +355,6 @@ it.each([
     const entered = createDeferredCore();
     const release = createDeferredCore();
     let lookup = 0;
-    // Hold the invoke's lookup after node enumeration captured the original proof.
     f.holdPairing(async () => {
       if (++lookup === 2) {
         entered.resolve();

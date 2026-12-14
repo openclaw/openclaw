@@ -4,7 +4,6 @@ import { formatConfigPatchPath, isMergePatchObjectKeyAllowed } from "./patch-rep
 import type { ModelDefinitionConfig } from "./types.models.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-/** Projects runtime edits onto source values; only missing keys represent deletion. */
 export function projectRuntimeChangesOntoSource(
   sourceConfig: unknown,
   runtimeConfig: unknown,
@@ -29,7 +28,6 @@ export function projectRuntimeChangesOntoSource(
     const sourceRecord = isRecord(source) ? source : {};
     const runtimeRecord = isRecord(runtime) ? runtime : {};
     const projected = { ...sourceRecord };
-    // Explicit empty objects and authored scalars own their replacement shape.
     const pruneChildren =
       prune && (source === undefined || isRecord(source)) && Object.keys(candidate).length > 0;
     let changed = !isRecord(runtime);
@@ -69,7 +67,6 @@ export function projectRuntimeChangesOntoSource(
   return structuredClone(projected === unchanged ? sourceConfig : projected);
 }
 
-/** Replay setup edits without turning inherited catalog fields into per-model overrides. */
 export function projectSetupConfigChanges(
   current: OpenClawConfig,
   base: OpenClawConfig,

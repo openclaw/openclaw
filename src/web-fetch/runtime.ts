@@ -68,7 +68,6 @@ export function listWebFetchProviders(params?: {
 export async function resolveWebFetchDefinition(
   options?: ResolveWebFetchDefinitionParams,
 ): Promise<WebFetchDefinitionResolution> {
-  /** Auto-detects a web_fetch provider after explicit selections have been resolved. */
   function resolveAutoWebFetchProviderId(): string {
     const config = options?.config;
     for (const provider of providers) {

@@ -120,11 +120,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/iroh-relay
-          key: iroh-relay-1.4.1-${{ runner.os }}-${{ runner.arch }}
+          key: iroh-relay-1.4.2-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install iroh-relay
         if: matrix.full && steps.relay-cache.outputs.cache-hit != 'true'
-        run: cargo install iroh-relay@1.4.1 --locked --features server --root "$RUNNER_TEMP/iroh-relay"
+        run: cargo install iroh-relay@1.4.2 --locked --features server --root "$RUNNER_TEMP/iroh-relay"
 
       - name: Install @number0/iroh for compat checks
         if: matrix.full
@@ -136,7 +136,7 @@ jobs:
           set -euo pipefail
           IROH_RELAY_BIN="$RUNNER_TEMP/iroh-relay/bin/iroh-relay" \
           IROH_NUMBER0_DIR="$RUNNER_TEMP/number0" \
-            node --test test/compat.test.cjs
+            node --test test/compat.test.cjs test/multi-relay.test.cjs
 
       - name: Check throughput floor
         if: matrix.full

@@ -172,7 +172,6 @@ function* visitLegacyTtsSpeakerConfigs(
   }
 }
 
-// Keep previews lazy while sharing the repair walk and its supported-path exclusions.
 function* visitKnownTtsConfigLocations(
   raw: Record<string, unknown>,
 ): Generator<[Record<string, unknown> | null, string]> {
@@ -235,8 +234,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_TTS: LegacyConfigMigrationSpec[] =
         changes.push("Removed messages.tts (invalid value).");
         return;
       }
-      // Root tts has no realtime block; realtime speaker voice is owned by
-      // talk.realtime.speakerVoice, so route the legacy alias there first.
       const legacyRealtime = getRecord(legacy.realtime);
       if (legacyRealtime) {
         const legacyVoice = legacyRealtime.speakerVoice ?? legacyRealtime.voice;
@@ -267,7 +264,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_TTS: LegacyConfigMigrationSpec[] =
         'plugins.entries.voice-call.config.tts legacy provider aliases/keys are legacy; use provider: "microsoft" and plugins.entries.voice-call.config.tts.providers.<provider>. Run "openclaw doctor --fix".',
     }),
     apply: (raw, changes) => {
-      // Provider aliases have a narrower migration scope than speaker keys and enabled.
       for (const [tts, pathLabel] of visitKnownTtsConfigLocations({
         tts: raw.tts,
         plugins: raw.plugins,

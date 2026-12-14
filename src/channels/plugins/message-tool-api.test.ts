@@ -1,4 +1,3 @@
-// Message tool API tests cover channel message tool descriptors and runtime calls.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createConfiguredMessageToolDiscoveryAdapter } from "./outbound-message-tool-discovery.js";
 

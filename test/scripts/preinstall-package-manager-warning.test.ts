@@ -78,6 +78,7 @@ describe("install runtime enforcement", () => {
       "scripts/preinstall-package-manager-warning.mjs",
       "scripts/lib/package-lifecycle-marker.mjs",
       "node-version.mjs",
+      "cli-root-options.mjs",
       "runtime-process-scripts.generated.mjs",
     ]) {
       copyFileSync(new URL(`../../${file}`, import.meta.url), join(root, file));

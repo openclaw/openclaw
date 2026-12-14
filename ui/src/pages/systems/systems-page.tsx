@@ -33,7 +33,6 @@ import {
   isUiGlobalSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
-import { SystemsBackups } from "./systems-backups.tsx";
 import { indexSystemsAttachedSessions, type SystemsInventoryRow } from "./systems-data.ts";
 import { SystemMeasurements } from "./systems-measurements.tsx";
 import { createSystemsRead } from "./systems-read.ts";
@@ -54,7 +53,6 @@ export function SystemsPage(props: { controller: Systems; presented: boolean }) 
     return projection().read();
   };
   const inventoryRead = createSystemsRead(() => controller().inventoryRead);
-  // The systems owner starts and parks its Gateway polling with page visibility.
   createEffect(
     () => ({ controller: source(), presented: isPresented() }),
     ({ controller: active, presented }) => {
@@ -73,9 +71,6 @@ export function SystemsPage(props: { controller: Systems; presented: boolean }) 
         void active.refresh();
       } else if (active.statsVisible() || active.state.showDetails) {
         void active.refreshTelemetry();
-      }
-      if ((!active.selected() || active.state.selectedId === "gateway") && !needsInventory) {
-        void active.refreshBackups();
       }
     };
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -217,7 +212,6 @@ function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow 
                         sessionKey: session.key,
                         preferenceDerivedFace: true,
                       };
-                      // Only the unqualified global key needs the shared owner-scope check.
                       return isUiGlobalSessionKey(session.key)
                         ? sessionNavigationTarget({ ...options, context: controller().context })
                         : sessionNavigationTarget({ ...options, ...navigation(), row: session });
@@ -270,9 +264,6 @@ function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow 
           );
         }}
       </Show>
-      {controller().connected() && (!props.row || props.row.environment.id === "gateway") ? (
-        <SystemsBackups controller={controller()} />
-      ) : null}
     </aside>
   );
 }
@@ -301,7 +292,6 @@ function HostDesktopSetup(props: {
     if (!operation) {
       return;
     }
-    // Let the owner's admission publish before starting its optimistic presentation.
     await Promise.resolve();
     await presentEnable(operation);
   };
@@ -408,13 +398,6 @@ function SystemsWorkspace(props: {
                   ? "systems.desktopAccessRequired"
                   : "systems.accessHint",
               );
-  const backups = () =>
-    controller().connected() && (!row() || row()!.environment.id === "gateway") ? (
-      <SystemsBackups
-        controller={controller()}
-        onDetails={() => controller().updatePresentation({ showDetails: true })}
-      />
-    ) : null;
   const Desktop = () => {
     let panel!: HTMLElementTagNameMap["openclaw-desktop-panel"];
     onSettled(() => {
@@ -481,7 +464,6 @@ function SystemsWorkspace(props: {
             const show = !controller().statsVisible();
             controller().updatePresentation({ showStats: show });
             if (show) {
-              // Hidden stats aren't polled, so revealing them must not show an old sample.
               void controller().refreshTelemetry();
             }
           }}
@@ -503,7 +485,7 @@ function SystemsWorkspace(props: {
       <div
         class={["systems-overview", { "systems-overview--compact": !controller().statsVisible() }]}
         role="region"
-        aria-label={`${t("systems.telemetry")} / ${t("systems.backups.title")}`}
+        aria-label={t("systems.telemetry")}
         tabindex={0}
       >
         <Show when={props.inventoryRead.receipt()} keyed>
@@ -541,13 +523,12 @@ function SystemsWorkspace(props: {
             <Show
               when={row()}
               fallback={
-                <Show when={initialInventoryPending()} fallback={backups()}>
+                <Show when={initialInventoryPending()}>
                   <div class="systems-metrics">
                     <div class="systems-vitals">
                       <Repeat count={3}>
                         {() => <div class="systems-vital skeleton" aria-hidden="true" />}
                       </Repeat>
-                      {backups()}
                     </div>
                     <div class="systems-metrics-caption" />
                   </div>
@@ -560,16 +541,13 @@ function SystemsWorkspace(props: {
                   controller={controller()}
                   summary
                   onDetails={() => controller().updatePresentation({ showDetails: true })}
-                  cards={backups()}
                   collapsed={controller().state.healthCollapsed}
                   onCollapsedChange={(collapsed) => controller().setHealthCollapsed(collapsed)}
                 />
               )}
             </Show>
           </div>
-        ) : (
-          backups()
-        )}
+        ) : null}
       </div>
       <div class="systems-body">
         <div class="systems-desktop">

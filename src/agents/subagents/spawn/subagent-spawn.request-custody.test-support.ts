@@ -49,7 +49,6 @@ export function registerRequestCustodySpawnCases(options: RequestCustodySpawnCas
           async () =>
             createBoundSpawnInvocation(bound, { collect: true, groupId, context: "isolated" }),
         );
-        // Tool invocation may occur outside the construction callback (including Code Mode).
         const result = await invoke();
         expect(result.details, JSON.stringify(result)).toMatchObject({
           status: "accepted",
@@ -77,9 +76,6 @@ export function registerRequestCustodySpawnCases(options: RequestCustodySpawnCas
         expect(subagentRuns.get(childRunId)?.execution.status).toBe("queued");
         expect(owners.every((owner) => !owner.signal.aborted)).toBe(true);
         const stopped = requireLastRespondCall(await stop("request-owner"));
-        // The original request's run ended; Stop cancels its retained commands and the child.
-        // It names the runs whose turns used that request: the original, and for a session
-        // Stop also the parent turn that spawned the child under it.
         expect(stopped.slice(0, 2)).toEqual([
           true,
           {

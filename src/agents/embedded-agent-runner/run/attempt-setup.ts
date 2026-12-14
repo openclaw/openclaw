@@ -40,6 +40,7 @@ import { readModelPromptProjection } from "../../../sessions/user-turn-transcrip
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import { isEngineCompactionDeclined } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -48,6 +49,7 @@ import type { SandboxContext } from "../../sandbox/types.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { convertToLlm } from "../../sessions/messages.js";
 import { setSessionToolResultSpill } from "../../sessions/session-tool-result-preparation.js";
 import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
@@ -75,7 +77,10 @@ import {
 } from "./attempt-stage-timing.js";
 import { hydratePromptMediaMessages } from "./images.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import { estimateProjectedRequestTokenPressure } from "./preemptive-compaction.js";
+import {
+  estimateProjectedRequestTokenPressure,
+  resolvePersistedRequestAnchor,
+} from "./preemptive-compaction.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
@@ -88,13 +93,9 @@ export type EmbeddedAttemptSetup = Awaited<ReturnType<typeof prepareEmbeddedAtte
 
 export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptParams) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.initialize");
-  // Ultra is a logical orchestration mode, not a provider effort. Preserve it for
-  // prompt/status surfaces, then lower only at agent-core and provider boundaries.
   const providerThinkingLevel = mapThinkingLevelForProvider(params.thinkLevel, params.model);
   const agentCoreThinkingLevel = mapThinkingLevel(providerThinkingLevel);
   const proactiveSubagentOrchestration = params.thinkLevel === "ultra";
-  // Proxy bootstrap must happen before timeout tuning so the timeouts wrap the
-  // active EnvHttpProxyAgent instead of being replaced by a bare proxy dispatcher.
   ensureGlobalUndiciEnvProxyDispatcher();
   ensureGlobalUndiciDispatcherStreamTimeouts({
     timeoutMs: Math.max(params.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
@@ -142,8 +143,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
             hasPersistedMedia(message) &&
             readModelPromptProjection(message) === undefined
           ) {
-            // Provisioning is terminal before prompt hooks or provider dispatch. Retain
-            // this input's prepared attachment context while its original owner is live.
             await recorder.persistFallback();
             assertCurrent();
             const persisted = recorder.getPersistedMessage?.();
@@ -166,7 +165,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
             }
           }
         } catch (retentionError) {
-          // Keep the provisioning cause so model fallback cannot retry this setup error.
           throw new AggregateError(
             [error, retentionError],
             "Sandbox setup failed and accepted attachment context could not be retained",
@@ -229,7 +227,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
 
 type PromptCacheRetention = Parameters<typeof buildLoopPromptCacheInfo>[0]["retention"];
 
-// Stream completion can retain this callback beyond the attempt's context guards.
 function createCacheTouchRecorder(initialTimestamp: number | null) {
   let lastCacheTouchAt = initialTimestamp;
   return {
@@ -278,10 +275,10 @@ export function installEmbeddedAttemptContextGuards(input: {
     ),
   );
   let afterTurnCheckpoint: number | null = null;
+  let engineRequestedCompaction = false;
 
   const cacheTtlCompat: ModelCompatConfig | undefined = attempt.model.compat;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
-  // Disabled pruning must not resolve provider hooks and cold-load plugin metadata.
   const cacheTtlSettings =
     contextPruning?.mode === "cache-ttl" &&
     isCacheTtlEligibleProvider(attempt.provider, attempt.modelId, attempt.model.api, {
@@ -313,8 +310,6 @@ export function installEmbeddedAttemptContextGuards(input: {
         dropThinkingBlocksForEstimate: input.dropThinkingBlocksForEstimate,
         now: Date.now(),
         projectionState: input.toolResultPromptProjectionState,
-        // Server-side clearing owns new rounds; earlier client projections still
-        // replay so the prefix already sent for this session does not change.
         pruneNewRounds: !input.getServerToolClearingEnabled(),
         onPruned: () => {
           declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
@@ -346,7 +341,6 @@ export function installEmbeddedAttemptContextGuards(input: {
       sessionTarget: attempt.sessionTarget,
       sessionFile: attempt.sessionFile,
       tokenBudget: attempt.contextTokenBudget,
-      reserveTokens: () => settingsManager.getCompactionReserveTokens(),
       getSystemPrompt: input.getSystemPrompt,
       getTools: () => activeSession.agent.state.tools,
       modelId: attempt.modelId,
@@ -357,12 +351,20 @@ export function installEmbeddedAttemptContextGuards(input: {
           }
         : {}),
       getPrePromptMessageCount: input.getPrePromptMessageCount,
+      retryAdmission: attempt.resumeAfterEngineCompaction
+        ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()
+        : undefined,
       getCurrentUserIdempotencyKey: () =>
         (
           attempt.userTurnTranscriptRecorder?.getPersistedMessage?.() ??
           attempt.userTurnTranscriptRecorder?.message
         )?.idempotencyKey,
-      // Only the outer accepted-turn owner may advance an admitted engine.
+      memoryPrompt: {
+        agentId: input.sessionAgentId,
+        citationsMode: attempt.config?.memory?.citations,
+        sandboxed: input.sandbox?.enabled === true,
+        projectKey: attempt.preparedModelRuntime?.projectKey ?? undefined,
+      },
       deferredTurn: attempt.onContextEngineTurnCandidate
         ? {
             prompt: attempt.prompt,
@@ -380,6 +382,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           workspaceDir: input.effectiveWorkspace,
           cwd: input.effectiveCwd,
           agentDir: input.agentDir,
+          activeAgentId: input.sessionAgentId,
           tokenBudget: attempt.contextTokenBudget,
           promptCache:
             input.getPromptCache() ??
@@ -394,6 +397,30 @@ export function installEmbeddedAttemptContextGuards(input: {
               ),
             }),
         }),
+      getAssemblyBudget: (transcript) => {
+        const anchor = resolvePersistedRequestAnchor(transcript, attempt.model);
+        const pressure = estimateProjectedRequestTokenPressure({
+          context: {
+            systemPrompt: input.getSystemPrompt(),
+            tools: activeSession.agent.state.tools,
+            messages: convertToLlm(transcript),
+          },
+          previousRequest: anchor,
+          model: attempt.model,
+        });
+        return {
+          contextWindowTokens: contextTokenBudget,
+          reserveTokens: settingsManager.getCompactionReserveTokens(),
+          promptTokens: pressure.estimatedPromptTokens,
+          source: anchor ? "provider_context_usage" : "transcript_estimate",
+          ...(anchor ? { measuredTokens: anchor.contextTokens } : {}),
+          compactionDeclined: isEngineCompactionDeclined(attempt.runId),
+        };
+      },
+      onCompactionRequest: (requested) => {
+        engineRequestedCompaction = requested;
+      },
+      onActiveTurnRewrite: () => declarePromptHistoryRewrite({ ...attempt, reason: "pruning" }),
       runtimeSettings,
     });
   }
@@ -402,7 +429,6 @@ export function installEmbeddedAttemptContextGuards(input: {
     contextWindowTokens: contextTokenBudget,
   });
 
-  // Full outputs of results the session bounds go where this run's reader can open them.
   const spill =
     input.sandbox?.enabled && input.sandbox.fsBridge
       ? { sandbox: { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge } }
@@ -447,7 +473,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   };
 
   return {
-    /** Prices the projected request for context accounting; compaction belongs to the request boundary. */
+    engineRequestedCompaction: () => engineRequestedCompaction,
     observeRequestPressure: async (
       request: Pick<
         Parameters<typeof estimateProjectedRequestTokenPressure>[0],
@@ -510,8 +536,6 @@ export function startEmbeddedAttemptDiagnostics(params: EmbeddedRunAttemptParams
     completed = true;
     const failed = err != null && outcome !== "blocked";
     const errorMessage = failed ? diagnosticErrorMessage(err) : undefined;
-    // Mirror the CLI run lifecycle: content is stored, gated, and bounded once
-    // at completion; the exporter re-checks the policy before span placement.
     const contentPolicy = resolveDiagnosticModelContentCapturePolicy(getRuntimeConfigSnapshot());
     const messageContent: { userPrompt?: string; finalResponse?: string } | undefined =
       (contentPolicy.inputMessages && params.prompt) ||
@@ -545,11 +569,6 @@ export function startEmbeddedAttemptDiagnostics(params: EmbeddedRunAttemptParams
   return { diagnosticTrace, runTrace, emitCompleted };
 }
 
-/**
- * Rewrites injected context file paths when a bootstrap assembled in one
- * workspace is replayed in another. Files outside the source workspace keep
- * their original absolute path to avoid manufacturing unsafe relative paths.
- */
 export function remapInjectedContextFilesToWorkspace(params: {
   files: EmbeddedContextFile[];
   sourceWorkspaceDir: string;

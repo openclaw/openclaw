@@ -28,8 +28,11 @@ background reconnects after that window loses native authorization. Reopening a
 retained main window uses the same WebView storage and restores its trusted
 Dashboard route; saved drafts remain scoped to the same Gateway address and account.
 Minimizing a window or hiding it when switching experiences does not unload its
-page. A native-auth document replaced during a Gateway switch is also unloaded;
-the new Gateway still receives a separate document and its own authorization.
+page. If the app keeps refusing native authorization to an open page, the page
+retries quickly about ten times, then about every five minutes; returning to the
+window retries at once. A native-auth document replaced during a Gateway switch
+is also unloaded; the new Gateway still receives a separate document and its own
+authorization.
 
 If the Dashboard cannot load, it shows a recovery page with **Reload** and
 **Connection Settings…**. Choose **Navigate → Reload** or press **Shift-Cmd-R** while a
@@ -505,7 +508,7 @@ Use the microphone button to dictate into the composer. Partial speech results r
 
 The model control shows the target session's current model. The separate **Effort** control opens a stepped thinking slider with the levels advertised by that model, plus Fast mode when supported. Drag the slider or use its arrow keys to choose a level; **Use session default** restores inherited settings. The context ring shows the conversation's usage when available and offers **Compact Thread**. A model choice updates that session and therefore persists there, while a reasoning choice applies only to each message sent from the current Quick Chat presentation. Local choices reset when the bar hides. Switching agents or choosing a recent session keeps explicit choices but reloads the newly targeted session's underlying model state.
 
-Click the history button to choose from the five most recently updated sessions or return to **New message to &lt;agent&gt;**. A recent selection sends to that exact session and changes the placeholder to **Reply in &lt;session&gt;**. Hiding Quick Chat resets this temporary target to the selected agent's main session; switching agents from the avatar menu also clears it.
+Click the history button to choose from the five most recently updated sessions or return to **New message to &lt;agent&gt;**. A recent selection sends to that exact session and changes the placeholder to **Reply in &lt;session&gt;**. When you hide Quick Chat, it reopens on the selected agent's main session with that conversation's draft or an empty composer. To resume a reply you left in a recent conversation, pick it again from history. Switching agents from the avatar menu also clears the recent target.
 
 Command-Return opens the conversation of the agent that received the send in the selected Web or Native experience, including when session scope is global.
 

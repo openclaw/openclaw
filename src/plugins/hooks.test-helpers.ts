@@ -1,4 +1,3 @@
-// Provides shared helpers for plugin hook tests.
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import type { PluginRegistry } from "./registry.js";
@@ -15,7 +14,7 @@ export function createMockPluginRegistry(
     registrationId?: string;
     timeoutMs?: number;
     eligibleTriggers?: readonly PluginHookAgentTrigger[];
-    requiresToolAuthority?: true;
+    requiresToolAuthority?: PluginHookRegistration["requiresToolAuthority"];
     conversationAccessAllowed?: true;
   }>,
 ): PluginRegistry {
@@ -43,7 +42,7 @@ export function createMockPluginRegistry(
       ...(h.registrationId ? { registrationId: h.registrationId } : {}),
       ...(h.timeoutMs !== undefined ? { timeoutMs: h.timeoutMs } : {}),
       ...(h.eligibleTriggers !== undefined ? { eligibleTriggers: h.eligibleTriggers } : {}),
-      ...(h.requiresToolAuthority ? { requiresToolAuthority: true } : {}),
+      ...(h.requiresToolAuthority ? { requiresToolAuthority: h.requiresToolAuthority } : {}),
       ...(h.conversationAccessAllowed ? { conversationAccessAllowed: true } : {}),
       source: "test",
     })) as PluginRegistry["typedHooks"],
@@ -59,7 +58,7 @@ export function addTestHook(params: {
   registrationId?: string;
   timeoutMs?: number;
   eligibleTriggers?: readonly PluginHookAgentTrigger[];
-  requiresToolAuthority?: true;
+  requiresToolAuthority?: PluginHookRegistration["requiresToolAuthority"];
   conversationAccessAllowed?: true;
 }) {
   params.registry.typedHooks.push({
@@ -71,7 +70,9 @@ export function addTestHook(params: {
     ...(params.registrationId ? { registrationId: params.registrationId } : {}),
     ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
     ...(params.eligibleTriggers !== undefined ? { eligibleTriggers: params.eligibleTriggers } : {}),
-    ...(params.requiresToolAuthority ? { requiresToolAuthority: true } : {}),
+    ...(params.requiresToolAuthority
+      ? { requiresToolAuthority: params.requiresToolAuthority }
+      : {}),
     ...(params.conversationAccessAllowed ? { conversationAccessAllowed: true } : {}),
     source: "test",
   } as PluginHookRegistration);

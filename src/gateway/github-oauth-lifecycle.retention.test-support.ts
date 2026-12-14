@@ -33,7 +33,6 @@ import {
 } from "./github-oauth-lifecycle.test-support.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 
-// Caller callbacks must not share the sentinel registry's lexical context.
 const isNotWebchatConnect = () => false;
 
 type GitHubOAuthLifecycle = ReturnType<typeof createGitHubOAuthLifecycle>;

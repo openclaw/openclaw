@@ -1,4 +1,3 @@
-// QA evidence for live stability RPC, bounded retention, bundles, and support export.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";

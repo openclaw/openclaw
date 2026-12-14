@@ -40,7 +40,6 @@ import {
   ensureModelSelectionRuntimePlugins,
 } from "../../runtime-plugin-install.js";
 
-/** Applies a plugin-defined auth choice, or returns undefined when it is not plugin-backed. */
 export async function applyNonInteractivePluginProviderChoice(
   params: {
     nextConfig: OpenClawConfig;
@@ -58,7 +57,6 @@ export async function applyNonInteractivePluginProviderChoice(
   };
   let nextConfig = params.nextConfig;
   const prefixedProviderId = parseProviderPluginMethodChoice(params.authChoice)?.providerId;
-  // Prefixed choices bypass generic validation, so reject empty IDs before provider discovery.
   if (prefixedProviderId === "") {
     return reject(
       `Auth choice ${JSON.stringify(params.authChoice)} is missing a provider id. Use "${PROVIDER_PLUGIN_CHOICE_PREFIX}<provider-id>".`,
@@ -96,8 +94,6 @@ export async function applyNonInteractivePluginProviderChoice(
     }
     nextConfig = enabled.config;
   }
-  // Provider discovery is lazy so non-plugin auth choices do not pull plugin
-  // runtime code into the basic non-interactive setup path.
   const {
     resolveOwningPluginIdsForProviderRef,
     resolveProviderPluginChoice,
@@ -134,8 +130,6 @@ export async function applyNonInteractivePluginProviderChoice(
   });
   if (!providerChoice) {
     if (prefixedProviderId) {
-      // Explicit provider-plugin choices are user intent; fail closed if the
-      // target provider is unavailable rather than falling back to core auth.
       return reject(
         [
           `Auth choice "${params.authChoice}" was not matched to a trusted provider plugin.`,
@@ -143,7 +137,6 @@ export async function applyNonInteractivePluginProviderChoice(
         ].join("\n"),
       );
     }
-    // Keep mismatch diagnostics metadata-only so untrusted workspace plugins are not loaded.
     const untrustedOnlyManifestMatch =
       !trustedManifestMatch &&
       resolveManifestProviderAuthChoice(params.authChoice, {
@@ -152,8 +145,6 @@ export async function applyNonInteractivePluginProviderChoice(
         includeUntrustedWorkspacePlugins: true,
       });
     if (untrustedOnlyManifestMatch) {
-      // Manifest metadata can identify untrusted matches without loading the
-      // plugin implementation, preserving workspace trust boundaries.
       return reject(
         [
           `Auth choice "${params.authChoice}" matched a provider plugin that is not trusted or enabled for setup.`,
@@ -255,8 +246,6 @@ export async function applyNonInteractivePluginProviderChoice(
   const method = providerChoice.method;
   const modelTarget = providerChoice.wizard?.modelTarget;
   if (!method.runNonInteractive) {
-    // Interactive-only plugin setup methods may prompt, so non-interactive
-    // setup must reject them before entering plugin code.
     return reject(
       [
         `Auth choice "${params.authChoice}" requires interactive mode.`,
@@ -323,8 +312,6 @@ export async function applyNonInteractivePluginProviderChoice(
       import("../../../system-agent/setup-inference-custom.js"),
     ]);
     const realStore = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
-    // This is preparation for the same owner, not a new agent. Preserve static
-    // metadata even when cross-agent copying is disabled; never clone refresh material.
     const seeded = {
       version: realStore.version,
       ...(realStore.order ? { order: structuredClone(realStore.order) } : {}),
@@ -455,8 +442,6 @@ export async function applyNonInteractivePluginProviderChoice(
   if (!selectedModel) {
     return projectProviderResult(result);
   }
-  // Model selection can imply a runtime plugin even when auth setup belonged to
-  // a provider plugin; install those runtimes before persisting the config.
   const runtimes = await ensureModelSelectionRuntimePlugins({
     cfg: result,
     model: selectedModel,
@@ -469,10 +454,6 @@ export async function applyNonInteractivePluginProviderChoice(
     return reject(runtimes.message);
   }
   if (runtimes.codexInstalled) {
-    // Non-interactive onboarding never auto-applies migration; emit a hint so
-    // the operator knows Codex CLI state is available to import deliberately.
-    // Gated on installed (not freshlyInstalled) so repair runs against an
-    // already-present harness still surface the hint.
     const { offerPostInstallMigrations } =
       await import("../../../wizard/setup.post-install-migration.js");
     await offerPostInstallMigrations({

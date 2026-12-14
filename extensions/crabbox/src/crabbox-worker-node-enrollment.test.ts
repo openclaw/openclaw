@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash, X509Certificate } from "node:crypto";
+import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -36,6 +36,7 @@ import {
   expectResumePublicationFailures,
   readLaunch,
   runtimeManifestSha256,
+  runtimeDeltaFixtureResponse,
   type DesktopFixture,
 } from "./crabbox-worker-node-enrollment.test-support.js";
 import {
@@ -182,6 +183,7 @@ async function serveArtifact(
     resetBeforeTls?: boolean;
     statusCodes?: number[];
     hold?: Promise<void>;
+    corruptDelta?: boolean;
   } = {},
 ) {
   const tls =
@@ -189,6 +191,7 @@ async function serveArtifact(
       ? { cert: PROXY_FIXTURE_CERTIFICATE, key: PROXY_FIXTURE_KEY }
       : undefined;
   const authorizations: Array<string | undefined> = [];
+  const selectedPaths: string[][] = [];
   const requested = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
   const handle: http.RequestListener = (request, response) => {
@@ -201,14 +204,31 @@ async function serveArtifact(
       return;
     }
     if (options.resetBeforeHeaders) {
-      // End the connection before headers in every host runtime; the child must
-      // diagnose the peer loss without relying on resetAndDestroy support.
       request.socket.destroy();
       return;
     }
     if (options.redirect) {
       response.writeHead(302, { location: "https://untrusted.example.test/artifact" });
       response.end();
+      return;
+    }
+    if (request.headers["x-openclaw-artifact"]) {
+      void runtimeDeltaFixtureResponse(
+        archive,
+        request,
+        (paths) => selectedPaths.push(paths),
+        options.corruptDelta,
+      )
+        .then((body) => {
+          response.writeHead(200, {
+            "content-length": body.length,
+            "x-openclaw-content-sha256": createHash("sha256").update(body).digest("hex"),
+          });
+          response.end(body);
+        })
+        .catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
       return;
     }
     response.writeHead(200, { "content-length": archive.length });
@@ -251,7 +271,13 @@ async function serveArtifact(
     bytes: archive.length,
     ...(tls ? { tlsFingerprint: new X509Certificate(tls.cert).fingerprint256 } : {}),
   });
-  return { nodeBootstrap, authorizations, requested: requested.promise, closed: closed.promise };
+  return {
+    nodeBootstrap,
+    authorizations,
+    selectedPaths,
+    requested: requested.promise,
+    closed: closed.promise,
+  };
 }
 
 const servePackage = async (
@@ -283,7 +309,6 @@ async function enroll(
   const bin = path.join(home, "bin");
   const proc = path.join(home, "proc");
   fs.mkdirSync(bin, { recursive: true });
-  // Never update the test host\'s certificate store from a generated guest command.
   fs.writeFileSync(path.join(bin, "update-ca-certificates"), "#!/bin/sh\nexit 0\n", {
     mode: 0o700,
   });
@@ -344,7 +369,6 @@ echo 123
   expect(setup.command).not.toContain(nodeBootstrap.token);
   expect(setup.command).not.toContain(setupCode);
   const hooks = path.join(home, "bootstrap-test-hooks.cjs");
-  // Observe real npm launches even when Linux prepends Node's directory to PATH.
   fs.writeFileSync(
     hooks,
     `require("node:timers/promises").setTimeout = async () => {};
@@ -378,7 +402,6 @@ childProcess.spawn = (command, args, options) => {
       ...(desktop ? loginEnvironment : {}),
       ...setup.forwardedEnv,
       ...(options?.credentials ? { CRABBOX_WORKER_BOOTSTRAP_TOKEN: options.credentials } : {}),
-      // Exercise the installer overriding an inherited package-manager default.
       NPM_CONFIG_IGNORE_SCRIPTS: "true",
     },
     detached: true,
@@ -394,7 +417,6 @@ childProcess.spawn = (command, args, options) => {
   const output: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
   child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
-  // Replace only OS fixture roots; the generated bootstrap and credential flow execute unchanged.
   child.stdin.end(
     setup.command
       .replaceAll(
@@ -412,7 +434,6 @@ childProcess.spawn = (command, args, options) => {
     clearTimeout(timeout);
     const active = child.exitCode === null && child.signalCode === null;
     if (options?.signal?.aborted && child.pid && active) {
-      // The enrollment shell owns desktop setup; stop its group before releasing the FIFO.
       process.kill(-child.pid, "SIGKILL");
     }
     await closed;
@@ -533,6 +554,142 @@ exit ${testCase.status}`,
     expectFailure(result, /not in gzip format|unrecognized archive format/i);
   });
 
+  it.for(["unchanged", "damaged", "symlink", "metadata-fifo", "tampered-download"] as const)(
+    "tops up a retained runtime by verified content (%s)",
+    async (condition, { signal }) => {
+      const payload = randomBytes(128 * 1024);
+      const prepare = async (build: string) => {
+        const bytes = await createNodePackageFixture(
+          (prefix) => tempDirs.make(prefix),
+          build,
+          receipts,
+          "",
+          "bundle",
+          { "payload.bin": payload },
+        );
+        const served = await serveArtifact(bytes, {
+          corruptDelta: condition === "tampered-download" && build === "after",
+        });
+        return {
+          ...served,
+          bootstrap: {
+            ...served.nodeBootstrap,
+            install: "bundle" as const,
+            buildId: "fixture-runtime-build",
+            manifestSha256: await runtimeManifestSha256(bytes),
+          },
+        };
+      };
+      const before = await prepare("before");
+      const after = await prepare("after");
+      const worker = await serveArtifact(Buffer.from("verified-worker-archive"));
+      const { home } = testHome();
+      const install = (bootstrap: typeof before.bootstrap) =>
+        enroll(home, bootstrap, undefined, true, workerBundleFor(worker.nodeBootstrap), { signal });
+      const seed = await install(before.bootstrap);
+      expect(seed.code, seed.output).toBe(0);
+      const retained = path.join(runtimePackage(home, before.bootstrap.sha256), "payload.bin");
+      if (condition === "damaged") {
+        fs.writeFileSync(retained, Buffer.alloc(payload.length, 1));
+      }
+      if (condition === "symlink") {
+        fs.unlinkSync(retained);
+        const outside = path.join(home, "outside.bin");
+        fs.writeFileSync(outside, payload);
+        fs.symlinkSync(outside, retained);
+      }
+      if (condition === "metadata-fifo") {
+        const metadata = path.join(
+          runtimePackage(home, before.bootstrap.sha256),
+          "node-runtime.json",
+        );
+        fs.unlinkSync(metadata);
+        execFileSync("mkfifo", [metadata]);
+      }
+      const result =
+        condition === "unchanged"
+          ? await enroll(home, after.bootstrap, undefined, false, undefined, { signal })
+          : await install(after.bootstrap);
+      if (condition === "tampered-download") {
+        expectFailure(result, "assembled runtime failed integrity verification");
+        expectAbsent(runtimePackage(home, after.bootstrap.sha256));
+        return;
+      }
+      expect(result.code, result.output).toBe(0);
+      if (condition === "unchanged") {
+        expect(
+          await readLaunch(
+            path.join(home, ".openclaw", "cloud-workers", leaseId),
+            receipts,
+            signal,
+          ),
+        ).toMatchObject({ build: "after" });
+      }
+      expect(result.output).toContain("runtime-file-reuse");
+      expect(after.authorizations).toHaveLength(2);
+      expect(after.selectedPaths.flat().includes("package/payload.bin")).toBe(
+        condition === "damaged" || condition === "symlink",
+      );
+      expect(
+        fs.readFileSync(path.join(runtimePackage(home, after.bootstrap.sha256), "payload.bin")),
+      ).toEqual(payload);
+      expect(worker.authorizations).toHaveLength(1);
+    },
+  );
+
+  it("keeps npm ci locked after assembling the pinned payload from a retained runtime", async () => {
+    const prepare = async (build: string) => {
+      const bytes = await packageFixture(build);
+      const served = await serveArtifact(bytes);
+      return {
+        bootstrap: {
+          ...served.nodeBootstrap,
+          buildId: "fixture-runtime-build",
+          manifestSha256: await runtimeManifestSha256(bytes),
+        },
+        integrity: "sha512-" + createHash("sha512").update(bytes).digest("base64"),
+      };
+    };
+    const before = await prepare("npm-before");
+    const after = await prepare("npm-after");
+    const lock = await serveArtifact(
+      Buffer.from(
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "": { dependencies: { openclaw: "file:../node-runtime.tgz" } },
+            "node_modules/openclaw": {
+              name: "openclaw",
+              version: "2026.8.1",
+              resolved: "file:../node-runtime.tgz",
+              integrity: after.integrity,
+              hasInstallScript: true,
+            },
+          },
+        }),
+      ),
+    );
+    const worker = await serveArtifact(Buffer.from("worker archive"));
+    const { home } = testHome();
+    await expectSetupPhases(
+      enroll(home, before.bootstrap, undefined, true, workerBundleFor(worker.nodeBootstrap)),
+    );
+    const result = await enroll(
+      home,
+      { ...after.bootstrap, installLock: lock.nodeBootstrap },
+      undefined,
+      true,
+      workerBundleFor(worker.nodeBootstrap),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("runtime-file-reuse");
+    expect(result.output).not.toContain("npm ci rejected lock");
+    expect(readText(home, "npm-calls")).toBe("install\nci\n");
+    expect(readJson(runtimePackage(home, after.bootstrap.sha256), "installed.json")).toMatchObject({
+      scriptsRan: true,
+    });
+  });
+
   it("installs and reuses a bundle beside a retained npm runtime without rerunning npm", async () => {
     const bytes = await createNodePackageFixture(
       (prefix) => tempDirs.make(prefix),
@@ -582,8 +739,8 @@ exit ${testCase.status}`,
       readText(runtimePackage(home, bootstrap.sha256), "node_modules/runtime-fixture/index.js"),
     ).toContain("2026.8.1");
     await expectSetupPhases(prepare(), identity);
-    expect(served.authorizations).toHaveLength(1);
-    expect(worker.authorizations).toHaveLength(2);
+    expect(served.authorizations).toHaveLength(2);
+    expect(worker.authorizations).toHaveLength(1);
     const failed = await enroll(
       home,
       { ...bootstrap, manifestSha256: "0".repeat(64) },
@@ -706,7 +863,6 @@ exit ${testCase.status}`,
         ...runtime.nodeBootstrap,
         ...(mode === "absent" ? {} : { installLock: served.nodeBootstrap }),
       };
-      // Two fresh machines consume the same prepared archive and project lock.
       for (let start = 0; start < (mode === "present" ? 2 : 1); start++) {
         const { home } = testHome();
         const calls = path.join(home, "npm-calls");
@@ -941,7 +1097,6 @@ exit ${testCase.status}`,
     fs.writeFileSync(path.join(stateDir, "setup-code"), setupCode);
     const scrubTmp = path.join(home, "scrub-tmp");
     fs.mkdirSync(scrubTmp);
-    // Redirect the guest's /tmp before executing the real scrub owner.
     execFileSync("sh", ["-c", SCRUB_WORKER_STATE.replace('"/tmp"', JSON.stringify(scrubTmp))], {
       cwd: home,
       env: { HOME: home, PATH: process.env.PATH, TMPDIR: scrubTmp },
@@ -1154,7 +1309,6 @@ require("node:http").get(${JSON.stringify(postinstall.nodeBootstrap.url)}, (resp
   }, 30_000);
 });
 
-// The remote owner is Linux Bash; macOS's bundled Bash 3 cannot execute mapfile.
 const hasBashMapfile = spawnSync("bash", ["-c", "type mapfile"], { encoding: "utf8" }).status === 0;
 
 describe.runIf(hasBashMapfile)("Crabbox desktop node bootstrap", () => {

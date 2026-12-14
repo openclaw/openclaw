@@ -909,7 +909,7 @@ describe("ollama plugin", () => {
       ["per-agent:cloud", "per-agent:cloud", "ollama"],
       ["minimax-m3:cloud", "Configured Minimax M3", "openai-completions"],
     ];
-    expect(showMock.mock.calls).toEqual(expected.map(([id]) => [localBaseUrl, id]));
+    expect(showMock.mock.calls).toEqual(expected.map(([id]) => [localBaseUrl, id, {}]));
     expect(rows).toEqual(
       expected.map(([id, name, api]) =>
         expect.objectContaining({
@@ -990,7 +990,7 @@ describe("ollama plugin", () => {
     expect(showMock.mock.calls).toEqual([
       entry.expectedKey
         ? [baseUrl, entry.modelId, { apiKey: entry.expectedKey }]
-        : [baseUrl, entry.modelId],
+        : [baseUrl, entry.modelId, {}],
     ]);
     expect(rows).toMatchObject([
       { provider: entry.providerId, id: entry.modelId, contextWindow: 1_048_576 },

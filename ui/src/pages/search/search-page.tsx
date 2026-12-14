@@ -1,3 +1,4 @@
+import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -18,7 +19,7 @@ import type {
   WebSearchTestResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import type { ModelCatalogEntry } from "../../api/types.ts";
-import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
@@ -38,18 +39,24 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
+import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
 import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import {
+  currentConfigObject,
+  isConfigSaveFailureStatus,
+} from "../../lib/config/config-state-model.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { projectAgentSelection } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createSettingsTargetId } from "../../lib/reactive/settings-target-arrival.ts";
+import { showToast } from "../../lib/toast.ts";
 import { SettingsSelectRow } from "../config/settings-select-row.tsx";
 import { newSessionModelSearch } from "../new-session/model-location.ts";
 import { createCredentialPresentation } from "../plugins/credential-presentation.ts";
@@ -65,6 +72,7 @@ import {
 import {
   SearchTestDetail,
   SearchTestStatus,
+  type SearchTestOutcome,
   type SearchTestOutcomeProps,
 } from "./search-results.tsx";
 import "./search-page.css";
@@ -77,14 +85,12 @@ registerEnglishCatalog(registerSettingsEnglish);
 const maxSearchQueryCodePoints = 500;
 
 function isSearchQueryTooLong(value: string): boolean {
-  // A code point uses at most two UTF-16 units. Avoid expanding a large paste.
   return (
     value.length > 2 * maxSearchQueryCodePoints ||
     Array.from(value).length > maxSearchQueryCodePoints
   );
 }
 
-/** Results arrive unvalidated, and the page renders these fields without further checks. */
 function isSearchStatus(value: unknown): value is WebSearchStatusResult {
   const status = asNullableRecord(value);
   return Boolean(
@@ -98,7 +104,6 @@ export function SearchPage() {
   const context = useApplication();
   let disposed = false;
   const active = () => !disposed;
-  // Accepted data keeps the editable controls mounted through refreshes and failures.
   const [result, setResult] = createSignal<
     (WebSearchStatusResult & { defaultModelRef?: string }) | null
   >(null);
@@ -106,15 +111,13 @@ export function SearchPage() {
   const loadCompletion = createMemo(() => loadRequest()?.promise.then(() => null) ?? null);
   const loading = () => isPending(loadCompletion);
   const [testing, setTesting] = createOptimistic(false);
-  const [testRequest, setTestRequest] = createSignal<Promise<WebSearchTestResult | null> | null>(
+  const [testRequest, setTestRequest] = createSignal<Promise<SearchTestOutcome | null> | null>(
     null,
   );
   const testResult = createMemo(() => testRequest());
   const [models, setModels] = createSignal<ModelCatalogEntry[]>([]);
   const [model, setModel] = createSignal("");
-  // Null awaits the first status; an empty string is an explicit choice to close setup.
   const [selectedProvider, setSelectedProvider] = createSignal<string | null>(null);
-  // A manual selection dismisses this link, not the next one on the same page.
   const [setupTarget, setSetupTarget] = createSignal(createSettingsTargetId());
   const setupProvider = createMemo(
     () => linkedSearchProvider(result(), setupTarget()) ?? selectedProvider(),
@@ -127,15 +130,15 @@ export function SearchPage() {
     setSetupTarget(null);
     setSelectedProvider(provider);
   }
-  // The localized default seeds an editable draft; locale changes must not replace user input.
   const initialQuery = i18n.t("searchPage.queryDefault");
   const [query, setQuery] = createSignal(initialQuery);
   const queryTooLong = createMemo(() => isSearchQueryTooLong(query()));
   let selectedAgent = "";
-  // Capture the initial receipt before the Gateway binding admits its first load.
   let configRevision = searchConfigRevision(context.runtimeConfig.state);
   let loadingActive = false;
-  let activeTest: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let activeTest:
+    | (ReturnType<typeof Promise.withResolvers<void>> & { draftChanged: boolean })
+    | undefined;
   let queryInput: HTMLInputElement | undefined;
   let resetModelOnConnect = false;
   const runtimeView = projectRuntimeConfig(context.runtimeConfig);
@@ -155,7 +158,6 @@ export function SearchPage() {
     },
     ensureInitialData: () => {
       const agentChanged = syncAgent();
-      // Identity resets are synchronous authority; Solid publishes their view next microtask.
       void load(agentChanged || resetModelOnConnect ? "" : model());
       resetModelOnConnect = false;
     },
@@ -171,7 +173,6 @@ export function SearchPage() {
       void load();
     }
   }
-  // Invalidate admitted tests and reads before config or selection changes can settle them.
   onSettled(() => {
     const stopRuntime = runtimeView.subscribe(syncRuntime);
     const stopSelection = selectionProjection.subscribe(syncAgent);
@@ -252,7 +253,6 @@ export function SearchPage() {
         .then(() => runtime.ensureSchemaLoaded())
         .catch(() => undefined);
     }
-    // Model choices are supplementary; they must not hold the settings page open.
     void loadModelCatalog(scope.client, { agentId: selected.agentId })
       .then((catalog) => {
         if (active() && gateway.isCurrent(scope) && selected.agentId === selection().agentId) {
@@ -262,12 +262,14 @@ export function SearchPage() {
       .catch(() => undefined);
     const request = (async () => {
       try {
+        if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
+          throw new UserFacingError(formatMissingOperatorReadScopeMessage("web search"));
+        }
         const status = await scope.client.request("webSearch.status", selected);
         if (current()) {
           if (!isSearchStatus(status)) {
             throw new UserFacingError(t("searchPage.statusNotReady"));
           }
-          // With an explicit model, status describes the override rather than the agent default.
           setResult({
             ...status,
             defaultModelRef: selected.modelId
@@ -290,7 +292,6 @@ export function SearchPage() {
       }
     })();
     setLoadRequest({ promise: request });
-    // The native read owns error presentation; imperative callers only await settlement.
     return request.catch(() => undefined);
   }
 
@@ -298,6 +299,7 @@ export function SearchPage() {
     scope: GatewayConnectionScope | null,
     path: Array<string | number>,
     value: unknown,
+    reportFailure?: ConfigFieldFailureReporter,
   ): Promise<boolean> {
     if (!scope || !gateway.isCurrent(scope) || !canEdit() || busy()) {
       return false;
@@ -309,7 +311,7 @@ export function SearchPage() {
     } else {
       runtime.patchForm(path, value);
     }
-    const saved = await runtime.flushFormChanges();
+    const saved = await runtime.flushFormChanges(reportFailure);
     if (gateway.isCurrent(scope) && saved) {
       await load();
     }
@@ -321,7 +323,7 @@ export function SearchPage() {
       return;
     }
     const runtime = context.runtimeConfig;
-    if (runtime.state.configFormDirty) {
+    if (runtime.state.configFormDirty && !runtime.state.configReadFailed) {
       await runtime.retry();
       return;
     }
@@ -354,27 +356,39 @@ export function SearchPage() {
       return;
     }
     const selected = selection();
-    const presentation = Promise.withResolvers<void>();
+    const presentation = { ...Promise.withResolvers<void>(), draftChanged: false };
     const current = (): boolean =>
       activeTest === presentation &&
       active() &&
       gateway.isCurrent(scope) &&
       JSON.stringify(selection()) === JSON.stringify(selected);
-    // Duplicate admission stays synchronous, before opening a presentation transaction.
     activeTest = presentation;
-    const completed = (async () => {
+    const completed = (async (): Promise<SearchTestOutcome | null> => {
       try {
         const response = await scope.client.request<WebSearchTestResult>("webSearch.test", {
           ...selected,
           ...(result()?.testProvider ? { providerId: result()!.testProvider!.id } : {}),
           query: queryText,
         });
-        if (current()) {
+        if (current() && !presentation.draftChanged) {
+          if (response.status === "error") {
+            showToast({
+              severity: "error",
+              message: response.error || t("searchPage.testProviderFailed"),
+            });
+          }
           return response;
         }
       } catch (cause) {
-        if (current()) {
-          throw cause;
+        if (current() && !presentation.draftChanged) {
+          const fallback = t("searchPage.testRequestFailed");
+          showToast({
+            severity: "error",
+            message: isGatewayProtocolResponseError(cause)
+              ? formatUiError(cause, fallback)
+              : fallback,
+          });
+          return { status: "no-result" };
         }
       } finally {
         if (activeTest === presentation) {
@@ -385,14 +399,39 @@ export function SearchPage() {
       return null;
     })();
     void setTestRequest(completed);
-    // A retired or disposed view may no longer consume this result.
-    void completed.catch(() => undefined);
-    // Flush the query draft before the action can hold its opening tick.
     await Promise.resolve();
-    return current() ? presentTest(presentation.promise) : completed.catch(() => undefined);
+    if (current()) {
+      return presentTest(presentation.promise);
+    }
   }
 
   const configState = () => runtimeView.read().state;
+  const configFailure = createMemo(() => {
+    const state = configState();
+    if (
+      !state.lastError ||
+      state.configRecoveryError ||
+      (!state.configReadFailed && isConfigSaveFailureStatus(state.configAutoSaveStatus))
+    ) {
+      return null;
+    }
+    if (state.configReadFailed || !state.configFormDirty) {
+      return {
+        title: t("searchPage.configReadTitle"),
+        description: t("searchPage.configReadDescription"),
+      };
+    }
+    if (state.configAutoSaveStatus === "conflict") {
+      return {
+        title: t("configView.autoSaveConflict"),
+        description: t("searchPage.configConflictDescription"),
+      };
+    }
+    return {
+      title: t("searchPage.configSaveTitle"),
+      description: t("searchPage.configSaveDescription"),
+    };
+  });
   const config = () => currentConfigObject(configState());
   const search = () => asNullableRecord(readConfigValue(config(), ["tools", "web", "search"]));
   const providers = createMemo(() =>
@@ -417,7 +456,6 @@ export function SearchPage() {
   ];
   const providerLabel = (id: string) =>
     providers().find((provider) => provider.id === id)?.label ?? id;
-  /** The test outcome fills one part of one row, so the query and button never remount. */
   function TestOutcome(props: { part: "status" | "detail" }) {
     const View = (view: Omit<SearchTestOutcomeProps, "route" | "providerLabel">) => {
       const Part = props.part === "status" ? SearchTestStatus : SearchTestDetail;
@@ -425,7 +463,6 @@ export function SearchPage() {
         <Part
           pending={Boolean(testRequest()) && view.pending}
           result={view.result}
-          error={view.error}
           route={result()?.testProvider?.label ?? result()?.route.label ?? ""}
           providerLabel={providerLabel}
         />
@@ -433,9 +470,7 @@ export function SearchPage() {
     };
     return (
       <Loading on={testRequest()} fallback={<View pending />}>
-        <Errored fallback={(error) => <View pending={testing()} error={formatUiError(error())} />}>
-          <View pending={testing()} result={testResult()} />
-        </Errored>
+        <View pending={testing()} result={testResult()} />
       </Loading>
     );
   }
@@ -461,9 +496,15 @@ export function SearchPage() {
               <Errored
                 fallback={(error) =>
                   gateway.connected ? (
-                    <InlineAlert tone="danger" role="alert">
-                      {formatUiError(error())}
-                      <RetryAction onRetry={() => void load()} />
+                    <InlineAlert
+                      tone="danger"
+                      role="alert"
+                      title={t("searchPage.statusFailedTitle")}
+                      action={<RetryAction onRetry={() => void load()} />}
+                    >
+                      {error() instanceof UserFacingError
+                        ? formatUiError(error())
+                        : t("searchPage.statusFailedDescription")}
                     </InlineAlert>
                   ) : undefined
                 }
@@ -477,16 +518,21 @@ export function SearchPage() {
               </Errored>
             )}
           </Show>
-          {configState().lastError ? (
-            <InlineAlert tone="danger" role="alert">
-              {configState().lastError}
-              <RetryAction onRetry={() => void retryConfig(gateway.capture())} />
-            </InlineAlert>
-          ) : undefined}
+          <Show when={configFailure()}>
+            {(failure) => (
+              <InlineAlert
+                tone="danger"
+                role="alert"
+                title={failure().title}
+                action={<RetryAction onRetry={() => void retryConfig(gateway.capture())} />}
+              >
+                {failure().description}
+              </InlineAlert>
+            )}
+          </Show>
           <Loading>
             <Show when={result()}>
               {(current) => {
-                // Retired controls keep this connection; same-connection refreshes keep their DOM.
                 const renderScope = gateway.capture();
                 return (
                   <>
@@ -614,7 +660,9 @@ export function SearchPage() {
                                 placeholder={t("searchPage.queryPlaceholder")}
                                 onInput={(event) => {
                                   setQuery(event.currentTarget.value);
-                                  // The new draft has no result. The submitted test still owns its slot.
+                                  if (activeTest) {
+                                    activeTest.draftChanged = true;
+                                  }
                                   setTestRequest(null);
                                 }}
                                 onCompositionEnd={recordCompositionEnd}
@@ -632,7 +680,7 @@ export function SearchPage() {
                             description={<TestOutcome part="detail" />}
                             control={
                               <button
-                                class="btn"
+                                class="btn search-test-button"
                                 disabled={
                                   !canEdit() ||
                                   !query().trim() ||
@@ -696,9 +744,9 @@ export function SearchPage() {
                             canEdit={canEdit}
                             busy={busy}
                             secretFields={configSecretFields(context)}
-                            commit={(path, value) =>
+                            commit={(path, value, reportFailure) =>
                               provider().id === setupProvider()
-                                ? patch(renderScope, path, value)
+                                ? patch(renderScope, path, value, reportFailure)
                                 : Promise.resolve(false)
                             }
                           />

@@ -73,8 +73,6 @@ if (role === "server") {
     version === "v1"
       ? await import("@modelcontextprotocol/sdk/client/index.js")
       : await import("@modelcontextprotocol/client");
-  // Framing stays SDK-owned; this transport gives the proof direct EOF control,
-  // without StdioClientTransport.close() escalating to signals after two seconds.
   const { ReadBuffer, serializeMessage } =
     await import("@modelcontextprotocol/sdk/shared/stdio.js");
   const child = spawn(
@@ -201,7 +199,6 @@ if (role === "server") {
     } else {
       process.kill(pid, shutdown);
     }
-    // Windows process.kill terminates unconditionally; EOF still proves graceful drain.
     const abrupt = process.platform === "win32" && shutdown !== "EOF";
     if (!abrupt) {
       await waitFor("aborted");

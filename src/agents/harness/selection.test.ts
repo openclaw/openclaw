@@ -1,4 +1,3 @@
-// Covers agent harness selection, fallback behavior, and compaction routing.
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Model } from "openclaw/plugin-sdk/llm";
@@ -21,6 +20,7 @@ import {
   rotateAgentRunRegistryLifecycleGeneration,
 } from "../../infra/agent-run-registry.js";
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
+import { enableTurnObjectCensus, readTurnObjectCensus } from "../../infra/turn-object-census.js";
 import { createOpenClawCodingTools } from "../../plugin-sdk/agent-harness.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
@@ -88,7 +88,7 @@ import { assembleHarnessContextEngine } from "./context-engine-lifecycle.js";
 import { createContextEngineRequiringAssembly } from "./context-engine-lifecycle.test-support.js";
 import type { ContextEngineLogicalTurnLease } from "./context-engine-logical-turn.js";
 import { createTurnLease } from "./context-engine-turn.test-support.js";
-import { prepareAgentHarnessNativeToolPolicyRestricted } from "./execution-environment.js";
+import { prepareAgentHarnessNativeToolPolicies } from "./execution-environment.js";
 import { testTool } from "./host-capability.shard.test-support.js";
 import { resolveAgentHarnessPolicy } from "./policy.js";
 import {
@@ -329,8 +329,6 @@ function registerHarness(overrides: Partial<AgentHarness> = {}) {
 }
 
 function registerFailingCodexHarness(): void {
-  // Forces the selected plugin runtime to throw so fallback behavior is
-  // exercised through runAgentHarnessAttempt, not only selectAgentHarness.
   registerHarness({
     id: "codex",
     label: "Failing Codex",
@@ -353,8 +351,6 @@ function registerSuccessfulCodexHarness(): void {
 }
 
 function groupSenderDenyAllConfig(): OpenClawConfig {
-  // Mirrors Telegram sender policy shape used when selection must preserve
-  // channel/group sender tool constraints across fallback attempts.
   return {
     channels: {
       telegram: {
@@ -730,6 +726,45 @@ describe("runAgentHarnessAttempt", () => {
     },
   );
 
+  it("attributes a native ACP attempt using its registered owner", async () => {
+    registerAgentHarness(
+      {
+        id: "acp-opencode",
+        label: "Native ACP fixture",
+        supports: () => ({ supported: true, priority: 100 }),
+        runAttempt: async () => createAttemptResult("acp-opencode"),
+      },
+      { ownerPluginId: "acpx" },
+    );
+    enableTurnObjectCensus();
+    const registered = getRegisteredAgentHarness("acp-opencode");
+    if (!registered) {
+      throw new Error("Expected the registered ACP harness");
+    }
+    const attempts = () =>
+      readTurnObjectCensus()
+        .filter(
+          (row) => row.kind === "attempt_context" && row.harness === "acp" && row.outcome === "ok",
+        )
+        .reduce((count, row) => count + row.created, 0);
+    const before = attempts();
+    const result = await runAgentHarnessAttempt(createAttemptParams(), {
+      auth: "native",
+      harness: registered.harness,
+      assertCurrent: async () => {},
+    });
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.agentHarnessId).toBe("acp-opencode");
+    expect(readTurnObjectCensus()).toContainEqual(
+      expect.objectContaining({
+        kind: "attempt_context",
+        harness: "acp",
+        outcome: "ok",
+        created: before + 1,
+      }),
+    );
+  });
+
   it("uses registry ownership rather than declared harness metadata for approvals", async () => {
     let observedApprovalOwner: string | undefined;
     mockCallGatewayTool.mockImplementationOnce(async () => {
@@ -810,7 +845,6 @@ describe("runAgentHarnessAttempt", () => {
             if (!invoke) {
               throw new Error("Expected the selected harness's admitted node invocation scope");
             }
-            // Plugin initialization cannot widen the descriptor captured before its handoff.
             if (descriptor === "expanded") {
               requiredNodeCommands.push(unrelatedCommand);
             }
@@ -2024,7 +2058,9 @@ describe("runAgentHarnessAttempt", () => {
         sessionKey: testCase.sessionKey,
         swarmCollector: testCase.swarmCollector,
       };
-      nativeRestrictions.push(await prepareAgentHarnessNativeToolPolicyRestricted(params, harness));
+      nativeRestrictions.push(
+        (await prepareAgentHarnessNativeToolPolicies(params, harness)).toolPolicyRestricted,
+      );
       await runAgentHarnessAttempt(params);
     }
 
@@ -2052,27 +2088,41 @@ describe("runAgentHarnessAttempt", () => {
     expect(nativeRestrictions).toEqual(received);
   });
 
-  it("rejects restrictive policy before an unsupported plugin harness runs", async () => {
-    const policy = { conversationToolPolicy: { deny: ["exec"] } };
-    const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("other"));
-    registerHarness({
-      id: "other",
-      label: "Other runtime",
-      supports: (ctx) =>
-        ctx.provider === "codex" ? { supported: true, priority: 100 } : { supported: false },
-      runAttempt,
-    });
+  it.each([
+    {
+      name: "chat",
+      sessionKey: undefined,
+      text: "Other runtime cannot block `exec`, which this chat's tool policy denies. Use the embedded runtime or allow `exec`.",
+    },
+    {
+      name: "subagent",
+      sessionKey: "agent:main:subagent:child",
+      text: "Other runtime can't run as a subagent with a restricted tool policy: it cannot block `exec`. Use the embedded runtime or allow `exec`.",
+    },
+  ])(
+    "names the blocked tool before an unsupported plugin harness runs a $name turn",
+    async ({ sessionKey, text }) => {
+      const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () =>
+        createAttemptResult("other"),
+      );
+      registerHarness({
+        id: "other",
+        label: "Other runtime",
+        supports: (ctx) =>
+          ctx.provider === "codex" ? { supported: true, priority: 100 } : { supported: false },
+        runAttempt,
+      });
 
-    await expect(
-      runAgentHarnessAttempt({
-        ...createAttemptParams(),
-        ...policy,
-      }),
-    ).rejects.toThrow(
-      "Other runtime cannot enforce this conversation's tool policy. Use the embedded runtime",
-    );
-    expect(runAttempt).not.toHaveBeenCalled();
-  });
+      await expect(
+        runAgentHarnessAttempt({
+          ...createAttemptParams(),
+          ...(sessionKey ? { sessionKey } : {}),
+          conversationToolPolicy: { deny: ["exec"] },
+        }),
+      ).rejects.toMatchObject({ message: text, userMessage: text });
+      expect(runAttempt).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     {
@@ -2579,8 +2629,6 @@ describe("selectAgentHarness", () => {
   });
 
   it("lets harness-owned compaction proceed without ambient auth when auth preparation fails", async () => {
-    // Model resolution must succeed so this test exercises the auth-preparation
-    // catch, not the model-resolution fallback covered above.
     compactAuthMocks.resolveModelAsync.mockResolvedValue({
       model: {
         id: "proxy-model",

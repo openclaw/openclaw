@@ -44,6 +44,7 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import * as gatewayWork from "../../process/gateway-work-admission.js";
+import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -63,10 +64,8 @@ import {
 } from "./session-event-handoff.js";
 import { prepareSessionEventTargetForHost as prepareTarget } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
-// These cases stop before turn admission. Unexpected dispatch is a failure,
-// never a synthetic adoption/settlement supplied by the fixture.
 const dispatch = vi.hoisted(() =>
-  vi.fn(() => {
+  vi.fn<typeof import("../dispatch.js").dispatchInboundMessageWithRoutedChannelDispatcher>(() => {
     throw new Error("Unexpected reply dispatch for a retired event target");
   }),
 );
@@ -141,7 +140,7 @@ function enqueueCompletion(
 
 async function withTargetFixture(
   run: (fixture: OpenClawTestState & { storePath: string }) => Promise<void>,
-  options: { empty?: boolean; native?: boolean } = {},
+  options: { empty?: boolean; native?: boolean; allowDispatch?: boolean } = {},
 ) {
   await withOpenClawTestState(
     {
@@ -164,7 +163,9 @@ async function withTargetFixture(
       const storePath = resolveSessionStorePathCore(undefined, { agentId: "main", env: state.env });
       try {
         await run({ ...state, storePath });
-        expect(dispatch).not.toHaveBeenCalled();
+        if (!options.allowDispatch) {
+          expect(dispatch).not.toHaveBeenCalled();
+        }
       } finally {
         resetSystemEventsForTest();
         gatewayWork.resetGatewayWorkAdmission();
@@ -179,11 +180,14 @@ type TargetFixture = OpenClawTestState & { storePath: string };
 const it = baseIt.extend<{
   state: TargetFixture;
   nativeState: TargetFixture;
+  receiptState: TargetFixture;
   coldState: TargetFixture;
   emptyState: TargetFixture;
 }>({
   state: async ({ task: _task }, use) => withTargetFixture(use),
   nativeState: async ({ task: _task }, use) => withTargetFixture(use, { native: true }),
+  receiptState: async ({ task: _task }, use) =>
+    withTargetFixture(use, { native: true, allowDispatch: true }),
   coldState: async ({ task: _task }, use) => withTargetFixture(use, { empty: true, native: true }),
   emptyState: async ({ task: _task }, use) => withTargetFixture(use, { empty: true }),
 });
@@ -200,6 +204,119 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
+  it.for(["busy", "aborted"] as const)(
+    "reports a final dispatch refusal before event execution (%s)",
+    async (refusal, { receiptState: { env } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const dispatchResult = {
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+        sessionEventFinalDispatchRefusal: refusal,
+      };
+      dispatch.mockResolvedValueOnce(dispatchResult);
+      const receipt = enqueueCompletion(target);
+      await expectStopped(receipt, "failed", `Final reply dispatch was ${refusal}`);
+    },
+  );
+
+  it("refuses a pending stable occurrence without acknowledging committed input", async ({
+    nativeState: { env },
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const options = {
+      ...eventScope,
+      source: "plugin" as const,
+      sourceTurnId: "pending-plugin-input",
+      expectedTarget: target,
+    };
+    const first = enqueueEvent("Pending notice", options);
+    try {
+      expect(() => enqueueEvent("Pending notice", options)).toThrow("already pending");
+    } finally {
+      first.cancel();
+      expect((await first.settled).previouslyCommitted).toBeUndefined();
+    }
+  });
+
+  it.for(["committed", "unrelated", "replaced", "readmission"] as const)(
+    "acknowledges only committed plugin input in the admitted transcript (%s)",
+    async (kind, { receiptState: { env, storePath } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const sourceTurnId = "plugin-event:committed-fixture";
+      await persistUserTurnTranscript({
+        ...eventScope,
+        storePath,
+        sessionId: target.sessionId,
+        sessionEntry: undefined,
+        input: {
+          text: "Committed notice",
+          idempotencyKey: sourceTurnId,
+          provenance:
+            kind === "unrelated"
+              ? { kind: "external_user" }
+              : { kind: "internal_system", sourceTool: "plugin" },
+        },
+      });
+      if (kind === "replaced") {
+        await replaceSessionEntry(
+          { ...eventScope, storePath },
+          { sessionId: "replacement", lifecycleRevision: "new", updatedAt: Date.now() },
+        );
+      }
+      const forwards = kind === "replaced" || kind === "readmission";
+      if (forwards) {
+        dispatch.mockImplementationOnce(() => {
+          throw new Error("stop at retained admission");
+        });
+      }
+      const occurrence =
+        kind === "readmission"
+          ? enqueueRequiredSystemEventEntry(
+              "Committed notice",
+              { sessionKey, sessionStorePath: storePath },
+              { occurrenceId: sourceTurnId },
+            )
+          : undefined;
+      if (kind === "readmission") {
+        expect(occurrence).not.toBeNull();
+      }
+      const receipt = enqueueEvent("Committed notice", {
+        ...eventScope,
+        source: "plugin",
+        sourceTurnId,
+        expectedTarget: target,
+        ...(occurrence ? { occurrences: [occurrence] } : {}),
+      });
+      if (kind === "committed") {
+        expect(await receipt.accepted).toEqual({ ok: true });
+        receipt.cancel();
+        expect(await receipt.settled).toMatchObject({
+          status: "completed",
+          previouslyCommitted: true,
+          executionStarted: false,
+          delivered: false,
+        });
+        expect(peekSystemEventEntries(sessionKey)).toHaveLength(0);
+        expect(dispatch).not.toHaveBeenCalled();
+        return;
+      }
+      const outcome = await receipt.settled;
+      expect(outcome.status).not.toBe("completed");
+      expect(outcome.previouslyCommitted).toBeUndefined();
+      if (forwards) {
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            replyOptions: expect.objectContaining({
+              expectedExistingSessionId: kind === "replaced" ? "replacement" : "original-session",
+            }),
+          }),
+        );
+      } else {
+        expect(dispatch).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("retains scheduled sandbox restrictions for every target and private skill pins only for absent ones", async ({
     state: _state,
   }) => {
@@ -246,7 +363,6 @@ describe("session event target custody", () => {
         target: { sessionId: targetSessionId, generation: "captured-generation" },
         assertCurrent: () => {},
       });
-      // Session admission compares an existing target's stamp with the owner's required sandbox.
       expect(ctx.SessionCreation).toEqual({
         via: "cron",
         actor,
@@ -293,7 +409,6 @@ describe("session event target custody", () => {
       env: captured.env,
     });
     setRuntimeConfigSnapshot({ ...cfg, session: { store: replacement.storePath } });
-    // A cron run admits the event only while its executor still owns the run.
     const runScope = {
       sessionKey: runKey,
       sessionId: target.sessionId,
@@ -394,7 +509,6 @@ describe("session event target custody", () => {
     const originalLstat = fsSync.lstatSync;
     using platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     void platform;
-    // Windows short directory aliases aren't symlinks; the fixture shares real DB/WAL files.
     using lstat = vi
       .spyOn(fsSync, "lstatSync")
       .mockImplementation((pathname, options) =>
@@ -403,7 +517,6 @@ describe("session event target custody", () => {
     void lstat;
     using reader = interceptReadOwner((owner) => ({
       ...owner,
-      // Transfer the historical spelling but preserve native facts and guards.
       selectedStore: owner.selectedStore && { ...owner.selectedStore, physicalPath: storePath },
     }));
     const target = await captureTarget("main", sessionKey, { env: state.env });
@@ -569,7 +682,6 @@ describe("session event target custody", () => {
       capture("457"),
     ]);
     expect(combineSessionEventTargetsForHost([owner, sameOwner])).toBeDefined();
-    // Owners share a source label, but each authority rechecks only its own requester.
     for (const other of [guest, otherOwner]) {
       expect(() => combineSessionEventTargetsForHost([owner, other])).toThrow(
         "requester authority",
@@ -590,7 +702,6 @@ describe("session event target custody", () => {
   ] as const)(
     "routes %s's event turns to the chat only when the user sees that session",
     async ([, childKey, spawn, bound, deliver], { state: { env }, onTestFinished }) => {
-      // A hidden subagent reports through its completion handoff; its exec wake must not post too.
       if (bound) {
         const adapter = {
           channel: "telegram",
@@ -677,7 +788,6 @@ describe("session event target custody", () => {
       settings: { permissionMode: "full" },
       toolsAllow: ["read", "exec"],
     });
-    // The independently owned producer outlives its creating tool invocation.
     expect(() => assertTargetCurrent(target)).not.toThrow();
     producerActive = false;
     expect(() => assertTargetCurrent(target)).toThrow("Background producer retired");

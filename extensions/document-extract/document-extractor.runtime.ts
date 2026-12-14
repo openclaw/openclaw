@@ -56,8 +56,6 @@ function pageRenderOptions(
   let low = 1;
   let high = Math.min(MAX_RENDER_DIMENSION, Math.ceil(longer * (96 / 72)));
   let size = 1;
-  // Search integer output dimensions, including render()'s upward rounding of
-  // the other edge. The 10,000-pixel edge cap bounds this to 14 iterations.
   while (low <= high) {
     const candidate = Math.floor((low + high) / 2);
     const other = Math.max(1, Math.ceil(shorter * (candidate / longer)));
@@ -138,7 +136,6 @@ export async function extractPdfContent(
       return { text, images: [], metadata };
     }
 
-    // Share the aggregate pixel budget only across pages needing image fallback.
     try {
       const { encodePng, PdfError } = await import("clawpdf");
       if (!Number.isFinite(request.maxPixels)) {
@@ -162,8 +159,6 @@ export async function extractPdfContent(
         metadata.imagesTruncated ||= plan.reduced;
         const rendered = page.render(plan.options);
         control.throwIfCancelled();
-        // Node cannot safely terminate a worker inside zlib initialization.
-        // Fence one PNG encode; PDFium rendering remains immediately cancellable.
         const bytes = await control.runNativeSection(() =>
           encodePng(rendered.rgba, { width: rendered.width, height: rendered.height }),
         );

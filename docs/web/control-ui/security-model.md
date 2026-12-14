@@ -186,7 +186,7 @@ Tickets remain bound to the issuing reader's current access. Losing session
 visibility or role permissions stops new reads through existing tickets, even
 before they expire.
 
-This keeps media rendering compatible with browser-native media elements without putting reusable gateway credentials in visible media URLs.
+This keeps media rendering compatible with browser-native media elements without putting reusable gateway credentials in visible media URLs. The assistant-media route does not accept reusable credentials through `?token=`. Clients using legacy query-token URLs must send `Authorization: Bearer <token>` or obtain a scoped `mediaTicket` through an authenticated metadata request.
 
 Local and uploaded SVG previews retain their image bytes, but cannot run scripts
 or load external subresources when opened as documents. This restriction applies
@@ -218,3 +218,10 @@ Operator approval notifications can deep-link to a [standalone approval document
 - Opening an approval document requires the same gateway auth as the rest of the Control UI (token/password, Tailscale Serve identity, or trusted-proxy identity); credentials are never part of the approval URL.
 - When Control UI serving is disabled, requests to the namespace return `404` instead of falling through to plugin handlers.
 - Signing in on an approval document is ephemeral for that page: it does not overwrite the gateway selection or settings saved by the full Control UI in the same browser.
+
+For an OpenClaw configuration change, **Review change** opens the complete
+pending request. The card shows a bounded summary and marks shortened text.
+The review document loads the full reviewer-safe text for that exact approval
+and proposal hash; invisible characters appear as visible escapes. If the
+pending request is no longer available, refresh the page or deny the request.
+Resolved approvals retain their existing summary and outcome.

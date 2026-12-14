@@ -59,6 +59,7 @@ export function parseTriggerResult(
 export type CronScriptPayloadExecutionResult =
   | {
       kind: "completed";
+      sessionKey: string;
       notify?: string;
       result?: CronRunOutcome["result"];
       wake?: "now" | "next-heartbeat";
@@ -105,6 +106,7 @@ function validateCronState(candidate: Record<string, unknown>, label: string) {
 
 export function parseScriptPayloadResult(
   result: Extract<CodeModeHeadlessResult, { status: "completed" }>,
+  sessionKey: string,
 ): CronScriptPayloadExecutionResult {
   const candidate = scriptResultCandidate(result);
   if (!isRecord(candidate)) {
@@ -148,6 +150,7 @@ export function parseScriptPayloadResult(
   }
   return {
     kind: "completed",
+    sessionKey,
     ...(recorded ? { result: recorded } : {}),
     ...(candidate.notify !== undefined ? { notify: candidate.notify } : {}),
     ...(candidate.wake !== undefined ? { wake: candidate.wake } : {}),

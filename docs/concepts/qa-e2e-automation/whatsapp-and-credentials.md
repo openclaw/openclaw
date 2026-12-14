@@ -131,6 +131,20 @@ QA Lab acquires an exclusive lease, heartbeats it for the duration of the
 run, and releases it on shutdown. Pool kinds are `"buzz"`, `"discord"`,
 `"slack"`, `"telegram"`, and `"whatsapp"`.
 
+On an exclusively owned AWS Pond Linux lease, prepare the trusted checkout and
+dependencies without credentials first. From Gateway-hosted exec in the checkout
+that claimed the lease, run the Slack, Discord, or Telegram lane through protected
+egress. For example:
+
+```bash
+bash scripts/qa/pond-convex.sh "$lease" slack --doctor
+```
+
+Use the usual arguments for the selected QA lane. The bridge runs for the life
+of the command; the Gateway substitutes the protected CI credential only at its
+bound Convex host. Plain environment forwarding cannot do that. Stop the box
+after the run.
+
 The suite owns its Gateway lifecycle before startup begins, including packaged
 auth and plugin-repair commands, startup retries, replacement processes, and
 commands run against the active Gateway. Each CLI command has a two-minute
