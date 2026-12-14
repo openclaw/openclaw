@@ -20,7 +20,8 @@ import type { GatewayShutdownFailure } from "./run-loop-terminal.js";
 import type { ShutdownHardExitWatchdog } from "./shutdown-hard-exit.js";
 
 const SETTLED_EXIT_WATCHDOG_MS = 1_000;
-const CUSTODY_RELEASED_EXIT_MS = 5_000;
+// Covers the provider-service and snapshot drain graces plus the exit tail.
+const CUSTODY_RELEASED_EXIT_MS = 15_000;
 
 export function createGatewayRunCleanup(
   ownsProcessLifecycle: boolean | undefined,

@@ -169,6 +169,11 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     finishLoop,
     completeBoot,
     releaseLockIfHeld: () => releaseLockIfHeld(),
+    boundTeardown: () => {
+      if (!lock) {
+        cleanup.boundTeardownAfterCustodyRelease();
+      }
+    },
     markRestartHandoffUnavailable: () => markRestartHandoffUnavailable(),
     reacquireAndResumeInProcessRestart: (owner) => reacquireAndResumeInProcessRestart(owner),
     forceExitAfterStabilityBundle: (...args) => forceExitAfterStabilityBundle(...args),

@@ -208,7 +208,7 @@ describe("runGatewayLoop failed-restart process lifetime", { timeout: 60_000 }, 
     }
   });
 
-  // 4s overruns the 3s persistence grace; 9s also outlasts the 5s post-custody bound.
+  // 4s overruns the 3s persistence grace; 9s also outlasts the drain graces.
   posixIt.each(["4000", "9000"])(
     "exits with a leaked handle once %sms persistence releases state custody",
     async (persistMs) => {
@@ -230,7 +230,7 @@ describe("runGatewayLoop failed-restart process lifetime", { timeout: 60_000 }, 
     const fixture = startFixture(false, "", process.execPath, "", "block");
     await fixture.waitForOutput("ready:1");
     expect(fixture.child.kill("SIGTERM")).toBe(true);
-    const exited = await Promise.race([fixture.closed, delay(12_000, "still alive")]);
+    const exited = await Promise.race([fixture.closed, delay(25_000, "still alive")]);
     expect(exited, fixture.output()).toEqual([null, "SIGKILL"]);
     expect(fixture.output()).toContain("hard-exit watchdog deadline reached");
   });

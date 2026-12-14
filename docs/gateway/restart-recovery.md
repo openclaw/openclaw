@@ -423,9 +423,10 @@ so supervisors observe failure; logs and any stability bundle preserve the reaso
 step that overran its grace stops holding the process once it settles. Pending state
 persistence keeps the hard deadline and logs
 `state custody release is waiting for restart.close.persistence`; the Gateway never exits
-while it still holds state custody. Once final cleanup has released state custody, the native
-hard-exit watchdog is rearmed for five seconds: unsettled cleanup, a blocked main thread, or
-a hung exit then ends with `SIGKILL`, naming the pending close steps on stderr. A duplicate `SIGTERM` during shutdown is logged once and
+while it still holds state custody. Once state custody is released and no update handoff can
+still need this process, the native hard-exit watchdog is rearmed for 15 seconds, enough for
+the final drain: unsettled cleanup, a blocked main thread, or a hung exit then ends with
+`SIGKILL`, naming the pending close steps on stderr. A duplicate `SIGTERM` during shutdown is logged once and
 ignored. An update request that upgrades a restart already shutting down keeps that
 restart's deadline. That signal exit is accepted, and the supervisor starts
 a fresh Gateway.
