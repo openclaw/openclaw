@@ -14,10 +14,12 @@ import type {
   ChatComposerCapabilityMenuProps,
   ChatComposerPlusMenuView,
 } from "../composer-capability-types.ts";
+import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import type { ChatAttachmentInputHandle } from "./chat-attachment-inputs.ts";
 
 export type ChatComposerPlusMenuProps = {
+  microphoneOptions?: MicrophonePickerProps;
   attachments: ChatAttachmentControlsProps;
   resourceCatalog?: ReturnType<typeof createMcpAppCatalog>;
   inputHandle: ChatAttachmentInputHandle;

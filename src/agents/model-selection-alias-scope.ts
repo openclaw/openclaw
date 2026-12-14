@@ -64,7 +64,6 @@ export function preferLiteralPrimary(primary: string, aliasKey: string): boolean
   return hasSlashRef(primary) && !hasSlashRef(aliasKey);
 }
 
-/** Capture provider authority while preparing aliases, including config-free index consumers. */
 export function createModelAliasScope(params: {
   cfg: OpenClawConfig;
   defaultProvider: string;

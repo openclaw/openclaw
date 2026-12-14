@@ -124,7 +124,7 @@ extension OpenClawChatViewModel {
         let card = showsProgress ? self.progressCard : nil
         return ChatActivityInput(
             approvalPending: approvalPending,
-            children: self.activityChildren.roster,
+            children: ChatActivityChild.roster(self.activityChildren.rows.values, workingOnly: true),
             goal: session?.goal,
             goalOperationLabel: session?.goal.flatMap { self.goalOperationLabel(for: $0) },
             plan: card.map { card in
@@ -136,7 +136,6 @@ extension OpenClawChatViewModel {
                     refreshPending: self.progressCardRefreshPending)
             },
             pullRequests: self.sessionPullRequests?.key == self.sessionKey ? self.sessionPullRequests?.snapshot : nil,
-            waitsForCreatorApproval: self.currentParticipantApproval != nil,
             suggestions: self.sessionParticipation.suggestions.target == self.currentSessionTarget ? self
                 .sessionParticipation.suggestions
                 .pending : [],

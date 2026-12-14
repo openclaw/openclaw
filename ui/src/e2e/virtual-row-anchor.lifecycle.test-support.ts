@@ -31,7 +31,6 @@ export async function expectVirtualRowPaintProbeLifecycle(page: Page) {
     });
     await page.clock.runFor(100);
     await waitForPaintedVirtualRowAnchor(thread);
-    // This mutation used to reopen the probe between readiness and stop.
     await row.evaluate((element) => {
       element.style.transform = "translateY(20px)";
     });
@@ -54,7 +53,6 @@ export async function expectVirtualRowPaintProbeLifecycle(page: Page) {
       if (!probe) {
         throw new Error("expected an active virtual row paint probe");
       }
-      // The real observer has a queued record, but no delivered callback yet.
       return probe.finish();
     });
     expect(finished).toBe(false);

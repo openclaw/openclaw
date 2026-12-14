@@ -58,23 +58,16 @@ type SessionEntryCurrentCheckParams = {
   storePath?: string;
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  /** Live channel/run facts only; persisted routing belongs in the alternatives below. */
   isActive?: () => boolean;
   matchGeneration?: boolean;
-  /** Exact policy fields retained alongside the returned entry. */
   fields?: readonly (keyof SessionEntryCurrentFacts & keyof SessionEntry)[];
-  /** Refuse preparation when a previously selected entry no longer matches. */
   expected?: Partial<SessionEntry>;
   alternatives?: readonly {
     conversations: readonly ConversationCondition[];
     isActive?: () => boolean;
   }[];
   errorMessage?: string;
-} & (
-  | { sessionKey: string; sessionId?: string }
-  /** When supplied, the ID selects the row even if a session key is also present. */
-  | { sessionKey?: string; sessionId: string }
-);
+} & ({ sessionKey: string; sessionId?: string } | { sessionKey?: string; sessionId: string });
 
 async function prepareSessionEntryCurrentCheck(
   inputParams: SessionEntryCurrentCheckParams & { sessionKey: string },
@@ -237,7 +230,6 @@ async function prepareSessionEntryCurrentCheck(
           incognito.assertCurrent();
           return true;
         }
-        // Retained sources follow admission; source preparation checks aliases and file replacement.
         if (admission) {
           return admission.isCurrent();
         }
@@ -299,7 +291,6 @@ async function prepareSessionEntryCurrentCheck(
           refuse();
         }
       };
-      // Pending publishers and memory actors have no persistent source row.
       const nativeSource =
         incognito ||
         !identity?.key.startsWith("file:") ||
@@ -392,7 +383,6 @@ async function prepareSessionEntryCurrentCheck(
       if (fields.length === 0 || !identity.key.startsWith("file:")) {
         return;
       }
-      // Join the existing publication owner before the initial read can yield.
       entryPredicate?.release();
       entryPredicate = retainPreparedSessionEntryPredicate({
         databaseIdentity: identity.key,
@@ -415,7 +405,6 @@ async function prepareSessionEntryCurrentCheck(
   });
 }
 
-/** ID selection retains published durable facts or a native memory owner, including absence. */
 async function prepareSessionIdCurrentCheck(
   params: SessionEntryCurrentCheckParams & {
     sessionId: string;
@@ -453,7 +442,6 @@ async function prepareSessionIdCurrentCheck(
           false,
           (_database, identity) => {
             selectedIdentity = identity;
-            // Join identity publication before the ID read can yield, including absence.
             unsubscribe?.();
             unsubscribe = onSessionIdentityMutation((change) => {
               if (
@@ -565,7 +553,6 @@ async function prepareSessionIdCurrentCheck(
   }
 }
 
-/** Current rows are read in the existing worker; mutations carry the prepared source. */
 export async function captureSessionEntryCurrentCheckAsyncInternal(
   params: SessionEntryCurrentCheckParams,
 ) {

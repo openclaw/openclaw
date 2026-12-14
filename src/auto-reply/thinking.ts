@@ -1,3 +1,4 @@
+import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { listMappedModelThinkingLevels } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -8,6 +9,7 @@ import {
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
+import { hasProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import { resolveEffectiveThinkingProfile } from "../plugins/provider-thinking.js";
 import type {
   ProviderThinkingPolicySource,
@@ -17,10 +19,11 @@ import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import { modelKey as legacyModelKey } from "../shared/model-key.js";
 import {
   BASE_THINKING_LEVELS,
+  isProviderThinkLevel,
   normalizeThinkLevel,
   THINKING_LEVEL_RANKS,
 } from "./thinking.shared.js";
-import type { ThinkLevel, ThinkingCatalogEntry } from "./thinking.shared.js";
+import type { ProviderThinkLevel, ThinkLevel, ThinkingCatalogEntry } from "./thinking.shared.js";
 export {
   isSessionDefaultDirectiveValue,
   normalizeElevatedLevel,
@@ -43,7 +46,6 @@ export type {
   VerboseLevel,
 } from "./thinking.shared.js";
 
-/** UI-facing thinking level option. */
 type ThinkingLevelOption = {
   id: ThinkLevel;
   label: string;
@@ -95,7 +97,6 @@ function resolveThinkingCatalogKeys(params: ThinkingCatalogQuery) {
     : undefined;
 }
 
-/** Indexes one prepared catalog while retaining its first matching row and policy owner. */
 export function createThinkingCatalogResolver(
   catalog: readonly ThinkingCatalogEntry[],
 ): ThinkingCatalogResolver {
@@ -121,8 +122,6 @@ function resolveThinkingCatalogEntry(
   if (keys === undefined) {
     return undefined;
   }
-  // Older catalog rows may include their provider prefix. Match them only after literal
-  // identity, and stay within the same provider so aliases cannot borrow capabilities.
   return (
     params.catalog?.find(
       (entry) => buildCatalogModelKey(entry.provider, entry.id) === keys.literal,
@@ -141,7 +140,7 @@ function normalizeThinkingProfile(
   const byId = new Map<ThinkLevel, RankedThinkingLevelOption>();
   for (const raw of profile.levels) {
     const id = normalizeThinkLevel(raw.id);
-    if (!id) {
+    if (!id || id === "persistent") {
       continue;
     }
     const level = {
@@ -211,11 +210,11 @@ function appendCatalogAdvancedThinkingLevels(
   }
 }
 
-/** Resolve only provider-owned effort choices, before adding harness modes. */
-function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThinkingProfile {
+function resolveModelThinkingProfile(
+  params: ThinkingProfileParams,
+  candidate: ThinkingCatalogEntry | undefined,
+): ResolvedThinkingProfile {
   const providerRaw = normalizeOptionalString(params.provider);
-  const candidate = resolveThinkingCatalogEntry(params);
-  // Prepared catalogs retain the logical model identity and name its runtime policy owner.
   const provider = providerRaw
     ? normalizeProviderId(normalizeOptionalString(candidate?.thinkingPolicyProvider) ?? providerRaw)
     : "";
@@ -226,7 +225,6 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
   const resolvedModelProfile = prepared?.modelProfile.resolved;
   const runtime = normalizeOptionalLowercaseString(params.agentRuntime);
   const modelId = normalizeOptionalString(params.model) ?? "";
-  // Catalog variants can retain the same visible model while changing its backing identity.
   const modelProfileDefaultThinkingLevel =
     resolvedModelProfile &&
     resolvedModelProfile.context.providerId === providerRaw &&
@@ -245,12 +243,11 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
     baseUrl: candidate?.baseUrl,
     reasoning: params.configuredReasoning ?? candidate?.configuredReasoning ?? candidate?.reasoning,
     thinkingLevelMap: candidate?.thinkingLevelMap,
+    ...(candidate?.catalogReasoningEfforts ? { catalogReasoningEfforts: true } : {}),
     ...(candidate?.params ? { params: candidate.params } : {}),
     compat: candidate?.compat,
   };
   const compat = context.compat;
-  // A row that sets `compat.defaultThinkingLevel` or `compat.thinkingLevels` owns its profile;
-  // provider hooks only cover rows without them.
   const rowDefaultLevel = compat?.defaultThinkingLevel
     ? normalizeThinkLevel(compat.defaultThinkingLevel)
     : undefined;
@@ -272,11 +269,6 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
             allowPublicArtifactFallback: false,
           })
         : resolveEffectiveThinkingProfile(providerProfileParams);
-  // Any anthropic-messages catalog row routes through the canonical Claude
-  // resolver: Claude families get the proper profile (incl. xhigh/adaptive/max);
-  // non-Claude models on the anthropic-messages transport collapse to the Claude
-  // base set, deliberately bypassing the later compat-driven xhigh upgrade —
-  // anthropic-messages does not carry a generic xhigh contract.
   const anthropicMessagesProfile =
     !rowOwned && context.api === "anthropic-messages"
       ? resolveClaudeThinkingProfile(context.modelId, context.params, {
@@ -303,7 +295,7 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
       modelProfileDefaultThinkingLevel === undefined
         ? undefined
         : normalizeThinkLevel(providerProfile?.requestedDefaultLevel);
-    return requestedDefaultLevel === undefined || requestedDefaultLevel === "ultra"
+    return requestedDefaultLevel === undefined || !isProviderThinkLevel(requestedDefaultLevel)
       ? normalized
       : { ...normalized, requestedDefaultLevel };
   }
@@ -314,7 +306,6 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
     };
   }
 
-  // An explicit row ladder replaces the one derived from the map and efforts.
   const profile = rowLevels?.length
     ? {
         levels: rowLevels.map((id) => ({ id, label: id, rank: THINKING_LEVEL_RANKS[id] })),
@@ -331,42 +322,65 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
     level.label = compat?.thinkingLevelLabels?.[level.id] ?? level.id;
   }
   profile.defaultLevel = rowDefaultLevel;
-  // A stated ladder is the whole offer: mapped wire aliases stay usable but hidden.
-  return normalizeThinkingProfile(
+  const normalized = normalizeThinkingProfile(
     profile,
     context.thinkingLevelMap,
     rowLevels?.length ? [] : mappedLevels,
   );
+  const requestedDefaultLevel =
+    rowOwned && hasProfileDefaultOrigin(compat)
+      ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)
+      : undefined;
+  return requestedDefaultLevel === undefined || !isProviderThinkLevel(requestedDefaultLevel)
+    ? normalized
+    : { ...normalized, requestedDefaultLevel };
 }
 
-/** Ultra is a harness mode, independent of a model's native reasoning controls. */
 export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedThinkingProfile {
-  const profile = resolveModelThinkingProfile(params);
+  const model = resolveThinkingCatalogEntry(params);
+  const profile = resolveModelThinkingProfile(params, model);
   const runtime = normalizeOptionalLowercaseString(params.agentRuntime);
   const hostUltra = runtime === "openclaw" || runtime === "auto" || runtime === "claude-cli";
-  // Codex owns Ultra inference and cannot omit effort for an empty native ladder.
   const nativeUltra =
     runtime === "codex" && profile.levels.some(({ id }) => id !== "off" && id !== "ultra");
   if (hostUltra || nativeUltra) {
     appendProfileLevel(profile, "ultra");
   }
+  if (
+    model &&
+    params.configuredReasoning !== false &&
+    model.configuredReasoning !== false &&
+    model.reasoning !== false &&
+    model.compat?.supportsReasoningEffort !== false &&
+    (runtime === "codex"
+      ? model.compat?.supportedReasoningEfforts?.includes("persistent")
+      : runtime === "openclaw" &&
+        model.compat?.thinkingLevels?.includes("persistent") &&
+        supportsNativeOpenAIResponsesEndpoint({
+          provider: model.provider,
+          api: model.api ?? "",
+          baseUrl: model.baseUrl,
+        }))
+  ) {
+    appendProfileLevel(profile, "persistent");
+  }
   return profile;
 }
 
-/** Lower harness-only Ultra at a provider boundary without inventing native effort support. */
 export function resolveProviderThinkingLevel(
   params: Omit<ThinkingProfileParams, "catalog"> & {
     catalog?: (ThinkingCatalogEntry | Model)[];
     level?: ThinkLevel;
   },
-): Exclude<ThinkLevel, "ultra"> | undefined {
+): ProviderThinkLevel | undefined {
+  if (params.level === "persistent") {
+    return undefined;
+  }
   if (params.level !== "ultra") {
     return params.level;
   }
   const catalog = params.catalog?.map(({ compat, ...entry }) => ({
     ...entry,
-    // Transport-only compatibility (for example Anthropic cache controls) is
-    // not thinking metadata. Preserve every declared thinking capability.
     compat:
       compat &&
       ("thinkingFormat" in compat ||
@@ -378,16 +392,15 @@ export function resolveProviderThinkingLevel(
         ? compat
         : undefined,
   }));
-  const profile = resolveModelThinkingProfile({ ...params, catalog });
+  const query = { ...params, catalog };
+  const profile = resolveModelThinkingProfile(query, resolveThinkingCatalogEntry(query));
   return profile.levels
-    .filter(
-      (entry): entry is RankedThinkingLevelOption & { id: Exclude<ThinkLevel, "ultra"> } =>
-        entry.id !== "ultra",
+    .filter((entry): entry is RankedThinkingLevelOption & { id: ProviderThinkLevel } =>
+      isProviderThinkLevel(entry.id),
     )
     .toSorted((a, b) => b.rank - a.rank)[0]?.id;
 }
 
-/** List thinking level ids supported by provider/model. */
 export function listThinkingLevels(
   provider?: string | null,
   model?: string | null,
@@ -398,7 +411,6 @@ export function listThinkingLevels(
   return profile.levels.map((level) => level.id);
 }
 
-/** List labeled thinking level options supported by provider/model. */
 export function listThinkingLevelOptions(
   provider?: string | null,
   model?: string | null,
@@ -409,7 +421,6 @@ export function listThinkingLevelOptions(
   return profile.levels.map(({ id, label }) => ({ id, label }));
 }
 
-/** List display labels for thinking levels supported by provider/model. */
 export function listThinkingLevelLabels(
   provider?: string | null,
   model?: string | null,
@@ -421,7 +432,6 @@ export function listThinkingLevelLabels(
   );
 }
 
-/** Format supported thinking level labels for command/status output. */
 export function formatThinkingLevels(
   provider?: string | null,
   model?: string | null,
@@ -432,7 +442,6 @@ export function formatThinkingLevels(
   return listThinkingLevelLabels(provider, model, catalog, agentRuntime).join(separator);
 }
 
-/** Resolve the default thinking level for a provider/model pair. */
 export function resolveThinkingDefaultForModel(
   params: Omit<ThinkingProfileParams, "provider" | "model" | "configuredReasoning"> & {
     provider: string;
@@ -442,7 +451,6 @@ export function resolveThinkingDefaultForModel(
   return resolveThinkingSelectionForModel(params).requestedLevel;
 }
 
-/** Resolve intent, support, and execution level from one selected model profile. */
 export function resolveThinkingSelectionForModel(
   params: ThinkingProfileParams & { level?: ThinkLevel },
 ): {
@@ -465,13 +473,11 @@ export function resolveThinkingSelectionForModel(
   return {
     requestedLevel,
     level: resolveSupportedThinkingLevelFromProfile(profile, requestedLevel),
-    // An empty profile may remap Off to Off without admitting it as a valid choice.
     supported: profile.levels.some((entry) => entry.id === requestedLevel),
     ...(profileDefault !== undefined ? { requestedProfileDefault: true } : {}),
   };
 }
 
-/** Return whether a specific thinking level is supported by provider/model. */
 export function isThinkingLevelSupported(
   params: Omit<ThinkingProfileParams, "catalogResolver" | "providerPolicySource"> & {
     level: ThinkLevel;
@@ -487,13 +493,15 @@ export function resolveSupportedThinkingLevelFromProfile(
   if (profile.levels.some((entry) => entry.id === level)) {
     return level;
   }
+  if (level === "persistent") {
+    return profile.defaultLevel ?? "off";
+  }
   if (level === "adaptive" && profile.defaultLevel && profile.defaultLevel !== "off") {
     return profile.defaultLevel;
   }
   const requestedRank = THINKING_LEVEL_RANKS[level];
-  // A fallback or default must never opt into proactive orchestration.
   const ranked = profile.levels
-    .filter((entry) => entry.id !== "ultra")
+    .filter((entry) => isProviderThinkLevel(entry.id))
     .toSorted((a, b) => b.rank - a.rank);
   return (
     ranked.find((entry) => entry.id !== "off" && entry.rank <= requestedRank)?.id ??
@@ -502,7 +510,6 @@ export function resolveSupportedThinkingLevelFromProfile(
   );
 }
 
-/** Clamp a requested thinking level to the closest supported provider/model level. */
 export function resolveSupportedThinkingLevel(
   params: ThinkingProfileParams & { level: ThinkLevel },
 ): ThinkLevel {

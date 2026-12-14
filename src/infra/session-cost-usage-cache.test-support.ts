@@ -41,7 +41,6 @@ export function readSessionCostUsageRollupRows(
   return result.found ? result.value : [];
 }
 
-/** Seed the obsolete tool-count semantics through the real cache writer. */
 export async function writeLegacyUsageCostRollupForTest(sessionFile: string): Promise<void> {
   const currentRow = expectDefined(
     readSessionCostUsageRollupRows("main").find((row) => row.key === sessionFile),

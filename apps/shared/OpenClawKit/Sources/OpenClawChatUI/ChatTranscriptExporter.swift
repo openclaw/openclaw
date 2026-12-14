@@ -14,14 +14,14 @@ public enum ChatTranscriptExporter {
         timestampFormatter.timeZone = TimeZone(secondsFromGMT: 0)
 
         var sections = ["# \(title)"]
-        for row in ChatTranscriptRow.build(from: messages) {
+        for row in ChatTranscriptRow.build(from: messages.map(\.retiringPrivateCommandDisplay)) {
             switch row {
             case let .message(message):
                 guard let body = self.body(for: message) else { continue }
                 let timestamp = self.timestamp(message.timestamp, formatter: timestampFormatter)
                 let heading = "### \(self.displayRole(message.role)) — \(timestamp)"
                 sections.append([heading, body].filter { !$0.isEmpty }.joined(separator: "\n\n"))
-            case .completedWork:
+            case .completedWork, .delegatedActivity:
                 continue
             case let .systemNotice(notice):
                 let timestamp = self.timestamp(notice.timestamp, formatter: timestampFormatter)

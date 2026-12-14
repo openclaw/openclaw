@@ -2,7 +2,6 @@ import { createSignal } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
-import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import type { UsageAggregates, UsageProps, UsageSessionEntry, UsageTotals } from "./types.ts";
 import { totals } from "./usage-chart.test-support.ts";
@@ -19,7 +18,11 @@ import {
 const aggregates = buildAggregatesFromSessions([]);
 Object.assign(aggregates.messages, { total: 4, user: 2, assistant: 2 });
 
-function mountInsights(currentTotals: () => UsageTotals, currentAggregates: () => UsageAggregates) {
+function mountInsights(
+  currentTotals: () => UsageTotals,
+  currentAggregates: () => UsageAggregates,
+  throughputCostPerMin?: number,
+) {
   return mountView(() =>
     UsageInsights({
       get totals() {
@@ -28,7 +31,7 @@ function mountInsights(currentTotals: () => UsageTotals, currentAggregates: () =
       get aggregates() {
         return currentAggregates();
       },
-      stats: { durationCount: 0, avgDurationMs: 0, errorRate: 0 },
+      stats: { durationCount: 0, avgDurationMs: 0, errorRate: 0, throughputCostPerMin },
       errorHours: [],
     }),
   );
@@ -55,10 +58,15 @@ describe("UsageInsights", () => {
       }
     }
   });
-  it("renders overview hints as focusable tooltip anchors and identifies agents in the breakdown", async () => {
+  it("identifies agents and model providers and keeps the active hint focused on refresh", async () => {
+    const used = { ...totals, totalTokens: 100, totalCost: 1 };
     const [currentTotals, setCurrentTotals] = createSignal(totals);
     const [currentAggregates, setCurrentAggregates] = createSignal({
       ...aggregates,
+      byModel: [
+        { provider: "anthropic", model: "claude-opus-5.5", count: 2, totals: used },
+        { provider: "github-copilot", model: "claude-opus-5.5", count: 1, totals: used },
+      ],
       byAgent: [
         { agentId: "main", totals },
         { agentId: "research", totals },
@@ -81,6 +89,13 @@ describe("UsageInsights", () => {
         chip.getAttribute("data-agent-id"),
       ),
     ).toEqual(["main", "research"]);
+    const subs = [...container.querySelectorAll(".usage-list-item")]
+      .filter((item) => item.querySelector(".usage-list-label")?.textContent === "claude-opus-5.5")
+      .map((item) => item.querySelector(".usage-list-sub")?.textContent ?? "");
+    expect(subs).toHaveLength(2);
+    expect(subs[0]).toMatch(/^Anthropic · /u);
+    expect(subs[1]).not.toMatch(/^Anthropic · /u);
+
     for (const button of buttons) {
       expect([
         button.type,
@@ -125,40 +140,17 @@ describe("UsageInsights", () => {
     const { container } = mountInsights(
       () => unpriced,
       () => ({ ...aggregates, byProvider: [{ provider: "ollama", count: 1, totals: unpriced }] }),
+      0,
     );
     const provider = [...container.querySelectorAll(".usage-list-item")].find((item) =>
       item.textContent?.toLowerCase().includes("ollama"),
     );
     expect(text(provider, ".usage-list-value")).toContain("Unpriced");
     expect(provider?.textContent).not.toContain("$0.00");
-  });
-
-  it("names the provider of each top model so same-named models stay distinct", () => {
-    const container = document.createElement("div");
-    const used = { ...totals, totalTokens: 100, totalCost: 1 };
-    mountSolid(
-      () =>
-        UsageInsights({
-          totals: used,
-          aggregates: {
-            ...aggregates,
-            byModel: [
-              { provider: "anthropic", model: "claude-opus-5.5", count: 2, totals: used },
-              { provider: "github-copilot", model: "claude-opus-5.5", count: 1, totals: used },
-            ],
-          },
-          stats: { durationCount: 0, avgDurationMs: 0, errorRate: 0 },
-          errorHours: [],
-        }),
-      { container },
-    );
-    flush();
-    const subs = [...container.querySelectorAll(".usage-list-item")]
-      .filter((item) => item.querySelector(".usage-list-label")?.textContent === "claude-opus-5.5")
-      .map((item) => item.querySelector(".usage-list-sub")?.textContent ?? "");
-    expect(subs).toHaveLength(2);
-    expect(subs[0]).toMatch(/^Anthropic · /u);
-    expect(subs[1]).not.toMatch(/^Anthropic · /u);
+    const throughput = container
+      .querySelector("#usage-summary-hint-throughput")
+      ?.closest(".usage-summary-card");
+    expect(text(throughput, ".usage-summary-sub")).toBe("Unpriced");
   });
 });
 

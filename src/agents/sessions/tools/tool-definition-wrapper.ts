@@ -2,6 +2,7 @@ import type { TSchema } from "typebox";
 import { copyInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { copyCodeModeControlToolIdentity } from "../../code-mode-control-tools.js";
 import type { AgentTool } from "../../runtime/index.js";
+import { copyToolPolicyNames } from "../../tool-operation-identity.js";
 import { copyAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.js";
 
@@ -37,23 +38,19 @@ export function wrapToolDefinition<
     execute: (toolCallId, params, signal, onUpdate) =>
       definition.execute(toolCallId, params, signal, onUpdate, ctxFactory?.() as ExtensionContext),
   };
+  copyToolPolicyNames(definition, tool);
   copyCodeModeControlToolIdentity(definition, tool);
   copyAgentToolReplaySafety(definition, tool);
   return copyInternalToolExecutionPreparer(definition, tool);
 }
 
-/**
- * Synthesize a minimal ToolDefinition from an AgentTool.
- *
- * This keeps AgentSession's internal registry definition-first even when a caller
- * provides plain AgentTool overrides that do not include prompt metadata or renderers.
- */
 export function createToolDefinitionFromAgentTool(tool: AgentTool): ToolDefinition {
   const definition: ToolDefinition = {
     ...toolDefinitionMetadata(tool),
     execute: async (toolCallId, params, signal, onUpdate) =>
       tool.execute(toolCallId, params, signal, onUpdate),
   };
+  copyToolPolicyNames(tool, definition);
   copyCodeModeControlToolIdentity(tool, definition);
   copyAgentToolReplaySafety(tool, definition);
   return copyInternalToolExecutionPreparer(tool, definition);

@@ -209,7 +209,6 @@ describe("candidate update admission", () => {
     expect(process.exitCode).toBe(0);
     expect(readVerdict()).toMatchObject({ verdict: "admit", reasons: [] });
     expect(snapshotFiles()).toEqual(before);
-    // Candidate runtime still requires canonical settings; only update admission carries the debt.
     expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(false);
     expect(fs.readFileSync(configPath, "utf8")).toContain('"legacyRoot":"/retained/source"');
   });
@@ -479,7 +478,6 @@ describe("candidate update admission", () => {
     { selector: "config", store: "referenced" },
     { selector: "prefixed-config", store: "referenced" },
     { selector: "prefixed-include", store: "referenced" },
-    // Only the caller's env selects this store; config selects a different agent dir.
     { selector: "caller-agent-dir", store: "referenced" },
     { selector: "default", store: "unreadable" },
     { selector: "default", store: "other-id" },
@@ -640,7 +638,6 @@ describe("candidate update admission", () => {
       database
         .prepare("INSERT INTO agent_databases VALUES ('registered',?,?,1,NULL)")
         .run(registeredAgentPath, OPENCLAW_AGENT_SCHEMA_VERSION);
-      // Cover on-disk discovery, configured stores, and registry-only stores together.
       for (const [agentPath, keepWal] of [
         [path.join(path.dirname(configPath), "agents/main/agent/openclaw-agent.sqlite"), true],
         [path.join(path.dirname(configPath), "agents/offline/agent/openclaw-agent.sqlite"), false],
@@ -659,7 +656,6 @@ describe("candidate update admission", () => {
           expect(fs.existsSync(agentPath + suffix)).toBe(keepWal);
         }
       }
-      // Keep a committed WAL without a concurrent writer so any byte change belongs to admission.
       database.exec(
         "PRAGMA journal_mode=WAL; INSERT INTO config_machine_state VALUES ('admission-fixture','{}',1)",
       );
@@ -684,7 +680,6 @@ describe("candidate update admission", () => {
       expect(process.exitCode).toBe(0);
       expect(snapshotFiles()).toEqual(before);
 
-      // A newer header committed only in WAL must still refuse admission.
       agentDatabases[0]!.exec(`PRAGMA user_version=${OPENCLAW_AGENT_SCHEMA_VERSION + 1}`);
       const beforeRefusal = snapshotFiles();
       stdout = "";

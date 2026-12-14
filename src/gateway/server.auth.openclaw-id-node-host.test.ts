@@ -48,7 +48,6 @@ import { createTunnelSupervisor } from "./openclaw-id/tunnel-supervisor.js";
 import { createGatewaySuiteHarness, installGatewayTestHooks, testState } from "./test-helpers.js";
 
 installGatewayTestHooks({ scope: "suite" });
-// Like the tunnel-child suite, run native proof when its separately built addon is available.
 let hasBinding = true;
 try {
   loadIrohBinding();
@@ -84,7 +83,7 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
   const finiteClosed = Promise.withResolvers<Buffer>();
 
   beforeAll(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), "oc node-"));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "C# Build %23-"));
     const servers: http.Server[] = [];
     const spy = vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
       this: http.Server,
@@ -173,7 +172,6 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
     const nodeSigner = await ed25519SignerFromSeed(await loadNodeTunnelKey(dir));
     const peerKey = formatIrohEndpointKey(nodeSigner.publicKey);
     const principal = { kind: "owner" as const, peerKey };
-    // Until the node-principal stack lands, use the existing test resolver; no Gateway auth changes.
     setOpenClawIdTunnelPrincipalResolver(async (key) => (key === peerKey ? principal : undefined));
     setOpenClawIdTunnelPrincipalLookup((key) => (key === peerKey ? principal : undefined));
     const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
@@ -487,7 +485,6 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
       { gatewayUrl: transport.url, routePath: "/healthz", method: "GET", token: "unused" },
       async (res) => {
         for await (const _ of res) {
-          /* consume the streaming body */
         }
         return res.statusCode;
       },

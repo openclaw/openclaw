@@ -94,7 +94,6 @@ it("names an unparsable manifest relative to a symlinked cache root", async () =
     join(f.root, "CLAW.md"),
     "---\nschemaVersion: [1\n---\nPublished instructions.\n",
   );
-  // The realpath ends with the link path, as /private/tmp/x does with /tmp/x on macOS.
   const base = dirs.make("published-template-link-");
   const link = join(base, "pkg");
   const real = join(base, "r", link);

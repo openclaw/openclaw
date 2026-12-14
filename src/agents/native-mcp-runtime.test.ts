@@ -479,7 +479,6 @@ describe("private MCP projection operations at the session owner", () => {
     }
     const pending: Promise<unknown>[] = [];
     try {
-      // This deadline retires a real process; its cleanup grace also needs the real clock.
       const sampling = Promise.allSettled([callTool(view, "sample", signal)]);
       pending.push(sampling);
       const samplingSignal = await withinTest(samplingEntered.promise, signal);

@@ -43,6 +43,17 @@ Built-in baseline for chat-driven agent turns: non-owner senders cannot use the 
 
 Treat these controls as defense in depth that reduces direct capability for a requester, not as hostile multi-user isolation. Use `contextVisibility` to filter supported channel-supplied context, restrict tools and sandbox the agent, and use separate gateways and ideally separate OS users or hosts when participants are mutually adversarial.
 
+## Business cases with separate IT administration
+
+The [business-agent example](https://github.com/openclaw/openclaw/blob/main/examples/business-agent/openclaw.json5) separates two lanes on an identity-backed Gateway:
+
+- **Case work:** both a caseworker and an IT operator assign work to `cases`. Its file tools can write case output in a private per-session sandbox, not the canonical instructions directory. Children run as the same agent in their own sandboxes; return results to the parent rather than assuming a shared filesystem.
+- **Administration:** assign the `it` role to verified IT profiles using your existing owner connection. Manage config and secrets directly from the Control UI or administrator CLI. There is no privileged IT agent for cases to summon.
+
+Merge the example with your existing [named roles and authentication](/gateway/operator-scopes#named-operator-roles) and model provider. Keep an owner connection while provisioning; never distribute a shared owner credential to caseworkers. Provision the sandbox backend and image before assigning cases. Keep the instruction and output roots separate from one another and from Gateway state, and restrict host access to IT. The sandbox exposes neither the canonical instruction root nor its parent; a file with the same name in case output is not a change to the canonical file. Export artifacts before pruning a sandbox.
+
+This profile assumes no additional mounts, host-capable tools, injected credentials, or wider delegation grants. Review inherited settings when merging; do not attach privileged plugins or reroute cases into trusted projects or worktrees. For mutually untrusted operators, use [separate trust boundaries](/gateway/security/trust-model).
+
 ## Secure baseline (copy/paste)
 
 ```json5

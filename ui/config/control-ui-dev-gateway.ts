@@ -1,7 +1,6 @@
 import type { ProxyOptions } from "vite";
 import type { ControlUiDevGateway } from "../src/dev-gateway.ts";
 
-/** Vite owns transport; the Gateway still owns authentication and route policy. */
 export function createControlUiDevGateway(
   target: string | undefined,
 ): { gateway: ControlUiDevGateway; proxy: Record<string, ProxyOptions> } | undefined {
@@ -29,7 +28,6 @@ export function createControlUiDevGateway(
   }
   url.protocol = url.protocol === "https:" || url.protocol === "wss:" ? "wss:" : "ws:";
   const gatewayUrl = url.href.replace(/\/$/u, "");
-  // A retired page cannot send credentials to a replacement upstream on the same Vite port.
   const proxyPath = `/__openclaw_dev_gateway__/${encodeURIComponent(gatewayUrl)}`;
   url.protocol = url.protocol === "wss:" ? "https:" : "http:";
   return {
@@ -44,7 +42,6 @@ export function createControlUiDevGateway(
         configure(proxy) {
           proxy.on("proxyReqWs", (request, _incoming, downstream) => {
             request.once("upgrade", (_response, upstream) => {
-              // Vite only ends the writable half; unread frames can leave the reader paused.
               upstream.once("close", () => downstream.destroySoon());
             });
           });

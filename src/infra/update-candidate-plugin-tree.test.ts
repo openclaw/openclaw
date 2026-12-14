@@ -141,7 +141,6 @@ it.each(["auto", "off"] as const)(
     const mkdir = vi.spyOn(fs, "mkdir");
     vi.stubEnv("FS_SAFE_NATIVE_MODE", nativeMode);
     try {
-      // FreeBSD has no native binding; "off" exercises the real portable fallback.
       expect(getFsSafeNativeConfig().mode).toBe(nativeMode);
       await f.copy();
     } finally {
@@ -225,7 +224,6 @@ it.each([
   async (change) => {
     const advanceCtime = createFileMutationClock();
     const f = await fixture(false, async (source) => {
-      // Use a representable time so restored-mtime coverage cannot pass on rounding.
       await fs.utimes(path.join(source, "payload.txt"), 1_700_000_000, 1_700_000_000);
     });
     let mutated = false;
@@ -244,7 +242,6 @@ it.each([
         fsSync.chmodSync(f.file, 0o600);
         fsSync.writeFileSync(f.file, "altered but equal bytes!");
         fsSync.chmodSync(f.file, 0o444);
-        // A same-tick rewrite can retain its timestamps; force a real fingerprint change.
         fsSync.utimesSync(
           f.file,
           before.atime,
@@ -595,7 +592,6 @@ it("copies a linked workspace dependency without reading or changing Git update 
       "junction",
     );
 
-    // Promotion links describe the final destination, not the intermediate candidate directory.
     abandoned = path.join(
       dependency,
       "node_modules.openclaw-update-00000000-0000-4000-8000-000000000009.tmp",

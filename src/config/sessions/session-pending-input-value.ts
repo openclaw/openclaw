@@ -10,7 +10,11 @@ import {
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputReceipt as PendingInputCustodyReceipt } from "./session-pending-input-receipt.types.js";
-import type { SessionPendingInput, SessionPendingInputRow } from "./session-pending-input.types.js";
+import type {
+  SessionPendingInput,
+  SessionPendingInputCustodyRow,
+  SessionPendingInputRow,
+} from "./session-pending-input.types.js";
 
 export function parseSessionPendingInputMessage(messageJson: string): PersistedUserTurnMessage {
   const value: unknown = JSON.parse(messageJson);
@@ -21,15 +25,44 @@ export function parseSessionPendingInputMessage(messageJson: string): PersistedU
   return value as PersistedUserTurnMessage;
 }
 
-/** Keep accepted input immutable; only the stored turn supplies its captured prompt. */
+export function projectSessionPendingInputCustody(
+  row: SessionPendingInputRow | SessionPendingInputCustodyRow,
+): SessionPendingInputCustodyRow {
+  return {
+    accepted_at: row.accepted_at,
+    consumed_event_id: row.consumed_event_id,
+    end_cause: row.end_cause,
+    idempotency_key: row.idempotency_key,
+    input_id: row.input_id,
+    lifecycle_generation: row.lifecycle_generation,
+    request_hash: row.request_hash,
+    run_id: row.run_id,
+    seq: row.seq,
+    session_id: row.session_id,
+    session_key: row.session_key,
+    state: row.state,
+  };
+}
+
+export function withPendingInputContextExclusion(
+  accepted: PersistedUserTurnMessage,
+  projection: unknown,
+): PersistedUserTurnMessage {
+  return accepted.excludeFromContext !== true &&
+    asOptionalRecord(projection)?.excludeFromContext === true
+    ? { ...accepted, excludeFromContext: true }
+    : accepted;
+}
+
 export function pendingInputWithStoredProjection(
   admitted: PersistedUserTurnMessage,
   stored: unknown,
 ): PersistedUserTurnMessage {
+  const message = withPendingInputContextExclusion(admitted, stored);
   const projection = readModelPromptProjection(stored);
   return projection === undefined
-    ? admitted
-    : (prepareModelPromptProjection(admitted, projection) ?? admitted);
+    ? message
+    : (prepareModelPromptProjection(message, projection) ?? message);
 }
 
 export function resolvePendingInputRelocation(
@@ -45,15 +78,12 @@ export function resolvePendingInputRelocation(
   return expected;
 }
 
-/** Kinds of result a producer stores for a chat; see `src/sessions/owed.ts`. */
 export type OwedKind = "exec";
 
-/** The owed kind of a stored pending-input message, or undefined for ordinary input. */
 export function readOwedKind(messageJson: string): OwedKind | undefined {
   return asOptionalRecord(JSON.parse(messageJson))?.kind === "exec" ? "exec" : undefined;
 }
 
-/** Shipped pre-kind exec wakes can be saved for display, never used as authority. */
 export function isOwedExecOutputForRetirement(message: PersistedUserTurnMessage): boolean {
   const kind = asOptionalRecord(message)?.kind;
   return (
@@ -65,17 +95,11 @@ export function isOwedExecOutputForRetirement(message: PersistedUserTurnMessage)
   );
 }
 
-/** Adoption records the absence explicitly; other unavailable sources retain their own cause. */
 export function isMissingOwedExecRequester(source: unknown): boolean {
   const value = asOptionalRecord(source);
   return source == null || (value?.kind === "unavailable" && value.reason === "no-source");
 }
 
-/**
- * A restage keeps an ordinary row's canonical bytes. An owed row takes the adopting turn's bytes
- * (a shared turn's joined text) and keeps its owed fields (kind, origin facts), so restart
- * recovery still knows it.
- */
 export function restagePendingInputMessageJson(stored: string, next: string): string {
   const row = asOptionalRecord(JSON.parse(stored));
   if (!row || readOwedKind(stored) === undefined) {
@@ -85,7 +109,6 @@ export function restagePendingInputMessageJson(stored: string, next: string): st
   return JSON.stringify({ ...JSON.parse(next), kind, ...(originFacts ? { originFacts } : {}) });
 }
 
-/** Receipt for input a committed transcript already holds: it grants no execution. */
 export function consumedPendingInputReceipt(
   inputId: string,
   message: PersistedUserTurnMessage,
@@ -114,7 +137,6 @@ export function isFinalInputCompletion(outcome: AgentRunTerminalOutcome): boolea
   );
 }
 
-/** Endings a channel redelivery or Doctor merge may treat as not deliberately retired. */
 export function isRetryableSessionPendingInputEndCause(
   cause: SessionPendingInputRow["end_cause"],
 ): boolean {
@@ -161,7 +183,6 @@ export function resolvePendingInputHistoryLimit(limit: number | undefined): numb
   return Math.max(1, Math.min(20, Math.trunc(limit ?? 20)));
 }
 
-/** Select by stored byte sizes before either backend copies accepted message payloads. */
 export function selectPendingInputHistoryPage(
   metadata: readonly { seq: number; serialized_bytes: number }[],
   limit: number,
@@ -191,7 +212,6 @@ export function normalizePendingInputReceiptRunIds(runIds: readonly string[]): s
 export function projectPendingInputReceipts(
   rows: readonly Pick<SessionPendingInputRow, "run_id" | "consumed_event_id" | "state">[],
 ): SessionPendingInputReceipt[] {
-  // A run ID is correlation, not unique authority. Ambiguous sources stay provisional.
   if (rows.length > 50 || new Set(rows.map((row) => row.run_id)).size !== rows.length) {
     throw new Error("Pending input receipt lookup has ambiguous source run IDs");
   }

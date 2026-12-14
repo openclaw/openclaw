@@ -38,12 +38,11 @@ Select **Talk to your Home agent** in the sidebar footer (or press
 `Cmd/Ctrl+Shift+H`) to open Home beside your current page. The assistant
 sidebar can dock on the right or bottom.
 It follows the agent selected in the sidebar's agent switcher, so there is one
-place to change agents. **Ask OpenClaw** remains a separate system-care
-conversation in the same sidebar.
+place to change agents. For system setup and repair, open **Settings → Ask OpenClaw**.
 
 The dock uses your real Home conversation, including its history, tools,
-approvals, and message queue. **Open Home full page** opens that conversation
-in the main area and temporarily hides its dock to avoid duplicate composers.
+approvals, and message queue. Select the session name in the sidebar header to open that
+conversation in the main area and temporarily hides its dock to avoid duplicate composers.
 
 Expand **Working on** to inspect the small reference snapshot accompanying your
 next message: the current page and, when available, the work session, workspace,
@@ -107,9 +106,9 @@ making the model carry its entire history at once:
   bounded while preserving the rolling session. Daily and idle resets are
   opt-in (see [Session management](/concepts/session)). On `/new` and `/reset`,
   the tail of the ending conversation is saved to daily memory notes, and the
-  next session re-primes recent notes. Reset assigns a new live session id but
-  keeps the previous SQLite transcript searchable under the same main-session
-  key.
+  next session re-primes recent notes. A manual reset clears the active context
+  and ends public sharing. It retains the transcript identity and keeps earlier
+  SQLite history searchable under the same main-session key.
 - When the conversation approaches the context window, compaction summarizes
   and continues in place — the transcript history stays in the session store.
 - Session lists show the current live conversation, not every historical

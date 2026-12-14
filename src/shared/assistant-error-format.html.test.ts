@@ -13,7 +13,6 @@ describe("isCloudflareOrHtmlErrorPage", () => {
   });
 
   it("detects standalone Cloudflare challenge HTML pages", () => {
-    // HTML challenge pages are provider transport failures, not model text.
     const htmlError = `<!DOCTYPE html>
 <html lang="en-US">
   <head><title>Just a moment...</title></head>

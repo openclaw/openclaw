@@ -132,6 +132,7 @@ async function proveRuntimeCache(native: boolean) {
     : testRuntime.resolveVitestTestCommand([...flags, ...operands], env);
   expect(expectedCommand).toEqual({
     command: process.execPath,
+    runtime: "bun",
     envOverrides: { NODE_DISABLE_COMPILE_CACHE: "1", PATH: nodePath.dirname(process.execPath) },
     args: native
       ? [
@@ -161,7 +162,6 @@ async function proveRuntimeCache(native: boolean) {
     ],
   };
   const resolveCommand = testRuntime.resolveVitestTestCommand;
-  // Keep the real runtime policy on the Vitest route; replace only its executable.
   const command = native
     ? vi
         .spyOn(testRuntime, "resolveNativeBunTestCommand")
@@ -307,8 +307,6 @@ describe("scripts/run-vitest", () => {
     child.stderr!.on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-16_384);
     });
-    // Explicit IPC disconnect can omit Node's aggregate close notification.
-    // Observe termination and drain both pipes independently instead.
     const exited = childTermination(child, "exit");
     const joined = Promise.all([exited, finished(child.stdout!), finished(child.stderr!)]).then(
       ([result]) => result,
@@ -359,8 +357,6 @@ registerHooks({resolve(specifier, context, nextResolve) {
   return nextResolve(specifier, context);
 }});`;
     const importUrl = `data:text/javascript,${encodeURIComponent(preload)}`;
-    // The JS shim creates another Node process; inject at the inherited dependency
-    // boundary, and retain a bounded empty selection even if injection regresses.
     const result = spawnSync(
       process.versions.bun ? "node" : process.execPath,
       [
@@ -594,6 +590,7 @@ registerHooks({resolve(specifier, context, nextResolve) {
       const nativeCommand = vi.spyOn(testRuntime, "resolveNativeBunTestCommand").mockReturnValue({
         command: process.execPath,
         args: fixtureArgs,
+        runtime: process.versions.bun ? "bun" : "node",
       });
       const { handle: watched, clock } = captureWatchdog(() => {
         try {
@@ -617,8 +614,6 @@ registerHooks({resolve(specifier, context, nextResolve) {
       let descendantPid = 0;
       let nativeTempRoot: string | undefined;
       const { lines, ready } = readyLine(watched.child, (line) => {
-        // The descendant acknowledges its running loop on the watched pipe. Check
-        // and signal in this notification, before a delayed poll can outlive it.
         const state = JSON.parse(line);
         descendantPid = state.pid;
         nativeTempRoot = state.tmp;
@@ -757,8 +752,6 @@ fs.writeSync(2, [
       env,
       homeMode: "hermetic",
     });
-    // Windows leaves fd1 open on closeSync(1). Hold the real stderr pipe instead;
-    // child-exit cleanup can resume it, so pause every resume until stdout's EOF.
     const stdout = watched.child.stdout!;
     const stderr = watched.child.stderr!;
     const holdStderr = () => stderr.pause();

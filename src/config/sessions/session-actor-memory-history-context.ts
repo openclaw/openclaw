@@ -24,7 +24,6 @@ import {
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
 
-/** The requested prefix is a data-selection contract, not a second owner-currentness check. */
 export function assertSessionActorMemoryAnchor(
   window: SessionActorMemoryWindow,
   scope: SessionActorMemoryHistoryScope,
@@ -70,7 +69,6 @@ export function selectSessionActorMemoryAdmittedWindow(
   return { ...window, events: window.events.filter((row) => row.rawSeq < admission.rawSeq) };
 }
 
-/** Model payloads are detached only after the shared byte/frame selection has finished. */
 export function readSessionActorMemoryContext(
   window: SessionActorMemoryWindow,
   scope: SessionActorMemoryHistoryScope,
@@ -128,7 +126,6 @@ export function readSessionActorMemoryContext(
   );
 }
 
-/** Full-fidelity context uses the same path and boundary policy as the native reader. */
 export function readSessionActorMemoryContextMessages(
   window: SessionActorMemoryWindow,
   seed?: SessionContextSeedRequest,

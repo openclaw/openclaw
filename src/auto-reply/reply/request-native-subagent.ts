@@ -28,10 +28,6 @@ type RequesterAuthorization = {
   assertOwnerCurrent?: () => void;
 };
 
-/** One per-run gate for live and requester-admitted scheduled command ingress.
- * Host metadata/provenance and current authority are explicit inputs; prepare verifies
- * both native tools and commits the ingress-owned user turn. No fake message is needed.
- */
 async function resolveCommandNativeSubagentEligibility(params: {
   command: NativeSubagentRuntimeGuard["command"];
   ingressEligible: boolean;
@@ -59,15 +55,12 @@ async function resolveCommandNativeSubagentEligibility(params: {
     owner.assertOwnerCurrent?.();
     return runtime;
   } catch {
-    // Revocation/cancellation still fail closed. Other preparation failures leave
-    // this optional capability absent, never authorize an alternate spawn route.
     params.assertCurrent();
     owner.assertOwnerCurrent?.();
     return undefined;
   }
 }
 
-/** Ingress owners supply real authority, lineage and committed input, not plugin arguments. */
 export async function withRequesterNativeSubagents<T>(
   state: {
     cfg: OpenClawConfig;
@@ -82,9 +75,7 @@ export async function withRequesterNativeSubagents<T>(
     messageTo?: string;
     getAbortSignal: () => AbortSignal | undefined;
     assertCurrent: () => void;
-    /** Ingress owns turn adoption, recorder commitment and exact receipt validation. */
     commitTurn: (assertCurrent: () => void) => Promise<boolean>;
-    /** Cron supplies genuine schedule admission; live ingress retains its existing channel producer. */
     prepareAdmission?: (params: {
       cfg: OpenClawConfig;
       runId: string;
@@ -93,13 +84,11 @@ export async function withRequesterNativeSubagents<T>(
       assertSourceCurrent: () => void;
       onAdmitted: NonNullable<Parameters<typeof prepareChannelRunAdmission>[0]["onAdmitted"]>;
     }) => PreparedAgentRunAdmission;
-    /** Only the live external-command owner sets this; scheduled runs cannot recursively schedule. */
     enableScheduledTurns?: boolean;
     ingress?: Pick<
       Parameters<typeof prepareChannelRunAdmission>[0],
       "ingressKind" | "boundary" | "evidence" | "gatewayLocalUserIngress"
     >;
-    /** Undefined retains the legacy lazy hook path. Commands reauthorize each run. */
     commandIngressEligible?: boolean;
   },
   run: (create: NativeSubagentCommandFactory) => Promise<T>,
@@ -163,7 +152,6 @@ export async function withRequesterNativeSubagents<T>(
         const { createRequestNativeSubagentRuntime } =
           await import("../../agents/plugin-native-subagent.js");
         assertCurrent();
-        // Rebuild current policy with the same owner-prepared session and sandbox inputs.
         const prepareCurrentCapabilityProfile = async (config: OpenClawConfig) => {
           assertCurrent();
           owner.assertOwnerCurrent?.();
@@ -218,7 +206,6 @@ export async function withRequesterNativeSubagents<T>(
                   runId,
                   agentId: sessionAgentId,
                   operatorAuthority,
-                  // Accepted children retain the operator source, not this invocation.
                   assertSourceCurrent: () => owner.assertOwnerCurrent?.(),
                   onAdmitted: (context) =>
                     bindGatewayContextResolver(context, resolveGatewayContext),

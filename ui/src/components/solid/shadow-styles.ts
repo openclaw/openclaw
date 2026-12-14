@@ -2,7 +2,6 @@ type Sheet = { element: HTMLStyleElement; references: number };
 
 const roots = new WeakMap<Document | ShadowRoot, Map<string, Sheet>>();
 
-/** Share one stylesheet per root, including document-hosted native surfaces. */
 export function retainShadowStyles(root: Document | ShadowRoot, styles: readonly string[]) {
   const target = "host" in root ? root : root.head;
   const doc = target.ownerDocument;
@@ -40,7 +39,6 @@ export function retainShadowStyles(root: Document | ShadowRoot, styles: readonly
   };
 }
 
-/** Refresh shadow styles when the owning view connects or updates. */
 export function bindShadowStyles(element: HTMLElement, styles: readonly string[]) {
   let root: ShadowRoot | undefined;
   let release: (() => void) | undefined;

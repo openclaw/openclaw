@@ -12,7 +12,6 @@ it("rejects inherited graph names before creating artifacts or starting a compil
   const outDir = path.join(root, "profile");
   const compilerStarted = path.join(root, "compiler-started");
   const preload = path.join(root, "block-compiler.mjs");
-  // A broken admission path must not launch an expensive compiler in this regression.
   writeFileSync(
     preload,
     `import childProcess from "node:child_process";

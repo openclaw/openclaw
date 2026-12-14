@@ -28,6 +28,13 @@ Open **Plugins** in the Control UI, or use `/plugins` relative to the configured
 Control UI base path. For example, a base path of `/openclaw` uses
 `/openclaw/plugins`.
 
+When browsing a plugin category, scroll toward the end of the list to load the next page. If a page fails to load, choose **Try again** to continue from the same place.
+
+The selected section is part of the URL, so you can link to it directly:
+`/plugins?category=memory` opens the Memory category, and
+`/plugins?intent=featured` or `/plugins?intent=trending` opens those shelves.
+Back and Forward move between sections you visited.
+
 Catalog detail links use `/plugins/<owner>/<plugin-name>`, such as
 `/plugins/openclaw/linear`. Existing encoded catalog links redirect to the readable
 URL while preserving query parameters and fragments. Local-only and unscoped
@@ -191,7 +198,8 @@ prompt when consent is required, including automatic installs of required
 runtime plugins. Noninteractive or silent setup cannot approve new capabilities.
 Review and preinstall or enable the plugin with `--accept-capabilities`, then
 retry setup. Noninteractive plugin install, update, and enable commands also
-require the explicit flag when consent is needed:
+require the explicit flag when consent is needed. `openclaw plugins install` asks the
+same way when a local Gateway is running and applies the install there:
 
 ```bash
 openclaw plugins install <package> --accept-capabilities

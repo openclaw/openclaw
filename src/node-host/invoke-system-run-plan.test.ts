@@ -1,4 +1,3 @@
-/** Tests system.run approval plans, cwd snapshots, and mutable script operand binding. */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -477,7 +476,6 @@ describe("hardenApprovedExecutionPaths", () => {
     const openSpy = vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
       const handle = await openFile(...args);
       const read = handle.read.bind(handle);
-      // The owner uses the positional-buffer overload; fragment only the magic header.
       vi.spyOn(handle, "read").mockImplementation((async (
         buffer: NodeJS.ArrayBufferView,
         offset: number,
@@ -683,6 +681,18 @@ describe("hardenApprovedExecutionPaths", () => {
       expectedArgvIndex: 3,
     });
     const casesValue = [
+      {
+        name: "bash single-dash long option",
+        argv: ["/bin/bash", "-norc", "./run.sh", "allowed.sh"],
+        decoyName: "allowed.sh",
+        expectedArgvIndex: 2,
+      },
+      {
+        name: "bash verbose long option",
+        argv: ["/bin/bash", "-verbose", "./run.sh", "allowed.sh"],
+        decoyName: "allowed.sh",
+        expectedArgvIndex: 2,
+      },
       shellOption("separate set option", "-o", "errexit"),
       shellOption("combined set option", "-eo", "pipefail"),
       shellOption("combined trace option", "-xo", "errexit"),

@@ -4,6 +4,7 @@ import { createSignal, flush, onSettled } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { pt_BR } from "../../i18n/locales/pt-BR.ts";
+import * as platform from "../../lib/reactive/platform.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -28,7 +29,6 @@ function createProps(overrides: Partial<LogsTestProps> = {}): LogsTestProps {
     onRefresh: vi.fn(),
     onExport: vi.fn(),
     onStreamRef: (element) => {
-      // jsdom has no native scrolling; browser scenarios cover reader positioning.
       element.scrollTo = () => undefined;
     },
     ...overrides,
@@ -72,7 +72,18 @@ afterEach(async () => {
   await i18n.setLocale("en");
 });
 
-it("preserves retained order without rechecking unchanged filters", () => {
+it("preserves retained order without rechecking unchanged filters or the viewport", () => {
+  const createMediaQuery = platform.createMediaQuery;
+  const breakpointReads = vi.fn();
+  vi.spyOn(platform, "createMediaQuery").mockImplementation((query, fallback) => {
+    const matches = createMediaQuery(query, fallback);
+    return new Proxy(matches, {
+      apply(target) {
+        breakpointReads();
+        return target();
+      },
+    });
+  });
   const levelReads = vi.fn(() => true);
   const props = createProps({
     status: { error: null, hasLoaded: true, stale: false, awaitingGateway: false },
@@ -95,11 +106,13 @@ it("preserves retained order without rechecking unchanged filters", () => {
   ));
   flush();
   levelReads.mockClear();
+  breakpointReads.mockClear();
 
   setEntries(lines.slice(20));
   flush();
 
   expect(levelReads).toHaveBeenCalledTimes(6);
+  expect(breakpointReads).not.toHaveBeenCalled();
   expect(view.container.querySelector('[aria-posinset="1"] .log-message')?.textContent).toBe(
     "line 20",
   );
@@ -212,7 +225,6 @@ it.each(["follow", "queued-follow", "reader"] as const)(
         frame();
       }
       if (reader) {
-        // The stream's border is outside the viewport; this reader has not reached the end.
         stream.scrollTop -= 2;
         stream.dispatchEvent(new WheelEvent("wheel", { deltaY: 1000 }));
         readBack();
@@ -223,10 +235,8 @@ it.each(["follow", "queued-follow", "reader"] as const)(
       resize(rows[1]!);
       vi.advanceTimersByTime(16);
       if (queuedResize) {
-        // This observer frame is already queued when the measured spacer commits.
         resize(rows[2]!);
       }
-      // The spacer commits before the clamped scroll event and the next queued row measurement.
       flush();
       readBack();
       frame();
@@ -327,19 +337,16 @@ it("shows whether the stream is following as the reader leaves and returns to th
     frames();
     expect(toggle.checked).toBe(true);
 
-    // Scrolling the reader did not ask for, such as a trim's anchor, leaves the switch alone.
     scrollTo(end() - 200);
     expect(onToggleAutoFollow).not.toHaveBeenCalled();
     scrollTo(end());
     expect(onToggleAutoFollow).not.toHaveBeenCalled();
 
-    // Wheel jitter of less than a row keeps following.
     wheelTo(end() - 10);
     expect(onToggleAutoFollow).not.toHaveBeenCalled();
     wheelTo(end());
     expired();
 
-    // Scrolling up releases, and appended lines no longer move the reader.
     wheelTo(end() - 200);
     expect(onToggleAutoFollow).toHaveBeenLastCalledWith(false);
     expect(toggle.checked).toBe(false);
@@ -350,7 +357,6 @@ it("shows whether the stream is following as the reader leaves and returns to th
     expect(stream.scrollTop).toBe(readerTop);
     expect(toggle.checked).toBe(false);
 
-    // Model the idle deadline passing before the first input frame and scroll.
     stream.dispatchEvent(new WheelEvent("wheel", { deltaY: end() - stream.scrollTop }));
     vi.advanceTimersByTime(250);
     scrollTo(end());
@@ -359,7 +365,6 @@ it("shows whether the stream is following as the reader leaves and returns to th
     expect(toggle.checked).toBe(true);
     expired();
 
-    // A held pointer, on the scrollbar or selecting text, counts as the reader until released.
     stream.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     expired();
     scrollTo(end() - 200);
@@ -367,14 +372,12 @@ it("shows whether the stream is following as the reader leaves and returns to th
     document.dispatchEvent(new PointerEvent("pointerup"));
     expired();
 
-    // End is a request for the live tail.
     stream.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
     flush();
     expect(toggle.checked).toBe(true);
     frames();
     expired();
 
-    // Widening a filter while following lands on the newest line.
     setFilterText("line 51");
     frames();
     setFilterText("");
@@ -383,7 +386,6 @@ it("shows whether the stream is following as the reader leaves and returns to th
     expect(Math.abs(end() - stream.scrollTop)).toBeLessThan(2);
     expired();
 
-    // A switch turned off at the end stays off while the reader only nudges the wheel there.
     toggle.click();
     flush();
     expect(toggle.checked).toBe(false);
@@ -391,22 +393,18 @@ it("shows whether the stream is following as the reader leaves and returns to th
     frames(1);
     expect(toggle.checked).toBe(false);
 
-    // A mostly horizontal wheel in the interior may cause no vertical movement.
-    // A later programmatic return to the end must still leave the switch off.
     scrollTo(end() - 200);
     stream.dispatchEvent(new WheelEvent("wheel", { deltaX: 80, deltaY: 0.25 }));
     expired();
     scrollTo(end());
     expect(toggle.checked).toBe(false);
 
-    // A native wheel offset can arrive before the browser's coalesced scroll event.
     stream.dispatchEvent(new WheelEvent("wheel", { deltaY: -1000 }));
     stream.scrollTop = end() - 200;
     setEntries(lines(540));
     flush();
     vi.advanceTimersByTime(16);
     flush();
-    // The append already sampled the reader's offset; only the final scroll is delivered.
     wheelTo(end());
     expect(toggle.checked).toBe(true);
   } finally {
@@ -418,7 +416,6 @@ it("keeps an in-flight hidden append at the end when the page becomes visible", 
   vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
   let visibility: DocumentVisibilityState = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
-  // Browsers suspend RAF while hidden, but an in-flight response can still settle.
   const callbacks = new Map<number, FrameRequestCallback>();
   let nextCallback = 0;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -489,7 +486,6 @@ it("keeps an in-flight hidden append at the end when the page becomes visible", 
     setEntries(lines(500));
     setLoaded(true);
     flush();
-    // Match the real page: the first successful load requests its initial end jump.
     jump();
     for (let index = 0; index < 8; index++) {
       frame();
@@ -497,7 +493,6 @@ it("keeps an in-flight hidden append at the end when the page becomes visible", 
     expect(stream.querySelector('[aria-posinset="500"]')).not.toBeNull();
     expect(stream.scrollHeight - stream.scrollTop - stream.clientHeight).toBeLessThan(2);
 
-    // The visible poll starts one request, then the page becomes hidden.
     vi.advanceTimersByTime(2_000 - performance.now());
     expect(responses).toHaveLength(1);
     visibility = "hidden";
@@ -508,7 +503,6 @@ it("keeps an in-flight hidden append at the end when the page becomes visible", 
     const followArmedAt = stream.ownerDocument.defaultView!.performance.now();
     expect(callbacks.size).toBeGreaterThan(0);
 
-    // The real visibility owner suspends polling; only the in-flight append commits.
     vi.advanceTimersByTime(5_001);
     expect(responses).toHaveLength(1);
     expect(stream.ownerDocument.defaultView!.performance.now() - followArmedAt).toBe(5_001);
@@ -603,8 +597,6 @@ it.each([
       vi.advanceTimersByTime(300);
       expect(onToggleAutoFollow).toHaveBeenLastCalledWith(false);
 
-      // Rows near the end render taller than the estimate. A busy main thread delivers the wheel's
-      // scroll event after the idle window; its measurements then carry the view to the end.
       rowHeight = 23;
       if (input === "keyboard") {
         stream.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));

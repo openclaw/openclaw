@@ -40,8 +40,6 @@ function resolveAllowedPendingNodeActions(params: {
   if (pending.length === 0) {
     return pending;
   }
-  // Re-filter queued actions against the node's current declared commands and
-  // allowlist; app upgrades or permission changes can make old actions unsafe.
   const connect = params.client?.connect;
   const declaredCommands = connect?.commands ?? [];
   const allowlist = resolveNodeCommandAllowlist(params.cfg, {
@@ -109,8 +107,6 @@ async function withPendingNodeActions(
       respondPairingChanged(respond);
       return;
     }
-    // Read and filter only after pairing validation yields: requester membership
-    // must still authorize the action when it is handed to the target node.
     respond(true, operation(trimmedNodeId, generation.key), undefined);
   });
 }

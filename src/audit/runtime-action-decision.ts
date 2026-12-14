@@ -1,4 +1,3 @@
-/** Bounded execution facts for owner-controlled runtime gates and actions. */
 import { createHash } from "node:crypto";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -54,12 +53,10 @@ type RuntimeActionDecisionParams = {
   summary: string;
   missingEvidence?: string[];
   remediation: DecisionReceiptV1["remediation"];
-  /** Sensitive owner/runtime identifiers may be hashed here but are never retained. */
   discriminator?: string;
   occurredAt?: number;
 };
 
-/** Queue one owner-bound fact after exact execution admission. */
 export function recordRuntimeActionDecision(params: RuntimeActionDecisionParams): boolean {
   const token = params.token;
   if (!token || !state.sink) {

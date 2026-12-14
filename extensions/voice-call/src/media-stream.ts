@@ -22,21 +22,13 @@ import { decodeTwilioMediaMessage, type TwilioMediaMessage } from "./media-messa
 
 export interface MediaStreamConfig {
   transcriptionProvider: RealtimeTranscriptionProviderPlugin;
-  /** Provider-owned config blob passed into the transcription session. */
   providerConfig: RealtimeTranscriptionProviderConfig;
-  /** Full runtime config, used by providers that can resolve OAuth profiles. */
   cfg?: OpenClawConfig;
-  /** Close sockets that never send a valid `start` frame within this window. */
   preStartTimeoutMs: number;
-  /** Max concurrent pre-start sockets. */
   maxPendingConnections: number;
-  /** Max concurrent pre-start sockets from a single source IP. */
   maxPendingConnectionsPerIp: number;
-  /** Max total open sockets (pending + active sessions). */
   maxConnections: number;
-  /** Optional trusted resolver for the source IP used by pending-connection guards. */
   resolveClientIp?: (request: IncomingMessage) => string | undefined;
-  /** Validate whether to accept a media stream for the given call ID. Missing validator rejects. */
   shouldAcceptStream?: (params: { callId: string; streamSid: string; token?: string }) => boolean;
   onTranscript?: (callId: string, transcript: string, streamSid: string) => void;
   onPartialTranscript?: (callId: string, partial: string, streamSid: string) => void;
@@ -99,7 +91,6 @@ export class MediaStreamHandler {
   private closePromise: Promise<void> | null = null;
   private closing = false;
   private sessions = new Map<string, StreamSession>();
-  /** Pending sockets that have upgraded but not yet sent an accepted `start` frame. */
   private pendingConnections = new Map<WebSocket, PendingConnection>();
   private pendingByIp = new Map<string, number>();
   private preStartTimeoutMs: number;
@@ -120,7 +111,6 @@ export class MediaStreamHandler {
     if (!this.wss) {
       this.wss = new WebSocketServer({
         noServer: true,
-        // Reject oversized frames before app-level parsing runs on unauthenticated sockets.
         maxPayload: MAX_INBOUND_MESSAGE_BYTES,
       });
       this.wss.on("connection", (ws, req) => {
@@ -194,7 +184,11 @@ export class MediaStreamHandler {
       return;
     }
 
+    let connectedLogged = false;
     ws.on("message", (data: RawData) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
       try {
         const message = parseTwilioMediaMessage(data);
         if (!message) {
@@ -203,7 +197,10 @@ export class MediaStreamHandler {
 
         switch (message.event) {
           case "connected":
-            console.log("[MediaStream] Twilio connected");
+            if (!connectedLogged) {
+              connectedLogged = true;
+              console.log("[MediaStream] Twilio connected");
+            }
             break;
 
           case "start":
@@ -253,6 +250,9 @@ export class MediaStreamHandler {
         }
       } catch (error) {
         console.error("[MediaStream] Error processing message:", error);
+        if (!session) {
+          ws.close(1008, "Invalid message");
+        }
       }
     });
 
@@ -281,9 +281,6 @@ export class MediaStreamHandler {
     const streamSid = message.streamSid;
     const callSid = message.callSid;
 
-    // Prefer token from start message customParameters (set via TwiML <Parameter>),
-    // falling back to query string token. Twilio strips query params from WebSocket
-    // URLs but reliably delivers <Parameter> values in customParameters.
     const effectiveToken = message.token ?? streamToken;
 
     console.log(`[MediaStream] Stream started: ${streamSid} (call: ${callSid})`);
@@ -545,10 +542,6 @@ export class MediaStreamHandler {
     }
   }
 
-  /**
-   * Send audio to a specific stream (for TTS playback).
-   * Audio should be mu-law encoded at 8kHz mono.
-   */
   sendAudio(streamSid: string, muLawAudio: Buffer): boolean {
     const session = this.getOpenSession(streamSid);
     if (session) {
@@ -573,7 +566,6 @@ export class MediaStreamHandler {
     });
   }
 
-  /** Send a completion mark and wait until Twilio reports that buffered playback reached it. */
   async sendMarkAndWait(
     streamSid: string,
     name: string,
@@ -635,10 +627,6 @@ export class MediaStreamHandler {
     return this.sendToStream(streamSid, { event: "clear", streamSid });
   }
 
-  /**
-   * Queue a TTS operation for sequential playback.
-   * Only one TTS operation plays at a time per stream to prevent overlap.
-   */
   async queueTts(streamSid: string, playFn: (signal: AbortSignal) => Promise<void>): Promise<void> {
     const queue = this.ttsQueues.get(streamSid) ?? {
       permits: createPermitPool(1),
@@ -653,7 +641,6 @@ export class MediaStreamHandler {
 
     const controller = new AbortController();
     queue.controllers.add(controller);
-    // Start idle streams synchronously; queued callers use the SDK's cancellable FIFO.
     const release =
       queue.permits.tryAcquire() ?? (await queue.permits.acquire({ signal: controller.signal }));
     const session = this.sessions.get(streamSid);
@@ -706,7 +693,6 @@ export class MediaStreamHandler {
   }
 
   private acknowledgePlaybackMark(streamSid: string, name: string): void {
-    // TTS marks are unique; cleared playback leaves no waiter for a late carrier echo.
     this.pendingPlaybackMarks.get(streamSid)?.get(name)?.();
   }
 
@@ -715,7 +701,6 @@ export class MediaStreamHandler {
     if (!marks) {
       return;
     }
-    // Map iteration tolerates settlement deleting entries mid-walk.
     for (const pending of marks.values()) {
       pending(new Error("Telephony playback cleared before completion"));
     }

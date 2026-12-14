@@ -349,7 +349,6 @@ describe("memory entry origins", () => {
       }
       const priorEntry = "- Retain the source until publication settles.";
       try {
-        // Each agent's batch is atomic; a later agent failure exercises committed-prefix cleanup.
         await expect(
           reserve(priorEntry, ["first", "failing"], ["main", "secondary"]),
         ).rejects.toThrow(

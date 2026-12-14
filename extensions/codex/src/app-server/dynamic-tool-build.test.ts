@@ -22,6 +22,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
 import { registerCodexCompletionCommandTest } from "./dynamic-tool-build.completion.test-support.js";
 import {
   disableCodexPluginThreadConfig,
@@ -305,9 +306,12 @@ it.each([
       const codingTools = tools.filter(({ name }) =>
         ["read", "write", "edit", "apply_patch", "exec", "process"].includes(name),
       );
-      expect(codingTools.map((tool) => tool.name).toSorted()).toEqual(
-        source === "intersection" ? ["read"] : ["apply_patch", "read"],
-      );
+      expect(
+        codingTools
+          .filter((tool) => isCodexDynamicToolCallable(tool))
+          .map((tool) => tool.name)
+          .toSorted(),
+      ).toEqual(source === "intersection" ? ["read"] : ["apply_patch", "read"]);
       const nativeTools = await buildTools({
         sandboxSessionKey: params.sandboxSessionKey ?? params.sessionKey,
       });
@@ -428,7 +432,6 @@ it.each([
     params.permissionMode = mode;
     params.sessionRoot = workspaceDir;
     params.execOverrides = { host: "gateway", mode: execMode };
-    // Guarded mode asks only on an allowlist miss; two arguments exceed this profile.
     params.config = {
       tools: { exec: { safeBins: ["echo"], safeBinProfiles: { echo: { maxPositional: 1 } } } },
     };
@@ -1184,7 +1187,6 @@ it.each(["text", "initial audio", "accepted audio steering"])(
           params.sourceReplyDeliveryMode = "message_tool_only";
           realTools("message");
           const tools = await buildTools({ sandbox: null as never });
-          // Accepted steering must reach tools that were already constructed.
           if (input === "accepted audio steering") {
             replyOperation.markSteeredInputAccepted({ inboundAudio: true });
           }

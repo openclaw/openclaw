@@ -12,6 +12,7 @@ const ACTION_KEYS = {
     "photo",
     "photos",
     "replyToPrevious",
+    "replyToSut",
     "awaitReply",
   ]),
   forwardBurst: new Set(["type", "atMs", "text", "photo"]),
@@ -144,6 +145,41 @@ export function parseScenario(value) {
           throw new Error(`${label}.replyToPrevious must be true when present.`);
         }
       }
+      let replyToSut;
+      if (action.type === "send" && action.replyToSut !== undefined) {
+        if (action.replyToPrevious !== undefined) {
+          throw new Error(`${label} must use replyToPrevious or replyToSut, not both.`);
+        }
+        if (action.photo !== undefined || action.photos !== undefined) {
+          throw new Error(`${label}.replyToSut supports text sends only.`);
+        }
+        assertObject(action.replyToSut, `${label}.replyToSut`);
+        assertKnownKeys(
+          action.replyToSut,
+          new Set(["text", "quote", "quoteBold"]),
+          `${label}.replyToSut`,
+        );
+        const { quoteBold } = action.replyToSut;
+        if (
+          quoteBold !== undefined &&
+          (action.replyToSut.quote === undefined || !Array.isArray(quoteBold))
+        ) {
+          throw new Error(`${label}.replyToSut.quoteBold must be an array and needs quote.`);
+        }
+        replyToSut = {
+          text: nonEmptyString(action.replyToSut.text, `${label}.replyToSut.text`),
+          ...(action.replyToSut.quote !== undefined
+            ? { quote: nonEmptyString(action.replyToSut.quote, `${label}.replyToSut.quote`) }
+            : {}),
+          ...(quoteBold !== undefined
+            ? {
+                quoteBold: quoteBold.map((span, spanIndex) =>
+                  nonEmptyString(span, `${label}.replyToSut.quoteBold[${spanIndex}]`),
+                ),
+              }
+            : {}),
+        };
+      }
       let awaitReply;
       if (action.type === "send" && action.awaitReply !== undefined) {
         assertObject(action.awaitReply, `${label}.awaitReply`);
@@ -176,6 +212,7 @@ export function parseScenario(value) {
         ...(action.type === "send" && action.replyToPrevious === true
           ? { replyToPrevious: true }
           : {}),
+        ...(replyToSut ? { replyToSut } : {}),
       };
     }
     if (action.type === "cron") {

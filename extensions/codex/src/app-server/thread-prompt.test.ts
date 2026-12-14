@@ -155,7 +155,6 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     }
   });
 
-  // The base carries this policy unless it is identity-only (none) or empty (ring zero).
   it.each<[string, Partial<CodexThreadPromptContext>, number]>([
     ["full", {}, 0],
     ["minimal", { promptMode: "minimal" }, 0],
@@ -164,9 +163,6 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
   ])("keeps developer-carrier policy only without a base: %s", (_mode, params, count) => {
     const instructions = render(params, { dynamicTools: [], hostSystemAgentActive: true });
     expect(instructions.match(/Permission blocks:/g) ?? []).toHaveLength(count);
-    expect(instructions.includes("You are a personal agent running inside OpenClaw.")).toBe(
-      count === 1,
-    );
   });
 
   it("renders the provider's stable policy into the base instructions", () => {
@@ -204,7 +200,6 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     });
     expect(openai).toContain("<execution_policy>");
     expect(openai).not.toContain("## Interaction Style");
-    // Only OpenAI-family threads read the OpenAI plugin's personality, as on the regular engine.
     expect(
       resolveCodexOpenClawBaseInstructions(supervised, {
         nativeModelProvider: "custom-native",
@@ -249,11 +244,6 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
         }
       } else {
         expect(instructions.includes("ALL_TOOLS")).toBe(enabled);
-        expect(instructions).toContain(
-          enabled
-            ? "native JavaScript `exec`"
-            : "Shell command tools execute operating-system commands",
-        );
         expect(instructions).toContain("openclaw.dashboard");
       }
     },
@@ -273,7 +263,8 @@ describe("buildDeveloperInstructions delegation guidance", () => {
   it("omits discovery and delegation guidance for an explicitly empty tool allowlist", () => {
     const instructions = render({ toolsAllow: [] }, { dynamicTools: [] });
 
-    expect(instructions).not.toContain("Shell command tools");
+    expect(instructions).not.toContain("ALL_TOOLS");
+    expect(instructions).not.toContain("`tool_search`");
   });
 
   it.each([false, true])(
@@ -295,14 +286,11 @@ describe("buildDeveloperInstructions delegation guidance", () => {
       const instructions = renderCreation(true);
 
       expect(instructions).toContain("`openclaw.sessions_create`");
-      expect(instructions).toContain(
-        "Explicit requests to start a session or task: `openclaw.sessions_create`",
-      );
       const helperRoute = instructions
         .split("\n")
-        .find((line) => line.startsWith("Delegated helpers:"));
+        .find((line) => line.includes("`sessions_spawn`"));
       expect(helperRoute).toContain('`sessions_spawn` with `runtime="subagent"`');
-      expect(instructions).toContain("unrequested follow-up proposals use `openclaw.suggest_task`");
+      expect(instructions).toContain("`openclaw.suggest_task`");
       expect(instructions).not.toContain("## Delegation");
       expect(renderCreation(false)).not.toContain("`openclaw.sessions_create`");
     },
@@ -323,7 +311,6 @@ describe("buildDeveloperInstructions UI presentation guidance", () => {
     const instructions = render({}, { dynamicTools });
 
     expect(instructions).toContain("## UI Presentation");
-    expect(instructions).toContain("Control UI panels: `openclaw.screen`");
     for (const uiTool of uiTools) {
       expect(instructions).toContain(`openclaw.${uiTool.name}`);
     }

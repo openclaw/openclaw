@@ -76,8 +76,6 @@ function normalizeDeepgramRealtimeBaseUrl(value?: string): string {
   }
   const { protocol } = parsed;
   if (protocol !== "http:" && protocol !== "https:" && protocol !== "ws:" && protocol !== "wss:") {
-    // Endpoint URLs can contain userinfo or sensitive query values. Keep the
-    // error actionable without echoing the configured value.
     throw new Error(
       `Invalid Deepgram baseUrl: unsupported scheme "${protocol}" (expected http, https, ws, or wss)`,
     );
@@ -132,11 +130,7 @@ export function buildDeepgramRealtimeTranscriptionProvider({
     defaultModel: DEFAULT_DEEPGRAM_AUDIO_MODEL,
     autoSelectOrder: 35,
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
-    // A key saved for Deepgram (the store voice notes read) counts when the Voice Call config
-    // and the environment have none, and only for the provider that config or the
-    // request names. Automatic selection ranks providers as it does without one.
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
       (ctx.selectedExplicitly === true &&
@@ -190,7 +184,6 @@ export function buildDeepgramRealtimeTranscriptionProvider({
               "terminal",
             );
           } catch {
-            // A terminal observer must not trigger a second error dispatch.
           } finally {
             transport.closeNow();
           }
@@ -269,8 +262,6 @@ export function buildDeepgramRealtimeTranscriptionProvider({
         callbacks: config,
         url: () => {
           const url = new URL(config.baseUrl);
-          // Self-hosted Deepgram may explicitly use ws:// without TLS. Translate only
-          // matching HTTP schemes so direct WebSocket endpoints keep their contract.
           if (url.protocol === "http:") {
             url.protocol = "ws:";
           } else if (url.protocol === "https:") {
@@ -284,7 +275,6 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           url.searchParams.set("interim_results", String(config.interimResults));
           url.searchParams.set("endpointing", String(config.endpointingMs));
           if (config.interimResults && config.endpointingMs <= 5_000) {
-            // Transcript gaps still end a turn when noise keeps VAD endpointing open.
             url.searchParams.set(
               "utterance_end_ms",
               String(Math.max(1_000, Math.ceil(config.endpointingMs))),
@@ -295,7 +285,6 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           }
           return url.toString();
         },
-        // createSession stays synchronous; the saved key is read for each (re)connect.
         headers: async () => {
           const apiKey =
             directApiKey ||
@@ -319,8 +308,6 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           closing = false;
           clearTimeout(finalizeFallbackTimer);
           if (openedOnce) {
-            // The replacement stream cannot replay confirmed text from the old
-            // connection. Emit it as an interrupted turn, but discard its partial tail.
             flushTurn();
           } else {
             openedOnce = true;
@@ -332,16 +319,13 @@ export function buildDeepgramRealtimeTranscriptionProvider({
         },
         onClose: (transport) => {
           closing = true;
-          // Finalize can return no Results when the provider has no buffered audio.
           finalizeFallbackTimer = setTimeout(() => {
             try {
               flushTurn();
             } catch (error) {
               try {
                 config.onError?.(error instanceof Error ? error : new Error(String(error)));
-              } catch {
-                // Error observers must not turn close fallback into an uncaught timer exception.
-              }
+              } catch {}
             } finally {
               transport.closeNow();
             }

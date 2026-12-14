@@ -242,6 +242,13 @@ export const CAPABILITY_METADATA: {
     resultShape: "provider ids and defaults",
   },
   {
+    id: "music.providers",
+    description: "List music generation providers.",
+    transports: ["local"],
+    flags: ["--agent", "--json"],
+    resultShape: "provider ids and defaults",
+  },
+  {
     id: "web.search",
     description: "Run provider-backed web search.",
     transports: ["local"],

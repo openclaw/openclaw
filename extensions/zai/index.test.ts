@@ -141,6 +141,10 @@ describe("zai provider plugin", () => {
           expect(payload).not.toHaveProperty("enable_thinking");
         } else if (reasoning === undefined || reasoning === "off") {
           expect(payload.thinking).toEqual({ type: "disabled" });
+        } else if (modelId === "glm-5.2") {
+          expect(payload.reasoning_effort).toBe(reasoning === "max" ? "max" : "high");
+          expect(payload).not.toHaveProperty("thinking");
+          expect(payload).not.toHaveProperty("enable_thinking");
         }
       }
     }

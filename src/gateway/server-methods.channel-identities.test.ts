@@ -83,7 +83,6 @@ it.each(["person", "shared owner"] as const)(
       expect(resolveUserChannelIdentity(identity)).toBeUndefined();
       {
         using queries = vi.spyOn(DatabaseSync.prototype, "prepare");
-        // Cover admission, worker grants and response guards without a WS worker brand.
         for (const [method, params, expected] of operations) {
           const result = await request(method, params);
           expect(result?.[0]).toBe(true);

@@ -1,15 +1,29 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+} from "node:fs";
 import path from "node:path";
 import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
 import { readDatabase } from "./observations.mjs";
 
 export function prepareNativeRuntimePath(runtime) {
-  // A runner's selected Node may live below private toolchain directories.
-  // Keep the fixture's executable accessible for its whole owned service lifetime.
   const node = path.join(runtime, "node");
   copyFileSync(process.execPath, node);
   chmodSync(node, 0o755);
+  const npmCli = realpathSync(path.join(path.dirname(process.execPath), "npm"));
+  assert(npmCli.endsWith("/bin/npm-cli.js"), `Unexpected npm entry point: ${npmCli}`);
+  cpSync(path.resolve(npmCli, "../.."), path.join(runtime, "node_modules/npm"), {
+    recursive: true,
+    verbatimSymlinks: true,
+  });
+  symlinkSync("node_modules/npm/bin/npm-cli.js", path.join(runtime, "npm"));
   return `${runtime}:${path.dirname(process.execPath)}:${process.env.PATH}`;
 }
 
@@ -37,8 +51,6 @@ export function measureNativeDowntime(observations) {
   return { downtimeMs, outageOngoing: outageStart !== undefined, samples: observations.length };
 }
 
-// Native cells run sequentially on one disposable Linux guest. Container flows
-// retain their own planner and manual restart contract.
 export function planNativeUpgradeSurvivor({ flow = "systemd", baselines = ["2026.10.9"] } = {}) {
   assert.equal(flow, "systemd", "Unknown native upgrade-survivor flow");
   assert(baselines.length > 0, "At least one published baseline is required");

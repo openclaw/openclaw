@@ -116,7 +116,6 @@ async function seedRetainedSource(
   };
   const importCore = () =>
     runDoctorSessionSqlite({ cfg, env: state.env, allAgents: true, mode: "import" });
-  // Resolving the plugin lets the next core import archive and remove the retained originals.
   const archiveCoreSources = async () => {
     await recordDeferredPluginMigrations({
       env: state.env,
@@ -212,7 +211,6 @@ it.each(["initialize", "close"] as const)(
               isRecord(request.facts.facts) &&
               request.facts.facts.kind === "acp"
             ) {
-              // Both receipt and metadata writes precede this final admission.
               expect(request.facts.facts.acp).toEqual(nextMeta);
               observedCommit = true;
               current = false;

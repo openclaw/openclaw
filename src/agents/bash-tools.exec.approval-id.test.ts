@@ -90,7 +90,6 @@ vi.mock("../process/supervisor/index.js", async () => {
         const inlineOutput = ["delayed-ok", "approval-one", "approval-two", "allow-always"].find(
           (value) => command.includes(value),
         );
-        // Let the real POSIX shell handle executable quoting; Windows keeps the routing fixture.
         if (inlineOutput && process.platform !== "win32") {
           return nativeSupervisor.spawn(input);
         }
@@ -249,7 +248,6 @@ const tempDirs = createTempDirTracker();
 let tempDir = "";
 
 beforeAll(async () => {
-  // Detached assertions exercise delivery, not cold loading of the recovery graph.
   await import("./bash-tools.exec-approval-followup.js");
 });
 
@@ -290,7 +288,7 @@ it.each([
     });
   if (route === "conflict") {
     await expect(run()).rejects.toThrow(
-      `exec node="node-1" conflicts with host="${host}"; omit host or use host="node" to run on this node.`,
+      `exec node="node-1" conflicts with host="${host}"; omit node to run on the configured host, or omit host or use host="node" to run on this node.`,
     );
     expect(localSpawn).not.toHaveBeenCalled();
     expect(callGatewayTool).not.toHaveBeenCalled();
@@ -371,7 +369,6 @@ it("keeps ask=always prompts for gateway runs with durable trust", async () => {
   saveExecApprovals(policy(alwaysFullDefaults, allowlist));
   mockGateway({
     [requestApproval]: () => ({ status: "accepted", id: "approval-id" }),
-    // Detached work must stay pending instead of racing the next policy fixture.
     [waitDecision]: () => new Promise<never>(() => {}),
   });
   const tool = approvalTool({ security: "full", ...agentFollowup, allowBackground: false });

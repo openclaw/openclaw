@@ -1,7 +1,6 @@
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 
-/** Requester facts a harness host forwards to tool hooks, frozen from the admitted attempt. */
 export function buildHarnessHostRequester(
   attempt: Pick<
     Partial<EmbeddedRunAttemptParams>,
@@ -27,7 +26,6 @@ export function buildHarnessHostRequester(
   };
 }
 
-/** Only the current user prompt can borrow its producer's original recording. */
 export function readCurrentUserInputProvenance(
   turn: Pick<Partial<EmbeddedRunAttemptParams>, "trigger" | "userTurnTranscriptRecorder">,
   internalPrompt: boolean | undefined,
@@ -37,7 +35,6 @@ export function readCurrentUserInputProvenance(
     : undefined;
 }
 
-/** Host facts for constructing tools; the recorded input origin is metadata, not tool policy. */
 export function captureHarnessToolConstructionFacts(attempt: Partial<EmbeddedRunAttemptParams>) {
   return {
     githubPublicationAvailable: attempt.githubPublicationAvailable,

@@ -1,7 +1,7 @@
-// ClawHub discovery and exact-artifact resolution for public Templates.
 import fs from "node:fs/promises";
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord as isJsonObject } from "@openclaw/normalization-core/record-coerce";
+import { MAX_TEMPLATE_INLINE_PERSONALITY_BYTES } from "../../packages/gateway-protocol/src/template-source-limits.js";
 import { stripFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
 import {
   downloadClawHubPackageArchive,
@@ -125,7 +125,6 @@ export async function listClawHubTemplates(
   );
 }
 
-/** Only an unavailable endpoint or an explicitly incomplete overview uses legacy shelves. */
 export async function readClawHubTemplatesOverview(
   params: ClawHubTemplatesOverviewOptions = {},
 ): Promise<ClawHubTemplateCatalogOverview | undefined> {
@@ -158,7 +157,6 @@ export async function readClawHubTemplatesOverview(
       if (includeCategoryEntries !== true || result.completeCategoryEntries !== true) {
         return { category, entries: projected.toSorted(rankByInstalls).slice(0, limit) };
       }
-      // Match the paginated category list: the last valid row for a package wins before ranking.
       const unique = new Map(projected.map((entry) => [entry.packageName, entry]));
       const ranked = [...unique.values()].toSorted(rankByInstalls);
       return { category, entries: ranked.slice(0, limit), additionalEntries: ranked.slice(limit) };
@@ -213,14 +211,11 @@ export async function readClawHubTemplateDetail(
   const releasePromise = versionPromise.then((version) =>
     fetchClawHubPackageVersion({ ...params, name: params.packageName, version }),
   );
-  // The audit only informs the detail rail; Add enforces trust on its own read.
   const securityPromise = versionPromise
     .then((version) =>
       fetchClawHubPackageSecurity({ ...params, name: params.packageName, version }),
     )
     .catch(() => undefined);
-  // Each endpoint enforces current visibility. Fetch exact-release data concurrently,
-  // but consume archive bytes only after checking every identity.
   const downloadAbort = new AbortController();
   const downloadPromise = versionPromise.then((version) =>
     downloadClawHubPackageArchive({
@@ -235,12 +230,11 @@ export async function readClawHubTemplateDetail(
     }),
   );
   try {
-    const [pkg, release, download, version, security] = await Promise.all([
+    const [pkg, release, download, version] = await Promise.all([
       packagePromise,
       releasePromise,
       downloadPromise,
       versionPromise,
-      securityPromise,
     ]);
     if (release.package?.name !== pkg.name || release.package.family !== "template") {
       throw new ClawHubSourceError(
@@ -270,6 +264,7 @@ export async function readClawHubTemplateDetail(
         artifact: { package: release.package, version, artifact: release.version.artifact },
       },
     );
+    const security = await securityPromise;
     return {
       ...projectCatalogEntry({ ...pkg, icon: release.version.icon }, params.baseUrl),
       version,
@@ -284,7 +279,6 @@ export async function readClawHubTemplateDetail(
       contents,
       ...(Number.isFinite(pkg.createdAt) ? { createdAtMs: Math.max(0, pkg.createdAt) } : {}),
       ...(categories.length ? { categories } : {}),
-      // A report for another package or release is not evidence about this one.
       ...(security?.package?.name === pkg.name && security.release?.version === version
         ? {
             security: {
@@ -298,7 +292,6 @@ export async function readClawHubTemplateDetail(
     downloadAbort.abort(error);
     throw error;
   } finally {
-    // Metadata can fail while the parallel download succeeds; always release it.
     await downloadPromise.then(
       (download) => download.cleanup(),
       () => undefined,
@@ -315,12 +308,16 @@ export async function readClawHubTemplatePreview(
 ): Promise<ClawHubTemplateCatalogPreview> {
   requireTemplateName(params.packageName);
   requireExactVersion(params.version);
-  const detail = await fetchClawHubPackageDetail({ ...params, name: params.packageName });
-  // `@publisher/slug` may name an unscoped package; the artifact binds to the stored name.
+  const request = { ...params, name: params.packageName };
+  const [detail, artifact] = await Promise.all([
+    fetchClawHubPackageDetail(request),
+    fetchClawHubPackageArtifact(request),
+  ]);
   const pkg = requirePublicTemplatePackage(detail, params.packageName);
   const { preview } = await readClawHubTemplateContents(
     { ...params, packageName: pkg.name },
     { kind: params.kind, name: params.name },
+    { artifact },
   );
   if (!preview) {
     throw new ClawHubSourceError(
@@ -333,24 +330,18 @@ export async function readClawHubTemplatePreview(
 
 async function readClawHubTemplateContents(
   params: ClawHubFetchOptions & ClawHubCoordinate,
-  requestedPreview?: Pick<ClawHubTemplateCatalogPreview, "kind" | "name">,
-  prepared?: {
-    download: ClawHubDownloadResult;
+  requestedPreview: Pick<ClawHubTemplateCatalogPreview, "kind" | "name"> | undefined,
+  prepared: {
+    download?: ClawHubDownloadResult;
     artifact: TemplateArtifactResponse;
   },
 ): Promise<{
   contents: ClawHubTemplateCatalogDetail["contents"];
   preview?: ClawHubTemplateCatalogPreview;
 }> {
-  const artifactResponse =
-    prepared?.artifact ??
-    (await fetchClawHubPackageArtifact({
-      ...params,
-      name: params.packageName,
-    }));
-  const expected = readExactTemplateArtifact(artifactResponse, params);
+  const expected = readExactTemplateArtifact(prepared.artifact, params);
   const download =
-    prepared?.download ??
+    prepared.download ??
     (await downloadClawHubPackageArchive({
       name: params.packageName,
       version: params.version,
@@ -382,7 +373,6 @@ async function readClawHubTemplateContents(
             .map(([name, declaration]) => ({ name, source: declaration!.source })),
           ...manifest.workspace.files.map((file) => ({ name: file.path, source: file.source })),
         ];
-        // Native first-run instructions are seeded outside the managed workspace declarations.
         if (verified.packageBootstrap) {
           instructions.push({ name: "BOOTSTRAP.md", source: verified.packageBootstrap.sourcePath });
         }
@@ -396,6 +386,7 @@ async function readClawHubTemplateContents(
           manifest,
           verified.snapshot.bundledSources,
         );
+        let personalityMarkdown: string | undefined;
         const [describedInstructions, describedSkills] = requestedPreview
           ? [instructions, skills]
           : await Promise.all([
@@ -410,6 +401,13 @@ async function readClawHubTemplateContents(
                     rootDir,
                   });
                   const excerpt = toCatalogExcerpt(preview?.content);
+                  if (
+                    instruction.name === "SOUL.md" &&
+                    preview &&
+                    Buffer.byteLength(preview.content) <= MAX_TEMPLATE_INLINE_PERSONALITY_BYTES
+                  ) {
+                    personalityMarkdown = preview.content;
+                  }
                   return { ...instruction, ...(excerpt ? { excerpt } : {}) };
                 }),
               ),
@@ -442,6 +440,7 @@ async function readClawHubTemplateContents(
           ok: true as const,
           value: {
             contents: {
+              ...(personalityMarkdown !== undefined ? { personalityMarkdown } : {}),
               instructions: describedInstructions,
               skills: describedSkills,
               integrations,
@@ -463,7 +462,7 @@ async function readClawHubTemplateContents(
     }
     return extracted.value;
   } finally {
-    if (!prepared) {
+    if (!prepared.download) {
       await download.cleanup();
     }
   }
@@ -485,14 +484,12 @@ type FetchedClawHubSource = {
   download: ClawHubDownloadResult;
 };
 
-/** Registry reads for one exact release: identity, then trust, then the archive. */
 async function fetchClawHubSource(params: ClawHubSourceRequest): Promise<FetchedClawHubSource> {
   const requestedName = params.coordinate.packageName;
   requireTemplateName(requestedName);
   if (params.coordinate.version !== undefined) {
     requireExactVersion(params.coordinate.version);
   }
-  // Exact releases can fetch independent metadata together; latest needs the catalog version first.
   const [detail, exactArtifact] = await measureTemplateAddStage("source.metadata", () =>
     Promise.all([
       measureTemplateAddStage("source.metadata.detail", () =>
@@ -508,8 +505,6 @@ async function fetchClawHubSource(params: ClawHubSourceRequest): Promise<Fetched
     ]),
   );
 
-  // `@publisher/slug` may name an unscoped package; exact-release identity, trust
-  // and archive checks all bind to the stored name.
   const pkg = requirePublicTemplatePackage(detail, requestedName);
   const packageName = pkg.name;
   const version = params.coordinate.version ?? pkg.latestVersion;
@@ -575,18 +570,11 @@ async function fetchClawHubSource(params: ClawHubSourceRequest): Promise<Fetched
   };
 }
 
-/** Registry reads started ahead of their consumer, which owns the downloaded archive. */
 export type PrefetchedClawHubSource = {
-  /** The one consumer takes the fetched release; its cleanup then belongs to that consumer. */
   claim: () => Promise<FetchedClawHubSource>;
-  /** Cancel an unclaimed fetch and remove anything it downloaded. */
   discard: () => Promise<void>;
 };
 
-/**
- * Start the registry reads of an Add before its other preparation finishes. The archive
- * is only downloaded here: `withResolvedClawHubSource` still verifies and extracts it.
- */
 export function prefetchClawHubSource(params: ClawHubSourceRequest): PrefetchedClawHubSource {
   const abort = new AbortController();
   const fetched = fetchClawHubSource({
@@ -617,7 +605,6 @@ export function prefetchClawHubSource(params: ClawHubSourceRequest): PrefetchedC
 export async function withResolvedClawHubSource<T>(
   params: ClawHubSourceRequest & {
     stateDir?: string;
-    /** Registry reads this request already started; used instead of fetching again. */
     prefetched?: PrefetchedClawHubSource;
     run: (
       source: ResolvedClawHubSource,
