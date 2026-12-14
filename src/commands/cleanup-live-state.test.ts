@@ -458,6 +458,119 @@ async function expectWorkspaceRefusalPreserves(
   }
 }
 
+for (const kind of ["missing", "unreadable", "invalid-nested", "partial-chain"] as const) {
+  it.skipIf(process.platform === "win32" && kind === "unreadable")(
+    `refuses incomplete ${kind} includes only at workspace removal and recovers`,
+    async (context) => {
+      if (kind === "unreadable" && process.getuid?.() === 0) {
+        context.skip("Root bypasses file read permissions.");
+        return;
+      }
+      const state = await makeState({
+        OPENCLAW_WORKSPACE_DIR: undefined,
+        OPENCLAW_PROFILE: undefined,
+      });
+      const workspace = state.statePath("workspace");
+      await fs.mkdir(workspace, { recursive: true });
+      const marker = path.join(workspace, "MEMORY.md");
+      const credential = state.path("retained-provider.json");
+      await fs.writeFile(marker, "workspace bytes");
+      await fs.writeFile(credential, "{}");
+      const include = path.join(path.dirname(state.configPath), "retained.json");
+      const outer = path.join(path.dirname(state.configPath), "outer.json");
+      const known = path.join(path.dirname(state.configPath), "known.json");
+      const recoveredConfig = (file: string) => ({
+        agents: { entries: { main: { workspace } } },
+        secrets: { providers: { retained: { source: "file", path: file } } },
+      });
+      if (kind === "invalid-nested") {
+        await fs.writeFile(outer, JSON.stringify({ $include: "retained.json" }));
+        await fs.writeFile(include, "{ invalid");
+      } else if (kind === "partial-chain") {
+        await fs.writeFile(known, JSON.stringify({ secrets: recoveredConfig(credential).secrets }));
+      } else if (kind === "unreadable") {
+        await fs.writeFile(include, JSON.stringify(recoveredConfig(credential)), { mode: 0o600 });
+        await fs.chmod(include, 0o000);
+      }
+      await state.writeConfig({
+        $include:
+          kind === "invalid-nested"
+            ? "outer.json"
+            : kind === "partial-chain"
+              ? ["known.json", "retained.json"]
+              : "retained.json",
+      });
+      const files = [state.configPath, marker, credential];
+      const before = await readFiles(files);
+      try {
+        if (kind === "unreadable") {
+          await expect(fs.readFile(include)).rejects.toMatchObject({ code: "EACCES" });
+        }
+        const snapshot = await readConfigFileSnapshot({
+          observe: false,
+          pluginValidation: "core-only",
+        });
+        expect(snapshot.valid).toBe(false);
+        expect(snapshot.authoredConfig).toBeUndefined();
+        expect(
+          snapshot.issues.some(
+            (issue) =>
+              issue.errorCode === "CONFIG_READ_FAILED" ||
+              issue.errorCode === "CONFIG_SOURCE_INVALID",
+          ),
+        ).toBe(true);
+        for (const dryRun of [true, false]) {
+          const runtime = quietRuntime();
+          await expect(
+            uninstallCommand(runtime, {
+              workspace: true,
+              dryRun,
+              yes: true,
+              nonInteractive: true,
+            }),
+          ).rejects.toMatchObject({ name: "ExitError", code: 1 });
+          expect(runtime.error).toHaveBeenCalledWith(
+            expect.stringContaining(
+              dryRun
+                ? "Cannot verify retained configuration:"
+                : "Cannot safely remove OpenClaw state",
+            ),
+          );
+          expect(await readFiles(files)).toEqual(before);
+        }
+        await uninstallCommand(quietRuntime(), {
+          state: true,
+          dryRun: true,
+          yes: true,
+          nonInteractive: true,
+        });
+        expect(await readFiles(files)).toEqual(before);
+      } finally {
+        if (kind === "unreadable") {
+          await fs.chmod(include, 0o600);
+        }
+      }
+
+      await fs.writeFile(include, JSON.stringify(recoveredConfig(credential)));
+      expect(
+        (await readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" })).valid,
+      ).toBe(true);
+      await uninstallWorkspaces(true);
+      await uninstallWorkspaces();
+      await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.readFile(state.configPath)).toEqual(before[0]);
+      expect(await fs.readFile(credential)).toEqual(before[2]);
+
+      await fs.mkdir(workspace);
+      await fs.writeFile(marker, "workspace bytes");
+      const inside = path.join(workspace, "retained-provider.json");
+      await fs.writeFile(inside, "{}");
+      await fs.writeFile(include, JSON.stringify(recoveredConfig(inside)));
+      await expectWorkspaceRefusalPreserves([state.configPath, include, inside, marker]);
+    },
+  );
+}
+
 for (const layout of ["configured", "database-link", "agent-layout", "cold-link"] as const) {
   it.skipIf(process.platform === "win32" && (layout === "database-link" || layout === "cold-link"))(
     `retains file-backed cold history for a ${layout} store during workspace removal`,

@@ -30,6 +30,7 @@ import { resolveRetainedPluginResources } from "../plugins/manifest-backup-resou
 import { listSecretsDotEnvPaths } from "../secrets/storage-paths.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { resolveSkillLibraryRoot } from "../skills/library/paths.js";
+import { resolveOpenClawAgentDatabaseDiscoveryPaths } from "../state/openclaw-agent-db-discovery-paths.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomeInString } from "../utils.js";
@@ -193,7 +194,11 @@ async function retainedPaths(
   }
   const admitted = admitRetainedConfigPaths(state.authoredConfig ?? {});
   const locks = resolveGatewayLockPaths(env);
-  const agentDirs = listAgentIds(cfg).map((id) => resolveEffectiveAgentDir(cfg, id, { env }));
+  const agents = listAgentIds(cfg).map((agentId) => ({
+    agentId,
+    agentDir: resolveEffectiveAgentDir(cfg, agentId, { env }),
+  }));
+  const agentDirs = agents.map(({ agentDir }) => agentDir);
   const registered = await inspectOpenClawRegisteredAgentDatabases({
     env,
     includeIncompatibleSchemaVersions: true,
@@ -233,8 +238,8 @@ async function retainedPaths(
   const coldStorageDatabases = new Set([
     ...registered.map((entry) => entry.path),
     ...sessionDatabases,
-    // Configured native stores can contain history before a registry row exists.
-    ...agentDirs.map((dir) => path.join(dir, "openclaw-agent.sqlite")),
+    // The state owner also recognizes existing recovery stores without registry rows.
+    ...agents.flatMap((agent) => resolveOpenClawAgentDatabaseDiscoveryPaths({ ...agent, env })),
   ]);
   const databases = [
     resolveOpenClawStateSqlitePath(env),
@@ -303,6 +308,15 @@ export async function prepareWorkspaceRemoval(
   retainedState: RetainedWorkspaceState,
   activeLockPaths: readonly string[] = [],
 ) {
+  const sourceIssues = (retainedState.configIssues ?? []).filter(
+    (issue) =>
+      issue.errorCode === "CONFIG_READ_FAILED" || issue.errorCode === "CONFIG_SOURCE_INVALID",
+  );
+  if (!retainedState.authoredConfig && sourceIssues.length) {
+    throw new Error(
+      `Cannot verify retained configuration: ${formatConfigIssueSummary(sourceIssues)}. Restore readable configuration and includes, then retry workspace removal.`,
+    );
+  }
   const providerIssues = (retainedState.configIssues ?? []).filter((issue) => {
     const segments = issue.pathSegments ?? issue.path.split(".");
     return (
