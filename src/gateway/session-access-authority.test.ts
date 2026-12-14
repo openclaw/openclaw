@@ -295,7 +295,7 @@ afterEach(() => {
 
 describe("session resource admission", () => {
   it("admits invited readers through the registered method and retires revoked access", async () => {
-    const test = fixture(["operator.read"]);
+    const test = fixture(["operator.sessions.read"]);
     test.client.preparedSessionProfile = {
       profileId: "alice",
       role: null,
@@ -312,7 +312,7 @@ describe("session resource admission", () => {
     };
     configure({
       agents: ["main"],
-      scopes: ["operator.read"],
+      scopes: ["operator.sessions.read"],
       sessions: { others: "invited", maxInvitedAccess: "read" },
     });
     const member = vi.spyOn(test.projection, "hasMembership").mockReturnValue(false);
@@ -326,7 +326,7 @@ describe("session resource admission", () => {
       createPluginGatewayMethodDescriptor({
         name: method,
         pluginId: "fixture",
-        scope: "operator.read",
+        scope: "operator.sessions.read",
         sessionAccess: { mode: "read" },
         handler,
       }),
@@ -354,17 +354,25 @@ describe("session resource admission", () => {
     member.mockReturnValue(true);
     await read();
     expect(views).toHaveLength(2);
-    configure({ agents: ["main"], scopes: ["operator.read"], sessions: { others: "none" } });
+    configure({
+      agents: ["main"],
+      scopes: ["operator.sessions.read"],
+      sessions: { others: "none" },
+    });
     expect(views[1]!.signal.aborted).toBe(true);
     expect(() => views[1]!.assertCurrent()).toThrow();
     configure({
       agents: ["other"],
-      scopes: ["operator.read"],
+      scopes: ["operator.sessions.read"],
       sessions: { others: "invited" },
     });
     await read();
     expect(views).toHaveLength(2);
-    configure({ agents: ["main"], scopes: ["operator.read"], sessions: { others: "invited" } });
+    configure({
+      agents: ["main"],
+      scopes: ["operator.sessions.read"],
+      sessions: { others: "invited" },
+    });
     await read();
     expect(views).toHaveLength(3);
     configure({ agents: ["main"], scopes: [], sessions: { others: "invited" } });
@@ -372,7 +380,7 @@ describe("session resource admission", () => {
   });
 
   it("binds retained reads to the viewer even after the handler returns", async () => {
-    const test = fixture(["operator.read"]);
+    const test = fixture(["operator.sessions.read"]);
     const { authority } = await prepareGatewaySessionAccessAuthority({
       policy: { mode: "read" },
       requestParams: { sessionKey: key },

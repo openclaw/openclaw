@@ -195,7 +195,7 @@ including invitation requirements.
 
 ```typescript
 api.registerGatewayMethod("my-plugin.session.view", handleView, {
-  scope: "operator.read",
+  scope: "operator.sessions.read",
   sessionAccess: { mode: "read" },
 });
 ```

@@ -16,7 +16,10 @@ it("revokes a plugin viewer after an invitation or a role changes", async ({ sig
       await expect(open()).rejects.toThrow();
       for (const reason of ["invitation", "policy"]) {
         await sender.request("session.members.add", member, { signal });
-        expect(await open()).toEqual({ forkError: "Read access must stay bound to the viewer." });
+        expect(await open()).toEqual({
+          forkError:
+            "Use retain() for viewer-bound reads. Only write access can use retainSession().",
+        });
         expect(await poll()).toEqual({ update: 1 });
         await expect(invited.request("viewer.write", { sessionKey }, { signal })).rejects.toThrow();
         if (reason === "invitation") {
@@ -44,7 +47,7 @@ it("revokes a plugin viewer after an invitation or a role changes", async ({ sig
       }
     },
     {
-      invitedScopes: ["operator.read"],
+      invitedScopes: ["operator.sessions.read"],
       maxInvitedAccess: "read",
       setupPlugins: async (state) => {
         await state.writeJson("viewer/package.json", {
@@ -71,12 +74,12 @@ it("revokes a plugin viewer after an invitation or a role changes", async ({ sig
    forkError=error.message;
  }
  respond(true,{forkError});
- },{scope:"operator.read",sessionAccess:{mode:"read"}});
+ },{scope:"operator.sessions.read",sessionAccess:{mode:"read"}});
  api.registerGatewayMethod("viewer.poll",({respond})=>{
  if(view.signal.aborted){view.release();respond(true,{aborted:true});return;}
  view.assertCurrent();
  respond(true,{update:++update});
- },{scope:"operator.read"});
+ },{scope:"operator.sessions.read"});
  api.registerGatewayMethod("viewer.write",({respond})=>respond(true,{}),{scope:"operator.write",sessionAccess:{mode:"write"}});
  }};`,
         );

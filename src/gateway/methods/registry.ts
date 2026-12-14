@@ -1,6 +1,6 @@
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { normalizePluginGatewayMethodScope } from "../../shared/gateway-method-policy.js";
-import type { OperatorScope } from "../operator-scopes.js";
+import { SESSION_READ_SCOPE, type OperatorScope } from "../operator-scopes.js";
 import {
   DYNAMIC_GATEWAY_METHOD_SCOPE,
   type GatewayMethodDescriptor,
@@ -36,7 +36,7 @@ function normalizeDescriptor(input: GatewayMethodDescriptorInput): GatewayMethod
   const profileAccess =
     input.profileAccess ??
     (input.sessionAccess || input.owner.kind !== "core" ? "required" : "independent");
-  const sessionScope = input.sessionAccess?.mode === "read" ? "operator.read" : "operator.write";
+  const sessionScope = input.sessionAccess?.mode === "read" ? SESSION_READ_SCOPE : "operator.write";
   if (
     input.sessionAccess &&
     (normalizedScope !== sessionScope ||

@@ -402,7 +402,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     const retain = (sessionOnly: boolean): RetainedGatewaySessionAccess => {
       assertCurrent();
       if (sessionOnly && params.policy.mode === "read") {
-        denied("Read access must stay bound to the viewer.");
+        denied("Use retain() for viewer-bound reads. Only write access can use retainSession().");
       }
       const assert = sessionOnly ? assertSession : assertActor;
       assert();

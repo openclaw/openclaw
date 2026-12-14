@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
+import { ADMIN_SCOPE, READ_SCOPE, SESSION_READ_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
 import type { GatewayRequestHandler } from "../server-methods/types.js";
 import { isSessionProfileDependentMethod } from "../session-method-policy.js";
 import { listCoreGatewayMethodNames } from "./core-method-policy.js";
@@ -27,7 +27,7 @@ describe("gateway method registry", () => {
       pluginId: "example",
       name: "example.view",
       handler,
-      scope: READ_SCOPE,
+      scope: SESSION_READ_SCOPE,
       sessionAccess: { mode: "read" },
     });
     expect(createGatewayMethodRegistry([reader]).requiresAuthenticatedProfile(reader.name)).toBe(
@@ -35,11 +35,12 @@ describe("gateway method registry", () => {
     );
     for (const invalid of [
       { scope: WRITE_SCOPE },
+      { scope: READ_SCOPE },
       { profileAccess: "independent" },
       { controlPlaneWrite: true },
     ] satisfies Partial<GatewayMethodDescriptorInput>[]) {
       expect(() => createGatewayMethodRegistry([{ ...reader, ...invalid }])).toThrow(
-        "require operator.read",
+        "require operator.sessions.read",
       );
     }
   });
