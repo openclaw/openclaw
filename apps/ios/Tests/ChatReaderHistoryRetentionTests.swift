@@ -9,6 +9,29 @@ import XCTest
 
 @MainActor
 final class ChatReaderHistoryRetentionTests: XCTestCase {
+    func testTrimKeepsTheLastConfirmedEditThroughAnUnrelatedWindow() {
+        let first = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Old")], timestamp: 1)
+        let kept = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next?")], timestamp: 2)
+        let other = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Other")], timestamp: 3)
+        let held = ChatReaderHistorySnapshot(messages: [first, kept], deletionRevision: 0)
+        var edit = first
+        edit.content[0].text = "Corrected"
+        var display = edit
+        display.privateCommandRedactedContent = edit.content
+        display.content[0].text = "Only on this connection"
+
+        let latest = [display, kept]
+        let trimmed = held.presentation(current: [kept], deletionRevision: 0, previous: latest)
+        XCTAssertEqual(trimmed, [edit, kept])
+        let gap = held.presentation(current: [other], deletionRevision: 0, previous: trimmed)
+        XCTAssertEqual(gap, [other])
+        let restored = held.presentation(current: [kept, other], deletionRevision: 0, previous: gap)
+        XCTAssertEqual(restored, [edit, kept, other])
+        XCTAssertEqual(held.presentation(current: [other], deletionRevision: 0, previous: latest), [other])
+        XCTAssertEqual(held.presentation(current: [kept], deletionRevision: 0, previous: nil), [kept])
+        XCTAssertEqual(held.presentation(current: [kept], deletionRevision: 0, previous: gap), [kept])
+    }
+
     func testReadingKeepsTheEditedReplyWhenTheWindowShortens() throws {
         let first = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Old")], timestamp: 1)
         let next = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next?")], timestamp: 2)

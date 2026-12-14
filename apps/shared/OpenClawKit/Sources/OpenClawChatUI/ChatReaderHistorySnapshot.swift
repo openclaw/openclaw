@@ -1,9 +1,53 @@
 import Foundation
 
 /// Keeps trimmed history while reading, but never across an authoritative deletion.
-struct ChatReaderHistorySnapshot: Equatable {
+@MainActor
+final class ChatReaderHistorySnapshot: Equatable {
     let messages: [OpenClawChatMessage]
     let deletionRevision: UInt64
+    private var interrupted: [OpenClawChatMessage]?
+
+    init(messages: [OpenClawChatMessage], deletionRevision: UInt64) {
+        self.messages = messages
+        self.deletionRevision = deletionRevision
+    }
+
+    nonisolated static func == (lhs: ChatReaderHistorySnapshot, rhs: ChatReaderHistorySnapshot) -> Bool {
+        lhs === rhs
+    }
+
+    func presentation(current: [OpenClawChatMessage], deletionRevision: UInt64) -> [OpenClawChatMessage] {
+        self.presentation(current: current, deletionRevision: deletionRevision, previous: self.messages)
+    }
+
+    func presentation(
+        current: [OpenClawChatMessage],
+        deletionRevision: UInt64,
+        previous: [OpenClawChatMessage]?) -> [OpenClawChatMessage]
+    {
+        guard self.deletionRevision == deletionRevision, let previous,
+              self.messages.first?.isTransientNarration == true || current.first?.id != self.messages.first?.id
+        else {
+            self.interrupted = nil
+            return current
+        }
+        let source = self.interrupted ?? previous
+        if let rows = self.restoringPrefix(in: current, previous: source) {
+            self.interrupted = nil
+            return rows
+        }
+
+        // Avoid replacing the last confirmed edit with a temporary window that has
+        // no overlap. Withdrawn progress notes cannot establish continuity later.
+        if self.interrupted == nil, let last = self.messages.last(where: { !$0.isTransientNarration }),
+           let end = previous.lastIndex(where: { $0.id == last.id }), end > previous.startIndex
+        {
+            self.interrupted = previous[...end].compactMap { row in
+                row.isTransientNarration ? nil : row.retiringPrivateCommandDisplay
+            }
+        }
+        return current
+    }
 
     private func overlap(
         in current: [OpenClawChatMessage],
@@ -32,17 +76,11 @@ struct ChatReaderHistorySnapshot: Equatable {
         return continuing
     }
 
-    func presentation(
-        current: [OpenClawChatMessage],
-        deletionRevision: UInt64,
-        previous: @autoclosure () -> [OpenClawChatMessage]? = nil) -> [OpenClawChatMessage]
+    private func restoringPrefix(
+        in current: [OpenClawChatMessage],
+        previous: [OpenClawChatMessage]) -> [OpenClawChatMessage]?
     {
-        guard self.deletionRevision == deletionRevision,
-              self.messages.first?.isTransientNarration == true || current.first?.id != self.messages.first?.id
-        else { return current }
-        let previous = previous() ?? self.messages
-        guard let (start, overlap) = self.overlap(in: current, previous: previous), overlap > 0
-        else { return current }
+        guard let (start, overlap) = self.overlap(in: current, previous: previous), overlap > 0 else { return nil }
         var matched = 0
         var firstInsertion = current.endIndex
         for index in overlap..<self.messages.count {
@@ -56,10 +94,10 @@ struct ChatReaderHistorySnapshot: Equatable {
             if matched < current.count, current[matched].id == id {
                 matched += 1
             } else if !self.messages[index].isTransientNarration {
-                return current
+                return nil
             }
         }
-        guard let boundary = previous.firstIndex(where: { $0.id == current[start].id }) else { return current }
+        guard let boundary = previous.firstIndex(where: { $0.id == current[start].id }) else { return nil }
         let held = self.messages[..<overlap]
         let latest = previous[..<boundary]
         if start > 0 {
@@ -67,16 +105,21 @@ struct ChatReaderHistorySnapshot: Equatable {
             if !saved.isEmpty {
                 saved.subtract(self.messages.lazy.map(\.id))
                 saved.subtract(previous.lazy.map(\.id))
-                guard saved.isEmpty else { return current }
+                guard saved.isEmpty else { return nil }
             }
         }
         let appended = current[min(firstInsertion, matched)...]
-        if appended.isEmpty, latest.elementsEqual(held, by: { !$0.isTransientNarration && $0.id == $1.id }) {
+        if appended.isEmpty, latest.elementsEqual(held, by: {
+            !$0.isTransientNarration && $0.privateCommandRedactedContent == nil && $0.id == $1.id
+        }) {
             return latest + current
         }
         var captured = Set(held.lazy.map(\.id))
         captured.subtract(appended.lazy.map(\.id))
-        var prefix = latest.filter { !$0.isTransientNarration && captured.remove($0.id) != nil }
+        var prefix = latest.compactMap { row -> OpenClawChatMessage? in
+            guard !row.isTransientNarration, captured.remove(row.id) != nil else { return nil }
+            return row.retiringPrivateCommandDisplay
+        }
         var next = prefix.startIndex
         for row in 0..<start {
             let note = current[row]
