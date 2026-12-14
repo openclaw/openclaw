@@ -38,7 +38,7 @@ it.skipIf(process.platform !== "linux")(
     const executable = path.join(selected, "node");
     const oldExecutable = path.join(retired, "node");
     const actualNode = fs.realpathSync.native(resolveTestNodeExecPath());
-    fs.symlinkSync(actualNode, executable);
+    fs.copyFileSync(actualNode, executable, fs.constants.COPYFILE_FICLONE);
     function installFixture(dir: string, name: string, output: string) {
       fs.writeFileSync(
         path.join(dir, name),
@@ -86,7 +86,7 @@ printf '%s' '${output}'
       "/usr/bin",
       "/bin",
     ]);
-    const savedPath = [retiredAlias, retired, tools, selected, "/usr/bin", "/bin"].join(":");
+    const savedPath = [retired, tools, selected, "/usr/local/bin", "/usr/bin", "/bin"].join(":");
     function roundTrip(command: {
       programArguments: string[];
       environment: Record<string, string | undefined>;
@@ -123,7 +123,7 @@ printf '%s' '${output}'
     const repairedPlan = await regenerate(saved);
     const repaired = roundTrip(repairedPlan);
     expect(repaired.programArguments[0]).toBe(executable);
-    expect(run(repaired, "node", ["-p", "process.execPath"])).toBe(actualNode);
+    expect(run(repaired, "node", ["-p", "process.execPath"])).toBe(executable);
     expect(run(repaired, "unrelated-tool")).toBe("tools");
     expect(run(repaired, "co-located")).toBe("selected");
     expect(repaired.environment.PATH!.split(":")).toEqual([
@@ -132,8 +132,8 @@ printf '%s' '${output}'
         .filter((entry) => !savedPath.split(":").includes(entry)),
       tools,
       selected,
-      retiredAlias,
       retired,
+      "/usr/local/bin",
       "/usr/bin",
       "/bin",
     ]);
@@ -158,7 +158,7 @@ printf '%s' '${output}'
     ]);
     expect(roundTrip(await regenerate(repaired))).toEqual(repaired);
 
-    const effectivePath = [tools, retiredAlias, retired, selected].join(":");
+    const effectivePath = [tools, retired, selected].join(":");
     const originalArgv = process.argv;
     process.argv = [actualNode, entrypoint];
     try {
@@ -176,7 +176,7 @@ printf '%s' '${output}'
         runtimePath: executable,
       });
       expect(doctor.environment.PATH).toBe(repaired.environment.PATH);
-      expect(run(roundTrip(doctor), "node", ["-p", "process.execPath"])).toBe(actualNode);
+      expect(run(roundTrip(doctor), "node", ["-p", "process.execPath"])).toBe(executable);
     } finally {
       process.argv = originalArgv;
     }
@@ -189,7 +189,15 @@ printf '%s' '${output}'
     ].join(":");
     const current = { ...saved, programArguments: repaired.programArguments };
     expect((await regenerate(current)).environment.PATH).toBe(originalOrder);
-    fs.chmodSync(oldExecutable, 0o644);
-    expect((await regenerate(saved)).environment.PATH).toBe(originalOrder);
+    const wrapped = { ...saved, environment: { ...saved.environment, OPENCLAW_WRAPPER: "1" } };
+    expect((await regenerate(wrapped)).environment.PATH).toBe(originalOrder);
+    const withAlias = {
+      ...saved,
+      environment: { ...saved.environment, PATH: [retiredAlias, savedPath].join(":") },
+    };
+    const aliasPath = (await regenerate(withAlias)).environment.PATH!.split(":");
+    expect(
+      aliasPath.filter((part) => [retiredAlias, retired, tools, selected].includes(part)),
+    ).toEqual([retiredAlias, tools, selected, retired]);
   },
 );
