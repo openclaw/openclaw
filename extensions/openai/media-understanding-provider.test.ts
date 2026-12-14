@@ -3,7 +3,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { AudioTranscriptionRequest } from "openclaw/plugin-sdk/media-understanding";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 // Keep static: evaluates the partial auth mock and its compiled workers at collection.
-import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
+import {
+  collectProviderApiKeysForExecution,
+  executeWithApiKeyRotation,
+  resolveApiKeyForProvider,
+} from "openclaw/plugin-sdk/provider-auth-runtime";
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import {
   createRequestCaptureJsonFetch,
@@ -12,10 +16,15 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openaiMediaUnderstandingProvider } from "./media-understanding-provider.js";
 
-vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-auth-runtime")>()),
-  resolveApiKeyForProvider: vi.fn(),
-}));
+vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/provider-auth-runtime")>();
+  return {
+    ...actual,
+    collectProviderApiKeysForExecution: vi.fn(actual.collectProviderApiKeysForExecution),
+    executeWithApiKeyRotation: vi.fn(actual.executeWithApiKeyRotation),
+    resolveApiKeyForProvider: vi.fn(),
+  };
+});
 const authMocks = { resolve: vi.mocked(resolveApiKeyForProvider) };
 const audio = { buffer: Buffer.from("audio"), fileName: "voice.wav", timeoutMs: 1000 };
 const transcribeWithContext = (
@@ -44,6 +53,8 @@ installPinnedHostnameTestHooks();
 
 beforeEach(() => {
   authMocks.resolve.mockReset();
+  vi.mocked(collectProviderApiKeysForExecution).mockReset();
+  vi.mocked(executeWithApiKeyRotation).mockReset();
 });
 
 describe("openaiMediaUnderstandingProvider", () => {
@@ -364,6 +375,43 @@ describe("provider-owned audio transcription", () => {
       ok: false,
       error: expect.objectContaining({ message: expect.stringMatching(/API-key profile/) }),
     });
+  });
+
+  it.each([
+    ["gpt-transcribe", "openai:audio"],
+    ["gpt-transcribe", undefined],
+    ["gpt-6.3-astra", "openai:audio"],
+    ["gpt-6.3-astra", undefined],
+  ])("selects retry credentials for %s with profile %s", async (model, profile) => {
+    useAuth("fixture-selected", "api-key");
+    const collect = vi.mocked(collectProviderApiKeysForExecution);
+    const rotate = vi.mocked(executeWithApiKeyRotation);
+    const credentials = ["fixture-selected", "fixture-ambient"];
+    if (!profile) {
+      collect.mockReturnValueOnce(credentials);
+    }
+    rotate.mockResolvedValueOnce({ text: "fixture result", model });
+    const fetchFn = vi.fn<typeof fetch>();
+
+    await expect(transcribeWithContext({ model, profile, fetchFn })).resolves.toEqual({
+      ok: true,
+      value: { text: "fixture result", model },
+    });
+    expect(authMocks.resolve).toHaveBeenCalledWith(
+      expect.objectContaining({ profileId: profile, lockedProfile: Boolean(profile) }),
+    );
+    if (profile) {
+      expect(collect).not.toHaveBeenCalled();
+    } else {
+      expect(collect).toHaveBeenCalledWith({
+        provider: "openai",
+        primaryApiKey: "fixture-selected",
+      });
+    }
+    expect(rotate).toHaveBeenCalledWith(
+      expect.objectContaining({ apiKeys: profile ? ["fixture-selected"] : credentials }),
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 
   it("does not switch billing routes after an authored credential failure", async () => {
