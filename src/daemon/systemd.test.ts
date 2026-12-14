@@ -137,6 +137,19 @@ function mockUninstalledManager() {
     if (args.includes("org.freedesktop.systemd1.Manager") && args.at(-1) === "Environment") {
       return nativeExit(JSON.stringify({ type: "as", data: [] }));
     }
+    if (args.includes("PropagatesStopTo")) {
+      return nativeExit(
+        Array.from({ length: 5 }, () => JSON.stringify({ type: "as", data: [] })).join("\n"),
+      );
+    }
+    if (args.includes("LoadUnit") && args.at(-1) === "clawdbot-gateway.service") {
+      return nativeExit(
+        JSON.stringify({
+          type: "o",
+          data: ["/org/freedesktop/systemd1/unit/clawdbot_2dgateway_2eservice"],
+        }),
+      );
+    }
     const selected =
       args.includes("GetUnit") || args.includes("LoadUnit")
         ? args.at(-1)
@@ -2133,7 +2146,11 @@ describe("uninstallLegacySystemdUnits", () => {
 
       await expect(
         uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
-      ).rejects.toThrow("retry uninstall before deleting Gateway data");
+      ).rejects.toThrow(
+        relationship === "unreadable"
+          ? "Dependency inspection unavailable"
+          : "retry uninstall before deleting Gateway data",
+      );
       await expectFiles({ [unitPath]: definition, [unitPath + ".bak"]: definition });
       expect(
         execFileMock.mock.calls.some(
