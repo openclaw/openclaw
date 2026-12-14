@@ -547,22 +547,31 @@ export function retireChatSubmissionDisplay(
       }
     }
   }
+  let displayRunIds: Set<string> | undefined;
   for (const receipt of options.receipts ?? []) {
+    const submission = submissions?.deliveredInScope(receipt.runId);
+    const pending = submission?.message["__openclaw"];
+    if (!submission?.pending || pending?.kind !== "pending-send" || !pending.state) {
+      continue;
+    }
     if (receipt.state === "consumed") {
-      const submission = submissions?.deliveredInScope(receipt.runId);
-      const pending = submission?.message["__openclaw"];
-      if (submission?.pending && pending?.kind === "pending-send" && pending.state) {
-        const { state: _state, ...metadata } = pending;
-        submission.message = { ...submission.message, __openclaw: metadata };
-      }
+      const { state: _state, ...metadata } = pending;
+      submission.message = { ...submission.message, __openclaw: metadata };
+    } else if (
+      !receipt.cancelled &&
+      !receipt.queued &&
+      !options.inputs?.some((item) => item.runId === receipt.runId)
+    ) {
+      (displayRunIds ??= new Set(acceptedRunIds)).delete(receipt.runId);
     }
   }
-  submissions?.accept(acceptedRunIds, options.awaitTranscriptReceipt);
-  if (acceptedRunIds.size) {
+  const observed = displayRunIds ?? acceptedRunIds;
+  submissions?.accept(observed, options.awaitTranscriptReceipt);
+  if (observed.size) {
     const projection = getChatSessionProjection(owner, scope);
     const retired = retirePendingUserEntries(
       projection,
-      acceptedRunIds,
+      observed,
       options.awaitTranscriptReceipt,
       submissions?.deliveredInScope,
     );

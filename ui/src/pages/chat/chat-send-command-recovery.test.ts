@@ -7,6 +7,7 @@ import {
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
@@ -38,11 +39,22 @@ it.each(["local", "history first", "unknown target", "late steer", "idle"])(
     };
     const host = makeChatHost({
       chatMessage: "/steer correction",
+      sessionKey: "main",
+      hello: {
+        ...sessionMutationGatewayHello(),
+        snapshot: {
+          sessionDefaults: {
+            defaultAgentId: "main",
+            mainKey: "main",
+            mainSessionKey: "agent:main:main",
+          },
+        },
+      },
       chatRunId: mode === "local" || mode === "history first" ? "original" : null,
       sessionsResult:
         mode === "unknown target"
           ? {
-              ...sessionsResult([row("agent:main", { hasActiveRun: true, status: "running" })], 0),
+              ...sessionsResult([row("main", { hasActiveRun: true, status: "running" })], 0),
               path: "",
             }
           : null,
@@ -58,7 +70,12 @@ it.each(["local", "history first", "unknown target", "late steer", "idle"])(
     await handleSendChat(host);
     const cached = host.chatMessages;
     const reopen = () => {
-      const pane = makeChatHost({ client: host.client, chatSubmissions: host.chatSubmissions });
+      const pane = makeChatHost({
+        client: host.client,
+        chatSubmissions: host.chatSubmissions,
+        sessionKey: "agent:main:main",
+        hello: host.hello,
+      });
       reduceChatSessionProjection(pane, { type: "snapshotLoaded", messages: cached });
       return pane;
     };
@@ -77,11 +94,11 @@ it.each(["local", "history first", "unknown target", "late steer", "idle"])(
       reduceChatSessionProjection(host, { type: "messagePersisted", message: original });
       expect(host.chatMessages).toEqual([original, ...reopened.chatMessages]);
     }
+    reconcileChatInputCustody(reopened, undefined, [{ runId, state: "pending" }]);
+    expect(readPendingSendStatus(reopened.chatMessages[0])?.state).toBe("sending");
     if (mode === "late steer") {
       applyChatPendingInputs(reopened, steer);
     }
-    reconcileChatInputCustody(reopened, undefined, [{ runId, state: "pending" }]);
-    expect(readPendingSendStatus(reopened.chatMessages[0])?.state).toBe("sending");
     reconcileChatInputCustody(reopened, undefined, [
       { runId, state: "consumed", consumedByEventId: "saved" },
     ]);
