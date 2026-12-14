@@ -107,6 +107,35 @@ describe("createSideForkBlockDelivery", () => {
     });
   });
 
+  it("keeps separate assistant messages apart when recovering held chunks", async () => {
+    const chunk = (text: string, message: number, start: number) =>
+      setReplyPayloadMetadata(
+        { text },
+        {
+          assistantMessageIndex: message,
+          blockSourceText: text,
+          blockSourceRange: [start, start + text.length] as const,
+        },
+      );
+    const onBlockReply = vi.fn(async (payload: { text?: string }) => {
+      if (payload.text === "Checking.") {
+        setBlockReplyDelivery(Promise.resolve({ outcome: "failed-before-deliver" }));
+      }
+    });
+    const blocks = createSideForkBlockDelivery({
+      question: "q",
+      opts: { onBlockReply },
+      blockReplyChunking,
+    });
+    await blocks.runInput.onBlockReply?.(chunk("Let me look. ", 0, 0));
+    await blocks.runInput.onBlockReply?.(chunk("Checking.", 0, 13));
+    await blocks.runInput.onBlockReply?.(chunk("Found it.", 2, 0));
+    expect(await blocks.settle()).toEqual({
+      deliveredAsBlocks: true,
+      undeliveredText: "Checking.\n\nFound it.",
+    });
+  });
+
   it("does not resend blocks the channel holds in custody", async () => {
     const onBlockReply = vi
       .fn()

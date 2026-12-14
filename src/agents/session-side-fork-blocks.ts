@@ -1,4 +1,7 @@
-import { readReplyPayloadSourceOccurrence } from "../auto-reply/reply-payload.js";
+import {
+  readReplyPayloadSourceOccurrence,
+  type ReplyPayloadSourceOccurrence,
+} from "../auto-reply/reply-payload.js";
 import {
   deliverBlockReply,
   hasBlockReplyDeliveryCustody,
@@ -8,6 +11,8 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { SessionSideForkParams } from "./session-side-fork-runtime.js";
 
 const log = createSubsystemLogger("agents/side-fork");
+
+type HeldBlock = { text: string; source?: ReplyPayloadSourceOccurrence };
 
 /**
  * Streams a side answer to the channel in blocks when the channel asked for block replies. Blocks
@@ -23,7 +28,7 @@ export function createSideForkBlockDelivery(
 ) {
   const sendBlock = params.opts?.onBlockReply;
   let sentBlocks = 0;
-  const unsent: Array<{ text: string; source?: string }> = [];
+  const unsent: HeldBlock[] = [];
   let chain: Promise<void> = Promise.resolve();
   const runInput: {
     onBlockReply?: (payload: { text?: string }) => Promise<void>;
@@ -37,7 +42,7 @@ export function createSideForkBlockDelivery(
             if (!text?.trim()) {
               return chain;
             }
-            const held = { text, source: readReplyPayloadSourceOccurrence(payload)?.sourceText };
+            const held: HeldBlock = { text, source: readReplyPayloadSourceOccurrence(payload) };
             sentBlocks += 1;
             chain = chain.then(async () => {
               if (unsent.length > 0) {
@@ -79,9 +84,28 @@ export function createSideForkBlockDelivery(
   };
 }
 
-function recoverUnsentText(unsent: ReadonlyArray<{ text: string; source?: string }>): string {
-  const sources = unsent.map((block) => block.source);
-  return sources.every((source) => source !== undefined)
-    ? sources.join("").trim()
-    : unsent.map((block) => block.text).join("\n\n");
+function recoverUnsentText(unsent: readonly HeldBlock[]): string {
+  if (!unsent.every((block) => block.source)) {
+    return unsent.map((block) => block.text).join("\n\n");
+  }
+  const messages: string[] = [];
+  let previous: ReplyPayloadSourceOccurrence | undefined;
+  for (const { source } of unsent) {
+    if (!source) {
+      continue;
+    }
+    const continues =
+      previous?.assistantMessageIndex === source.assistantMessageIndex &&
+      previous.sourceRange[1] === source.sourceRange[0];
+    if (continues) {
+      messages[messages.length - 1] += source.sourceText;
+    } else {
+      messages.push(source.sourceText);
+    }
+    previous = source;
+  }
+  return messages
+    .map((message) => message.trim())
+    .filter(Boolean)
+    .join("\n\n");
 }
