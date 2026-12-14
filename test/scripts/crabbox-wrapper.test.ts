@@ -309,7 +309,10 @@ async function main() {
       const release = process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH;
       // Keep the kernel owner waiting while the leaf independently reopens.
       const timer = setInterval(() => { if (fs.existsSync(release + ".read")) clearInterval(timer); }, 10);
-    } else if (escaped) child.once("message", () => process.exit(0));
+    } else if (escaped) child.once("message", () => {
+      if (process.env.OPENCLAW_FAKE_CRABBOX_SIGNAL_EXIT === "1") process.kill(process.pid, "SIGTERM");
+      else process.exit(0);
+    });
     else setInterval(() => {}, 1000);
     return;
   }
@@ -799,7 +802,7 @@ type WrapperCleanupProof =
   | { kind: "preparation"; cleanupFails?: boolean }
   | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
-  | { kind: "escaped"; interrupted?: boolean; late?: boolean }
+  | { kind: "escaped"; interrupted?: boolean; late?: boolean; signalExit?: boolean }
   | { kind: "removal"; target: "script" | "source"; exitCode: 0 | 23 };
 
 type WrapperFixtureIdentity = { pid: number; parentPid: number; cwd: string };
@@ -883,6 +886,7 @@ async function runWrapperCleanupProof(
 ): Promise<void> {
   const interruptedWriter = proof.kind === "escaped" && proof.interrupted === true;
   const lateWriter = proof.kind === "escaped" && proof.late === true;
+  const signalExit = proof.kind === "escaped" && proof.signalExit === true;
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const cooperative = proof.kind === "signal" && proof.cooperative;
   const scriptRemoval = proof.kind === "removal" && proof.target === "script";
@@ -1050,9 +1054,10 @@ if (entry === ${JSON.stringify(implementationPath)}) {
           proof.kind === "preparation" ? preparationPath : "",
         OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH: proof.kind === "escaped" ? releasePath : "",
         OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER: interruptedWriter ? "1" : "",
+        OPENCLAW_FAKE_CRABBOX_SIGNAL_EXIT: signalExit ? "1" : "",
         OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT: cooperative ? ".crabbox/captures/shutdown.txt" : "",
         OPENCLAW_FAKE_CRABBOX_RUN_STATUS: proof.kind === "removal" ? String(proof.exitCode) : "0",
-        ...(proof.kind === "escaped" && !lateWriter
+        ...(proof.kind === "escaped" && !lateWriter && !signalExit
           ? { VITEST: "true", OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS: "100" }
           : {}),
         OPENCLAW_FAKE_CRABBOX_ARTIFACTS: JSON.stringify({
@@ -1392,7 +1397,7 @@ child.once("exit", (code, signal) => {
           );
         }
         const expectedStatus =
-          proof.kind === "escaped"
+          proof.kind === "escaped" && !signalExit
             ? lateWriter
               ? 0
               : 1
@@ -6964,6 +6969,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
     ...(process.platform === "linux"
       ? [
           { kind: "escaped" as const, late: true },
+          { kind: "escaped" as const, signalExit: true },
           { kind: "escaped" as const, interrupted: true },
         ]
       : []),

@@ -56,10 +56,14 @@ export async function prepareStagingWriter(
   }
   const { promise: exited, resolve: reportExit } = Promise.withResolvers<WriterExit>();
   const { promise: ready, resolve: reportReady } = Promise.withResolvers<boolean>();
+  const { promise: interrupted, resolve: interrupt } = Promise.withResolvers<void>();
   child.on("message", (message: "ready" | WriterExit) => {
     if (message === "ready") {
       reportReady(true);
     } else {
+      if (message.signal) {
+        interrupt();
+      }
       reportExit(message);
     }
   });
@@ -75,9 +79,16 @@ export async function prepareStagingWriter(
   if (!(await ready)) {
     return undefined;
   }
+  function cancel(signal: NodeJS.Signals) {
+    interrupt();
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill(signal);
+    }
+  }
   const stderr = child.stdio.at(writerStdio[2]);
   return {
     child,
+    cancel,
     stderr: stderr instanceof Readable ? stderr : null,
     generation,
     exited,
@@ -89,15 +100,22 @@ export async function prepareStagingWriter(
       });
     },
     async finalize(signal: NodeJS.Signals | undefined, onTerminated: () => void) {
-      if (signal && child.exitCode === null && child.signalCode === null) {
-        child.kill(signal);
+      if (signal) {
+        cancel(signal);
       }
-      const timeoutMs = signal ? graceMs * 2 + 1_000 : closureTimeoutMs;
-      const status = await Promise.race([closed, delay(timeoutMs, undefined, { ref: false })]);
+      const deadline = (ms: number) =>
+        delay(ms, `Timed out after ${ms} ms waiting for the staging writer closure receipt`, {
+          ref: false,
+        });
+      const status = await Promise.race([
+        closed,
+        deadline(closureTimeoutMs),
+        interrupted.then(() => deadline(graceMs * 2 + 1_000)),
+      ]);
       if (status !== writerOwnerStatus.closed && status !== writerOwnerStatus.groupFailed) {
         const reason =
-          status === undefined
-            ? `Timed out after ${timeoutMs} ms waiting for the staging writer closure receipt`
+          typeof status === "string"
+            ? status
             : "Staging writer exited without confirming its closure receipt";
         throw Object.assign(new Error(reason), { processTreeState: "indeterminate" });
       }

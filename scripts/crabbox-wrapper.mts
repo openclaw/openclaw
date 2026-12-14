@@ -4041,8 +4041,8 @@ const signalExitCodes = new Map<Signal, number>([
 ]);
 for (const signal of signalExitCodes.keys()) {
   process.on(signal, () => {
-    if (childTreeShutdownStarted && !cancellationSignal && ownedStagingWriter && runningChild) {
-      runningChild.kill(signal);
+    if (childTreeShutdownStarted && !cancellationSignal && runningChild) {
+      ownedStagingWriter?.cancel(signal);
     }
     cancellationSignal ??= signal;
     if (runningChild) {
