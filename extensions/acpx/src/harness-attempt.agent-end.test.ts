@@ -97,7 +97,7 @@ const toolsMock = { open: vi.fn(), close: vi.fn() };
 const loopback = (bearer = "b1") => ({
   url: "http://127.0.0.1:1/mcp",
   headers: { Authorization: `Bearer ${bearer}` },
-  toolNames: ["message"],
+  toolNames: ["message", "sessions_list"],
   close: toolsMock.close,
 });
 
@@ -5800,11 +5800,23 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     rawInput: { ServerName: "openclaw", ToolName: "message", Arguments: read },
   };
   const eager = { kind: "other" as const, title: "openclaw_message", rawInput: read };
+  const listRan = [{ name: "sessions_list", args: {} }];
+  const listEager = { kind: "other" as const, title: "openclaw_sessions_list" };
+  const listEnvelope = {
+    kind: "execute" as const,
+    title: "call_mcp_tool",
+    rawInput: { ServerName: "openclaw", ToolName: "sessions_list" },
+  };
 
   it.each([
     { tool: { kind: "read" as const, title: "File note.txt" }, ran: [] },
     { tool: eager, ran: [{ name: "message", args: read }] },
     { tool: envelope, ran: [{ name: "message", args: read }] },
+    { tool: { ...listEager, rawInput: {} }, ran: listRan },
+    {
+      tool: { ...listEnvelope, rawInput: { ...listEnvelope.rawInput, Arguments: {} } },
+      ran: listRan,
+    },
   ])("still revises after a $tool.kind tool call titled $tool.title", async ({ tool, ran }) => {
     toolThenReply(tool);
     toolsMock.close.mockResolvedValue(hostRan(...ran));
@@ -5836,6 +5848,18 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
       ran: [{ name: "message", args: read }],
     },
     { case: "nothing for an execute envelope", tool: envelope, reports: ["call-1"], ran: [] },
+    {
+      case: "a tool whose envelope arguments are absent",
+      tool: listEnvelope,
+      reports: ["call-1"],
+      ran: listRan,
+    },
+    {
+      case: "a tool whose eager-title arguments are absent",
+      tool: listEager,
+      reports: ["call-1"],
+      ran: listRan,
+    },
   ])("keeps the reply when the host ran $case", async ({ tool, reports, ran }) => {
     toolThenReply(tool, reports, tool.title);
     toolsMock.close.mockResolvedValue(hostRan(...ran));

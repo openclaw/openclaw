@@ -20,6 +20,8 @@ type ToolCall = {
   args: Record<string, unknown>;
   title?: string;
   unwrapped?: boolean;
+  /** A report carried arguments; `args` alone may be the `{}` fallback. */
+  argsReported?: boolean;
   envelope?: boolean;
   awaitingArgs?: boolean;
   started?: boolean;
@@ -61,7 +63,7 @@ export function createAcpToolCallProjection(params: {
             ? {}
             : asOptionalRecord(typeof raw === "string" ? JSON.parse(raw) : raw);
         return name && names.has(name) && args
-          ? { name, args, complete: raw !== undefined }
+          ? { name, args, complete: raw !== undefined, reported: raw !== undefined }
           : undefined;
       } catch {
         return undefined;
@@ -70,7 +72,12 @@ export function createAcpToolCallProjection(params: {
     const eager =
       params.openclawToolTitles?.get(ev.title ?? "") ?? (call?.unwrapped ? call.name : undefined);
     return eager && input?.ServerName === undefined
-      ? { name: eager, args: input ?? {}, complete: Object.keys(input ?? {}).length > 0 }
+      ? {
+          name: eager,
+          args: input ?? {},
+          complete: Object.keys(input ?? {}).length > 0,
+          reported: input !== undefined,
+        }
       : undefined;
   };
   const finish = async (call: ToolCall, result: NonNullable<ToolCall["result"]>) => {
@@ -130,10 +137,12 @@ export function createAcpToolCallProjection(params: {
     });
   };
   return {
-    /** The OpenClaw tool call this was recognized as, if any. */
+    /** The OpenClaw tool call this was recognized as, if its arguments were reported. */
     openclawToolCall(toolCallId: string) {
       const call = calls.get(toolCallId);
-      return call?.unwrapped ? { name: call.name, args: call.args } : undefined;
+      return call?.unwrapped && call.argsReported
+        ? { name: call.name, args: call.args }
+        : undefined;
     },
     async observe(event: ToolCallEvent): Promise<void> {
       if (!event.toolCallId) {
@@ -164,6 +173,7 @@ export function createAcpToolCallProjection(params: {
           call.name = unwrapped.name;
           call.args = unwrapped.args;
           call.awaitingArgs = !unwrapped.complete;
+          call.argsReported ||= unwrapped.reported;
           delete call.title;
           call.unwrapped = true;
         }
