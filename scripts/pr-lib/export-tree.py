@@ -26,17 +26,30 @@ for row in rows:
     if any(part in (b"", b".", b"..") for part in name.split(b"/")):
         raise ValueError("Invalid export path")
     entries.append((mode, oid, name))
+
+files = {name for _, _, name in entries} if paths else set()
 for path in paths:
     encoded = os.fsencode(path)
-    if not any(name == encoded or name.startswith(encoded + b"/") for _, _, name in entries):
+    if encoded not in files and not any(name.startswith(encoded + b"/") for name in files):
         raise ValueError("Missing export component: " + path)
 
-# Git's cache-tree owner batches missing blobs using its own promisor routing.
-# Give it only the selected entries in a disposable index, never the whole revision.
-with tempfile.TemporaryDirectory(prefix=".pr-export-index-", dir=destination) as scratch:
-    env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch).resolve() / "index"))
-    subprocess.run([*git, "update-index", "-z", "--index-info"], input=listing, env=env, check=True)
-    subprocess.run([*git, "write-tree"], env=env, check=True, stdout=subprocess.DEVNULL)
+
+def needs_hydration() -> bool:
+    requested = b"".join(oid + b"\n" for _, oid, _ in entries)
+    probe = subprocess.run(
+        [*git, "--no-lazy-fetch", "cat-file", "--batch-check=%(objectname)", "--buffer"],
+        input=requested,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    return probe.returncode != 0 or probe.stdout != requested
+
+
+if needs_hydration():
+    with tempfile.TemporaryDirectory(prefix=".pr-export-index-", dir=destination) as scratch:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch).resolve() / "index"))
+        subprocess.run([*git, "update-index", "-z", "--index-info"], input=listing, env=env, check=True)
+        subprocess.run([*git, "write-tree"], env=env, check=True, stdout=subprocess.DEVNULL)
 
 # One batch process, exactly one contents request per selected file.
 with subprocess.Popen([*git, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:

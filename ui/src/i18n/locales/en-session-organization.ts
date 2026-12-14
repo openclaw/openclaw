@@ -160,6 +160,7 @@ const enSessionOrganization = {
     openCopy: "Open copy",
     backgroundMoveFailed:
       "The workflow is attached to the copy, but the sidebar couldn’t be updated.",
+    archivedSessionNameInUse: en.sessionsView.archivedSessionNameInUse,
     newGroupMoveSkipped:
       "Group created, but the move was skipped because the list changed. Move from the row menu.",
     stopCloudWorkerConfirm: sharedSessions.stopCloudWorkerConfirm,

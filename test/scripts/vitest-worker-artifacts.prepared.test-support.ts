@@ -116,7 +116,7 @@ export const preservedModuleBuildSources = original.preservedModuleBuildSources.
 );
 `,
     "scripts/lib/vitest-worker-declarations.mts": `
-export const vitestWorkerDeclarationEntries = {
+export const vitestWorkerDeclarationEntries = process.argv.includes("--preset=tooling") ? original.vitestWorkerDeclarationEntries : {
   "infra/runtime-process-entrypoints": original.vitestWorkerDeclarationEntries["infra/runtime-process-entrypoints"],
 };
 `,
