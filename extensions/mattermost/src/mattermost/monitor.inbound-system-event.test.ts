@@ -45,6 +45,7 @@ const mockState = vi.hoisted(() => ({
   fetchMattermostMe: vi.fn(),
   getGlobalHookRunner: vi.fn(),
   ingressQueue: undefined as unknown,
+  waitForIngressIdle: async () => {},
   progressDrafts: [] as Array<{ getSnapshot: () => { lines: readonly unknown[] } }>,
   registerMattermostMonitorSlashCommands: vi.fn(),
   registerPluginHttpRoute: vi.fn(),
@@ -152,6 +153,7 @@ vi.mock("./monitor-ingress.js", async (importOriginal) => {
             stop: async () => {},
             waitForIdle: async () => {},
           };
+      mockState.waitForIngressIdle = monitor.waitForIdle;
       return {
         ...monitor,
         receive: mockState.receiveMattermostEvent.mockImplementation(monitor.receive),
@@ -305,11 +307,13 @@ function installRuntime(
               createFlush: typeof createTestInboundDebounceFlush,
             ) => { completion: Promise<void> };
           }) => ({
+            shouldBuffer: () => false,
             enqueue: async (entry: T) => {
               await params.onFlush([entry], createTestInboundDebounceFlush).completion;
             },
             flushKey: async () => {},
             prepareFlushMatching: () => async () => {},
+            updatePendingMatching: () => false,
             cancelKey: () => false,
             drain: async () => {},
           })),
@@ -697,7 +701,10 @@ describe("mattermost inbound user posts", () => {
   it("retries an edit when the original fails during channel lookup", async () => {
     const lookup = Promise.withResolvers<typeof publicChannel>();
     const failure = new Error("channel temporarily unavailable");
-    mockState.resolveChannelInfo.mockReturnValueOnce(lookup.promise).mockRejectedValueOnce(failure);
+    mockState.resolveChannelInfo
+      .mockResolvedValueOnce(publicChannel)
+      .mockReturnValueOnce(lookup.promise)
+      .mockRejectedValueOnce(failure);
     installRuntime(testConfig, undefined, { inboundDebounceMs: 1000, createInboundDebouncer });
     const provider = await openMonitor();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -715,6 +722,65 @@ describe("mattermost inbound user posts", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([true, false])(
+    "preserves the pending deadline and ordinary batch through an accepted edit (addressed: %s)",
+    async (addressed) => {
+      const config = mattermostConfig({ chatmode: "oncall" });
+      let drain = async () => {};
+      installRuntime(config, undefined, {
+        inboundDebounceMs: 1000,
+        createInboundDebouncer: (params) => {
+          const debouncer = createInboundDebouncer(params);
+          drain = debouncer.drain;
+          return debouncer;
+        },
+      });
+      mockState.dispatchInboundMessage.mockResolvedValue(undefined);
+      const provider = await openMonitor(config);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const first = addressed ? "@openclaw first" : "Sunday";
+        await emitMattermostChannelPost(provider.socket, { id: "first", message: first });
+        await vi.advanceTimersByTimeAsync(200);
+        const edit = mattermostPostEvent({ id: "first", message: "Monday" });
+        await provider.socket.emitMessage({ ...edit, event: "post_edited" });
+        await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
+        expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
+        if (addressed) {
+          await emitMattermostChannelPost(provider.socket, {
+            id: "second",
+            message: "@openclaw second",
+          });
+          await vi.advanceTimersByTimeAsync(1000);
+        } else {
+          await vi.advanceTimersByTimeAsync(800);
+        }
+        await drain();
+        if (addressed) {
+          expect(
+            mockState.dispatchInboundMessage.mock.calls.map(([p]) => p.ctx.MessageSids),
+          ).toEqual([["first", "second"]]);
+        } else {
+          expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
+          await emitMattermostChannelPost(provider.socket, {
+            id: "ask",
+            message: "@openclaw when?",
+          });
+          await vi.advanceTimersByTimeAsync(1000);
+          await drain();
+          expect(
+            mockState.dispatchInboundMessage.mock.calls
+              .at(-1)?.[0]
+              .ctx.InboundHistory?.map((entry: { body: string }) => entry.body),
+          ).toEqual(["Monday"]);
+        }
+      } finally {
+        await provider.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(["missing-text", "direct", "denied", "history-disabled"])(
     "keeps a pending batch intact when an edit is ignored: %s",

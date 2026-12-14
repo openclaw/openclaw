@@ -269,6 +269,67 @@ describe("Microsoft Teams durable ingress", () => {
     ]);
   });
 
+  it.each(["fresh", "stored"] as const)(
+    "orders equivalent conversation forms behind a %s activity",
+    async (source) => {
+      const entered = createDeferred<void>();
+      const release = createDeferred<void>();
+      const otherLane = createDeferred<void>();
+      const finished = createDeferred<void>();
+      const observed: string[] = [];
+      let day = "Tuesday";
+      const ingress = makeIngress(async (incoming, lifecycle) => {
+        if (incoming.id === "correction") {
+          entered.resolve();
+          await release.promise;
+          day = "Wednesday";
+        } else if (incoming.id === "question") {
+          observed.push(day);
+          finished.resolve();
+        } else {
+          otherLane.resolve();
+        }
+        await lifecycle.onAdopted();
+      });
+      const correction = activity({
+        id: "correction",
+        conversationType: "channel",
+        conversationId: "19:room@thread.tacv2;messageid=root",
+      });
+      if (source === "stored") {
+        await queue.enqueue(
+          correction.id!,
+          { version: 1, receivedAt: Date.now(), rawActivity: JSON.stringify(correction) },
+          { laneKey: correction.conversation!.id },
+        );
+      } else {
+        await ingress.accept(correction);
+      }
+      ingress.start();
+      try {
+        await entered.promise;
+        await ingress.accept(
+          activity({
+            id: "question",
+            conversationType: "channel",
+            conversationId: "19:room@thread.tacv2",
+            replyToId: "root",
+          }),
+        );
+        await ingress.accept(activity({ id: "other", conversationId: "another-room" }));
+        await otherLane.promise;
+        release.resolve();
+        await finished.promise;
+        await ingress.stop();
+        expect(observed).toEqual(["Wednesday"]);
+        expect(await queue.listPending({ limit: "all" })).toEqual([]);
+        expect(await queue.listFailed?.()).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+    },
+  );
+
   it("dead-letters malformed persisted JSON without dispatch", async () => {
     await queue.enqueue(
       "activity-malformed",

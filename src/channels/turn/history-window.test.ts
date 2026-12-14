@@ -11,7 +11,10 @@ describe("createChannelHistoryWindow", () => {
       editedAt: "2026-05-15T16:22:55Z",
       editSource: { scope: "group", senderId: "alice" },
     };
-    const history = createChannelHistoryWindow({ historyMap: new Map<string, (typeof entry)[]>() });
+    const history = createChannelHistoryWindow({
+      historyMap: new Map<string, (typeof entry)[]>(),
+      editable: true,
+    });
     const window = { historyKey: "room", limit: 1 };
     history.record({ ...window, entry });
     history.edit({ ...entry.editSource, historyKey: "room", messageId: "m1", body: "changed" });
@@ -29,7 +32,7 @@ describe("createChannelHistoryWindow", () => {
 
   it("records, formats, exposes, and clears a channel history window", async () => {
     const historyMap = new Map<string, HistoryEntry[]>();
-    const history = createChannelHistoryWindow({ historyMap });
+    const history = createChannelHistoryWindow({ historyMap, editable: true });
 
     const source = { scope: "group", senderId: "alice" };
     const edit = { ...source, historyKey: "room-1", messageId: "m1", body: "corrected" };

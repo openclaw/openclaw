@@ -17,6 +17,7 @@ import {
   buildMattermostApiUrl,
   fetchMattermostChannel,
   fetchMattermostUser,
+  isRetryableError,
   MattermostPostSchema,
   sendMattermostTyping,
   updateMattermostPost,
@@ -102,6 +103,7 @@ export function createMattermostMonitorResources(params: {
     label: string,
     ttlMs: number,
     fetchValue: (id: string) => Promise<T>,
+    retryTransientErrors = false,
   ): (id: string) => Promise<T | null> {
     const cache = new Map<string, { value: T; expiresAt: number }>();
     return async (id) => {
@@ -119,6 +121,9 @@ export function createMattermostMonitorResources(params: {
         return value;
       } catch (err) {
         logger.debug?.(`mattermost: ${label} lookup failed: ${String(err)}`);
+        if (retryTransientErrors && err instanceof Error && isRetryableError(err)) {
+          throw err;
+        }
         return null;
       }
     };
@@ -188,8 +193,11 @@ export function createMattermostMonitorResources(params: {
     await sendMattermostTyping(client, { channelId, parentId });
   };
 
-  const resolveChannelInfo = createCachedLookup("channel", CHANNEL_CACHE_TTL_MS, (channelId) =>
-    fetchMattermostChannel(client, channelId),
+  const resolveChannelInfo = createCachedLookup(
+    "channel",
+    CHANNEL_CACHE_TTL_MS,
+    (channelId) => fetchMattermostChannel(client, channelId),
+    true,
   );
   const resolveUserInfo = createCachedLookup("user", USER_CACHE_TTL_MS, (userId) =>
     fetchMattermostUser(client, userId),

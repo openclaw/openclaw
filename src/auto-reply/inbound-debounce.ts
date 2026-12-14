@@ -155,6 +155,11 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
   flushKey: (key: string) => Promise<void>;
   flushMatching?: (key: string, matches: (item: T) => boolean) => Promise<void>;
   prepareFlushMatching?: (key: string, matches: (item: T) => boolean) => () => Promise<void>;
+  updatePendingMatching?: (
+    key: string,
+    matches: (item: T) => boolean,
+    update: (item: T) => void,
+  ) => boolean;
   cancelKey: (key: string) => boolean;
   drain: () => Promise<void>;
 } {
@@ -285,6 +290,26 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     detachBuffer(key, buffer);
     buffer.releaseReady();
     return buffer.task;
+  };
+
+  const updatePendingMatching = (
+    key: string,
+    matches: (item: T) => boolean,
+    update: (item: T) => void,
+  ): boolean => {
+    let found = false;
+    for (const pending of [
+      ...(pendingBuffers.get(key) ?? []),
+      ...(pendingImmediate.get(key) ?? []),
+    ]) {
+      for (const item of pending.items) {
+        if (matches(item)) {
+          update(item);
+          found = true;
+        }
+      }
+    }
+    return found;
   };
 
   const prepareFlushMatching = (key: string, matches: (item: T) => boolean) => {
@@ -466,5 +491,14 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     }
   };
 
-  return { enqueue, shouldBuffer, flushKey, flushMatching, prepareFlushMatching, cancelKey, drain };
+  return {
+    enqueue,
+    shouldBuffer,
+    flushKey,
+    flushMatching,
+    prepareFlushMatching,
+    updatePendingMatching,
+    cancelKey,
+    drain,
+  };
 }

@@ -58,7 +58,8 @@ export function createMattermostPostHandler(
   prepareHistoryEdit?: (
     post: MattermostIngressPost,
     payload: MattermostEventPayload,
-  ) => (() => Promise<void>) | undefined,
+    lifecycle?: MattermostIngressLifecycle,
+  ) => ((apply: () => void) => Promise<boolean>) | undefined,
 ) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
@@ -70,7 +71,7 @@ export function createMattermostPostHandler(
   });
   const { resolveMattermostMedia, resolveUserInfo } = resources;
   const channelHistories = new Map<string, HistoryEntry[]>();
-  const history = createChannelHistoryWindow({ historyMap: channelHistories });
+  const history = createChannelHistoryWindow({ historyMap: channelHistories, editable: true });
   const historyLimit = resolvePromptHistoryLimit(
     account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
     DEFAULT_GROUP_HISTORY_LIMIT,
@@ -83,7 +84,7 @@ export function createMattermostPostHandler(
     payload: MattermostEventPayload,
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
     batch?: MattermostIngressPost[],
-  ) => {
+  ): Promise<{ kind: "deferred" } | void> => {
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
     if (!channelId) {
       monitor.logVerboseMessage("mattermost: drop post (missing channel id)");
@@ -108,7 +109,9 @@ export function createMattermostPostHandler(
     if (isEdit && (!historyLimit || typeof post.message !== "string" || post.delete_at)) {
       return;
     }
-    const flushOriginal = isEdit ? prepareHistoryEdit?.(post, payload) : undefined;
+    const flushOriginal = isEdit
+      ? prepareHistoryEdit?.(post, payload, turnAdoptionLifecycle)
+      : undefined;
     const eventPlan = await buildMattermostEventPlan(monitor, {
       channelId,
       senderId,
@@ -174,15 +177,19 @@ export function createMattermostPostHandler(
       ) {
         return;
       }
-      await flushOriginal?.();
-      history.edit({
-        historyKey: thread.sessionKey,
-        senderId,
-        scope: channelId,
-        messageId: post.id,
-        body: pendingBody,
-        editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
-      });
+      const apply = () =>
+        history.edit({
+          historyKey: thread.sessionKey,
+          senderId,
+          scope: channelId,
+          messageId: post.id,
+          body: pendingBody,
+          editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
+        });
+      if (await flushOriginal?.(apply)) {
+        return { kind: "deferred" } as const;
+      }
+      apply();
       return;
     }
     const commandBody = normalizeMention(rawText, botUsername).trim();

@@ -47,6 +47,10 @@ import {
 import { resolveMSTeamsThreadContext } from "./thread-context.js";
 import { resolveMSTeamsRouteSessionKey } from "./thread-session.js";
 
+type DebounceEntry = MSTeamsDebounceEntry & {
+  historyEdits?: Array<{ apply: () => void; lifecycle?: MSTeamsIngressLifecycle }>;
+};
+
 export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
   const {
     cfg,
@@ -80,7 +84,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     msteamsCfg?.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
   );
   const conversationHistories = new Map<string, HistoryEntry[]>();
-  const channelHistory = createChannelHistoryWindow({ historyMap: conversationHistories });
+  const channelHistory = createChannelHistoryWindow({
+    historyMap: conversationHistories,
+    editable: true,
+  });
   const readFullConfig = createRuntimeConfigReader(accountPolicyCfg);
   const readConfig = deps.readConfig ?? createMSTeamsHandlerConfigReader(deps);
   const resolveDebounceMs = () =>
@@ -88,7 +95,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
 
   const handleTeamsMessageNow = async (
     params: MSTeamsDebounceEntry & { batch?: MSTeamsDebounceEntry[] },
-  ) => {
+  ): Promise<{ kind: "deferred" } | void> => {
     const facts = assembleMSTeamsInboundFacts(params);
     const {
       context,
@@ -161,6 +168,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     if (activity.type === "messageUpdate") {
       const messageId = activity.id;
       if (
+        !historyLimit ||
         !messageId ||
         !conversationId ||
         typeof activity.text !== "string" ||
@@ -176,24 +184,31 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       if (!senderAccess.allowed || (channelGate.allowlistConfigured && !channelGate.allowed)) {
         return;
       }
+      const apply = () =>
+        channelHistory.edit({
+          historyKey: facts.historyKey,
+          scope: editScope(),
+          senderId,
+          messageId,
+          body: historyBody,
+          editedAt: timestamp?.getTime(),
+        });
       const key = buildDebounceKey(params);
       if (key) {
-        if (!inboundDebouncer.flushMatching) {
-          throw new Error("Teams edits require matching inbound flush support");
+        if (!inboundDebouncer.flushMatching || !inboundDebouncer.updatePendingMatching) {
+          throw new Error("Teams edits require matching inbound debounce support");
         }
-        await inboundDebouncer.flushMatching(
-          key,
-          (pending) => pending.context.activity.id === messageId,
-        );
+        const matches = (pending: DebounceEntry) => pending.context.activity.id === messageId;
+        if (
+          inboundDebouncer.updatePendingMatching(key, matches, (pending) => {
+            (pending.historyEdits ??= []).push({ apply, lifecycle: params.turnAdoptionLifecycle });
+          })
+        ) {
+          return { kind: "deferred" } as const;
+        }
+        await inboundDebouncer.flushMatching(key, matches);
       }
-      channelHistory.edit({
-        historyKey: facts.historyKey,
-        scope: editScope(),
-        senderId,
-        messageId,
-        body: historyBody,
-        editedAt: timestamp?.getTime(),
-      });
+      apply();
       return;
     }
 
@@ -665,7 +680,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     return JSON.stringify(["msteams", appId, conversationId, threadId ?? null, senderId]);
   };
 
-  const inboundDebouncer = core.channel.debounce.createInboundDebouncer<MSTeamsDebounceEntry>({
+  const inboundDebouncer = core.channel.debounce.createInboundDebouncer<DebounceEntry>({
     debounceMs: resolveDebounceMs(),
     resolveDebounceMs,
     buildKey: buildDebounceKey,
@@ -683,12 +698,19 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     },
     onFlush: (entries, createFlush) => {
       const last = entries.at(-1);
-      const { lifecycle, settle } = fanInChannelIngressLifecycles(
-        entries.map((entry) => entry.turnAdoptionLifecycle),
+      const { lifecycle, settle, cancel } = fanInChannelIngressLifecycles(
+        entries.flatMap((entry) => [
+          entry.turnAdoptionLifecycle,
+          ...(entry.historyEdits?.map((edit) => edit.lifecycle) ?? []),
+        ]),
       );
       return createFlush({
         lifecycle,
         dispatch: async (admissionLifecycle) => {
+          if (admissionLifecycle.abortSignal.aborted) {
+            await cancel();
+            return;
+          }
           if (!last) {
             return;
           }
@@ -721,6 +743,11 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
                 });
               }
             }
+            for (const entry of entries) {
+              for (const edit of entry.historyEdits ?? []) {
+                edit.apply();
+              }
+            }
             await settle();
           } catch (err) {
             await admissionLifecycle.onAbandoned();
@@ -744,8 +771,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       turnAdoptionLifecycle,
     });
     if (context.activity.type === "messageUpdate") {
-      await handleTeamsMessageNow(entry);
-      return undefined;
+      return await handleTeamsMessageNow(entry);
     }
     await inboundDebouncer.enqueue(entry);
     if (turnAdoptionLifecycle) {

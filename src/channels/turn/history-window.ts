@@ -29,9 +29,7 @@ export type ChannelHistoryWindow<T extends HistoryEntry = HistoryEntry> = {
   clear: (params: { historyKey: string; limit: number }) => void;
 };
 
-export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
-  historyMap: Map<string, T[]>;
-}): ChannelHistoryWindow<T> & {
+type EditableChannelHistoryWindow<T extends HistoryEntry> = ChannelHistoryWindow<T> & {
   recordEditable: (params: {
     historyKey: string;
     limit: number;
@@ -49,7 +47,20 @@ export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry
     body: string;
     editedAt?: number;
   }) => void;
-} {
+};
+
+export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
+  historyMap: Map<string, T[]>;
+  editable: true;
+}): EditableChannelHistoryWindow<T>;
+export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
+  historyMap: Map<string, T[]>;
+  editable?: false;
+}): ChannelHistoryWindow<T>;
+export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {
+  historyMap: Map<string, T[]>;
+  editable?: boolean;
+}): EditableChannelHistoryWindow<T> {
   const { historyMap } = params;
   const sources = new WeakMap<T, EditSource>();
   return {

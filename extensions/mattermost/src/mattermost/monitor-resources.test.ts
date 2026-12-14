@@ -282,6 +282,44 @@ it.each(
   },
 );
 
+it.each([503, 404])(
+  "preserves the outcome of an expired channel lookup returning HTTP %s",
+  async (status) => {
+    const actual = await vi.importActual<typeof import("./client.js")>("./client.js");
+    fetchMattermostChannel.mockImplementation(actual.fetchMattermostChannel);
+    const channel = { id: "chan-1", type: "O" };
+    const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
+    let responseStatus = 200;
+    await withServer(
+      (_req, res) => {
+        res.writeHead(responseStatus, { "content-type": "application/json" });
+        res.end(JSON.stringify(responseStatus === 200 ? channel : { message: "lookup failed" }));
+      },
+      async (baseUrl) => {
+        const resources = createResources({
+          client: createMattermostClient({
+            baseUrl,
+            botToken: "test-token",
+            allowPrivateNetwork: true,
+          }),
+        });
+        await expect(resources.resolveChannelInfo(channel.id)).resolves.toEqual(channel);
+        now.mockReturnValue(310_001);
+        responseStatus = status;
+        if (status === 503) {
+          await expect(resources.resolveChannelInfo(channel.id)).rejects.toThrow(
+            "Mattermost API 503",
+          );
+        } else {
+          await expect(resources.resolveChannelInfo(channel.id)).resolves.toBeNull();
+        }
+        responseStatus = 200;
+        await expect(resources.resolveChannelInfo(channel.id)).resolves.toEqual(channel);
+      },
+    );
+  },
+);
+
 it("bounds the channel cache without refreshing insertion order on reads", async () => {
   fetchMattermostChannel.mockImplementation(async (_client, id: string) => ({ id }));
   const resources = createResources();

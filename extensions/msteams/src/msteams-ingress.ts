@@ -11,6 +11,7 @@ import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeNullableString as nonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { classifyMSTeamsSendError } from "./errors.js";
+import { normalizeMSTeamsConversationId } from "./inbound.js";
 import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
@@ -81,7 +82,7 @@ function inspectMSTeamsIngressActivity(activity: MSTeamsIngressActivity): {
       activity.type === "messageUpdate"
         ? `messageUpdate:${createHash("sha256").update(JSON.stringify(activity)).digest("hex")}`
         : eventId,
-    laneKey,
+    laneKey: normalizeMSTeamsConversationId(laneKey),
   };
 }
 
@@ -181,6 +182,21 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     waitForDeliveryIdleBeforeRepump: false,
     waitForDeliveryIdleOnStop: false,
     drain: {
+      deriveLaneKey: (record) => {
+        try {
+          return inspectMSTeamsIngressActivity(parseClaimedActivity(record.payload, record.id))
+            ?.laneKey;
+        } catch {
+          return record.laneKey;
+        }
+      },
+      reconcileStoredLaneKey: (record, storedLaneKey, derivedLaneKey) => {
+        const activity = parseClaimedActivity(record.payload, record.id);
+        return (
+          storedLaneKey === nonEmptyString(activity.conversation?.id) &&
+          derivedLaneKey === inspectMSTeamsIngressActivity(activity)?.laneKey
+        );
+      },
       orderBy: "received",
       scanLimit: MSTEAMS_INGRESS_SCAN_LIMIT,
       startLimit: MSTEAMS_INGRESS_MAX_CONCURRENT_DELIVERIES,

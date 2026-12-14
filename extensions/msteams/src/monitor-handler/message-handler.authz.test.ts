@@ -1,17 +1,27 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { runPreparedInboundReply } from "openclaw/plugin-sdk/channel-inbound";
+import { createInboundDebouncer } from "openclaw/plugin-sdk/channel-inbound-debounce";
+import {
+  createChannelIngressQueueForTests,
+  observeChannelIngressQueueWrite,
+  closeOpenClawStateDatabaseForTest,
+} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import * as channelOutbound from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveAgentRoute as resolveProductionAgentRoute } from "openclaw/plugin-sdk/routing";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig, OpenClawConfig } from "../../runtime-api.js";
 import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "../accounts.js";
 import type { GraphThreadMessage } from "../graph-thread.js";
 import { createMSTeamsActivityHandler } from "../monitor-handler.js";
+import { createMSTeamsIngress } from "../msteams-ingress.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 
 // oxfmt-ignore
@@ -775,6 +785,200 @@ describe("msteams message authorization and supplemental context", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
+  describe("durable deferred edit composition", () => {
+    const dirs = useAutoCleanupTempDirTracker(afterEach);
+    it.for(["normal", "stop", "failure", "addressed"] as const)(
+      "retains and settles actual claims across %s",
+      async (scenario, { signal }) => {
+        vi.useFakeTimers({
+          toFake: [
+            "setTimeout",
+            "clearTimeout",
+            "setInterval",
+            "clearInterval",
+            "Date",
+            "performance",
+          ],
+        });
+        type Queue = NonNullable<Parameters<typeof createMSTeamsIngress>[0]["queue"]>;
+        const stateDir = dirs.make("msteams-edit-lifecycle-", process.env.RUNNER_TEMP);
+        const queue = createChannelIngressQueueForTests<Parameters<Queue["enqueue"]>[1]>({
+          channelId: "msteams",
+          accountId: "default",
+          stateDir,
+        });
+        const completed = vi.spyOn(queue, "complete");
+        const factory = vi.spyOn(channelOutbound, "createChannelIngressMonitor");
+        const ingresses: ReturnType<typeof createMSTeamsIngress>[] = [];
+        const collectors: Array<{
+          keys: Set<string>;
+          collector: Pick<ReturnType<typeof createInboundDebouncer>, "cancelKey" | "drain">;
+        }> = [];
+        let failRoute = false;
+        const interrupted = createDeferred<never>();
+        const onAbort = () =>
+          interrupted.reject(new Error("Teams lifecycle completion did not settle"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        void interrupted.promise.catch(() => {});
+        const join = <T>(work: Promise<T>) => Promise.race([work, interrupted.promise]);
+        const start = () => {
+          const f = setup(
+            { groupAllowFrom: ["alice-aad"], requireMention: true },
+            {
+              resolveStorePath: () => path.join(stateDir, "sessions.json"),
+              resolveInboundDebounceMs: () => 1000,
+              resolveAgentRoute: ({ peer }) => {
+                if (failRoute) {
+                  failRoute = false;
+                  throw new Error("temporary route lookup");
+                }
+                return {
+                  sessionKey: `agent:main:msteams:${peer.kind}:${peer.id}`,
+                  agentId: "main",
+                  accountId: "default",
+                };
+              },
+              createInboundDebouncer: (params) => {
+                const collector = createInboundDebouncer(params);
+                const keys = new Set<string>();
+                collectors.push({ keys, collector });
+                return {
+                  ...collector,
+                  enqueue: async (entry) => {
+                    const key = params.buildKey(entry);
+                    if (key) {
+                      keys.add(key);
+                    }
+                    await collector.enqueue(entry);
+                  },
+                };
+              },
+            },
+          );
+          const handler = createMSTeamsActivityHandler(f.deps);
+          const ingress = createMSTeamsIngress({
+            accountId: "default",
+            queue,
+            runtime: f.deps.runtime,
+            dispatch: (input, lifecycle) => handler(createTurnContext(input), lifecycle),
+          });
+          const owner = factory.mock.results.at(-1)!.value;
+          ingresses.push(ingress);
+          ingress.start();
+          return { ingress, owner, events: f.enqueueSystemEvent };
+        };
+        const ordinary = (id: string, text: string, mentioned = false) =>
+          activity({
+            id,
+            text,
+            entities: mentioned ? buildChannelActivity().entities : [],
+          }).activity;
+        const note = ordinary("note", "Tuesday", scenario === "addressed");
+        const edit = {
+          ...note,
+          type: "messageUpdate",
+          text: "Wednesday",
+          channelData: { eventType: "editMessage" },
+        };
+        const editId = `messageUpdate:${createHash("sha256").update(JSON.stringify(edit)).digest("hex")}`;
+        const drain = () => join(Promise.all(collectors.map(({ collector }) => collector.drain())));
+        const pending = async () =>
+          (await queue.listPending({ limit: "all" })).map(({ id, attempts }) => [id, attempts]);
+        let active = start();
+        try {
+          await active.ingress.accept(note);
+          await join(active.owner.waitForIdle());
+          await vi.advanceTimersByTimeAsync(200);
+          await active.ingress.accept(edit);
+          await join(active.owner.waitForIdle());
+          expect((await queue.listClaims()).map((row) => row.id)).toEqual(["note"]);
+          expect(await pending()).toEqual([[editId, 0]]);
+          expect(completed).not.toHaveBeenCalled();
+          expect(dispatch).not.toHaveBeenCalled();
+          if (scenario === "stop") {
+            await active.ingress.stop();
+            expect(await pending()).toEqual([[editId, 0]]);
+            expect((await queue.listClaims()).map(({ id }) => id)).toEqual(["note"]);
+            await vi.advanceTimersByTimeAsync(1000);
+            await drain();
+            expect(completed).not.toHaveBeenCalled();
+            expect(active.events).not.toHaveBeenCalled();
+            expect(dispatch).not.toHaveBeenCalled();
+            expect(await pending()).toEqual([
+              ["note", 0],
+              [editId, 0],
+            ]);
+            expect(await queue.listClaims()).toEqual([]);
+            active = start();
+            await join(active.owner.waitForIdle());
+          } else if (scenario === "failure") {
+            failRoute = true;
+            const released = observeChannelIngressQueueWrite(queue, "release", "note");
+            await vi.advanceTimersByTimeAsync(800);
+            expect(await join(released)).toBe(true);
+            await drain();
+            await join(active.owner.waitForIdle());
+            expect(completed).not.toHaveBeenCalled();
+            expect(await pending()).toEqual([
+              ["note", 1],
+              [editId, 0],
+            ]);
+            expect(await queue.listClaims()).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1000);
+            await join(active.owner.waitForIdle());
+          }
+          const done = observeChannelIngressQueueWrite(queue, "complete", editId);
+          await vi.advanceTimersByTimeAsync(
+            scenario === "normal" || scenario === "addressed" ? 799 : 999,
+          );
+          expect(completed).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+          expect(await join(done)).toBe(true);
+          await drain();
+          await join(active.owner.waitForIdle());
+          expect(await queue.listClaims()).toEqual([]);
+          expect(await pending()).toEqual([]);
+          expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
+          expect(
+            completed.mock.calls
+              .map(([claim]) => (typeof claim === "string" ? claim : claim.id))
+              .toSorted(),
+          ).toEqual(["note", editId].toSorted());
+          if (scenario === "addressed") {
+            expect(context().BodyForAgent).toBe("Tuesday");
+          } else {
+            expect(dispatch).not.toHaveBeenCalled();
+            await active.ingress.accept(ordinary("question", "Which day?", true));
+            await join(active.owner.waitForIdle());
+            const questionDone = observeChannelIngressQueueWrite(queue, "complete", "question");
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(await join(questionDone)).toBe(true);
+            await drain();
+            expect(context().InboundHistory).toEqual([
+              expect.objectContaining({ body: "Wednesday" }),
+            ]);
+          }
+          console.log("LIFECYCLE_TEAMS", scenario, "settled; one addressed turn");
+        } finally {
+          for (const ingress of ingresses) {
+            await ingress.stop();
+          }
+          for (const { keys, collector } of collectors) {
+            for (const key of keys) {
+              collector.cancelKey(key);
+            }
+          }
+          await Promise.all(collectors.map(({ collector }) => collector.drain()));
+          factory.mockRestore();
+          await closeOpenClawStateDatabaseAsync();
+          closeOpenClawStateDatabaseForTest();
+          signal.removeEventListener("abort", onAbort);
+          vi.useRealTimers();
+        }
+      },
+    );
+  });
+
   describe("pending history", () => {
     const tempDirs = useAutoCleanupTempDirTracker(afterEach);
     function historyHandler(conversationType = "channel") {
@@ -849,6 +1053,7 @@ describe("msteams message authorization and supplemental context", () => {
           }),
         );
         await handle(activity(edit));
+        await clock.flush(debounceMs);
         expect(enqueueSystemEvent).toHaveBeenCalledTimes(debounceMs > 0 ? 1 : 0);
         expect(dispatch).not.toHaveBeenCalled();
         await handle(activity({ conversation, entities, id: "question", text: "When?" }));
@@ -876,7 +1081,28 @@ describe("msteams message authorization and supplemental context", () => {
       },
     );
 
-    it.each(["missing-text", "personal", "denied"])(
+    it("keeps addressed messages in one ordinary batch through an accepted edit", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const clock = createDebounceControl();
+      const { handle } = setup(
+        { groupAllowFrom: ["alice-aad"] },
+        {
+          createInboundDebouncer: clock.createDebouncer,
+          resolveInboundDebounceMs: () => 1000,
+        },
+      );
+      const entities = buildChannelActivity().entities;
+      await handle({ id: "first", text: "first", entities });
+      await vi.advanceTimersByTimeAsync(200);
+      await handle({ id: "first", type: "messageUpdate", text: "/reset", entities });
+      expect(dispatch).not.toHaveBeenCalled();
+      await handle({ id: "second", text: "second", entities });
+      await clock.flush(1000);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(context().BodyForAgent).toBe("first\nsecond");
+    });
+
+    it.each(["missing-text", "personal", "denied", "history-disabled"])(
       "keeps buffered messages together when an edit is ignored: %s",
       async (reason) => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -884,6 +1110,7 @@ describe("msteams message authorization and supplemental context", () => {
         const cfg: OpenClawConfig = {
           channels: {
             msteams: {
+              historyLimit: reason === "history-disabled" ? 0 : undefined,
               groupAllowFrom: ["alice-aad"],
               allowFrom: ["alice-aad"],
               dmPolicy: "allowlist",

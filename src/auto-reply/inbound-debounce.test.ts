@@ -118,6 +118,30 @@ describe("createInboundDebouncer", () => {
     await tick(50, calls, [["note"], ["first", "second"]]);
   });
 
+  it("updates pending work without moving its deadline or changing dispatched work", async () => {
+    const work = blockedWork("first");
+    const debouncer = batchDebouncer<Message>(
+      { debounceMs: 50, buildKey: (item) => item.key },
+      async (items) => work.run(items.map((item) => item.id).join(",")),
+    );
+    await debouncer.enqueue({ key: "room", id: "first" });
+    await vi.advanceTimersByTimeAsync(20);
+    assert.isDefined(debouncer.updatePendingMatching);
+    const update = vi.fn();
+    expect(debouncer.updatePendingMatching("other", () => true, update)).toBe(false);
+    expect(debouncer.updatePendingMatching("room", () => true, update)).toBe(true);
+    await vi.advanceTimersByTimeAsync(30);
+    await work.entered.promise;
+    try {
+      expect(work.started).toEqual(["first"]);
+      expect(debouncer.updatePendingMatching("room", () => true, update)).toBe(false);
+      expect(update).toHaveBeenCalledExactlyOnceWith({ key: "room", id: "first" });
+    } finally {
+      work.release.resolve();
+      await debouncer.drain();
+    }
+  });
+
   it("keeps the public admission void even on a handled failure", async () => {
     const admissions: Promise<void>[] = [];
     const debouncer = keyedDebouncer({

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   createInboundDebouncer,
   resolveInboundDebounceMs,
@@ -15,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi, type Mock } from "vitest";
+import { mattermostPostEvent } from "./monitor-websocket.test-support.js";
 import type { OpenClawConfig } from "./runtime-api.js";
 
 type Post = {
@@ -53,14 +55,24 @@ export function registerMattermostIngressDebounceTests(harness: {
     dispatchInboundMessage: Mock;
     sendMessageMattermost: Mock;
     resolveChannelInfo: Mock;
+    receiveMattermostEvent: (raw: string) => Promise<void>;
+    waitForIngressIdle: () => Promise<void>;
   };
   startTransport: (config: OpenClawConfig, abort: AbortController, ready: () => void) => Transport;
 }) {
   const { testConfig, mockState } = harness;
   const dirs = useAutoCleanupTempDirTracker(afterEach);
   const contexts = () => mockState.dispatchInboundMessage.mock.calls.map(([p]) => p.ctx);
-  function fixture(signal: AbortSignal, debounceMs = 1_000, liveConfig = false) {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  function fixture(signal: AbortSignal, debounceMs = 1_000, liveConfig = false, fullClock = false) {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        ...(fullClock ? ["Date" as const, "performance" as const] : []),
+      ],
+    });
     const queue = createChannelIngressQueueForTests<{
       version: 1;
       receivedAt: number;
@@ -68,7 +80,7 @@ export function registerMattermostIngressDebounceTests(harness: {
     }>({
       channelId: "mattermost",
       accountId: "default",
-      stateDir: dirs.make("openclaw-mm-batch-"),
+      stateDir: dirs.make("openclaw-mm-batch-", process.env.RUNNER_TEMP),
     });
     mockState.ingressQueue = queue;
     const config: OpenClawConfig = {
@@ -194,9 +206,134 @@ export function registerMattermostIngressDebounceTests(harness: {
         pending.map((id) => expect.objectContaining({ id, attempts: 0 })),
       );
     };
-    const f = { config, queue, start, post, arrived, join, bodies, drain, flush, expectQueue };
+    const edit = async (value: Post) => {
+      const rawEvent = JSON.stringify({ ...mattermostPostEvent(value), event: "post_edited" });
+      const id = `post_edited:${createHash("sha256").update(rawEvent).digest("hex")}`;
+      await mockState.receiveMattermostEvent(rawEvent);
+      await join(mockState.waitForIngressIdle());
+      return id;
+    };
+    const f = {
+      config,
+      queue,
+      start,
+      post,
+      edit,
+      arrived,
+      join,
+      bodies,
+      drain,
+      flush,
+      expectQueue,
+    };
     return Object.assign(f, { [Symbol.asyncDispose]: close });
   }
+
+  it.for(["normal", "stop", "failure"] as const)(
+    "durable deferred edit retains quiet history across %s",
+    async (scenario, { signal }) => {
+      await using f = fixture(signal, 1000, false, true);
+      Object.assign(f.config.channels!.mattermost!, { chatmode: "oncall", requireMention: true });
+      const completed = vi.spyOn(f.queue, "complete");
+      let provider = await f.start();
+      await f.post(provider, { id: "note", message: "Sunday" });
+      await vi.advanceTimersByTimeAsync(200);
+      const editId = await f.edit({ id: "note", message: "Monday" });
+      expect((await f.queue.listClaims()).map((row) => row.id).toSorted()).toEqual(
+        ["note", editId].toSorted(),
+      );
+      expect(await f.queue.listPending({ limit: "all" })).toEqual([]);
+      expect(completed).not.toHaveBeenCalled();
+      expect(f.bodies()).toEqual([]);
+      if (scenario === "stop") {
+        await provider.stop();
+        await f.expectQueue(["note", editId]);
+        expect(completed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(f.bodies()).toEqual([]);
+        provider = await f.start();
+        await f.arrived(2);
+        await f.join(mockState.waitForIngressIdle());
+      } else if (scenario === "failure") {
+        mockState.resolveChannelInfo.mockRejectedValueOnce(new Error("temporary channel lookup"));
+        const released = observeChannelIngressQueueWrite(f.queue, "release", editId);
+        await vi.advanceTimersByTimeAsync(800);
+        expect(await f.join(released)).toBe(true);
+        await f.drain();
+        expect(completed).not.toHaveBeenCalled();
+        expect(
+          (await f.queue.listPending({ limit: "all" })).map((row) => [row.id, row.attempts]),
+        ).toEqual([
+          ["note", 1],
+          [editId, 1],
+        ]);
+        expect(await f.queue.listClaims()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1000);
+        await f.arrived(2);
+        await f.join(mockState.waitForIngressIdle());
+      }
+      const done = observeChannelIngressQueueWrite(f.queue, "complete", editId);
+      await vi.advanceTimersByTimeAsync(scenario === "normal" ? 799 : 999);
+      expect(completed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await f.join(done)).toBe(true);
+      await f.drain();
+      expect(
+        completed.mock.calls
+          .map(([claim]) => (typeof claim === "string" ? claim : claim.id))
+          .toSorted(),
+      ).toEqual(["note", editId].toSorted());
+      await f.expectQueue();
+      expect(f.bodies()).toEqual([]);
+      await f.post(provider, { id: "question", message: "@openclaw Which day?" });
+      await f.flush("question");
+      expect(f.bodies()).toEqual(["Which day?"]);
+      expect(contexts()[0].InboundHistory).toEqual([expect.objectContaining({ body: "Monday" })]);
+      console.log("LIFECYCLE_MM", scenario, "quiet correction settled; one addressed turn");
+    },
+  );
+
+  it("durable deferred edit preserves one addressed Mattermost batch", async ({ signal }) => {
+    await using f = fixture(signal);
+    const provider = await f.start();
+    await f.post(provider, { id: "first", message: "first" });
+    const editId = await f.edit({ id: "first", message: "/reset" });
+    await f.post(provider, { id: "second", message: "second" });
+    expect((await f.queue.listClaims()).map((row) => row.id).toSorted()).toEqual(
+      ["first", editId, "second"].toSorted(),
+    );
+    expect(f.bodies()).toEqual([]);
+    await f.flush("second");
+    expect(f.bodies()).toEqual(["first\nsecond"]);
+    await f.expectQueue();
+  });
+
+  it.for([
+    { kind: "channel", mode: "all", override: undefined, merged: false },
+    { kind: "channel", mode: "off", override: "all", merged: false },
+    { kind: "channel", mode: "all", override: "off", merged: true },
+    { kind: "direct", mode: "all", override: "off", merged: true },
+  ] as const)(
+    "batches only one resolved session: $kind/$mode/$override",
+    async (test, { signal }) => {
+      await using f = fixture(signal);
+      Object.assign(f.config.channels!.mattermost!, {
+        replyToMode: test.mode,
+        replyToModeByChatType: { [test.kind]: test.override },
+      });
+      mockState.resolveChannelInfo.mockResolvedValue({
+        id: "chan-1",
+        type: test.kind === "direct" ? "D" : "O",
+      });
+      const provider = await f.start();
+      await f.post(provider, { id: "first-root", message: "first" });
+      await f.post(provider, { id: "second-root", message: "second" });
+      await f.flush("second-root");
+      expect(f.bodies()).toEqual(test.merged ? ["first\nsecond"] : ["first", "second"]);
+      expect(new Set(contexts().map((ctx) => ctx.SessionKey)).size).toBe(test.merged ? 1 : 2);
+      await f.expectQueue();
+    },
+  );
 
   it("changes Mattermost delay at collector admission without replacing the socket", async ({
     signal,
