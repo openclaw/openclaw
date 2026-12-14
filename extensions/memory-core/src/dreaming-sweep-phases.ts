@@ -198,9 +198,10 @@ export function createDreamingSourceFiles({
     ) {
       const detail = [error, ...errors.values()].join("\n");
       if (errors.size) {
-        await writeSeparateDreamingReport({ workspaceDir, phase, ...options }, detail).catch(
-          (failure: unknown) => logger.warn(formatErrorMessage(failure)),
-        );
+        await writeSeparateDreamingReport(
+          { workspaceDir, phase, ...options, failure: true },
+          detail,
+        ).catch((failure: unknown) => logger.warn(formatErrorMessage(failure)));
       }
       return detail;
     },

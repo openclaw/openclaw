@@ -22,7 +22,6 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readMemoryCoreDreamingRuns } from "../dreaming-status-api.js";
-import { MANAGED_DREAMING_DECLARATION_KEY } from "./dreaming-cron-contract.js";
 import { appendNarrativeEntry } from "./dreaming-dreams-file.js";
 import type { DreamingCompletion } from "./dreaming-narrative.js";
 import { registerShortTermPromotionDreaming } from "./dreaming.js";
@@ -52,7 +51,6 @@ type BeforeReply = (
     agentId: string;
     workspaceDir: string;
     sessionKey: string;
-    jobId?: string;
   },
 ) => Promise<unknown>;
 
@@ -216,11 +214,11 @@ async function createSweep(
     throw new Error("dreaming trigger hook was not registered");
   }
   const beforeReply = registration[1] as BeforeReply;
-  const run = async (trigger: "heartbeat" | "cron" = "heartbeat", jobId?: string) => {
+  const run = async (trigger: "heartbeat" | "cron" = "heartbeat") => {
     const sessionKey = "agent:main:main";
     return await beforeReply(
       { cleanedBody: MEMORY_DREAMING_SYSTEM_EVENT_TEXT },
-      { trigger, agentId: "main", workspaceDir, sessionKey, jobId },
+      { trigger, agentId: "main", workspaceDir, sessionKey },
     );
   };
   const readDreams = () =>
@@ -480,46 +478,34 @@ describe("dreaming sweep diary publication", () => {
   it.each(["light", "rem"])("publishes repair guidance when %s ingestion fails", async (phase) => {
     const sweep = await createSweep({ remLookbackDays: 20 });
     const dir = path.join(sweep.workspaceDir, "memory");
+    expectHandled(await sweep.run("cron"));
+    const before = await sweep.readReport(phase);
     const bad = path.join(dir, "2026-04-04.md");
     const broken = path.join(dir, phase === "light" ? "2026-04-03.md" : "2026-03-19.md");
     await fs.writeFile(bad, Buffer.of(0x93));
     await fs.writeFile(broken, "Freshly ingested note");
+    const healthy = "Move new backup keys to the secure archive.";
+    await fs.writeFile(path.join(dir, `${DAY}-retry.md`), `- ${healthy}\n`);
     const read = memoryWorkspaceFiles.readWorkspaceText;
     vi.spyOn(memoryWorkspaceFiles, "readWorkspaceText").mockImplementation((workspace, file) =>
       file === broken
         ? Promise.reject(Object.assign(new Error("Daily read failed"), { code: "EIO" }))
         : read(workspace, file),
     );
-    const cron = {
-      isEnabled: async () => false,
-      list: async () => [
-        { id: "job", declarationKey: MANAGED_DREAMING_DECLARATION_KEY, sessionTarget: "isolated" },
-      ],
-      add: vi.fn(),
-      update: vi.fn(),
-      remove: vi.fn(),
-      removeStaleJobFamily: vi.fn(),
-    };
-    await sweep.service.start({ ...sweep.serviceContext, getCron: () => cron });
-    try {
-      const outcome = await sweep.run("cron", "job");
-      expect(outcome).toMatchObject({ handled: true, reply: { isError: true } });
-      expect(JSON.stringify(outcome)).not.toContain(sweep.workspaceDir);
-      const report = await sweep.readReport(phase);
-      expect(report).toContain(path.basename(bad));
-      expect(report).toContain("convert a copy to UTF-8");
-      const [last] = await readMemoryCoreDreamingRuns({
-        workspaceDir: sweep.workspaceDir,
-        dreamingEnabled: true,
-        cronEnabled: false,
-        readCronJobs: async () => [],
-      });
-      expect(last).toContain(`(${phase}, failed)`);
-      if (phase === "rem") {
-        expect(await sweep.readReport("light")).toContain(FRAGMENT);
-      }
-    } finally {
-      await sweep.service.stop?.(sweep.serviceContext);
+    expectHandled(await sweep.run("cron"), "degraded");
+    expect(await sweep.readReport(phase)).toBe(before);
+    const report = await fs.readFile(path.join(dir, "dreaming", phase, `${DAY}-repair.md`), "utf8");
+    expect(report).toContain(path.basename(bad));
+    expect(report).toContain("convert a copy to UTF-8");
+    const [last] = await readMemoryCoreDreamingRuns({
+      workspaceDir: sweep.workspaceDir,
+      dreamingEnabled: true,
+      cronEnabled: false,
+      readCronJobs: async () => [],
+    });
+    expect(last).toContain(`(${phase}, failed)`);
+    if (phase === "rem") {
+      expect(await sweep.readReport("light")).toContain(healthy);
     }
   });
 

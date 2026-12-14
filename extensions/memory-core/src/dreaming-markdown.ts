@@ -32,9 +32,16 @@ function resolveSeparateReportPath(
   phase: MemoryDreamingPhaseName,
   epochMs: number,
   timezone?: string,
+  failure?: boolean,
 ): string {
   const isoDay = formatMemoryDreamingDay(epochMs, timezone);
-  return path.join(workspaceDir, "memory", "dreaming", phase, `${isoDay}.md`);
+  return path.join(
+    workspaceDir,
+    "memory",
+    "dreaming",
+    phase,
+    `${isoDay}${failure ? "-repair" : ""}.md`,
+  );
 }
 
 function shouldWriteInline(storage: MemoryDreamingStorageConfig): boolean {
@@ -86,6 +93,7 @@ export async function writeSeparateDreamingReport(
   params: Pick<DreamingReportParams, "workspaceDir" | "workspaceFileMode" | "timezone"> & {
     phase: MemoryDreamingPhaseName;
     nowMs: number;
+    failure?: boolean;
   },
   body: string,
 ) {
@@ -94,6 +102,7 @@ export async function writeSeparateDreamingReport(
     params.phase,
     params.nowMs,
     params.timezone,
+    params.failure,
   );
   await replaceDreamingMarkdownFile(
     file,

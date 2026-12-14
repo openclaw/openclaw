@@ -46,10 +46,10 @@ notes still reach the reports and long-term memory. Check the affected workspace
 convert a copy to UTF-8 and put the corrected note in its place. Dreaming retries
 it on the next sweep.
 
-A malformed inline destination or a later ingestion failure sends repair guidance
-to a separate phase report. If that write fails, check the workspace warnings.
-Only the managed Dreaming job receives an error summary. Heartbeats and
-conversation-bound automations stay silent.
+A malformed inline destination sends the phase report to a separate file. If a
+later read failure interrupts the phase, Dreaming writes a separate repair report
+without replacing an earlier successful report. If that write fails, check the
+workspace warnings. Scheduler replies stay unchanged.
 
 The built-in SQLite store reads only the selected workspace's state for lookups
 and cleanup. Corrupt JSON in another workspace does not block these operations;
