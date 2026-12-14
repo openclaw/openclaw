@@ -41,7 +41,7 @@ struct ChatProTab: View {
     @State private var showsPeople = false
     @State private var showsShare = false
     @State private var sideChat: ChatSideChatVisit?
-    @State private var lastSideChat: ChatSideChatVisit?
+    @State private var sideChatVisits: [OpenClawChatSessionTarget: ChatSideChatVisit] = [:]
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
     private var sideChatGeneration: UInt64? {
@@ -53,16 +53,17 @@ struct ChatProTab: View {
               let model = self.viewModel else { return nil }
         return {
             guard supported.generation == self.sideChatGeneration, self.viewModel === model else { return }
-            if let visit = self.lastSideChat, visit.client.target == model.currentSessionTarget,
-               visit.client.route == supported.route, visit.transcript.pending != nil
-            {
-                self.sideChat = visit
+            self.sideChatVisits = self.sideChatVisits.filter { _, visit in
+                visit.client.route == supported.route && visit.transcript.pending != nil
+            }
+            if let pending = self.sideChatVisits[model.currentSessionTarget] {
+                self.sideChat = pending
                 return
             }
             let client = ChatSideChatClient(
                 gateway: self.appModel.operatorSession, route: supported.route, target: model.currentSessionTarget)
             let visit = ChatSideChatVisit(client: client, transcript: ChatSideChatTranscript())
-            self.lastSideChat = visit
+            self.sideChatVisits[client.target] = visit
             self.sideChat = visit
         }
     }
@@ -254,7 +255,7 @@ struct ChatProTab: View {
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil
-                self.lastSideChat = nil
+                self.sideChatVisits.removeAll()
             }
             .task(id: self.sideChatGeneration) {
                 self.sideChatRoute = nil
@@ -276,7 +277,6 @@ struct ChatProTab: View {
                 self.showsPeople = false
                 self.showsShare = false
                 self.sideChat = nil
-                self.lastSideChat = nil
             }
     }
 
