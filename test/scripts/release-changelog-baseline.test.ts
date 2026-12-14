@@ -3,7 +3,8 @@ import { expect, it, vi } from "vitest";
 import { loadChangelogShippedBaseline } from "../../scripts/lib/release-changelog-baseline.mts";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn() }));
-vi.mock("../../scripts/lib/release-changelog.mjs", () => ({
+vi.mock("../../scripts/lib/release-changelog.mjs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../scripts/lib/release-changelog.mjs")>()),
   loadChangelogCollection: () => `## 2026.12.10
 
 ### Complete contribution record
