@@ -23,7 +23,7 @@ import {
   capturePackageReleaseSlot,
   type PackageReleaseSlotCapture,
 } from "../infra/package-release-slot.js";
-import { isPathInside } from "../infra/path-guards.js";
+import { isPathInside, normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
 import type { UpdateFailureFact } from "../infra/update-failure-facts.js";
 import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -154,7 +154,6 @@ export async function verifyServingRelease(release: ServingRelease): Promise<voi
 }
 
 export type LiveSiblingManagedGatewayConflict = {
-  description: string;
   message: string;
   nextAction: string;
   failureFacts: readonly UpdateFailureFact[];
@@ -162,9 +161,12 @@ export type LiveSiblingManagedGatewayConflict = {
 
 function normalizeComparisonPath(value: string): string {
   if (process.platform === "win32") {
-    const resolved = /^[a-zA-Z]:[/\\]/.test(value)
-      ? path.win32.resolve(value)
-      : path.resolve(value);
+    const unwrapped = value.startsWith("\\\\?\\")
+      ? normalizeWindowsPathPreservingCase(value)
+      : value;
+    const resolved = /^[a-zA-Z]:[/\\]|^\\\\/.test(unwrapped)
+      ? path.win32.resolve(unwrapped)
+      : path.resolve(unwrapped);
     return resolved.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
   }
   return path.resolve(value);
@@ -177,10 +179,6 @@ function pathMatchesRoot(root: string, candidate: string): boolean {
     return target === base || target.startsWith(`${base}/`);
   }
   return isPathInside(path.resolve(root), path.resolve(candidate));
-}
-
-function sameComparisonPath(left: string, right: string): boolean {
-  return normalizeComparisonPath(left) === normalizeComparisonPath(right);
 }
 
 function isSelectedManagedGatewayBinding(
@@ -228,11 +226,12 @@ async function managedGatewayOverlapsSlot(params: {
     Boolean(entry),
   );
   for (const entry of candidates) {
+    const normalizedEntry = normalizeComparisonPath(entry);
     if (
       pathMatchesRoot(params.slot, entry) ||
       (params.resolvedRoot && pathMatchesRoot(params.resolvedRoot, entry)) ||
-      sameComparisonPath(params.launcher, entry) ||
-      (params.launcherReal && sameComparisonPath(params.launcherReal, entry))
+      normalizedEntry === normalizeComparisonPath(params.launcher) ||
+      (params.launcherReal && normalizedEntry === normalizeComparisonPath(params.launcherReal))
     ) {
       return true;
     }
@@ -288,7 +287,6 @@ export async function findLiveSiblingManagedGatewayForSlot(params: {
     const message = `${description} still uses this installation.`;
     const nextAction = "Stop that Gateway, retry the update, then start it again.";
     return {
-      description,
       message,
       nextAction,
       failureFacts: [message, nextAction].map((detail) => ({

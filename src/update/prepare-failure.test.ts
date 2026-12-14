@@ -40,6 +40,7 @@ import { checkUpdateInstallationSlot } from "./installation-identity.js";
 import * as preparePackageModule from "./prepare-package.js";
 import { bin, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
+import { findLiveSiblingManagedGatewayForSlot } from "./serving-release.js";
 import { createTrialPending, readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
 import * as targets from "./target.js";
@@ -958,4 +959,69 @@ it("refuses before arming the trial and cleans up staged release if a Windows si
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
   }
+});
+
+it("matches Windows extended-length slot paths and ignores lookalike sibling prefixes", async () => {
+  const prefix = "C:\\Users\\Dev\\.openclaw\\git-install";
+  const slot = `${prefix}\\openclaw`;
+  const resolvedRoot = `${prefix}\\releases\\serving\\openclaw`;
+  const siblingBinding = {
+    scope: "system" as const,
+    env: {
+      USERPROFILE: "C:\\Users\\Dev",
+      OPENCLAW_PROFILE: "sibling",
+      OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway (sibling)",
+    },
+  };
+  vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([
+    siblingBinding,
+  ]);
+  const readSpy = vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState");
+  await withMockedPlatform("win32", async () => {
+    readSpy.mockResolvedValueOnce({
+      env: siblingBinding.env,
+      loaded: true,
+      running: true,
+      command: {
+        programArguments: [
+          "C:\\Program Files\\nodejs\\node.exe",
+          `${slot}\\dist\\index.js`,
+          "gateway",
+        ],
+        environment: siblingBinding.env,
+      },
+      runtime: { status: "running" },
+    });
+    const extendedConflict = await findLiveSiblingManagedGatewayForSlot({
+      slot: `\\\\?\\${slot}`,
+      resolvedRoot: `\\\\?\\${resolvedRoot}`,
+      prefix,
+      env: { USERPROFILE: "C:\\Users\\Dev" },
+    });
+    expect(extendedConflict?.message).toBe(
+      'Scheduled Task "OpenClaw Gateway (sibling)" still uses this installation.',
+    );
+
+    readSpy.mockResolvedValueOnce({
+      env: siblingBinding.env,
+      loaded: true,
+      running: true,
+      command: {
+        programArguments: [
+          "C:\\Program Files\\nodejs\\node.exe",
+          `${prefix}\\openclaw-extra\\dist\\index.js`,
+          "gateway",
+        ],
+        environment: siblingBinding.env,
+      },
+      runtime: { status: "running" },
+    });
+    const lookalikeConflict = await findLiveSiblingManagedGatewayForSlot({
+      slot,
+      resolvedRoot,
+      prefix,
+      env: { USERPROFILE: "C:\\Users\\Dev" },
+    });
+    expect(lookalikeConflict).toBeUndefined();
+  });
 });
