@@ -51,6 +51,7 @@ export function createToolTerminalObserver(
   runId: string,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
+  let pendingUnknownToolError: ToolErrorSummary | undefined;
   let failedDispatchTarget: string | undefined;
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
@@ -153,16 +154,23 @@ export function createToolTerminalObserver(
       };
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
-      } else if (!(failure.unknownTool && lastToolError && !lastToolError.unknownTool)) {
+      } else if (failure.unknownTool) {
+        pendingUnknownToolError = failure;
+      } else {
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
       }
-    } else if (
-      !preservesFailure &&
-      lastToolError &&
-      (lastToolError.unknownTool
-        ? executionStarted && !isToolSearchDiscoveryName(observation.toolName)
-        : isToolCallDispatcherName(lastToolError.toolName)
+    } else if (!preservesFailure) {
+      if (
+        pendingUnknownToolError &&
+        executionStarted &&
+        !isToolSearchDiscoveryName(observation.toolName)
+      ) {
+        pendingUnknownToolError = undefined;
+      }
+      if (
+        lastToolError &&
+        (isToolCallDispatcherName(lastToolError.toolName)
           ? isDispatch &&
             (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
           : lastToolError.executionStarted &&
@@ -171,11 +179,13 @@ export function createToolTerminalObserver(
             ? executionStarted
             : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
               normalizeLowercaseStringOrEmpty(observation.toolName))
-    ) {
-      lastToolError = undefined;
+      ) {
+        lastToolError = undefined;
+      }
     }
 
-    const unresolved = unresolvedPublications.values().next().value ?? lastToolError;
+    const unresolved =
+      unresolvedPublications.values().next().value ?? lastToolError ?? pendingUnknownToolError;
     return {
       ...(unresolved ? { lastToolError: unresolved } : {}),
       executionStarted,

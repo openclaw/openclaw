@@ -337,6 +337,9 @@ describe("tool terminal outcome observer", () => {
   const emptySearchCall = makeToolCall("call-search", "tool_search", {
     query: "nonexistent123xyz",
   });
+  const missingDescribeCall = makeToolCall("call-describe-missing", "tool_describe", {
+    id: "openclaw",
+  });
   const describeCatalogCall = makeToolCall("call-describe", "tool_describe", {
     id: "sessions_spawn",
   });
@@ -405,6 +408,13 @@ describe("tool terminal outcome observer", () => {
       expectedExecCalls: 1,
       expectedSpawnCalls: 1,
       warnings: ["⚠️ Sub-agent failed"],
+    },
+    {
+      name: "keeps a missing dispatch target failure after a failed then successful tool_describe",
+      steps: [missingDescribeCall, missingDispatchCall, describeCatalogCall],
+      expectedExecCalls: 0,
+      expectedSpawnCalls: 0,
+      warnings: ["⚠️ OpenClaw failed"],
     },
   ])(
     "scheduled NO_REPLY run $name",
