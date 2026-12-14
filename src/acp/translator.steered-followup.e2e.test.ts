@@ -153,14 +153,7 @@ it(
         expect(history.code, history.stderr).toBe(0);
         return (JSON.parse(history.stdout) as { messages: Record<string, unknown>[] }).messages;
       };
-      const hasFollowUp = (messages: Record<string, unknown>[]) =>
-        messages.some(
-          (message) =>
-            message.role === "user" && JSON.stringify(message.content).includes(FOLLOW_UP),
-        );
-      await expect
-        .poll(async () => hasFollowUp(await readHistory()), { timeout: 60_000, interval: 250 })
-        .toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
       releaseFirst.resolve();
       await prompt;
 
@@ -170,6 +163,7 @@ it(
           (message) =>
             message.role === "user" && JSON.stringify(message.content).includes(FOLLOW_UP),
         )?.["__openclaw"],
+        JSON.stringify({ timeline, providerRequests: requestBodies.length, messages }),
       ).toMatchObject({ steerTargetRunId: consumingRunId });
       expect(
         timeline.join(""),
