@@ -144,9 +144,7 @@ export class PaletteIdentityPreferences {
       }
       this.palettePreference = next;
       this.publish("changed");
-    } catch {
-      return;
-    }
+    } catch {}
   }
 
   private async load(revision: number) {
