@@ -151,13 +151,15 @@ async function normalizeClawHubInstructions(
 
 async function canonicalizeInstructions(stageDir: string, entries: Dirent[]) {
   const canonical = path.join(stageDir, "SKILL.md");
-  const singular = entries.find((entry) => entry.name.toLowerCase() === "skill.md");
-  if (singular?.isDirectory()) {
+  const matches = entries.filter((entry) => entry.name.toLowerCase() === "skill.md");
+  const conflict = matches.find((entry) => entry.isDirectory());
+  if (conflict) {
     throw new Error(
-      `A folder named ${singular.name} would conflict with SKILL.md in backups. Choose another version.`,
+      `A folder named ${conflict.name} would conflict with SKILL.md in backups. Choose another version.`,
     );
   }
-  if (singular?.isFile()) {
+  const singular = matches.find((entry) => entry.isFile());
+  if (singular) {
     const intermediate = path.join(stageDir, `.openclaw-skill-${randomUUID()}`);
     await fs.rename(path.join(stageDir, singular.name), intermediate);
     await fs.rename(intermediate, canonical);
@@ -414,15 +416,16 @@ export async function applyExtractedSkillRoot(
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
       afterCopy: async (stageDir) => {
+        const canReviewChange =
+          params.reviewStage || params.beforeNormalizedInstall || !params.beforeInstall;
         const normalized =
           isClawHub &&
+          canReviewChange &&
           (await normalizeClawHubInstructions(stageDir, targetDir, params.discoveryLimits));
         if (params.reviewStage) {
           policyFailure = await params.reviewStage(effectiveMode, stageDir, Boolean(normalized));
         } else {
-          const review = normalized
-            ? (params.beforeNormalizedInstall ?? params.beforeInstall)
-            : params.beforeInstall;
+          const review = normalized ? params.beforeNormalizedInstall : params.beforeInstall;
           policyFailure = await review?.(effectiveMode);
         }
         if (policyFailure) {

@@ -262,6 +262,12 @@ describe("skill archive install", () => {
     });
     await expect(read(dir)).resolves.toBe(skillFileContent("Canonical"));
     await expect(read(dir, "SKILL.MD/resource.txt")).resolves.toBe("resource");
+    await expect(
+      installClawHubZip({
+        "mydir/SKILL.MD": skillFileContent("Legacy"),
+        "mydir/skill.md/resource.txt": "resource",
+      }),
+    ).rejects.toThrow("would conflict with SKILL.md in backups");
   });
 
   it("keeps grouped skills discoverable beneath a plural marker", async () => {
@@ -610,7 +616,11 @@ describe("skill archive install", () => {
       ) => {
         expect(request).not.toHaveProperty("policy");
         return await applyExtractedSkillRoot({
-          ...request,
+          slug: request.slug,
+          extractedRoot: request.extractedRoot,
+          mode: request.mode,
+          rootMarkers: request.rootMarkers,
+          changes: request.changes,
           workspaceDir: hostWorkspace,
           beforeInstall: async (mode) => request.beforeInstall?.(mode),
         });
