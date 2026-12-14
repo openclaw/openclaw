@@ -843,6 +843,10 @@ it.each([
     "require an agentTurn job or a non-main command or script job with delivery",
   ],
   [[...AGENT_ADD, "--thread-id", "topic-42"], "--thread-id must be a positive integer"],
+  [[...AGENT_ADD, "--agent", "客服"], "Invalid --agent id"],
+  [[...AGENT_ADD, "--agent", "   "], "--agent must not be blank"],
+  [[...EDIT, "--agent", "客服"], "Invalid --agent id"],
+  [["cron", "list", "--agent", "客服"], "Invalid --agent id"],
   [["cron", "list", "--agent", "   "], "--agent must not be blank"],
   [["cron", "runs", "--id", "job-1", "--run-id", "   "], "--run-id must not be blank"],
   [
