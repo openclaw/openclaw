@@ -560,7 +560,7 @@ export function createCodexDynamicToolBridge(params: {
             !resultFailureKind &&
             result.details === rawResult.details
           ) {
-            bindVideoAudio(result.details, contentItems);
+            bindVideoAudio(result.content, contentItems);
           }
           const deliveredFrameImages = contentItems.filter((item) => item.type === "inputImage");
           const finalFrameImageIdentity = computerFrameImageIdentity(result.content);

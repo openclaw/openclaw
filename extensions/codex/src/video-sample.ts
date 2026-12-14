@@ -92,7 +92,10 @@ export async function sampleVideo(
           return Buffer.alloc(0);
         }
         signal?.throwIfAborted();
-        throw new Error("Unable to decode the requested MP4 interval.", { cause: error });
+        throw new Error(
+          "Unable to decode the requested MP4 interval. Check the time range or export the clip as H.264/AAC MP4 and retry.",
+          { cause: error },
+        );
       }
     };
     const frames = [];

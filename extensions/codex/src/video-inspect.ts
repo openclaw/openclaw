@@ -1,17 +1,16 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 import { Type } from "typebox";
 import type { CodexDynamicToolCallResponse } from "./app-server/protocol.js";
 
+const samples = new WeakMap<object, { audio: Buffer; original: unknown }>();
 const pendingAudio = new WeakMap<object, Buffer>();
 // Keep samples out of tool details, progress, trajectory events and OpenClaw history.
-export function bindVideoAudio(details: unknown, contentItems: object) {
-  if (!details || typeof details !== "object") {
-    return;
-  }
-  const audio = pendingAudio.get(details);
-  pendingAudio.delete(details);
-  if (audio) {
-    pendingAudio.set(contentItems, audio);
+export function bindVideoAudio(content: object, contentItems: object) {
+  const sample = samples.get(content);
+  samples.delete(content);
+  if (sample && isDeepStrictEqual(sample.original, content)) {
+    pendingAudio.set(contentItems, sample.audio);
   }
 }
 export function withVideoAudio(
@@ -35,6 +34,7 @@ export function createVideoInspectTool(context: OpenClawPluginToolContext<2>): A
   const root = context.fsPolicy?.root ?? context.workspaceDir;
   const model = context.activeModel;
   if (
+    context.agentHarnessId !== "codex" ||
     !root ||
     context.sandboxed ||
     context.sandbox ||
@@ -77,9 +77,6 @@ export function createVideoInspectTool(context: OpenClawPluginToolContext<2>): A
       );
       context.assertInvocationCurrent();
       const details = { start, duration, audioSeconds, frameTimes: frames.map((f) => f.time) };
-      if (audio) {
-        pendingAudio.set(details, audio);
-      }
       const coverage = [`Requested ${start}-${start + duration}s.`];
       if (audio) {
         coverage.push(`Audio starts at ${start}s, length ${audioSeconds}s.`);
@@ -92,16 +89,17 @@ export function createVideoInspectTool(context: OpenClawPluginToolContext<2>): A
       if (frames.length < Math.ceil(duration * fps)) {
         coverage.push("Frame coverage incomplete.");
       }
-      return {
-        details,
-        content: [
-          { type: "text" as const, text: coverage.join(" ") },
-          ...frames.flatMap(({ time, data }) => [
-            { type: "text" as const, text: "Frame requested at " + time + "s" },
-            { type: "image" as const, mimeType: "image/jpeg", data: data.toString("base64") },
-          ]),
-        ],
-      };
+      const content = [
+        { type: "text" as const, text: coverage.join(" ") },
+        ...frames.flatMap(({ time, data }) => [
+          { type: "text" as const, text: "Frame requested at " + time + "s" },
+          { type: "image" as const, mimeType: "image/jpeg", data: data.toString("base64") },
+        ]),
+      ];
+      if (audio) {
+        samples.set(content, { audio, original: content.map((block) => ({ ...block })) });
+      }
+      return { content, details };
     },
   };
 }

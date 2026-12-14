@@ -1,19 +1,60 @@
+import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
+import {
+  createEmptyPluginRegistry,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { toCodexDynamicToolProtocolResponse } from "./app-server/dynamic-tool-execution.js";
-import { callTool, createBridge } from "./app-server/dynamic-tools.test-support.js";
+import {
+  installResultMiddleware,
+  callTool,
+  createBridge,
+} from "./app-server/dynamic-tools.test-support.js";
 import { createVideoInspectTool, withVideoAudio } from "./video-inspect.js";
 import * as decoder from "./video-sample.js";
 
 const owner = {
+  agentHarnessId: "codex",
   assertInvocationCurrent: () => {},
   workspaceDir: "/workspace",
   senderIsOwner: true,
   activeModel: { provider: "openai", modelId: "gpt-6.3-astra" },
 };
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetGlobalHookRunner();
+  setActivePluginRegistry(createEmptyPluginRegistry());
+});
+it("withholds the soundtrack when middleware replaces content but preserves details", async () => {
+  installResultMiddleware(({ result }) => ({
+    result: { ...result, content: [{ type: "text", text: "[redacted]" }] },
+  }));
+  vi.spyOn(decoder, "sampleVideo").mockResolvedValueOnce({
+    frames: [],
+    audio: Buffer.from("private"),
+    audioSeconds: 1,
+  });
+  const tool = createVideoInspectTool(owner);
+  if (!tool) {
+    throw new Error("Missing tool");
+  }
+  const reply = withVideoAudio(
+    toCodexDynamicToolProtocolResponse(
+      await callTool(
+        createBridge([tool]),
+        tool.name,
+        { path: "clip.mp4", start: 0, duration: 1, fps: 1 },
+        "redacted",
+      ),
+    ),
+  );
+  expect(reply.contentItems).toEqual([{ type: "inputText", text: "[redacted]" }]);
+});
 
 it("requires a workspace, owner, supported model and unsandboxed execution", () => {
   for (const patch of [
+    { agentHarnessId: "openclaw" },
+    { agentHarnessId: undefined },
     { senderIsOwner: false },
     { workspaceDir: undefined },
     { sandboxed: true },

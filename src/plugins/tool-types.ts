@@ -65,6 +65,7 @@ type OpenClawPluginToolContextBase = {
   toolBindings?: Readonly<Record<string, unknown>>;
   activeProjectKeys?: readonly string[];
   conversationRecall?: ConversationRecallContext;
+  agentHarnessId?: string;
   activeModel?: OpenClawPluginActiveModelContext;
   browser?: {
     sandboxBridgeUrl?: string;
