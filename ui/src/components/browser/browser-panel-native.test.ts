@@ -6,6 +6,8 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { promoteToPopoverTopLayer } from "../menu-surface.ts";
 import {
+  createBrowserClient,
+  createBrowserPanelTestTab,
   createInspectedNode,
   createPointer,
   flushBrowserResponses,
@@ -479,6 +481,48 @@ describe("native Browser panel ownership", () => {
       }
     },
   );
+
+  it("keeps a failed browser start retryable alongside the selected native tab", async () => {
+    fakeNativeBrowser([nativeTab("mac-one")]);
+    const panel = document.createElement("openclaw-browser-panel");
+    panel.available = panel.embedded = panel.presented = true;
+    const tabs = ["first", "second"].map((id) => createBrowserPanelTestTab(id, "about:blank", id));
+    let starts = 0;
+    panel.client = createBrowserClient(async ({ path }) => {
+      if (path === "/tabs") {
+        return { running: tabs.length > 0 || starts === 2, tabs };
+      }
+      if (path === "/tabs/first") {
+        throw new Error("Close unconfirmed");
+      }
+      if (path === "/tabs/second") {
+        tabs.length = 0;
+      }
+      if (path === "/start") {
+        starts += 1;
+        if (starts === 1) {
+          throw new Error("Start failed");
+        }
+      }
+      return {};
+    }).client;
+    const mounted = mountSolid(() => panel);
+    const start = () => mounted.getByRole("button", { name: "Start browser" });
+    await waitForSolid(() => expect(panel.hostedTabs).toHaveLength(3));
+    await panel.closeHostedTab("first");
+    await panel.closeHostedTab("second");
+    mounted.getByRole("button", { name: "Refresh tabs" }).click();
+    await waitForSolid(() => expect(start().hasAttribute("disabled")).toBe(false));
+    start().click();
+    await waitForSolid(() =>
+      expect(mounted.getByRole("alert").textContent).toContain("Start failed"),
+    );
+    start().click();
+    await waitForSolid(() => expect(mounted.queryByRole("alert")).toBeNull());
+    expect(starts).toBe(2);
+    expect(panel.activeHostedTabId).toBe("mac-one");
+    expect(mounted.getByRole("tabpanel").getAttribute("aria-busy")).toBe("false");
+  });
 
   it("lets a newer pending open win over the automatic fallback selection", async () => {
     const native = fakeNativeBrowser();

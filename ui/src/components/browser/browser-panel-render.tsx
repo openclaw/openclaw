@@ -564,7 +564,7 @@ export function BrowserPanelChrome(
         emptyError() ? null : (
           <div class="bp-note bp-note--error" role="alert">
             <div>{props.controller.errorText.split("\n")[0]}</div>
-            {props.controller.running !== false &&
+            {(props.controller.native.activeTab || props.controller.running !== false) &&
             props.controller.errorRetry === props.controller.startBrowserNow ? (
               <StartBrowserButton controller={props.controller} />
             ) : (

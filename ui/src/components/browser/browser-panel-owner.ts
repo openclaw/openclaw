@@ -379,7 +379,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (host.fixedTab || !operations.captureClient()) {
         return;
       }
-      panel.setState("loading", true);
+      if (!native.activeTab) {
+        panel.setState("loading", true);
+      }
       if (await panel.runAction(startBrowser, false, { retry: panel.startBrowserNow })) {
         await panel.refreshAll();
       }
