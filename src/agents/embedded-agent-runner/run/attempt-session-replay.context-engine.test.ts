@@ -15,8 +15,12 @@ import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { withInterruptedTurn, withReplaySession } from "./attempt-session-replay.test-support.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
 
 registerAgentSessionLoopTestLifecycle();
+
+const REPETITION_REMINDER = "Your previous response was stopped for repetition.";
+const occurrences = (value: unknown, text: string) => JSON.stringify(value).split(text).length - 1;
 
 it("resends a turn a context engine imported during mid-turn compaction without re-admitting it", async () => {
   await withInterruptedTurn(
@@ -104,7 +108,7 @@ it("resends a turn a context engine imported during mid-turn compaction without 
             TOOL_FAILURE_INSTRUCTION,
           );
           const persisted = await SessionManager.openAsync(fixture.target);
-          expect(JSON.stringify(persisted.getBranch())).not.toContain(TOOL_FAILURE_INSTRUCTION);
+          expect(occurrences(persisted.getBranch(), TOOL_FAILURE_INSTRUCTION)).toBe(1);
           const keyedUsers = persisted
             .getBranch()
             .filter(
@@ -201,16 +205,53 @@ it.each([false, true])(
     const resultRequest = requests[3];
     assert(replayRequest && resultRequest, "Expected both provider requests for the retried write");
     expect(JSON.stringify(replayRequest.at(-1))).toContain(TOOL_FAILURE_INSTRUCTION);
-    const last = resultRequest.at(-1);
-    if (!succeeds) {
-      expect(JSON.stringify(last)).toContain(TOOL_FAILURE_INSTRUCTION);
-    } else if (last?.role === "user") {
-      expect(JSON.stringify(last.content), "guidance after a confirmed tool retry").not.toContain(
-        "never claim completion or success",
-      );
-      expect(JSON.stringify(last.content)).toContain(
-        "If a retry confirms success, report that result.",
-      );
-    }
+    expect(resultRequest.slice(0, replayRequest.length)).toEqual(replayRequest);
+    expect(occurrences(resultRequest, TOOL_FAILURE_INSTRUCTION)).toBe(1);
   },
 );
+
+it("keeps the repetition reminder in place for the rest of the attempt", async () => {
+  const requests: Context["messages"][] = [];
+  const write = {
+    ...createStubTool("write"),
+    execute: async () => ({
+      content: [{ type: "text" as const, text: "Write completed." }],
+      details: {},
+    }),
+  };
+  streamMocks.streamSimple.mockImplementation((model, context) => {
+    const step = requests.push(structuredClone(context.messages));
+    if (step === 1) {
+      const call = { type: "toolCall" as const, id: "write", name: "write", arguments: {} };
+      return createAssistantResultStream(createAssistant(model, [call], "toolUse"));
+    }
+    return createAssistantResultStream(createAssistant(model, "Write completed."));
+  });
+  await withInterruptedTurn(
+    true,
+    async (fixture) => {
+      Object.assign(fixture.attempt, {
+        prompt: TRANSCRIPT_CONTINUATION_PROMPT,
+        skipPreparedUserTurnMessage: true,
+        suppressNextUserMessagePersistence: true,
+        afterRepetition: true,
+      });
+      await withReplaySession(
+        fixture,
+        async (session, submit) => {
+          await submit();
+          expect(session.getLastAssistantText()).toBe("Write completed.");
+          const persisted = await SessionManager.openAsync(fixture.target);
+          expect(occurrences(persisted.getBranch(), REPETITION_REMINDER)).toBe(1);
+        },
+        { withoutPendingInput: true, customTools: [write] },
+      );
+    },
+    { interruptedTurn: false, admittedReceipt: true },
+  );
+  const [toolRequest, resultRequest] = requests;
+  assert(toolRequest && resultRequest && requests.length === 2, "Expected two provider requests");
+  expect(JSON.stringify(toolRequest.at(-1))).toContain(REPETITION_REMINDER);
+  expect(resultRequest.slice(0, toolRequest.length)).toEqual(toolRequest);
+  expect(occurrences(resultRequest, REPETITION_REMINDER)).toBe(1);
+});
