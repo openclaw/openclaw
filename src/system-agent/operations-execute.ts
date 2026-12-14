@@ -386,9 +386,10 @@ export async function executeSystemAgentOperation(
         await ctx.commit(() =>
           runPluginUninstallCommand(
             [operation.pluginId],
-            ctx.assertPersistentApply
-              ? { beforePersistentApply: ctx.assertPersistentApply }
-              : undefined,
+            {
+              approvedPluginId: operation.pluginId,
+              beforePersistentApply: ctx.assertPersistentApply,
+            },
             createNoExitRuntime(ctx.runtime),
           ),
         );
