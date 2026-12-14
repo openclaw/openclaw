@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { BOOTSTRAP_HANDOFF_OPERATOR_SCOPES } from "../shared/device-bootstrap-profile.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import {
   authorizeOperatorScopesForMethod,
@@ -26,6 +27,7 @@ const QUESTIONS = "operator.questions";
 const PAIRING = "operator.pairing";
 const TALK = "operator.talk";
 const SECRETS = "operator.talk.secrets";
+const CONTEXT = "operator.talk.context";
 
 const required = (...args: Parameters<typeof resolveLeastPrivilegeOperatorScopesForMethod>) =>
   expect(resolveLeastPrivilegeOperatorScopesForMethod(...args));
@@ -144,6 +146,8 @@ describe("method scope resolution and authorization", () => {
     ["environments.list", { runtimeId: "openclaw" }, WRITE, READ],
     ["talk.config", {}, READ],
     ["talk.config", { includeSecrets: true }, [READ, SECRETS], READ],
+    ["talk.session.create", { mode: "realtime" }, TALK, READ],
+    ["talk.session.create", { mode: "realtime", sessionContext: "context" }, [TALK, CONTEXT], TALK],
     ["channels.pairing.approve", {}, PAIRING],
     ["channels.pairing.approve", { bootstrapCommandOwner: true }, [PAIRING, ADMIN], PAIRING],
     ["channels.pairing.approve", { linkProfileId: "person" }, [PAIRING, ADMIN], PAIRING],
@@ -203,6 +207,28 @@ describe("method scope resolution and authorization", () => {
     allow("talk.client.create", [TALK]);
     allow("talk.client.create", [WRITE]);
     deny(TALK, "talk.client.create", [READ]);
+    allow("talk.session.create", [TALK], { mode: "realtime" });
+    allow("talk.session.create", [WRITE], { mode: "realtime" });
+  });
+
+  it("admits per-call Talk context only with its own grant", () => {
+    const params = { mode: "realtime", sessionContext: "context" };
+    for (const scopes of [
+      [TALK],
+      [WRITE],
+      [TALK, SECRETS],
+      [...BOOTSTRAP_HANDOFF_OPERATOR_SCOPES],
+    ]) {
+      deny(CONTEXT, "talk.session.create", scopes, params);
+    }
+    allow("talk.session.create", [WRITE, CONTEXT], params);
+    allow("talk.session.create", [ADMIN], params);
+    deny(TALK, "talk.session.create", [CONTEXT], params);
+    deny(TALK, "talk.session.create", [OWN_WRITE, CONTEXT], {
+      sessionKey: ownKey.key,
+      mode: "transcription",
+      sessionContext: "context",
+    });
   });
 
   it("classifies plugin session actions with a CLI-safe default operator scope", () => {

@@ -49,6 +49,7 @@ const ROLE_SCOPES = [
   ["operator.cron", "cron"],
   ["operator.pairing", "pairing"],
   ["operator.talk.secrets", "talkSecrets"],
+  ["operator.talk.context", "talkContext"],
   ["operator.session-share.read", "shareRead"],
   ["operator.session-share.steer", "shareSteer"],
   [ADMIN_SCOPE, "admin"],

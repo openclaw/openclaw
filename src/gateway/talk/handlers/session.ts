@@ -6,6 +6,7 @@ import {
 import {
   ErrorCodes,
   errorShape,
+  missingScopeErrorShape,
   TALK_SESSION_CONTEXT_MAX_UTF8_BYTES,
   validateTalkDictationRecoveryParams,
   validateTalkSessionAcknowledgeMarkParams,
@@ -30,7 +31,12 @@ import {
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
 import { admitOperatorTurnModel } from "../../operator-admission.js";
 import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
-import { ADMIN_SCOPE, hasGatewayAdminScope } from "../../operator-scopes.js";
+import {
+  ADMIN_SCOPE,
+  TALK_CONTEXT_SCOPE,
+  TALK_SCOPE,
+  hasGatewayAdminScope,
+} from "../../operator-scopes.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
 import { readGatewayRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
 import type {
@@ -172,6 +178,17 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         return;
       }
       if (params.sessionContext !== undefined) {
+        if (!operatorScopeSatisfied(TALK_CONTEXT_SCOPE, client?.connect.scopes ?? [])) {
+          respond(
+            false,
+            undefined,
+            missingScopeErrorShape({
+              missingScope: TALK_CONTEXT_SCOPE,
+              requiredScopes: [TALK_SCOPE, TALK_CONTEXT_SCOPE],
+            }),
+          );
+          return;
+        }
         if (mode !== "realtime" || transport !== "gateway-relay") {
           respondInvalidRequest(respond, "Session context requires a realtime relay session");
           return;

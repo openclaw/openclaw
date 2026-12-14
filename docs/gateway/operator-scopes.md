@@ -42,6 +42,14 @@ require the `node` role.
 | `operator.questions`      | Listing, reading, answering, and resolving interactive questions.                                                                                                               |
 | `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access. `operator.write` also satisfies this scope.                                                 |
 | `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                                                               |
+| `operator.talk.context`   | Giving one Gateway-relayed Talk session its own `sessionContext`. Satisfied only by this scope or `operator.admin`; no default connection or setup profile carries it.          |
+
+`operator.talk.context` is a separate grant, not a broader Talk level. Session
+context becomes part of the realtime model's system text for that call, so
+`operator.talk` and `operator.write` do not include it, and CLI defaults,
+setup codes, and mobile handoffs do not request it. Grant it only to an
+integration you trust to shape the realtime prompt for its own calls, such as a
+phone bridge. See [Talk session context](/nodes/talk/realtime-sessions#session-context-grant).
 
 `config.get` answers by scope. With `operator.admin`, it returns the redacted
 snapshot, including `raw` source text. Without it, it returns only a fixed set of
@@ -1225,6 +1233,9 @@ dispatch so authorization failures have one standard structured response:
   `operator.talk.secrets`.
 - `talk.client.*`, `talk.session.*`, `talk.speak`, and `talk.mode` need
   `operator.talk` (or the compatible broader `operator.write`).
+- `talk.session.create` with `sessionContext` also needs
+  `operator.talk.context`. Neither `operator.talk` nor `operator.write`
+  satisfies it. Requests without the field are admitted as before.
 - `sessions.patch` and `sessions.patchMany` accept `operator.sessions.write`
   for organization fields, `model`, `agentRuntime`, thinking level, fast mode,
   and non-full permission modes on owned sessions. Metadata patches require
@@ -1343,8 +1354,8 @@ Approving a device request:
   `operator.admin`, even though `device.pair.approve` itself only needs
   `operator.pairing`.
 - A request for `operator.read`, `operator.write`, `operator.approvals`,
-  `operator.sessions.read`, `operator.sessions.write`, `operator.questions`, `operator.pairing`, `operator.talk`, or
-  `operator.talk.secrets` requires
+  `operator.sessions.read`, `operator.sessions.write`, `operator.questions`, `operator.pairing`, `operator.talk`,
+  `operator.talk.secrets`, or `operator.talk.context` requires
   the caller to already hold that scope, or `operator.admin`.
 - A request for `operator.admin` requires `operator.admin`.
 - A repair request with no explicit scopes can inherit the existing operator

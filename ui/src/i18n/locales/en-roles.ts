@@ -192,6 +192,10 @@ const enRoles = {
       label: "Talk settings with secrets",
       description: "Read Talk configuration including its credentials.",
     },
+    talkContext: {
+      label: "Talk call context",
+      description: "Give the voice model background text for one relayed call.",
+    },
     read: {
       label: "See the whole Gateway",
       description: "Read every page: usage, channels, agents, logs and settings.",

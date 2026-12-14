@@ -97,7 +97,8 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["talk.client.close", "talk", "operator.talk", "<=2026.7"],
   ["talk.client.toolCall", "talk", "operator.talk", "<=2026.7"],
   ["talk.client.steer", "talk", "operator.talk", "<=2026.7"],
-  ["talk.session.create", "talk", "operator.talk", "<=2026.7"],
+  // Params-aware: Talk access starts a session; sessionContext also needs talk context.
+  ["talk.session.create", "talk", "dynamic", "<=2026.7"],
   ["talk.session.appendAudio", "talk", "operator.talk", "<=2026.7"],
   ["talk.session.cancelOutput", "talk", "operator.talk", "<=2026.7"],
   ["talk.session.acknowledgeMark", "talk", "operator.talk", "<=2026.7"],

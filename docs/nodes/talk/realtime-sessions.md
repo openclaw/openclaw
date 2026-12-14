@@ -168,6 +168,82 @@ access and approvals are enforced by the Gateway outside the prompt. The
 backing agent does not receive session context in consult runs. Realtime models
 that take no assistant instructions, such as live translation, reject it.
 
+### Session context grant
+
+Because session context becomes system text for the realtime model, Talk access
+alone does not admit it. The caller needs `operator.talk.context` in addition
+to `operator.talk`. `operator.write` does not include it, and the CLI defaults,
+setup codes, mobile handoffs, and built-in role presets do not carry it; only
+`operator.admin` satisfies it implicitly. A request that sends `sessionContext`
+without the grant is refused before any provider session is opened:
+
+```json
+{
+  "code": "FORBIDDEN",
+  "message": "missing scope: operator.talk.context",
+  "details": {
+    "code": "MISSING_SCOPE",
+    "missingScope": "operator.talk.context",
+    "requiredScopes": ["operator.talk", "operator.talk.context"]
+  }
+}
+```
+
+Requests without `sessionContext` are admitted exactly as before.
+
+Grant the scope per integration, to the one credential that needs it:
+
+- **Paired device (recommended for a bridge):** pair the integration as its own
+  device and have it connect with
+  `scopes: ["operator.talk", "operator.talk.context"]`. Pairing follows the
+  usual [approval rules](/gateway/pairing). A remote device, or any device when
+  `gateway.nodes.pairing.autoApproveLocal` is `false`, waits as a pending
+  request until an administrator approves it:
+
+  ```bash
+  openclaw devices list
+  openclaw devices approve <requestId>
+  ```
+
+  The approver must hold `operator.talk.context` or `operator.admin`. A device
+  that is already paired with `operator.talk` cannot add the scope with its
+  device token: that connect is refused with a scope mismatch and its approved
+  scopes stay as they were. It has to ask again with a Gateway credential,
+  which files a scope upgrade that goes through the same approval. To take the
+  grant away, remove the device and pair it again without the scope:
+
+  ```bash
+  openclaw devices remove <deviceId>
+  ```
+
+- **Verified identity:** add the scope to that identity's entry in
+  `gateway.auth.identityScopes` for trusted-proxy or Tailscale logins:
+
+  ```json5
+  {
+    gateway: {
+      auth: {
+        identityScopes: {
+          "phone-bridge@example.com": ["operator.talk", "operator.talk.context"],
+        },
+      },
+    },
+  }
+  ```
+
+- **Named role:** a role caps its members at the scopes it lists. Members of a
+  named role who should send session context also need `operator.talk.context`
+  in `gateway.roles.<name>.scopes`, or **Talk call context** enabled for that
+  role in **Settings → Team → Roles**.
+
+The Gateway's shared token or password is trusted operator access: whoever
+holds it can approve pairings, including its own, and a local connection that
+presents it is approved silently unless
+`gateway.nodes.pairing.autoApproveLocal` is `false`. It does not separate a
+bridge from an administrator, so let the integration run on its own device
+token. See [Operator scopes](/gateway/operator-scopes) for how connection
+scopes are resolved.
+
 Generated agent-consult prompts are internal input, not spoken user turns. Native
 provider-owned and chat-backed consultations hide these records from chat but
 retain them in model history so later requests preserve the already-dispatched
