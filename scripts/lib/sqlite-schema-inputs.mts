@@ -17,6 +17,7 @@ import { extractSqliteTableSchema } from "../../src/infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../src/state/openclaw-agent-db-contract.js";
 import {
   AGENT_PROGRESS_CARD_SCHEMA_SQL,
+  AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
   AGENT_V14_ADDITIVE_SCHEMA_SQL,
   AGENT_V14_BOARD_SCHEMA_SQL,
   AGENT_V14_CORE_SCHEMA_SQL,
@@ -74,6 +75,11 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   const beforeBootstrap = withLegacyWorkspaceBootstrapDeferred(beforeProvisionSource);
   add("state-before-bootstrap-deferred", "state", beforeBootstrap);
   add("agent", "agent", OPENCLAW_AGENT_SCHEMA_SQL);
+  add(
+    "agent-before-optional-references-index",
+    "agent",
+    AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
+  );
   add("daemon-runtime-pins-v1", "daemon", DAEMON_RUNTIME_PIN_SCHEMA_SQL);
   add("client-credentials-v1", "client", CLIENT_CREDENTIAL_SCHEMA_SQL);
 
