@@ -75,6 +75,7 @@ function summarizeStatus(status: FaceTimeRuntimeStatus) {
       processOutputSuppressed: call.audioTransport?.processOutputSuppressed === true,
       lastRoutingError: call.lastRoutingError,
       carrierHangupPending: call.carrierHangupPending,
+      video: call.video,
     })),
   };
 }
