@@ -3,7 +3,6 @@ import {
   resolveSessionIdentityFromMeta,
 } from "@openclaw/acp-core/runtime/session-identity";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { logVerbose } from "../../globals.js";
 import { toAcpRuntimeError } from "../runtime/errors.js";
 import { matchesAcpSessionControlBinding } from "../runtime/session-control-owner.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
@@ -89,11 +88,11 @@ export async function runManagerCloseSession(params: {
 
   let runtimeClosed = false;
   let runtimeNotice: string | undefined;
-  // Owner repair stays fatal unless this close is explicitly deleting the
-  // canonical row. A retained reset must not drop resume identifiers to bypass it.
-  const deletingMetadata = input.clearMeta === true;
   const tolerateOwnerRepair = (error: unknown): boolean =>
-    deletingMetadata && isAcpOwnerRepairRequired(error);
+    input.clearMeta === true &&
+    input.discardPersistentState === true &&
+    input.allowBackendUnavailable === true &&
+    isAcpOwnerRepairRequired(error);
   if (shouldSkipRuntimeClose) {
     input.assertActive?.();
     await tryPrepareFreshManagerRuntimeSession({
@@ -107,9 +106,7 @@ export async function runManagerCloseSession(params: {
       if (!tolerateOwnerRepair(freshError)) {
         throw freshError;
       }
-      logVerbose(
-        `acp close fast-reset: fresh-session preparation blocked by owner-repair verdict for ${sessionKey}; deleting metadata`,
-      );
+      runtimeNotice = String(freshError);
     });
     assertCurrent();
     params.runtimeHandles.clear(params);
@@ -148,25 +145,22 @@ export async function runManagerCloseSession(params: {
         throw acpError;
       }
       input.assertActive?.();
-      const ownerRepairDiscarding =
-        tolerateOwnerRepair(acpError) &&
-        input.discardPersistentState === true &&
-        acpError.code === "ACP_SESSION_INIT_FAILED";
+      const ownerRepairRequired = isAcpOwnerRepairRequired(acpError);
       if (
         input.allowBackendUnavailable &&
-        ((!isAcpOwnerRepairRequired(acpError) &&
+        ((!ownerRepairRequired &&
           (acpError.code === "ACP_BACKEND_MISSING" ||
             acpError.code === "ACP_BACKEND_UNAVAILABLE" ||
             (input.discardPersistentState && acpError.code === "ACP_SESSION_INIT_FAILED") ||
             (input.discardPersistentState && acpError.code === "ACP_BACKEND_UNSUPPORTED_CONTROL") ||
             isRecoverableManagerAcpxExitError(acpError.message))) ||
-          ownerRepairDiscarding)
+          tolerateOwnerRepair(acpError))
       ) {
         if (expectedControlBinding) {
           await refreshControlBinding();
         }
         assertCurrent();
-        if (input.discardPersistentState) {
+        if (input.discardPersistentState && !ownerRepairRequired) {
           await tryPrepareFreshManagerRuntimeSession({
             deps: params.deps,
             cfg: input.cfg,
@@ -179,16 +173,14 @@ export async function runManagerCloseSession(params: {
             if (!tolerateOwnerRepair(freshError)) {
               throw freshError;
             }
-            logVerbose(
-              `acp close recovery: fresh-session preparation blocked by owner-repair verdict for ${sessionKey}; deleting metadata`,
-            );
+            runtimeNotice = String(freshError);
           });
           assertCurrent();
         }
         // Treat unavailable backends as terminal for this cached handle so a
         // later operation cannot reuse an unusable runtime.
         params.runtimeHandles.clear(params);
-        runtimeNotice = acpError.message;
+        runtimeNotice ??= acpError.message;
       } else {
         throw acpError;
       }

@@ -39,7 +39,10 @@ import {
   expectResetAcpState,
   resolvedAcpMeta,
 } from "./server.sessions.reset-cleanup.test-support.js";
-import { loadTranscriptRows } from "./server.sessions.store-rpc.test-helpers.js";
+import {
+  loadTranscriptRows,
+  seedLinearTranscript,
+} from "./server.sessions.store-rpc.test-helpers.js";
 import { testState, writeSessionStore } from "./test-helpers.js";
 import {
   setupGatewaySessionsHandlerTestHarness,
@@ -725,52 +728,86 @@ test.each(["already retired", "caller retired"] as const)(
   },
 );
 
-// Explicit delete proceeds past owner repair. A retained close still keeps the row.
-test("session delete removes local ACP metadata when owner repair blocks backend cleanup", async () => {
-  const { closeAcpRuntimeForSession } = await import("./session-reset-acp.js");
-  const { storePath } = await seedActiveMainSession();
-  const sessionKey = "agent:main:main";
-  seedCanonicalAcpSessionMeta({
-    sessionKey,
-    meta: createAcpMeta({
-      backend: "acpx",
-      agent: "codex",
-      runtimeSessionName: "legacy-unqualified",
-      identity: {
-        state: "resolved",
-        acpxRecordId: sessionKey,
-        acpxSessionId: "original-backend",
-        source: "ensure",
-        lastUpdatedAt: Date.now(),
-      },
-    }),
-  });
-  const repairError = new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "owner repair required", {
-    detailCode: "SESSION_OWNER_MIGRATION_REQUIRED",
-  });
-  acpManagerMocks.cancelSession.mockRejectedValue(repairError);
-  try {
-    const cfg = { session: { store: storePath } };
-    const before = readAcpSessionEntry({ sessionKey })?.acp;
-
-    const reset = await closeAcpRuntimeForSession({
-      cfg,
-      agentId: "main",
+test.each([
+  ["SESSION_OWNER_MIGRATION_REQUIRED", "cancel"],
+  ["SESSION_OWNER_MIGRATION_REQUIRED", "close"],
+  ["SESSION_OWNER_UNSUPPORTED", "cancel"],
+  ["SESSION_OWNER_UNSUPPORTED", "close"],
+] as const)(
+  "session delete handles %s during %s without orphaning local state",
+  async (detailCode, step) => {
+    const { closeAcpRuntimeForSession } = await import("./session-reset-acp.js");
+    const { storePath } = await createSessionStoreDir();
+    const sessionKey = "agent:main:acp:residue";
+    const sessionId = "owner-repair-residue";
+    await writeSessionStore({ entries: { [sessionKey]: sessionStoreEntry(sessionId) } });
+    await seedLinearTranscript({
+      contents: ["retained fixture history"],
+      sessionId,
       sessionKey,
-      reason: "session-reset",
+      storePath,
     });
-    expect(reset).toMatchObject({ message: expect.stringContaining("owner repair required") });
-    expect(readAcpSessionEntry({ sessionKey })?.acp).toEqual(before);
-
-    const deleted = await closeAcpRuntimeForSession({
-      cfg,
-      agentId: "main",
+    seedCanonicalAcpSessionMeta({
       sessionKey,
-      reason: "session-delete",
+      meta: createAcpMeta({
+        backend: "acpx",
+        agent: "codex",
+        runtimeSessionName: "legacy-unqualified",
+        identity: {
+          state: "resolved",
+          acpxRecordId: sessionKey,
+          acpxSessionId: "original-backend",
+          source: "ensure",
+          lastUpdatedAt: Date.now(),
+        },
+      }),
     });
-    expect(deleted).toBeUndefined();
-    expect(readAcpSessionEntry({ sessionKey })?.acp).toBeUndefined();
-  } finally {
-    acpManagerMocks.cancelSession.mockImplementation(async () => {});
-  }
-});
+    const repairError = new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "owner repair required", {
+      detailCode,
+    });
+    const rejected =
+      step === "cancel" ? acpManagerMocks.cancelSession : acpManagerMocks.closeSession;
+    rejected.mockRejectedValue(repairError);
+    try {
+      const cfg = { session: { store: storePath } };
+      const before = readAcpSessionEntry({ sessionKey })?.acp;
+      expect(await loadTranscriptRows({ storePath, sessionKey, sessionId })).not.toEqual([]);
+
+      const reset = await closeAcpRuntimeForSession({
+        cfg,
+        agentId: "main",
+        sessionKey,
+        reason: "session-reset",
+      });
+      expect(reset).toMatchObject({ message: expect.stringContaining("owner repair required") });
+      expect(readAcpSessionEntry({ sessionKey })?.acp).toEqual(before);
+      expect(acpManagerMocks.forceDiscardSessionRuntime).not.toHaveBeenCalled();
+      acpManagerMocks.closeSession.mockClear();
+
+      const deleted = await directSessionReq("sessions.delete", {
+        key: sessionKey,
+        deleteTranscript: true,
+      });
+      expect(deleted).toMatchObject({ ok: true, payload: { deleted: true } });
+      expect(readAcpSessionEntry({ sessionKey })?.acp).toBeUndefined();
+      expect(loadSessionEntry({ storePath, sessionKey })).toBeUndefined();
+      expect(await loadTranscriptRows({ storePath, sessionKey, sessionId })).toEqual([]);
+      expect(threadBindingMocks.unbindThreadBindingsBySessionKey).toHaveBeenCalledWith(
+        expect.objectContaining({ targetSessionKey: sessionKey, reason: "session-delete" }),
+      );
+      expect(acpManagerMocks.forceDiscardSessionRuntime).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionKey, skipRuntimeClose: true }),
+      );
+      expect(acpRuntimeMocks.close).not.toHaveBeenCalled();
+      if (step === "cancel") {
+        expect(acpManagerMocks.closeSession).not.toHaveBeenCalled();
+      }
+      expect(await directSessionReq("sessions.delete", { key: sessionKey })).toMatchObject({
+        ok: true,
+        payload: { deleted: false },
+      });
+    } finally {
+      rejected.mockImplementation(async () => {});
+    }
+  },
+);
