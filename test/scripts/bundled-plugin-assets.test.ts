@@ -84,7 +84,6 @@ it("refreshes generated output metadata without recreating the watcher", async (
   expect(classifier.isRestartRelevantRunNodePath(generatedPath)).toBe(false);
 
   if (process.platform !== "win32") {
-    // Literal backslashes in native basenames do not identify the generated paths.
     for (const sourcePath of [
       path.join("extensions", "canvas", "assets\\generated-runtime.js"),
       path.join("extensions", "canvas", "src", "host", "qa\\widget.bundle.js"),
@@ -113,7 +112,6 @@ it("keeps browser manifest producers early while deferring selected isolated hoo
         },
       },
     });
-    // Directory IDs own isolation even when a manifest advertises another alias.
     writePlugin("openclaw.plugin.json", { id: `${id}-alias` });
     writePlugin("index.ts", "export {};\n");
   }
@@ -152,7 +150,6 @@ it("prepares release assets only for plugins present in the built distribution",
 });
 
 it("keeps package hook progress off the packager's machine-readable stdout", () => {
-  // Release packagers print the tarball path on stdout and run package hooks in-process.
   const { rootDir, write } = pluginAssetFixture({ package: "node scripts/package-runtime.mjs" });
   write(
     "extensions/canvas/scripts/package-runtime.mjs",

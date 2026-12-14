@@ -28,7 +28,6 @@ function fixture() {
 }
 
 describe("standalone original-source entries", () => {
-  // A mixed Object.fromEntries projection must not erase every root descriptor to any.
   expectTypeOf<ReturnType<typeof createStandaloneRuntimeProcessEntrypoints>>().not.toBeAny();
 
   it("assigns package-owned worker wrappers to their isolated plugin build", () => {

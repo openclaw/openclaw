@@ -84,7 +84,6 @@ function shadow(process: { env: { NODE_ENV: string } }): boolean {
     ).toBe(unrelated);
   });
 
-  // esbuild and Bun share this rule: imports after an exit load, imports in a dead branch do not.
   const dynamicImports = (contents: string) =>
     Object.values(
       buildSync({
