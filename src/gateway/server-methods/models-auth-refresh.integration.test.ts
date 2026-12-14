@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { SHARED_AUTH_STORE_STATE_KEY } from "../../agents/auth-profiles/path-resolve.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { writePersistedAuthProfileStoreRaw } from "../../agents/auth-profiles/sqlite.js";
@@ -24,6 +25,28 @@ import {
   writeAuthStoreExternally,
 } from "./models-integration.test-support.js";
 import type { GatewayRequestContext } from "./types.js";
+
+const authStoreOwner = vi.hoisted(() => ({ hideLocalIds: false }));
+
+vi.mock("../../agents/auth-profiles/store-runtime.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../agents/auth-profiles/store-runtime.js")>();
+  return {
+    ...actual,
+    ensureAuthProfileStoreAsync: async (
+      ...args: Parameters<typeof actual.ensureAuthProfileStoreAsync>
+    ) => {
+      const store = await actual.ensureAuthProfileStoreAsync(...args);
+      if (!authStoreOwner.hideLocalIds) {
+        return store;
+      }
+      const { runtimeLocalProfileIds: _hidden, ...withoutOwnership } = store as typeof store & {
+        runtimeLocalProfileIds?: string[];
+      };
+      return withoutOwnership;
+    },
+  };
+});
 
 function tokenStore(provider: string, profile: string): AuthProfileStore {
   return {
@@ -231,6 +254,7 @@ async function startGateway(
   await gateway.server.startupSettled;
   return {
     state,
+    cfg,
     // A plain refresh first adopts stores that the test moved underneath the running Gateway.
     publish: () =>
       gateway.client.request("models.authRefresh", { agentId: "main", operation: "update" }),
@@ -489,6 +513,52 @@ it("reports the committed shared reset when the agent store write fails", async 
     "Shared auth store cooldowns were cleared",
   );
   expect(readSharedStore()?.usageStats?.["partial:shared"]?.cooldownReason).toBeUndefined();
+  expect(local.held()).toBe(true);
+});
+
+it("reports unavailable and changes nothing when the agent's auth store ownership is unknown", async () => {
+  await using gateway = await startGateway("models-auth-refresh-unowned");
+  writeSharedStore({
+    version: 1,
+    profiles: { "unowned:shared": { type: "token", provider: "unowned", token: "shared-tok" } },
+    usageStats: { "unowned:shared": rateLimited() },
+  });
+  await gateway.state.writeAuthProfiles({
+    version: 1,
+    profiles: { "unowned:local": { type: "token", provider: "unowned", token: "local-tok" } },
+    usageStats: { "unowned:local": rateLimited() },
+  });
+  await gateway.publish();
+  const local = limit("unowned", "local-tok");
+  const respond = vi.fn();
+
+  authStoreOwner.hideLocalIds = true;
+  try {
+    await modelsAuthRefreshHandlers["models.authRefresh"]?.({
+      req: { type: "req", id: "unowned", method: "models.authRefresh" },
+      params: { agentId: "main", operation: "update", clearTransientCooldowns: true },
+      client: null,
+      isWebchatConnect: () => false,
+      respond,
+      context: { getRuntimeConfig: () => gateway.cfg } as GatewayRequestContext,
+    });
+  } finally {
+    authStoreOwner.hideLocalIds = false;
+  }
+
+  expect(respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({
+      code: ErrorCodes.UNAVAILABLE,
+      message: expect.stringContaining("nothing was changed"),
+    }),
+  );
+  expect(readSharedStore()?.usageStats?.["unowned:shared"]?.cooldownReason).toBe("rate_limit");
+  expect(
+    loadPersistedAuthProfileStore(gateway.state.agentDir())?.usageStats?.["unowned:local"]
+      ?.cooldownReason,
+  ).toBe("rate_limit");
   expect(local.held()).toBe(true);
 });
 
