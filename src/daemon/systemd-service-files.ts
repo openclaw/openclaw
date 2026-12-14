@@ -132,12 +132,8 @@ async function readSystemdManagerCommand(
   const systemScope = target?.scope === "system";
   const unavailable = () => new Error("Effective systemd service command could not be inspected.");
   const inspection = opts?.requireLoaded ? opts.loadForInspection : undefined;
-  const { query, binding, destination, close } = await createSystemdCommandQuery(
-    env,
-    unitName,
-    opts,
-    unavailable,
-  );
+  const { query, binding, destination, emptyServiceProperties, close } =
+    await createSystemdCommandQuery(env, unitName, opts, unavailable);
   let effectiveExecutable: string | undefined;
   try {
     const assertAbsentWithoutLoading = async (): Promise<null> => {
@@ -391,6 +387,7 @@ async function readSystemdManagerCommand(
           destination,
           unitPath,
           systemScope ? "system" : "user",
+          emptyServiceProperties,
         )) || undefined;
     }
     effectiveExecutable = execution[0];

@@ -52,6 +52,10 @@ export async function canResolveSystemdStateFromHost(
   destination: string,
   unitPath: string,
   scope: "user" | "system",
+  emptyServiceProperties?: (
+    unitPath: string,
+    properties: Array<[string, string]>,
+  ) => Promise<boolean>,
 ): Promise<boolean> {
   try {
     const manager = await query(
@@ -82,6 +86,12 @@ export async function canResolveSystemdStateFromHost(
     }
     if (version >= 251) {
       mounts.push(["ExtensionDirectories", "as"]);
+    }
+    if (emptyServiceProperties) {
+      if (!(await emptyServiceProperties(unitPath, mounts))) {
+        return false;
+      }
+      mounts.length = 0;
     }
     const isolation = await query(
       [

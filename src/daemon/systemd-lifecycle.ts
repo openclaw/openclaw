@@ -559,6 +559,7 @@ async function assertLegacySystemdMutationScope(
       "BindsTo",
       ...(major >= 251 ? ["Upholds"] : []),
     ];
+    const actionNames = ["SuccessAction", "FailureAction", "JobTimeoutAction"];
     const scope = await query(
       [
         "get-property",
@@ -566,11 +567,14 @@ async function assertLegacySystemdMutationScope(
         objectPath,
         "org.freedesktop.systemd1.Unit",
         ...relationshipNames,
-        "SuccessAction",
-        "FailureAction",
+        ...actionNames,
         ...forwardNames,
       ],
-      [...relationshipNames.map(() => "as"), "s", "s", ...forwardNames.map(() => "as")],
+      [
+        ...relationshipNames.map(() => "as"),
+        ...actionNames.map(() => "s"),
+        ...forwardNames.map(() => "as"),
+      ],
     );
     const shutdown = await query(
       [
@@ -585,12 +589,12 @@ async function assertLegacySystemdMutationScope(
     );
     await binding?.verify();
     if (
-      scope?.length !== relationshipNames.length + 2 + forwardNames.length ||
+      scope?.length !== relationshipNames.length + actionNames.length + forwardNames.length ||
       scope
         .slice(0, relationshipNames.length)
         .some((names) => !isStringArray(names) || names.length !== 0) ||
       scope
-        .slice(relationshipNames.length, relationshipNames.length + 2)
+        .slice(relationshipNames.length, relationshipNames.length + actionNames.length)
         .some((action) => action !== "none") ||
       shutdown?.length !== 2 ||
       shutdown.some((commands) => !Array.isArray(commands) || commands.length !== 0)
@@ -598,7 +602,7 @@ async function assertLegacySystemdMutationScope(
       throw unavailable();
     }
     const dependencies = new Set<string>();
-    for (const names of scope.slice(relationshipNames.length + 2)) {
+    for (const names of scope.slice(relationshipNames.length + actionNames.length)) {
       if (!isStringArray(names) || names.some((name) => !name)) {
         throw unavailable();
       }

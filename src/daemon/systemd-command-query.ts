@@ -11,7 +11,11 @@ import {
 import type { GatewayServiceEnv, GatewayServiceReadOptions } from "./service-types.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 import { createSystemdBusctlQuery } from "./systemd-busctl-query.js";
-import { bindSystemdManagerOwner } from "./systemd-exec.js";
+import {
+  bindSystemdManagerOwner,
+  execSystemctlUser,
+  systemdInspectionError,
+} from "./systemd-exec.js";
 import { openSystemdUserManager } from "./systemd-peer-native.js";
 import { resolveSystemdUserTransport } from "./systemd-user-transport.js";
 
@@ -119,6 +123,78 @@ export async function createSystemdCommandQuery(
     const destination = binding?.destination ?? manager;
     return {
       query: (args: string[], signatures: string[]) => budget.run(() => query(args, signatures)),
+      emptyServiceProperties: managerPeer
+        ? (unitPath: string, properties: Array<[string, string]>) =>
+            budget.run(async () => {
+              const check = () => {
+                if (budget.now() >= deadlineAt) {
+                  throw new SystemdInspectionTimeout("private manager empty properties");
+                }
+                managerPeer.verify();
+              };
+              check();
+              const reply = await query(
+                [
+                  "call",
+                  destination,
+                  unitPath,
+                  "org.freedesktop.DBus.Introspectable",
+                  "Introspect",
+                ],
+                ["s"],
+              );
+              const xml = Array.isArray(reply?.[0]) ? reply[0][0] : undefined;
+              const service =
+                typeof xml === "string"
+                  ? /<interface name="org\.freedesktop\.systemd1\.Service">([\s\S]*?)<\/interface>/u.exec(
+                      xml,
+                    )?.[1]
+                  : undefined;
+              const declarations = [...(service ?? "").matchAll(/<property\s+([^>]+)>/gu)].map(
+                ([, attributes = ""]) => ({
+                  name: /\bname="([^"]*)"/u.exec(attributes)?.[1],
+                  type: /\btype="([^"]*)"/u.exec(attributes)?.[1],
+                  access: /\baccess="([^"]*)"/u.exec(attributes)?.[1],
+                }),
+              );
+              if (
+                properties.length === 0 ||
+                properties.some(
+                  ([name, signature]) =>
+                    declarations.filter(
+                      (property) =>
+                        property.name === name &&
+                        property.type === signature &&
+                        (property.access === "read" || property.access === "readwrite"),
+                    ).length !== 1,
+                )
+              ) {
+                throw unavailable();
+              }
+              check();
+              const result = await execSystemctlUser(
+                env,
+                [
+                  "show",
+                  "--all",
+                  `--property=${properties.map(([name]) => name).join(",")}`,
+                  unitName,
+                ],
+                Math.ceil(deadlineAt - budget.now()),
+              );
+              check();
+              if (result.termination !== "exit" || result.code !== 0) {
+                throw systemdInspectionError(result, unavailable().message, scope);
+              }
+              const values = result.stdout.replace(/\r?\n$/u, "").split(/\r?\n/u);
+              return (
+                values.length === properties.length &&
+                properties.every(
+                  ([name]) => values.filter((value) => value === `${name}=`).length === 1,
+                )
+              );
+            })
+        : undefined,
       binding: binding
         ? { ...binding, verify: () => budget.run(() => binding.verify()) }
         : undefined,

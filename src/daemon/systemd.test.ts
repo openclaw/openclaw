@@ -2805,7 +2805,7 @@ describe("uninstallLegacySystemdUnits", () => {
     ).toBe(false);
   });
 
-  it.each(["SuccessAction", "FailureAction", "unreadable", "malformed"])(
+  it.each(["SuccessAction", "FailureAction", "JobTimeoutAction", "unreadable", "malformed"])(
     "preserves effective manager-exit actions: %s",
     async (action) => {
       const env = { HOME: tempDirs.make("openclaw-exit-actions-") };
@@ -2895,7 +2895,7 @@ describe("uninstallLegacySystemdUnits", () => {
         }
         if (args.includes("RequiredBy")) {
           return nativeExit(
-            'as 0\nas 0\nas 0\nas 0\nas 0\ns "none"\ns "none"\nas 0\nas 0\nas 0\nas 0',
+            'as 0\nas 0\nas 0\nas 0\nas 0\ns "none"\ns "none"\ns "none"\nas 0\nas 0\nas 0\nas 0',
           );
         }
         if (args.includes("ExecStopPost")) {
@@ -2984,6 +2984,52 @@ describe("uninstallLegacySystemdUnits", () => {
       ).resolves.toEqual([]);
       await expectFiles({ [unitPath]: definition, [`${unitPath}.bak`]: definition });
       expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+    },
+  );
+
+  it("preserves an inactive Gateway routed through an env carrier", async () => {
+    const env = { HOME: tempDirs.make("openclaw-container-carrier-") };
+    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+    const programArguments = ["/usr/bin/env", "OPENCLAW_CONTAINER=work", ...legacyGatewayArguments];
+    const definition = legacyCleanupUnit(`ExecStart=${programArguments.join(" ")}`);
+    await writeUnit(unitPath, definition);
+    await writeUnit(`${unitPath}.bak`, definition);
+    mockManager({ fragmentPath: unitPath, programArguments });
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).resolves.toEqual([]);
+    await expectFiles({ [unitPath]: definition, [`${unitPath}.bak`]: definition });
+    expect(
+      execFileMock.mock.calls.some(([, args]) => args.includes("disable") || args.includes("stop")),
+    ).toBe(false);
+  });
+
+  it.each(["home", "escaped", "unknown", "raw-match"])(
+    "resolves backup inline environment specifiers before ownership: %s",
+    async (kind) => {
+      const env = { HOME: tempDirs.make("openclaw-backup-specifier-") };
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const backupPath = `${unitPath}.bak`;
+      const selected =
+        kind === "raw-match"
+          ? { ...env, OPENCLAW_STATE_DIR: `${env.HOME}/%n/state` }
+          : kind === "escaped"
+            ? { ...env, OPENCLAW_STATE_DIR: `${env.HOME}/literal%state` }
+            : env;
+      const state =
+        kind === "home"
+          ? "%h/.openclaw"
+          : kind === "escaped"
+            ? "%h/literal%%state"
+            : `${env.HOME}/%n/state`;
+      const definition = legacyCleanupUnit(`Environment=OPENCLAW_STATE_DIR=${state}`);
+      await writeUnit(backupPath, definition);
+      execFileMock.mockResolvedValue(nativeExit());
+      const removable = kind === "home" || kind === "escaped";
+      await expect(
+        uninstallLegacySystemdUnits({ env: selected, stdout: captureOutput().stdout }),
+      ).resolves.toHaveLength(removable ? 1 : 0);
+      await expectFiles({ [backupPath]: removable ? null : definition });
     },
   );
 

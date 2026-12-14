@@ -64,7 +64,7 @@ function hasUnresolvedProfileCarrier(args: string[]): boolean {
     args.some(
       (arg) =>
         isEnvAssignmentToken(arg) &&
-        /^(?:HOME|USERPROFILE|(?:OPENCLAW|CLAWDBOT)_(?:HOME|PROFILE|STATE_DIR|CONFIG_PATH)|NODE_OPTIONS)=/.test(
+        /^(?:HOME|USERPROFILE|(?:OPENCLAW|CLAWDBOT)_(?:HOME|PROFILE|STATE_DIR|CONFIG_PATH)|OPENCLAW_CONTAINER|NODE_OPTIONS)=/.test(
           arg,
         ),
     ) ||
@@ -238,9 +238,21 @@ export async function detectSelectedSystemdGatewayServiceMarker(
     allowUnresolvedEnvironment?: boolean;
   } = {},
 ): Promise<Marker | null> {
+  const inlineEnvironment = parseSystemdInlineEnvironment(contents);
+  if (
+    !options.allowUnresolvedEnvironment &&
+    Object.values(inlineEnvironment).some((value) => value.replace(/%%|%h/gu, "").includes("%"))
+  ) {
+    return null;
+  }
   const environment = {
     ...inheritedEnvironment,
-    ...parseSystemdInlineEnvironment(contents),
+    ...Object.fromEntries(
+      Object.entries(inlineEnvironment).map(([key, value]) => [
+        key,
+        expandSystemdSpecifier(value, inheritedEnvironment),
+      ]),
+    ),
   };
   const {
     commands: rawCommands,
