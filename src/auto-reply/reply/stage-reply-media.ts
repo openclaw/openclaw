@@ -10,7 +10,6 @@ import { stageSandboxMedia } from "./stage-sandbox-media.js";
 export async function stageReplyMedia(params: {
   run: Pick<InternalGetReplyOptions, "operatorAuthority" | "admittedSessionSettings"> | undefined;
   sourceInput?: SessionControllerInput;
-  directReplySettled?: Promise<void>;
   ctx: RuntimeMsgContext;
   sessionCtx: TemplateContext;
   cfg: OpenClawConfig;
@@ -64,8 +63,7 @@ export async function stageReplyMedia(params: {
   const waitForTurn = () =>
     input?.consumingTurnSettlement ?? input?.claim?.operation?.ownerSettlement;
   const result = await stageSandboxMedia({
-    turnSettled:
-      input?.settlement.promise.then(waitForTurn, waitForTurn) ?? params.directReplySettled,
+    turnSettled: input?.settlement.promise.then(waitForTurn, waitForTurn),
     ctx: params.ctx,
     sessionCtx: params.sessionCtx,
     cfg,

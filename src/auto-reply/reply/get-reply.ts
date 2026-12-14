@@ -32,7 +32,6 @@ import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
-import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
@@ -129,9 +128,8 @@ async function resolveReplyFromConfig(
       isFastTestEnv,
       configOverride,
     });
-  const source = await prepareReplySourceInput(ctx, cfg, opts);
+  let source = await prepareReplySourceInput(ctx, cfg, opts);
   opts = source.options;
-  let directReply: Deferred | undefined;
   try {
     const profilerEnabled = isReplyProfilerEnabled({ config: cfg });
     const resolverTiming = createReplyTimingTracker({
@@ -803,7 +801,7 @@ async function resolveReplyFromConfig(
     directives = inlineActionResult.directives;
     const explicitSkillSelections = inlineActionResult.explicitSkillSelections;
     const queueModeOverride = inlineActionResult.queueModeOverride;
-    const preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
+    let preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
     abortedLastRun = inlineActionResult.abortedLastRun ?? abortedLastRun;
     if (!model) {
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
@@ -911,9 +909,15 @@ async function resolveReplyFromConfig(
       !hasStagedMediaFacts(ctx.media) &&
       hasInboundMedia(ctx)
     ) {
-      // Direct callers can derive a session key after source preparation.
+      // Direct callers can derive a key during session preparation. Reserve the
+      // same source a queued follow-up will consume before staging its files.
       if (!source.input) {
-        directReply = createDeferredCore();
+        source = await prepareReplySourceInput(
+          { ...ctx, AgentId: agentId, SessionKey: sessionKey },
+          cfg,
+          preparedReplyOpts,
+        );
+        preparedReplyOpts = source.options;
       }
       const stagingSessionEntry =
         sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey] ?? sessionEntry;
@@ -921,7 +925,6 @@ async function resolveReplyFromConfig(
         (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
           run: resolvedOpts,
           sourceInput: source.input,
-          directReplySettled: directReply?.promise,
           ctx,
           sessionCtx,
           cfg,
@@ -1013,7 +1016,6 @@ async function resolveReplyFromConfig(
     }
     return replyResult;
   } finally {
-    directReply?.resolve();
     if (source.created) {
       retireUnadoptedReplySource(source.input);
     }

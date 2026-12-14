@@ -416,3 +416,66 @@ it.each([
     fs.stat(expectDefined(ctx.media?.[0]?.path, "expired attachment")),
   ).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it("retains an upload while a derived session waits behind a busy turn", async () => {
+  const entered = createDeferred();
+  const release = createDeferred();
+  const finished = createDeferred();
+  const file = state.statePath("media", "inbound", "queued.txt");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "queued bytes");
+  const context = (body: string) =>
+    finalizeInboundContext({
+      AgentId: "work",
+      From: "synthetic-user",
+      Body: body,
+      BodyForAgent: body,
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      CommandAuthorized: true,
+    });
+  const queued = context("read the queued file");
+  queued.media = [{ path: file, contentType: "text/plain" }];
+  const sweep = () => cleanOldMedia(3_600_000, { recursive: true, pruneEmptyDirs: true });
+  const reply = { payloads: [{ text: "done" }], meta: { durationMs: 1 } };
+  let readDuringTurn: string | undefined;
+  vi.mocked(runEmbeddedAgent)
+    .mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return reply;
+    })
+    .mockImplementationOnce(async () => {
+      await sweep();
+      readDuringTurn = await fs.readFile(
+        expectDefined(queued.media?.[0]?.path, "queued file"),
+        "utf8",
+      );
+      return reply;
+    });
+  const active = invoke("getReply", context("first"));
+  await Promise.race([active, entered.promise]);
+  let staged: string;
+  try {
+    await invoke("getReply", queued, {
+      queueModeOverride: "followup",
+      turnAdoptionLifecycle: {
+        onAdopted: () => {},
+        onSettled: () => finished.resolve(),
+      },
+    });
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    staged = expectDefined(queued.media?.[0]?.path, "staged path");
+    expect(staged).not.toBe(file);
+    await fs.utimes(staged, 1, 1);
+    await sweep();
+  } finally {
+    release.resolve();
+    await active;
+  }
+  await finished.promise;
+  expect(readDuringTurn).toBe("queued bytes");
+  await sweep();
+  await expect(fs.stat(staged)).rejects.toMatchObject({ code: "ENOENT" });
+});
