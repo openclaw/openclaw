@@ -65,7 +65,9 @@ type ApplyShortTermPromotionsOptions = PromotionThresholdOptions & {
   workspaceDir: string;
   workspaceFileMode?: WorkspaceFileMode;
   candidates: PromotionCandidate[];
-  readSource?: (file: string) => Promise<string | undefined>;
+  readSource?: (
+    file: string,
+  ) => Promise<string | { failure: "invalid-utf8" | "unavailable" } | undefined>;
   limit?: number;
   nowMs?: number;
   timezone?: string;
@@ -294,15 +296,18 @@ export async function applyShortTermPromotions(
                       )
                     : true;
   });
-  const selected = eligible.slice(0, limit);
-  for (const candidate of eligible.slice(limit)) {
-    reject(candidate.key, "selection limit", `selection limit (${limit})`);
-  }
-
   const rehydratedSelected: PromotionCandidate[] = [];
   const plannedSourceFingerprints = new Map<string, string>();
   const { readSource } = options;
-  for (const candidate of selected) {
+  let slotsUsed = 0;
+  for (const candidate of eligible) {
+    if (slotsUsed >= limit) {
+      reject(candidate.key, "selection limit", `selection limit (${limit})`);
+      continue;
+    }
+    slotsUsed += 1;
+    let malformed = false;
+    let unavailable = false;
     let sourceFingerprintBefore = readSource
       ? undefined
       : await promotionSourceFingerprint(workspaceDir, candidate);
@@ -311,13 +316,21 @@ export async function applyShortTermPromotions(
       candidate,
       readSource
         ? async (file) => {
-            const text = await readSource(file);
-            sourceFingerprintBefore = text === undefined ? undefined : hashMemoryContent(text);
-            return text;
+            const source = await readSource(file);
+            if (typeof source === "string") {
+              sourceFingerprintBefore = hashMemoryContent(source);
+              return source;
+            }
+            malformed ||= source?.failure === "invalid-utf8";
+            unavailable ||= source?.failure === "unavailable";
+            return undefined;
           }
         : undefined,
     );
     if (!rehydrated) {
+      if (malformed && !unavailable) {
+        slotsUsed -= 1;
+      }
       reject(candidate.key, "source rehydration", "source rehydration failed");
       continue;
     }

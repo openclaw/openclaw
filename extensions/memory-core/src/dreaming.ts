@@ -169,7 +169,7 @@ async function runShortTermDreamingPromotion(params: {
           );
           reportLines.push(`- Repaired recall artifacts: ${formatRepairSummary(repair)}.`);
         }
-        const ranked = await rankShortTermPromotionCandidates({
+        const candidates = await rankShortTermPromotionCandidates({
           workspaceDir,
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,
@@ -178,13 +178,13 @@ async function runShortTermDreamingPromotion(params: {
           maxAgeDays: params.config.maxAgeDays,
           nowMs: sweepNowMs,
         });
-        const candidates = await sourceFiles.selectForPromotion(ranked, params.config.limit);
         totalCandidates += candidates.length;
         reportLines.push(`- Ranked ${candidates.length} candidate(s) for durable promotion.`);
         if (params.config.verboseLogging) {
           const candidateSummary =
             candidates.length > 0
               ? candidates
+                  .slice(0, params.config.limit)
                   .map(
                     (candidate) =>
                       `${candidate.path}:${candidate.startLine}-${candidate.endLine} score=${candidate.score.toFixed(3)} signals=${candidate.signalCount} recalls=${candidate.recallCount} queries=${candidate.uniqueQueries} components={freq=${candidate.components.frequency.toFixed(3)},rel=${candidate.components.relevance.toFixed(3)},div=${candidate.components.diversity.toFixed(3)},rec=${candidate.components.recency.toFixed(3)},cons=${candidate.components.consolidation.toFixed(3)},concept=${candidate.components.conceptual.toFixed(3)}}`,
@@ -201,7 +201,7 @@ async function runShortTermDreamingPromotion(params: {
           workspaceDir,
           workspaceFileMode,
           candidates,
-          readSource: sourceFiles.readRecallSource,
+          readSource: sourceFiles.readPromotionSource,
           limit: params.config.limit,
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,

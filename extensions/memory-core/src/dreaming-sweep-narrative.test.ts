@@ -420,13 +420,18 @@ describe("dreaming sweep diary publication", () => {
     expect(await sweep.readReport("rem")).toContain(`memory/${DAY}.md`);
   });
 
-  it.each(["matching", "unrelated", "invalid range"])(
+  it.each(["matching", "unrelated", "invalid range", "looping alias"])(
     "checks a %s legacy fallback",
     async (kind) => {
       const sweep = await createSweep();
       const source = "2026-03-01.md";
       const snippet = "Do not deploy on Friday.";
-      await fs.writeFile(path.join(sweep.workspaceDir, source), Buffer.of(0x93));
+      const primary = path.join(sweep.workspaceDir, source);
+      if (kind === "looping alias") {
+        await fs.symlink(source, primary, "file");
+      } else {
+        await fs.writeFile(primary, Buffer.of(0x93));
+      }
       await fs.writeFile(
         path.join(sweep.workspaceDir, "memory", source),
         kind === "unrelated" ? "deploy on Friday." : snippet,
@@ -445,7 +450,9 @@ describe("dreaming sweep diary publication", () => {
       expectHandled(await sweep.run(), "degraded");
       for (const phase of ["light", "rem"]) {
         const report = await sweep.readReport(phase);
-        expect(report.includes(`memory/${source}:`)).toBe(kind === "matching");
+        expect(report.includes(`memory/${source}:`)).toBe(
+          kind === "matching" || kind === "looping alias",
+        );
       }
     },
   );

@@ -8,7 +8,6 @@ import {
   resolveMemoryLightDreamingConfig,
   resolveMemoryRemDreamingConfig,
 } from "openclaw/plugin-sdk/memory-core-host-status";
-import { isConsolidationCandidateEligible } from "./dreaming-consolidation-candidates.js";
 import { appendFailedDreamingEvent } from "./dreaming-events.js";
 import { writeDailyDreamingPhaseBlock, writeSeparateDreamingReport } from "./dreaming-markdown.js";
 import type {
@@ -33,16 +32,9 @@ import {
   resolveShortTermSourcePathCandidates,
   shortTermRecallSourceIsFile,
 } from "./short-term-promotion-record.js";
-import {
-  lineRangeOverlapsDreamingFence,
-  rehydratePromotionCandidate,
-} from "./short-term-promotion-rehydrate.js";
-import type { PromotionCandidate, ShortTermRecallEntry } from "./short-term-promotion-types.js";
-import {
-  isContaminatedDreamingSnippet,
-  normalizeSnippet,
-  truncateShortTermSnippet,
-} from "./short-term-promotion-utils.js";
+import { lineRangeOverlapsDreamingFence } from "./short-term-promotion-rehydrate.js";
+import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
+import { normalizeSnippet, truncateShortTermSnippet } from "./short-term-promotion-utils.js";
 import {
   recordDreamingPhaseSignals,
   recordRemConsideredPhaseSignals,
@@ -155,39 +147,18 @@ export function createDreamingSourceFiles({
     }
     return selected;
   }
-  async function selectForPromotion(entries: PromotionCandidate[], limit: number) {
-    const readSource = createSelectionReader();
-    const selected: PromotionCandidate[] = [];
-    for (const entry of entries) {
-      if (selected.length >= limit) {
-        break;
-      }
-      if (
-        isConsolidationCandidateEligible(entry) &&
-        !isContaminatedDreamingSnippet(entry.snippet)
-      ) {
-        let invalid = false;
-        let unavailable = false;
-        const match = await rehydratePromotionCandidate(workspaceDir, entry, async (file) => {
-          const text = await readSource(file);
-          invalid ||= malformed.has(file);
-          unavailable ||= errors.has(file) && !malformed.has(file);
-          return text;
-        });
-        if (!match && invalid && !unavailable) {
-          continue;
-        }
-      }
-      selected.push(entry);
+  async function readPromotionSource(file: string) {
+    const text = await readRecallSource(file);
+    if (text !== undefined || !errors.has(file)) {
+      return text;
     }
-    return selected;
+    return { failure: malformed.has(file) ? "invalid-utf8" : "unavailable" } as const;
   }
   return {
     errors,
     readText,
-    readRecallSource,
     select,
-    selectForPromotion,
+    readPromotionSource,
     skipInvalid(file: string, message: string) {
       malformed.add(file);
       skip(file, message);

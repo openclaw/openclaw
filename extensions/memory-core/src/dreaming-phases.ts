@@ -57,7 +57,6 @@ import {
 } from "./session-ingestion.js";
 import { compareStoreTimestampDesc, isGenericDailyHeading } from "./short-term-promotion-utils.js";
 import {
-  filterLiveShortTermRecallEntries,
   filterFreshLightDreamingEntries,
   readLightStagedKeys,
   readShortTermRecallEntries,
@@ -1022,12 +1021,7 @@ async function readDreamingPhaseEntries(
   if (phase === "light") {
     entries = await filterFreshLightDreamingEntries({ workspaceDir, nowMs, entries });
   }
-  return (
-    await filterLiveShortTermRecallEntries({
-      workspaceDir,
-      entries,
-    })
-  ).filter((entry) => !isPromotionOriginBlocked(entry));
+  return entries.filter((entry) => !isPromotionOriginBlocked(entry));
 }
 
 export async function prepareLightDreaming(

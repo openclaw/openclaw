@@ -97,10 +97,21 @@ export async function filterLiveShortTermRecallEntries(params: {
   };
   const results = await Promise.all(
     params.entries.map(async (entry) => {
+      let symlinkLoop: unknown;
       for (const sourcePath of resolveShortTermSourcePathCandidates(workspaceDir, entry.path)) {
-        if (await checkSourceFile(sourcePath)) {
-          return entry;
+        try {
+          if (await checkSourceFile(sourcePath)) {
+            return entry;
+          }
+        } catch (error) {
+          if (!(error instanceof Error) || !("code" in error) || error.code !== "ELOOP") {
+            throw error;
+          }
+          symlinkLoop = error;
         }
+      }
+      if (symlinkLoop) {
+        throw symlinkLoop;
       }
       return undefined;
     }),
