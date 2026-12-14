@@ -146,6 +146,8 @@ function makeRecorder() {
     hasPersisted: () => persisted,
     isBlocked: () => false,
     getAdmissionReceipt: () => ({ entryId: "user-entry-1" }),
+    message: undefined,
+    resolveMessage: async () => undefined,
     persistApproved: vi.fn(async () => {
       persisted = true;
     }),
@@ -497,6 +499,32 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
     error: expect.objectContaining({ message: expect.stringContaining("prompt-hook") }),
   });
   expect(toolsMock.close).toHaveBeenCalledTimes(1);
+});
+
+it("gives prompt hooks the admitted current message, not the previous turn", async () => {
+  const promptBuild = vi.fn(() => ({}));
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "before_prompt_build", handler: promptBuild }]),
+  );
+  const recorder = Object.assign(makeRecorder(), {
+    message: {
+      role: "user",
+      content: "what changed today?",
+      timestamp: 2,
+      idempotencyKey: "turn-2",
+    },
+  });
+  await runAttempt(
+    makeInput({ prompt: "what changed today?", userTurnTranscriptRecorder: recorder }),
+  );
+  expect(promptBuild).toHaveBeenCalledTimes(1);
+  expect(promptBuild.mock.calls[0]).toEqual([
+    expect.objectContaining({
+      currentUserMessage: "what changed today?",
+      currentUserMessageId: "turn-2",
+    }),
+    expect.anything(),
+  ]);
 });
 
 function failedToolStream(final?: string, terminalStatus: "completed" | "cancelled" = "completed") {
