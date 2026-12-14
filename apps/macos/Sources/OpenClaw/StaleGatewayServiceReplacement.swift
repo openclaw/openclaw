@@ -10,6 +10,8 @@ struct StaleGatewayServiceReplacement {
     /// Every handoff failure, so startup reports it instead of credential recovery steps.
     struct Failure: LocalizedError {
         let message: String
+        var helpURL: URL?
+
         var errorDescription: String? {
             self.message
         }
@@ -146,7 +148,9 @@ struct StaleGatewayServiceReplacement {
                     "gateway", "install", "--stage-only", "--force", "--runtime", "bun", "--runtime-path", bun,
                 ])
                 guard staged() else {
-                    throw GatewayHostingError(message: "The updated Gateway could not be published.")
+                    throw Failure(
+                        message: String(localized: "OpenClaw couldn’t repair your saved startup settings."),
+                        helpURL: URL(string: "https://docs.openclaw.ai/platforms/mac/bundled-gateway#manual-recovery"))
                 }
                 return trial
             },
