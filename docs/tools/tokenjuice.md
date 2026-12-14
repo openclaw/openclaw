@@ -57,6 +57,7 @@ If you prefer editing config directly:
 - Compacts noisy `exec` and `bash` results before they are fed back into the session.
 - Keeps the original command execution untouched.
 - Applies a safe-inventory policy: exact file-content reads stay raw, standalone repository-inventory commands can compact, and unsafe mixed command sequences stay raw.
+- Keeps the full output when a command fails without reporting an exit code.
 - Keeps timeout and spilled-output results unchanged so OpenClaw's retry guidance and full-output links remain available.
 - Keeps the original result if Tokenjuice fails to compact it, for example because a local rule file is malformed.
 - Stays opt-in: disable the plugin if you want verbatim output everywhere.
