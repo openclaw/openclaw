@@ -309,78 +309,95 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it.for(["GREEN", ""])("retries the caption change to %j", async (latest, { signal }) => {
-    const { createFollowupRunner } = await import("./followup-runner.js");
-    const outputs = [
-      {
-        kind: "audio.transcription" as const,
-        attachmentIndex: 0,
-        provider: "fixture",
-        text: "Audio\r\nline 2",
-      },
-    ];
-    const file = "\n\n<file>Audio</file>";
-    const body = formatMediaUnderstandingBody({ body: "Audio", outputs }) + file;
-    const prefix = "[media attached: Audio]\n";
-    const transcriptPrompt = prefix + body;
-    const caption = latest ? `User text:\n${latest}\n` : "";
-    const expected = `[Audio]\n${caption}Transcript:\nAudio\nline 2${file}`;
-    const marker = "\n\n[Image not processed]";
-    const recorder = createUserTurnTranscriptRecorder({
-      input: { text: body, idempotencyKey: "edit:user" },
-      target: { ...scope(), sessionEntry: undefined, config },
-      updateMode: "none",
-    });
-    recorders.push(recorder);
-    const stage = vi.spyOn(recorder, "stageApproved").mockRejectedValueOnce(new Error("busy"));
-    const read = vi.fn(async () => latest);
-    const run = createQueueTestRun(
-      {
-        prompt: transcriptPrompt.replaceAll("\r\n", "\n") + marker,
-        transcriptPrompt,
-        summaryLine: body.replaceAll("\r\n", "\n") + marker,
-        queuedMessageMedia: outputs,
-        messageId: "edit",
-        userTurnTranscriptRecorder: recorder,
-        turnAdoptionLifecycle: {
-          admission: "exclusive",
-          onAdopted: () => {},
-          queuedMessage: { original: "Audio", read },
+  it.for([
+    ["Audio", "GREEN", true],
+    ["Audio", "", true],
+    ["", "GREEN", true],
+    ["", "GREEN", false],
+  ] as const)(
+    "retries the caption change %j",
+    async ([original, latest, transcribed], { signal }) => {
+      const { createFollowupRunner } = await import("./followup-runner.js");
+      const outputs = [
+        {
+          kind: "audio.transcription" as const,
+          attachmentIndex: 0,
+          provider: "fixture",
+          text: "Audio\r\nline 2",
         },
-      },
-      { agentId: "main", sessionKey, sessionId, config },
-    );
-    read.mockImplementationOnce(async () => {
-      run.controllerInput!.claim!.operation!.fail("run_failed", new Error("lost admission"));
-      return "DISCARDED";
-    });
-    vi.mocked(executeAgentTurn).mockImplementation(async ({ followupRun }) => {
-      const message = await followupRun.userTurnTranscriptRecorder?.resolveMessage();
-      assert(message);
-      await appendTranscriptMessage(scope(), { message });
-      return { runId: "edited", outcome: { kind: "rejected", payload: { text: "done" } } };
-    });
-    enqueue(run);
-    scheduleFollowupDrain(
-      sessionKey,
-      createFollowupRunner({
-        storePath: fixture.storePath(),
+      ];
+      const file = transcribed ? "\n\n<file>Audio</file>" : "";
+      const body = transcribed
+        ? formatMediaUnderstandingBody({ body: original, outputs }) + file
+        : "";
+      const prefix = "[media attached: Audio]\n";
+      const transcriptPrompt = (prefix + body).trimEnd();
+      const caption = latest ? `User text:\n${latest}\n` : "";
+      const expected = transcribed
+        ? `[Audio]\n${caption}Transcript:\nAudio\nline 2${file}`
+        : latest;
+      const marker = "\n\n[Image not processed]";
+      const summaryLine = (body + marker).trim().replaceAll("\r\n", "\n");
+      const recorder = createUserTurnTranscriptRecorder({
+        input: {
+          text: body,
+          idempotencyKey: "edit:user",
+          media: [{ path: "/tmp/Audio", contentType: transcribed ? "audio/ogg" : "image/png" }],
+        },
+        target: { ...scope(), sessionEntry: undefined, config },
+        updateMode: "none",
+      });
+      recorders.push(recorder);
+      const stage = vi.spyOn(recorder, "stageApproved").mockRejectedValueOnce(new Error("busy"));
+      const read = vi.fn(async () => latest);
+      const run = createQueueTestRun(
+        {
+          prompt: prefix + summaryLine,
+          transcriptPrompt,
+          summaryLine,
+          queuedMessageMedia: transcribed ? outputs : undefined,
+          messageId: "edit",
+          userTurnTranscriptRecorder: recorder,
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            onAdopted: () => {},
+            queuedMessage: { original, read },
+          },
+        },
+        { agentId: "main", sessionKey, sessionId, config },
+      );
+      read.mockImplementationOnce(async () => {
+        run.controllerInput!.claim!.operation!.fail("run_failed", new Error("lost admission"));
+        return "DISCARDED";
+      });
+      vi.mocked(executeAgentTurn).mockImplementation(async ({ followupRun }) => {
+        const message = await followupRun.userTurnTranscriptRecorder?.resolveMessage();
+        assert(message);
+        await appendTranscriptMessage(scope(), { message });
+        return { runId: "edited", outcome: { kind: "rejected", payload: { text: "done" } } };
+      });
+      enqueue(run);
+      scheduleFollowupDrain(
         sessionKey,
-        typingMode: "never",
-        defaultModel: "gpt-test",
-      }),
-    );
-    await withinTest(run.controllerInput!.settlement.promise, signal);
-    expect(stage).toHaveBeenCalledTimes(2);
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        commandBody: prefix + expected + marker,
-        transcriptCommandBody: prefix + expected,
-      }),
-    );
-    expect(await loadMessages()).toMatchObject([{ message: { content: expected } }]);
-  });
+        createFollowupRunner({
+          storePath: fixture.storePath(),
+          sessionKey,
+          typingMode: "never",
+          defaultModel: "gpt-test",
+        }),
+      );
+      await withinTest(run.controllerInput!.settlement.promise, signal);
+      expect(stage).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          commandBody: prefix + expected + marker,
+          transcriptCommandBody: prefix + expected,
+        }),
+      );
+      expect(await loadMessages()).toMatchObject([{ message: { content: expected } }]);
+    },
+  );
 
   it("keeps unstaged input out of an already-approved collect group", async () => {
     const staged = await createStagedRun("staged");

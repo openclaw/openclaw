@@ -10,6 +10,7 @@ import { refreshQueuedFollowupMessage } from "../../auto-reply/reply/queued-mess
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { readRuntimePromptMediaFacts } from "../../media/media-facts.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
+import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -419,102 +420,170 @@ it.each(["sessions_send", "subagent_settle"] as const)(
   },
 );
 
-it("consumes the latest queued steering text and replays only the bytes the model saw", async () => {
-  await withOpenClawTestState({ label: "steered-document-projection" }, async (state) => {
-    const target = {
-      agentId: "main",
-      sessionId: "steered-document",
-      sessionKey: "agent:main:steered-document",
-      storePath: join(state.agentDir("main"), "openclaw-agent.sqlite"),
-    };
-    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-    const shown = "Summarize the OLD notes.";
-    const edited = "Summarize the NEW notes.";
-    let latest = shown;
-    const prefix = "[media attached: notes.txt (text/plain)]\n\n";
-    const body = `${shown}\n\n<file name="notes.txt">steered document body</file>`;
-    const steered = prefix + body;
-    const held = holdInitialRequest("Summary sent");
-    const { session } = await createTestSession({
-      sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
-    });
-    const boundaryOptions = { sessionVersion: 4, timezone: "UTC" };
-    const contexts = installTranscriptBoundary(session, boundaryOptions);
-    installModelPromptProjection({
-      session,
-      transcriptPrompt: "",
-      shouldCapturePrompt: () => true,
-      getUserTranscriptContexts: () => contexts.list(),
-    });
-    const recorder = createUserTurnTranscriptRecorder({
-      input: {
-        text: shown,
-        idempotencyKey: "steer-document:user",
-        timestamp: 1_700_000_000_000,
-      },
-      target: { ...target, sessionEntry: { sessionId: target.sessionId, updatedAt: 1 } },
-    });
-    const source = createQueueTestRun({
-      prompt: steered,
-      summaryLine: body,
-      transcriptPrompt: prefix + shown,
-      userTurnTranscriptRecorder: recorder,
-      turnAdoptionLifecycle: {
-        admission: "exclusive",
-        onAdopted() {},
-        queuedMessage: { original: shown, read: async () => latest },
-      },
-    });
-    await withHeldPrompt(session, held, async (queue) => {
-      await queue(source.prompt, {
-        waitForTranscriptCommit: true,
-        userTurnTranscriptRecorder: recorder,
-        prepareQueuedMessage: async (signal) => {
-          const refreshed = await refreshQueuedFollowupMessage(source, signal, () =>
-            signal.throwIfAborted(),
-          );
-          return refreshed?.prompt;
-        },
+it.each(["captioned-file", "file-only", "media-only", "contextual-media"] as const)(
+  "consumes the latest queued steering text and replays only consumed bytes (%s)",
+  async (kind) => {
+    await withOpenClawTestState({ label: "steered-document-projection" }, async (state) => {
+      const target = {
+        agentId: "main",
+        sessionId: "steered-document",
+        sessionKey: "agent:main:steered-document",
+        storePath: join(state.agentDir("main"), "openclaw-agent.sqlite"),
+      };
+      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+      const shown = kind === "captioned-file" ? "Summarize the OLD notes." : "";
+      const edited = "Summarize the NEW notes.";
+      let latest = shown;
+      const prefix = "[media attached: notes.txt (text/plain)]\n";
+      const file =
+        kind === "captioned-file" || kind === "file-only"
+          ? '<file name="notes.txt">steered document body</file>'
+          : "";
+      const body = [shown, file].filter(Boolean).join("\n\n");
+      const transcriptBody = kind === "file-only" ? body : shown || MEDIA_ONLY_USER_TEXT;
+      const expectedTranscript = kind === "file-only" ? `${edited}\n\n${file}` : edited;
+      const media = [{ path: "/tmp/notes.txt", contentType: "text/plain" }];
+      const steered =
+        kind === "contextual-media" ? prefix.trimEnd() : prefix + (body || MEDIA_ONLY_USER_TEXT);
+      const held = holdInitialRequest("Summary sent");
+      const { session } = await createTestSession({
+        sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
       });
-      latest = edited;
-    });
-    latest = "This edit arrived after consumption.";
-    expect(session.getLastAssistantText()).toBe("Summary sent");
-    expect(held.requests).toHaveLength(2);
-    const first = held.requests[1]!;
-    session.dispose();
-
-    const replayRequests = captureResponses();
-    const { session: reopened } = await createTestSession({
-      sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
-    });
-    installBoundary(reopened, () => boundaryOptions);
-    await reopened.prompt("Continue.");
-    expect(replayRequests).toHaveLength(1);
-    const firstMessages = JSON.stringify(first.messages);
-    expect(firstMessages).toContain("steered document body");
-    expect(firstMessages).toContain(edited);
-    expect(firstMessages).not.toContain(shown);
-    expect(firstMessages).not.toContain(latest);
-    expect(
-      reopened.sessionManager
-        .getEntries()
-        .filter((entry) => entry.type === "message" && entry.message.role === "user"),
-    ).toMatchObject([
-      { message: { content: [textBlock("An unrelated discussion is active.")] } },
-      {
-        message: {
-          content: edited,
+      const boundaryOptions = { sessionVersion: 4, timezone: "UTC" };
+      const contexts = installTranscriptBoundary(session, boundaryOptions);
+      installModelPromptProjection({
+        session,
+        transcriptPrompt: "",
+        shouldCapturePrompt: () => true,
+        getUserTranscriptContexts: () => contexts.list(),
+      });
+      const recorder = createUserTurnTranscriptRecorder({
+        input: {
+          text: kind === "file-only" ? body : shown,
+          media,
           idempotencyKey: "steer-document:user",
           timestamp: 1_700_000_000_000,
         },
-      },
-      { message: { content: [textBlock("Continue.")] } },
-    ]);
-    const replayed = JSON.stringify(replayRequests[0]!.messages);
-    expect(replayed.slice(0, firstMessages.length - 1)).toBe(firstMessages.slice(0, -1));
-  });
-});
+        target: { ...target, sessionEntry: { sessionId: target.sessionId, updatedAt: 1 } },
+      });
+      const source = createQueueTestRun({
+        prompt: steered,
+        summaryLine: body,
+        transcriptPrompt: kind === "contextual-media" ? prefix.trimEnd() : prefix + transcriptBody,
+        userTurnTranscriptRecorder: recorder,
+        turnAdoptionLifecycle: {
+          admission: "exclusive",
+          onAdopted() {},
+          queuedMessage: { original: shown, read: async () => latest },
+        },
+      });
+      await withHeldPrompt(session, held, async (queue) => {
+        await queue(source.prompt, {
+          waitForTranscriptCommit: true,
+          userTurnTranscriptRecorder: recorder,
+          prepareQueuedMessage: async (signal) => {
+            const refreshed = await refreshQueuedFollowupMessage(source, signal, () =>
+              signal.throwIfAborted(),
+            );
+            return refreshed?.prompt;
+          },
+        });
+        latest = edited;
+      });
+      latest = "This edit arrived after consumption.";
+      expect(session.getLastAssistantText()).toBe("Summary sent");
+      expect(held.requests).toHaveLength(2);
+      const first = held.requests[1]!;
+      session.dispose();
+
+      const replayRequests = captureResponses();
+      const { session: reopened } = await createTestSession({
+        sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
+      });
+      installBoundary(reopened, () => boundaryOptions);
+      await reopened.prompt("Continue.");
+      expect(replayRequests).toHaveLength(1);
+      const firstMessages = JSON.stringify(first.messages);
+      if (file) {
+        expect(firstMessages).toContain("steered document body");
+      }
+      expect(firstMessages).not.toContain(MEDIA_ONLY_USER_TEXT);
+      expect(firstMessages).toContain(edited);
+      if (shown) {
+        expect(firstMessages).not.toContain(shown);
+      }
+      expect(firstMessages).not.toContain(latest);
+      expect(
+        reopened.sessionManager
+          .getEntries()
+          .filter((entry) => entry.type === "message" && entry.message.role === "user"),
+      ).toMatchObject([
+        { message: { content: [textBlock("An unrelated discussion is active.")] } },
+        {
+          message: {
+            content: expectedTranscript,
+            __openclaw: { media },
+            idempotencyKey: "steer-document:user",
+            timestamp: 1_700_000_000_000,
+          },
+        },
+        { message: { content: [textBlock("Continue.")] } },
+      ]);
+      const replayed = JSON.stringify(replayRequests[0]!.messages);
+      expect(replayed.slice(0, firstMessages.length - 1)).toBe(firstMessages.slice(0, -1));
+    });
+  },
+);
+
+it.each(["/rewrite", "/skill:rewrite"])(
+  "keeps an accepted plain-text edit to %s literal",
+  async (command) => {
+    const cwd = tempDirs.make("openclaw-steered-template-");
+    const templatePath = join(cwd, "rewrite.md");
+    const skillPath = join(cwd, "SKILL.md");
+    writeFileSync(templatePath, "Expanded template instructions");
+    writeFileSync(
+      skillPath,
+      "---\nname: rewrite\ndescription: Test skill\n---\nExpanded skill instructions",
+    );
+    const resourceLoader = await createResourceLoader(undefined, {
+      cwd,
+      agentDir: join(cwd, "agent"),
+    });
+    const metadata = {
+      source: "extension",
+      scope: "temporary" as const,
+      origin: "package" as const,
+      baseDir: cwd,
+    };
+    resourceLoader.extendResources({
+      promptPaths: [{ path: templatePath, metadata }],
+      skillPaths: [{ path: skillPath, metadata }],
+    });
+    const { session } = await createTestSession({ resourceLoader });
+    const held = holdInitialRequest("Literal input consumed");
+    let latest = "Please review these notes.";
+    await withHeldPrompt(session, held, async (queue) => {
+      await queue(latest, { prepareQueuedMessage: async () => latest });
+      latest = command;
+    });
+    expect(held.requests).toHaveLength(2);
+    const consumed = JSON.stringify(held.requests[1]!.messages);
+    const expansion = command.startsWith("/skill:")
+      ? "Expanded skill instructions"
+      : "Expanded template instructions";
+    expect(consumed).toContain(command);
+    expect(consumed).not.toContain(expansion);
+    expect(
+      session.sessionManager
+        .getEntries()
+        .filter((entry) => entry.type === "message" && entry.message.role === "user")
+        .at(-1),
+    ).toMatchObject({ message: { content: [textBlock(command)] } });
+    await session.prompt(command);
+    expect(JSON.stringify(held.requests[2]!.messages)).toContain(expansion);
+  },
+);
 
 it.each(
   [3, 4].flatMap((sessionVersion) =>

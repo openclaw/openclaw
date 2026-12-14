@@ -481,7 +481,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
                   const prepared = await userTurnTranscriptRecorder?.resolveMessage();
                   signal.throwIfAborted();
                   const replacement = this.createSteeringMessage(
-                    this.expandPrompt(latest),
+                    latest,
                     images,
                     prepared && userTurnTranscriptRecorder
                       ? { message: prepared, recorder: userTurnTranscriptRecorder }

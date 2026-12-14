@@ -1,5 +1,6 @@
 import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import { isFollowupRunAborted, type InternalFollowupRun } from "./queue/types.js";
 
@@ -19,20 +20,28 @@ export async function refreshQueuedFollowupMessage(
   const transcript = queuedSource.transcriptPrompt;
   const preparedTranscript =
     message && transcript ? normalizeInboundTextNewlines(transcript) : transcript;
-  const original = message?.original && render(message.original);
-  const sourceBody = queuedSource.summaryLine ?? original;
-  const promptOffset = sourceBody ? queuedSource.prompt.length - sourceBody.length : 0;
+  const renderedOriginal = message ? render(message.original) : undefined;
+  const mediaOnly =
+    renderedOriginal === "" &&
+    !queuedSource.summaryLine &&
+    queuedSource.prompt.endsWith(MEDIA_ONLY_USER_TEXT);
+  const original = mediaOnly ? MEDIA_ONLY_USER_TEXT : renderedOriginal;
+  const sourceBody = mediaOnly ? original : (queuedSource.summaryLine ?? original);
+  const promptOffset =
+    sourceBody === undefined ? 0 : queuedSource.prompt.length - sourceBody.length;
+  const prefix = queuedSource.prompt.slice(0, promptOffset);
+  const emptyTranscript = (original === "" || mediaOnly) && preparedTranscript === prefix.trimEnd();
   const recorder = queuedSource.userTurnTranscriptRecorder;
   if (
     lifecycle?.admission === "exclusive" &&
     message &&
-    original &&
-    sourceBody?.startsWith(original) &&
+    original !== undefined &&
+    sourceBody !== undefined &&
+    sourceBody.startsWith(original) &&
     queuedSource.prompt.endsWith(sourceBody) &&
     (preparedTranscript === undefined ||
-      preparedTranscript.startsWith(
-        queuedSource.prompt.slice(0, promptOffset + original.length),
-      )) &&
+      emptyTranscript ||
+      preparedTranscript.startsWith(prefix + original)) &&
     !recorder?.hasPersisted() &&
     !recorder?.getPendingInputMessage?.()
   ) {
@@ -57,13 +66,19 @@ export async function refreshQueuedFollowupMessage(
           links && tail.endsWith(links.suffix)
             ? tail.slice(0, -links.suffix.length) + retained
             : tail;
-        return body.slice(0, offset) + replacement + suffix;
+        const head = body.slice(0, offset);
+        const before = sourceBody === "" && head && !head.endsWith("\n") ? "\n" : "";
+        const after =
+          original === "" && replacement && suffix && !suffix.startsWith("\n") ? "\n\n" : "";
+        return head + before + replacement + after + suffix;
       };
       const edited = {
         summaryLine: update(sourceBody, 0),
         prompt: update(queuedSource.prompt, promptOffset),
         transcriptPrompt:
-          preparedTranscript === undefined ? undefined : update(preparedTranscript, promptOffset),
+          preparedTranscript === undefined
+            ? undefined
+            : update(emptyTranscript ? prefix : preparedTranscript, promptOffset),
       };
       recorder?.replaceTextBeforePersistence?.(
         (edited.transcriptPrompt ?? edited.prompt).slice(promptOffset).trim(),
