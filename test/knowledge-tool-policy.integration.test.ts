@@ -226,12 +226,14 @@ it("keeps the date on the exact gallery entry only", async () => {
   expect(saved.unresolvedDate).toBeUndefined();
 });
 
-it.each(["same", "edited", "different", "clipped"])(
+it.each(["same", "edited", "different", "clipped", "undated", "second opening", "ambiguous"])(
   "compares the retained Memory passage on re-import (%s)",
   async (scenario) => {
     const text = "The gallery opened.";
     const line = "The gallery opened on 2025-04-01.";
-    const source = line + "\r\nNotes: A.";
+    const second = "The gallery opened again in May; its first opening was 2025-04-01.";
+    const entry = scenario === "undated" ? text : line;
+    const source = entry + "\r\n" + (scenario === "second opening" ? second : "Notes: A.");
     const { f, file, workspace } = await openImport(source);
     const item = { kind: "event", text, occurred_at: "2025-04-01" };
     const bindings = f.context.toolBindings;
@@ -245,13 +247,14 @@ it.each(["same", "edited", "different", "clipped"])(
       attribution: file.path,
     });
     f.context.toolBindings = bindings;
-    const different = scenario === "different" || scenario === "clipped";
-    const changed =
-      scenario === "clipped"
-        ? "Correction: " + line
-        : different
-          ? text + "\nThe gallery opened on 2025-05-01."
-          : line + "\r\nNotes: B.";
+    const changes: Record<string, string> = {
+      clipped: "Correction: " + line,
+      ambiguous: line + "\nA second entry\n" + line,
+      different: text + "\nThe gallery opened on 2025-05-01.",
+      "second opening": second + "\nNotes: B.",
+    };
+    const different = Object.hasOwn(changes, scenario);
+    const changed = changes[scenario] ?? entry + "\r\nNotes: B.";
     await writeFile(path.join(workspace, file.path), changed);
     const save = await f.tool(progress, {
       operation: "save",

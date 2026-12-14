@@ -264,7 +264,7 @@ function resolveRememberSubject(
   return { subject: "missing" };
 }
 
-type ImportSource = { root: string; lines: ReadonlySet<string>; hash: string | undefined };
+type ImportSource = { root: string; lines: readonly string[]; hash: string | undefined };
 
 function sameImportPassage(
   source: ImportSource,
@@ -282,13 +282,28 @@ function sameImportPassage(
     return false;
   }
   const passage = inspectEvidence(source.root, original, REMEMBER_EXCERPT_MAX_BYTES);
-  const claim = text.trim().replace(/[.!?]$/u, "");
-  return (
-    !passage.excerptTruncated &&
-    passage.excerpt
-      .split(/\r?\n/u)
-      .some((line) => source.lines.has(line) && line.includes(date) && line.includes(claim))
-  );
+  if (passage.excerptTruncated) {
+    return false;
+  }
+  const claim = text.trim();
+  const dated = date + " — " + claim;
+  const prefix = claim.replace(/[.!?]$/u, "") + " ";
+  const citedLine = (lines: Iterable<string>) => {
+    let match: string | undefined;
+    for (const line of lines) {
+      const entry = line.replace(/^- /u, "");
+      if (entry !== claim && entry !== dated && !entry.startsWith(prefix)) {
+        continue;
+      }
+      if (match !== undefined) {
+        return undefined;
+      }
+      match = line;
+    }
+    return match;
+  };
+  const retained = citedLine(passage.excerpt.split(/\r?\n/u));
+  return retained !== undefined && retained === citedLine(source.lines);
 }
 
 export function planRemember(

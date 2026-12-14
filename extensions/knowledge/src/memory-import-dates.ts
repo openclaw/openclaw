@@ -13,20 +13,20 @@ export function memoryImportEntries(excerpt: string, verified: VerifiedLines) {
   if (!verified.end) {
     lines.pop();
   }
-  return new Set(lines);
+  return lines;
 }
 
 export function memoryImportDates(
   learning: MemoryImportLearning,
-  entries: ReadonlySet<string> | undefined,
+  entries: readonly string[] | undefined,
 ): RememberItem[] {
   return learning.items.map(
     ({ occurred_at, due_at: _due, valid_from: _start, expires_at: _end, ...item }) =>
       item.kind === "event" &&
       occurred_at &&
       (isOccurrencePeriod(occurred_at) || validSourceDate(occurred_at)) &&
-      (entries?.has(occurred_at + " — " + item.text) ||
-        entries?.has("- " + occurred_at + " — " + item.text))
+      (entries?.includes(occurred_at + " — " + item.text) ||
+        entries?.includes("- " + occurred_at + " — " + item.text))
         ? { ...item, occurred_at }
         : item,
   );
