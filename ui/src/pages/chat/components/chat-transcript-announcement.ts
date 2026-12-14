@@ -137,9 +137,6 @@ export class TranscriptAnnouncementState {
   text = "";
 
   sync(announcement: TranscriptAnnouncement | null, announce: boolean): void {
-    if (!announce && this.key === undefined) {
-      return;
-    }
     if (this.key === undefined || !announce) {
       this.key = announcement?.key ?? null;
       this.text = "";
