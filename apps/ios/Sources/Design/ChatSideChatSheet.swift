@@ -54,8 +54,14 @@ struct ChatSideChatClient {
     static func supportedRoute(on gateway: GatewayNodeSession, gatewayID: String) async -> GatewayNodeSessionRoute? {
         guard let route = await gateway.currentRoute(ifGatewayID: gatewayID),
               await gateway.supportsServerMethod(self.stateMethod, ifCurrentRoute: route) == true,
-              await gateway.supportsServerMethod(self.askMethod, ifCurrentRoute: route) == true else { return nil }
+              await gateway.supportsServerMethod(self.askMethod, ifCurrentRoute: route) == true,
+              let scopes = await gateway.currentOperatorScopes(ifCurrentRoute: route),
+              canRead(scopes: scopes) else { return nil }
         return route
+    }
+
+    nonisolated static func canRead(scopes: Set<String>) -> Bool {
+        !scopes.isDisjoint(with: ["operator.admin", "operator.read", "operator.write"])
     }
 
     private func request(_ method: String, _ params: some Encodable, timeout: Int) async throws -> Data {

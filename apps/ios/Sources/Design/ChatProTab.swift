@@ -41,7 +41,6 @@ struct ChatProTab: View {
     @State private var showsPeople = false
     @State private var showsShare = false
     @State private var sideChat: ChatSideChatVisit?
-    @State private var sideChatVisits: [OpenClawChatSessionTarget: ChatSideChatVisit] = [:]
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
     private var sideChatGeneration: UInt64? {
@@ -60,19 +59,20 @@ struct ChatProTab: View {
         return {
             guard supported.generation == self.sideChatGeneration, self.viewModel === model,
                   self.sideChatOwner == owner else { return }
-            self.sideChatVisits = self.sideChatVisits.filter { _, visit in visit.owner == owner && visit.isUnfinished }
+            self.appModel.sideChatVisits = self.appModel.sideChatVisits
+                .filter { _, visit in visit.owner == owner && visit.isUnfinished }
             let client = ChatSideChatClient(
                 gateway: self.appModel.operatorSession, route: supported.route, target: model.currentSessionTarget)
-            if let unfinished = self.sideChatVisits[model.currentSessionTarget] {
+            if let unfinished = self.appModel.sideChatVisits[model.currentSessionTarget] {
                 let visit = unfinished.client.route == supported.route ? unfinished :
                     ChatSideChatVisit(owner: owner, client: client, transcript: unfinished.transcript)
                 visit.transcript.refreshFailedQuestion()
-                self.sideChatVisits[client.target] = visit
+                self.appModel.sideChatVisits[client.target] = visit
                 self.sideChat = visit
                 return
             }
             let visit = ChatSideChatVisit(owner: owner, client: client, transcript: ChatSideChatTranscript())
-            self.sideChatVisits[client.target] = visit
+            self.appModel.sideChatVisits[client.target] = visit
             self.sideChat = visit
         }
     }
@@ -265,7 +265,7 @@ struct ChatProTab: View {
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil
                 guard let owner = self.sideChatOwner else { return }
-                self.sideChatVisits = self.sideChatVisits.filter { _, visit in visit.owner == owner }
+                self.appModel.sideChatVisits = self.appModel.sideChatVisits.filter { _, visit in visit.owner == owner }
             }
             .task(id: self.sideChatGeneration) {
                 self.sideChatRoute = nil

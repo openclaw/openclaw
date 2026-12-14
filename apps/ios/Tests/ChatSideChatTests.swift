@@ -38,6 +38,13 @@ struct ChatSideChatTests {
         #expect(ChatSideChatClient.failure(deadline) == "Side chat timed out")
     }
 
+    @Test func `side chat needs read access, not only session access`() {
+        #expect(ChatSideChatClient.canRead(scopes: ["operator.read"]))
+        #expect(ChatSideChatClient.canRead(scopes: ["operator.write"]))
+        #expect(ChatSideChatClient.canRead(scopes: ["operator.admin"]))
+        #expect(!ChatSideChatClient.canRead(scopes: ["operator.sessions.read", "operator.sessions.write"]))
+    }
+
     @Test func `questions use the Gateway Unicode scalar limit after trimming`() {
         let boundary = String(repeating: "👍🏽", count: 200)
         #expect(ChatSideChatDraft("  \(boundary)\n").canSend)
