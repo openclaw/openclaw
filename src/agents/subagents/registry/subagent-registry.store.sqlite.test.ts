@@ -714,6 +714,23 @@ describe("subagent registry sqlite store", () => {
     expect(empty.sessionKeys).toEqual(new Set());
     expect(empty.runIds).toEqual([]);
     expect(empty.runs.size).toBe(0);
+
+    // Padded stored child_session_key discovered via requester BFS must still hydrate.
+    database.db
+      .prepare("UPDATE subagent_runs SET child_session_key = ? WHERE run_id = ?")
+      .run(" agent:main:subagent:child-a ", "run-a");
+    const padded = loadSubagentRunsForSessionsInDatabase(database, ["agent:main:root"], []);
+    expect(padded.sessionKeys).toEqual(
+      new Set([
+        "agent:main:root",
+        "agent:main:subagent:child-a",
+        "agent:main:subagent:child-b",
+        "agent:main:subagent:grandchild",
+      ]),
+    );
+    expect(padded.runIds).toEqual(["run-a", "run-b", "run-grand"]);
+    expect([...padded.runs.keys()]).toEqual(["run-b", "run-a", "run-grand"]);
+    expect(padded.runs.get("run-a")?.childSessionKey).toBe(" agent:main:subagent:child-a ");
   });
 
   it("uses requester and child indexes without scanning subagent_runs for a leaf root", () => {

@@ -18,6 +18,7 @@ import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import { hasParentStoreColumns } from "./subagent-registry.store.kernel.js";
 import type { SubagentRunSqliteRow } from "./subagent-registry.store.row.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
+import { buildSubagentSessionChildren } from "./subagent-session-read-scope.js";
 
 type SubagentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "subagent_runs">;
 function parentStoreColumns(db: EngineConnection) {
@@ -418,28 +419,22 @@ export function loadSubagentRunsForSessionsInDatabase(
       runs: new Map<string, SubagentRunRecord>(),
     };
   }
-  const liveChildren = new Map<string, Set<string>>();
-  for (const run of inMemoryRuns) {
-    const child = run.childSessionKey.trim();
-    if (!child) {
-      continue;
-    }
-    const siblings = liveChildren.get(run.requesterSessionKey);
-    if (siblings) {
-      siblings.add(child);
-    } else {
-      liveChildren.set(run.requesterSessionKey, new Set([child]));
-    }
-  }
+  const liveChildren = buildSubagentSessionChildren(inMemoryRuns);
   const { db } = database;
   return runSqliteReadSnapshotSync(db, () => {
     const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(db);
+    const childLookupKeys = new Set(selected);
     let frontier = [...selected];
     while (frontier.length > 0) {
       const nextFrontier: string[] = [];
       const enqueue = (rawChild: string) => {
         const child = rawChild.trim();
-        if (child && !selected.has(child)) {
+        if (!child) {
+          return;
+        }
+        childLookupKeys.add(child);
+        childLookupKeys.add(rawChild);
+        if (!selected.has(child)) {
           selected.add(child);
           nextFrontier.push(child);
         }
@@ -466,7 +461,7 @@ export function loadSubagentRunsForSessionsInDatabase(
       stateDb
         .selectFrom("subagent_runs")
         .selectAll()
-        .where("child_session_key", "in", sqliteStringSet([...selected]))
+        .where("child_session_key", "in", sqliteStringSet([...childLookupKeys]))
         .orderBy("created_at", "asc")
         .orderBy("run_id", "asc"),
     ).rows;
