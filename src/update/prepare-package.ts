@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { satisfies } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { npmInstallScriptsAllowArgs, resolveNpmLifecyclePolicy } from "../infra/update-global.js";
 import {
@@ -41,10 +43,10 @@ export async function preparePackage(params: {
     PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
-  const run = async (argv: string[], cwd: string) => {
+  const run = async (argv: string[], cwd: string, commandEnv = env) => {
     const result = await runCommandWithTimeout(argv, {
       cwd,
-      baseEnv: env,
+      baseEnv: commandEnv,
       timeoutMs: Math.max(1, deadline - Date.now()),
       killProcessTree: true,
     });
@@ -142,7 +144,12 @@ export async function preparePackage(params: {
         await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
       }
       await fs.rm(path.join(releaseRoot, "pnpm-workspace.yaml"), { force: true });
-      await run([params.node, "install", "--trust"], releaseRoot);
+      const lifecycleNode = await resolveNodeRuntimeExecutableAsync({ env });
+      await run(
+        [params.node, "install", "--trust"],
+        releaseRoot,
+        lifecycleNode ? withNodeRuntimePath(env, lifecycleNode) : env,
+      );
     } else {
       const prefix = path.join(params.staging, "npm-prefix");
       await fs.mkdir(prefix);
