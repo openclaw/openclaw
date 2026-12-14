@@ -2,6 +2,8 @@ import type { GatewayUiCommandTarget } from "../../gateway/ui-command-target.typ
 
 export type GatewayToolCallerSource = {
   agentSessionKey?: string;
+  sessionReadScopeKey?: string;
+  sessionReadAgentOnly?: boolean;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   agentChannel?: string;
   currentMessagingTarget?: string;

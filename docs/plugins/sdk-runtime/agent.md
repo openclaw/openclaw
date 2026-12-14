@@ -93,6 +93,8 @@ lineage when a projected roster omits an older child and authenticated creator
 reads into private conversations. Exact lineage and creator reads remain bound
 to the current transcript, the existing agent-to-agent policy, and an eligible
 destination. This helper exposes `checkRow` and does not preload a session roster.
+Host-admitted invocation read caps apply before scoped shares or ordinary
+visibility, including the agent-only scope of conversation-scribe runs.
 
 For other actions, build `createSessionVisibilityGuard` with the admitted requester
 and the existing session visibility and agent-to-agent policy helpers.

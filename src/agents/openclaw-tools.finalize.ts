@@ -10,6 +10,7 @@ import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
 import { guardScheduledOwnerOnlyTools } from "./scheduled-owner-tool-guard.js";
+import { resolveSessionReadInvocationPolicy } from "./session-read-invocation-policy.js";
 import { listsFixedToolSet } from "./tool-search-config.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createGatewayToolCallerWrapper } from "./tools/gateway-caller-context.js";
@@ -45,7 +46,13 @@ export function finalizeOpenClawTools(params: {
 
   const wrapGatewayCallerIdentity = createGatewayToolCallerWrapper(
     hookAgentId,
-    options ? { ...options, agentAccountId: gatewayCallerAccountId } : options,
+    options
+      ? {
+          ...options,
+          ...resolveSessionReadInvocationPolicy(options),
+          agentAccountId: gatewayCallerAccountId,
+        }
+      : options,
   );
 
   if (options?.wrapBeforeToolCallHook === false) {

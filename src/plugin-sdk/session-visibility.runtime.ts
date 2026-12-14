@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "../../packages/normalization-core/src/string-coerce.js";
+import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { callAgentToolGatewayRequest } from "../agents/tools/in-process-gateway.js";
 import {
   formatSessionToolAccessDenial,
@@ -12,16 +13,21 @@ import type { createSessionHistoryVisibilityGuard } from "./session-visibility.j
 export async function createSessionHistoryVisibilityGuardRuntime(
   params: Parameters<typeof createSessionHistoryVisibilityGuard>[0],
 ): ReturnType<typeof createSessionHistoryVisibilityGuard> {
+  const invocation = getGatewayToolCallerIdentity();
+  const sessionReadScopeKey = invocation?.sessionReadScopeKey;
   const context = await resolveSessionReadToolContext({
     config: params.config,
     agentId: params.requesterAgentId,
     agentSessionKey: params.requesterSessionKey,
+    sessionReadScopeKey,
     sandboxed: params.sandboxed,
   });
   const policy = {
     action: "history" as const,
     requesterAgentId: params.requesterAgentId,
     requesterSessionKey: context.effectiveRequesterKey,
+    sessionReadScopeKey: sessionReadScopeKey ? context.effectiveRequesterKey : undefined,
+    sessionReadAgentOnly: invocation?.sessionReadAgentOnly,
     mainSessionKey: context.mainSessionKey,
     visibility: context.sessionVisibility,
     a2aPolicy: context.a2aPolicy,
