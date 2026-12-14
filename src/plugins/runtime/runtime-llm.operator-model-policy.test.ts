@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
@@ -971,3 +972,74 @@ it.each(["tool", "recovery"] as const)(
     });
   },
 );
+
+it("does not capture session-action authority after its async-work owner closes", async () => {
+  const llm = createRuntimeLlmFacade(() => cfg);
+  const device = captureGatewayDeviceRevocation({}, {}, () => true);
+  const held: Array<() => void> = [];
+  const released = vi.fn();
+  const retain = vi.fn(() => {
+    const release = retainGatewayDeviceRevocation(device.isCurrent);
+    if (!release) {
+      throw new Error("device source was not retained");
+    }
+    let active = true;
+    const close = () => {
+      if (active) {
+        active = false;
+        released();
+        release();
+      }
+    };
+    held.push(close);
+    return close;
+  });
+  const authority = operator(retain);
+  try {
+    await withPluginRuntimeGatewayRequestScope(
+      {
+        client: {
+          ...createOperatorClient(operatorSource),
+          internal: { operatorRunAuthority: authority },
+        },
+        pluginId: "knowledge",
+        isWebchatConnect: () => true,
+      },
+      () =>
+        withSessionActionModelScope(
+          {
+            pluginId: "knowledge",
+            target: { agentId: "work", sessionKey: "agent:work:closed-owner" },
+            captureOperator: () =>
+              captureAmbientGatewayOperatorAuthority({
+                missingBindingError: () => new Error("missing Gateway binding"),
+                retainInherited: true,
+              }),
+          },
+          async () => {
+            const work = new AsyncWorkScope();
+            const resume = work.run(() => AsyncLocalStorage.snapshot());
+            await work.drain();
+            const failure: unknown = await resume(() =>
+              llm.complete({ agentId: "work", messages: [] }),
+            ).catch((error: unknown) => error);
+            expect({
+              failure,
+              retained: retain.mock.calls.length,
+              released: released.mock.calls.length,
+            }).toMatchObject({
+              failure: { name: "LlmCompleteError", code: "LLM_RUNTIME_LIFECYCLE" },
+              retained: 0,
+              released: 0,
+            });
+            expect(mocks.acquire).not.toHaveBeenCalled();
+          },
+        ),
+    );
+  } finally {
+    for (const release of held) {
+      release();
+    }
+    device.release();
+  }
+});
