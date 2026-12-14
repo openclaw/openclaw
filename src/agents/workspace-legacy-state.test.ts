@@ -181,6 +181,32 @@ describe("legacy workspace reset cleanup", () => {
     await expect(assertNoUnmigratedWorkspaceState({ workspaceDir })).resolves.toBeUndefined();
   });
 
+  it("preserves canonical sibling claims when a parent alias is unlinked", async () => {
+    const targetParent = await createAlias();
+    const target = path.join(targetParent, "child");
+    workspaceDir = path.join(workspaceDir, "child");
+    await fs.mkdir(target);
+    const retained = [`${target}.attested`, `${target}.attested.doctor-importing`];
+    await writeCandidates(retained);
+    const plan = await prepareLegacyWorkspaceStateReset(workspaceDir, {
+      scope: "alias",
+      retainedWorkspace: target,
+    });
+    const lexical = plan.candidates.map(({ sourcePath }) => sourcePath);
+    expect(lexical.length).toBeGreaterThan(0);
+    expect(lexical.some((candidate) => retained.includes(candidate))).toBe(false);
+    await writeCandidates(lexical);
+    await fs.unlink(path.dirname(workspaceDir));
+
+    const result = await removeLegacyWorkspaceStateForReset(plan);
+
+    expect(result.warnings).toEqual([]);
+    await expectMissing(lexical);
+    for (const candidate of retained) {
+      expect(await fs.readFile(candidate, "utf8")).toBe(marker);
+    }
+  });
+
   it("rechecks every workspace at lifecycle boundaries after runtime cached absence", async () => {
     const workspaceDirs = [workspaceDir, path.join(homeDir, "secondary")];
     const checkReady = () => assertWorkspaceStateMigrationReady({ workspaceDirs, ...options });

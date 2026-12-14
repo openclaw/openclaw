@@ -652,17 +652,18 @@ async function removeWorkspaceEntries(
   };
   const prepareMetadata = async (
     workspace: string,
-    removalEntry: string,
+    removalEntries: string[],
     scope: "workspace" | "alias" = "workspace",
+    retainedWorkspace?: string,
   ) => {
     const legacyLabel = `${workspace} (retired workspace state)`;
     const stateLabel = `${workspace} (workspace state)`;
     return {
-      removalEntry,
+      removalEntries,
       legacyLabel,
       stateLabel,
       legacyPlan: await attempt(legacyLabel, () =>
-        prepareLegacyWorkspaceStateReset(workspace, { scope }),
+        prepareLegacyWorkspaceStateReset(workspace, { scope, retainedWorkspace }),
       ),
       statePlan: opts?.removeStateRows
         ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace, scope))
@@ -675,21 +676,29 @@ async function removeWorkspaceEntries(
   if (plan && plannedMetadata) {
     for (const workspace of plan.metadata) {
       plannedMetadata.push(
-        await prepareMetadata(workspace.requested, workspace.removalEntry, workspace.scope),
+        await prepareMetadata(
+          workspace.requested,
+          workspace.removalEntries,
+          workspace.scope,
+          workspace.scope === "alias" ? workspace.retainedWorkspace : undefined,
+        ),
       );
     }
     await plan.assertMetadataCurrent();
     await plan.assertCurrent();
   }
   const workspaces = plan ? plan.workspaces.map(({ requested }) => requested) : workspaceDirs;
+  const successfulRemovals = new Set<string>();
   for (const [index, workspace] of workspaces.entries()) {
     const prepared = plan?.workspaces[index];
     const entry = prepared?.entry ?? workspace;
-    const metadata = plannedMetadata?.filter((candidate) => candidate.removalEntry === entry) ?? [
-      await prepareMetadata(workspace, entry),
-    ];
+    const metadata = plannedMetadata?.filter(
+      (candidate) =>
+        candidate.removalEntries.includes(entry) &&
+        !candidate.removalEntries.some((owner) => successfulRemovals.has(owner)),
+    ) ?? [await prepareMetadata(workspace, [entry])];
     if (index > 0) {
-      await plan?.assertCurrent(prepared);
+      await plan?.assertCurrent(prepared, successfulRemovals);
     }
     const result = opts?.preserveWorkspace
       ? { ok: true }
@@ -700,6 +709,9 @@ async function removeWorkspaceEntries(
       failures.add(workspace);
       continue;
     }
+    // A registration can depend on several selected links. Retire it after the
+    // first successful removal, without looking up its now-invalid spelling again.
+    successfulRemovals.add(entry);
     for (const { legacyLabel, stateLabel, legacyPlan, statePlan } of metadata) {
       if (legacyPlan) {
         const legacyCleanup = await attempt(legacyLabel, () =>

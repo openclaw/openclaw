@@ -263,9 +263,24 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
     { resetLegacyWorkspaceStateCheckForTest };
 }
 
+function sameSiblingAttestationEntry(
+  left: Awaited<ReturnType<typeof captureWorkspaceFilesystemEvidence>>,
+  right: Awaited<ReturnType<typeof captureWorkspaceFilesystemEvidence>>,
+): boolean {
+  return (
+    left.canonical === right.canonical &&
+    left.root.every(
+      (stat, index) =>
+        stat?.dev === right.root[index]?.dev &&
+        stat?.ino === right.root[index]?.ino &&
+        stat?.mode === right.root[index]?.mode,
+    )
+  );
+}
+
 export async function prepareLegacyWorkspaceStateReset(
   workspaceDir: string,
-  options?: { scope?: "workspace" | "alias" },
+  options?: { scope?: "workspace" | "alias"; retainedWorkspace?: string },
 ): Promise<LegacyWorkspaceResetPlan> {
   // Unlinking an alias retires its lexical claims, not the surviving target's
   // setup state or canonical claims. It must also work for unresolved targets.
@@ -310,9 +325,32 @@ export async function prepareLegacyWorkspaceStateReset(
         requireAttestationHeader: candidate.requireAttestationHeader,
       },
     ]);
+  const retainedSibling =
+    options?.scope === "alias" && options.retainedWorkspace
+      ? `${options.retainedWorkspace}${LEGACY_WORKSPACE_ATTESTATION_SUFFIX}`
+      : undefined;
+  const retainedEntries = retainedSibling
+    ? await Promise.all(
+        [retainedSibling, `${retainedSibling}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`].map((candidate) =>
+          captureWorkspaceFilesystemEvidence(candidate),
+        ),
+      )
+    : [];
+  const selected = [];
+  for (const candidate of candidates) {
+    // A nested alias's sibling can be the surviving target's canonical claim.
+    // Only its distinct lexical claims belong to the successful alias unlink.
+    if (candidate.requireAttestationHeader && retainedEntries.length) {
+      const entry = await captureWorkspaceFilesystemEvidence(candidate.sourcePath);
+      if (retainedEntries.some((retained) => sameSiblingAttestationEntry(retained, entry))) {
+        continue;
+      }
+    }
+    selected.push(candidate);
+  }
   const roots = new Map(
     await Promise.all(
-      [...new Set(candidates.map(({ rootDir }) => rootDir))].map(
+      [...new Set(selected.map(({ rootDir }) => rootDir))].map(
         async (rootDir) =>
           [
             rootDir,
@@ -329,7 +367,7 @@ export async function prepareLegacyWorkspaceStateReset(
     ),
   );
   return {
-    candidates: candidates.map(({ rootDir, sourcePath, requireAttestationHeader }) => {
+    candidates: selected.map(({ rootDir, sourcePath, requireAttestationHeader }) => {
       const root = roots.get(rootDir)!;
       return {
         sourcePath:

@@ -2098,6 +2098,132 @@ it.runIf(process.platform !== "win32").each(["requested", "canonical"] as const)
   },
 );
 
+it.runIf(process.platform !== "win32").each([false, true])(
+  "retires nested registrations invalidated by a removed parent (container: %s)",
+  async (removeContainer) => {
+    const state = await makeState();
+    const target = state.path("target-parent");
+    const container = state.path("alias-container");
+    const parent = path.join(container, "parent-link");
+    const alias = path.join(parent, "child");
+    const child = path.join(target, "child");
+    const direct = state.path("direct-link");
+    await fs.mkdir(child, { recursive: true });
+    await fs.mkdir(container);
+    await fs.symlink(target, parent, "dir");
+    await fs.symlink(child, direct, "dir");
+    await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    await readWorkspaceStateSnapshot(direct);
+    const before = await readWorkspaceStateSnapshot(child, { readOnly: true });
+    const markers = await writeAliasLegacyMarkers(state, alias);
+    const canonicalClaims = [`${child}.attested`, `${child}.attested.doctor-importing`];
+    const lexicalClaims = markers.filter((candidate) => !candidate.startsWith(parent));
+    const retained = await readFiles(canonicalClaims);
+    const beforeClaims = await readFiles(markers);
+    await state.writeConfig({
+      agents: { entries: { main: { workspace: removeContainer ? container : parent } } },
+    });
+
+    await uninstallWorkspaces(true);
+    expect(await readFiles(markers)).toEqual(beforeClaims);
+    expect(await readFiles(canonicalClaims)).toEqual(retained);
+    expect((await listWorkspaceStateAliases()).some((entry) => entry.workspacePath === alias)).toBe(
+      true,
+    );
+    await uninstallWorkspaces();
+
+    await expect(fs.lstat(removeContainer ? container : parent)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    for (const claim of lexicalClaims) {
+      await expect(fs.lstat(claim)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await readFiles(canonicalClaims)).toEqual(retained);
+    expect(await readWorkspaceStateSnapshot(child, { readOnly: true })).toEqual(before);
+    expect(await readWorkspaceStateSnapshot(direct, { readOnly: true })).toEqual(before);
+    expect((await listWorkspaceStateAliases()).some((entry) => entry.workspacePath === alias)).toBe(
+      false,
+    );
+    await fs.mkdir(alias, { recursive: true });
+    await expect(
+      readWorkspaceStateSnapshot(alias, { checkLegacySources: true }),
+    ).resolves.toMatchObject({ setupExists: false });
+    await expect(
+      mergeWorkspaceSetupState(alias, { bootstrapSeededAt: "2026-01-02T00:00:00.000Z" }),
+    ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-02T00:00:00.000Z" });
+    expect(await readWorkspaceStateSnapshot(child, { readOnly: true })).toEqual(before);
+  },
+);
+
+it.runIf(process.platform !== "win32").each([false, true])(
+  "settles a nested alias after the first successful lookup removal (first fails: %s)",
+  async (failFirst) => {
+    const state = await makeState();
+    const target = state.path("target-parent");
+    const second = state.path("second-link");
+    const first = state.path("first-link");
+    const alias = path.join(first, "child");
+    const child = path.join(target, "child");
+    const direct = state.path("direct-link");
+    await fs.mkdir(child, { recursive: true });
+    await fs.symlink(target, second, "dir");
+    await fs.symlink(second, first, "dir");
+    await fs.symlink(child, direct, "dir");
+    await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    await readWorkspaceStateSnapshot(direct);
+    const before = await readWorkspaceStateSnapshot(child, { readOnly: true });
+    const markers = await writeAliasLegacyMarkers(state, alias);
+    const canonicalClaims = [`${child}.attested`, `${child}.attested.doctor-importing`];
+    const retained = await readFiles(canonicalClaims);
+    const lexicalClaims = markers.filter((candidate) => !candidate.startsWith(first));
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: { main: { workspace: first }, other: { workspace: second } },
+      },
+    });
+    const rm = fs.rm;
+    const removal = vi.spyOn(fs, "rm").mockImplementation(async (entry, options) => {
+      if (failFirst && entry === first) {
+        throw Object.assign(new Error("first removal denied"), { code: "EACCES" });
+      }
+      return rm(entry, options);
+    });
+    try {
+      if (failFirst) {
+        await expect(uninstallWorkspaces()).rejects.toThrow("first removal denied");
+      } else {
+        await uninstallWorkspaces();
+      }
+    } finally {
+      removal.mockRestore();
+    }
+    await expect(fs.lstat(second)).rejects.toMatchObject({ code: "ENOENT" });
+    if (failFirst) {
+      expect((await fs.lstat(first)).isSymbolicLink()).toBe(true);
+    } else {
+      await expect(fs.lstat(first)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const claim of lexicalClaims) {
+      await expect(fs.lstat(claim)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await readFiles(canonicalClaims)).toEqual(retained);
+    expect(await readWorkspaceStateSnapshot(child, { readOnly: true })).toEqual(before);
+    expect(await readWorkspaceStateSnapshot(direct, { readOnly: true })).toEqual(before);
+    expect((await listWorkspaceStateAliases()).some((entry) => entry.workspacePath === alias)).toBe(
+      false,
+    );
+    await fs.mkdir(failFirst ? second : first);
+    await fs.mkdir(alias);
+    await expect(
+      readWorkspaceStateSnapshot(alias, { checkLegacySources: true }),
+    ).resolves.toMatchObject({ setupExists: false });
+    await expect(
+      mergeWorkspaceSetupState(alias, { bootstrapSeededAt: "2026-01-02T00:00:00.000Z" }),
+    ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-02T00:00:00.000Z" });
+  },
+);
+
 it.runIf(process.platform === "win32")(
   "removes case-equivalent Windows workspace selections once and retires both spellings",
   async (context) => {
