@@ -196,9 +196,7 @@ type OverviewEntries = {
 };
 
 function readOverviewEntries(db: EngineConnection, ids: Set<string>) {
-  const facts = new Map<string, string>();
-  const decoded = new Map<string, OverviewEntry>();
-  const sessionIds = new Map<string, string>();
+  const stored = new Map<string, string | OverviewEntry>();
   const history = new Set<string>();
   for (const row of iterateStatement(db, sessionNodeUsageFactsQuery("history"))) {
     try {
@@ -207,33 +205,33 @@ function readOverviewEntries(db: EngineConnection, ids: Set<string>) {
         ids.add(id);
       }
       history.add(row.session_key);
-      facts.set(row.session_key, row.facts);
-      decoded.set(row.session_key, entry);
+      stored.set(row.session_key, entry);
     } catch {
       continue;
     }
   }
   for (const row of iterateStatement(db, sessionNodeUsageFactsQuery([...ids]))) {
-    facts.set(row.session_key, row.facts);
+    if (!stored.has(row.session_key)) {
+      stored.set(row.session_key, row.facts);
+    }
   }
   const entries: OverviewEntries = {
-    keys: () => facts.keys(),
-    has: (key) => facts.has(key),
+    keys: () => stored.keys(),
+    has: (key) => stored.has(key),
     get: (key) => {
-      let entry = decoded.get(key);
-      if (!entry) {
-        entry = decodeOverviewEntry(facts.get(key)!);
-        decoded.set(key, entry);
+      const value = stored.get(key)!;
+      if (typeof value !== "string") {
+        return value;
       }
+      const entry = decodeOverviewEntry(value);
+      stored.set(key, entry);
       return entry;
     },
     sessionId: (key) => {
-      let id = sessionIds.get(key);
-      if (id === undefined) {
-        id = decodeSessionNodeUsageFacts(facts.get(key)!).sessionId;
-        sessionIds.set(key, id);
-      }
-      return id;
+      const value = stored.get(key)!;
+      return typeof value === "string"
+        ? decodeSessionNodeUsageFacts(value).sessionId
+        : value.sessionId;
     },
   };
   return { entries, history };
@@ -1147,7 +1145,7 @@ UNION ALL SELECT ${columns({
       )
       .where("session_key", "in", sqliteStringSet([...pageKeys]));
     const fileOf = new Map(
-      params.files.flatMap((file) => (file.sessionId ? [[file.sessionId, file.sessionFile]] : [])),
+      files.flatMap((file) => (file.sessionId ? [[file.sessionId, file.sessionFile]] : [])),
     );
     for (const row of iterateSqliteQuerySync(db, pageEntries)) {
       const entry = parseSessionEntryJson(row, "list");

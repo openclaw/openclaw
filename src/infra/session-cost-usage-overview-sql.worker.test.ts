@@ -255,3 +255,53 @@ it("pages exactly the page size of sessions tied in table order, in session key 
     expect(await page(2, "tokens", true)).toEqual(keys.slice(3));
   });
 });
+
+it("keeps the SQLite transcript for a page row whose session also has an archived artifact", async () => {
+  await withOpenClawTestState({ label: "usage-overview-covered-artifact" }, async (state) => {
+    const now = Date.now();
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:covered",
+      sessionId: "covered",
+      storePath: path.join(state.sessionsDir("main"), "sessions.json"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: now - 60_000 });
+    await writeUsage(scope, state.workspaceDir, 100, now - 60_000);
+    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
+      await loadSessionCostSummary({
+        agentId: "main",
+        sessionId,
+        sessionFile,
+        config: getRuntimeConfig(),
+      });
+    }
+    const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
+    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+    const result = await readUsageOverviewSqlInWorker({
+      operation: {
+        kind: "overview-sql",
+        startMs: endMs + 1 - 96 * QUARTER_MS,
+        endMs,
+        dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+        grouping: "instance",
+        page: { size: 50, sort: "recent", ascending: false, selected: [] },
+      },
+      agentId: "main",
+      listFiles: async () => [
+        {
+          rollupKey: "archived",
+          sessionFile: "covered.jsonl.deleted.2026-01-01T00-00-00.000Z",
+          sessionId: scope.sessionId,
+          mtimeMs: now - 120_000,
+        },
+      ],
+      sessionFileOf: (sessionId) => `sqlite:${sessionId}`,
+      readCache: async (read) => read(db),
+      isCacheStore: () => true,
+    });
+    expect("report" in result && result.report.tableTotals.tokens).toBe(100);
+    expect("report" in result && result.report.entries[scope.sessionKey]?.sessionFile).toBe(
+      "sqlite:covered",
+    );
+  });
+});
