@@ -124,10 +124,19 @@ it("falls back from a tracked target that identifies another meeting", async () 
   expect(recovered).toMatchObject({ found: true, targetId: "matching-meet-tab" });
 });
 
-it.each([
-  { notice: "Microphone not found", toggle: "Turn off microphone", expected: true },
+const missingMicNotice = { notice: "Microphone not found", toggle: "Turn off microphone" };
+it.each<{
+  notice?: string;
+  hidden?: "display" | "visibility" | "opacity";
+  chat?: string;
+  toggle?: string;
+  expected: boolean | undefined;
+}>([
+  { ...missingMicNotice, expected: true },
   { notice: "Speaker not found", toggle: "Turn off microphone", expected: false },
-  { notice: "Microphone not found", hidden: true, toggle: "Turn off microphone", expected: false },
+  { ...missingMicNotice, hidden: "display", expected: false },
+  { ...missingMicNotice, hidden: "visibility", expected: false },
+  { ...missingMicNotice, hidden: "opacity", expected: false },
   { chat: "Microphone not found", toggle: "Turn off microphone", expected: false },
   { toggle: "Turn on microphone", expected: true },
   { expected: undefined },
@@ -167,7 +176,15 @@ it.each([
                 return [button("Leave call"), ...(toggle ? [button(toggle)] : [])];
               }
               if (selector.includes('[role="alert"]') && notice) {
-                return [{ innerText: notice, getClientRects: () => (hidden ? [] : [{}]) }];
+                return [
+                  {
+                    innerText: notice,
+                    getClientRects: () => (hidden === "display" ? [] : [{}]),
+                    checkVisibility: (options: CheckVisibilityOptions) =>
+                      !(hidden === "visibility" && options.visibilityProperty) &&
+                      !(hidden === "opacity" && options.opacityProperty),
+                  },
+                ];
               }
               return [];
             },

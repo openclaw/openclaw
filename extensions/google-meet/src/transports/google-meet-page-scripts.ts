@@ -405,7 +405,9 @@ export function meetStatusScript(params: {
   }
   const microphoneUnavailable = readOnly && !allowMicrophone && inCall && host === "meet.google.com" &&
     [...document.querySelectorAll('[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"]')]
-      .some((notice) => notice.getClientRects().length > 0 && /^microphone not found[.!]?(?:\\n|$)/i.test(text(notice)));
+      .some((notice) => notice.getClientRects().length > 0 &&
+        notice.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) !== false &&
+        /^microphone not found[.!]?(?:\\n|$)/i.test(text(notice)));
   return JSON.stringify({
     clickedJoin: Boolean(join),
     clickedMicrophoneChoice: Boolean(allowMicrophone && microphoneChoice),
