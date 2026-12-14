@@ -8,16 +8,11 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import { createTabList } from "../../../lib/tabs.ts";
 import { ChatModelProviderIcon, ChatModelTargetIcon } from "./chat-model-picker-options.tsx";
-import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider-order.ts";
-
-export function mergeProviderOrder(saved: readonly string[], live: readonly string[]): string[] {
-  if (saved.length === 0) {
-    return [...live];
-  }
-  const liveIds = new Set(live);
-  const savedIds = new Set(saved);
-  return [...saved.filter((id) => liveIds.has(id)), ...live.filter((id) => !savedIds.has(id))];
-}
+import {
+  loadModelProviderOrder,
+  mergeProviderOrder,
+  saveModelProviderOrder,
+} from "./model-provider-order.ts";
 
 export function ChatModelProviderRail(props: {
   providers: string[];

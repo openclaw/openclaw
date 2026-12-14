@@ -15,9 +15,13 @@ import {
   waitForModelMenu,
 } from "./chat-model-picker.test-support.tsx";
 import { ChatModelPicker } from "./chat-model-picker.tsx";
-import { ChatModelProviderRail, mergeProviderOrder } from "./chat-model-provider-rail.tsx";
+import { ChatModelProviderRail } from "./chat-model-provider-rail.tsx";
 import { installChatComposerPickerDismissal } from "./chat-picker-overlay.ts";
-import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider-order.ts";
+import {
+  loadModelProviderOrder,
+  mergeProviderOrder,
+  saveModelProviderOrder,
+} from "./model-provider-order.ts";
 
 const container = document.createElement("div");
 const getSearch = () => container.querySelector<HTMLInputElement>(modelControlSelector("search"))!;

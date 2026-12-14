@@ -28,6 +28,15 @@ export function saveProviderModelOrder(order: ReadonlyMap<string, string[]>): vo
   } catch {}
 }
 
+export function mergeProviderOrder(saved: readonly string[], live: readonly string[]): string[] {
+  if (saved.length === 0) {
+    return [...live];
+  }
+  const liveIds = new Set(live);
+  const savedIds = new Set(saved);
+  return [...saved.filter((id) => liveIds.has(id)), ...live.filter((id) => !savedIds.has(id))];
+}
+
 export function loadModelProviderOrder(): string[] {
   try {
     const value: unknown = JSON.parse(getSafeLocalStorage()?.getItem(KEY) ?? "null");
