@@ -320,7 +320,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       return undefined;
     }
     if (event.kind === BUZZ_ROOM_METADATA_EDIT_KIND) {
-      return params.onRoomMetadataChanged?.(channelId).catch(reportDirectoryError);
+      return refreshRoomMetadata(channelId, room);
     }
     const membership = memberships.get(channelId);
     if (!membership) {
@@ -923,8 +923,8 @@ export async function createBuzzRoomMembershipTracker(params: {
       .finally(() => restorations.delete(room));
   };
   const metadataRefreshes = new Map<string, Promise<void>>();
-  const refreshArchivedRoom = async (channelId: string) => {
-    for (let attempt = 0; !rooms.has(channelId); attempt++) {
+  const refreshRoomMetadata = async (channelId: string, room?: Room) => {
+    for (let attempt = 0; rooms.get(channelId) === room; attempt++) {
       let limit: BuzzRelayRateLimitError | undefined;
       try {
         await params.onRoomMetadataChanged?.(channelId);
@@ -935,7 +935,12 @@ export async function createBuzzRoomMembershipTracker(params: {
           reportDirectoryError(error);
         }
       }
-      if (params.signal.aborted || rooms.has(channelId)) {
+      // Live edits need a retry only when throttled. A grant may precede the restore metadata.
+      if (params.signal.aborted || rooms.get(channelId) !== room || (room && !limit)) {
+        return;
+      }
+      if (room && attempt >= MEMBERSHIP_REFRESH_DELAYS_MS.length) {
+        reportDirectoryError(limit);
         return;
       }
       if (!(await waitForRetry(channelId, attempt, limit))) {
@@ -987,7 +992,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       ) {
         metadataRefreshes.set(
           roomId,
-          refreshArchivedRoom(roomId)
+          refreshRoomMetadata(roomId)
             .catch(reportSystemEventError)
             .finally(() => metadataRefreshes.delete(roomId)),
         );

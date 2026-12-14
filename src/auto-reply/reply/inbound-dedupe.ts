@@ -27,7 +27,7 @@ const inboundDedupeInFlight = resolveGlobalSingleton(
 
 type InboundDedupeClaimResult =
   | { status: "invalid" | "duplicate" | "inflight"; commit?: never; release?: never }
-  | { status: "claimed"; commit: () => void; release: () => void };
+  | { status: "claimed"; commit: (sourceSignal?: AbortSignal) => void; release: () => void };
 
 function resolveInboundDedupeSessionScope(ctx: MsgContext): string {
   const commandTarget = resolveCommandTurnTargetSessionKey(ctx);
@@ -63,7 +63,7 @@ function buildInboundDedupeKey(ctx: MsgContext): string | null {
 
 export function claimInboundDedupe(
   ctx: MsgContext,
-  opts?: { reclaimPendingInput?: () => boolean; sourceSignal?: AbortSignal },
+  opts?: { reclaimPendingInput?: () => boolean },
 ): InboundDedupeClaimResult {
   const key = buildInboundDedupeKey(ctx);
   if (!key) {
@@ -84,11 +84,11 @@ export function claimInboundDedupe(
   inboundDedupeInFlight.set(key, owner);
   return {
     status: "claimed",
-    commit: () => {
+    commit: (sourceSignal) => {
       if (inboundDedupeInFlight.get(key) === owner) {
         inboundDedupeCache.check(key, undefined, owner);
-        if (opts?.sourceSignal) {
-          recordCommittedChannelSource(opts.sourceSignal);
+        if (sourceSignal) {
+          recordCommittedChannelSource(sourceSignal);
         }
         inboundDedupeInFlight.delete(key);
       }

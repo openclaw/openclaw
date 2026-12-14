@@ -1187,11 +1187,11 @@ describe("dispatchReplyFromConfig", () => {
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["none", "observed", "operation", "tool", "silent-tool", "reset"])(
+  it.each(["none", "observed", "operation", "tool", "silent-tool", "silent", "reset"])(
     "keeps channel replay aligned with canceled inbound dispatch (%s)",
     async (delivery) => {
       setNoAbort();
-      const silent = delivery === "silent-tool";
+      const silent = delivery === "silent-tool" || delivery === "silent";
       const cfg: OpenClawConfig = silent
         ? { agents: { defaults: { silentReply: { group: "allow" } } } }
         : emptyConfig;
@@ -1224,7 +1224,7 @@ describe("dispatchReplyFromConfig", () => {
               await options?.onObservedReplyDelivery?.();
             } else if (delivery === "operation") {
               readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
-            } else if (delivery === "tool" || silent) {
+            } else if (delivery === "tool" || delivery === "silent-tool") {
               options?.onToolExecutionStarted?.();
             }
             if (!silent) {
@@ -1242,7 +1242,9 @@ describe("dispatchReplyFromConfig", () => {
       });
       await expect(turn).rejects.toBe(archived);
       const restored = await guard.claim(delivery, { now: Date.now() + 21 * 60_000 });
-      expect(restored.kind).toBe(delivery === "none" ? "claimed" : "duplicate");
+      expect(restored.kind).toBe(
+        delivery === "none" || delivery === "silent" ? "claimed" : "duplicate",
+      );
       const replyResolver = vi.fn(async () => ({ text: "retried" }));
       await dispatchTwiceWithFreshDispatchers({ ctx, cfg, replyResolver });
       expect(replyResolver).toHaveBeenCalledTimes(delivery === "none" ? 1 : 0);

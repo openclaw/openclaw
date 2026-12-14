@@ -349,7 +349,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   const claimInput = () => {
     const reclaim = reclaimPendingInput;
     return claimInboundDedupe(ctx, {
-      sourceSignal,
       reclaimPendingInput: reclaim ? () => !recorder!.hasPersisted() && reclaim() : undefined,
     });
   };
@@ -364,6 +363,15 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   if (inboundDedupeClaim.status === "duplicate" || inboundDedupeClaim.status === "inflight") {
     return skipDuplicate();
   }
+  const hasObservedReplyDelivery = () =>
+    state.getDispatchReplyOperation()?.sourceReplyDelivered ||
+    state.getObservedReplyDelivery() ||
+    state.turnLedger.hasObservedDelivery();
+  const canReplayQuestion = (delivered: boolean) =>
+    ctx.InboundEventKind === "user_request" &&
+    !explicitCommandTurnCtx &&
+    !delivered &&
+    state.turnLedger.canAttemptFallback();
   const commitInboundDedupeIfClaimed = () => {
     const admission = state.replyOperationRunState.admission;
     if (
@@ -375,18 +383,25 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     ) {
       return;
     }
-    inboundDedupeClaim.commit?.();
+    // A silent broadcast participant settles its own turn. Another participant may still need a retry.
+    const participantOnly =
+      sourceSignal &&
+      !sourceSignal.aborted &&
+      !lifecycle &&
+      !state.inboundDedupeReplayUnsafe &&
+      canReplayQuestion(hasObservedReplyDelivery());
+    inboundDedupeClaim.commit?.(participantOnly ? undefined : sourceSignal);
   };
   const releaseInboundDedupeIfClaimed = () => inboundDedupeClaim.release?.();
   if (lifecycle && inboundDedupeClaim.status === "claimed") {
     const onAdopted = lifecycle.onAdopted;
     lifecycle.onAdopted = async () => {
       await onAdopted();
-      inboundDedupeClaim.commit();
+      inboundDedupeClaim.commit(sourceSignal);
     };
     const onSettled = lifecycle.onSettled;
     lifecycle.onSettled = () => {
-      inboundDedupeClaim.commit();
+      inboundDedupeClaim.commit(sourceSignal);
       return onSettled?.();
     };
     const onAbandoned = lifecycle.onAbandoned;
@@ -433,18 +448,10 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
             isError: true,
           })
         : false;
-    const observedReplyDelivery =
-      operation?.sourceReplyDelivered ||
-      state.getObservedReplyDelivery() ||
-      state.turnLedger.hasObservedDelivery();
+    const observedReplyDelivery = hasObservedReplyDelivery();
     const canRetry = state.turnAdoptionState
       ? !state.turnAdoptionState.adopted
-      : ctx.InboundEventKind === "user_request" &&
-        !explicitCommandTurnCtx &&
-        sourceSignal?.aborted &&
-        !queuedFinal &&
-        !observedReplyDelivery &&
-        state.turnLedger.canAttemptFallback();
+      : sourceSignal?.aborted && !queuedFinal && canReplayQuestion(observedReplyDelivery);
     if (canRetry && !state.inboundDedupeReplayUnsafe) {
       releaseInboundDedupeIfClaimed();
     } else {

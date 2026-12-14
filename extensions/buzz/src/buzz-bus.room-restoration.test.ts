@@ -154,7 +154,10 @@ it("delivers a running reply when another Buzz room is archived", async () => {
   fixture.sendMessage("in progress", undefined, healthy);
   fixture.sendMessage("also running");
   await running.promise;
+  const metadata = fixture.pauseNextRoomMetadata();
   publishArchive(archived);
+  await metadata.started;
+  metadata.close("rate-limited: retry after 100ms");
   await delivered.promise;
   expect(fixture.received.filter((event) => event.kind === 9)).toMatchObject([
     { content: "reply: in progress", tags: expect.arrayContaining([["h", healthy]]) },
