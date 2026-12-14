@@ -337,6 +337,34 @@ describe("web_search normalized output security", () => {
     expect(JSON.stringify(normalized).length).toBeLessThan(23_000);
   });
 
+  it("applies the configured output budget instead of the 20,000 character default", () => {
+    const result = {
+      results: [1, 2, 3].map((index) => ({
+        title: `result ${index}`,
+        url: `https://example.com/${index}`,
+        snippet: "s".repeat(2_000),
+        siteName: "example.com",
+      })),
+    };
+    const unbounded = normalize(result);
+    assertOutputKind(unbounded, "results");
+    expect(unbounded.truncated).toBeUndefined();
+
+    const bounded = normalizeWebSearchOutput({
+      provider: "external-demo",
+      query: "q",
+      result,
+      maxChars: 500,
+    });
+    assertOutputKind(bounded, "results");
+    expect(bounded.truncated).toBe(true);
+    const snippetChars = bounded.results.reduce(
+      (total, row) => total + stripWrapMarkers(row.snippet ?? "").length,
+      0,
+    );
+    expect(snippetChars).toBeLessThanOrEqual(500);
+  });
+
   it("keeps later results whole when early pages are long and trims only the longest", () => {
     const snippetLengths = [12_000, 9_000, 100, 100, 100, 100, 100, 100, 100, 100];
     const normalized = normalize({

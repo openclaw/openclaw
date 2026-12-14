@@ -296,3 +296,58 @@ it.each(["", "javascript:alert(1)", "https://example.com/" + "x".repeat(2_050)])
     expect(JSON.stringify(result.details)).not.toContain("untrusted malformed source");
   },
 );
+
+it("applies tools.web.outputBudget.maxChars to the model-visible output", async () => {
+  const longSources = [1, 2, 3].map((index) =>
+    source(`https://example.com/${index}`, `Source ${index}`, "s".repeat(2_000)),
+  );
+  fetchMock.mockImplementation(async () => Response.json({ results: longSources }));
+
+  const defaulted = await execute();
+  expect(defaulted.details).toMatchObject({ provider: "deepseek", kind: "results" });
+  expect((defaulted.details as { truncated?: boolean }).truncated).toBeUndefined();
+  const defaultText = defaulted.content[0]?.type === "text" ? defaulted.content[0].text : "";
+
+  const base = searchConfig();
+  const bounded: OpenClawConfig = {
+    ...base,
+    tools: { web: { ...base.tools?.web, outputBudget: { maxChars: 500 } } },
+  };
+  const result = await execute({}, bounded);
+  expect(result.details).toMatchObject({
+    provider: "deepseek",
+    kind: "results",
+    truncated: true,
+  });
+  const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+  expect(text.length).toBeGreaterThan(0);
+  expect(text.length).toBeLessThan(2_500);
+  expect(text.length).toBeLessThan(defaultText.length / 2);
+});
+
+it("leaves stored extension values under the search catchall without effect", async () => {
+  const longSources = [1, 2, 3].map((index) =>
+    source(`https://example.com/${index}`, `Source ${index}`, "s".repeat(2_000)),
+  );
+  fetchMock.mockImplementation(async () => Response.json({ results: longSources }));
+
+  const base = searchConfig();
+  const legacy: OpenClawConfig = {
+    ...base,
+    tools: {
+      web: {
+        ...base.tools?.web,
+        search: {
+          ...base.tools?.web?.search,
+          outputMaxChars: 1,
+          normalizedOutputMaxChars: { source: "custom" },
+        },
+      },
+    },
+  };
+  const result = await execute({}, legacy);
+  expect(result.details).toMatchObject({ provider: "deepseek", kind: "results" });
+  expect((result.details as { truncated?: boolean }).truncated).toBeUndefined();
+  const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+  expect(text).toContain("Source 1");
+});

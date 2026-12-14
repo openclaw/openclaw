@@ -176,10 +176,17 @@ const ToolsWebFetchSchema = z
   })
   .optional();
 
+const ToolsWebOutputBudgetSchema = z
+  .strictObject({
+    maxChars: z.number().int().positive().optional(),
+  })
+  .optional();
+
 const ToolsWebSchema = z
   .strictObject({
     search: ToolsWebSearchSchema,
     fetch: ToolsWebFetchSchema,
+    outputBudget: ToolsWebOutputBudgetSchema,
   })
   .optional();
 
