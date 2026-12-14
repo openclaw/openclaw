@@ -18,7 +18,11 @@ import {
 } from "./message-handler.preflight-helpers.js";
 import { resolveDiscordPreflightPluralKitInfo } from "./message-handler.preflight-pluralkit.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
-import { resolveDiscordMessageHistoryText } from "./message-text.js";
+import {
+  formatDiscordMessageHistoryText,
+  resolveDiscordMessageHistoryText,
+  resolveDiscordMessageText,
+} from "./message-text.js";
 import { resolveDiscordSenderIdentity } from "./sender-identity.js";
 
 type HistoryMessage = APIMessage & {
@@ -123,9 +127,13 @@ export async function recoverDiscordChannelHistory(params: {
               })
             : text;
         const initial = withMediaNotice(body);
-        const read = params.historyEdits?.track(message, initial, (edited) =>
-          withMediaNotice(resolveDiscordMessageHistoryText(edited, { includeForwarded: true })),
-        );
+        const read = params.historyEdits?.track(message, initial, (edited) => {
+          const quoteBody = resolveDiscordMessageText(edited, { includeForwarded: true });
+          return {
+            quoteBody,
+            historyBody: withMediaNotice(formatDiscordMessageHistoryText(edited, quoteBody)),
+          };
+        });
         return [{ row, message, timestamp, initial, read, media }];
       });
       for (const { row, message, timestamp, initial, read, media } of candidates) {

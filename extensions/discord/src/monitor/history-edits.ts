@@ -50,7 +50,15 @@ export function applyDiscordHistoryEdit(client: Client, edit: GatewayMessageUpda
 }
 
 export function createDiscordHistoryEditWindow(client: Client, channelId: string) {
-  const rows = new Map<string, { authorId: string; read: () => string; apply: EditListener }>();
+  const rows = new Map<
+    string,
+    {
+      authorId: string;
+      read: () => string;
+      readEditedBody: () => string | undefined;
+      apply: EditListener;
+    }
+  >();
   const apply: EditListener = (edit) => {
     const row = rows.get(edit.id);
     if (row && row.authorId === edit.author?.id) {
@@ -76,26 +84,34 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
   }
   return {
     subscribe,
-    track(message: Message, initialBody: string, render: (message: Message) => string) {
+    track(
+      message: Message,
+      initialBody: string,
+      render: (message: Message) => { historyBody: string; quoteBody: string },
+    ) {
       const original = message.rawData;
       let revision =
         parseDiscordRevision(original.edited_timestamp) ?? parseDiscordRevision(original.timestamp);
       let body = initialBody;
+      let editedBody: string | undefined;
       const read = () => body;
       rows.set(message.id, {
         authorId: original.author.id,
         read,
+        readEditedBody: () => editedBody,
         apply(edit) {
           if (revision !== undefined && edit.revision <= revision) {
             return;
           }
-          body = render(
+          const { historyBody, quoteBody } = render(
             new Message(client, {
               ...original,
               content: edit.content,
               mentions: edit.mentions ?? original.mentions,
             }),
           );
+          body = historyBody;
+          editedBody = quoteBody;
           revision = edit.revision;
         },
       });
@@ -113,7 +129,9 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
       const sources = new WeakMap<HistoryEntry, () => string>();
       const senders = new WeakMap<HistoryEntry, readonly string[]>();
       const selected = new Set<string>();
-      let replyTargetHistoryEntry: HistoryEntry | undefined;
+      let editableReplyTarget:
+        | { entry: HistoryEntry; readEditedBody: () => string | undefined }
+        | undefined;
       for (const entry of entries) {
         const id = entry.messageId;
         const row = id ? rows.get(id) : undefined;
@@ -122,7 +140,7 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
         }
         selected.add(id);
         if (replyTarget?.id === id && replyTarget.authorId === row.authorId) {
-          replyTargetHistoryEntry = entry;
+          editableReplyTarget = { entry, readEditedBody: row.readEditedBody };
         }
         sources.set(entry, row.read);
         senders.set(entry, [row.authorId]);
@@ -136,7 +154,7 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
         owner: Symbol("discord-native-history-selection"),
         key: channelId,
         limit,
-        replyTargetHistoryEntry,
+        replyTarget: editableReplyTarget,
         get rowCount() {
           return ctx.InboundHistory?.length ?? 0;
         },

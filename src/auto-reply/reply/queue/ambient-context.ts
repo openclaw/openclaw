@@ -122,7 +122,9 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   const { readBody, close } = history.active;
   const { ownBlock, replyTarget } = history;
   const changes = new Map<string, string>();
-  let replyHistoryBlock: string | undefined;
+  let resolvedReplyTarget:
+    | { original: string; replacement: string; historyBlock: string }
+    | undefined;
   function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
     const lines = block.split("\n");
     const offset = lines.length - rows.length;
@@ -131,10 +133,17 @@ function readHistoryBlocks(source: InternalFollowupRun) {
         continue;
       }
       try {
-        const line = editable.format(readBody(editable.entry));
-        lines[offset + i] = line ?? "";
-        if (line && block === ownBlock && editable.entry === replyTarget?.entry) {
-          replyHistoryBlock = block;
+        const body = readBody(editable.entry);
+        lines[offset + i] = editable.format(body) ?? "";
+        if (block === ownBlock && editable.entry === replyTarget?.entry) {
+          const replacement = replyTarget.renderEdit(body);
+          if (replacement !== undefined) {
+            resolvedReplyTarget = {
+              original: replyTarget.original,
+              replacement,
+              historyBlock: block,
+            };
+          }
         }
       } catch {
         diagnosticLogger.warn(
@@ -157,10 +166,6 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     if (history.attached && history.carried.length) {
       readBlock(carriedHistoryBlock(history), history.carried);
     }
-    const resolvedReplyTarget =
-      replyHistoryBlock && replyTarget
-        ? { ...replyTarget, historyBlock: replyHistoryBlock }
-        : undefined;
     return changes.size || resolvedReplyTarget
       ? { changes, replyTarget: resolvedReplyTarget }
       : undefined;
@@ -224,7 +229,7 @@ export function consumePendingGroupHistory(
           quoteIndex = i;
           quotePrefix = prefix;
         } else if (quoteIndex >= 0 && original === view.replyTarget.historyBlock) {
-          blocks[quoteIndex] = quotePrefix + view.replyTarget.withoutBody;
+          blocks[quoteIndex] = quotePrefix + view.replyTarget.replacement;
           quoteIndex = -1;
         }
       }

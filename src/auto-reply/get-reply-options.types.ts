@@ -163,7 +163,7 @@ export type GetReplyOptions = {
     key: string;
     limit: number;
     rowCount: number;
-    replyTargetHistoryEntry?: HistoryEntry;
+    replyTarget?: { entry: HistoryEntry; readEditedBody: () => string | undefined };
     retainQueuedRows?: (
       pending: () => readonly HistoryEntry[],
       until: AbortSignal,

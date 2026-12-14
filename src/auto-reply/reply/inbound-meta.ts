@@ -491,14 +491,33 @@ export function buildInboundUserContext(
       sender_label: replyToSender,
       is_quote: ctx.ReplyToIsQuote === true ? true : undefined,
     };
-    const original = formatContextJsonBlock(label, {
-      ...metadata,
-      body: replyToBody || undefined,
-    });
+    const formatReply = (body?: string) =>
+      formatContextJsonBlock(label, { ...metadata, body: body || undefined });
+    const original = formatReply(replyToBody);
     blocks.push(original);
-    const entry = pending?.replyTargetHistoryEntry;
-    if (replyToBody && entry && replyToId && entry.messageId === replyToId && !metadata.is_quote) {
-      replyTarget = { entry, original, withoutBody: formatContextJsonBlock(label, metadata) };
+    const target = pending?.replyTarget;
+    if (replyToBody && replyToId && target?.entry.messageId === replyToId && !metadata.is_quote) {
+      replyTarget = {
+        entry: target.entry,
+        original,
+        renderEdit(historyBody) {
+          const edited = target.readEditedBody();
+          if (edited === undefined) {
+            return undefined;
+          }
+          const rawBody = sanitizePromptBody(edited);
+          const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
+          if (body === replyToBody) {
+            return undefined;
+          }
+          const renderedHistory = sanitizeTranscriptText(historyBody, "body");
+          const inHistory =
+            body &&
+            (renderedHistory === body ||
+              (historyBody.startsWith(edited) && renderedHistory?.startsWith(body + " ")));
+          return formatReply(inHistory ? undefined : body);
+        },
+      };
     }
   }
 
