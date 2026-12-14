@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { AcpRuntimeEvent } from "acpx/runtime";
+import type { AcpRuntimeEvent, AcpRuntimeTurnResult } from "acpx/runtime";
 import type { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
 import { estimateTokens, IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import type {
@@ -38,6 +38,10 @@ vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => {
     createLazyAcpElicitationHandler: streamMock.createElicitationHandler,
   };
 });
+
+const actualStream = await vi.importActual<typeof import("openclaw/plugin-sdk/acp-runtime")>(
+  "openclaw/plugin-sdk/acp-runtime",
+);
 
 const sessionMock = vi.hoisted(() => ({
   openModelContext: vi.fn(),
@@ -1042,6 +1046,57 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
     expect(event).toMatchObject({ runId: "run-1", success: false });
     expect(String(event.error)).toContain("acp runtime exploded");
+  });
+
+  it("does not commit partial assistant output when the model request fails", async () => {
+    const agentEnd = installAgentEndHook();
+    streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);
+    const error = {
+      message: "HTTP 404: model not found",
+      code: "RUNTIME",
+      detailCode: "PROVIDER_ERROR",
+    };
+    const terminal = Promise.withResolvers<AcpRuntimeTurnResult>();
+    const runtime = makeRuntime();
+    runtime.startTurn = ({ requestId }) => ({
+      requestId,
+      promptStarted: Promise.resolve(),
+      events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
+        try {
+          yield { type: "text_delta", stream: "output", text: "Partial " };
+          yield { type: "text_delta", stream: "output", text: "answer" };
+        } finally {
+          terminal.resolve({ status: "failed", error });
+        }
+      })(),
+      result: terminal.promise,
+      cancel: async () => {},
+      closeStream: async () => {},
+    });
+
+    const onPartialReply = vi.fn();
+    const result = await runAttempt(makeInput({ onPartialReply }), runtime);
+
+    expect(onPartialReply).toHaveBeenLastCalledWith({ text: "Partial answer" });
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    const userOnly = [expect.objectContaining({ role: "user", content: "hello" })];
+    expect(result.messagesSnapshot).toEqual(userOnly);
+    expect(result.lastAssistant).toBeUndefined();
+    expect(result.currentAttemptAssistant).toBeUndefined();
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      source: "prompt",
+      error: { code: "ACP_TURN_FAILED", detailCode: error.detailCode, message: error.message },
+    });
+    expect(agentEnd).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        runId: "run-1",
+        success: false,
+        error: expect.stringContaining(error.message),
+        messages: userOnly,
+      }),
+      expect.anything(),
+    );
   });
 
   it("fires agent_end exactly once on cancellation", async () => {
