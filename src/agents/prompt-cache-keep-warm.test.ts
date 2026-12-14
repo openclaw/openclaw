@@ -2229,7 +2229,6 @@ describe("keep-warm eligibility", () => {
               toolResultMaxChars: 80_000,
               toolResultPromptProjectionState: createToolResultPromptProjectionState(),
               trajectoryRecorder: null,
-              transcriptLeafId: foreground.getLeafId(),
             });
             expect(send).not.toHaveBeenCalled();
             expect(

@@ -1,37 +1,19 @@
 import { randomUUID } from "node:crypto";
-import type { ReplyPayload } from "../auto-reply/reply-payload.js";
-import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
+import { resolveSessionFilePathCore, resolveSessionFilePathOptions } from "../config/sessions.js";
 import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
-import { prepareProviderRuntimeAuth } from "../plugins/provider-runtime.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import {
   assertOperatorModelAllowed,
   prepareSystemAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
-import { prepareBtwIsolatedAuthorization } from "./btw-isolated-authorization.js";
-import { buildBtwQuestionPrompt, buildBtwSystemPrompt } from "./btw-prompts.js";
-import {
-  prepareBtwRuntimeAuth,
-  prepareBtwHarnessToolPolicies,
-  resolveBtwPreparedRuntimeAuth,
-  resolveRuntimeModel,
-  runCliBtwSideQuestion,
-  loadBtwSideQuestionContext,
-  createBtwNativeRequestGate,
-  withBtwPreparedRuntime,
-  type RunBtwSideQuestionParams,
-} from "./btw-runtime.js";
-import { recordBtwUsage, runLightweightBtwStream } from "./btw-stream.js";
-import { resolveBtwSessionTranscriptPath } from "./btw-transcript.js";
 import { resolveAgentHarnessOwnerPluginId } from "./harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type { AgentHarnessPreparedModelProvider } from "./harness/selection-decision.js";
 import {
-  resolveAvailableAgentHarnessPolicy,
   selectAgentHarness,
   selectAgentHarnessForPreparedModelProviders,
 } from "./harness/selection.js";
@@ -44,32 +26,54 @@ import type {
   AgentHarnessImplementation,
   AgentHarnessSideQuestionParamsV2,
 } from "./harness/types.js";
-import { applySecretRefHeaderSentinels, requireApiKey } from "./model-auth.js";
-import {
-  isCliRuntimeAliasForProvider,
-  resolveCliRuntimeExecutionProvider,
-} from "./model-runtime-aliases.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "./model-selection-config.js";
 import { preparedModelRuntimeConfigsMatch } from "./prepared-model-runtime.js";
-import { applyPreparedRuntimeAuthToModel } from "./provider-request-config.js";
-import { protectPreparedProviderRuntimeAuth } from "./provider-runtime-auth-protection.js";
 import { unwrapSecretSentinelsForProviderEgress } from "./provider-secret-egress.js";
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
 import { resolveSandboxContext } from "./sandbox/context.js";
 import { resolveSandboxRuntimeStatusAsync } from "./sandbox/runtime-status.js";
+import { forkSessionLatestTurn } from "./session-fork-run.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
 import { resolveSessionRuntimeOverrideForProvider } from "./session-runtime-compat.js";
+import {
+  prepareSideForkHarnessToolPolicies,
+  prepareSideForkRuntimeAuth,
+  recordSideForkUsage,
+  resolveRuntimeModel,
+  resolveSideForkPreparedRuntimeAuth,
+  withSideForkPreparedRuntime,
+  type SessionSideForkParams,
+} from "./session-side-fork-runtime.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
-import { sanitizeImageBlocks } from "./tool-images.js";
+import type { NormalizedUsage } from "./usage.js";
 
-export async function runBtwSideQuestion(
-  paramsInput: RunBtwSideQuestionParams,
-): Promise<ReplyPayload | undefined> {
+export type { SessionSideForkParams } from "./session-side-fork-runtime.js";
+
+type SessionSideForkResult = { text: string; usage?: NormalizedUsage };
+
+export function buildSideQuestionForkPrompt(question: string): string {
+  return [
+    "Side question (/btw) from the user about this conversation. Answer it directly and briefly.",
+    "Do not continue or resume the main task. Only read-only tools run here; tools that change files or state are refused.",
+    "",
+    question.trim(),
+  ].join("\n");
+}
+
+/**
+ * Answers a question about a session as a fork of that session: the session's own model, history,
+ * system prompt and tool definitions, with the question appended. The fork never writes to the
+ * parent transcript. Plugin harnesses that fork natively (Codex) run their own fork; every other
+ * session runs the OpenClaw session fork.
+ */
+export async function runSessionSideFork(
+  paramsInput: SessionSideForkParams,
+): Promise<SessionSideForkResult> {
   let params = {
     ...paramsInput,
     sessionEntry: { ...paramsInput.sessionEntry },
-    authorityRunId: paramsInput.authorityRunId ?? `btw-${randomUUID()}`,
+    authorityRunId: paramsInput.authorityRunId ?? `side-fork-${randomUUID()}`,
   };
   if (params.sessionStore && params.sessionKey) {
     params.sessionStore[params.sessionKey] = params.sessionEntry;
@@ -78,16 +82,52 @@ export async function runBtwSideQuestion(
   if (!sessionId) {
     throw new Error("No active session context.");
   }
-
-  const sessionFile = resolveBtwSessionTranscriptPath({
+  const sessionFile = resolveSessionFilePathCore(
     sessionId,
-    sessionEntry: params.sessionEntry,
-    sessionKey: params.sessionKey,
-    storePath: params.storePath,
+    params.sessionEntry,
+    resolveSessionFilePathOptions({ agentId: params.agentId, storePath: params.storePath }),
+  );
+  const timeoutMs = resolveAgentTimeoutMs({
+    cfg: params.cfg,
+    overrideSeconds: params.opts?.timeoutOverrideSeconds,
+    overrideMs: params.opts?.timeoutOverrideMs,
   });
-  if (!sessionFile) {
-    throw new Error("No active session transcript.");
-  }
+  const fork = async (): Promise<SessionSideForkResult> => {
+    const { sessionKey, storePath } = params;
+    if (!sessionKey || !storePath) {
+      throw new Error("No active session transcript.");
+    }
+    const abortSignal = params.opts?.abortSignal ?? new AbortController().signal;
+    const forked = await forkSessionLatestTurn({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      owner: params.owner,
+      session: { key: sessionKey, storePath, sessionId, entry: params.sessionEntry },
+      prompt: params.prompt,
+      tools: params.tools,
+      ...(params.optionalTools ? { optionalTools: params.optionalTools } : {}),
+      ...(params.requester ? { requester: params.requester } : {}),
+      operatorAuthority: params.operatorAuthority,
+      runId: params.authorityRunId,
+      timeoutMs,
+      abortSignal,
+      assertCurrent: () => {
+        params.assertCurrent?.();
+        abortSignal.throwIfAborted();
+      },
+      run: (work) => work(),
+      onSettled: (outcome, usage) => {
+        if (!outcome.ok) {
+          throw outcome.error;
+        }
+        return { text: outcome.text ?? "", ...(usage ? { usage } : {}) };
+      },
+    });
+    if (forked.status !== "settled") {
+      throw new Error("This chat's tool policy does not allow a session fork.");
+    }
+    return forked.value;
+  };
 
   const requestedWorkspaceDir = resolveAgentWorkspaceDir(params.cfg, params.agentId);
   const runtimeInput = {
@@ -97,7 +137,7 @@ export async function runBtwSideQuestion(
     workspaceDir: requestedWorkspaceDir,
     ...(params.allowGatewaySubagentBinding ? { allowGatewaySubagentBinding: true as const } : {}),
   };
-  return await withBtwPreparedRuntime(runtimeInput, async (preparedModelRuntime) => {
+  return await withSideForkPreparedRuntime(runtimeInput, async (preparedModelRuntime) => {
     const sessionAgentId = preparedModelRuntime.agentId ?? params.agentId;
     const workspaceDir =
       preparedModelRuntime.workspaceDir ??
@@ -187,38 +227,15 @@ export async function runBtwSideQuestion(
       }
       return runtimeSelection;
     };
-    type BtwHarnessSideQuestionDispatch =
-      | { kind: "handled"; payload: ReplyPayload }
-      | {
-          kind: "openclaw";
-          harness: AgentHarnessImplementation;
-          runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>;
-          resolvedAttempt: Awaited<ReturnType<typeof resolveBtwPreparedRuntimeAuth>>;
-        };
-    let preparedOpenClawFallback:
-      | Extract<BtwHarnessSideQuestionDispatch, { kind: "openclaw" }>
-      | undefined;
-    let contextPromise: ReturnType<typeof loadBtwSideQuestionContext> | undefined;
-    const prepareSideQuestionContext = () =>
-      (contextPromise ??= loadBtwSideQuestionContext({
-        cfg: params.cfg,
-        agentId: sessionAgentId,
-        sessionFile,
-        sessionId,
-        sessionKey: params.sessionKey,
-        storePath: params.storePath,
-        sessionFork: params.sessionFork,
-        abortSignal: params.opts?.abortSignal,
-      }));
-    const runHarnessSideQuestion = async (
+    const runHarnessSideFork = async (
       selectedHarness: AgentHarnessImplementation,
       runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>,
       routeFinalized = false,
-    ): Promise<BtwHarnessSideQuestionDispatch> => {
+    ): Promise<SessionSideForkResult> => {
       const authPreparation =
         selectedHarness.id === harness.id
           ? undefined
-          : await prepareBtwRuntimeAuth({
+          : await prepareSideForkRuntimeAuth({
               cfg: params.cfg,
               model: runtime.model,
               agentId: sessionAgentId,
@@ -243,7 +260,7 @@ export async function runBtwSideQuestion(
           : undefined;
       const resolvedAttempt = implicitHarnessAuthPlan
         ? { plan: implicitHarnessAuthPlan, model: runtime.model }
-        : await resolveBtwPreparedRuntimeAuth({
+        : await resolveSideForkPreparedRuntimeAuth({
             abortSignal: params.opts?.abortSignal,
             preparation: runtimeAuthPreparation,
             model: runtime.model,
@@ -271,7 +288,7 @@ export async function runBtwSideQuestion(
         if (routeFinalized) {
           throw new Error("Agent harness selection changed after route materialization.");
         }
-        return runHarnessSideQuestion(
+        return runHarnessSideFork(
           finalizedHarness,
           {
             ...runtime,
@@ -283,24 +300,7 @@ export async function runBtwSideQuestion(
         );
       }
       if (!selectedHarness.runSideQuestion) {
-        if (selectedHarness.id !== "openclaw" || !("auth" in resolvedAttempt)) {
-          throw new Error(
-            `Selected agent harness "${selectedHarness.id}" does not support /btw side questions.`,
-          );
-        }
-        return {
-          kind: "openclaw",
-          harness: selectedHarness,
-          runtime: {
-            ...runtime,
-            model: runtimeModel,
-            authProfileId: runtimeAuthPlan.forwardedAuthProfileId,
-            authProfileIdSource: runtimeAuthPlan.forwardedAuthProfileSource,
-            authProfileStore: selectedAuthProfileStore,
-            runtimeAuthPreparation,
-          },
-          resolvedAttempt,
-        };
+        return await fork();
       }
       const resolvedApiKey =
         runtimeAuthPlan.modelRoute?.authRequirement === "api-key" && "auth" in resolvedAttempt
@@ -341,7 +341,7 @@ export async function runBtwSideQuestion(
         },
       };
       void sandboxLifetime;
-      const { toolsAllow, webSearchPolicy } = await prepareBtwHarnessToolPolicies({
+      const { toolsAllow, webSearchPolicy } = await prepareSideForkHarnessToolPolicies({
         ...params,
         agentId: sessionAgentId,
         sessionId,
@@ -354,7 +354,7 @@ export async function runBtwSideQuestion(
         params.cfg,
         sideRunId,
         sessionAgentId,
-        "btw.side-question",
+        "session.side-fork",
         params.assertCurrent,
         params.operatorAuthority,
       );
@@ -363,10 +363,17 @@ export async function runBtwSideQuestion(
         const {
           model: _sideModel,
           authorityRunId: _authorityRunId,
-          sessionFork,
+          owner: _owner,
+          prompt: _prompt,
+          tools: _tools,
+          optionalTools: _optionalTools,
+          requester: _requester,
           ...hostAttempt
         } = params;
-        const toolCalls = sessionFork ? ("deny" as const) : undefined;
+        const toolCalls =
+          params.tools.length === 0 && !params.optionalTools?.length
+            ? ("deny" as const)
+            : undefined;
         const host = createAgentHarnessHostCapabilities({
           attempt: {
             ...hostAttempt,
@@ -397,8 +404,8 @@ export async function runBtwSideQuestion(
           });
           getProviderAuthAuthority(runtimeModel)?.();
         };
-        let handledBySessionFork = false;
-        let forkResultPromise: Promise<{ text: string }> | undefined;
+        let handledByFork = false;
+        let forkResultPromise: Promise<SessionSideForkResult> | undefined;
         const sideParams = {
           ...hostAttempt,
           ...(toolCalls ? { toolCalls } : {}),
@@ -409,57 +416,10 @@ export async function runBtwSideQuestion(
           runtimeModel,
           prepareIsolatedSideQuestion: async () => {
             assertSideQuestionCurrent();
-            if (sessionFork) {
-              const result = await (forkResultPromise ??= sessionFork());
-              assertSideQuestionCurrent();
-              handledBySessionFork = true;
-              return { kind: "handled" as const, result };
-            }
-            const { messages, inFlightPrompt, imageLimits } = await prepareSideQuestionContext();
-            const { images } = await sanitizeImageBlocks(
-              params.images ?? [],
-              "btw:question",
-              imageLimits,
-            );
+            const result = await (forkResultPromise ??= fork());
             assertSideQuestionCurrent();
-            return {
-              kind: "completion" as const,
-              messages,
-              images,
-              prepareRequest: createBtwNativeRequestGate({
-                params,
-                agentId: sessionAgentId,
-                sessionId,
-                workspaceDir,
-                model: runtimeModel,
-                messages,
-                inFlightPrompt,
-                assertCurrent: assertSideQuestionCurrent,
-              }),
-              params: {
-                provider: runtimeModel.provider,
-                modelId: runtimeModel.id,
-                authorization: prepareBtwIsolatedAuthorization({
-                  harness: selectedHarness,
-                  model: runtimeModel,
-                  resolvedAttempt,
-                  authProfileStore: selectedAuthProfileStore,
-                }),
-                config: params.cfg,
-                agentId: sessionAgentId,
-                agentDir: params.agentDir,
-                workspaceDir,
-                systemPrompt: buildBtwSystemPrompt(),
-                prompt: buildBtwQuestionPrompt(params.question, inFlightPrompt),
-                timeoutMs: resolveAgentTimeoutMs({
-                  cfg: params.cfg,
-                  overrideSeconds: params.opts?.timeoutOverrideSeconds,
-                  overrideMs: params.opts?.timeoutOverrideMs,
-                }),
-                abortSignal: params.opts?.abortSignal,
-                assertCurrent: assertSideQuestionCurrent,
-              },
-            };
+            handledByFork = true;
+            return { kind: "handled" as const, result };
           },
           preparedModelRuntime,
           expectedSessionRuntimeOwnership: runtime.nativeOwnership,
@@ -476,7 +436,7 @@ export async function runBtwSideQuestion(
               ? {
                   resolvedApiKey: unwrapSecretSentinelsForProviderEgress(
                     resolvedApiKey,
-                    "BTW harness handoff",
+                    "side fork harness handoff",
                   ),
                 }
               : {}),
@@ -509,9 +469,10 @@ export async function runBtwSideQuestion(
         } finally {
           host.close();
         }
-        if (!handledBySessionFork) {
-          await recordBtwUsage(
-            { params, runtimeModel, agentId: sessionAgentId, sessionId },
+        if (!handledByFork) {
+          await recordSideForkUsage(
+            params,
+            { model: runtimeModel, agentId: sessionAgentId, sessionId },
             result.usage,
           );
         }
@@ -522,192 +483,19 @@ export async function runBtwSideQuestion(
           provider: runtimeModel.provider,
           model: runtimeModel.id,
         });
-        return { kind: "handled", payload: { text: result.text } };
+        return { text: result.text, ...(result.usage ? { usage: result.usage } : {}) };
       } finally {
         preparedRunAdmission.close();
       }
     };
     if (harness.runSideQuestion) {
-      const dispatch = await runHarnessSideQuestion(harness, await resolveRuntimeSelection());
-      if (dispatch.kind === "handled") {
-        return dispatch.payload;
-      }
-      preparedOpenClawFallback = dispatch;
+      return await runHarnessSideFork(harness, await resolveRuntimeSelection());
     }
-    if (harness.id === "codex" && !harness.runSideQuestion) {
-      throw new Error(
-        `Selected agent harness "${harness.id}" does not support /btw side questions.`,
-      );
-    }
-
-    const { imageLimits, messages, inFlightPrompt } = await prepareSideQuestionContext();
-
-    const fallbackPolicy = resolveAvailableAgentHarnessPolicy({
-      provider: params.provider,
-      modelId: params.model,
-      config: params.cfg,
-      agentId: sessionAgentId,
-      sessionKey: params.sessionKey,
-    });
-    const fallbackRuntime = fallbackPolicy.runtime.trim();
-    const sessionAuthProfileId = params.sessionEntry.authProfileOverride?.trim() || undefined;
-    const sessionAuthProfileSource = sessionAuthProfileId
-      ? resolveCollapsedSessionAuthPinSource(params.sessionEntry)
-      : undefined;
-    const cliSelection = {
-      provider: params.provider,
-      cfg: params.cfg,
-      agentId: sessionAgentId,
-      modelId: params.model,
-    };
-    const cliProviderFromSessionAuth = sessionAuthProfileId
-      ? resolveCliRuntimeExecutionProvider({
-          ...cliSelection,
-          authProfileId: sessionAuthProfileId,
-        })?.trim()
-      : undefined;
-    const cliProviderFromAuthOrder =
-      !sessionAuthProfileId || sessionAuthProfileSource === "auto"
-        ? resolveCliRuntimeExecutionProvider(cliSelection)?.trim()
-        : undefined;
-    const resolvedCliProvider = cliProviderFromSessionAuth ?? cliProviderFromAuthOrder;
-    const cliProvider =
-      resolvedCliProvider ??
-      (isCliRuntimeAliasForProvider({
-        runtime: fallbackRuntime,
-        provider: params.provider,
-        cfg: params.cfg,
-      })
-        ? fallbackRuntime
-        : undefined);
-    if (cliProvider) {
-      if (params.sessionFork) {
-        return await params.sessionFork();
-      }
-      return runCliBtwSideQuestion({
-        cfg: params.cfg,
-        onUsage: params.onUsage,
-        model: params.model,
-        question: params.question,
-        imageCount: params.images?.length ?? 0,
-        sessionId,
-        sessionFile,
-        sessionEntry: params.sessionEntry,
-        sessionKey: params.sessionKey,
-        sessionAgentId,
-        workspaceDir,
-        cliProvider,
-        authProfileId: cliProviderFromSessionAuth ? sessionAuthProfileId : undefined,
-        resolvedThinkLevel: params.resolvedThinkLevel,
-        messages,
-        inFlightPrompt,
-        opts: params.opts,
-        authorityRunId: params.authorityRunId,
-        messageChannel: params.messageChannel,
-        messageProvider: params.messageProvider,
-        currentChannelId: params.currentChannelId,
-      });
-    }
-
-    const initialOpenClawFallback = preparedOpenClawFallback;
-    const runtimeSelectionForHarness =
-      initialOpenClawFallback?.runtime ?? (await resolveRuntimeSelection());
-    const runtimeHarness =
-      initialOpenClawFallback?.harness ??
-      (await prepareHarness(
-        runtimeSelectionForHarness.model.provider,
-        runtimeSelectionForHarness.model.id,
-      ));
+    const selection = await resolveRuntimeSelection();
+    const runtimeHarness = await prepareHarness(selection.model.provider, selection.model.id);
     if (runtimeHarness.runSideQuestion) {
-      const dispatch = await runHarnessSideQuestion(runtimeHarness, runtimeSelectionForHarness);
-      if (dispatch.kind === "handled") {
-        return dispatch.payload;
-      }
-      preparedOpenClawFallback = dispatch;
+      return await runHarnessSideFork(runtimeHarness, selection);
     }
-    if (runtimeHarness.id === "codex" && !runtimeHarness.runSideQuestion) {
-      throw new Error(
-        `Selected agent harness "${runtimeHarness.id}" does not support /btw side questions.`,
-      );
-    }
-    if (params.sessionFork) {
-      return await params.sessionFork();
-    }
-
-    const finalizedOpenClawFallback = preparedOpenClawFallback;
-    const effectiveRuntimeSelection =
-      finalizedOpenClawFallback?.runtime ?? runtimeSelectionForHarness;
-    const { authStorage, model, modelRegistry, authProfileStore, runtimeAuthPreparation } =
-      effectiveRuntimeSelection;
-    const resolvedAttempt =
-      finalizedOpenClawFallback?.resolvedAttempt ??
-      (await resolveBtwPreparedRuntimeAuth({
-        abortSignal: params.opts?.abortSignal,
-        preparation: runtimeAuthPreparation,
-        model,
-        provider: model.provider,
-        modelId: model.id,
-        preparedModelRuntime,
-        authStorage,
-        modelRegistry,
-        authProfileStore,
-      }));
-    const apiKeyInfo = resolvedAttempt.auth;
-    params.assertCurrent?.();
-    assertOperatorModelAllowed(params.operatorAuthority, {
-      provider: resolvedAttempt.model.provider,
-      model: resolvedAttempt.model.id,
-    });
-    const resolvedAuthProfileId = resolvedAttempt.plan.forwardedAuthProfileId;
-    let runtimeModel = attachProviderAuthAuthority(
-      resolvedAttempt.model,
-      getProviderAuthAuthority(apiKeyInfo),
-    );
-    let apiKey =
-      apiKeyInfo.mode === "aws-sdk" && !apiKeyInfo.apiKey
-        ? undefined
-        : requireApiKey(apiKeyInfo, runtimeModel.provider);
-    if (apiKey) {
-      const preparedAuth = protectPreparedProviderRuntimeAuth({
-        provider: runtimeModel.provider,
-        preparedAuth: await prepareProviderRuntimeAuth({
-          provider: runtimeModel.provider,
-          config: params.cfg,
-          workspaceDir,
-          env: process.env,
-          context: {
-            config: params.cfg,
-            agentDir: params.agentDir,
-            workspaceDir,
-            env: process.env,
-            provider: runtimeModel.provider,
-            modelId: runtimeModel.id,
-            model: runtimeModel,
-            apiKey,
-            authMode: apiKeyInfo.mode,
-            profileId: resolvedAuthProfileId,
-          },
-        }),
-      });
-      runtimeModel = applyPreparedRuntimeAuthToModel(runtimeModel, preparedAuth);
-      if (preparedAuth?.apiKey) {
-        apiKey = preparedAuth.apiKey;
-      }
-    }
-    runtimeModel = applySecretRefHeaderSentinels(runtimeModel, params.cfg);
-    return runLightweightBtwStream({
-      params,
-      modelRegistry,
-      runtimeModel,
-      auth: { mode: apiKeyInfo.mode, authFlow: apiKeyInfo.authFlow },
-      apiKey,
-      resolvedAuthProfileId,
-      sessionId,
-      workspaceDir,
-      imageLimits,
-      messages,
-      inFlightPrompt,
-      agentId: sessionAgentId,
-    });
+    return await fork();
   });
 }

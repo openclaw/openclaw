@@ -1,4 +1,5 @@
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
+import { expectDefined } from "@openclaw/normalization-core";
 import { CHARS_PER_TOKEN_ESTIMATE } from "@openclaw/normalization-core/cjk-chars";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
@@ -14,7 +15,10 @@ import {
   composeSessionSourceAssertion,
   type PreparedSessionSourceAuthority,
 } from "../config/sessions/session-source-authority.js";
-import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import {
+  readActiveTranscriptEntryAnchorAsync,
+  readSessionTranscriptAnchorsAsync,
+} from "../config/sessions/session-transcript-anchor-read.js";
 import type { SessionTranscriptAnchorEntry } from "../config/sessions/session-transcript-anchor-read.types.js";
 import { retainCompletedTurnTranscriptAnchor } from "../config/sessions/session-transcript-authority.js";
 import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
@@ -34,6 +38,11 @@ import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
+import type {
+  SubagentForkedTurnParams,
+  SubagentForkedTurnResult,
+  SubagentForkedTurnSource,
+} from "../plugins/runtime/types.js";
 import { getBackgroundOwnerLane } from "../process/background-work.js";
 import { isExpectedRunCancellation } from "../process/expected-run-cancellation.js";
 import {
@@ -47,10 +56,13 @@ import {
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import {
+  assertOperatorModelAllowed,
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
+  type AdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
 import { resolveAgentDir } from "./agent-scope-config.js";
+import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { resolveContextTokensForModel } from "./context.js";
 import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
@@ -62,6 +74,9 @@ import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-promp
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import type { ModelRef } from "./model-ref-shared.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "./model-selection-config.js";
 import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import {
@@ -77,6 +92,7 @@ import {
 } from "./sessions/context-token-pressure.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.js";
+import type { NormalizedUsage } from "./usage.js";
 
 type SessionForkRunParams = {
   config: OpenClawConfig;
@@ -186,11 +202,12 @@ export async function prepareSessionFork(params: {
   config: OpenClawConfig;
   source: Pick<TranscriptEntryAnchor, "agentId" | "sessionKey" | "storePath">;
   tools: readonly string[];
+  optionalTools?: readonly string[];
   model: { provider: string; model: string };
   workspaceDir: string;
   requester?: SessionForkRequester;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
-}): Promise<{ workspaceDir: string } | undefined> {
+}): Promise<{ workspaceDir: string; tools: string[] } | undefined> {
   if (params.tools.includes("exec") && params.requester?.senderIsOwner !== true) {
     return undefined;
   }
@@ -250,8 +267,9 @@ export async function prepareSessionFork(params: {
     policy.subagentPolicy,
     policy.inheritedToolPolicy,
   ];
-  return params.tools.every((tool) => isToolAllowedByPolicies(tool, policies))
-    ? { workspaceDir }
+  const allowed = (tool: string) => isToolAllowedByPolicies(tool, policies);
+  return params.tools.every(allowed)
+    ? { workspaceDir, tools: [...params.tools, ...(params.optionalTools ?? []).filter(allowed)] }
     : undefined;
 }
 
@@ -783,4 +801,160 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     clearAgentRunContext(runId);
     cleanupSessionResources(forkSession.sessionId);
   }
+}
+
+type SessionForkTurnOutcome = Parameters<SubagentForkedTurnParams<unknown>["onSettled"]>[0];
+
+export async function forkSessionLatestTurn<T>(input: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  owner: string;
+  session: { key: string; storePath: string; sessionId: string; entry: SessionEntry };
+  entryId?: string;
+  prompt: string;
+  tools: readonly string[];
+  optionalTools?: readonly string[];
+  requester?: SessionForkRequester;
+  runtimePluginToolGrant?: RuntimePluginToolGrant;
+  override?: { provider: string; model: string };
+  authorizeModelOverride?: (model: ModelRef, authProfileId?: string) => void;
+  operatorAuthority: AdmittedRunOperatorAuthority | undefined;
+  runId: string;
+  timeoutMs: number;
+  maxTokens?: number;
+  abortSignal: AbortSignal;
+  assertCurrent: () => void;
+  run: <R>(work: () => Promise<R>) => Promise<R>;
+  onSettled: (
+    outcome: SessionForkTurnOutcome,
+    usage: NormalizedUsage | undefined,
+  ) => Promise<T> | T;
+}): Promise<SubagentForkedTurnResult<T>> {
+  const { cfg, agentId, session, assertCurrent } = input;
+  const scope = {
+    agentId,
+    sessionId: session.sessionId,
+    sessionKey: session.key,
+    storePath: session.storePath,
+  };
+  const entryId =
+    input.entryId ??
+    (await SessionManager.openModelContextAsync(scope, { signal: input.abortSignal }))
+      .getBranch()
+      .findLast((entry) => entry.type === "message")?.id;
+  assertCurrent();
+  if (!entryId) {
+    throw new Error(`No active session context for "${session.key}".`);
+  }
+  const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId });
+  assertCurrent();
+  if (!source) {
+    throw new Error(`Session "${session.key}" has no active entry "${entryId}".`);
+  }
+  const turn = await readSessionForkTurn(source, input.abortSignal);
+  assertCurrent();
+  if (!turn && input.tools.length > 0) {
+    throw new Error(`Session "${session.key}" no longer holds the input of entry "${entryId}".`);
+  }
+  const {
+    sessionModel,
+    turnModel,
+    model: sessionForkModel,
+  } = resolveSessionForkModel({
+    cfg,
+    agentId,
+    entry: session.entry,
+    turnModel: turn?.model,
+  });
+  const override = input.override ? splitTrailingAuthProfile(input.override.model) : undefined;
+  const model = override
+    ? {
+        provider: expectDefined(input.override?.provider, "override provider"),
+        model: override.model,
+        ...(override.profile ? { authProfileId: override.profile } : {}),
+      }
+    : sessionForkModel;
+  if (!model) {
+    throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
+  }
+  const ownModel =
+    !override?.profile &&
+    [turnModel, sessionModel].some(
+      (own) => own !== undefined && own.provider === model.provider && own.model === model.model,
+    );
+  if (override && !ownModel) {
+    expectDefined(input.authorizeModelOverride, "model override authorization")(
+      model,
+      override.profile,
+    );
+  }
+  assertOperatorModelAllowed(input.operatorAuthority, model);
+  const requester = input.requester ?? {
+    ...turn?.requester,
+    senderIsOwner: input.operatorAuthority?.grant.owner === true,
+  };
+  const prepared = await prepareSessionFork({
+    config: cfg,
+    source,
+    tools: input.tools,
+    ...(input.optionalTools ? { optionalTools: input.optionalTools } : {}),
+    model,
+    workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+    requester,
+    ...(input.runtimePluginToolGrant
+      ? { runtimePluginToolGrant: input.runtimePluginToolGrant }
+      : {}),
+  });
+  assertCurrent();
+  if (!prepared) {
+    return { status: "refused", reason: "tool_policy" };
+  }
+  let admitted: SubagentForkedTurnSource | undefined;
+  const value = await input.run(() =>
+    runSessionFork(
+      {
+        config: cfg,
+        source,
+        prompt: input.prompt,
+        tools: prepared.tools,
+        runId: input.runId,
+        owner: input.owner,
+        model,
+        workspaceDir: prepared.workspaceDir,
+        requester,
+        ...(input.runtimePluginToolGrant
+          ? { runtimePluginToolGrant: input.runtimePluginToolGrant }
+          : {}),
+        timeoutMs: input.timeoutMs,
+        ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
+        abortSignal: input.abortSignal,
+        assertCallerCurrent: assertCurrent,
+        onSourceAdmitted: (entry) => {
+          admitted = {
+            sessionId: entry.sessionId,
+            lifecycleRevision: entry.lifecycleRevision ?? null,
+          };
+        },
+      },
+      async (outcome) => {
+        assertCurrent();
+        const base = { runId: input.runId, ...(admitted ? { source: admitted } : {}) };
+        if (!outcome.ok) {
+          return await input.onSettled(
+            { ...base, ok: false, error: outcome.error, cancelled: outcome.cancelled },
+            undefined,
+          );
+        }
+        const text = outcome.result.payloads
+          ?.filter((payload) => !payload.isError && payload.text)
+          .map((payload) => payload.text)
+          .join("\n");
+        return await input.onSettled(
+          { ...base, ok: true, ...(text ? { text } : {}) },
+          outcome.result.meta?.agentMeta?.usage,
+        );
+      },
+    ),
+  );
+  return { status: "settled", runId: input.runId, value };
 }

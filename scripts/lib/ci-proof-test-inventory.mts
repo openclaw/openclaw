@@ -814,8 +814,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/agents/bash-tools.process.delivery.test.ts",
   "src/agents/bash-tools.process.liveness.test.ts",
   "src/agents/bash-tools.test.ts",
-  "src/agents/btw.images.test.ts",
-  "src/agents/btw.test.ts",
   "src/agents/cli-runner.before-agent-reply-cron.test.ts",
   "src/agents/cli-runner.context-engine.test.ts",
   "src/agents/cli-runner.execution-owner-attribution.test.ts",

@@ -13,7 +13,7 @@ import {
   agentDiscoveryMock,
   testTailnetIPv4,
   testTailscaleWhois,
-  type RunBtwSideQuestionFn,
+  type RunSessionSideForkFn,
 } from "./test-helpers.runtime-state.js";
 
 const gatewayTestHoisted = getGatewayTestHoistedState();
@@ -335,13 +335,13 @@ vi.mock("../commands/agent.js", () => ({
   agentCommandFromIngress: (...args: Parameters<typeof agentCommandMock>) =>
     agentCommandMock(...args),
 }));
-vi.mock("../agents/btw.js", () => ({
-  runBtwSideQuestion: (...args: Parameters<RunBtwSideQuestionFn>) =>
-    gatewayTestHoisted.runBtwSideQuestion(...args),
+vi.mock("../agents/session-side-fork.js", () => ({
+  runSessionSideFork: (...args: Parameters<RunSessionSideForkFn>) =>
+    gatewayTestHoisted.runSessionSideFork(...args),
 }));
-vi.mock("/src/agents/btw.js", () => ({
-  runBtwSideQuestion: (...args: Parameters<RunBtwSideQuestionFn>) =>
-    gatewayTestHoisted.runBtwSideQuestion(...args),
+vi.mock("/src/agents/session-side-fork.js", () => ({
+  runSessionSideFork: (...args: Parameters<RunSessionSideForkFn>) =>
+    gatewayTestHoisted.runSessionSideFork(...args),
 }));
 vi.mock("../auto-reply/dispatch.js", async () => {
   const actual = await vi.importActual<typeof import("../auto-reply/dispatch.js")>(

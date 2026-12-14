@@ -417,7 +417,6 @@ export async function runEmbeddedAttemptPromptPhase(
       await submitEmbeddedAttemptPrompt({
         ...(promptBuildAppendContext ? { appendContext: promptBuildAppendContext } : {}),
         attempt,
-        registration: preparedStreamRuntime.stream.registration,
         activeSession,
         contextTokenBudget: promptContext.contextTokenBudget,
         ...(useRequestBoundary
@@ -541,7 +540,6 @@ export async function runEmbeddedAttemptPromptPhase(
         systemPrompt: promptContext.systemPromptForHook,
         toolResultAggregateMaxChars: promptContext.promptToolResultAggregateMaxChars,
         toolResultMaxChars: promptContext.promptToolResultMaxChars,
-        transcriptLeafId,
         transcriptPrompt: promptContext.promptForSession,
         promptActiveSession,
         toolResultPromptProjectionState,

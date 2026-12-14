@@ -16,7 +16,6 @@ import type {
   EmbeddedRunAttachment,
   ActiveEmbeddedRunAttachment,
   DetachedEmbeddedRunAttachment,
-  ActiveEmbeddedRunSnapshot,
 } from "../../sessions/session-controller.contracts.js";
 import {
   attachControllerNativeAttempt,
@@ -36,7 +35,6 @@ export {
   type EmbeddedAgentQueueHandle,
   type EmbeddedAgentQueueMessageOptions,
   type EmbeddedAgentQueueMessageResult,
-  type ActiveEmbeddedRunSnapshot,
   type EmbeddedRunToolAuthorityBinding,
   type EmbeddedRunRegistration,
   type EmbeddedRunAttachment,
@@ -74,7 +72,6 @@ const embeddedRunState = resolveGlobalSingleton(EMBEDDED_RUN_STATE_KEY, () => ({
   detachedAttempts: new Set<DetachedEmbeddedRunAttachment>(),
   activeRunsByRunId: new Map<string, ActiveEmbeddedRunAttachment>(),
   completionClaims: new Set<EmbeddedRunCompletionClaim>(),
-  snapshots: new Map<ActiveEmbeddedRunAttachment, ActiveEmbeddedRunSnapshot>(),
   runsByFile: new Map<string, ActiveEmbeddedRunAttachment>(),
   abandonedRuns: new Map<SessionControllerEntry | string, AbandonedEmbeddedRun>(),
   forcedTerminalSettlements: new WeakMap<EmbeddedAgentQueueHandle, () => Promise<void>>(),
@@ -369,7 +366,6 @@ export function resolveRegisteredEmbeddedRunRecoveryBlocker(
     : undefined;
 }
 
-export const ACTIVE_EMBEDDED_RUN_SNAPSHOTS = embeddedRunState.snapshots;
 export const ACTIVE_EMBEDDED_RUNS_BY_FILE = embeddedRunState.runsByFile;
 
 export const ABANDONED_EMBEDDED_RUNS = embeddedRunState.abandonedRuns;
@@ -395,7 +391,6 @@ function evictPriorLifecycleEmbeddedRuns(): void {
       controllerOwnedHandles.add(handle);
     }
     detachNativeAttempt(attachment);
-    ACTIVE_EMBEDDED_RUN_SNAPSHOTS.delete(attachment);
   }
   for (const [runId, attachment] of ACTIVE_EMBEDDED_RUNS_BY_RUN_ID) {
     const { handle, lifecycleGeneration } = attachment;

@@ -720,7 +720,8 @@ Questions can span multiple lines or start on the line after `/btw` or `/side`. 
 
 Unlike a normal message:
 
-- Uses the current session as background context.
+- Runs as a fork of the current session: same model, history, and prompt prefix.
+- Runs only read-only tools; tools that change files or state are refused.
 - In Codex harness sessions, runs as an ephemeral Codex side thread.
 - Does **not** change future session context.
 - Is not written to transcript history.
