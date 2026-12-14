@@ -2236,7 +2236,20 @@ it("offers sign-in on the resolved host tab after reading the page", async () =>
     ok: true,
     targetId: "canonical",
     url,
-    text: "Sign in to continue",
+    text: "Welcome. Sign in for extra options.",
+  });
+  const publicRead = await tool.execute("public", {
+    action: "text",
+    target: "host",
+    targetId: "t1",
+  });
+  expect(JSON.stringify(publicRead.content)).not.toContain("requestLogin");
+  actions.browserPageText.mockImplementationOnce(async () => {
+    const observed = getBrowserRequestScope()?.observed;
+    if (observed) {
+      observed.signInForm = true;
+    }
+    return { ok: true, targetId: "canonical", url, text: "Sign in to continue" };
   });
   const read = await tool.execute("read", { action: "text", target: "host", targetId: "t1" });
   expect(read.content.at(-1)).toMatchObject({
@@ -2244,6 +2257,38 @@ it("offers sign-in on the resolved host tab after reading the page", async () =>
     text: expect.stringMatching(/requestLogin.*"targetId":"canonical"/),
   });
   expect(gateway.callGatewayTool).not.toHaveBeenCalled();
+});
+
+it("keeps the matching session tab at sign-in, including for a labeled open", async () => {
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+  const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
+  const tab = { targetId: "live", url: "https://example.test/", title: "Already here" };
+  const open = { action: "open", target: "host", targetUrl: tab.url };
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
+  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
+  const reused = await tool.execute("existing", open);
+  expect(reused.details).toMatchObject({ targetId: "live", reused: true });
+  expect(client.browserOpenTab).not.toHaveBeenCalled();
+  expect(sessionTabs.trackSessionBrowserTab).not.toHaveBeenCalled();
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
+  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
+  client.browserSnapshot.mockImplementationOnce(async () => {
+    const observed = getBrowserRequestScope()?.observed;
+    if (observed) {
+      observed.signInForm = true;
+    }
+    return { ok: true, format: "ai", targetId: tab.targetId, url: tab.url, snapshot: "Sign in" };
+  });
+  const labeled = await tool.execute("same", { ...open, label: "new" });
+  expect(labeled.details).toMatchObject({ targetId: "live", reused: true });
+  expect(labeled.content.at(-1)).toMatchObject({
+    text: expect.stringMatching(/requestLogin.*"targetId":"live"/),
+  });
+  expect(client.browserOpenTab).not.toHaveBeenCalled();
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
+  await tool.execute("unowned", open);
+  await tool.execute("separate", { ...open, label: "new" });
+  expect(client.browserOpenTab).toHaveBeenCalledTimes(2);
 });
 
 it("declines sign-in before opening the panel on a connection-scoped tab", async () => {

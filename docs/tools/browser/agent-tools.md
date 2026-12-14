@@ -15,6 +15,10 @@ How it maps:
 
 - For an open tab, use `tabs` to match its URL or label and pass its
   `suggestedTargetId` as `targetId`. A URL alone doesn't select a tab for a read.
+  On a managed host browser, `open` reuses a single matching web address in this
+  conversation unless you give the new tab a label. When the matching page shows
+  a sign-in form, `open` keeps the original tab and its label either way. Use the
+  returned tab ID to request sign-in.
   To [request sign-in](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in),
   use `requestLogin` with `target: "host"` and either the tab's `targetId` or its
   exact `targetUrl`. If multiple tabs share that URL, use `targetId`.

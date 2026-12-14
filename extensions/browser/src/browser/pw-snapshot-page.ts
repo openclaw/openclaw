@@ -4,6 +4,7 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Frame, Page } from "playwright-core";
 import { assertBrowserFramesAllowed } from "./navigation-guard.js";
 import { getPageForTargetId, assertPageNavigationCompletedSafely } from "./pw-session.js";
+import { getBrowserRequestScope } from "./request-scope.js";
 import type { SnapshotUrlEntry } from "./snapshot-urls.js";
 
 export function resolveSnapshotTimeoutMs(timeoutMs: number | undefined): number {
@@ -99,7 +100,25 @@ export async function withSnapshotFrameGuard<T>(opts: {
   };
   try {
     assertCurrent();
-    return await opts.run(assertCurrent);
+    const result = await opts.run(assertCurrent);
+    const observation = getBrowserRequestScope()?.observed;
+    if (
+      observation?.signInForm === "check" &&
+      (!opts.frame || opts.frame === opts.page.mainFrame())
+    ) {
+      assertCurrent();
+      observation.signInForm = await opts.page
+        .locator(
+          ':is(main, [role="main"], dialog, [role="dialog"], body:not(:has(main, [role="main"]))):not(:has(article:visible)) ' +
+            'form:not(:has(input[autocomplete~="new-password"])) ' +
+            'input:is([type="password"], [autocomplete~="current-password"], [autocomplete~="one-time-code"]):visible',
+        )
+        .first()
+        .isVisible()
+        .catch(() => false);
+      assertCurrent();
+    }
+    return result;
   } finally {
     frameCurrent = false;
     opts.page.off("framenavigated", onFrameChanged);

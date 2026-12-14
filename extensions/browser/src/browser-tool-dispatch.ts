@@ -61,6 +61,9 @@ import {
 } from "./browser/constants.js";
 import { parseBrowserNavigationUrl } from "./browser/navigation-guard.js";
 import { resolveExistingUploadPaths } from "./browser/paths.js";
+import { getBrowserRequestScope } from "./browser/request-scope.js";
+import { resolveBrowserSessionKey } from "./browser/session-tab-identity.js";
+import { filterTrackedSessionBrowserTabs } from "./browser/session-tab-registry.js";
 
 type BrowserActRequest = Parameters<typeof browserAct>[1];
 type BrowserActResponse = Awaited<ReturnType<typeof browserAct>>;
@@ -187,6 +190,7 @@ export async function executeBrowserTabAction(context: {
   signal?: AbortSignal;
   opts?: BrowserScreenshotOptions & { agentSessionKey?: string };
   defaultProfile?: string;
+  canRequestLogin?: boolean;
   judgment?: { decisions: DecisionRuntimeV2; agentId: string };
   onTabActivity: (targetId: string | undefined, openedProfile?: string) => void | Promise<void>;
 }): Promise<AgentToolResult<unknown>> {
@@ -220,6 +224,33 @@ export async function executeBrowserTabAction(context: {
   const target = proxyRequest ?? baseUrl;
   const actionOptions = { input: params, target, profile, signal, getConfig };
   const clientOptions = { profile, timeoutMs: toolTimeoutMs, signal };
+  async function existingSessionTab(targetUrl: string) {
+    const url = URL.parse(targetUrl);
+    const sessionKey = resolveBrowserSessionKey(opts?.agentSessionKey, opts?.agentId);
+    const hostProfile = profile ?? context.defaultProfile;
+    if (!url || !/^https?:$/.test(url.protocol) || !sessionKey || !hostProfile) {
+      return undefined;
+    }
+    const listed = await browserTabs(undefined, { ...clientOptions, profile: hostProfile });
+    const matches = listed.tabs.filter(
+      (tab) => !tab.crashed && !tab.urlUnavailableReason && URL.parse(tab.url)?.href === url.href,
+    );
+    if (!matches.length) {
+      return undefined;
+    }
+    const tracked = await filterTrackedSessionBrowserTabs({
+      sessionKey,
+      profile: hostProfile,
+      tabs: matches,
+    });
+    if (tracked.length > 1) {
+      throw new Error(
+        "Several tabs in this conversation have that URL. List the tabs and choose one by targetId.",
+      );
+    }
+    return tracked[0];
+  }
+
   async function executeTabsAction(): Promise<AgentToolResult<unknown>> {
     const result = await browserTabs(target, {
       profile,
@@ -517,6 +548,30 @@ export async function executeBrowserTabAction(context: {
     case "open": {
       const targetUrl = readTargetUrlParam(params);
       const label = normalizeOptionalString(params.label);
+      if (!target && context.canRequestLogin) {
+        const existing = await existingSessionTab(targetUrl);
+        if (existing) {
+          const scope = getBrowserRequestScope();
+          scope?.toolTab?.select(existing.targetId);
+          const preview = await appendNavigatedPageState({
+            getConfig,
+            result: formatBrowserExternalToolResult({
+              kind: "tabs",
+              payload: { ...formatAgentTab(existing), reused: true },
+            }),
+            targetId: existing.targetId,
+            target,
+            profile,
+            signal,
+          });
+          scope?.toolTab?.signal.throwIfAborted();
+          if (!label || scope?.observed?.signInForm === true) {
+            await browserFocusTab(undefined, existing.targetId, clientOptions);
+            await touchTab(existing.targetId);
+            return preview;
+          }
+        }
+      }
       const opened = await browserOpenTab(target, targetUrl, {
         ...clientOptions,
         timeoutMs: requestedTimeoutMs,

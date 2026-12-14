@@ -52,7 +52,11 @@ import {
 } from "./browser/client.js";
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
-import { completedPageReads, withBrowserRequestScope } from "./browser/request-scope.js";
+import {
+  type BrowserPageObservation,
+  completedPageReads,
+  withBrowserRequestScope,
+} from "./browser/request-scope.js";
 import {
   touchSessionBrowserTab,
   trackSessionBrowserTab,
@@ -98,6 +102,7 @@ function withBrowserTabDetails(
   result: AgentToolResult<unknown>,
   identity: BrowserTabIdentity | undefined,
   canRequestLogin: boolean,
+  signInForm: boolean,
 ): AgentToolResult<unknown> {
   const details = asNullableRecord(result.details);
   if (
@@ -114,15 +119,17 @@ function withBrowserTabDetails(
   const url = readStringValue(details.url);
   const protocol = url ? URL.parse(url)?.protocol : undefined;
   const title = readStringValue(details.title);
-  const compactView = details.pageState !== undefined || details.interactive === true;
+  const needsText =
+    details.reused === true || details.pageState !== undefined || details.interactive === true;
   const nextCall =
     canRequestLogin &&
+    (signInForm || needsText) &&
     !details.download &&
     identity.target === "host" &&
     (protocol === "http:" || protocol === "https:") &&
     /^[a-zA-Z0-9_-]+$/.test(identity.targetId) &&
     /^[a-zA-Z0-9_.-]+$/.test(identity.profile)
-      ? JSON.stringify({ action: compactView ? "text" : "requestLogin", ...identity })
+      ? JSON.stringify({ action: signInForm ? "requestLogin" : "text", ...identity })
       : undefined;
   return {
     ...result,
@@ -131,9 +138,9 @@ function withBrowserTabDetails(
         ...result.content,
         {
           type: "text" as const,
-          text: compactView
-            ? `This preview shows controls only. Read the page text before deciding what is available. Call browser with ${nextCall}.`
-            : `If sign-in is required to complete the user's task, call browser now with ${nextCall}. The user will sign in through the Browser panel. If the page already answers the question, reply directly and copy the requested values exactly.`,
+          text: signInForm
+            ? `This tab shows a sign-in form. If it blocks the task, ask the user to sign in through the Browser panel by calling browser with ${nextCall}.`
+            : `Read the page text on this tab. Call browser with ${nextCall}.`,
         },
       ],
     }),
@@ -615,6 +622,14 @@ export function createBrowserTool(
             throw new Error(`Unknown action: ${String(action)}`);
         }
       }
+      const canRequestLogin = Boolean(
+        !browserDashboard &&
+        capabilities.actions.includes("requestLogin") &&
+        opts?.agentId &&
+        opts.agentSessionKey &&
+        (profileCapabilities?.mode === "local-managed" ||
+          profileCapabilities?.mode === "remote-cdp"),
+      );
       let tabIdentity: BrowserTabIdentity | undefined;
       if (browserDashboard) {
         const { assertBrowserDashboardTargetCurrent } = await import("./browser-dashboard.js");
@@ -638,6 +653,7 @@ export function createBrowserTool(
           signal,
           opts,
           defaultProfile: resolvedBrowser.defaultProfile,
+          canRequestLogin,
           judgment:
             opts?.decisions && opts.agentId
               ? { decisions: opts.decisions, agentId: opts.agentId }
@@ -680,7 +696,15 @@ export function createBrowserTool(
           },
         });
       const dashboardTarget = browserDashboard;
-      const observed = { read: false, startedOrOpened: false };
+      const observed: BrowserPageObservation = { read: false, startedOrOpened: false };
+      if (
+        canRequestLogin &&
+        !baseUrl &&
+        !proxyRequest &&
+        ["open", "text", "snapshot", "navigate"].includes(action)
+      ) {
+        observed.signInForm = "check";
+      }
       let result: AgentToolResult<unknown>;
       const toolTab = createBrowserToolTabGuard();
       try {
@@ -763,14 +787,8 @@ export function createBrowserTool(
         ? withBrowserTabDetails(
             result,
             tabIdentity,
-            Boolean(
-              (action === "text" || action === "snapshot" || action === "navigate") &&
-              capabilities.actions.includes("requestLogin") &&
-              opts?.agentId &&
-              opts.agentSessionKey &&
-              (profileCapabilities?.mode === "local-managed" ||
-                profileCapabilities?.mode === "remote-cdp"),
-            ),
+            canRequestLogin && ["open", "text", "snapshot", "navigate"].includes(action),
+            observed.signInForm === true,
           )
         : result;
       if (

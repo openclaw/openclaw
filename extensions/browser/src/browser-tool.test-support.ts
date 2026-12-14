@@ -158,6 +158,9 @@ const pathValidationMocks = vi.hoisted(() => ({
 }));
 
 const sessionTabRegistryMocks = vi.hoisted(() => ({
+  filterTrackedSessionBrowserTabs: vi
+    .fn<() => Promise<Array<{ targetId: string; url: string; title: string }>>>()
+    .mockResolvedValue([]),
   touchSessionBrowserTab: vi.fn(),
   trackSessionBrowserTab: vi.fn(),
   untrackSessionBrowserTab: vi.fn(),
