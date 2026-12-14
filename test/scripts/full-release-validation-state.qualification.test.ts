@@ -23,8 +23,11 @@ describe("candidate-owned frozen qualification coverage", () => {
   const basePolicy = JSON.parse(
     readFileSync("scripts/lib/release-qualification-coverage.json", "utf8"),
   );
-  const job = "Synthetic profile-specific job";
-  const additional = { ...basePolicy, stableFullRequiredJobs: { releaseChecksIndependent: [job] } };
+  const syntheticJob = "Synthetic profile-specific job";
+  const additional = {
+    ...basePolicy,
+    stableFullRequiredJobs: { releaseChecksIndependent: [syntheticJob] },
+  };
   const inputsFor = (profile: string, validationPurpose = "publish") => ({
     release_profile: profile,
     rerun_group: "all",
@@ -38,7 +41,7 @@ describe("candidate-owned frozen qualification coverage", () => {
 
   it.each(["stable", "full"])("adds only Q-declared publication jobs for %s", (profile) => {
     expect(releaseJobs(basePolicy, profile)).toEqual(["Verify release checks"]);
-    expect(releaseJobs(additional, profile)).toEqual(["Verify release checks", job]);
+    expect(releaseJobs(additional, profile)).toEqual(["Verify release checks", syntheticJob]);
     expect(releaseJobs(additional, profile, "main-qualification")).toEqual(
       releaseJobs(basePolicy, profile),
     );
@@ -53,8 +56,8 @@ describe("candidate-owned frozen qualification coverage", () => {
   });
 
   it.each([
-    { bogus: [job] },
-    { releaseChecksIndependent: [job, job] },
+    { bogus: [syntheticJob] },
+    { releaseChecksIndependent: [syntheticJob, syntheticJob] },
     { releaseChecksIndependent: ["Verify release checks"] },
   ])("rejects malformed or duplicate requirements: %j", (stableFullRequiredJobs) => {
     expect(() => releaseJobs({ ...basePolicy, stableFullRequiredJobs }, "stable")).toThrow();
