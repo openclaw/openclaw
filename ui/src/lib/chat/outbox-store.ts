@@ -592,6 +592,17 @@ export function readRetiredOutboxFailureRuns(
   return [];
 }
 
+export function addInlineOutboxFailureRuns(
+  store: StoredComposerState,
+  scopeKey: string,
+  runIds: Iterable<string>,
+): void {
+  const records = ((store.retiredFailureRuns ??= {})[scopeKey] ??= []);
+  for (const runId of runIds) {
+    records.push({ runId, inline: true });
+  }
+}
+
 export function writeStoredOutboxStore(
   storage: Storage,
   target: ComposerStorageTarget,

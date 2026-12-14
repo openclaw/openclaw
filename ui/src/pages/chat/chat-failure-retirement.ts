@@ -4,6 +4,7 @@ import {
   type RunFailureNotice,
 } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import {
@@ -12,6 +13,7 @@ import {
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { chatFailureEvidence, readChatFailureEvidence } from "./chat-failure-evidence.ts";
 import { readCapabilityDependentInlineTitle } from "./components/chat-failure-text.ts";
 import { chatFailureRunId, type ChatRunError } from "./run-lifecycle.ts";
 
@@ -26,13 +28,8 @@ type FailureRetirementInput = {
   hasFreeTierFailureRecovery?: (notice: RunFailureNotice) => boolean;
 };
 
-type FailureEvidence = { decision: Map<string, boolean>; pending: readonly string[] };
-const paneEvidence = new WeakMap<object, Map<string, FailureEvidence>>();
-
 export function readInlineFailuresBeforeSend(host: ChatComposerScope, sessionKey: string) {
-  return paneEvidence
-    .get(host)
-    ?.get(chatOutboxDeliveryKey(host, resolveUiConversationIdentity(host, sessionKey)))?.pending;
+  return readChatFailureEvidence(host, sessionKey)?.pending;
 }
 
 export function projectChatFailureRetirements(
@@ -60,18 +57,18 @@ export function projectChatFailureRetirements(
   const latest = chatFailureRunId(props.runError, props.selectedSession);
   const failures: string[] = [];
   let retireThrough = 0;
-  let latestFailure: unknown;
+  let latestNotice: RunFailureNotice | undefined;
   for (const entry of props.messages) {
     const message = asNullableRecord(entry);
     const notice = asNullableRecord(message?.openclawRunError);
     const runId = notice?.runId;
     if (typeof runId === "string") {
       failures.push(runId);
-      if (
-        runId === latest &&
-        asNullableRecord(notice?.cause)?.code === "free_tier_client_restricted"
-      ) {
-        latestFailure = message;
+      if (runId === latest && props.connected && !props.runActive) {
+        const candidate = readRunFailureNotice(message, { audience: "desktop" });
+        if (candidate && readCapabilityDependentInlineTitle(candidate)) {
+          latestNotice = candidate;
+        }
       }
     }
     if ((typeof runId === "string" && retired.delete(runId)) || isRealUserInput(message)) {
@@ -83,32 +80,48 @@ export function projectChatFailureRetirements(
   }
   if (state && scope) {
     const session = chatOutboxDeliveryKey(state, scope);
-    let sessions = paneEvidence.get(state);
+    let sessions = chatFailureEvidence.get(state);
     let evidence = sessions?.get(session);
-    const notice =
-      latestFailure && props.connected && !props.runActive
-        ? readRunFailureNotice(latestFailure, { audience: "desktop" })
-        : undefined;
-    if (
-      notice &&
-      props.hasFreeTierFailureRecovery &&
-      !retired.has(notice.runId) &&
-      readCapabilityDependentInlineTitle(notice)
-    ) {
+    const notice = latestNotice;
+    if (notice && props.hasFreeTierFailureRecovery && !retired.has(notice.runId)) {
       const rich = props.hasFreeTierFailureRecovery(notice);
       if (!sessions) {
         sessions = new Map();
-        paneEvidence.set(state, sessions);
+        chatFailureEvidence.set(state, sessions);
       }
       if (!evidence) {
-        evidence = { decision: new Map(), pending: [] };
+        const decision = new Map<string, boolean>();
+        evidence = {
+          decision,
+          pending: [],
+          async settle(entries, event) {
+            if (
+              !this.pending.length ||
+              (event.type === "messagePersisted" && !isRealUserInput(event.message))
+            ) {
+              return;
+            }
+            try {
+              const { settleInlineChatFailures } = await retryControlUiImport(
+                () => import("./chat-failure-history-persistence.runtime.ts"),
+              );
+              if (session === chatOutboxDeliveryKey(state, scope)) {
+                settleInlineChatFailures(state, scope, entries, decision);
+              }
+            } catch {}
+          },
+        };
         sessions.set(session, evidence);
       }
       evidence.decision.set(notice.runId, !rich && evidence.decision.get(notice.runId) !== false);
     }
     if (evidence) {
       for (const runId of retired) {
-        evidence.decision.delete(runId);
+        if (evidence.decision.get(runId)) {
+          inline.add(runId);
+        } else {
+          evidence.decision.delete(runId);
+        }
       }
       evidence.pending = failures.filter(
         (runId, index) => index >= retireThrough && evidence.decision.get(runId),

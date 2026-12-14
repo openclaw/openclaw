@@ -365,6 +365,161 @@ suite.define(() => {
   );
 
   it.each([
+    [1280, "snapshot"],
+    [320, "snapshot"],
+    [1280, "live"],
+    [1280, "rich"],
+    [1280, "unknown"],
+  ] as const)(
+    "preserves only observed inline failures when remote history advances at %s px (%s)",
+    async (width, kind) => {
+      await suite.withPage(
+        { viewport: { width, height: 850 }, locale: "en-US" },
+        async ({ page }) => {
+          const now = Date.now();
+          const runId = "remote-history-failure";
+          const remoteRun = "remote-history-send";
+          const remoteText = "Please summarize the remaining work.";
+          const row = {
+            key: sessionKey,
+            status: "failed",
+            lastRunId: runId,
+            lastRunError: freeTierTitle,
+            ...(kind === "rich"
+              ? { sharingRole: "owner", modelSelectionLocked: true }
+              : { sharingRole: "member", invitedAccess: "send" }),
+            modelProvider: "openai",
+            model: "gpt-4.1",
+          } as const;
+          const history = [
+            message("user", prompt, now, ["input", 1, runId]),
+            message("assistant", partial, now + 1, ["partial", 2, runId]),
+            message("custom", freeTierTitle, now + 2, ["failure", 3, runId], {
+              customType: "run-failed-before-reply",
+              openclawRunError: {
+                runId,
+                summary: freeTierTitle,
+                presentation: { title: freeTierTitle },
+                cause: freeTierCause,
+              },
+            }),
+          ];
+          const input = message("user", remoteText, now + 3, ["remote-input", 4, remoteRun]);
+          const settled = [...history, input];
+          const done = { ...row, status: "done", lastRunId: remoteRun, lastRunError: undefined };
+          const readScopes = ["operator.sessions.read"];
+          const gateway = await installMockGateway(page, {
+            sessionKey,
+            featureMethods: [...defaultControlUiFeatureMethods, "models.authStatus"],
+            operatorScopes: kind === "rich" ? ["operator.read", "operator.write"] : readScopes,
+            sessions: [kind === "unknown" ? done : row],
+            historyMessages: kind === "unknown" ? settled : history,
+          });
+          const thread = page.locator(".chat-thread");
+          const notice = thread.locator('[data-run-failure="remote-history-failure"]');
+          const expected = kind === "snapshot" || kind === "live" ? 1 : 0;
+          const markerCount = () =>
+            page.evaluate(
+              (run) =>
+                Object.keys(sessionStorage)
+                  .filter((key) => key.startsWith("openclaw.control.chatComposer.v4:"))
+                  .reduce(
+                    (count, key) =>
+                      count +
+                      (sessionStorage.getItem(key) ?? "").split(
+                        JSON.stringify({ runId: run, inline: true }),
+                      ).length -
+                      1,
+                    0,
+                  ),
+              runId,
+            );
+          const assertInline = async (where: string) => {
+            await paragraph(page, partial).waitFor();
+            expect
+              .soft(await notice.getByText(freeTierTitle, { exact: true }).count(), where)
+              .toBe(expected);
+            expect(await notice.getByRole("button").count()).toBe(0);
+            if (expected) {
+              await expect.poll(markerCount, { message: where + " stored evidence" }).toBe(1);
+            } else {
+              expect(await markerCount(), where + " stored evidence").toBe(0);
+            }
+          };
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+          if (kind === "rich") {
+            const action = notice.getByRole("button", { name: "Open Models", exact: true });
+            await action.waitFor();
+            await gateway.setOperatorScopes(readScopes);
+            await gateway.closeLatest(1001, "Synthetic access change");
+            await action.waitFor({ state: "detached" });
+            await page.waitForFunction(
+              () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
+            );
+          }
+          if (kind !== "unknown") {
+            await notice.getByRole("status").waitFor();
+            expect(await notice.getByText(freeTierTitle, { exact: true }).count()).toBe(1);
+            expect(await notice.getByRole("button").count()).toBe(0);
+          }
+          expect(await markerCount()).toBe(0);
+          if (kind === "live") {
+            await gateway.emitGatewayEvent("session.message", {
+              sessionKey,
+              runId: remoteRun,
+              message: input,
+              messageId: "remote-input",
+              messageSeq: 4,
+            });
+          } else if (kind !== "unknown") {
+            await gateway.setHistoryMessages(settled);
+            await gateway.setSessionRow(done);
+            await gateway.closeLatest(1001, "Synthetic history catch-up");
+          }
+          await thread.getByText(remoteText, { exact: true }).waitFor();
+          if (kind === "snapshot" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            await page.screenshot({
+              path: suite.artifactDir + "/remote-history-" + width + ".png",
+              animations: "disabled",
+            });
+          }
+          await assertInline("after remote history catch-up");
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          const answer = "The remaining work is ready to review.";
+          const updated = [
+            ...settled,
+            message("assistant", answer, now + 4, ["remote-reply", 5, remoteRun]),
+          ];
+          await gateway.setHistoryMessages(updated);
+          await gateway.setSessionRow(done);
+          await gateway.closeLatest(1001, "Synthetic repeated history catch-up");
+          await paragraph(page, answer).waitFor();
+          await assertInline("after a second history projection");
+          await page.addInitScript(
+            ({ messages, session, scopes }) => {
+              document.addEventListener(
+                "DOMContentLoaded",
+                () => {
+                  const mock = (window as MockGatewayWindow).openclawControlUiE2eGateway;
+                  mock?.setOperatorScopes(scopes);
+                  mock?.setHistoryMessages(messages);
+                  mock?.setSessionRow(session);
+                },
+                { once: true },
+              );
+            },
+            { messages: updated, session: done, scopes: readScopes },
+          );
+          await page.reload();
+          await paragraph(page, answer).waitFor();
+          await assertInline("after browser reload");
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        },
+      );
+    },
+  );
+
+  it.each([
     ["locked", false],
     ["locked", true],
     ["rich", false],

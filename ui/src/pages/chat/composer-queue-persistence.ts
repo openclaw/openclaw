@@ -16,6 +16,7 @@ import {
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";
 import {
+  addInlineOutboxFailureRuns,
   applyStoredChatOutboxScope,
   notifyStoredChatOutboxChanges,
   readStoredOutboxStore as readStore,
@@ -173,10 +174,7 @@ export function admitStoredChatComposerQueueItemResult(
     }
     writeStoredComposerSession(store, storeSessionKey, session, [...queue, serialized]);
     if (captured.inlineFailureRunIds?.length) {
-      const retired = (store.retiredFailureRuns ??= {});
-      (retired[storeSessionKey] ??= []).push(
-        ...captured.inlineFailureRunIds.map((runId) => ({ runId, inline: true as const })),
-      );
+      addInlineOutboxFailureRuns(store, storeSessionKey, captured.inlineFailureRunIds);
     }
     if (captured.awaitingDefaults) {
       store.sessions[storeSessionKey]!.awaitingDefaults = true;

@@ -30,6 +30,7 @@ import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
+import { readChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
@@ -704,6 +705,15 @@ export function reduceChatSessionProjection(
       entries.splice(outputIndex, 0, initial);
       projection = { ...projection, entries, messages: entries.map((entry) => entry.message) };
     }
+  }
+  if (
+    projection.messages !== current.messages &&
+    (preparedEvent.type === "snapshotLoaded" || preparedEvent.type === "messagePersisted")
+  ) {
+    readChatFailureEvidence(owner, scope.sessionKey ?? owner.sessionKey, scope.agentId)?.settle(
+      projection.entries,
+      preparedEvent,
+    );
   }
   publishChatSessionProjection(owner, projection);
   return projection;
