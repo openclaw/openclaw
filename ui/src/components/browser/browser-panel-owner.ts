@@ -612,20 +612,18 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         await closeBrowserTab(client, targetId);
         close.confirmed = true;
         operations.forgetNavigation(client, targetId);
-        if (!operations.isLive(epoch, client)) {
+        const current = () => operations.isLive(epoch, client);
+        if (current()) {
+          panel.setState(
+            "tabs",
+            panel.tabs.filter((tab) => tab.id !== targetId),
+          );
+        }
+        const snapshot = current() ? await snapshots.refreshTabs(client, current) : "rejected";
+        if (!current()) {
           if (operations.isLive(operations.epoch, client)) {
             await panel.refreshAll(recovery);
           }
-          return;
-        }
-        panel.setState(
-          "tabs",
-          panel.tabs.filter((tab) => tab.id !== targetId),
-        );
-        const snapshot = await snapshots.refreshTabs(client, () =>
-          operations.isLive(epoch, client),
-        );
-        if (!operations.isLive(epoch, client)) {
           return;
         }
         if (
