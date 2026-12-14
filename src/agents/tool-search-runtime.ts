@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   attachInternalToolResultContentSource,
   copyInternalToolResultState,
@@ -863,7 +864,7 @@ function describeToolValue(name: string, input: unknown, value: unknown): string
   ].filter(Boolean);
   const shown =
     label && label.length > TOOL_VALUE_LABEL_MAX_CHARS
-      ? `${label.slice(0, TOOL_VALUE_LABEL_MAX_CHARS)}…`
+      ? `${truncateUtf16Safe(label, TOOL_VALUE_LABEL_MAX_CHARS)}…`
       : label;
   return `${name}${shown ? `: ${shown}` : ""}${meta.length > 0 ? ` (${meta.join(", ")})` : ""}`;
 }

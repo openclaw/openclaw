@@ -230,6 +230,21 @@ describe("Code Mode output provenance", () => {
     clearToolSearchCatalog(h.ctx);
   });
 
+  it("shortens long block labels without splitting surrogate pairs", async () => {
+    const shell = pluginToolWithExecute("shell", "Shell", async () =>
+      textResult("ok", { exitCode: 0, aggregated: "ok", diagnostics: "d".repeat(400) }),
+    );
+    shell.parameters = { type: "object", properties: { command: { type: "string" } } };
+    const h = createCatalogCodeModeHarness([shell]);
+    const command = `${"a".repeat(119)}🦞 tail`;
+    const response = await h.execute(
+      `return [await shell({ command: ${JSON.stringify(command)} })];`,
+      "label",
+    );
+    expect(resultText(response)).toBe(`[1] shell: ${"a".repeat(119)}… (exit 0)\nok`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
   it("keeps a substituted tool text opaque to other tools' texts", async () => {
     const own = JSON.stringify({ payload: { ok: true } });
     const h = createCatalogCodeModeHarness([
