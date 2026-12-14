@@ -5,8 +5,8 @@ import {
 import type { GatewayAgentRow } from "../../api/types.ts";
 import { hasCronFormErrors } from "../../lib/cron/form.ts";
 import {
-  getCronErrorLearnMoreUrl,
   getCronFeedback,
+  getCronFeedbackItems,
   isCronMutationBlocked,
 } from "../../lib/cron/index.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
@@ -127,8 +127,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     activityOpen: page.activityOpen(),
     unresolvedJob: page.unresolvedJob(),
     detailTab: page.detailTab(),
-    error: getCronFeedback(cron, "cronError") ?? page.deliveryDirectory.error,
-    errorLearnMoreUrl: getCronErrorLearnMoreUrl(cron),
+    errors: getCronFeedbackItems(cron, "cronError", page.deliveryDirectory.error),
     notice: getCronFeedback(cron, "cronNotice"),
     busy: isCronMutationBlocked(cron, cron.cronEditingJob?.id ?? null),
     toggleSavingJobId:

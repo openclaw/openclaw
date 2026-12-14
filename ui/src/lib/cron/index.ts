@@ -55,24 +55,34 @@ type ReportCronFeedback = (
   learnMoreUrl?: string,
 ) => void;
 
-export function getCronFeedback(state: CronState, field: CronFeedbackField): string | null {
-  const messages: string[] = [];
+export function getCronFeedbackItems(
+  state: CronState,
+  field: CronFeedbackField,
+  fallback: string | null = null,
+) {
+  const items: { id: string | null; message: string; learnMoreUrl?: string }[] = [];
   for (const [id, feedback] of state.cronActionFeedback) {
     if (feedback.field === field) {
-      messages.push(
-        state.cronEditingJob?.id === id
-          ? feedback.message
-          : `${feedback.name}: ${feedback.message}`,
-      );
+      items.push({
+        id,
+        message:
+          state.cronEditingJob?.id === id
+            ? feedback.message
+            : `${feedback.name}: ${feedback.message}`,
+        learnMoreUrl: feedback.learnMoreUrl,
+      });
     }
   }
-  return messages.length ? messages.join("\n") : state[field];
+  const message = state[field] ?? fallback;
+  if (!items.length && message !== null) {
+    items.push({ id: null, message });
+  }
+  return items;
 }
 
-export function getCronErrorLearnMoreUrl(state: CronState): string | undefined {
-  return Array.from(state.cronActionFeedback.values()).find(
-    (feedback) => feedback.field === "cronError" && feedback.learnMoreUrl,
-  )?.learnMoreUrl;
+export function getCronFeedback(state: CronState, field: CronFeedbackField): string | null {
+  const items = getCronFeedbackItems(state, field);
+  return items.length ? items.map((item) => item.message).join("\n") : null;
 }
 
 async function withCronBusy(

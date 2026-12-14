@@ -1,4 +1,4 @@
-import { createMemo, createUniqueId, Errored, Loading, Show } from "solid-js";
+import { createMemo, createUniqueId, Errored, For, Loading, Show } from "solid-js";
 import type { CronJob } from "../../api/types.ts";
 import { iconButtonClass, ROW_GLYPH_STROKE } from "../../components/solid/icon-button.tsx";
 import { Icon, sessionIcon } from "../../components/solid/icon.tsx";
@@ -12,27 +12,29 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { CronJobActionProps, CronProps } from "./view-types.ts";
 
 registerCronEnglish();
-export function ErrorBanner(
-  props: Pick<CronProps, "error" | "errorLearnMoreUrl" | "statusError" | "reads">,
-) {
+export function ErrorBanner(props: Pick<CronProps, "errors" | "statusError" | "reads">) {
   const modelRequest = createMemo(() => props.reads?.modelRequest());
   return (
     <>
       <Show when={props.statusError}>
         {(message) => <InlineAlert tone="danger">{message()}</InlineAlert>}
       </Show>
-      {props.error ? (
-        <InlineAlert tone="danger">
-          {props.error}
-          <Show when={props.errorLearnMoreUrl}>
-            {(url) => (
-              <>
-                {" "}
-                <LearnMoreLink url={url()} />
-              </>
-            )}
-          </Show>
-        </InlineAlert>
+      {props.errors.length ? (
+        <For each={props.errors} keyed={(error) => error.id}>
+          {(error) => (
+            <InlineAlert tone="danger">
+              {error().message}
+              <Show when={error().learnMoreUrl}>
+                {(url) => (
+                  <>
+                    {" "}
+                    <LearnMoreLink url={url()} />
+                  </>
+                )}
+              </Show>
+            </InlineAlert>
+          )}
+        </For>
       ) : props.reads ? (
         <Loading on={modelRequest()}>
           <Errored

@@ -86,8 +86,7 @@ export function DetailView(
         />
         <AdminRequired {...props} />
         <ErrorBanner
-          error={props.error}
-          errorLearnMoreUrl={props.errorLearnMoreUrl}
+          errors={props.errors}
           statusError={props.statusError}
           reads={editing() ? props.reads : undefined}
         />
