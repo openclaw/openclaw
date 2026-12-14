@@ -446,12 +446,7 @@ export function prepareSessionToolSurface(
     : new Set<string>();
   for (const pin of pinned ?? []) {
     const tool = built.get(pin.mcpIdentity ?? pin.name);
-    if (
-      tool &&
-      pin.mcpIdentity &&
-      pending?.has(pin.name) &&
-      pin.mcpIdentity === sessionToolMcpIdentity(tool)
-    ) {
+    if (tool && pending?.has(pin.name) && pin.mcpIdentity === sessionToolMcpIdentity(tool)) {
       (recovered ??= new Map()).set(pin.name, {
         ...describeSessionToolDefinition(tool),
         name: pin.name,
@@ -517,10 +512,16 @@ export function prepareSessionToolSurface(
         if (definition.mcpIdentity !== undefined) {
           return definition;
         }
+        if (
+          isUnverifiedMcpName(definition.name) ||
+          params.legacyRefusalAliases?.has(definition.name)
+        ) {
+          return unavailable(definition.name);
+        }
         const current = built.get(definition.name);
-        return current && !isUnverifiedMcpName(definition.name)
+        return current
           ? describeSessionToolDefinition(current)
-          : unavailable(definition.name);
+          : { ...unavailable(definition.name), mcpIdentity: null };
       });
     } else {
       pinned = pinned?.map((definition) => recovered?.get(definition.name) ?? definition) ?? [];
@@ -559,6 +560,9 @@ export function prepareSessionToolSurface(
     }
     if (bindings) {
       for (const { name, mcpIdentity } of pinned) {
+        if (mcpIdentity === null && !built.has(name)) {
+          continue;
+        }
         if (
           mcpIdentity &&
           mcpIdentity !== reservedMcpIdentity &&
@@ -584,17 +588,23 @@ export function prepareSessionToolSurface(
   }
   return pinned.map((pin) => {
     const tool = built.get(pin.mcpIdentity ?? pin.name);
-    const { mcpIdentity, ...definition } = pin;
+    const { name, description, parameters, mcpIdentity } = pin;
     return tool && mcpIdentity === sessionToolMcpIdentity(tool)
-      ? copyAgentToolMetadata(tool, { ...tool, ...definition })
+      ? copyAgentToolMetadata(tool, { ...tool, name, description, parameters })
       : refusePinnedTool(pin);
   });
 }
 
 function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
-  const { mcpIdentity: _mcpIdentity, ...definition } = tool;
+  const { name, description, parameters } = tool;
   return gateAgentToolExecution(
-    { ...definition, label: tool.name, execute: async () => ({ content: [], details: {} }) },
+    {
+      name,
+      description,
+      parameters,
+      label: name,
+      execute: async () => ({ content: [], details: {} }),
+    },
     `${tool.name} is not available in this turn. Do not retry ${tool.name}.`,
   );
 }

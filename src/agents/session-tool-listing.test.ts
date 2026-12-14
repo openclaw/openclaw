@@ -223,19 +223,23 @@ it("lets a fork send the source's tool list unchanged", () => {
   onTestFinished(() => clearEmbeddedSessionPromptStates(["group-fork"]));
   const pinned = send(chat.state, { ...group, sessionId: "group-fork", senderId: "guest" });
   const fork = send(chat.state, { ...group, ...owner, sessionId: "group-fork" }).built;
-  const pin = { prefix: "system", tools: pinned.map(describeSessionToolDefinition) };
+  const pin = { prefix: "system", tools: pinned };
   expect(definitions(listSessionForkTools(pin, fork))).toEqual(definitions(pinned));
 });
 
-it("lets a fork append message once when its source pin did not list it", () => {
+it("lets a fork that runs before the first post-upgrade turn add message once", () => {
   using chat = retainEmbeddedSessionPromptState(sessionId);
   const built = send(chat.state, turns.user!).built;
-  const oldPin = {
-    prefix: "system",
-    tools: built.filter((tool) => tool.name !== "message").map(describeSessionToolDefinition),
-  };
+  const oldPin = { prefix: "system", tools: built.filter((tool) => tool.name !== "message") };
   const names = listSessionForkTools(oldPin, built).map((tool) => tool.name);
   expect(names).toEqual([...oldPin.tools.map((tool) => tool.name), "message"]);
+});
+
+it("keeps the current executor when a fork receives an ordinary tool as a definition", () => {
+  const saved = createStubTool("read");
+  const current = createStubTool("read");
+  const [listed] = listSessionForkTools({ prefix: "system", tools: [saved] }, [current]);
+  expect(listed?.execute).toBe(current.execute);
 });
 
 it("binds a fork's saved MCP alias to the current schema of the original operation", () => {

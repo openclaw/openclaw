@@ -793,29 +793,32 @@ describe("session tool surface", () => {
     });
   });
 
-  it("restores an absent ordinary tool when a fresh policy permits it", async () => {
-    const entries: SessionEntry[] = [];
-    checkpointWriter(entries)("openclaw.system-prompt", {
-      prefix: "Base.",
-      routeKey,
-      historyId: null,
-      toolPolicy: "policy-a",
-      tools: definitions([tool("gateway", "Legacy description")]),
-    });
-    expect((await surface([], entries)[0]!.execute("absent", {})).details).toMatchObject({
-      gated: true,
-    });
-    await persist(entries);
-    fixture.reload();
-    const tools = [tool("gateway")];
-    const input = { state: fixture.state, routeKey, entries, tools, toolPolicy: "policy-b" };
-    const [restored] = prepareSessionToolSurface({
-      ...input,
-      legacyRefusalAliases: readSessionToolReservations(input, tools),
-    });
-    expect(restored!.execute).toBe(tools[0]!.execute);
-    expect(restored!.description).toBe(tools[0]!.description);
-  });
+  it.each(["policy-a", "policy-b"])(
+    "restores an absent ordinary tool under %s",
+    async (toolPolicy) => {
+      const entries: SessionEntry[] = [];
+      checkpointWriter(entries)("openclaw.system-prompt", {
+        prefix: "Base.",
+        routeKey,
+        historyId: null,
+        toolPolicy: "policy-a",
+        tools: definitions([tool("gateway", "Legacy description")]),
+      });
+      expect((await surface([], entries)[0]!.execute("absent", {})).details).toMatchObject({
+        gated: true,
+      });
+      await persist(entries);
+      fixture.reload();
+      const tools = [tool("gateway")];
+      const input = { state: fixture.state, routeKey, entries, tools, toolPolicy };
+      const [restored] = prepareSessionToolSurface({
+        ...input,
+        legacyRefusalAliases: readSessionToolReservations(input, tools),
+      });
+      expect(restored!.execute).toBe(tools[0]!.execute);
+      expect(restored!.description).toBe(tools[0]!.description);
+    },
+  );
 
   it("keeps every pinned definition on a turn that builds fewer tools and refuses the missing ones", async () => {
     const entries: SessionEntry[] = [];

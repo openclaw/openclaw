@@ -199,31 +199,34 @@ export function listSessionForkTools(
   const unresolved = pin.unresolvedToolNames && new Set(pin.unresolvedToolNames);
   const pinned = new Set(pin.tools.flatMap(({ name, mcpIdentity }) => [name, mcpIdentity ?? name]));
   return [
-    ...pin.tools.map(({ mcpIdentity, ...definition }) => {
-      const tool = built.get(mcpIdentity ?? definition.name);
+    ...pin.tools.map(({ name, description, parameters, mcpIdentity }) => {
+      const tool = built.get(mcpIdentity ?? name);
       if (
         !tool ||
-        isUnverifiedMcpName(definition.name, mcpIdentity) ||
+        isUnverifiedMcpName(name, mcpIdentity) ||
         (mcpIdentity ?? null) !== sessionToolMcpIdentity(tool)
       ) {
         return gateAgentToolExecution(
           {
-            ...definition,
-            label: definition.name,
+            name,
+            description,
+            parameters,
+            label: name,
             execute: async () => ({ content: [], details: {} }),
           },
-          `${definition.name} is not available in this background run. Do not retry ${definition.name}.`,
+          `${name} is not available in this background run. Do not retry ${name}.`,
         );
       }
-      return !unresolved?.has(definition.name) &&
-        sameToolParameters(definition.parameters, tool.parameters)
+      return !unresolved?.has(name) && sameToolParameters(parameters, tool.parameters)
         ? copyAgentToolMetadata(tool, {
             ...tool,
-            ...definition,
+            name,
+            description,
+            parameters,
           })
-        : tool.name === definition.name
+        : tool.name === name
           ? tool
-          : copyAgentToolMetadata(tool, { ...tool, name: definition.name });
+          : copyAgentToolMetadata(tool, { ...tool, name });
     }),
     ...tools.filter((tool) => {
       if (pinned.has(tool.name)) {
