@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -281,6 +282,7 @@ const recoveryCases = [
   "Close",
   "Claim",
   "Claim during Retry",
+  "Close during lookup",
   "Unsupported",
   "Role unavailable",
   "Saved invite missing",
@@ -300,12 +302,16 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
     }
     authority.push(params);
     if (params.action === "register_invite") {
-      if (action === "Role unavailable") {
+      if (action === "Role unavailable" || action === "Close during lookup") {
         throw Object.assign(new Error("Interrupted"), { gatewayCode: "UNAVAILABLE" });
       }
       throw Object.assign(new Error("Publication pending"), {
         details: { code: "invite_publication_pending" },
       });
+    }
+    if (action === "Close during lookup") {
+      button("Close")!.click();
+      return { status: "missing" };
     }
     if (missing) {
       return { status: "missing" };
@@ -346,6 +352,16 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
   const copy = () => document.querySelector<HTMLButtonElement>('button[aria-label="Copy link"]');
+  if (action === "Close during lookup") {
+    button("Retry")!.click();
+    await expect(done).resolves.toBeUndefined();
+    await nextTurn();
+    expect(authority.map((entry) => entry.action)).toEqual([
+      "register_invite",
+      "retry_invite_publication",
+    ]);
+    return;
+  }
   if (action === "Role unavailable") {
     link.roles = [{ ...guest, sessions: "none" }];
   }

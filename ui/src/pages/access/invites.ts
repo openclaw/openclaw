@@ -144,6 +144,7 @@ export async function retryInvitePublication(
   link: Link,
   gatewayUrl: string,
   invite: CreatedInvite,
+  canReplay?: () => boolean,
 ): Promise<CreatedInvite> {
   if (!matchesInviteTarget(invite, link, gatewayUrl)) {
     throw Object.assign(new Error("The invitation target changed."), { code: "target_mismatch" });
@@ -155,6 +156,9 @@ export async function retryInvitePublication(
   );
   if (result.status === "missing") {
     if (invite.publication === "unconfirmed" && invite.registration.request) {
+      if (canReplay && !canReplay()) {
+        return invite;
+      }
       requireDefinedRole(
         link,
         invite.registration.request.cap.body.role,
