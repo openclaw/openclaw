@@ -3,6 +3,7 @@ import "../test-support/browser-security.mock.js";
 import * as cdpHelpers from "./cdp.helpers.js";
 import {
   captureScreenshot,
+  countAriaSnapshotNodes,
   createTargetViaCdp,
   snapshotAria,
   snapshotRoleViaCdp,
@@ -116,6 +117,16 @@ it("formats bounded AX trees from the wire, dropping missing children and coerci
       depth: 1,
     },
   ]);
+});
+
+it("counts snapshot nodes without inspecting live controls", async () => {
+  const server = await startMockWsServer({
+    "Accessibility.getFullAXTree": axTreeResult([
+      ax("field", "textbox", "Password", { backendDOMNodeId: 42, value: { value: "••••" } }),
+    ]),
+  });
+  expect(await countAriaSnapshotNodes({ wsUrl: server.wsUrl })).toBe(1);
+  expect(server.messages.map(({ method }) => method)).not.toContain("DOM.describeNode");
 });
 
 it("returns an empty snapshot when the server omits nodes", async () => {

@@ -337,7 +337,9 @@ export async function redactAiSnapshotFieldValues(
   sensitive = new SensitiveSnapshotValues(),
 ): Promise<string> {
   const lines = aiSnapshot.split("\n");
+  const localNames = new Map<number, SensitiveSnapshotValues>();
   const fields: Array<{
+    lineIndex: number;
     ref: string | null;
     fieldRole: boolean;
     values: Array<{ index: number; head: string }>;
@@ -371,6 +373,7 @@ export async function redactAiSnapshotFieldValues(
     // The document scan already observed empty fields and merged names.
     if (values.length) {
       fields.push({
+        lineIndex: index,
         ref: parseAiSnapshotRef(parsed.ref),
         fieldRole,
         values,
@@ -378,23 +381,24 @@ export async function redactAiSnapshotFieldValues(
     }
   }
   await Promise.all(
-    fields.map(async ({ ref, fieldRole, values }) => {
+    fields.map(async ({ lineIndex, ref, fieldRole, values }) => {
       const field = ref ? await describeRef(ref) : null;
       if (field ? !isSensitiveFieldDescriptor(field) : !fieldRole) {
         return;
       }
+      // An unclassified scalar is evidence only for its own control's name.
+      const matches = field ? sensitive : new SensitiveSnapshotValues();
+      if (!field) {
+        localNames.set(lineIndex, matches);
+      }
       for (const { index, head } of values) {
         const value = lines[index]!.slice(head.length);
-        // Mask an unclassified scalar in place without treating ordinary
-        // text as a credential everywhere else in the capture.
-        if (field) {
-          sensitive.add(decodeSnapshotScalar(value));
-        }
+        matches.add(decodeSnapshotScalar(value));
         lines[index] = `${head}${REDACTED_FIELD_VALUE}`;
       }
     }),
   );
-  if (!sensitive.needsRedaction) {
+  if (!sensitive.needsRedaction && !localNames.size) {
     return lines.join("\n");
   }
   for (const [index, line] of lines.entries()) {
@@ -423,7 +427,11 @@ export async function redactAiSnapshotFieldValues(
       continue;
     }
     const name = decodeSnapshotName(parsed.nameToken);
-    if (name && sensitive.redact(name) !== name) {
+    if (
+      name &&
+      (sensitive.redact(name) !== name ||
+        localNames.get(index)?.redact(name) === REDACTED_FIELD_VALUE)
+    ) {
       const token = line.startsWith("'", parsed.prefix.length)
         ? parsed.nameToken.replaceAll("'", "''")
         : parsed.nameToken;

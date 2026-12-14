@@ -154,6 +154,9 @@ describe("pw-role-snapshot", () => {
       "- 'textbox \"Code: one time\" [ref=f1e3]': 123456",
       '- textbox "Empty" [ref=e4]',
       '- textbox "No ref": leaked',
+      '- textbox "Code 654321": 654321',
+      '- textbox "Contact": Email',
+      '- button "Email us"',
       '- button "Sign in [ref=e2]: x" [ref=e5]',
       '- paragraph: textbox "Password" [ref=e2]: page text',
     ].join("\n");
@@ -171,6 +174,9 @@ describe("pw-role-snapshot", () => {
       "- 'textbox \"Code: one time\" [ref=f1e3]': [redacted]",
       '- textbox "Empty" [ref=e4]',
       '- textbox "No ref": [redacted]',
+      '- textbox "[redacted]": [redacted]',
+      '- textbox "Contact": [redacted]',
+      '- button "Email us"',
       '- button "Sign in [ref=e2]: x" [ref=e5]',
       '- paragraph: textbox "Password" [ref=e2]: page text',
     ]);

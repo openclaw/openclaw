@@ -18,6 +18,7 @@ import {
   hoverChromeMcpElement,
   navigateChromeMcpPage,
   takeChromeMcpScreenshot,
+  probeChromeMcpSnapshot,
   takeChromeMcpSnapshot,
   uploadChromeMcpFile,
   withChromeMcpDocument,
@@ -1422,6 +1423,18 @@ function buttonDocument(suffix = "", name?: string): ChromeMcpSnapshotNode {
 
 describe("Chrome MCP snapshot identity and lifetime", () => {
   installChromeMcpSessionTestHooks();
+
+  it("probes snapshot availability without inspecting controls", async () => {
+    const inspect = vi.fn();
+    const capture = vi.fn(() => snapshotResult(buttonDocument()));
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: capture,
+      evaluate_script: inspect,
+    });
+    await probeChromeMcpSnapshot(targets[0]!);
+    expect(capture).toHaveBeenCalledOnce();
+    expect(inspect).not.toHaveBeenCalled();
+  });
 
   it("admits the committed document after queueing and after asynchronous policy checks", async () => {
     const publicUrl = "https://page-1.example";

@@ -12,7 +12,7 @@ const graphics = vi.hoisted(() => ({ endpoint: vi.fn(), read: vi.fn() }));
 
 vi.mock("../chrome-mcp.js", () => ({
   getChromeMcpPid: vi.fn(() => 4321),
-  takeChromeMcpSnapshot: vi.fn(async () => ({})),
+  probeChromeMcpSnapshot: vi.fn(async () => undefined),
 }));
 
 vi.mock("../chrome.js", async (importOriginal) => ({

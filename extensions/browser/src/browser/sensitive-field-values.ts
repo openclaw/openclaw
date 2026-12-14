@@ -177,6 +177,12 @@ export class SensitiveSnapshotValues {
     return truncateUtf16Safe(this.redact(text), limit);
   }
 
+  // MCP duplicates option labels in value. Both transports also expose
+  // the selected label as the parent control's value.
+  redactSelection(role: string | undefined, value: string): string {
+    return /^(?:option|combobox|listbox)$/i.test(role ?? "") ? this.redact(value) : value;
+  }
+
   redact(text: string): string {
     if (!text || !this.needsRedaction) {
       return text;
@@ -438,6 +444,9 @@ export async function redactSensitiveAXNodeValues(
     return;
   }
   for (const node of nodes) {
+    if (typeof node.value?.value === "string") {
+      node.value.value = sensitive.redactSelection(axValue(node.role), node.value.value);
+    }
     for (const property of [node.name, node.description]) {
       if (typeof property?.value === "string") {
         property.value = sensitive.redact(property.value);

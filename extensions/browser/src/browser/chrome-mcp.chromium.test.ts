@@ -217,6 +217,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         await page.setContent(`<!doctype html>
         <a href="https://example.test/" aria-label="${"a".repeat(112)}SECRET-PIN"></a>
         <input aria-label="PIN" type="password" value="SECRET-PIN">
+        <select aria-label="Action">
+          <option>Normal</option>
+          <option selected>Copy SECRET-PIN</option>
+        </select>
         <button aria-label="Copy SECRET-PIN" aria-description="Info SECRET-PIN"></button>
         <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
         <input aria-label="Email" autocomplete="username" value="visible@example.test">
@@ -263,6 +267,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         const nodes = flattenChromeMcpSnapshotToAriaResult(root).nodes;
         const value = (name: string) => nodes.find((node) => node.name === name)?.value;
 
+        expect(value("Action")).toBe(REDACTED_FIELD_VALUE);
+        expect(value("Normal")).toBe("Normal");
+        expect(JSON.stringify(nodes)).not.toContain("SECRET-");
         expect(value("Email")).toBe("visible@example.test");
         expect(value("Password")).toBe(REDACTED_FIELD_VALUE);
         expect(value("Code")).toBe(REDACTED_FIELD_VALUE);

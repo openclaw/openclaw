@@ -371,6 +371,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <a href="https://example.test/" aria-label="${"a".repeat(112)}SECRET-PIN"></a>
           <p id="hint">Code SECRET-OTP-123</p>
           <input aria-label="PIN" type="password" value="SECRET-PIN">
+          <select aria-label="Action"><option>Normal</option><option selected>Copy SECRET-PIN</option></select>
           <button aria-label="Copy SECRET-PIN" aria-description="Info SECRET-PIN"></button>
           <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
           <input autocomplete="one-time-code" aria-label="765&#8203;4&shy;32" value="765&#8203;4&shy;32">

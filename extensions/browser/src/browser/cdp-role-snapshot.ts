@@ -426,6 +426,7 @@ export async function snapshotRoleViaCdpSession(
   for (const tree of built.trees) {
     const counts = new Map<string, number>();
     for (const node of tree) {
+      node.value = sensitive.redactSelection(node.role, node.value);
       node.name =
         node.cursorInfo && !node.raw.name?.value
           ? sensitive.redactLabel(node.name, 100)

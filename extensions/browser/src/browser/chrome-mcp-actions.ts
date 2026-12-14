@@ -129,6 +129,9 @@ async function redactChromeMcpSensitiveFieldValues(
     if (node.name) {
       node.name = sensitive.redact(node.name);
     }
+    if (typeof node.value === "string") {
+      node.value = sensitive.redactSelection(node.role, node.value);
+    }
     if (node.description) {
       node.description = sensitive.redact(node.description);
     }
@@ -234,12 +237,24 @@ export async function takeChromeMcpSnapshotOnTarget(
   target: ChromeMcpPinnedTarget,
   sensitive = new SensitiveSnapshotValues(),
 ): Promise<ChromeMcpSnapshotNode> {
-  const routing = getChromeMcpRoutingState(target.session);
-  routing.snapshotsByTarget.delete(params.targetId);
-  const result = await target.callTool("take_snapshot", { pageId: target.pageId });
-  const { root, documentUid } = registerChromeMcpSnapshot(target.session, params.targetId, result);
-  target.capturedDocument = { uid: documentUid };
+  const root = await captureChromeMcpTree(params.targetId, target);
   await redactChromeMcpSensitiveFieldValues(target, params, root, sensitive);
+  return root;
+}
+
+export async function probeChromeMcpSnapshot(params: ChromeMcpTargetOperation): Promise<void> {
+  await withChromeMcpTarget(params, async (target) => {
+    // Doctor discards the tree without inspecting live controls.
+    await captureChromeMcpTree(params.targetId, target);
+  });
+}
+
+async function captureChromeMcpTree(targetId: string, target: ChromeMcpPinnedTarget) {
+  const routing = getChromeMcpRoutingState(target.session);
+  routing.snapshotsByTarget.delete(targetId);
+  const result = await target.callTool("take_snapshot", { pageId: target.pageId });
+  const { root, documentUid } = registerChromeMcpSnapshot(target.session, targetId, result);
+  target.capturedDocument = { uid: documentUid };
   return root;
 }
 
