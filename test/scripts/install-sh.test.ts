@@ -3356,7 +3356,7 @@ JS
       chmod +x "$HOME/.local/bin/openclaw"
       node() { echo "Node unavailable before selection" >&2; return 127; }
       ensure_node() { unset -f node; }; run_pnpm() { :; }
-      ensure_pnpm() { mkdir "$repo/dist"; touch "$repo/dist/entry.js"; }
+      ensure_pnpm() { mkdir -p "$repo/dist"; touch "$repo/dist/entry.js"; }
       OS=macos
       (
         checkout_git_openclaw_ref() { echo "Unexpected checkout $2"; exit 92; }
@@ -3372,10 +3372,14 @@ JS
       install_openclaw_from_git "$repo"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
       echo /dist >> "$repo/.git/info/exclude"
+      printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ "$loaded" = yes ] && exit 0\\necho "Could not find service" >&2\\nexit 113\\n' "$UID" > "$HOME/.local/bin/launchctl"
+      chmod +x "$HOME/.local/bin/launchctl"
+      export PATH="$HOME/.local/bin:$PATH"
+      unset OPENCLAW_LAUNCHD_LABEL OPENCLAW_PROFILE
       (
         bounded_probe_output() { return 124; }
         checkout_git_openclaw_ref() { echo "Unexpected checkout after status timeout"; exit 92; }
-        gateway_before_install="" install_openclaw_from_git "$repo"
+        loaded=yes gateway_before_install="" install_openclaw_from_git "$repo"
       ) && exit 1
       (
         printf '#!/usr/bin/env bash\\nset -euo pipefail\\nexec %q %q "$@"\\n' "$HOME/removed node" "$repo/dist/entry.js" > "$HOME/.local/bin/openclaw"
@@ -3383,6 +3387,11 @@ JS
         ensure_node() { :; }; ensure_pnpm() { :; }
         gateway_before_install="" install_openclaw_from_git "$repo"
         "$HOME/.local/bin/openclaw" --version
+      )
+      (
+        rm "$repo/dist/entry.js"
+        gateway_before_install="" install_openclaw_from_git "$repo"
+        test -f "$repo/dist/entry.js"
       )
       serving=old verify_gateway_release "$launcher" "{\\"commit\\":\\"$OPENCLAW_VERSION\\"}" && exit 1
       plan() { macos_gateway_runtime_from_status node "$(cd "$1" && pwd -P)" git < "$gateway_status_before"; }

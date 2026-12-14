@@ -3133,9 +3133,8 @@ install_openclaw_from_git() {
             wrapper_node="$(type -P node)" || return 1
         fi
         capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "$wrapper_entry"
-        if [[ ! -s "$gateway_status_before" ]] ||
-           ! gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")"; then
-            ui_error "Could not check the Gateway. Run openclaw gateway status --deep before reinstalling."
+        if ! gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")"; then
+            ui_error "Could not check the Gateway. Check the saved service and try again."
             return 1
         fi
         if [[ "${gateway_before_install:-}" == blocked-release ]]; then
@@ -4028,8 +4027,22 @@ macos_gateway_runtime_from_status() {
     "$1" -e '
 function runtime() {
   const fs = require("node:fs");
-  const { service, config } = JSON.parse(fs.readFileSync(0, "utf8"));
   const [installRoot, method] = process.argv.slice(1);
+  const status = fs.readFileSync(0, "utf8");
+  if (method === "git" && !status) {
+    const profile = process.env.OPENCLAW_PROFILE?.trim();
+    const label = process.env.OPENCLAW_LAUNCHD_LABEL?.trim() ||
+      "ai.openclaw." + (profile && profile.toLowerCase() !== "default" ? profile : "gateway");
+    if (!/^[a-z0-9._-]+$/i.test(label)) process.exit(1);
+    for (const [domain, dir] of [["gui/" + process.getuid(), process.env.HOME + "/Library/LaunchAgents"], ["system", "/Library/LaunchDaemons"]]) {
+      if (fs.lstatSync(dir + "/" + label + ".plist", {throwIfNoEntry:false})) process.exit(1);
+      const probe = require("node:child_process").spawnSync("launchctl", ["print", domain + "/" + label],
+        {encoding:"utf8", timeout:Number(process.argv[3]) * 1000, stdio:["ignore", "ignore", "pipe"]});
+      if (probe.error || probe.status !== 113 || !/could not find service/i.test(probe.stderr)) process.exit(1);
+    }
+    return "absent";
+  }
+  const { service, config } = JSON.parse(status);
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
   if (service?.targetRole === "diagnostic-only") return "unknown";
@@ -4059,7 +4072,7 @@ try { console.log(runtime()); } catch {
   if (process.argv[3] === "git") process.exit(1);
   console.log("unknown");
 }
-' "${2:-}" "${3:-}"
+' "${2:-}" "${3:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"
 }
 
 supports_macos_bun_gateway_refresh() {
@@ -4453,7 +4466,8 @@ main() {
 
     if [[ "$gateway_before_install" == running-release ]]; then
         ui_success "The Gateway is running the requested Git revision"
-        return 0
+        finish_install true true "$final_git_dir" false
+        return $?
     fi
     if [[ -n "$gateway_install_root" && -s "$gateway_status_before" ]]; then
         if [[ -z "$gateway_before_install" ]]; then
@@ -4563,6 +4577,11 @@ main() {
     fi
 
 
+    finish_install "$is_upgrade" "$config_present" "$final_git_dir" "$should_open_dashboard"
+}
+
+finish_install() {
+    local is_upgrade="$1" config_present="$2" final_git_dir="$3" should_open_dashboard="$4"
     local shell_bin="" shell_bin_label=""
     if [[ "$INSTALL_METHOD" == "npm" ]]; then
         shell_bin="$(npm_global_bin_dir || true)"

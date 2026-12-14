@@ -50,6 +50,8 @@ installation and use `openclaw update` there.
 
 For a running Git release, the installer stops before checkout if it cannot
 resolve the requested npm tag. You can retry with a full Git commit SHA.
+If the old command cannot report status, the installer checks launchd and
+saved service files. It can rebuild a missing CLI when no Gateway is installed.
 
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
