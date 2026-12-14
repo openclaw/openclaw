@@ -1784,7 +1784,7 @@ struct ChatStreamingAssistantTextBody: View {
                     let count = self.entries[index].parser.reusedPrefixCount
                     return (blocks, Array(self.entries[index].renderedPrefix.prefix(count)))
                 })
-            self.entries[index].renderedPrefix = Array(snapshot.blocks.prefix(
+            self.entries[index].renderedPrefix = snapshot.placedImages ? [] : Array(snapshot.blocks.prefix(
                 snapshot.lastProseIndex ?? snapshot.blocks.count))
             return snapshot
         }
