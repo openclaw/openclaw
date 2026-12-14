@@ -106,6 +106,37 @@ describe("collectPluginConfigAssignments bundled plugin manifests", () => {
     });
   });
 
+  it("materializes Firecrawl tool credentials from the plugin secret contract", async () => {
+    const sourceConfig = pluginConfig("firecrawl", {
+      webSearch: { apiKey: envRef("FIRECRAWL_SEARCH_KEY") },
+      webFetch: { apiKey: envRef("FIRECRAWL_FETCH_KEY") },
+    });
+    const runtimeConfig = structuredClone(sourceConfig);
+    const context = collect(
+      runtimeConfig,
+      "firecrawl",
+      {
+        ...isolatedEnv,
+        FIRECRAWL_SEARCH_KEY: "resolved-search-key",
+        FIRECRAWL_FETCH_KEY: "resolved-fetch-key",
+      },
+      sourceConfig,
+    );
+    expectCollected(context, [
+      "plugins.entries.firecrawl.config.webFetch.apiKey",
+      "plugins.entries.firecrawl.config.webSearch.apiKey",
+    ]);
+    expect(context.assignments.map((assignment) => assignment.ownerKind)).toEqual([
+      "capability",
+      "capability",
+    ]);
+    await resolveAssignments(context, sourceConfig);
+    expect(runtimeConfig.plugins?.entries?.firecrawl?.config).toMatchObject({
+      webSearch: { apiKey: "resolved-search-key" },
+      webFetch: { apiKey: "resolved-fetch-key" },
+    });
+  });
+
   it("collects voice-call SecretRef assignments from bundled manifest contracts", () => {
     const numberRouteRefs = [
       envRef("VOICE_CALL_ROUTE_ENV_KEY"),

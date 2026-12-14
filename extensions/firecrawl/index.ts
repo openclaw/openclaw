@@ -3,7 +3,11 @@ import {
   optionalPositiveIntegerSchema,
   optionalStringEnum,
 } from "openclaw/plugin-sdk/channel-actions";
-import { definePluginEntry, type AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  definePluginEntry,
+  type AnyAgentTool,
+  type OpenClawPluginToolContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import {
   jsonResult,
   readNonNegativeIntegerParam,
@@ -117,88 +121,102 @@ export default definePluginEntry({
   name: "Firecrawl Plugin",
   description: "Bundled Firecrawl search and scrape plugin",
   register(api) {
+    // Read the runtime snapshot so SecretRef keys resolved by the Gateway reach the tools.
+    const resolveToolConfig = (ctx?: OpenClawPluginToolContext) =>
+      ctx?.getRuntimeConfig?.() ?? ctx?.runtimeConfig ?? ctx?.config ?? api.config;
+
     api.registerWebFetchProvider(createFirecrawlWebFetchProvider());
     api.registerWebSearchProvider(createFirecrawlWebSearchProvider());
     api.registerWebSearchProvider(createFirecrawlFreeWebSearchProvider());
-    api.registerTool({
-      name: "firecrawl_search",
-      label: "Firecrawl Search",
-      resultContentSource: "network" as const,
-      description:
-        "Search the web using Firecrawl v2/search. Supports includeDomains/excludeDomains filtering and tbs time filters (day/week/month/year). Can optionally include scraped content from result pages.",
-      parameters: FirecrawlSearchToolSchema,
-      execute: async (
-        _toolCallId: string,
-        rawParams: Record<string, unknown>,
-        signal?: AbortSignal,
-      ) => {
-        signal?.throwIfAborted();
-        return jsonResult(
-          await runFirecrawlSearch({
-            query: readStringParam(rawParams, "query", { required: true }),
-            count: readPositiveIntegerParam(rawParams, "count", {
-              max: 100,
-              message: "count must be an integer from 1 to 100",
-            }),
-            timeoutSeconds: readPositiveIntegerParam(rawParams, "timeoutSeconds"),
-            sources: readStringArrayParam(rawParams, "sources"),
-            categories: readStringArrayParam(rawParams, "categories"),
-            includeDomains: readStringArrayParam(rawParams, "includeDomains"),
-            excludeDomains: readStringArrayParam(rawParams, "excludeDomains"),
-            tbs: readStringParam(rawParams, "tbs"),
-            location: readStringParam(rawParams, "location"),
-            country: readStringParam(rawParams, "country"),
-            scrapeResults: rawParams.scrapeResults === true,
-            cfg: api.config,
-            ...(signal ? { signal } : {}),
-          }),
-        );
-      },
-    } as AnyAgentTool);
-    api.registerTool({
-      name: "firecrawl_scrape",
-      label: "Firecrawl Scrape",
-      resultContentSource: "network" as const,
-      description:
-        "Scrape a page using Firecrawl v2/scrape. Useful for JS-heavy or bot-protected pages where a plain URL fetch is weak.",
-      parameters: FirecrawlScrapeToolSchema,
-      execute: async (
-        _toolCallId: string,
-        rawParams: Record<string, unknown>,
-        signal?: AbortSignal,
-      ) => {
-        signal?.throwIfAborted();
-        const url = readStringParam(rawParams, "url", { required: true });
-        const extractMode =
-          readStringParam(rawParams, "extractMode") === "text" ? "text" : "markdown";
-        const maxChars = readPositiveIntegerParam(rawParams, "maxChars");
-        const maxAgeMs = readNonNegativeIntegerParam(rawParams, "maxAgeMs");
-        const timeoutSeconds = readPositiveIntegerParam(rawParams, "timeoutSeconds");
-        const proxyRaw = readStringParam(rawParams, "proxy");
-        const proxy =
-          proxyRaw === "basic" || proxyRaw === "stealth" || proxyRaw === "auto"
-            ? proxyRaw
-            : undefined;
-        const onlyMainContent =
-          typeof rawParams.onlyMainContent === "boolean" ? rawParams.onlyMainContent : undefined;
-        const storeInCache =
-          typeof rawParams.storeInCache === "boolean" ? rawParams.storeInCache : undefined;
+    api.registerTool(
+      (ctx) =>
+        ({
+          name: "firecrawl_search",
+          label: "Firecrawl Search",
+          resultContentSource: "network" as const,
+          description:
+            "Search the web using Firecrawl v2/search. Supports includeDomains/excludeDomains filtering and tbs time filters (day/week/month/year). Can optionally include scraped content from result pages.",
+          parameters: FirecrawlSearchToolSchema,
+          execute: async (
+            _toolCallId: string,
+            rawParams: Record<string, unknown>,
+            signal?: AbortSignal,
+          ) => {
+            signal?.throwIfAborted();
+            return jsonResult(
+              await runFirecrawlSearch({
+                query: readStringParam(rawParams, "query", { required: true }),
+                count: readPositiveIntegerParam(rawParams, "count", {
+                  max: 100,
+                  message: "count must be an integer from 1 to 100",
+                }),
+                timeoutSeconds: readPositiveIntegerParam(rawParams, "timeoutSeconds"),
+                sources: readStringArrayParam(rawParams, "sources"),
+                categories: readStringArrayParam(rawParams, "categories"),
+                includeDomains: readStringArrayParam(rawParams, "includeDomains"),
+                excludeDomains: readStringArrayParam(rawParams, "excludeDomains"),
+                tbs: readStringParam(rawParams, "tbs"),
+                location: readStringParam(rawParams, "location"),
+                country: readStringParam(rawParams, "country"),
+                scrapeResults: rawParams.scrapeResults === true,
+                cfg: resolveToolConfig(ctx),
+                ...(signal ? { signal } : {}),
+              }),
+            );
+          },
+        }) as AnyAgentTool,
+      { name: "firecrawl_search" },
+    );
+    api.registerTool(
+      (ctx) =>
+        ({
+          name: "firecrawl_scrape",
+          label: "Firecrawl Scrape",
+          resultContentSource: "network" as const,
+          description:
+            "Scrape a page using Firecrawl v2/scrape. Useful for JS-heavy or bot-protected pages where a plain URL fetch is weak.",
+          parameters: FirecrawlScrapeToolSchema,
+          execute: async (
+            _toolCallId: string,
+            rawParams: Record<string, unknown>,
+            signal?: AbortSignal,
+          ) => {
+            signal?.throwIfAborted();
+            const url = readStringParam(rawParams, "url", { required: true });
+            const extractMode =
+              readStringParam(rawParams, "extractMode") === "text" ? "text" : "markdown";
+            const maxChars = readPositiveIntegerParam(rawParams, "maxChars");
+            const maxAgeMs = readNonNegativeIntegerParam(rawParams, "maxAgeMs");
+            const timeoutSeconds = readPositiveIntegerParam(rawParams, "timeoutSeconds");
+            const proxyRaw = readStringParam(rawParams, "proxy");
+            const proxy =
+              proxyRaw === "basic" || proxyRaw === "stealth" || proxyRaw === "auto"
+                ? proxyRaw
+                : undefined;
+            const onlyMainContent =
+              typeof rawParams.onlyMainContent === "boolean"
+                ? rawParams.onlyMainContent
+                : undefined;
+            const storeInCache =
+              typeof rawParams.storeInCache === "boolean" ? rawParams.storeInCache : undefined;
 
-        return jsonResult(
-          await runFirecrawlScrape({
-            cfg: api.config,
-            url,
-            extractMode,
-            maxChars,
-            onlyMainContent,
-            maxAgeMs,
-            proxy,
-            storeInCache,
-            timeoutSeconds,
-            ...(signal ? { signal } : {}),
-          }),
-        );
-      },
-    } as AnyAgentTool);
+            return jsonResult(
+              await runFirecrawlScrape({
+                cfg: resolveToolConfig(ctx),
+                url,
+                extractMode,
+                maxChars,
+                onlyMainContent,
+                maxAgeMs,
+                proxy,
+                storeInCache,
+                timeoutSeconds,
+                ...(signal ? { signal } : {}),
+              }),
+            );
+          },
+        }) as AnyAgentTool,
+      { name: "firecrawl_scrape" },
+    );
   },
 });

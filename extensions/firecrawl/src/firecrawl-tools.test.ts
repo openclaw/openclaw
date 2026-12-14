@@ -331,6 +331,34 @@ describe("firecrawl tools", () => {
     );
   });
 
+  it.each(["search", "scrape"] as const)(
+    "standalone %s uses the key the Gateway resolved into the runtime config",
+    async (operation) => {
+      const fileRef = { source: "file", provider: "secrets-file", id: "/FIRECRAWL_API_KEY" };
+      const rawConfig = firecrawlConfig({
+        webSearch: { apiKey: fileRef },
+        webFetch: { apiKey: fileRef },
+      });
+      const runtimeConfig = firecrawlConfig({
+        webSearch: { apiKey: "resolved-key" },
+        webFetch: { apiKey: "resolved-key" },
+      });
+      const response = mockJsonResponse({
+        success: true,
+        data: operation === "scrape" ? { markdown: "# Resolved" } : { web: [] },
+      });
+      const tool = captureFirecrawlTools(rawConfig)(`firecrawl_${operation}`, {
+        config: rawConfig,
+        getRuntimeConfig: () => runtimeConfig,
+      });
+      await tool.execute(
+        "call-1",
+        operation === "search" ? { query: "openclaw" } : { url: "https://example.com/resolved" },
+      );
+      expect(response.headers().get("Authorization")).toBe("Bearer resolved-key");
+    },
+  );
+
   it("rejects combining includeDomains and excludeDomains", async () => {
     await expect(
       search({
