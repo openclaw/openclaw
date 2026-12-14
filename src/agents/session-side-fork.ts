@@ -52,6 +52,8 @@ export type { SessionSideForkParams } from "./session-side-fork-runtime.js";
 
 type SessionSideForkResult = { text: string; usage?: NormalizedUsage };
 
+const SIDE_FORK_EMPTY_ANSWER = "The side question produced no answer. Try asking again.";
+
 export function buildSideQuestionForkPrompt(question: string): string {
   return [
     "Side question (/btw) from the user about this conversation. Answer it directly and briefly.",
@@ -105,8 +107,7 @@ export async function runSessionSideFork(
       session: { key: sessionKey, storePath, sessionId, entry: params.sessionEntry },
       prompt: params.prompt,
       tools: params.tools,
-      override: { provider: params.provider, model: params.model },
-      authorizeModelOverride: () => {},
+      sessionModel: true,
       ...(params.optionalTools ? { optionalTools: params.optionalTools } : {}),
       ...(params.requester ? { requester: params.requester } : {}),
       operatorAuthority: params.operatorAuthority,
@@ -124,7 +125,7 @@ export async function runSessionSideFork(
         }
         const text = outcome.text?.trim();
         if (!text) {
-          throw new Error("The side question produced no answer. Try asking again.");
+          throw new Error(SIDE_FORK_EMPTY_ANSWER);
         }
         return { text, ...(usage ? { usage } : {}) };
       },
@@ -489,7 +490,11 @@ export async function runSessionSideFork(
           provider: runtimeModel.provider,
           model: runtimeModel.id,
         });
-        return { text: result.text, ...(result.usage ? { usage: result.usage } : {}) };
+        const text = result.text.trim();
+        if (!text) {
+          throw new Error(SIDE_FORK_EMPTY_ANSWER);
+        }
+        return { text, ...(result.usage ? { usage: result.usage } : {}) };
       } finally {
         preparedRunAdmission.close();
       }

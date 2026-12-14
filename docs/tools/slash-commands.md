@@ -722,7 +722,7 @@ Unlike a normal message:
 
 - Runs as a fork of the current session: same model, history, and prompt prefix.
 - Runs only read-only tools; tools that change files or state are refused.
-- In Codex harness sessions, runs as an ephemeral Codex side thread.
+- In Codex harness sessions, runs as an ephemeral Codex side thread with the parent thread's native tools instead.
 - Does **not** change future session context.
 - Is not written to transcript history.
 

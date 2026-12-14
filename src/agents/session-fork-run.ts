@@ -818,6 +818,8 @@ export async function forkSessionLatestTurn<T>(input: {
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   override?: { provider: string; model: string };
   authorizeModelOverride?: (model: ModelRef, authProfileId?: string) => void;
+  /** Use the session's current model selection instead of the latest turn's model. */
+  sessionModel?: true;
   operatorAuthority: AdmittedRunOperatorAuthority | undefined;
   runId: string;
   timeoutMs: number;
@@ -864,7 +866,7 @@ export async function forkSessionLatestTurn<T>(input: {
     cfg,
     agentId,
     entry: session.entry,
-    turnModel: turn?.model,
+    turnModel: input.sessionModel ? undefined : turn?.model,
   });
   const override = input.override ? splitTrailingAuthProfile(input.override.model) : undefined;
   const model = override
