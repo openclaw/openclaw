@@ -2281,3 +2281,123 @@ it("closes A11 ledger findings: A1 uses fresh durable requester read before noti
       a5ClaimStatus: "running",
     });
   }));
+
+it("closes A12 ledger findings: A1 enforces original chainId at final PreparedSessionRun admission and A5 holds planless interrupted claims with zero requester writes", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const imp = (p) => import(pathToFileURL(path.join(process.cwd(), p)).href);
+         const { setRuntimeConfigSnapshot } = await imp("src/config/runtime-snapshot.ts");
+         const cfg = {
+           gateway: { mode: "local" },
+           agents: { defaults: { continuation: { enabled: true } } },
+         };
+         setRuntimeConfigSnapshot(cfg);
+         const { resolveSessionStorePathCore } = await imp("src/config/sessions/paths.ts");
+         const { replaceSessionEntrySync, loadSessionEntry } = await imp("src/config/sessions/session-accessor.sqlite-entry.ts");
+         const { UNNAMED_ROOT_REQUESTER_CHAIN_ID } = await imp("src/auto-reply/continuation/delegate-fold-payment.ts");
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         // (A1) Final admission check via PreparedSessionRun + assertExpectedExistingSession must reject chain-only change.
+         const inProc = await imp("src/gateway/in-process-session-run.ts");
+         const expectedSess = await imp("src/gateway/server-methods/agent-expected-session.ts");
+         const boundReq = inProc.bindInProcessSessionRun(
+           { sessionKey: "agent:main:dashboard:a12-admit", idempotencyKey: "run-a12-admit" },
+           {
+             sessionKey: "agent:main:dashboard:a12-admit",
+             sessionId: "sess-a12",
+             lifecycleRevision: "rev-a12",
+             continuationChainId: UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+             runId: "run-a12-admit",
+           },
+         );
+         const carriedChain = typeof inProc.readInProcessSessionRunContinuationChainId === "function"
+           ? inProc.readInProcessSessionRunContinuationChainId(boundReq)
+           : undefined;
+         const resolvedConstraint = expectedSess.resolveExpectedExistingSessionConstraint({
+           canUseInternalRuntimeHandoff: true,
+           expectedExistingSessionId: boundReq.expectedExistingSessionId,
+           expectedExistingSessionLifecycleRevision: boundReq.expectedExistingSessionLifecycleRevision,
+           expectedExistingSessionContinuationChainId: carriedChain,
+         });
+         let admissionRefusedChangedChain = false;
+         try {
+           expectedSess.assertExpectedExistingSession({
+             constraint: resolvedConstraint.ok ? resolvedConstraint.constraint : undefined,
+             entry: {
+               sessionId: "sess-a12",
+               lifecycleRevision: "rev-a12",
+               continuationChainId: "later-chain-a12",
+               updatedAt: 2,
+             },
+             message: "requester incarnation changed",
+           });
+         } catch (err) {
+           admissionRefusedChangedChain = err instanceof expectedSess.ExpectedExistingSessionChangedError;
+         }
+         let admissionAllowedMatchedRoot = true;
+         try {
+           expectedSess.assertExpectedExistingSession({
+             constraint: resolvedConstraint.ok ? resolvedConstraint.constraint : undefined,
+             entry: {
+               sessionId: "sess-a12",
+               lifecycleRevision: "rev-a12",
+               updatedAt: 1,
+             },
+             message: "requester incarnation changed",
+           });
+         } catch {
+           admissionAllowedMatchedRoot = false;
+         }
+
+         // (A5) Planless interrupted predecessor claim (no persistedChainState, no expectedRequesterOccurrence, no child):
+         // must NOT touch updatedAt or sparse continuationChainTokens, and must keep claim status running.
+         const { recoverPendingContinuationDelegates } = await imp("src/auto-reply/continuation/delegate-dispatch-recovery.ts");
+         const { enqueuePendingDelegate, consumePendingDelegates } = await imp("src/auto-reply/continuation/delegate-store.ts");
+         const { getDelegateRecord } = await imp("src/auto-reply/continuation/delegate-flow-store.ts");
+         const a5Key = "agent:main:dashboard:a12-planless-predecessor";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a12-fleet", lifecycleRevision: "rev-a12-1", updatedAt: 1000,
+           continuationChainId: "chain-a12-fleet", continuationChainCount: 1,
+         });
+         await enqueuePendingDelegate(a5Key, { task: "hop-2-a12-planless", createdAt: 1000 });
+         const claimed = await consumePendingDelegates(a5Key);
+         // No markPendingDelegateChainStatePersistPlanned (failed one write earlier -> planless running claim).
+         const laterUpdatedAt = 1797260278196;
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a12-fleet", lifecycleRevision: "rev-a12-2", updatedAt: laterUpdatedAt,
+           continuationChainId: "chain-a12-fleet", continuationChainCount: 2,
+           continuationChainStartedAt: 1797260200000,
+         });
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [a5Key] });
+         const a5After = loadSessionEntry({ sessionKey: a5Key, storePath, readConsistency: "latest" });
+         const a5Record = await getDelegateRecord(claimed[0].flowId);
+
+         console.log("A12_RESULT=" + JSON.stringify({
+           carriedChain: carriedChain ?? null,
+           admissionRefusedChangedChain,
+           admissionAllowedMatchedRoot,
+           a5UpdatedAtUnchanged: a5After?.updatedAt === laterUpdatedAt,
+           a5TokensStillUndefined: a5After?.continuationChainTokens === undefined,
+           a5ClaimStatus: a5Record?.status ?? null,
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("A12_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("A12_RESULT=".length))).toEqual({
+      carriedChain: "__unnamed_root_requester__",
+      admissionRefusedChangedChain: true,
+      admissionAllowedMatchedRoot: true,
+      a5UpdatedAtUnchanged: true,
+      a5TokensStillUndefined: true,
+      a5ClaimStatus: "running",
+    });
+  }));

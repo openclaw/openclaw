@@ -35,6 +35,7 @@ import {
   readAgentDatabaseAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
 import { waitForAgentDatabaseWriteAdmission } from "../../state/agent-database-preparation-context.js";
+import { readInProcessSessionRunContinuationChainId } from "../in-process-session-run.js";
 import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveExpectedExistingSessionConstraint } from "../server-methods/agent-expected-session.js";
@@ -183,6 +184,7 @@ export async function prepareAgentRequestPreflight(params: {
     canUseInternalRuntimeHandoff,
     expectedExistingSessionId: request.expectedExistingSessionId,
     expectedExistingSessionLifecycleRevision: request.expectedExistingSessionLifecycleRevision,
+    expectedExistingSessionContinuationChainId: readInProcessSessionRunContinuationChainId(request),
     internalRuntimeHandoffId: request.internalRuntimeHandoffId,
   });
   if (!expectedSessionResult.ok) {

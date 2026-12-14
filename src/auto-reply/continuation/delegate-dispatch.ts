@@ -289,9 +289,8 @@ export async function dispatchToolDelegates(
   for (const { delegate, evidence } of interruptedDelegates) {
     if (
       params.persistBeforeTerminalCommit &&
-      delegate.persistedChainState &&
-      (!delegate.persistedChainState.expectedRequesterOccurrence?.sessionId ||
-        !delegate.persistedChainState.expectedRequesterOccurrence?.lifecycleRevision)
+      (!delegate.persistedChainState?.expectedRequesterOccurrence?.sessionId ||
+        !delegate.persistedChainState?.expectedRequesterOccurrence?.lifecycleRevision)
     ) {
       log.warn(
         `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding interrupted claim without requester write`,

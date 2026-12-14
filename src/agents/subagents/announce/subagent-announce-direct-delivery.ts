@@ -411,6 +411,9 @@ async function sendSubagentAnnounceDirectlyBound(
           sessionKey: canonicalRequesterSessionKey,
           sessionId: boundRequesterSessionId,
           lifecycleRevision: requesterLifecycleRevision ?? null,
+          ...(params.expectedRequesterTarget
+            ? { continuationChainId: params.expectedRequesterTarget.chainId }
+            : {}),
           runId: params.directIdempotencyKey,
         }
       : undefined;
@@ -442,6 +445,24 @@ async function sendSubagentAnnounceDirectlyBound(
     try {
       if (!isCompletionAdmissionAllowed()) {
         throw new SourceOwnerChangedError();
+      }
+      if (params.expectedRequesterTarget) {
+        let admissionMatches: boolean;
+        try {
+          const freshRequester = await loadRequesterSessionEntry(
+            params.targetRequesterSessionKey,
+            params.requesterAgentId,
+          );
+          admissionMatches = matchesContinuationRequesterIncarnation(
+            freshRequester.entry,
+            params.expectedRequesterTarget,
+          );
+        } catch {
+          admissionMatches = false;
+        }
+        if (!admissionMatches) {
+          return { delivered: false, path: "none", reason: "requester_incarnation_mismatch" };
+        }
       }
       directAnnounceResponse = await runAnnounceAgentCall({
         agentToolCaller: requesterToolCaller,
