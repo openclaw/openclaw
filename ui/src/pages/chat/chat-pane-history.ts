@@ -72,6 +72,9 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   } = { controller: new AbortController(), page: null, load: null };
 
   private retireOlderMessagesReads(interrupted = false): void {
+    if (this.state) {
+      delete chatHistoryRequests(this.state).retireOlderPages;
+    }
     this.olderLoadGeneration += 1;
     this.activeOlderLoad = null;
     this.activeOlderRead?.abort();
@@ -438,6 +441,11 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           visible = projected;
         }
       } else {
+        chatHistoryRequests(state).retireOlderPages = () => {
+          if (this.state === state) {
+            this.retireOlderMessagesReads(true);
+          }
+        };
         let page = this.takeStagedOlderPage();
         if (!page && this.stagedOlder.load) {
           this.history.loadingOlder = true;
@@ -492,6 +500,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           readerIntent,
           isCurrent: pageIsCurrent,
           clearStaged: () => {
+            delete chatHistoryRequests(state).retireOlderPages;
             this.stagedOlder.controller.abort();
             this.stagedOlder = { controller: new AbortController(), page: null, load: null };
           },

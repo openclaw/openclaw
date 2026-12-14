@@ -329,7 +329,12 @@ export async function loadOlderChatHistoryPage(
     state.sessions === sessions &&
     matchesChatHistoryTarget(state, sessionKey, agentId) &&
     state.currentSessionId === currentSessionId &&
-    state.chatHistoryPagination === chatHistoryPagination;
+    (state.chatHistoryPagination === chatHistoryPagination ||
+      ("cursor" in selector
+        ? state.chatHistoryPagination.hasMore &&
+          state.chatHistoryPagination.olderCursor === selector.cursor
+        : nativeHistoryMessageSourceId(oldestNativeHistoryMessage(state.chatMessages)) ===
+          selector.messageId));
   const result = await requestOlderChatHistoryPage(
     client,
     sessionKey,

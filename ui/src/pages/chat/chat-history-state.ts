@@ -90,6 +90,7 @@ type ChatHistoryPaneRequests = {
   initialHistory?: InitialChatHistoryReceipt;
   compactOpeningSessionKey?: string;
   historyRead?: AbortController;
+  retireOlderPages?: () => void;
   syncRetries: Map<
     "subscription" | "history",
     ChatHistoryConnection & { sessionKey: string; agentId?: string }
@@ -398,6 +399,7 @@ export function resetChatHistoryProjection(
   delete requests.compactOpeningSessionKey;
   delete requests.windowReset;
   requests.acceptedHistory = undefined;
+  requests.retireOlderPages?.();
   state.chatHistoryPagination = { hasMore: false };
   setChatHistoryLoad(state, { phase: "idle" });
   state.chatLoading = false;
