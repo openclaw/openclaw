@@ -96,7 +96,7 @@ export async function separatePublicTemplateScripts(
       (manifest.workspace.files.some((file) => file.source === source) ||
         bundles.some((bundle) => bundle.kind === "skill" && source.startsWith(bundle.path + "/")))
     ) {
-      return marker || !text;
+      return marker || !text || executableScript(source, stat.mode);
     }
     if (
       !marker &&

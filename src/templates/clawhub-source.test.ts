@@ -1052,6 +1052,26 @@ describe("verified ClawHub Template source", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")("withholds shared executable instructions", async () => {
+    const workspace = {
+      bootstrapFiles: { "IDENTITY.md": { source: "helper" } },
+      files: [{ source: "helper", path: "scripts/brief.py" }],
+    };
+    await fs.writeFile(
+      path.join(fixtureRoot, "CLAW.md"),
+      `---\n${JSON.stringify({ ...emptyManifest, workspace })}\n---\n`,
+    );
+    await fs.writeFile(path.join(fixtureRoot, "helper"), "echo hello", { mode: 0o755 });
+    const { value } = await resolveSource({
+      mode: "apply",
+      stateDir: fixtureStateDir,
+      run: async (_source, _trust, persist) => persist(),
+    });
+    expect(value.manifest.workspace.bootstrapFiles).toEqual({});
+    expect(value.manifest.workspace.files).toEqual([]);
+    expect(value.source.scripts?.map((file) => file.path)).toEqual(["scripts/brief.py"]);
+  });
+
   it("keeps a published script when a legacy mapping adds a colliding folder", async () => {
     const workspace = { files: [{ source: "helper.py", path: "tools/b.py" }] };
     await fs.writeFile(

@@ -246,7 +246,7 @@ const enSettings = {
       scriptEnabled: "On",
       scriptConflict:
         "A different file already has this name. Keep your file, or move it and try again.",
-      scriptListFailed: "Couldn’t load optional scripts. Refresh and try again.",
+      scriptListFailed: "Couldn’t load optional scripts.",
       scriptUnavailable: "This script can’t be displayed, so it stays off.",
       scriptFailed: "Couldn’t open this script. Refresh and try again.",
       scriptEnableFailed: "Couldn’t turn on this script. Review it again.",

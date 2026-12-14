@@ -95,7 +95,7 @@ export function templateInitializationCheckpoints(
         pending.preparing &&
         (await workspaceIdentity(pending.workspace)) !== pending.workspaceIdentity
       ) {
-        throw new Error("The admitted workspace changed before Template initialization");
+        throw new Error("The workspace files no longer match this agent’s saved setup.");
       }
       await checkpoint({
         source,

@@ -121,8 +121,16 @@ function OptionalScripts(props: { agentId: string }) {
   });
   return (
     <Errored
-      fallback={() => (
-        <InlineAlert tone="danger" role="alert">
+      fallback={(_error, reset) => (
+        <InlineAlert
+          tone="danger"
+          role="alert"
+          action={
+            <button class="btn btn--sm" type="button" onClick={() => reset()}>
+              {t("common.retry")}
+            </button>
+          }
+        >
           {t("agents.files.scriptListFailed")}
         </InlineAlert>
       )}
@@ -312,6 +320,9 @@ export function AgentFiles(
     params.readData().agentFilesList?.agentId === params.agentId
       ? params.readData().agentFilesList
       : null;
+  const scriptAgent = createMemo(() =>
+    params.readData().agentsList?.agents.find((agent) => agent.id === params.agentId),
+  );
   const files = () => list()?.files ?? [];
   const active = createMemo(() => params.readData().agentFileActive ?? null);
   const isCreatable = (file: AgentFileEntry) =>
@@ -402,8 +413,8 @@ export function AgentFiles(
           </InlineAlert>
         )}
       </Show>
-      <Show when={params.canWrite && list()} keyed>
-        {(agentFiles) => <OptionalScripts agentId={agentFiles.agentId} />}
+      <Show when={params.canWrite && scriptAgent()} keyed>
+        {(agent) => <OptionalScripts agentId={agent.id} />}
       </Show>
       <SettingsSection
         title={t("agents.files.coreFilesTitle")}

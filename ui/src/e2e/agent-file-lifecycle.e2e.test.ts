@@ -131,6 +131,46 @@ async function prepareFilePage(page: Page, content: string, options: FileOptions
 }
 
 suite.define(() => {
+  it("refreshes an empty script list when the agent setup finishes", async () => {
+    await withFilePage(
+      "# Research brief",
+      async ({ page, gateway, waitForRequests }) => {
+        await waitForRequests("templates.scripts.list", 1);
+        await gateway.setMethodResponse("templates.scripts.list", { paths: ["scripts/brief.py"] });
+        await page.locator(".agents-refresh-btn").click();
+        await page.getByRole("button", { name: "Review script", exact: true }).waitFor();
+      },
+      { methodResponses: { "templates.scripts.list": { paths: [] } } },
+    );
+  });
+
+  it("retries optional scripts independently of Core Files", async () => {
+    await withFilePage(
+      "# Research brief",
+      async ({ page, gateway, editor }) => {
+        await expect.poll(() => editor.inputValue()).toBe("# Research brief");
+        await gateway.waitForRequest("templates.scripts.list");
+        await gateway.rejectDeferred("templates.scripts.list", { message: "Unable to load." });
+        const alert = page
+          .getByRole("alert")
+          .filter({ hasText: "Couldn’t load optional scripts." });
+        await alert.waitFor();
+        const retry = alert.getByRole("button");
+        expect(await retry.count()).toBe(1);
+        const after = await gateway.deferNext("templates.scripts.list");
+        await retry.click();
+        await gateway.waitForRequest("templates.scripts.list", { after });
+        await gateway.resolveDeferred("templates.scripts.list", { paths: ["scripts/brief.py"] });
+        await page.getByRole("button", { name: "Review script", exact: true }).waitFor();
+        expect(await gateway.getRequests("agents.files.list")).toHaveLength(1);
+      },
+      {
+        deferredMethods: ["templates.scripts.list"],
+        methodResponses: { "templates.scripts.list": { paths: [] } },
+      },
+    );
+  });
+
   it("allows another review after a file conflict but not for unreadable scripts", async () => {
     await withFilePage(
       "# Research brief",
@@ -422,7 +462,7 @@ suite.define(() => {
     );
   });
 
-  it("keeps failed inventory recovery and a genuinely empty workspace reachable", async () => {
+  it("keeps script review open while recovering a failed Core Files inventory", async () => {
     await withFilePage(
       "",
       async ({ page, gateway, editor, refresh }) => {
@@ -435,16 +475,33 @@ suite.define(() => {
         await expect.poll(() => error.textContent()).toContain("Workspace inventory unavailable");
         expect(await refresh.isEnabled()).toBe(true);
         expect(await editor.count()).toBe(0);
+        const review = page.getByRole("button", { name: "Review script", exact: true });
+        await expect.poll(() => review.count()).toBe(1);
+        await review.click();
+        const enable = page.getByRole("button", { name: "Turn on script" });
+        await enable.waitFor();
         const after = await gateway.deferNext("agents.files.list");
         await refresh.click();
         await gateway.waitForRequest("agents.files.list", { after });
         await gateway.resolveDeferred("agents.files.list", { ...fileList("main"), files: [] });
         await page.getByText("No files yet.", { exact: true }).waitFor();
+        expect(await enable.count()).toBe(1);
+        expect(await gateway.getRequests("templates.scripts.list")).toHaveLength(1);
         expect(await error.count()).toBe(0);
         expect(await editor.count()).toBe(0);
         expect(await refresh.isEnabled()).toBe(true);
       },
-      { deferredMethods: ["agents.files.list"] },
+      {
+        deferredMethods: ["agents.files.list"],
+        methodResponses: {
+          "templates.scripts.list": { paths: ["scripts/brief.py"] },
+          "templates.scripts.review": {
+            content: "print(1)",
+            enabled: false,
+            reviewToken: "sha256:" + "a".repeat(64),
+          },
+        },
+      },
     );
   });
 
