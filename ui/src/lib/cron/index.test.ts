@@ -630,6 +630,14 @@ it.each([{ payloadText: "run " }, { everyAmount: "60", everyUnit: "seconds" }] a
   },
 );
 
+it("keeps an equivalent stagger window out of the description patch", async () => {
+  const { submit } = editFields(
+    { schedule: { kind: "cron", expr: "0 9 * * *", staggerMs: 60_000 } },
+    { description: "Notes", staggerAmount: "60", staggerUnit: "seconds" },
+  );
+  expect(patchOf(await submit())).toEqual({ description: "Notes" });
+});
+
 it("submits a changed prompt alongside description edits", async () => {
   const { submit } = editFields({}, { description: "Notes", payloadText: "Check the garden" });
   expect(patchOf(await submit())).toMatchObject({
