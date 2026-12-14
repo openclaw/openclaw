@@ -173,19 +173,42 @@ it("ignores blank plugin discovery paths like the canonical loader", () => {
   });
 });
 
-it.each([
-  { acp: { defaultAgent: 42 } },
-  { acp: { allowedAgents: [null] } },
-  { agents: { entries: { main: { runtime: { type: "acp", acp: { agent: 42 } } } } } },
-  { agents: { entries: { main: { runtime: [] } } } },
-])("rejects malformed consumed session selectors %j", (config) => {
+it.each(
+  [
+    { acp: { defaultAgent: 42 } },
+    { acp: { allowedAgents: [null] } },
+    { agents: { entries: { main: { runtime: { type: "acp", acp: { agent: 42 } } } } } },
+    { agents: { entries: { main: { runtime: [] } } } },
+  ].flatMap((config) => [undefined, "{agentId}/history.json"].map((store) => ({ config, store }))),
+)("rejects malformed consumed session selectors %j", ({ config, store }) => {
   expect(() =>
     admitRetainedConfigPaths({
       ...config,
-      session: { store: "{agentId}/history.json" },
+      session: { store },
     } as OpenClawConfig),
   ).toThrow("Cannot verify retained path field");
 });
+
+it("leaves unconsumed malformed selectors alone for a fixed session family", () => {
+  expect(() =>
+    admitRetainedConfigPaths({
+      session: { store: "history.json" },
+      acp: { allowedAgents: [123] },
+    } as unknown as OpenClawConfig),
+  ).not.toThrow();
+});
+
+it.each([undefined, "{agentId}/history.json"])(
+  "accepts literal selector controls for %j",
+  (store) => {
+    expect(() =>
+      admitRetainedConfigPaths({
+        session: { store },
+        acp: { defaultAgent: "", allowedAgents: ["*", "work/team"] },
+      }),
+    ).not.toThrow();
+  },
+);
 
 it.each([
   { template: "{agentId}:history.json", agentId: "c", accepted: false },

@@ -1213,13 +1213,20 @@ it.for([
   },
 );
 
-it.for([
-  { field: "acp.defaultAgent", acp: { defaultAgent: 42 } },
-  { field: "acp.allowedAgents[0]", acp: { allowedAgents: [42] } },
-  { field: "agents.entries.main.runtime.acp.agent", runtime: { type: "acp", acp: { agent: 42 } } },
-])(
-  "reports malformed $field before resolving a session template",
-  async ({ field, ...selection }) => {
+it.for(
+  [
+    { field: "acp.defaultAgent", acp: { defaultAgent: 42 } },
+    { field: "acp.allowedAgents[0]", acp: { allowedAgents: [42] } },
+    {
+      field: "agents.entries.main.runtime.acp.agent",
+      runtime: { type: "acp", acp: { agent: 42 } },
+    },
+  ].flatMap((selection) =>
+    [undefined, "sessions/{agentId}/history.json"].map((store) => ({ ...selection, store })),
+  ),
+)(
+  "reports malformed $field before resolving session storage $store",
+  async ({ field, store, ...selection }) => {
     const state = await makeState();
     const workspace = state.path("selected-workspace");
     await fs.mkdir(workspace);
@@ -1238,7 +1245,7 @@ it.for([
           },
         },
         ...("acp" in selection ? { acp: selection.acp } : {}),
-        session: { store: "sessions/{agentId}/history.json" },
+        ...(store ? { session: { store } } : {}),
       }),
     );
     const snapshot = await readConfigFileSnapshot({
@@ -1746,6 +1753,75 @@ it.runIf(process.platform === "win32")(
       expect(await readFiles([state.configPath, retained])).toEqual(before);
       expect(process.env[key]).toBe(bundle);
     });
+  },
+);
+
+it.skipIf(process.platform === "win32").for(["directory", "ancestor"] as const)(
+  "refuses an incomplete shared plugin scan with an unreadable %s until access is restored",
+  async (kind, context) => {
+    if (process.getuid?.() === 0) {
+      context.skip("Root bypasses directory read permissions.");
+      return;
+    }
+    const state = await makeState();
+    const shared = state.path("shared-workspaces");
+    const workspace = path.join(shared, "main");
+    const safe = state.path("safe-workspace");
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.mkdir(safe);
+    const notes = path.join(workspace, "MEMORY.md");
+    const retained = path.join(workspace, "plugin-state");
+    await fs.writeFile(notes, "selected workspace bytes");
+    await fs.writeFile(retained, "retained plugin bytes");
+    const resource = state.statePath("retention-owner", "data");
+    await fs.mkdir(path.dirname(resource));
+    await fs.symlink(retained, resource);
+    const plugin = await writeRetainedResourcePlugin(state, {
+      scope: "state",
+      relativePath: "retention-owner/data",
+    });
+    const extensions = path.join(shared, ".openclaw", "extensions");
+    await fs.mkdir(extensions, { recursive: true });
+    await fs.rename(plugin, path.join(extensions, "retention-owner"));
+    const writeConfig = (selected: string) =>
+      state.writeConfig({
+        agents: { defaults: { workspace: shared }, entries: { main: { workspace: selected } } },
+        plugins: { enabled: false },
+      });
+    await writeConfig(workspace);
+    const files = [state.configPath, notes, retained];
+    const before = await readFiles(files);
+    const blocked = kind === "directory" ? extensions : path.dirname(extensions);
+    const mode = (await fs.stat(blocked)).mode & 0o777;
+    await fs.chmod(blocked, kind === "directory" ? 0o111 : 0);
+    try {
+      await expect(fs.readdir(extensions)).rejects.toMatchObject({ code: "EACCES" });
+      for (const dryRun of [true, false]) {
+        const runtime = quietRuntime();
+        await expect(
+          withPluginCache(createPluginCache(), () =>
+            uninstallCommand(runtime, { workspace: true, yes: true, nonInteractive: true, dryRun }),
+          ),
+        ).rejects.toMatchObject({ name: "ExitError", code: 1 });
+        expect(runtime.error).toHaveBeenCalledWith(
+          expect.stringContaining("Cannot verify retained plugin resources"),
+        );
+        expect(await readFiles(files)).toEqual(before);
+        expect(await fs.readlink(resource)).toBe(retained);
+      }
+    } finally {
+      await fs.chmod(blocked, mode);
+    }
+    await writeConfig(safe);
+    const config = await fs.readFile(state.configPath);
+    await withPluginCache(createPluginCache(), () => uninstallWorkspaces(true));
+    await withPluginCache(createPluginCache(), () => uninstallWorkspaces());
+    await expect(fs.lstat(safe)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(state.configPath)).toEqual(config);
+    expect(await readFiles([notes, retained])).toEqual(before.slice(1));
+    await writeConfig(workspace);
+    await withPluginCache(createPluginCache(), () => expectWorkspaceRefusalPreserves(files));
+    expect(await fs.readlink(resource)).toBe(retained);
   },
 );
 

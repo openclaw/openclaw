@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { discoverConfiguredPluginLoadPaths } from "./discovery.js";
+import { discoverConfiguredPluginLoadPaths, discoverOpenClawPlugins } from "./discovery.js";
+import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
+import { resolvePackageRuntimeExtensionSources } from "./package-entry-resolution.js";
 import { pluginCacheStatSync } from "./plugin-cache-files.js";
 import { resetPluginCache } from "./plugin-cache.js";
 
@@ -11,6 +13,218 @@ afterEach(() => {
   vi.restoreAllMocks();
   resetPluginCache();
 });
+
+function discoveryParams(root: string) {
+  return {
+    workspaceDir: root,
+    env: {
+      ...process.env,
+      OPENCLAW_STATE_DIR: path.join(root, "state"),
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+    },
+    installRecords: {},
+  };
+}
+
+it.each(["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP", "EIO"])(
+  "preserves shared directory inspection outcome %s through the registry",
+  (code) => {
+    const root = tempDirs.make("openclaw-shared-directory-");
+    const extensions = path.join(root, ".openclaw", "extensions");
+    fs.mkdirSync(extensions, { recursive: true });
+    const readDirectory = fs.readdirSync;
+    vi.spyOn(fs, "readdirSync").mockImplementation((target, options) => {
+      if (target === extensions) {
+        throw Object.assign(new Error("misleading missing path"), { code });
+      }
+      return readDirectory.call(fs, target, options);
+    });
+    const params = discoveryParams(root);
+    const discovery = discoverOpenClawPlugins(params);
+    const registry = loadPluginManifestRegistryCore({ ...params, discovery });
+    const incomplete = registry.diagnostics.filter(
+      (diagnostic) => diagnostic.code === "plugin-discovery-inspection-failed",
+    );
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      expect(incomplete).toEqual([]);
+    } else {
+      expect(incomplete).toEqual([
+        expect.objectContaining({ source: extensions, errorCode: code }),
+      ]);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["child", "install", "source"] as const)(
+  "preserves an unreadable %s path that existence checks would hide",
+  (kind) => {
+    const root = tempDirs.make("openclaw-discovery-link-");
+    const extensions = path.join(root, ".openclaw", "extensions");
+    fs.mkdirSync(extensions, { recursive: true });
+    const loop = path.join(kind === "child" ? extensions : root, "loop");
+    fs.symlinkSync(loop, loop);
+    expect(fs.existsSync(loop)).toBe(false);
+    const params = discoveryParams(root);
+    const discovery = discoverOpenClawPlugins({
+      ...params,
+      installRecords:
+        kind === "child"
+          ? {}
+          : {
+              fixture: {
+                source: "path",
+                [kind === "install" ? "installPath" : "sourcePath"]: loop,
+              },
+            },
+    });
+    expect(discovery.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: "plugin-discovery-inspection-failed",
+        source: loop,
+        errorCode: "ELOOP",
+      }),
+    );
+  },
+);
+
+it.each(["package", "manifest", "entry"] as const)(
+  "keeps nonmissing %s read failures when runtime candidate discovery stops",
+  (kind) => {
+    const root = tempDirs.make("openclaw-discovery-read-");
+    const plugin = path.join(root, ".openclaw", "extensions", "fixture");
+    fs.mkdirSync(plugin, { recursive: true });
+    fs.writeFileSync(
+      path.join(plugin, "package.json"),
+      JSON.stringify({ openclaw: { extensions: ["./index.js"] } }),
+    );
+    fs.writeFileSync(
+      path.join(plugin, "openclaw.plugin.json"),
+      JSON.stringify({ id: "fixture", configSchema: { type: "object" } }),
+    );
+    if (kind !== "manifest") {
+      fs.writeFileSync(path.join(plugin, "index.js"), "throw new Error('must not execute')");
+    }
+    const failed = path.join(
+      plugin,
+      kind === "package"
+        ? "package.json"
+        : kind === "manifest"
+          ? "openclaw.plugin.json"
+          : "index.js",
+    );
+    const open = fs.openSync;
+    vi.spyOn(fs, "openSync").mockImplementation((target, flags, mode) => {
+      if (String(target) === failed) {
+        throw Object.assign(new Error("synthetic file inspection failure"), { code: "EACCES" });
+      }
+      return open(target, flags, mode);
+    });
+    const params = discoveryParams(root);
+    const discovery = discoverOpenClawPlugins(params);
+    const registry = loadPluginManifestRegistryCore({ ...params, discovery });
+    expect(registry.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code:
+          kind === "manifest"
+            ? "plugin-manifest-inspection-failed"
+            : "plugin-discovery-inspection-failed",
+      }),
+    );
+    if (kind !== "package") {
+      expect(discovery.candidates).toEqual([]);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "does not promote an unused archive source failure when the installed plugin is readable",
+  async (context) => {
+    if (process.getuid?.() === 0) {
+      context.skip("Root bypasses directory access permissions.");
+      return;
+    }
+    const root = tempDirs.make("openclaw-unused-archive-");
+    const plugin = path.join(root, "installed");
+    const archives = path.join(root, "old-archives");
+    fs.mkdirSync(plugin);
+    fs.mkdirSync(archives);
+    fs.writeFileSync(path.join(plugin, "index.js"), "throw new Error('must not execute')");
+    fs.writeFileSync(
+      path.join(plugin, "openclaw.plugin.json"),
+      JSON.stringify({ id: "fixture", configSchema: { type: "object" } }),
+    );
+    const sourcePath = path.join(archives, "plugin.zip");
+    fs.writeFileSync(sourcePath, "old archive");
+    const mode = fs.statSync(archives).mode & 0o777;
+    fs.chmodSync(archives, 0);
+    try {
+      await expect(fs.promises.stat(sourcePath)).rejects.toMatchObject({ code: "EACCES" });
+      const discovery = discoverOpenClawPlugins({
+        ...discoveryParams(root),
+        installRecords: { fixture: { source: "archive", installPath: plugin, sourcePath } },
+      });
+      expect(discovery.candidates).toContainEqual(expect.objectContaining({ rootDir: plugin }));
+      expect(
+        discovery.diagnostics.filter((item) => item.code === "plugin-discovery-inspection-failed"),
+      ).toEqual([]);
+    } finally {
+      fs.chmodSync(archives, mode);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "reports an uninspectable compiled candidate before treating it as missing output",
+  () => {
+    const root = tempDirs.make("openclaw-compiled-candidate-");
+    fs.mkdirSync(path.join(root, "src"));
+    fs.writeFileSync(path.join(root, "src", "entry.ts"), "throw new Error('must not execute')");
+    fs.writeFileSync(
+      path.join(root, "openclaw.plugin.json"),
+      JSON.stringify({ id: "fixture", configSchema: { type: "object" } }),
+    );
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ openclaw: { extensions: ["./src/entry.ts"] } }),
+    );
+    fs.symlinkSync("dist", path.join(root, "dist"));
+    expect(fs.existsSync(path.join(root, "dist", "entry.js"))).toBe(false);
+    const discovery = discoverOpenClawPlugins({
+      ...discoveryParams(root),
+      installRecords: { fixture: { source: "archive", installPath: root } },
+    });
+    expect(discovery.candidates).toEqual([]);
+    expect(discovery.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "plugin-discovery-inspection-failed", errorCode: "symlink" }),
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "does not hide an uninspectable runtime entry behind a readable JavaScript fallback",
+  () => {
+    const root = tempDirs.make("openclaw-runtime-fallback-");
+    fs.writeFileSync(path.join(root, "entry.ts"), "source");
+    fs.symlinkSync("runtime.ts", path.join(root, "runtime.ts"));
+    fs.writeFileSync(path.join(root, "runtime.js"), "fallback");
+    const diagnostics: Parameters<typeof resolvePackageRuntimeExtensionSources>[0]["diagnostics"] =
+      [];
+    expect(
+      resolvePackageRuntimeExtensionSources({
+        packageDir: root,
+        extensions: ["./entry.ts"],
+        origin: "bundled",
+        sourceLabel: root,
+        rejectHardlinks: false,
+        manifest: { openclaw: { runtimeExtensions: ["./runtime.ts"] } },
+        diagnostics,
+      }),
+    ).toEqual([]);
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({ code: "plugin-discovery-inspection-failed", errorCode: "symlink" }),
+    );
+  },
+);
 
 it.each([
   { code: "ENOENT", reason: "configured-plugin-path-unavailable" },

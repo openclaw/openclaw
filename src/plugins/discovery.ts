@@ -8,6 +8,8 @@ import {
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveIsNixMode } from "../config/paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { isRootFileMissingFailure } from "../infra/boundary-file-read.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { INSTALL_TRANSACTION_DIR_PREFIX } from "../infra/install-safe-path.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
@@ -95,7 +97,7 @@ function currentUid(): number | null {
   return process.getuid();
 }
 
-type CandidateBlockIssue = Pick<PluginDiagnostic, "source" | "message">;
+type CandidateBlockIssue = Omit<PluginDiagnostic, "level" | "pluginId">;
 
 function checkSourceEscapesRoot(params: {
   source: string;
@@ -132,7 +134,14 @@ function checkPathStatAndPermissions(params: {
       continue;
     }
     seen.add(normalized);
-    let stat = pluginCacheStatSync(targetPath);
+    let stat;
+    try {
+      stat = pluginCacheStatSync(targetPath, true);
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+        return pluginPathFailureDiagnostic(targetPath, params.origin, error);
+      }
+    }
     if (!stat) {
       return {
         source: targetPath,
@@ -250,16 +259,29 @@ function prepareInstalledPluginPaths(
   for (const [installOwner, record] of Object.entries(installRecords ?? {})) {
     const installPath = resolveRecordPath(record.installPath);
     const sourcePath = resolveRecordPath(record.sourcePath);
+    // Archived sources may be unavailable; only the selected location owns discovery.
+    const resolved = installPath ?? sourcePath;
+    const present = new Set<string>();
     for (const recordedPath of [installPath, sourcePath]) {
-      if (recordedPath && pluginCacheExistsSync(recordedPath)) {
+      if (!recordedPath) {
+        continue;
+      }
+      try {
+        if (!pluginCacheStatSync(recordedPath, recordedPath === resolved)) {
+          continue;
+        }
+        present.add(recordedPath);
         const key = resolveManagedPluginDirKey(recordedPath);
         if (key) {
           managedPluginDirs.add(key);
         }
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+          diagnostics.push(pluginPathFailureDiagnostic(recordedPath, "global", error));
+        }
       }
     }
-    const resolved = installPath ?? sourcePath;
-    if (!resolved || !pluginCacheExistsSync(resolved)) {
+    if (!resolved || !present.has(resolved)) {
       continue;
     }
     const pathKey = pluginCacheRealpathSync(resolved) ?? path.resolve(resolved);
@@ -314,18 +336,32 @@ function isManagedPluginDir(params: {
   return params.managedPluginDirs.has(key);
 }
 
-function readPackageManifest(
-  dir: string,
-  rejectHardlinks = true,
-  rootRealPath?: string,
-): PackageManifest | null {
+function readPackageManifest(params: {
+  dir: string;
+  rejectHardlinks: boolean;
+  rootRealPath?: string;
+  origin: PluginOrigin;
+  diagnostics: PluginDiagnostic[];
+}): PackageManifest | null {
   const file = readPluginCacheFile({
-    rootDir: dir,
-    ...(rootRealPath !== undefined ? { rootRealPath } : {}),
+    rootDir: params.dir,
+    ...(params.rootRealPath !== undefined ? { rootRealPath: params.rootRealPath } : {}),
     relativePath: "package.json",
-    rejectHardlinks,
+    rejectHardlinks: params.rejectHardlinks,
   });
   if (!file.ok) {
+    if (
+      !(file.failure.reason === "path" && !file.failure.error) &&
+      !isRootFileMissingFailure(file.failure)
+    ) {
+      params.diagnostics.push(
+        pluginPathFailureDiagnostic(
+          path.join(params.dir, "package.json"),
+          params.origin,
+          file.failure.error ?? file.failure,
+        ),
+      );
+    }
     return null;
   }
   const parsed = parsePluginCacheJson(file);
@@ -418,8 +454,11 @@ function isHostBundledPluginRoot(dir: string, env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-function readChildDirectoryNames(dir: string | undefined): Set<string> {
-  if (!dir || !pluginCacheExistsSync(dir)) {
+function readChildDirectoryNames(
+  dir: string | undefined,
+  diagnostics: PluginDiagnostic[],
+): Set<string> {
+  if (!dir) {
     return new Set();
   }
   try {
@@ -430,19 +469,30 @@ function readChildDirectoryNames(dir: string | undefined): Set<string> {
           .map((entry) => entry.name),
       ),
     );
-  } catch {
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+      diagnostics.push(pluginPathFailureDiagnostic(dir, "bundled", error));
+    }
     return new Set();
   }
 }
 
-function readBundledDistOptOutDirectoryNames(sourceExtensionsDir: string | undefined): Set<string> {
+function readBundledDistOptOutDirectoryNames(
+  sourceExtensionsDir: string | undefined,
+  diagnostics: PluginDiagnostic[],
+): Set<string> {
   const names = new Set<string>();
   if (!sourceExtensionsDir) {
     return names;
   }
-  for (const name of readChildDirectoryNames(sourceExtensionsDir)) {
+  for (const name of readChildDirectoryNames(sourceExtensionsDir, diagnostics)) {
     const packageManifest = getPackageManifestMetadata(
-      readPackageManifest(path.join(sourceExtensionsDir, name), false) ?? undefined,
+      readPackageManifest({
+        dir: path.join(sourceExtensionsDir, name),
+        rejectHardlinks: false,
+        origin: "bundled",
+        diagnostics,
+      }) ?? undefined,
     );
     if (packageManifest?.build?.bundledDist === false) {
       names.add(name);
@@ -565,7 +615,13 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       rootDir: dir,
       env,
     });
-    const manifest = readPackageManifest(dir, rejectHardlinks, rootRealPath);
+    const manifest = readPackageManifest({
+      dir,
+      rejectHardlinks,
+      rootRealPath,
+      origin: params.origin,
+      diagnostics,
+    });
     const packageMetadata = getPackageManifestMetadata(manifest ?? undefined);
     const manifestResult = loadPluginManifest(dir, rejectHardlinks, rootRealPath);
     const candidateManifest = manifestResult.ok ? manifestResult : undefined;
@@ -576,6 +632,16 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       normalizeOptionalString(packageMetadata?.channel?.id) ??
       derivePackagePluginIdHint(manifest?.name) ??
       path.basename(dir);
+    // Preserve failed metadata inspection even when no runtime entry is discoverable.
+    if (!manifestResult.ok && manifestResult.diagnosticCode) {
+      diagnostics.push({
+        level: "error",
+        code: manifestResult.diagnosticCode,
+        pluginId: pluginIdHint,
+        message: manifestResult.error,
+        source: manifestResult.manifestPath,
+      });
+    }
     if (
       shouldSkipIncompatiblePackagePluginApi({
         inspectingPreviousArtifact,
@@ -696,30 +762,35 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       skipDirectories?: Set<string>;
     },
   ) {
-    if (!pluginCacheExistsSync(params.dir)) {
-      return;
-    }
     let entries: PluginDirectoryEntry[];
     try {
       entries = readPluginCacheDirectory(params.dir).toSorted((left, right) =>
         left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
       );
     } catch (err) {
-      diagnostics.push(
-        params.origin === "config"
-          ? pluginPathFailureDiagnostic(params.dir, params.origin, err)
-          : {
-              level: "warn",
-              message: `failed to read extensions dir: ${params.dir} (${String(err)})`,
-              source: params.dir,
-            },
-      );
+      if (
+        params.origin === "config" ||
+        (!hasErrnoCode(err, "ENOENT") && !hasErrnoCode(err, "ENOTDIR"))
+      ) {
+        diagnostics.push(pluginPathFailureDiagnostic(params.dir, params.origin, err));
+      }
       return;
     }
 
     for (const entry of entries) {
       const fullPath = path.join(params.dir, entry.name);
-      const type = entry.isSymbolicLink() ? pluginCacheStatSync(fullPath) : entry;
+      if (entry.isSymbolicLink() && shouldIgnoreScannedDirectory(entry.name)) {
+        continue;
+      }
+      let type;
+      try {
+        type = entry.isSymbolicLink() ? pluginCacheStatSync(fullPath, true) : entry;
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+          diagnostics.push(pluginPathFailureDiagnostic(fullPath, params.origin, error));
+        }
+        continue;
+      }
       const entryType = type?.isFile() ? "file" : type?.isDirectory() ? "directory" : null;
       if (entryType === "file") {
         const shouldScanFile = params.scanFiles ?? params.origin === "bundled";
@@ -997,6 +1068,7 @@ function discoverSharedPluginRoots(params: {
       const sourceCheckoutExtensionsDir = resolveBundledSourceCheckoutExtensionsDir(roots.stock);
       const bundledDistOptOutDirectories = readBundledDistOptOutDirectoryNames(
         sourceCheckoutExtensionsDir,
+        result.diagnostics,
       );
       if (sourceCheckoutExtensionsDir) {
         for (const dirName of bundledDistOptOutDirectories) {
@@ -1021,7 +1093,7 @@ function discoverSharedPluginRoots(params: {
         discoverInDirectory({
           dir: sourceCheckoutExtensionsDir,
           origin: "bundled",
-          skipDirectories: readChildDirectoryNames(roots.stock),
+          skipDirectories: readChildDirectoryNames(roots.stock, result.diagnostics),
         });
       }
       if (params.rootScope !== "bundled") {

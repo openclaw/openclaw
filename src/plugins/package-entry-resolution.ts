@@ -2,15 +2,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
-import { matchRootFileOpenFailure, openRootFile } from "../infra/boundary-file-read.js";
+import {
+  isRootFileMissingFailure,
+  matchRootFileOpenFailure,
+  openRootFile,
+  type RootFileOpenFailure,
+} from "../infra/boundary-file-read.js";
 import { resolveRootPath } from "../infra/boundary-path.js";
+import { pluginPathFailureDiagnostic } from "./discovery-availability.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import { getPackageManifestMetadata, type PackageManifest } from "./manifest.js";
 import {
   isTypeScriptPackageEntry,
   listBuiltRuntimeEntryCandidates,
 } from "./package-entrypoints.js";
-import { checkPluginCacheEntry, pluginCacheExistsSync } from "./plugin-cache-files.js";
+import { checkPluginCacheEntry } from "./plugin-cache-files.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { groupPluginRecords } from "./record-groups.js";
 
@@ -27,15 +33,22 @@ type PackageEntrySourceParams = {
   pluginIdHint?: string;
   sourceLabel: string;
   diagnostics: PluginDiagnostic[];
+  origin: PluginOrigin;
   rejectHardlinks?: boolean;
 };
 
 function reportPackageEntryDiagnostic(
-  params: Pick<PackageEntrySourceParams, "diagnostics" | "pluginIdHint" | "sourceLabel">,
+  params: Pick<PackageEntrySourceParams, "diagnostics" | "pluginIdHint" | "sourceLabel" | "origin">,
   level: PluginDiagnostic["level"],
   message: string,
+  failure?: RootFileOpenFailure,
 ): null {
   params.diagnostics.push({
+    ...(failure &&
+    !(failure.reason === "path" && !failure.error) &&
+    !isRootFileMissingFailure(failure)
+      ? pluginPathFailureDiagnostic(params.sourceLabel, params.origin, failure.error ?? failure)
+      : {}),
     level,
     ...(params.pluginIdHint ? { pluginId: params.pluginIdHint } : {}),
     message,
@@ -250,48 +263,27 @@ function resolvePackageEntrySource(params: PackageEntrySourceParams): string | n
     }
   }
 
-  const candidate = candidates.find((entry) => pluginCacheExistsSync(entry)) ?? source;
-  const opened = checkPluginCacheEntry({
-    rootDir: params.packageDir,
-    relativePath: path.relative(params.packageDir, candidate),
-    rootRealPath: params.packageRootRealPath,
-    rejectHardlinks,
-  });
-  if (!opened.ok) {
-    return matchRootFileOpenFailure(opened, {
-      path: () => null,
-      io: () =>
-        reportPackageEntryDiagnostic(
-          params,
-          "warn",
-          `extension entry unreadable (I/O error): ${params.entryPath}`,
-        ),
-      fallback: () =>
-        reportPackageEntryDiagnostic(
-          params,
-          "error",
-          `extension entry escapes package directory: ${params.entryPath}`,
-        ),
+  // Missing output permits fallback; failed inspection must not disappear behind it.
+  for (const candidate of candidates) {
+    const inspected = resolveSafePackageEntry({
+      ...params,
+      entryPath: path.relative(params.packageDir, candidate),
     });
+    if (!inspected) {
+      return null;
+    }
+    if (inspected.existingSource) {
+      return inspected.existingSource;
+    }
   }
-  return opened.exists ? opened.path : null;
+  return null;
 }
 
 function resolveSafePackageEntry(
   params: PackageEntrySourceParams,
 ): { relativePath: string; existingSource?: string } | null {
   const absolutePath = path.resolve(params.packageDir, params.entryPath);
-  if (pluginCacheExistsSync(absolutePath)) {
-    const existingSource = resolvePackageEntrySource(params);
-    if (!existingSource) {
-      return null;
-    }
-    return {
-      relativePath: path.relative(params.packageDir, absolutePath).replace(/\\/g, "/"),
-      existingSource,
-    };
-  }
-
+  const relativePath = path.relative(params.packageDir, absolutePath).replace(/\\/g, "/");
   const checked = checkPluginCacheEntry({
     rootDir: params.packageDir,
     relativePath: params.entryPath,
@@ -299,13 +291,19 @@ function resolveSafePackageEntry(
     rejectHardlinks: params.rejectHardlinks ?? true,
   });
   if (!checked.ok) {
+    if (isRootFileMissingFailure(checked) || (checked.reason === "path" && !checked.error)) {
+      return { relativePath };
+    }
     return reportPackageEntryDiagnostic(
       params,
-      "error",
-      `extension entry escapes package directory: ${params.entryPath}`,
+      checked.reason === "io" ? "warn" : "error",
+      checked.reason === "io"
+        ? `extension entry unreadable (I/O error): ${params.entryPath}`
+        : `extension entry escapes package directory: ${params.entryPath}`,
+      checked,
     );
   }
-  return { relativePath: path.relative(params.packageDir, absolutePath).replace(/\\/g, "/") };
+  return { relativePath, ...(checked.exists ? { existingSource: checked.path } : {}) };
 }
 
 function resolvePackageRuntimeEntrySource(
@@ -340,13 +338,13 @@ function resolvePackageRuntimeEntrySource(
   if (params.origin === "config" || params.origin === "global") {
     const builtEntryCandidates = listBuiltRuntimeEntryCandidates(safeEntry.relativePath);
     for (const candidate of builtEntryCandidates) {
-      if (!pluginCacheExistsSync(path.resolve(params.packageDir, candidate))) {
-        continue;
+      const inspected = resolveSafePackageEntry({ ...params, entryPath: candidate });
+      if (!inspected) {
+        return null;
       }
-      return resolvePackageEntrySource({
-        ...params,
-        entryPath: candidate,
-      });
+      if (inspected.existingSource) {
+        return inspected.existingSource;
+      }
     }
     if (
       (params.requireBuiltRuntimeEntry ?? params.origin === "global") &&

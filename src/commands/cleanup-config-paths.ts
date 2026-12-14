@@ -119,7 +119,8 @@ export function admitRetainedConfigPaths(config: OpenClawConfig) {
     session?.store === undefined || session.store === ""
       ? undefined
       : literalPath(session.store, "session.store", true);
-  if (store?.includes("{agentId}")) {
+  const templatedStore = store?.includes("{agentId}") === true;
+  if (store === undefined || templatedStore) {
     const stable = (value: unknown, field: string) => {
       if (value === undefined) {
         return;
@@ -127,14 +128,14 @@ export function admitRetainedConfigPaths(config: OpenClawConfig) {
       if (typeof value !== "string") {
         invalidField(field, "an agent selector string");
       }
-      if (containsEnvVarReference(value)) {
+      if (templatedStore && containsEnvVarReference(value)) {
         throw new Error(
           `Cannot verify retained session template selector ${field}. Pin the same literal agent selection used by the Gateway before removing a workspace.`,
         );
       }
     };
     // These are the selectors consumed by listConfiguredSessionStoreAgentIds.
-    // Fixed families need no selector restriction: their scan includes every owner.
+    // Default stores consume ids too; fixed families scan every owner without them.
     const acp = optionalRecord(config.acp, "acp");
     stable(acp?.defaultAgent, "acp.defaultAgent");
     if (acp?.allowedAgents !== undefined && !Array.isArray(acp.allowedAgents)) {

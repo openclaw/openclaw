@@ -71,6 +71,7 @@ export function resolveRetainedPluginResources(params: PluginResourceInventoryPa
   const incomplete = diagnostics.find(
     (diagnostic) =>
       diagnostic.code === "plugin-manifest-inspection-failed" ||
+      diagnostic.code === "plugin-discovery-inspection-failed" ||
       diagnostic.code === "configured-plugin-path-inspection-failed",
   );
   if (incomplete) {
