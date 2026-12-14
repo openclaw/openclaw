@@ -420,6 +420,7 @@ it("seeds the stress category mix with readable collector parents and settled un
   const agentConfig = readJson(path.join(stateDir, "openclaw.json")).agents;
   expect(agentConfig.defaults.subagents.archiveAfterMinutes).toBeGreaterThanOrEqual(120);
   const agents = agentConfig.entries;
+  expect(Object.keys(agents)).toHaveLength(8);
   expect(summary.agentCount).toBe(8);
   expect(fs.statSync(agents["agent-8"].workspace).isDirectory()).toBe(true);
 });
