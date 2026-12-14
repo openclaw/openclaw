@@ -98,7 +98,7 @@ import {
 } from "./openclaw-state-schema-publication.js";
 import {
   getOpenClawStatePredecessorSchema,
-  withoutSubagentMaintenanceProtectedIndex,
+  withLegacySubagentMaintenanceProtected,
 } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { UpdateSchemaRefusalError } from "./openclaw-update-schema-refusal.js";
@@ -712,7 +712,7 @@ export function getOpenClawStateReplaySchema(
   });
   return tableExists(database, "subagent_runs") &&
     !tableHasColumn(database, "subagent_runs", "maintenance_protected")
-    ? withoutSubagentMaintenanceProtectedIndex(schema)
+    ? withLegacySubagentMaintenanceProtected(schema)
     : schema;
 }
 

@@ -78,18 +78,13 @@ export function withLegacyWorkshopActivity(schema: string): string {
   return schema.replace(`${activityTable}\n\n`, "");
 }
 
-export function withoutSubagentMaintenanceProtectedIndex(schema: string): string {
-  return schema.replace(
-    "CREATE INDEX IF NOT EXISTS idx_subagent_runs_maintenance_protected\n  ON subagent_runs(created_at, run_id)\n  WHERE maintenance_protected IS NULL OR maintenance_protected != 0;\n",
-    "",
-  );
-}
-
 export function withLegacySubagentMaintenanceProtected(schema: string): string {
-  return withoutSubagentMaintenanceProtectedIndex(schema).replace(
-    "  maintenance_protected INTEGER,\n",
-    "",
-  );
+  return schema
+    .replace("  maintenance_protected INTEGER,\n", "")
+    .replace(
+      "CREATE INDEX IF NOT EXISTS idx_subagent_runs_maintenance_protected\n  ON subagent_runs(created_at, run_id)\n  WHERE maintenance_protected IS NULL OR maintenance_protected != 0;\n",
+      "",
+    );
 }
 
 export function withLegacySessionInbox(schema: string): string {

@@ -906,9 +906,22 @@ describe("subagent registry sqlite store", () => {
     const raw = new DatabaseSync(dbPath);
     try {
       raw.exec(`
-        DROP INDEX IF EXISTS idx_subagent_runs_child_session_key;
-        DROP INDEX IF EXISTS idx_subagent_runs_maintenance_protected;
-        ALTER TABLE subagent_runs DROP COLUMN maintenance_protected;
+        CREATE TABLE subagent_runs_legacy (
+          run_id TEXT NOT NULL PRIMARY KEY,
+          child_session_key TEXT NOT NULL,
+          controller_session_key TEXT,
+          controller_store_path TEXT,
+          requester_session_key TEXT NOT NULL,
+          requester_store_path TEXT,
+          created_at INTEGER NOT NULL,
+          payload_json TEXT NOT NULL DEFAULT '{}'
+        );
+        INSERT INTO subagent_runs_legacy
+          (run_id, child_session_key, controller_session_key, controller_store_path, requester_session_key, requester_store_path, created_at, payload_json)
+          SELECT run_id, child_session_key, controller_session_key, controller_store_path, requester_session_key, requester_store_path, created_at, payload_json
+          FROM subagent_runs;
+        DROP TABLE subagent_runs;
+        ALTER TABLE subagent_runs_legacy RENAME TO subagent_runs;
       `);
     } finally {
       raw.close();
