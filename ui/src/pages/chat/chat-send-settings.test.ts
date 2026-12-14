@@ -11,9 +11,11 @@ import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { expectRpc, makeChatHost } from "./chat-host.test-support.ts";
+import { resumeChatQueue } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { switchChatModel } from "./chat-session.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
+import { handleAbortChat } from "./run-lifecycle.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 beforeEach(() => vi.stubGlobal("sessionStorage", createStorageMock()));
@@ -117,3 +119,38 @@ it.each(["success", "failure"] as const)(
     }
   },
 );
+
+it("keeps a follow-up paused after Stop while a model change finishes", async () => {
+  const patch = createDeferred<SessionsPatchResult>();
+  const initial = createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" });
+  const prompt = "Send the revised meeting notes";
+  const host = modelHost({
+    chatRunId: "running-turn",
+    chatMessage: prompt,
+    requestHandlers: {
+      "sessions.patch": () => patch.promise,
+      "sessions.list": initial,
+      "sessions.abort": { status: "aborted" },
+      "chat.send": { status: "started" },
+    },
+  });
+  await host.sessions.refresh({ agentId: "main", force: true });
+  const selection = switchChatModel(host, `openai/${model}`);
+  const send = handleSendChat(host, undefined, { followUpMode: "steer" });
+  try {
+    await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+    await handleAbortChat(host, { scope: "session", preserveDraft: true });
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await Promise.all([selection, send]);
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
+    expect(host.chatQueue[0]?.text).toBe(prompt);
+    host.chatRunId = null;
+    resumeChatQueue(host);
+    await waitForFast(() =>
+      expectRpc(host.request, "chat.send", expect.objectContaining({ message: prompt })),
+    );
+  } finally {
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await Promise.allSettled([selection, send]);
+  }
+});

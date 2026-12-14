@@ -16,6 +16,7 @@ import {
   type QueuedChatSendResult,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
@@ -126,6 +127,9 @@ export async function deliverChatQueueItem(
       return "pending";
     }
     const drain = async (admittedItem: ChatQueueItem): Promise<QueuedChatSendResult> => {
+      if (parkedChatQueueRows(host, outbox)?.has(admittedItem.id)) {
+        return "pending";
+      }
       const routeVisible = visibleSessionMatches(host, routingSessionKey, admittedItem.agentId);
       if (
         routeVisible &&
