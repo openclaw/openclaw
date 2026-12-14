@@ -143,31 +143,32 @@ export async function prepareUpdate(params: {
   let gitCheckout: string | undefined;
   let undoPinChannel = false;
   let fallback: { releaseRoot: string; checkout: string } | undefined;
-  const deferredTarget = (trial: Trial | null) =>
-    fallback?.releaseRoot ?? legacyPendingTrialSchema.safeParse(trial).data?.previous;
-  const finishPublication = async (trial: Trial | null, checkout = fallback?.checkout) => {
-    if (deferredTarget(trial)) {
+  const attachSelection = async (checkout?: string) => {
+    const { launcher } = await attachLauncher({
+      prefix,
+      runningRoot: fallback?.releaseRoot ?? serving.root,
+      selected: serving.selection,
+      convertService: false,
+      env,
+    });
+    fallback = undefined;
+    if (checkout) {
       try {
-        await attachLauncher({
-          prefix,
-          runningRoot: fallback?.releaseRoot ?? serving.root,
-          selected: serving.selection,
-          convertService: false,
-          env,
-        });
-        fallback = undefined;
-      } catch (error) {
-        await writeTrial(trial, prefix);
-        throw error;
-      }
-      try {
-        if (checkout) {
-          await markForwarding(checkout, resolveLauncherPath(prefix), prefix);
-        }
+        await markForwarding(checkout, launcher, prefix);
       } catch (error) {
         console.warn(
           `Could not forward the checkout to the selected release: ${formatErrorMessage(error)}`,
         );
+      }
+    }
+  };
+  const finishPublication = async (trial: Trial | null, checkout = fallback?.checkout) => {
+    if (fallback || legacyPendingTrialSchema.safeParse(trial).success) {
+      try {
+        await attachSelection(checkout);
+      } catch (error) {
+        await writeTrial(trial, prefix);
+        throw error;
       }
     }
     undoPinChannel = false;
@@ -690,9 +691,10 @@ export async function prepareUpdate(params: {
         }
       }
       const warnings: string[] = [];
-      const delayed = deferredTarget(trial);
-      const { launcher, previous } = delayed
-        ? { launcher: resolveLauncherPath(prefix), previous: delayed }
+      const historical = legacyPendingTrialSchema.safeParse(trial).data;
+      const priorTarget = fallback?.releaseRoot ?? historical?.previous;
+      const { launcher, previous } = priorTarget
+        ? { launcher: resolveLauncherPath(prefix), previous: priorTarget }
         : await attachLauncher({
             prefix,
             runningRoot,
@@ -756,6 +758,9 @@ export async function prepareUpdate(params: {
         },
       });
       await verifyServingRelease(serving);
+      if (fallback && !historical) {
+        await attachSelection(fallback.checkout);
+      }
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
@@ -772,7 +777,7 @@ export async function prepareUpdate(params: {
           prefix,
         );
       } catch (error) {
-        if ((!firstSwitch && !delayed) || (await readTrial(prefix))?.target !== trialTarget) {
+        if ((!firstSwitch && !priorTarget) || (await readTrial(prefix))?.target !== trialTarget) {
           throw error;
         }
       }

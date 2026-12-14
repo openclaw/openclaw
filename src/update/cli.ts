@@ -317,13 +317,13 @@ async function needsCheckoutUpdater(): Promise<boolean> {
     return true;
   }
   const trial = await readTrial(prefix);
-  if (trial?.phase !== "pending") {
-    return legacyPendingTrialSchema.safeParse(trial).success;
+  if (legacyPendingTrialSchema.safeParse(trial).success) {
+    return true;
   }
   const selected = readPackageReleaseSlotSync(gitReleaseSlot(prefix));
-  return (
-    !selected || !(await pathExists(path.join(selected.releaseRoot, "src/update/check-release.ts")))
-  );
+  return selected
+    ? !(await pathExists(path.join(selected.releaseRoot, "src/update/check-release.ts")))
+    : trial?.phase === "pending";
 }
 
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
