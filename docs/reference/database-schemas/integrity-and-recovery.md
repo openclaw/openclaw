@@ -91,9 +91,9 @@ Before ready, the Gateway scans agent database content only for a migration step
 that rewrites existing rows, limited to the relations that step declares. Boot-time
 legacy import planning never runs a whole-file check: a missing, expired, or
 revoked proof never delays readiness and is repaid by the background verifier.
-Explicit `openclaw doctor` keeps its fresh check. A dead owner's lease reclaim keeps the completed full
-verification; only a live owner's lease release without a confirmed close revokes
-it, with a warning. This relies on SQLite's crash consistency: agent connections
+Explicit `openclaw doctor` keeps its fresh check. A dead owner's lease reclaim
+keeps the completed full verification; only a live owner's lease release without
+a confirmed close revokes it, with a warning. This relies on SQLite's crash consistency: agent connections
 use WAL (rollback journal on network volumes) with `synchronous = NORMAL`, so a
 killed process loses at most uncommitted work and never damages committed pages.
 
