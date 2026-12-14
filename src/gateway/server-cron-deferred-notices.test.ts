@@ -19,6 +19,7 @@ import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
   installRequesterCronAuthorityTestHooks,
@@ -356,6 +357,8 @@ it.each([
       resetSystemEventsForTest();
     }
     if (mode === "unread after rejected correction") {
+      const before = await noticeStore(job.id).entries();
+      expect(before).toHaveLength(3);
       const worker = await import("../cron/service/runtime-mutation.js");
       using _ = vi
         .spyOn(worker, "runCronRuntimeMutation")
@@ -363,7 +366,7 @@ it.each([
       await expect(cron.update(job.id, { schedule, enabled: true })).rejects.toThrow(
         "edit rejected",
       );
-      expect(await noticeStore(job.id).count()).toBe(3);
+      expect(await noticeStore(job.id).entries()).toEqual(before);
     } else if (mode === "unread after rename") {
       const operations = await import("../plugin-state/plugin-state-operation.js");
       using _ = vi
@@ -442,14 +445,27 @@ it.each([
       expect(cron.getJob(job.id)?.enabled).toBe(false);
     }
     if (mode === "failed recovery") {
-      const worker = await import("../plugin-state/plugin-state-worker-client.js");
-      using _ = vi
-        .spyOn(worker, "comparePluginStateUpdateInWorker")
-        .mockRejectedValueOnce(new Error("busy"));
-      await expect(cron.update(job.id, { schedule, enabled: true })).rejects.toThrow("busy");
+      const before = await noticeStore(job.id).entries();
+      const { db } = openOpenClawStateDatabase();
+      db.exec(`CREATE TRIGGER reject_notice_move BEFORE UPDATE OF value_json ON plugin_state_entries
+        WHEN OLD.plugin_id = 'core:cron-deferred-notices'
+        BEGIN SELECT RAISE(ABORT, 'notice write busy'); END`);
+      try {
+        await expect(cron.update(job.id, { schedule, enabled: true })).rejects.toThrow(
+          "notice write busy",
+        );
+      } finally {
+        db.exec("DROP TRIGGER reject_notice_move");
+      }
       expect(cron.getJob(job.id)?.enabled).toBe(false);
+      expect(await noticeStore(job.id).entries()).toEqual(before);
     }
-    await cron.update(job.id, { schedule, enabled: true });
+    const corrected = await cron.update(job.id, { schedule, enabled: true });
+    if (mode === "failed recovery" || mode === "unread after rejected correction") {
+      expect(await noticeStore(job.id).entries()).toMatchObject([
+        { value: { text: b, notBeforeRunAtMs: corrected.state.nextRunAtMs } },
+      ]);
+    }
     await cron.run(job.id, "force");
     now = mode === "unread repeated retry" ? start + 3 * day : start + 2 * day;
     await cron.run(job.id, "due");

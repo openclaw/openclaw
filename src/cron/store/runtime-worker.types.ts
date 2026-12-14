@@ -63,8 +63,9 @@ export type CronStreamMutationAdmissionFacts = {
 };
 
 export type CronJobMutationRefusal = { kind: "store-changed" };
-export type CronDeferredNoticeDiscard = Omit<PluginStateNamespaceReplacement, "entries"> & {
-  keys?: readonly string[];
+export type CronDeferredNoticeMutation = Omit<PluginStateNamespaceReplacement, "entries"> & {
+  discard: "all" | readonly string[];
+  recover?: ReadonlySet<string>;
 };
 
 type CronExternalStreamSource = { scheduleKey: string; identity: string };
@@ -116,7 +117,7 @@ export type CronRuntimeMutationInputs = {
     preconditionJob?: CronJob;
     receiptMutation?: {
       jobId: string;
-      discardDeferredNotices?: CronDeferredNoticeDiscard;
+      deferredNotices?: CronDeferredNoticeMutation;
       triggerStateChanged: boolean;
       scheduleChanged: boolean;
     };

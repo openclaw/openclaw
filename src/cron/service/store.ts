@@ -478,7 +478,7 @@ export async function persistCronJobMutation(params: {
     await runCronRuntimeMutation({
       context: source.context,
       type: "cron.mutateJobs",
-      createAdmission: params.receiptMutation?.discardDeferredNotices
+      createAdmission: params.receiptMutation?.deferredNotices
         ? withPluginStatePublication(
             streamAdmission?.createAdmission ??
               createSqliteWorkerWriteAdmission(assertCurrent, [
@@ -487,7 +487,7 @@ export async function persistCronJobMutation(params: {
             source.context,
             undefined,
             undefined,
-            params.receiptMutation.discardDeferredNotices,
+            params.receiptMutation.deferredNotices,
           )
         : streamAdmission?.createAdmission,
       input: structuredClone({

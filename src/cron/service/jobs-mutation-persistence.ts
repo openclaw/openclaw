@@ -90,14 +90,7 @@ export async function persistUpdatedJob(params: {
     !discardAll && !isJobEnabled(previousJob)
       ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, previousJob)
       : undefined;
-  if (enabling && pending?.overflow.size && nextJob.state.nextRunAtMs !== undefined) {
-    await state.deps.rescheduleDeferredSessionEvents?.(
-      nextJob.id,
-      pending.overflow,
-      nextJob.state.nextRunAtMs,
-      previousJob.createdAtMs,
-    );
-  }
+  const recover = enabling ? pending?.overflow : undefined;
   const previousRevision = resolveCronJobConfigRevision(previousJob);
   await persistCronJobMutation({
     state,
@@ -120,14 +113,15 @@ export async function persistUpdatedJob(params: {
     suppressScheduledJobId: nextJob.id,
     receiptMutation: {
       jobId: nextJob.id,
-      discardDeferredNotices:
-        discardAll || pending?.discardOnEdit.length
+      deferredNotices:
+        discardAll || pending?.discardOnEdit.length || recover?.size
           ? {
               ...prepareKeyedStoreOptions(CRON_DEFERRED_NOTICE_OWNER, {
                 namespace: cronDeferredNoticeKey(state.deps.storeKey, nextJob.id),
                 retention: "retained",
               }),
-              keys: pending?.discardOnEdit,
+              discard: discardAll ? "all" : (pending?.discardOnEdit ?? []),
+              recover,
             }
           : undefined,
       triggerStateChanged,
