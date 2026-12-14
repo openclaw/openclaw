@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
@@ -77,6 +78,7 @@ import {
   readTrial,
   removeTrial,
   resolvePrefix,
+  type Trial,
 } from "./store.js";
 import {
   gitTargetIsCurrent,
@@ -131,7 +133,7 @@ export async function prepareUpdate(params: {
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
   let undoPinChannel = false;
-  let superseded: string | undefined;
+  let supersededTrial: Trial | undefined;
   const interruptSuperseded = async (runId: string) => {
     if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
       await finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
@@ -139,9 +141,8 @@ export async function prepareUpdate(params: {
   };
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
-    const pending = superseded ? await readTrial(prefix) : null;
-    if (pending?.phase === "pending" && pending.runId === superseded) {
-      await interruptSuperseded(pending.runId);
+    if (supersededTrial && isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
+      await interruptSuperseded(supersededTrial.runId);
       await removeTrial(prefix);
     }
     const { plugins, step } = await runPluginMaintenance({
@@ -198,7 +199,8 @@ export async function prepareUpdate(params: {
           "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
       }
-      superseded = trial?.phase === "pending" ? trial.runId : undefined;
+      supersededTrial = trial?.phase === "pending" ? trial : undefined;
+      const superseded = supersededTrial?.runId;
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       const pin = params.gitPin;
