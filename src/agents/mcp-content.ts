@@ -60,7 +60,23 @@ export function addMcpReadReferences(
     ) {
       continue;
     }
+    let structured: unknown;
+    if (wholeResult && !isRecord(source.structuredContent)) {
+      try {
+        structured = JSON.parse(block.text.replace(/^structuredContent:\r?\n/, ""));
+      } catch {
+        return result;
+      }
+      if (!isRecord(structured)) {
+        return result;
+      }
+    }
     const readRef = remember(block.text);
+    if (readRef && structured) {
+      const envelope = { structuredContent: structured, readRef };
+      result.content = [{ type: "text", text: JSON.stringify(envelope) }];
+      return setMcpCodeModeGuestResult(result, { ...source, ...envelope });
+    }
     if (readRef) {
       refs.push({ type: "text", text: JSON.stringify({ readRef, index }) });
     }
