@@ -612,7 +612,7 @@ describe("cleanup path removals", () => {
       };
       await expect(
         removeWorkspaceDirs([target], fixture.runtime, {
-          retainedState: { ...fixture, cfg },
+          retainedState: { ...fixture, cfg, authoredConfig: cfg },
           removeStateRows: true,
         }),
       ).rejects.toThrow("retained OpenClaw state");

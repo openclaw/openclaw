@@ -112,6 +112,13 @@ rm -rf /Applications/OpenClaw.app
 session stores. Preview and removal refuse a selection that would remove retained
 data or whose retained paths cannot be verified.
 
+The same authored-path check covers custom agent directories, session stores,
+and paths used to discover plugins. The Gateway and uninstall shell can expand
+these values differently. Pin the same existing Gateway location before retrying;
+do not substitute the shell's path. Literal relative `session.store` paths remain
+relative to the selected state directory, and `{agentId}` templates remain supported.
+Plugin discovery requires literal fully qualified load and workspace paths.
+
 For a file provider that uses `~`, a relative path, or environment substitutions:
 
 1. Inspect the Gateway's actual service definition or foreground launch context.

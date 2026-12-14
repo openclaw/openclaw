@@ -1,6 +1,10 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { listAgentIds, resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
+import {
+  listAgentEntries,
+  listAgentIds,
+  resolveEffectiveAgentDir,
+} from "../agents/agent-scope-config.js";
 import { listWorkspaceStateAliases } from "../agents/workspace-state-store.js";
 import { formatConfigIssueSummary } from "../config/issue-format.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -15,16 +19,16 @@ import {
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveGatewayLockPaths } from "../infra/gateway-lock.js";
-import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { realpathViaExistingPrefix } from "../infra/path-containment.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { resolveRetainedPluginResources } from "../plugins/manifest-backup-resources.js";
-import { listSecretsDotEnvPaths, listSecretsFileProviderPaths } from "../secrets/storage-paths.js";
+import { listSecretsDotEnvPaths } from "../secrets/storage-paths.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { resolveSkillLibraryRoot } from "../skills/library/paths.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomeInString } from "../utils.js";
+import { admitRetainedConfigPaths } from "./cleanup-config-paths.js";
 import {
   assertCleanupUnlistedLinkCurrent,
   captureCleanupPath,
@@ -170,21 +174,38 @@ async function retainedPaths(
     OPENCLAW_CONFIG_PATH: state.configPath,
   };
   const cfg = state.cfg;
-  if (!state.authoredConfig && Object.keys(cfg.secrets?.providers ?? {}).length) {
+  if (
+    !state.authoredConfig &&
+    (Object.keys(cfg.secrets?.providers ?? {}).length ||
+      cfg.session?.store ||
+      cfg.agents?.defaults?.workspace ||
+      cfg.plugins?.load?.paths?.length ||
+      listAgentEntries(cfg).some((entry) => entry.agentDir || entry.workspace))
+  ) {
     throw new Error(
-      "Cannot verify authored secret provider paths before workspace removal. Restore readable configuration and includes, then retry.",
+      "Cannot verify authored retained paths before workspace removal. Restore readable configuration and includes, then retry.",
     );
   }
+  const admitted = admitRetainedConfigPaths(state.authoredConfig ?? {});
   const locks = resolveGatewayLockPaths(env);
   const agentDirs = listAgentIds(cfg).map((id) => resolveEffectiveAgentDir(cfg, id, { env }));
   const registered = await inspectOpenClawRegisteredAgentDatabases({
     env,
     includeIncompatibleSchemaVersions: true,
   });
-  const sessionDatabases = listConfiguredSessionStoreAgentIds(cfg).flatMap((agentId) => {
-    const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
+  const storeAgents =
+    !admitted.sessionStore || admitted.sessionStore.includes("{agentId}")
+      ? listConfiguredSessionStoreAgentIds(cfg)
+      : [undefined];
+  const storePaths = new Set(
+    storeAgents.map((agentId) =>
+      resolveSessionStorePathCore(admitted.sessionStore, { agentId, env }),
+    ),
+  );
+  const sessionDatabases = [...storePaths].flatMap((storePath) => {
     try {
-      return listSqliteTargetCandidatePathsForSessionStorePath(storePath, agentId);
+      // Retention covers every owner, including unregistered suffixes and sidecars.
+      return listSqliteTargetCandidatePathsForSessionStorePath(storePath);
     } catch (error) {
       if (!hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM")) {
         throw error;
@@ -216,9 +237,10 @@ async function retainedPaths(
     ),
   );
   const dotEnvPaths = listSecretsDotEnvPaths(state);
+  // The default-layout env file follows retained state, not the cleanup HOME.
   const gatewayEnvPath = resolveGatewayDotEnvPath(
     path.join(state.stateDir, ".env"),
-    resolveRequiredHomeDir(env),
+    path.dirname(state.stateDir),
   );
   const legacyCredentials = resolveLegacyClientCredentialSources(state.stateDir).flatMap(
     ({ sourcePath, claimPath, nativeClaimPath }) => [sourcePath, claimPath, nativeClaimPath],
@@ -233,7 +255,7 @@ async function retainedPaths(
         ...dotEnvPaths,
         ...(gatewayEnvPath ? [gatewayEnvPath] : []),
         ...legacyCredentials,
-        ...listSecretsFileProviderPaths(state.authoredConfig ?? {}),
+        ...admitted.secretPaths,
       ].map((target) => ({ target, subtree: false })),
       ...[locks.configLockPath, locks.stateLockPath, locks.ownerLockPath, ...activeLockPaths].map(
         (target) => ({ target, subtree: false }),
