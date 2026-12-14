@@ -191,13 +191,25 @@ try {
       };
     });
     try {
+      let parentActive = false;
+      const setParentActive = (active: boolean) => {
+        if (active) {
+          registerAgentRunContext("ancestor-run", {
+            sessionKey: key(0),
+            sessionId: "ancestor-measure-0",
+            agentId: "main",
+            projectSessionActive: true,
+          });
+        } else {
+          clearAgentRunContext("ancestor-run");
+        }
+        parentActive = active;
+        for (const peer of peers) {
+          peer.revisions.delete(key(0));
+        }
+      };
       if (values["active-run"]) {
-        registerAgentRunContext("ancestor-run", {
-          sessionKey: key(0),
-          sessionId: "ancestor-measure-0",
-          agentId: "main",
-          projectSessionActive: true,
-        });
+        setParentActive(true);
       }
       await projection.ensureMaterialized();
       const leaves = wide
@@ -243,6 +255,7 @@ try {
       let ancestorTraversals = 0;
       let frames = 0;
       let serializations = 0;
+      let verifiedReferences = 0;
       let digest: ReturnType<typeof createHash> | undefined;
       let leafIndex = 0;
       const failures: unknown[] = [];
@@ -274,10 +287,11 @@ try {
                 peer.revisions.get(ancestor.key),
                 "Unknown ancestor reference",
               );
+              verifiedReferences++;
               ancestor.revision = "revision";
               continue;
             }
-            assert.equal(ancestor.hasActiveRun, values["active-run"] && index === 0);
+            assert.equal(ancestor.hasActiveRun, parentActive && index === 0);
             const children = wide ? leaves : [key(index + 1)];
             const visible =
               privateSibling && peer.client.authenticatedUserId === "synthetic-profile-0"
@@ -308,10 +322,12 @@ try {
           context,
         );
         assert(project, "Lifecycle publication must retain its prepared projector");
-        assert.equal(connIds.size, peers.length, "Missing or unexpected recipient");
+        if (digest) {
+          assert.equal(connIds.size, peers.length, "Missing or unexpected recipient");
+        }
         const fragments = new Map<() => readonly Buffer[], readonly Buffer[]>();
         for (const peer of peers) {
-          assert(connIds.has(peer.client.connId), `Missing recipient ${peer.client.connId}`);
+          assert(connIds.has(peer.client.connId), "Missing recipient");
           const projected = project(peer.client);
           assert(projected, "Shared synthetic row must reach each recipient");
           const serialize = projected.serializePayload;
@@ -369,6 +385,9 @@ try {
           leafIndex = wide ? position + 1 : position * 4 + 3;
           const sessionKey = leaves[position]!;
           const before = frames;
+          if (digest && wide && values["active-run"] && index < 2) {
+            setParentActive(index === 1);
+          }
           if (values.churn === "state") {
             runOpenClawAgentWriteTransaction(
               (database) => {
@@ -404,7 +423,9 @@ try {
           if (failures.length) {
             throw failures[0];
           }
-          assert.equal(frames - before, clientCount, "Expected one frame per recipient");
+          if (digest) {
+            assert.equal(frames - before, clientCount, "Expected one frame per recipient");
+          }
         }
       };
       const clearHistories = () => {
@@ -420,6 +441,8 @@ try {
       for (const index of variants.keys()) {
         clearHistories();
         frames = 0;
+        verifiedReferences = 0;
+        serializations = 0;
         digest = createHash("sha256");
         await run(index, leaves.length * 2);
         assert.equal(frames, leaves.length * 2 * clientCount);
@@ -427,6 +450,7 @@ try {
         digest = undefined;
       }
       const verifiedFrames = frames;
+      const verifiedSerializations = serializations;
       if (variants.length > 1) {
         assert.equal(digests[0], digests[1], "Normalized recipient payload bytes must match");
       }
@@ -515,6 +539,8 @@ try {
         activeRun: values["active-run"],
         privateSibling,
         verifiedFrames,
+        verifiedReferences,
+        verifiedSerializations,
         normalizedPayloadDigest: digests[0],
         sources: variants.map((variant) => ({
           arm: variant.name,

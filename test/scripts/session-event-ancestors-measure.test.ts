@@ -37,7 +37,9 @@ it("verifies serialized ancestor rows and references for every connection before
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(readFileSync(path.join(root, "timing.json"), "utf8"))).toMatchObject({
       verifiedFrames: 16,
-      results: [{ frames: 4 }],
+      verifiedReferences: 12,
+      verifiedSerializations: 4,
+      results: [{ frames: 4, serializations: 1 }],
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
