@@ -78,8 +78,6 @@ const PROMPT_CACHE_PREWARM_FORMS = new Map<Api, "no output" | "one output token"
   ["azure-openai-responses", "no output"],
   ["anthropic-messages", "no output"],
   ["openai-completions", "one output token"],
-  ["google-generative-ai", "one output token"],
-  ["google-interactions", "one output token"],
 ]);
 
 function createSupportedTransportStreamFn(
@@ -100,10 +98,6 @@ export function resolvePromptCachePrewarmRefusal(
   if (form === "one output token" && isNativeOpenAIEndpoint(model)) {
     // OpenAI fails a reasoning reply cut short by its output cap (400) instead of returning it.
     return "prewarm unsupported on this route";
-  }
-  if (typeof requestParams?.cachedContent === "string" && requestParams.cachedContent.trim()) {
-    // A caller-managed explicit cache keeps its own expiry; reading it does not extend it.
-    return "explicit cached content";
   }
   // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value).
   return resolveOpenAIResponsesRequestServiceTier(model, requestParams) === "ultrafast"

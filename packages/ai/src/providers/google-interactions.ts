@@ -270,11 +270,6 @@ export const streamGoogleInteractions: StreamFunction<
         }
         body = nextBody;
       }
-      if (options?.cachePrewarm) {
-        // The Interactions API has no zero-output request: one output token reads the cached
-        // prefix, which the output cap is not part of.
-        body = { ...body, generation_config: { ...body.generation_config, max_output_tokens: 1 } };
-      }
       const optionRecord = asRecord(options);
       const metadata = asRecord(optionRecord.videoMetadata ?? optionRecord.video_metadata);
       const processing: Record<string, unknown> = {};
@@ -690,7 +685,7 @@ export const streamGoogleInteractions: StreamFunction<
 
           const status = typeof interaction.status === "string" ? interaction.status : "completed";
           if (status === "incomplete") {
-            output.stopReason = options?.cachePrewarm ? "stop" : "length";
+            output.stopReason = "length";
           } else if (status === "completed" || status === "requires_action") {
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";

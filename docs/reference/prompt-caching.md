@@ -327,8 +327,6 @@ API has no zero-output request:
   sends the full history.
 - Chat Completions (OpenRouter, Moonshot and other compatible routes): the
   output cap set to 1 token. The cap is not part of the cached prefix.
-- Gemini generateContent and Interactions: `maxOutputTokens` /
-  `max_output_tokens` set to 1. Thinking models may report one thought token.
 
 The prewarm reads the cached prefix and so restarts its lifetime. Nothing is
 written to the transcript. Each prewarm records its usage as an internal
@@ -346,27 +344,25 @@ A session gets prewarms only when all of these hold:
     Chat Completions routes, where the tier is the one the request's markers
     asked for.
   - The lifetime the route's provider plugin declares for an implicit cache:
-    Gemini on the AI Studio API (10 minutes) and Kimi on Moonshot's own API (5
-    minutes). Both were measured: neither provider documents one.
+    Kimi on Moonshot's own API (5 minutes, measured; Moonshot documents none).
 
   Routes whose cache outlives an idle half hour need no prewarm and get none
   (DeepSeek, Z.AI GLM and xAI Grok, measured), as does a 12-hour OpenAI
-  lifetime, which a read does not restart. Routes with an unknown lifetime get
-  none: ChatGPT sign-in, third-party hosts serving open models, Gemini or Kimi
-  through OpenRouter (Gemini there did not count a 1-token read as a cache hit),
-  and Vertex. Local models have no billed cache, so there is nothing to keep
-  warm.
+  lifetime, which a read does not restart. Gemini gets none: its implicit cache
+  is best-effort, a 1-token read often does not count as a hit (never, in
+  measurements on Gemini Flash), and reads did not reliably keep the cache for
+  the next turn. Routes with an unknown lifetime get none: ChatGPT sign-in,
+  third-party hosts serving open models, Kimi through OpenRouter, and Vertex.
+  Local models have no billed cache, so there is nothing to keep warm.
 
 - The route's transport can send a prewarm: Anthropic Messages, OpenAI
-  Responses, Chat Completions, or Gemini. Bedrock Converse gets none even though
+  Responses, or Chat Completions. Bedrock Converse gets none even though
   its replies report a cache-write tier, because it would answer the prewarm as
   an ordinary request. Chat Completions on the native OpenAI API gets none:
   OpenAI fails a reasoning reply cut short by the one-token cap instead of
   returning it, so those sessions keep their cache countdown but get no
   prewarm (OpenAI Responses, the provider's default, prewarms). With `cacheRetention: "none"` the request carries no
-  cache markers, so it gets none even when earlier replies wrote a cache. A
-  session that sends a caller-managed Gemini `cachedContent` gets none: that
-  cache keeps its own expiry, and reading it does not extend it.
+  cache markers, so it gets none even when earlier replies wrote a cache.
 - The session runs on the embedded OpenClaw runtime (non-embedded harnesses
   such as Codex or Agents API get none).
 - Fast mode is not `auto`: auto mode picks the service tier from each run's own
@@ -423,8 +419,7 @@ remembers the last 256 skipped sessions in memory, so with more, or after a
 restart or keep-warm is turned off and on, the same reason can log again:
 `route changed`,
 `fast mode auto`, `model unavailable`, `near context limit`,
-`no known warmable lifetime`, `explicit cached content`,
-`prewarm unsupported on the ultrafast tier`, `prewarm unsupported on this route`
+`no known warmable lifetime`, `prewarm unsupported on the ultrafast tier`, `prewarm unsupported on this route`
 or `not interactive`. No settled reply (including a tool call still running), a
 non-embedded runtime and a lapsed wake log at debug only. A used-up prewarm
 budget and a provider backoff send nothing without a log line; the failed

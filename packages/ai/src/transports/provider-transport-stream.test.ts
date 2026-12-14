@@ -129,25 +129,20 @@ it.each([
     undefined,
     "no known warmable lifetime",
   ],
-  // Chat Completions and Gemini have no zero-output request; their transports cap the prewarm at
-  // one output token. Whether the route is worth warming is the lifetime's call.
+  // Chat Completions has no zero-output request; its transport caps the prewarm at one output
+  // token. Whether the route is worth warming is the lifetime's call.
   [
     "Chat Completions",
     makeProviderModel("openai-completions", "openrouter", "anthropic/claude-test"),
     undefined,
     undefined,
   ],
-  [
-    "Gemini generateContent",
-    makeProviderModel("google-generative-ai", "google", "gemini-test"),
-    undefined,
-    undefined,
-  ],
+  // Gemini's implicit cache does not reliably count a one-token read as a hit.
   [
     "Gemini Interactions",
     makeProviderModel("google-interactions", "google", "gemini-test"),
     undefined,
-    undefined,
+    "no known warmable lifetime",
   ],
   // OpenAI keeps the cache, but fails a reasoning reply cut short by a one-token cap.
   [
@@ -155,13 +150,6 @@ it.each([
     makeProviderModel("openai-completions", "openai", "gpt-5.6", nativeOpenAI),
     undefined,
     "prewarm unsupported on this route",
-  ],
-  // A caller-managed explicit cache keeps its own expiry; reading it does not extend it.
-  [
-    "explicit cached content",
-    makeProviderModel("google-generative-ai", "google", "gemini-test"),
-    { cachedContent: "cachedContents/abc" },
-    "explicit cached content",
   ],
   [
     "the ultrafast tier",

@@ -147,42 +147,6 @@ describe("google-interactions provider", () => {
     },
   );
 
-  it.each([
-    [true, "stop", 1],
-    [false, "length", 4096],
-  ] as const)(
-    "caps a prewarm (%s) at one output token and settles its cutoff as %s",
-    async (cachePrewarm, stopReason, maxOutputTokens) => {
-      const fetchMock = vi.fn<typeof fetch>(async () =>
-        sseResponse(
-          completedSse({
-            status: "incomplete",
-            usage: {
-              total_input_tokens: 1000,
-              total_cached_tokens: 990,
-              total_output_tokens: 0,
-              total_thought_tokens: 1,
-              total_tokens: 1001,
-            },
-          }),
-        ),
-      );
-      vi.stubGlobal("fetch", fetchMock);
-      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
-        apiKey: "api-key",
-        maxTokens: 4096,
-        ...(cachePrewarm ? { cachePrewarm } : {}),
-        onPayload: (payload) => payload,
-      }).result();
-
-      expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({
-        generation_config: { max_output_tokens: maxOutputTokens },
-      });
-      expect(result.stopReason).toBe(stopReason);
-      expect(result.usage.cacheRead).toBe(990);
-    },
-  );
-
   it("preserves failed response status, body and Retry-After for host cooldown", async () => {
     vi.stubGlobal(
       "fetch",
