@@ -23,7 +23,7 @@ export type ChannelHistoryWindow<T extends HistoryEntry = HistoryEntry> = {
     historyKey: string;
     limit: number;
   }) => HistoryEntry[] | undefined;
-  clear: (params: { historyKey: string; limit: number }) => void;
+  clear: (params: { historyKey: string; limit: number; capturedEntries?: readonly T[] }) => void;
 };
 
 export function createChannelHistoryWindow<T extends HistoryEntry = HistoryEntry>(params: {

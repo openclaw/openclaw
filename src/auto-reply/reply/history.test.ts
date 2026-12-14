@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { normalizeHistoryMediaEntries, recordPendingHistoryEntryWithMedia } from "./history.js";
+import {
+  clearChannelHistoryIfEnabled,
+  normalizeHistoryMediaEntries,
+  recordPendingHistoryEntryWithMedia,
+} from "./history.js";
 import type { HistoryEntry } from "./history.types.js";
 
 const entry = { sender: "Alice", body: "<media:image>", messageId: "msg-1" };
@@ -73,4 +77,36 @@ describe("history media recording", () => {
       },
     ]);
   });
+
+  it.each(["before", "after"])(
+    "consumes captured media rows %s media completion without resurrecting them",
+    async (timing) => {
+      const media = createDeferred<HistoryEntry["media"]>();
+      const historyMap = new Map<string, HistoryEntry[]>();
+      const original = Object.freeze({ ...entry });
+      const pending = recordPendingHistoryEntryWithMedia({
+        historyMap,
+        historyKey: "room",
+        limit: 5,
+        entry: original,
+        media: () => media.promise,
+      });
+      const capturedEntries = [...historyMap.get("room")!];
+      const fresh = { sender: "Bob", body: "fresh" };
+      historyMap.get("room")!.push(fresh);
+      const clear = () =>
+        clearChannelHistoryIfEnabled({ historyMap, historyKey: "room", limit: 5, capturedEntries });
+      if (timing === "before") {
+        clear();
+      }
+      media.resolve([{ path: "/tmp/a.png", kind: "image" }]);
+      await pending;
+      if (timing === "after") {
+        expect(historyMap.get("room")![0]?.media).toHaveLength(1);
+        clear();
+      }
+      expect(historyMap.get("room")).toEqual([fresh]);
+      expect(original).toEqual(entry);
+    },
+  );
 });

@@ -132,9 +132,11 @@ export async function recordChannelHistoryEntryWithMedia<T extends HistoryEntry>
   if (params.shouldRecord && !params.shouldRecord()) {
     return [];
   }
-  const recordedEntry = params.entry;
+  const recordedEntry = typeof params.media === "function" ? { ...params.entry } : params.entry;
   const history =
-    typeof params.media === "function" ? recordChannelHistoryEntryIfEnabled(params) : undefined;
+    typeof params.media === "function"
+      ? recordChannelHistoryEntryIfEnabled({ ...params, entry: recordedEntry })
+      : undefined;
   const resolvedMedia = typeof params.media === "function" ? await params.media() : params.media;
   if (params.shouldRecord && !params.shouldRecord()) {
     return history ?? [];
@@ -148,7 +150,7 @@ export async function recordChannelHistoryEntryWithMedia<T extends HistoryEntry>
     const currentHistory = params.historyMap.get(params.historyKey);
     const entryIndex = currentHistory?.indexOf(recordedEntry) ?? -1;
     if (media.length > 0 && currentHistory && entryIndex >= 0) {
-      currentHistory[entryIndex] = { ...recordedEntry, media };
+      recordedEntry.media = media;
     }
     return history;
   }
@@ -258,10 +260,24 @@ export function clearChannelHistoryIfEnabled(params: {
   historyMap: Map<string, HistoryEntry[]>;
   historyKey: string;
   limit: number;
+  capturedEntries?: readonly HistoryEntry[];
 }): void {
-  if (params.limit > 0) {
-    params.historyMap.set(params.historyKey, []);
+  if (params.limit <= 0) {
+    return;
   }
+  if (params.capturedEntries === undefined) {
+    params.historyMap.set(params.historyKey, []);
+    return;
+  }
+  const history = params.historyMap.get(params.historyKey);
+  if (!params.capturedEntries.length || !history?.length) {
+    return;
+  }
+  const captured = new Set(params.capturedEntries);
+  params.historyMap.set(
+    params.historyKey,
+    history.filter((entry) => !captured.has(entry)),
+  );
 }
 
 /**

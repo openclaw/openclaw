@@ -186,6 +186,17 @@ For plaintext context, `buildHistoryContext(...)` and
 also accept `historyKind: "recent"`. Their default `"pending"` framing is
 unchanged; use these helpers instead of inventing command-sensitive markers.
 
+For pending channel history, capture the selected original map entries when
+assembling context, before asynchronous work. Pass those references as
+`history.capturedEntries` to the turn finalizer, or as `capturedEntries` to
+`createChannelHistoryWindow(...).clear(...)` at the channel's existing settlement
+boundary. Only those rows are removed, so messages arriving during the turn stay
+available to the next turn. Do not use the copied `InboundHistory` projection or
+read the live map again at settlement. An empty capture consumes nothing;
+omitting the field retains the legacy whole-window clear for older plugins and
+intentional window replacement. This does not change when success, failure, or
+delivery causes a channel to consume history.
+
 ## Agent group dispatch
 
 The shared inbound dispatcher coordinates qualified `broadcast` entries before

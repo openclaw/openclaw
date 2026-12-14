@@ -43,6 +43,7 @@ type MattermostInboundTurnParams = {
   historyKey: string | null;
   historyLimit: number;
   channelHistories: Map<string, HistoryEntry[]>;
+  capturedHistory: readonly HistoryEntry[];
   pinnedMainDmOwner: string | null;
   botLoopProtection?: ChannelBotLoopProtectionFacts;
   turnAdoptionLifecycle?: MattermostIngressLifecycle;
@@ -426,6 +427,7 @@ export async function dispatchMattermostInboundTurn(
             isGroup: Boolean(historyKey),
             historyKey: historyKey ?? undefined,
             historyMap: channelHistories,
+            capturedEntries: params.capturedHistory,
             limit: historyLimit,
           },
           dispatcherOptions,
