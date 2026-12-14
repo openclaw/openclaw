@@ -21,7 +21,6 @@ import {
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
-import { setImmediate as yieldToSignals } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { inflateSync } from "node:zlib";
 import { z } from "zod";
@@ -1031,7 +1030,7 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
     let disposal: Disposal | undefined;
     return {
       release,
-      preparePayloadRemoval() {
+      removePayload() {
         if (lstatSync(join(current.root, "recovery.lock"), { throwIfNoEntry: false })) {
           throw new Error(
             "Another or interrupted recovery owns this copy; its recovery lock must remain protected.",
@@ -1050,7 +1049,7 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
               slotIdentity: current.slotIdentity,
             },
           );
-          return undefined;
+          return;
         }
         let receipt = current.receipt;
         if (
@@ -1060,7 +1059,7 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
         }
         if (!lstatSync(join(current.root, receiptName), { throwIfNoEntry: false })) {
           disposal = saveDisposal(syncRoot, readDisposal(syncRoot, current.id));
-          return undefined;
+          return;
         }
         const generations = recoveryMetadata(current.root, join(current.root, "payload", "source"));
         const payload = join(current.root, "payload");
@@ -1085,43 +1084,24 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
             receipt,
           },
         );
-        return () => {
-          release.assertOwned();
-          assertIdentity(current.root, receipt.rootIdentity);
-          if (
-            JSON.stringify(readMirrorState(syncRoot, current.id).receipt) !==
-              JSON.stringify(receipt) ||
-            JSON.stringify(readDisposal(syncRoot, current.id)) !== JSON.stringify(disposal) ||
-            lstatSync(join(current.root, "recovery.lock"), { throwIfNoEntry: false })
-          ) {
-            throw new Error("source mirror disposal ownership changed");
-          }
-          if (lstatSync(payload, { throwIfNoEntry: false })) {
-            assertIdentity(payload, receipt.payloadIdentity);
-          }
-          if (
-            JSON.stringify(recoveryMetadata(current.root, join(payload, "source"))) !==
-            JSON.stringify(generations)
-          ) {
-            throw new Error("source mirror recovery metadata changed");
-          }
-          for (const name of generations) {
-            rmSync(join(current.root, name));
-          }
-          if (generations.length && !syncDirectory(current.root)) {
-            throw new Error("source mirror metadata removal could not be recorded durably");
-          }
-          rmSync(payload, { recursive: true, force: true });
-          for (const name of [
-            manifestName,
-            mirrorDatabase,
-            `${mirrorDatabase}-journal`,
-            `${mirrorDatabase}-wal`,
-            `${mirrorDatabase}-shm`,
-          ]) {
-            rmSync(join(current.root, name), { force: true });
-          }
-        };
+        release.assertOwned();
+        assertIdentity(current.root, receipt.rootIdentity);
+        for (const name of generations) {
+          rmSync(join(current.root, name));
+        }
+        if (generations.length && !syncDirectory(current.root)) {
+          throw new Error("source mirror metadata removal could not be recorded durably");
+        }
+        rmSync(payload, { recursive: true, force: true });
+        for (const name of [
+          manifestName,
+          mirrorDatabase,
+          `${mirrorDatabase}-journal`,
+          `${mirrorDatabase}-wal`,
+          `${mirrorDatabase}-shm`,
+        ]) {
+          rmSync(join(current.root, name), { force: true });
+        }
       },
       removeSlot() {
         release.assertOwned();
@@ -1225,7 +1205,7 @@ function allocateMirrorSlot(syncRoot: string, key: string) {
           allocation!();
           allocation = undefined;
           try {
-            victim.preparePayloadRemoval()?.();
+            victim.removePayload();
             if (!acquire()) {
               return undefined;
             }
@@ -2043,11 +2023,8 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
             await checkUsers(before, true);
             releaseRecoveryLock();
           }
-          const removePayload = victim.preparePayloadRemoval();
-          await yieldToSignals();
-          await yieldToSignals();
           options.signal?.throwIfAborted();
-          removePayload?.();
+          victim.removePayload();
           allocation = mirrorLock(join(syncRoot, "mirrors", ".allocation.lock"), true);
           if (!allocation) {
             throw new Error(
@@ -2319,20 +2296,16 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     await checkClaims();
     await checkUsers(receipt, Boolean(releaseMirror));
     options.signal?.throwIfAborted();
-    const validationReceipt = receipt;
-    const validateRemoval = () => {
-      validatePayload(root, validationReceipt, manifest, witness.witness, retainedOutputs);
-      if (manifest.artifacts) {
-        verifyPreservedCrabboxArtifacts(
-          source,
-          manifest.artifacts,
-          validationReceipt.state === "removing",
-          receiptDeadline(validationReceipt),
-        );
-      }
-      return recoveryMetadata(root, source, manifest.artifacts);
-    };
-    let generations = validateRemoval();
+    validatePayload(root, receipt, manifest, witness.witness, retainedOutputs);
+    if (manifest.artifacts) {
+      verifyPreservedCrabboxArtifacts(
+        source,
+        manifest.artifacts,
+        receipt.state === "removing",
+        receiptDeadline(receipt),
+      );
+    }
+    const generations = recoveryMetadata(root, source, manifest.artifacts);
     if (options.dryRun) {
       witness.revalidate();
       assertCurrentReceipt();
@@ -2348,10 +2321,6 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       };
     }
     saveReceipt({ ...receipt, state: "removing", hold: undefined, witness: selectedWitness });
-    await yieldToSignals();
-    await yieldToSignals();
-    options.signal?.throwIfAborted();
-    generations = validateRemoval();
     witness.revalidate();
     assertCurrentReceipt();
     rmSync(join(root, "payload"), { recursive: true, force: true });
