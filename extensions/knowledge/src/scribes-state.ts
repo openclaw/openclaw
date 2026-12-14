@@ -643,13 +643,12 @@ export async function loadScribes(
           current = run.result;
         }
       }
-      const snapshot: ScribeSnapshot = {
-        scribe,
-        ...(imported?.state ?? {
+      const snapshot: ScribeSnapshot = Object.assign(
+        { scribe, jobs: keyed },
+        imported?.state ?? {
           status: deriveStatus({ session, job, result: current, setupSent: sentIndex >= 0 }),
-        }),
-        jobs: keyed,
-      };
+        },
+      );
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (feature && verifiesSaves(result)) {
         const history = run?.run;
