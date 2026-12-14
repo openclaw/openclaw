@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { createChatSendLateFollowupDisposition } from "./chat-send-late-followup.js";
 
 function createFixture(originatingChannel = "webchat") {
   const info = vi.fn();
-  const deliver = vi.fn(async () => ({ kind: "delivered" as const }));
+  const deliver = vi.fn(async (_batch: { payloads: ReplyPayload[] }) => ({
+    kind: "delivered" as const,
+  }));
   const disposition = createChatSendLateFollowupDisposition({
     runId: "original-run",
     originatingChannel,
@@ -74,10 +76,11 @@ describe("chat.send late queued follow-up disposition", () => {
     expect(disposition.deliver.ownsCompletion("webchat")).toBe(false);
   });
 
-  it("keeps tool summaries out of the WebChat answer and keeps their media", async () => {
+  it("keeps tool summaries out of the WebChat answer and keeps media and prompts", async () => {
     const { deliver, disposition } = createFixture();
     disposition.recordQueued();
     const media = { text: "screenshot (completed)", mediaUrl: "https://example.test/shot.png" };
+    const question = { text: "Which branch?", channelData: { askUser: { id: "q-1" } } };
     await disposition.deliver({
       ...batch("followup-run"),
       payloads: [{ text: "run_command (completed): ok" }],
@@ -86,13 +89,13 @@ describe("chat.send late queued follow-up disposition", () => {
     expect(deliver).not.toHaveBeenCalled();
     await disposition.deliver({
       ...batch("followup-run"),
-      payloads: [media],
+      payloads: [media, question],
       completion: { kind: "progress", toolResult: true },
     });
     await disposition.deliver(batch("followup-run"));
     expect(deliver.mock.calls.map(([call]) => call.payloads)).toEqual([
-      [{ mediaUrl: media.mediaUrl }],
-      [{ mediaUrl: media.mediaUrl }, { text: "followup-run" }],
+      [{ mediaUrl: media.mediaUrl }, question],
+      [{ mediaUrl: media.mediaUrl }, question, { text: "followup-run" }],
     ]);
   });
 
