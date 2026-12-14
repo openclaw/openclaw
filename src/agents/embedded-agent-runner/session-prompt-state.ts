@@ -274,7 +274,7 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
 }
 
 export function readSessionPinnedTools(
-  params: Omit<ToolSurfaceInput, "tools"> & { requesterMcpListingKey?: string },
+  params: SavedToolScope,
 ): readonly ToolDefinition[] | undefined {
   const known = resolveSessionToolSurface({ ...params, tools: [] }).known;
   if (
@@ -288,36 +288,52 @@ export function readSessionPinnedTools(
 
 const unavailableIdentity = "legacy:unavailable";
 
-function unresolvedSessionToolNames(
-  params: Pick<ToolSurfaceInput, "entries" | "historyBoundaryCount" | "state">,
-) {
+type SavedToolScope = Omit<ToolSurfaceInput, "tools"> & {
+  requesterMcpListingKey?: string;
+};
+
+function savedSessionToolBindings(params: SavedToolScope) {
   const pin = readToolSurfaceCheckpoint(params.entries);
   if (!pin || pin.historyId !== resolvePromptHistoryId(params)) {
     return undefined;
   }
-  let names = pin.unresolvedToolNames && new Set(pin.unresolvedToolNames);
+  const refresh = pin.toolPolicy !== params.toolPolicy;
+  const sameScope =
+    refresh &&
+    sameSystemPromptRoute(pin.routeKey, params.routeKey) &&
+    (params.requesterMcpListingKey === undefined ||
+      params.requesterMcpListingKey === pin.requesterMcpListingKey);
+  let bindings: Map<string, string | undefined> | undefined;
+  for (const name of pin.unresolvedToolNames ?? []) {
+    (bindings ??= new Map()).set(name, undefined);
+  }
   for (const { name, mcpIdentity } of pin.tools) {
     if (mcpIdentity === undefined || mcpIdentity === unavailableIdentity) {
-      (names ??= new Set()).add(name);
+      (bindings ??= new Map()).set(name, undefined);
+    } else if (refresh && mcpIdentity !== null) {
+      (bindings ??= new Map()).set(name, sameScope ? mcpIdentity : undefined);
     }
   }
-  return names;
+  return bindings;
 }
 
 export function readSessionToolReservations(
-  params:
-    | Pick<ToolSurfaceInput, "entries" | "historyBoundaryCount" | "state">
-    | Pick<ToolSurface, "unresolvedToolNames">,
+  params: SavedToolScope | Pick<ToolSurface, "unresolvedToolNames">,
   tools: readonly AnyAgentTool[],
 ): Set<string> | undefined {
-  const unverified =
+  const bindings =
     "entries" in params
-      ? unresolvedSessionToolNames(params)
-      : params.unresolvedToolNames && new Set(params.unresolvedToolNames);
+      ? savedSessionToolBindings(params)
+      : params.unresolvedToolNames &&
+        new Map(params.unresolvedToolNames.map((name) => [name, undefined]));
   let reserved: Set<string> | undefined;
-  if (unverified) {
+  if (bindings) {
     for (const tool of tools) {
-      if (unverified.has(tool.name) && getPluginToolMeta(tool)?.mcp) {
+      if (
+        bindings.has(tool.name) &&
+        getPluginToolMeta(tool)?.mcp &&
+        bindings.get(tool.name) !== sessionToolMcpIdentity(tool)
+      ) {
         (reserved ??= new Set()).add(tool.name);
       }
     }
@@ -458,15 +474,30 @@ export function prepareSessionToolSurface(
     }
   }
   if (!pinned || additions || legacy) {
-    const unresolved = unresolvedSessionToolNames(params);
+    const bindings = savedSessionToolBindings(params);
     const unavailable = (name: string): ToolDefinition => ({
       name,
       description: "This saved tool name is no longer available. Choose a current tool.",
       parameters: { type: "object", properties: {} },
       mcpIdentity: unavailableIdentity,
     });
-    pinned =
-      pinned?.map((definition) => {
+    let rebound: Set<AnyAgentTool> | undefined;
+    if (!pinned && bindings) {
+      pinned = [];
+      for (const [name, identity] of bindings) {
+        if (identity === undefined) {
+          continue;
+        }
+        const current = built.get(identity);
+        if (current) {
+          pinned.push({ ...describeSessionToolDefinition(current), name });
+          (rebound ??= new Set()).add(current);
+        } else if (built.has(name)) {
+          pinned.push(unavailable(name));
+        }
+      }
+    } else if (legacy && pinned) {
+      pinned = pinned.map((definition) => {
         if (definition.mcpIdentity !== undefined) {
           return definition;
         }
@@ -477,7 +508,10 @@ export function prepareSessionToolSurface(
         return params.legacyRefusalAliases?.has(definition.name)
           ? unavailable(definition.name)
           : { ...definition, mcpIdentity: unavailableIdentity };
-      }) ?? [];
+      });
+    } else {
+      pinned = pinned ? [...pinned] : [];
+    }
     const reserved = new Set(pinned.map((tool) => tool.name));
     for (const name of params.legacyRefusalAliases ?? []) {
       if (!reserved.has(name)) {
@@ -487,6 +521,9 @@ export function prepareSessionToolSurface(
     }
     let occupied: Set<string> | undefined;
     for (const tool of additions ?? params.tools) {
+      if (rebound?.has(tool)) {
+        continue;
+      }
       if (!reserved.has(tool.name)) {
         pinned.push(describeSessionToolDefinition(tool));
         continue;
@@ -495,7 +532,7 @@ export function prepareSessionToolSurface(
       if (mcp) {
         occupied ??= normalizeReservedToolNames([
           ...reserved,
-          ...(unresolved ?? []),
+          ...(bindings?.keys() ?? []),
           ...collectAllowedToolNames(params),
         ]);
         const name = buildSafeToolName({
@@ -507,9 +544,9 @@ export function prepareSessionToolSurface(
         pinned.push({ ...describeSessionToolDefinition(tool), name });
       }
     }
-    if (unresolved) {
+    if (bindings) {
       for (const { name } of pinned) {
-        unresolved.delete(name);
+        bindings.delete(name);
       }
     }
     pinned.sort((a, b) => a.name.localeCompare(b.name));
@@ -520,7 +557,7 @@ export function prepareSessionToolSurface(
       publicationListing: known?.publicationListing,
       requesterMcpListingKey,
       tools: pinned,
-      unresolvedToolNames: unresolved?.size ? [...unresolved] : undefined,
+      unresolvedToolNames: bindings?.size ? [...bindings.keys()] : undefined,
     };
   }
   return pinned.map((pin) => {

@@ -278,6 +278,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   );
   const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   if (usesSystemPromptSeries) {
+    const toolScope = () => ({
+      state: sessionPromptState,
+      routeKey: promptRouteKey,
+      toolPolicy: toolPolicyDigest,
+      requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
+      entries: sessionManager[sessionManagerReadTranscriptBranch](),
+      historyBoundaryCount: sessionManager.getBoundaryCount(),
+    });
     const changed = await input.toolCatalog.installToolListingPin(
       (tools, refresh) =>
         prepareSessionPublicationToolListing({
@@ -289,26 +297,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           tools,
           refresh,
         }),
-      () =>
-        forkPin
-          ? forkPin.tools
-          : readSessionPinnedTools({
-              state: sessionPromptState,
-              routeKey: promptRouteKey,
-              toolPolicy: toolPolicyDigest,
-              entries: sessionManager[sessionManagerReadTranscriptBranch](),
-              historyBoundaryCount: sessionManager.getBoundaryCount(),
-              requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
-            }),
-      (tools) =>
-        readSessionToolReservations(
-          forkPin ?? {
-            state: sessionPromptState,
-            entries: sessionManager[sessionManagerReadTranscriptBranch](),
-            historyBoundaryCount: sessionManager.getBoundaryCount(),
-          },
-          tools,
-        ),
+      () => (forkPin ? forkPin.tools : readSessionPinnedTools(toolScope())),
+      (tools) => readSessionToolReservations(forkPin ?? toolScope(), tools),
     );
     if (changed) {
       const prepare = systemPrompt.prepareToolPrompt;

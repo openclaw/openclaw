@@ -234,6 +234,8 @@ async function plan(
 
 const mcpPinModes = [
   "default",
+  "verified-direct-policy",
+  "verified-search-policy",
   "selectors",
   "suffix",
   "legacy",
@@ -255,7 +257,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
     mode.endsWith("-route") ||
     mode === "legacy-policy" ||
     mode === "legacy-requester";
-  const direct = mode.startsWith("legacy-direct");
+  const direct = mode.includes("-direct");
   const calls: string[] = [];
   const buildMcp = (...rawNames: string[]) =>
     buildBundleMcpToolsFromCatalog({
@@ -315,7 +317,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       streamFn: wrapStreamFnTrimToolCallNames(
         createTurnSequenceStream([
           ...Array.from({ length: directCalls }, (_, i) => [makeCall(alias, `direct-${i}`)]),
-          ...(direct && listed.length > 1 ? [[makeCall(alias + "-2", "current")]] : []),
+          ...(direct && legacy && listed.length > 1 ? [[makeCall(alias + "-2", "current")]] : []),
           ...(mode === "suffix" || direct
             ? []
             : [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]]),
@@ -383,11 +385,14 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
     },
   });
   routeKey = mode.endsWith("-route") ? "changed-route" : routeKey;
-  toolPolicy = offlineRebuild || mode === "legacy-policy" ? "changed-policy" : toolPolicy;
+  toolPolicy =
+    offlineRebuild || mode === "legacy-policy" || mode.startsWith("verified-")
+      ? "changed-policy"
+      : toolPolicy;
   requesterMcpListingKey = mode === "legacy-requester" ? "another-requester" : undefined;
   for (const [tools, originalAvailable] of [
     ...(mode.startsWith("legacy-direct-offline") ? [[[], false] as const] : []),
-    ...(direct && (!rebuilt || offlineRebuild) ? [[initial, true] as const] : []),
+    ...(direct && legacy && (!rebuilt || offlineRebuild) ? [[initial, true] as const] : []),
     [both, true],
     [buildMcp("weather-probe"), false],
   ] as const) {
@@ -434,13 +439,13 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
             originalAvailable,
           );
         }
-        if (legacy) {
+        if (legacy || mode.startsWith("verified-")) {
           prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
           await persistSessionSystemPrompt(pin.state, async (type, data) => {
             await manager.appendCustomEntryAsync(type, data);
           });
           entries = manager.getBranch();
-          if (offline) {
+          if (offline || !legacy) {
             return;
           }
           expect(
