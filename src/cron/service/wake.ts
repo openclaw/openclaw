@@ -357,7 +357,7 @@ export async function wake(
   const cutoff = current && resolveDeferredReceiverRunAt(current, nowMs, userTimezone);
   const pending = state.deps.deferSessionEvent(
     text,
-    job,
+    current ?? job,
     expectedTarget,
     assertCurrent,
     cutoff ?? runAtMs,

@@ -115,6 +115,8 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
   const start = Date.parse("2030-01-02T09:00:00Z");
   const tomorrow = start + 86_400_000;
   const ready = "R".repeat(1200);
+  const captured = Promise.withResolvers<typeof expectedTarget>();
+  let pendingWake: ReturnType<CronService["wake"]> | undefined;
   const turns: string[][] = [];
   let now = start - 1;
   const cron = new CronService(
@@ -129,6 +131,8 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
         notices.start();
         if (now === start) {
           if (edit === "keep") {
+            captured.resolve(expectedTarget);
+            expect(await pendingWake).toEqual({ ok: true });
             await send(ready);
             await send(ready);
             await expect(send("S".repeat(1200))).rejects.toThrow("prompt limit");
@@ -165,6 +169,12 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
         onOutcome() {},
       });
       resetSystemEventsForTest();
+      pendingWake = cron.wake({
+        mode: "next-heartbeat",
+        text: "During capture",
+        expectedTarget,
+        captureWakeTarget: () => captured.promise,
+      });
     }
     now = start;
     await cron.run(job.id, "due");
@@ -184,7 +194,9 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
     now = tomorrow;
     await cron.run(job.id, "due");
     expect(turns).toEqual(
-      edit === "clear" ? [[], [], ["Ready"]] : [[], [], [ready, "Forced"], [ready]],
+      edit === "clear"
+        ? [[], [], ["Ready"]]
+        : [[], [], ["During capture", ready, "Forced"], [ready]],
     );
   } finally {
     cron.stop();
