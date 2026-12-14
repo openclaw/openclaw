@@ -11,7 +11,6 @@ it.runIf(process.platform === "linux")(
   async ({ signal }) => {
     const instance = await createOpenClawTestInstance({
       name: "sre-idle-restart",
-      entrypoint: ["dist/entry.js"],
       state: { layout: "split" },
       startTimeoutMs: 90_000,
       stopTimeoutMs: 95_000,

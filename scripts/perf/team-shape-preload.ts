@@ -21,10 +21,16 @@ export function resolveSrePreload(file: string | undefined): SrePreload | undefi
   return { mode, sha256: createHash("sha256").update(readFileSync(actual)).digest("hex") };
 }
 
-export async function controlSrePreload(
+export function controlSrePreload(child: ChildProcess, action: "prepare"): Promise<void>;
+export function controlSrePreload(
   child: ChildProcess,
   action: "start" | "stop",
   window: { start: number; end?: number },
+): Promise<void>;
+export async function controlSrePreload(
+  child: ChildProcess,
+  action: "prepare" | "start" | "stop",
+  window?: { start: number; end?: number },
 ) {
   const id = randomUUID();
   await new Promise<void>((resolve, reject) => {
@@ -46,7 +52,10 @@ export async function controlSrePreload(
       finish(value.ok === true ? undefined : new Error("SRE preload control refused"));
     };
     const exited = () => finish(new Error("Gateway exited during SRE preload control"));
-    const timer = setTimeout(() => finish(new Error("SRE preload control timed out")), 10_000);
+    const timer = setTimeout(
+      () => finish(new Error("SRE preload control timed out")),
+      action === "prepare" ? 60_000 : 10_000,
+    );
     child.on("message", receive);
     child.once("exit", exited);
     child.once("error", finish);
@@ -134,6 +143,9 @@ export function preloadEvidenceProblem(
       sample.usedHeapBytes <= sample.heapSizeLimitBytes &&
       sample.usedHeapBytes / sample.heapSizeLimitBytes >= 0.79;
     if (
+      !count(evidence.preparedAt) ||
+      evidence.preparedAt < evidence.initializedAt ||
+      evidence.preparedAt > window.start ||
       !pressureAt(effect.startSample, window.start) ||
       !pressureAt(effect.stopSample, window.end) ||
       !count(effect.heapSizeLimitBytes) ||

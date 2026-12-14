@@ -1598,9 +1598,6 @@ if (teamPluginCatalog) {
     cfg.plugins.entries[id] = { ...cfg.plugins.entries[id], enabled: true };
   }
 }
-if (refusedCallStorm || values["usability-probes"]) {
-  prepareSreFixturePlugins(cfg);
-}
 let knowledgeRoot: string | undefined;
 let knowledgeRevision = 0;
 const knowledgeLatencies: number[] = [];
@@ -2358,6 +2355,9 @@ if (operatorToken) {
     throw new Error("--operator-token-auth cannot be combined with trusted-proxy scenarios");
   }
   cfg.gateway = { ...cfg.gateway, auth: { mode: "token", token: operatorToken } };
+}
+if (refusedCallStorm || values["usability-probes"]) {
+  prepareSreFixturePlugins(cfg);
 }
 writePrivateTextFileAtomicSync(configPath, JSON.stringify(cfg), path.dirname(configPath));
 const chunk = values["answer-chunk"];
@@ -6929,6 +6929,9 @@ try {
     await delay(startAt - Date.now());
   }
   const warmStartReleasedAtEpochMs = Date.now();
+  if (srePreload?.mode === "heap-limit") {
+    await controlSrePreload(gateway, "prepare");
+  }
   if (values["team-stress"]) {
     await controlTeamStressTelemetry(gateway, "start");
     teamStressStartedAt = Date.now();

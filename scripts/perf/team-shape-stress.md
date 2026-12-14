@@ -439,10 +439,11 @@ messages to every client. Use the same setting on every arm.
 
 Fault mode heap-limit: `--gateway-preload scripts/perf/sre-heap-ballast-preload.mjs`
 fills the Gateway's main heap with retained ballast to 80 % of its limit (the
-product's own memory warning ratio) when the measured window starts, after startup
+product's own memory warning ratio) in a bounded preparation step after startup
 and warmup, keeping 256 MiB for the young generation. Containment is verified before
-allocation; heaps too small to attain that pressure reject the start control.
-This avoids exhausting the remaining heap during startup before any measurement.
+allocation; heaps too small to attain that pressure reject preparation.
+Telemetry and the measured window start only after preparation is acknowledged.
+This avoids exhausting the heap during startup or counting ballast setup as workload.
 It prints `SRE_HEAP_BALLAST {...}` with the reached values.
 
 Fault mode root-pileup: `--gateway-preload scripts/perf/sre-root-leak-preload.mjs`

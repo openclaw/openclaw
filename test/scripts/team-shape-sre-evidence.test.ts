@@ -337,47 +337,64 @@ it("retains a known root-quiescence breach without enough samples for a slope", 
   });
   expect(rows.find((row) => row.id.startsWith("T5"))?.verdict).toBe("FAIL");
 });
-it("writes preload evidence only for acknowledged control boundaries", async ({ signal }) => {
-  const root = temporary.make("preload-ipc-");
-  const output = path.join(root, "sre-preload.json");
-  const moduleUrl = new URL("../../scripts/perf/sre-preload-evidence.mjs", import.meta.url).href;
-  const script = `import {installPreloadEvidence} from ${JSON.stringify(moduleUrl)};
-    let start=0,end=0;
+it.each([false, true])(
+  "writes evidence only after preparation and measured controls (prepare: %s)",
+  async (prepare, { signal }) => {
+    const root = temporary.make("preload-ipc-");
+    const output = path.join(root, "sre-preload.json");
+    const moduleUrl = new URL("../../scripts/perf/sre-preload-evidence.mjs", import.meta.url).href;
+    const script = `import {installPreloadEvidence} from ${JSON.stringify(moduleUrl)};
+    let start=0,end=0,prepared=false;
     installPreloadEvidence("root-pileup",new URL(${JSON.stringify(moduleUrl)}),
-      value=>{start=value},value=>{end=value},()=>({start,end}));
+      value=>{start=value},value=>{end=value},()=>({start,end,prepared}),
+      ${prepare ? "()=>{prepared=true}" : "undefined"});
     process.on("message",m=>{if(m.fixtureShutdown)process.disconnect()});
     process.send("ready");`;
-  const abort = new AbortController();
-  let failure: unknown;
-  const start = Date.now();
-  const status = await runManagedCommand({
-    bin: process.execPath,
-    args: ["--input-type=module", "-e", script],
-    env: { ...process.env, OPENCLAW_SRE_EVIDENCE_PATH: output },
-    stdio: ["ignore", "ignore", "pipe", "ipc"],
-    timeoutMs: 10_000,
-    signal: AbortSignal.any([signal, abort.signal]),
-    onReady(child) {
-      void (async () => {
-        await once(child, "message");
-        await controlSrePreload(child, "start", { start });
-        await controlSrePreload(child, "stop", { start, end: start + 1000 });
-        child.send({ fixtureShutdown: true });
-      })().catch((error: unknown) => {
-        failure = error;
-        abort.abort();
-      });
-    },
-  });
-  expect(failure).toBeUndefined();
-  expect(status).toBe(0);
-  expect(JSON.parse(fs.readFileSync(output, "utf8"))).toMatchObject({
-    format: "openclaw-team-sre-preload-v1",
-    mode: "root-pileup",
-    window: { start, end: start + 1000 },
-    effect: { start, end: start + 1000 },
-  });
-});
+    const abort = new AbortController();
+    let failure: unknown;
+    let start = 0;
+    const status = await runManagedCommand({
+      bin: process.execPath,
+      args: ["--input-type=module", "-e", script],
+      env: { ...process.env, OPENCLAW_SRE_EVIDENCE_PATH: output },
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+      timeoutMs: 10_000,
+      signal: AbortSignal.any([signal, abort.signal]),
+      onReady(child) {
+        void (async () => {
+          await once(child, "message");
+          if (prepare) {
+            await expect(controlSrePreload(child, "start", { start: Date.now() })).rejects.toThrow(
+              "refused",
+            );
+            await controlSrePreload(child, "prepare");
+            expect(fs.existsSync(output)).toBe(false);
+          }
+          start = Date.now();
+          await controlSrePreload(child, "start", { start });
+          await controlSrePreload(child, "stop", { start, end: start + 1000 });
+          child.send({ fixtureShutdown: true });
+        })().catch((error: unknown) => {
+          failure = error;
+          abort.abort();
+        });
+      },
+    });
+    expect(failure).toBeUndefined();
+    expect(status).toBe(0);
+    const evidence = JSON.parse(fs.readFileSync(output, "utf8"));
+    if (prepare) {
+      expect(evidence.preparedAt).toBeLessThanOrEqual(start);
+      expect(evidence.preparedAt).toBeGreaterThanOrEqual(evidence.initializedAt);
+    }
+    expect(evidence).toMatchObject({
+      format: "openclaw-team-sre-preload-v1",
+      mode: "root-pileup",
+      window: { start, end: start + 1000 },
+      effect: { start, end: start + 1000, prepared: prepare },
+    });
+  },
+);
 it("requires every preset client and method, not just matching aggregate counts", () => {
   const storm = resolveRefusedCallStormOptions({ preset: "workboard-forbidden" })!;
   const window = { start: 1, end: 4001 };
@@ -523,6 +540,7 @@ it("validates attained built-in preload effects against this source and workload
         mode,
         sourceSha256: sha256,
         initializedAt: 900,
+        ...(mode === "heap-limit" ? { preparedAt: 950 } : {}),
         window: run.workloadWindow,
         effect,
         ...delta,
@@ -545,6 +563,10 @@ it("validates attained built-in preload effects against this source and workload
   };
   save("heap-limit", heap);
   expect(preloadEvidenceProblem(run, { mode: "heap-limit", sha256 }, true)).toBeUndefined();
+  for (const preparedAt of [undefined, 899, 1100]) {
+    save("heap-limit", heap, { preparedAt });
+    expect(preloadEvidenceProblem(run, { mode: "heap-limit", sha256 }, true)).toBeTruthy();
+  }
   for (const effect of [
     { ...heap, usedHeapAfterBytes: 0 },
     { ...heap, goalBytes: 1 },

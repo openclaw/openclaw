@@ -74,6 +74,58 @@ it("preserves existing sessions when seeding offline replay history", async ({ s
   });
 });
 
+it.each([
+  { name: "probe-only", args: ["--usability-probes"] },
+  { name: "storm-only", args: ["--refused-call-storm-preset", "workboard-forbidden"] },
+])(
+  "enrolls Workboard through measurement fixture preparation for $name",
+  async ({ args }, { signal }) => {
+    const stateDir = path.join(temporary.make("team-shape-sre-plugins-"), "state");
+    const { env } = await generateTeamShapeFixture(
+      options(
+        stateDir,
+        "--sessions 3 --agents 1 --runs 0 --approvals 0 --cron 0 --projects 0 --transcript-mib 0",
+      ),
+    );
+    const configPath = path.join(stateDir, "openclaw.json");
+    const config = readJson(configPath);
+    config.plugins = { ...config.plugins, allow: ["openai"] };
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    await promisify(execFile)(
+      resolveTestNodeExecPath(),
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "scripts/perf/transcript-broadcast-measure.ts",
+        "--state-dir",
+        stateDir,
+        "--entry",
+        "src/entry.ts",
+        "--scenario",
+        "memory-soak",
+        "--runs",
+        "1",
+        "--history-turns",
+        "1",
+        "--seed-history",
+        "--reset-every-rounds",
+        "0",
+        ...args,
+      ],
+      { env, encoding: "utf8", signal },
+    );
+    const directories = fs
+      .readdirSync(stateDir)
+      .filter((name) => name.startsWith("broadcast-measure-"));
+    expect(directories).toHaveLength(1);
+    const measured = readJson(path.join(stateDir, directories[0]!, "openclaw.json"));
+    expect(measured.plugins.enabled).toBe(true);
+    expect(measured.plugins.allow).toEqual(expect.arrayContaining(["openai", "workboard"]));
+    expect(measured.plugins.entries.workboard.enabled).toBe(true);
+  },
+  60_000,
+);
+
 it("rejects unsafe ports and refuses to overwrite existing state", async () => {
   for (const port of ["18789", "39999", "65536", "NaN"]) {
     expect(() => parseTeamShapeOptions(["--state-dir", "/unused", "--port", port])).toThrow();

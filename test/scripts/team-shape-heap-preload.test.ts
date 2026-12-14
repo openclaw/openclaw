@@ -4,6 +4,7 @@ const state = vi.hoisted(() => ({
   calls: 0,
   heapLimit: 2 * 1024 ** 3,
   rejectBoundary: false,
+  prepare: undefined as (() => void) | undefined,
   start: undefined as (() => void) | undefined,
   stop: undefined as (() => void) | undefined,
   snapshot: undefined as (() => unknown) | undefined,
@@ -29,7 +30,15 @@ vi.mock("../../scripts/perf/team-shape-heap-containment.ts", () => ({
 }));
 vi.mock("../../scripts/perf/sre-preload-evidence.mjs", () => ({
   installPreloadEvidence: vi.fn(
-    (_mode: string, _source: URL, start: () => void, stop: () => void, snapshot: () => unknown) => {
+    (
+      _mode: string,
+      _source: URL,
+      start: () => void,
+      stop: () => void,
+      snapshot: () => unknown,
+      prepare: () => void,
+    ) => {
+      state.prepare = prepare;
       state.start = start;
       state.stop = stop;
       state.snapshot = snapshot;
@@ -41,6 +50,7 @@ beforeEach(() => {
   state.calls = 0;
   state.heapLimit = 2 * 1024 ** 3;
   state.rejectBoundary = false;
+  state.prepare = undefined;
   state.start = undefined;
   state.stop = undefined;
   state.snapshot = undefined;
@@ -49,10 +59,13 @@ afterEach(() => {
   Reflect.deleteProperty(globalThis, Symbol.for("openclaw.perf.sreHeapBallast"));
   vi.clearAllMocks();
 });
-it("allocates only at measurement start and records the same pressure through cutoff", async () => {
+it("prepares ballast before measurement and records pressure at both boundaries", async () => {
   await import("../../scripts/perf/sre-heap-ballast-preload.mjs");
   expect(state.calls).toBe(0);
   expect(Reflect.get(globalThis, Symbol.for("openclaw.perf.sreHeapBallast"))).toEqual([]);
+  state.prepare!();
+  expect(state.snapshot!()).toMatchObject({ startSample: undefined, stopSample: undefined });
+  expect(Reflect.get(globalThis, Symbol.for("openclaw.perf.sreHeapBallast"))).toHaveLength(1);
   state.start!();
   expect(Reflect.get(globalThis, Symbol.for("openclaw.perf.sreHeapBallast"))).toHaveLength(1);
   state.stop!();
@@ -68,13 +81,13 @@ it("allocates only at measurement start and records the same pressure through cu
 it("refuses allocation before touching the heap when containment is unverified", async () => {
   await import("../../scripts/perf/sre-heap-ballast-preload.mjs");
   state.rejectBoundary = true;
-  expect(() => state.start!()).toThrow("unverified boundary");
+  expect(() => state.prepare!()).toThrow("unverified boundary");
   expect(state.calls).toBe(0);
   expect(Reflect.get(globalThis, Symbol.for("openclaw.perf.sreHeapBallast"))).toEqual([]);
 });
 it("retains the young-generation reserve requirement", async () => {
   await import("../../scripts/perf/sre-heap-ballast-preload.mjs");
   state.heapLimit = 1024 ** 3;
-  expect(() => state.start!()).toThrow("young-generation reserve");
+  expect(() => state.prepare!()).toThrow("young-generation reserve");
   expect(Reflect.get(globalThis, Symbol.for("openclaw.perf.sreHeapBallast"))).toEqual([]);
 });

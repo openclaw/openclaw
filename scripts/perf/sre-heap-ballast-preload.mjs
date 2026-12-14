@@ -23,6 +23,13 @@ if (isMainThread) {
     "heap-limit",
     new URL(import.meta.url),
     () => {
+      startSample = sample();
+    },
+    () => {
+      stopSample = sample();
+    },
+    () => ({ ...effect, startSample, stopSample }),
+    () => {
       requireDedicatedHeapBoundary();
       const before = getHeapStatistics();
       const goalBytes = Math.floor(before.heap_size_limit * 0.8);
@@ -47,12 +54,7 @@ if (isMainThread) {
         usedHeapBeforeBytes: before.used_heap_size,
         usedHeapAfterBytes: after.used_heap_size,
       };
-      startSample = sample();
       console.log(`SRE_HEAP_BALLAST ${JSON.stringify(effect)}`);
     },
-    () => {
-      stopSample = sample();
-    },
-    () => ({ ...effect, startSample, stopSample }),
   );
 }
