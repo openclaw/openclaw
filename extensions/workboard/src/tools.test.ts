@@ -809,7 +809,6 @@ describe("workboard tools", () => {
         status: "review",
         token: claim.token,
       });
-      // Review is not terminal: the claim stays with its owner.
       expect(claimed.card).toMatchObject({
         status: "review",
         metadata: { claim: { ownerId } },
@@ -822,7 +821,6 @@ describe("workboard tools", () => {
     const store = createWorkboardSqliteTestStore();
     const card = await store.create({ title: "Quiet slow job", status: "ready" });
     const sessionKey = "agent:alpha:subagent:workboard-quiet-slow";
-    // Dispatch an attempt the way the dispatcher does: claim, prepare, accept.
     const launch = async (runId: string) => {
       const claim = await store.claim(card.id, { ownerId: "alpha" });
       const prepared = await store.prepareExecutionLaunch(card.id, {
@@ -841,7 +839,6 @@ describe("workboard tools", () => {
       });
     };
     await launch("old-run");
-    // The operator gives up on the silent first run and retries the card.
     await store.block(card.id, { reason: "Silent; retrying." }, null);
     await store.unblock(card.id);
     await store.move(card.id, "ready", undefined);

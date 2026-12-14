@@ -11,7 +11,6 @@ import { afterTest, operatorContext, useTestTempDirs } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
 
-// before_prompt_build context for the fixture's owner-private session.
 const hookContext = (f: Awaited<ReturnType<typeof memoryFixture>>, overrides = {}) => ({
   agentId: "main",
   sessionKey: f.context.authority.sessionKey,
@@ -29,7 +28,6 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   const messages = [{ role: "user", timestamp: Date.now(), content: "hi" }];
   const first = await hook({ prompt: "hi", messages }, hookContext(f));
   expect(first.appendSystemContext).toContain("- note: Brightpath analysis playbook");
-  // Neither a new record nor renaming a listed one changes the index mid-session.
   await f.save("Saved during the session");
   const current = (await f.service.record_detail({ id: saved.id }, f.tool)).record!;
   await f.service.save_page(
@@ -46,7 +44,6 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   );
   const second = await hook({ prompt: "again", messages }, hookContext(f));
   expect(second.appendSystemContext).toBe(first.appendSystemContext);
-  // A new session or compaction moves the first retained message, refreshing the index.
   const refreshed = await hook(
     { prompt: "new", messages: [{ role: "compactionSummary", timestamp: Date.now() + 1 }] },
     hookContext(f),
@@ -160,7 +157,6 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
       return operation();
     },
   };
-  // Mirrors the Stores members the hook uses: the binding stays, the physical store changes.
   const stub = {
     async ensure() {},
     grantFor: () => undefined,
@@ -225,7 +221,6 @@ it("shares a cold registry load without keeping expired prompts or sharing priva
 it("a grant revoked while the store opens never releases the pinned private index", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Private page title");
-  // Real Stores, registry and storage workers over the fixture's host.
   const stores = new Stores(
     f.api,
     parsePolicy({ operatorRead: true, writesEnabled: true }),
@@ -239,8 +234,9 @@ it("a grant revoked while the store opens never releases the pinned private inde
   expect(await readMemoryIndex(stores, ctx, asOf)).toContain("Private page title");
   const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
   expect(await readMemoryIndex(stores, cacheOnly, asOf)).toContain("Private page title");
-  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow("timed out");
-  // Revoke exactly while the next index read opens its store.
+  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow(
+    "project memory budget exhausted; no pinned Knowledge index",
+  );
   const open = stores.open.bind(stores);
   stores.open = async (...args) => {
     await stores.registry.call(

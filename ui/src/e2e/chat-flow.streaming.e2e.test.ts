@@ -368,8 +368,6 @@ suite.define(() => {
     const params = requireRecord(sendRequest.params);
     const runId = requireString(params.idempotencyKey, "chat send idempotency key");
     const sessionKey = requireString(params.sessionKey, "accepted session key");
-    // The Gateway registers the run before its started ACK; losing the socket
-    // during a tool call must not turn this fixture into a lost-delivery test.
     const acceptedSession = {
       key: sessionKey,
       sessionId: `session:${sessionKey}`,
@@ -383,8 +381,6 @@ suite.define(() => {
       messages: [],
     });
     await gateway.resolveDeferred("chat.send");
-    // Default execution commits the original source before its ACK. Publish
-    // live state after consumption, then disconnect during the tool run.
     await waitForCommittedState(
       page,
       ({ runId: expectedRunId }) => {

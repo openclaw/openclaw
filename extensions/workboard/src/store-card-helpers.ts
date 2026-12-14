@@ -320,8 +320,6 @@ export function assertCanMutateClaimedCard(
   if (!scope) {
     return;
   }
-  // A retry keeps the agent (claim owner) and often the session, so only the run id tells a
-  // superseded attempt that finished late apart from the card's current one.
   const runId = normalizeOptionalString(scope.runId);
   if (runId && runId !== card.runId && cardHasRunAttempt(card, runId)) {
     throw new Error(
@@ -369,8 +367,6 @@ export function computeCardDiagnostics(card: WorkboardCard, now: number): Workbo
     diagnostics.push({ ...params, firstSeenAt: now, lastSeenAt: now, count: 1 });
   };
   if (card.metadata?.archivedAt) {
-    // Archived cards intentionally skip automation. Keep nonterminal cards
-    // visible as a transient diagnostic without rewriting archived metadata.
     if (card.status !== "done") {
       addDiagnostic({
         kind: "archived_but_active",

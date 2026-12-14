@@ -15,7 +15,6 @@ export type TerminalPanelTab = {
   exitReason?: string;
   exitCode?: number | null;
   exitSignal?: number | null;
-  /** Set for PTYs an agent opened; surfaces an "agent" pill on the tab. */
   agentOwned?: boolean;
 };
 

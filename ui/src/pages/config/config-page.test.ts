@@ -55,7 +55,6 @@ beforeAll(() =>
 const switchActiveRealtimeTalkCameras =
   vi.fn<typeof realtimeTalk.switchActiveRealtimeTalkCameras>();
 
-// Mount helpers fill capabilities unrelated to each scenario.
 function configContext(overrides: object = {}) {
   return {
     gateway: { snapshot: { phase: "disconnected" } },
@@ -439,7 +438,6 @@ it.each([
   flush();
   enumerateDevices.mockReset().mockResolvedValue([]);
   const startsWithPermission = scenario === "permission failure";
-  // devicechange refreshes both pickers; only this scenario's picker is delayed.
   if (!startsWithPermission && kind === "camera") {
     enumerateDevices.mockResolvedValueOnce([]);
   }
@@ -729,8 +727,6 @@ it.each([
 ] as const)(
   "shows the %s settings document as Gateway-managed for scopes %j: %s",
   async (pageId, scopes, managed) => {
-    // A read-scope config.get carries only the public display projection, so its absent
-    // values are undisclosed; a form or raw view built from it would present defaults.
     const context = configContext({
       gateway: {
         snapshot: {

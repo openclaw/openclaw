@@ -14,8 +14,6 @@ import type { CronPanelMode, CronProps } from "./view-types.ts";
 export function ConversationFields(props: CronProps & { mode: CronPanelMode }) {
   const form = () => props.form;
   const canContinue = createMemo(() => form().payloadKind === "agentTurn");
-  // The Gateway captures the implicit delivery destination when the job is created.
-  // An update to its public sessionKey cannot redirect that binding.
   const canChooseReport = createMemo(
     () =>
       props.mode === "create" &&
@@ -29,7 +27,6 @@ export function ConversationFields(props: CronProps & { mode: CronPanelMode }) {
   const sessions = createMemo(() => (props.connected ? props.sessions : undefined));
   const effectiveAgentId = createMemo(() => props.conversationAgentId);
   const [filter, setFilter] = createSignal<{ agentId: string | undefined; query: string }>();
-  // A cleared search stays available for this agent while its full directory reloads.
   const search = () => (filter()?.agentId === effectiveAgentId() ? filter()?.query : undefined);
   const includeGlobal = createMemo(() => props.agentsList?.scope === "global");
   const directoryRead = createDeferred(
@@ -56,7 +53,6 @@ export function ConversationFields(props: CronProps & { mode: CronPanelMode }) {
     },
     { loadingValue: null },
   );
-  // Editing placement stays synchronous while a different agent or search is loading.
   const directory = () => (isPending(directoryRead) ? null : directoryRead());
   const conversations = createMemo(() =>
     (directory()?.result?.sessions ?? []).map((row) => ({

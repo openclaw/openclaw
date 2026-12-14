@@ -10,7 +10,6 @@ import {
   setNativeGatewayTestState,
 } from "../../../test-helpers/native-gateways.ts";
 import "./chat-detail-panel.tsx";
-// Ownership tests start with preview code ready; chat-html-preview-loading.test.tsx covers cold imports.
 import "./chat-html-preview-element.tsx";
 import { restorePropertyDescriptor } from "../../../test-helpers/property-descriptor.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -852,7 +851,6 @@ describe("file sidebar clipboard feedback", () => {
     await vi.waitFor(() => expect(button.getAttribute("aria-label")).toBe("Copied"));
 
     panel.remove();
-    // Let the bridge retire the disconnected root before reconnecting this host.
     await Promise.resolve();
     container.append(panel);
     await panel.updateComplete;

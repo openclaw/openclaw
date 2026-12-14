@@ -9,8 +9,6 @@ describe("patched matrix-js-sdk", () => {
   });
 
   it("request deadlines do not keep a finished CLI process alive", async () => {
-    // /sync arms pollTimeout + 80s per request. A referenced deadline held each
-    // Matrix CLI command open for up to 110s after its client had stopped.
     const deadlineMs = 110_000;
     const realSetTimeout = globalThis.setTimeout;
     const deadlines: NodeJS.Timeout[] = [];
@@ -42,8 +40,6 @@ describe("patched matrix-js-sdk", () => {
   });
 
   it("reports in-room verification failures after decryption instead of rejecting unhandled", async () => {
-    // A stopped client's retired crypto store rejects late verification events.
-    // The SDK starts this work without awaiting it, so a rejection stopped the CLI process.
     const storeRetired = new Error("Matrix crypto IndexedDB generation has retired");
     const warn = vi.fn();
     const crypto = {

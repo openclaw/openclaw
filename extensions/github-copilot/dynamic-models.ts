@@ -111,8 +111,6 @@ export function createGithubCopilotDynamicModelHooks() {
       authProfileMode: ctx.authProfileMode,
     };
     const auth = await resolveFirstGithubToken(catalogContext);
-    // Request preparation can fall back to forward-compatible metadata without
-    // claiming that live catalog discovery succeeded.
     const catalog = auth.githubToken
       ? await loadCatalog(
           catalogContext,

@@ -26,8 +26,7 @@ export function interruptHistoricalPendingInputs(
 const ensurePendingTable = createSqliteSchemaEnsurer(
   () =>
     extractSqliteTableSchema(OPENCLAW_AGENT_SCHEMA_SQL, SESSION_PENDING_INPUTS_TABLE, {
-      endMarker: "-- Processing completion",
-      includeEndMarker: false,
+      endMarker: "ON session_pending_inputs(session_key, session_id, seq DESC);",
       errorMessage: "OpenClaw pending-input schema marker is missing.",
     }),
   {

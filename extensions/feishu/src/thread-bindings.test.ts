@@ -271,7 +271,6 @@ describe("feishu subagent hook handlers", () => {
     "keeps the selected %s requester record private and unchanged",
     async (selection) => {
       const { deliver, bind, manager } = managedHookFixture();
-      // One account/conversation has one record, so matching requester and child routes share a session.
       const topic = selection === "topic";
       if (selection !== "single") {
         bind("ou_other", {

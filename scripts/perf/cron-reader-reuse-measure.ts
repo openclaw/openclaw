@@ -1,15 +1,3 @@
-/**
- * Cron reader lifecycle, real workers and 40 synthetic jobs; no live state.
- * node --import ./scripts/tsx.mjs scripts/perf/cron-reader-reuse-measure.ts
- *   --worker-root .artifacts/vitest-workers/run-cache-0 --iterations 4 --samples 5 [--owner-dir /absolute/base-overlay] [--allocations]
- * --worker-root selects already-built workers; omit only for source-loader diagnosis.
- * Overlay contains changed source files at repo-relative paths. Both arms use
- * the same main-only canonical overlay loader. Worker sources are unchanged;
- * compiled workers run without source/measurement preloads. Allocation sampling is a separate pass;
- * it measures main-thread JS allocation, not worker/native allocation.
- * Acceptance: unchanged rows, fewer worker starts and lower CPU/allocation/read.
- * Cold first read stays in each sample; database close is outside timing.
- */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
