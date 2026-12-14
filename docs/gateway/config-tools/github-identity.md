@@ -239,8 +239,9 @@ Three rules apply to every write:
   refused; read again.
 - **Name the right target.** For a PR this conversation published, send the
   publication's `requestId`. For a PR selected by `pullRequestUrl`, or imported with
-  `prepare_pr`, omit `requestId`. With a `requestId`, actions other than `edit` need the
-  publication's own `headCommit`.
+  `prepare_pr`, omit `requestId`. With a `requestId`, `edit` and `ready` take the PR's
+  current reviewed head, which can be newer than the publication's `headCommit`; that
+  receipt stays unchanged. Other actions need the publication's own `headCommit`.
 - **Never repeat an uncertain write.** Read the PR, issue, or thread first. The write
   may have succeeded.
 
