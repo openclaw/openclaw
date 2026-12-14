@@ -175,6 +175,7 @@ export async function persistUpdatedJob(params: {
       (scheduleChanged && !cadenceEdit) ||
       resolveCronJobRunRevision({
         ...saved,
+        name: saved.payload.kind === "command" ? previousJob.name : saved.name,
         delivery: previousJob.delivery,
         schedule: previous,
       }) !== resolveCronJobRunRevision(previousJob)

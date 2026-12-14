@@ -80,6 +80,7 @@ async function createHarness(
   params: {
     evaluateCronTrigger?: Evaluator;
     runIsolatedAgentJob?: CronServiceDeps["runIsolatedAgentJob"];
+    runCommandJob?: CronServiceDeps["runCommandJob"];
     runScriptJob?: CronServiceDeps["runScriptJob"];
     sendCronWebhook?: CronServiceDeps["sendCronWebhook"];
     cronConfig?: CronServiceDeps["cronConfig"];
@@ -306,7 +307,7 @@ async function pendingWatcher(overrides: Partial<CronJobCreate>, options?: CronA
   const h = await createHarness(
     script
       ? { runScriptJob: runPayload }
-      : { evaluateCronTrigger, runIsolatedAgentJob: runPayload },
+      : { evaluateCronTrigger, runIsolatedAgentJob: runPayload, runCommandJob: runPayload },
   );
   const job = await h.cron.add(
     watcher({
@@ -683,6 +684,12 @@ describe("cron trigger evaluation", () => {
     );
     const saved = await expectWatcherCompletion(pending, source === "inherited");
     expect(saved.operatorSource?.source.sourceRunId).toBe("renew");
+  });
+
+  it("disarms a command watcher after a name-only edit", async () => {
+    const pending = await pendingWatcher({ payload: { kind: "command", argv: ["check"] } });
+    await pending.h.cron.update(pending.jobId, { name: "Renamed" });
+    expect((await expectWatcherCompletion(pending, false)).name).toBe("Renamed");
   });
 
   it("keeps the new prompt armed after an interval and name change", async () => {
