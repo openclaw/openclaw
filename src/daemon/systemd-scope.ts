@@ -452,8 +452,8 @@ async function findMarkerOwnedSystemSystemdUnit(
     allowCustom ? undefined : matchesIdentity,
     options?.checkDeadline,
   );
-  options?.checkDeadline?.();
   for (const svc of services) {
+    options?.checkDeadline?.();
     if (
       svc.platform !== "linux" ||
       svc.scope !== "system" ||

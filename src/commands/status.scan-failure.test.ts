@@ -114,14 +114,19 @@ it.each([
   },
 );
 
-it.each(["layout", "drift"])(
+it.each(["service", "layout", "drift"])(
   "stops after a late %s read even before the timer runs",
   async (stage) => {
     using clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const original = new Error("Offline maintenance");
     mocks.scan.mockRejectedValueOnce(original);
-    mocks.readCommand.mockResolvedValueOnce({
-      programArguments: stage === "layout" ? ["node", "/service/index.js", "gateway"] : [],
+    mocks.readCommand.mockImplementationOnce(async () => {
+      if (stage === "service") {
+        clock.mockReturnValue(5000);
+      }
+      return {
+        programArguments: stage === "drift" ? [] : ["node", "/service/index.js", "gateway"],
+      };
     });
     using lookup = vi.spyOn(manifest, "readPackageName").mockResolvedValue(null);
     using realpath = vi.spyOn(paths, "realpathOrResolve").mockImplementation(async (path) => {
@@ -135,12 +140,11 @@ it.each(["layout", "drift"])(
       });
     }
     const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
-    await expect(statusCommand({ deep: true, timeoutMs: 900 }, runtime)).rejects.toBe(original);
+    const timeoutMs = stage === "service" ? undefined : 900;
+    await expect(statusCommand({ deep: true, timeoutMs }, runtime)).rejects.toBe(original);
     expect(realpath).toHaveBeenCalledTimes(stage === "layout" ? 1 : 0);
     expect(lookup).not.toHaveBeenCalled();
-    expect(inspectGatewayServiceInstallationDrift).toHaveBeenCalledTimes(
-      stage === "layout" ? 0 : 1,
-    );
+    expect(inspectGatewayServiceInstallationDrift).toHaveBeenCalledTimes(stage === "drift" ? 1 : 0);
     expect(formatGatewayServiceInstallationDrift).not.toHaveBeenCalled();
     expect(runtime.error).not.toHaveBeenCalled();
   },

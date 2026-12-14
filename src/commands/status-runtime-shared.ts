@@ -246,8 +246,8 @@ export async function reportStatusScanFailureUnlessInterrupted(
     return undefined;
   }
   const deadline = budget.gatewayProbeDeadlineMs;
-  const checkDeadline = () => {
-    const remaining = deadline - performance.now();
+  const checkDeadline = (limit = deadline) => {
+    const remaining = limit - performance.now();
     if (remaining <= 0) {
       throw error;
     }
@@ -263,15 +263,20 @@ export async function reportStatusScanFailureUnlessInterrupted(
     if (!activeRoot) {
       return undefined;
     }
+    const timeoutMs = Math.min(
+      budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS,
+      checkDeadline(),
+    );
+    const serviceDeadline = Math.min(deadline, performance.now() + timeoutMs);
     const command = await resolveGatewayService().readCommand(process.env, {
-      timeoutMs: Math.min(budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS, checkDeadline()),
-      checkDeadline,
+      timeoutMs,
+      checkDeadline: () => checkDeadline(serviceDeadline),
       ...(process.platform === "win32" ? { requireLoaded: true } : {}),
     });
     if (!command) {
       return undefined;
     }
-    checkDeadline();
+    checkDeadline(serviceDeadline);
     const layout = await summarizeGatewayServiceLayout(command, checkDeadline);
     checkDeadline();
     const drift = await inspectGatewayServiceInstallationDrift(layout, activeRoot, checkDeadline);
@@ -287,6 +292,7 @@ export async function reportStatusScanFailureUnlessInterrupted(
       checkDeadline();
       const warning = formatGatewayServiceInstallationDrift(result.drift, env, {
         command: result.command,
+        checkDeadline,
       });
       checkDeadline();
       runtime.error(sanitizeTerminalText(warning));
