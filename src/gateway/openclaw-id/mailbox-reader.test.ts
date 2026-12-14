@@ -176,7 +176,7 @@ describe("mailbox reader callbacks", () => {
     expect(restored.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
   });
 
-  it.each(["wrong email", "missing email", "restart near capacity", "last receipt"])(
+  it.each(["wrong email", "missing email", "restart near capacity", "last receipt", "unknown"])(
     "delivers the intended redemption while the preceding ACK fails: %s",
     async (scenario) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -192,14 +192,18 @@ describe("mailbox reader callbacks", () => {
         });
         return { ...message, message_id: crypto.randomUUID().replaceAll("-", "") };
       };
-      const other: MailboxMessage = await mail("other");
+      const unknown = scenario === "unknown";
+      const other: MailboxMessage = await mail(
+        "other",
+        unknown ? await ownerInvite(claw, { email: "other@example.test" }) : invite,
+      );
       const restart = scenario === "restart near capacity";
       if (scenario === "missing email") {
         other.from.email = null;
       }
       const intended = await mail("invited");
       const sink = createMailboxSink(claw.authority, claw.clawId);
-      const ids = other.from.email ? [other.message_id] : [];
+      const ids = other.from.email && !unknown ? [other.message_id] : [];
       const later: MailboxMessage[] = [intended];
       if (restart) {
         const second = await ownerInvite(claw, { email: "second@example.test", expiresIn: 10 });
@@ -209,14 +213,17 @@ describe("mailbox reader callbacks", () => {
         );
         later.push(await mail("second", second));
       }
-      if (restart || scenario === "last receipt") {
+      if (restart || scenario === "last receipt" || unknown) {
         later.unshift(other);
+        const count = unknown ? 100 : 99;
         ids.unshift(
-          ...Array.from({ length: restart ? 98 : 99 }, (_, i) => i.toString(16).padStart(32, "0")),
+          ...Array.from({ length: restart ? 98 : count }, (_, i) =>
+            i.toString(16).padStart(32, "0"),
+          ),
         );
         await sink.saveCursor(null, {
           cursor: "1",
-          incorrectEmail: ids.slice(0, 99).map((id) => ({ id, expiresAt: other.expires_at })),
+          incorrectEmail: ids.slice(0, count).map((id) => ({ id, expiresAt: other.expires_at })),
         });
       }
       let failed = Promise.withResolvers<void>();
@@ -276,6 +283,12 @@ describe("mailbox reader callbacks", () => {
       await saved.promise;
       expect(claw.authority.current()?.discovery.mailbox_cursor).toBe("2");
       expect(onRefused).toHaveBeenCalledTimes(restart ? 0 : 1);
+      if (unknown) {
+        expect(onRefused).toHaveBeenCalledWith(
+          other,
+          expect.objectContaining({ code: "invite_unknown" }),
+        );
+      }
       expect(onEffects).toHaveBeenCalledTimes(restart ? 2 : 1);
     },
   );

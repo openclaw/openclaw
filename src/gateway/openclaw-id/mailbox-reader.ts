@@ -25,7 +25,6 @@ export type MailboxSink = {
   ) => Promise<AuthorityAccepted | AuthorityRefusal>;
   redeemNode: (redemption: unknown) => Promise<AuthorityAccepted | AuthorityRefusal>;
   memberBrowserRequest?: (message: MailboxMessage) => Promise<AuthorityAccepted | AuthorityRefusal>;
-  canRedeemWithoutReceipt?(inviteId: string, email: string): boolean;
   pendingAck?: MailboxAck;
   saveCursor: (cursor: string | null, pendingAck?: MailboxAck) => Promise<void>;
 };
@@ -37,14 +36,6 @@ export function createMailboxSink(owner: OpenClawIdAuthority, clawId: string): M
     get pendingAck() {
       const current = owner.current();
       return current?.claw_id === clawId ? current.discovery.pending_mailbox_ack : undefined;
-    },
-    canRedeemWithoutReceipt(inviteId, email) {
-      const current = owner.current();
-      if (current?.claw_id !== clawId || !isRandomId(inviteId)) {
-        return false;
-      }
-      const audience = current.authority?.invites[inviteId]?.cap.audience;
-      return audience !== undefined && (audience.kind !== "email" || audience.value === email);
     },
     submit: (statement) => owner.submit(statement, "mailbox"),
     redeem: (redemption, sender) => owner.redeem(redemption, sender),
@@ -258,18 +249,7 @@ export function startMailboxReader(params: {
             }
             continue;
           }
-          if (
-            message.payload.kind === "invite_redemption" &&
-            incorrectEmail.length === MAILBOX_PAGE_SIZE &&
-            message.from.account_id !== null &&
-            message.from.email !== null &&
-            !params.sink.canRedeemWithoutReceipt?.(
-              message.payload.redemption?.body?.invite_id,
-              message.from.email,
-            )
-          ) {
-            continue nextBatch;
-          }
+          let deferred = false;
           await applyMailboxMessage(
             message,
             params.sink,
@@ -280,7 +260,8 @@ export function startMailboxReader(params: {
                   result.code === "incorrect_email"
                 ) {
                   if (incorrectEmail.length === MAILBOX_PAGE_SIZE) {
-                    throw new Error("Mailbox receipt batch is full");
+                    deferred = true;
+                    return;
                   }
                   incorrectEmail.push(emailReceipt(message, batch.cursor, params.clawId));
                   complete = message === batch.messages.at(-1);
@@ -313,6 +294,9 @@ export function startMailboxReader(params: {
             },
             controller.signal,
           );
+          if (deferred) {
+            continue nextBatch;
+          }
         }
         if (batch.messages.length > 0) {
           complete = true;
