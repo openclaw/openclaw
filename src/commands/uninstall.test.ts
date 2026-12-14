@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupCommandLogMessages,
   cleanupCommandErrorMessages,
@@ -37,12 +37,21 @@ describe("uninstallCommand", () => {
 
   beforeEach(() => {
     resetCleanupCommandMocks();
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    vi.stubEnv("OPENCLAW_PROFILE", "");
+    vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", "");
+    vi.stubEnv("OPENCLAW_SERVICE_KIND", "");
     silenceCleanupCommandRuntime(runtime);
     clackMocks.confirm.mockResolvedValue(true);
     clackMocks.isCancel.mockReturnValue(false);
     clackMocks.multiselect.mockImplementation(
       async (options: { initialValues?: string[] }) => options.initialValues ?? [],
     );
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
 
   it("defaults bare interactive uninstall to gateway service only", async () => {
@@ -58,6 +67,9 @@ describe("uninstallCommand", () => {
   it.each(["isAbsent", "isLoaded", "stop", "uninstall", "nix"] as const)(
     "preserves user data when gateway teardown is blocked by %s",
     async (failure) => {
+      if (failure === "stop") {
+        vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", "custom-gateway");
+      }
       if (failure === "nix") {
         setCleanupNixMode(true);
       } else {
@@ -85,6 +97,28 @@ describe("uninstallCommand", () => {
     expect(gatewayService.uninstall).toHaveBeenCalledOnce();
     expect(removeStateAndLinkedPaths).toHaveBeenCalledOnce();
     expect(removeWorkspaceDirs).toHaveBeenCalledOnce();
+  });
+
+  it("preserves a live foreign PartOf companion and data when default uninstall refuses", async () => {
+    let foreignRunning = true;
+    let definitionPresent = true;
+    gatewayService.stop.mockImplementation(async () => {
+      foreignRunning = false;
+    });
+    gatewayService.uninstall.mockImplementation(async () => {
+      if (foreignRunning) {
+        throw new Error("clawdbot-gateway.service ownership is unverified");
+      }
+      definitionPresent = false;
+    });
+
+    await expectFailure({ all: true });
+
+    expect(foreignRunning).toBe(true);
+    expect(definitionPresent).toBe(true);
+    expectDataPreserved();
+    expect(gatewayService.stop).not.toHaveBeenCalled();
+    expect(cleanupCommandErrorMessages(runtime).join("\n")).toContain("ownership is unverified");
   });
 
   it("preserves workspace dirs during state-only uninstall", async () => {

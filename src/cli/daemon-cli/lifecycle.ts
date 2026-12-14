@@ -11,6 +11,7 @@ import {
   assertGatewayServiceFallbackAllowed,
 } from "../../daemon/service-update-authority.js";
 import { resolveGatewayService, type GatewayService } from "../../daemon/service.js";
+import { shouldCleanupLegacySystemdGateway } from "../../daemon/systemd-service-files.js";
 import {
   findInstalledSystemdGatewayScope,
   restartSystemdService,
@@ -213,7 +214,8 @@ export async function runDaemonUninstall(opts: DaemonLifecycleOptions = {}) {
     service: resolveGatewayService(),
     renderFailureHints: renderGatewayServiceUninstallHints,
     opts,
-    stopBeforeUninstall: true,
+    stopBeforeUninstall:
+      process.platform !== "linux" || !shouldCleanupLegacySystemdGateway(process.env),
     assertNotLoadedAfterUninstall: true,
   });
 }

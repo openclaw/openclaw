@@ -45,6 +45,7 @@ import {
 } from "./systemd-environment-files.js";
 import {
   assertSystemdAvailable,
+  disableAndStopSystemdUserUnitForRemoval,
   disableSystemdUserUnitForRemoval,
   execSystemctlUser,
   isSystemdUnitActive,
@@ -57,6 +58,7 @@ import {
 import {
   assertSystemdUnitHasNoInstallCompanions,
   assertSystemdUserUnitRuntimeQuiescent,
+  prepareSystemdUnitDisable,
   uninstallLegacySystemdUnits,
 } from "./systemd-lifecycle.js";
 import {
@@ -658,14 +660,6 @@ export async function uninstallSystemdService({
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
   const cleanupLegacy = shouldCleanupLegacySystemdGateway(env);
-  const preservedLegacyUnits: string[] = [];
-  if (cleanupLegacy) {
-    await uninstallLegacySystemdUnits({
-      env,
-      stdout,
-      onPreservedUnit: (unitName) => preservedLegacyUnits.push(unitName),
-    });
-  }
   const installed = await findSystemdGatewayScope(env, "user");
   const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
   const fragment = await execSystemctlUser(
@@ -688,19 +682,32 @@ export async function uninstallSystemdService({
     path.posix.basename(fragmentPath) === unitName
       ? fragmentPath
       : (installed?.unitPath ?? resolveSystemdUnitPath(env));
-  if (cleanupLegacy && !(await fs.lstat(unitPath).catch(ignoreMissingPath))) {
-    await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
-    stdout.write(`Systemd service not found at ${unitPath}\n`);
-    return;
+  if (cleanupLegacy) {
+    const current = await fs.lstat(unitPath).catch(ignoreMissingPath);
+    let installEnvironment: GatewayServiceEnv | undefined;
+    if (!current) {
+      await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
+    } else {
+      if (current.isSymbolicLink() && (await fs.realpath(unitPath)) === "/dev/null") {
+        await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
+      } else {
+        await assertSystemdUnitHasNoInstallCompanions(env, {
+          scope: "user",
+          unitName,
+          unitPath,
+        });
+      }
+      installEnvironment = await prepareSystemdUnitDisable(env, unitPath);
+    }
+    await uninstallLegacySystemdUnits({ env, stdout });
+    if (!installEnvironment) {
+      stdout.write(`Systemd service not found at ${unitPath}\n`);
+      return;
+    }
+    await disableAndStopSystemdUserUnitForRemoval(env, unitName, installEnvironment);
+  } else {
+    await disableSystemdUserUnitForRemoval(env, unitName);
   }
-  if (preservedLegacyUnits.length > 0) {
-    await assertSystemdUnitHasNoInstallCompanions(
-      env,
-      { scope: "user", unitName, unitPath },
-      preservedLegacyUnits,
-    );
-  }
-  await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;
   try {

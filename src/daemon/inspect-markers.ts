@@ -38,7 +38,7 @@ import {
   resolveGatewayWindowsTaskName,
 } from "./constants.js";
 import { resolveGeneratedEnvWrapperLayout } from "./launchd-plist.js";
-import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
+import { isBunRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveServiceCommandProfile, type ServiceCommandProfile } from "./service-env-merge.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 import { expandSystemdSpecifier } from "./systemd-environment-files.js";
@@ -241,7 +241,7 @@ export async function detectSelectedSystemdGatewayServiceMarker(
   const inlineEnvironment = parseSystemdInlineEnvironment(contents);
   if (
     !options.allowUnresolvedEnvironment &&
-    Object.values(inlineEnvironment).some((value) => value.replace(/%%|%h/gu, "").includes("%"))
+    Object.values(inlineEnvironment).some((value) => value.replaceAll("%%", "").includes("%"))
   ) {
     return null;
   }
@@ -266,7 +266,12 @@ export async function detectSelectedSystemdGatewayServiceMarker(
   );
   if (
     !options.allowUnresolvedEnvironment &&
-    (hasEnvironmentFiles || hasUnsetEnvironment || hasUnverifiedStateIdentity)
+    (hasEnvironmentFiles ||
+      hasUnsetEnvironment ||
+      hasUnverifiedStateIdentity ||
+      [workingDirectory, ...rawCommands.flat()].some((value) =>
+        value.replaceAll("%%", "").includes("%"),
+      ))
   ) {
     return null;
   }
@@ -490,7 +495,7 @@ export async function detectGatewayCommandMarker(
   options: { allowMissingEntrypoint?: boolean } = {},
 ): Promise<Marker | null> {
   const args = resolveGatewayCommandArgv(programArguments, true);
-  if (!args) {
+  if (!args || isBunRuntime(args[0] ?? "")) {
     return null;
   }
   const { position, operands } = resolveRuntimeScriptPosition(args);

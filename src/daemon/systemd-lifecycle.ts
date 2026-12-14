@@ -3,6 +3,7 @@ import path from "node:path";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { resolveConfigPathCandidate, resolveStateDir } from "../config/paths.js";
 import { ignoreMissingPath } from "../infra/errno.js";
+import { readRegularFile } from "../infra/fs-safe.js";
 import {
   readGatewayLockProcessCmdline,
   readGatewayLockProcessStartTime,
@@ -200,7 +201,25 @@ export class LegacySystemdCleanupError extends Error {
 type LegacySystemdCandidate = LegacySystemdUnit & {
   definition: string | undefined;
   backupOnly: boolean;
+  backupPresent: boolean;
 };
+
+async function readLegacySystemdBackup(backupPath: string): Promise<{
+  present: boolean;
+  contents?: string;
+}> {
+  const stat = await fs.lstat(backupPath).catch(ignoreMissingPath);
+  if (!stat) {
+    return { present: false };
+  }
+  if (!stat.isFile() || stat.uid !== process.geteuid?.() || stat.mode & 0o022) {
+    return { present: true };
+  }
+  const { buffer, stat: opened } = await readRegularFile({ filePath: backupPath });
+  return opened.uid === process.geteuid?.() && !(opened.mode & 0o022)
+    ? { present: true, contents: buffer.toString("utf8") }
+    : { present: true };
+}
 
 async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySystemdCandidate[]> {
   const results: LegacySystemdCandidate[] = [];
@@ -208,10 +227,15 @@ async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySys
     const unitPath = resolveSystemdUnitPathForName(env, name);
     const contents = await fs.readFile(unitPath, "utf8").catch(ignoreMissingPath);
     const backupOnly = contents === undefined;
-    const definition = backupOnly
-      ? await fs.readFile(`${unitPath}.bak`, "utf8").catch(ignoreMissingPath)
-      : contents;
-    results.push({ name, unitPath, definition, backupOnly });
+    const backup = backupOnly ? await readLegacySystemdBackup(`${unitPath}.bak`) : undefined;
+    const definition = backupOnly ? backup?.contents : contents;
+    results.push({
+      name,
+      unitPath,
+      definition,
+      backupOnly,
+      backupPresent: backup?.present ?? false,
+    });
   }
   return results;
 }
@@ -658,11 +682,10 @@ async function assertLegacySystemdMutationScope(
 export async function assertSystemdUnitHasNoInstallCompanions(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
-  preservedUnits: string[],
 ): Promise<void> {
   const unavailable = () =>
     new Error(
-      `Cannot safely disable ${target.unitName} while preserving ${preservedUnits.join(", ")}. Inspect its [Install] Also= settings and pending configuration changes, then retry uninstall before deleting Gateway data.`,
+      `Cannot safely disable ${target.unitName} while preserving other services. Inspect its [Install] Also= settings and pending configuration changes, then retry uninstall before deleting Gateway data.`,
     );
   const command = await readSystemdServiceExecStart(
     { ...env, OPENCLAW_SYSTEMD_UNIT: target.unitName },
@@ -682,6 +705,54 @@ export async function assertSystemdUnitHasNoInstallCompanions(
       }
     }
   }
+}
+
+export async function prepareSystemdUnitDisable(
+  env: GatewayServiceEnv,
+  unitPath: string,
+): Promise<GatewayServiceEnv> {
+  const unitName = path.basename(unitPath);
+  const directory = path.dirname(resolveSystemdUnitPath(env));
+  const unavailable = () =>
+    new Error(
+      `Cannot safely disable ${unitName}: its enablement links could affect another service. Inspect ${directory} and resolve the conflicting links manually, then retry uninstall before deleting Gateway data.`,
+    );
+  if (
+    !path.isAbsolute(directory) ||
+    !path.isAbsolute(unitPath) ||
+    path.dirname(unitPath).includes(":") ||
+    !(await isSystemdUserUnitMutationPath(env, unitPath))
+  ) {
+    throw unavailable();
+  }
+  const selected = await fs.realpath(unitPath);
+  const inspect = async (directory: string): Promise<void> => {
+    const entries = await fs.readdir(directory, { withFileTypes: true }).catch(ignoreMissingPath);
+    for (const entry of entries ?? []) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        await inspect(file);
+      } else if (
+        entry.isSymbolicLink() &&
+        /\.(?:service|target|socket|timer|path|mount|automount|swap|slice|scope)$/.test(entry.name)
+      ) {
+        const destination = await fs.realpath(file).catch(() => undefined);
+        if (
+          !destination ||
+          ((entry.name === unitName || path.basename(destination) === unitName) &&
+            destination !== selected)
+        ) {
+          throw unavailable();
+        }
+      }
+    }
+  };
+  await inspect(directory);
+  return {
+    ...env,
+    XDG_CONFIG_HOME: path.dirname(path.dirname(directory)),
+    SYSTEMD_UNIT_PATH: directory,
+  };
 }
 
 async function hasWaitingLegacySystemdDropIns(
@@ -714,18 +785,13 @@ async function hasWaitingLegacySystemdDropIns(
   }
 }
 
-type LegacySystemdCleanupArgs = GatewayServiceManageArgs & {
-  onPreservedUnit?: (unitName: string) => void;
-};
-
 export async function uninstallLegacySystemdUnits({
   env,
   stdout,
-  onPreservedUnit,
-}: LegacySystemdCleanupArgs): Promise<LegacySystemdRemoval[]> {
+}: GatewayServiceManageArgs): Promise<LegacySystemdRemoval[]> {
   const removedUnits: LegacySystemdRemoval[] = [];
   try {
-    await removeLegacySystemdUnits({ env, stdout, onPreservedUnit }, removedUnits);
+    await removeLegacySystemdUnits({ env, stdout }, removedUnits);
   } catch (error) {
     if (removedUnits.length > 0) {
       throw new LegacySystemdCleanupError(error, removedUnits);
@@ -736,9 +802,13 @@ export async function uninstallLegacySystemdUnits({
 }
 
 async function removeLegacySystemdUnits(
-  { env, stdout, onPreservedUnit }: LegacySystemdCleanupArgs,
+  { env, stdout }: GatewayServiceManageArgs,
   removedUnits: LegacySystemdRemoval[],
 ): Promise<void> {
+  const preserve = (artifact: string) =>
+    stdout.write(
+      `Preserved unverified legacy systemd service artifact: ${artifact}. Inspect it manually before removing it.\n`,
+    );
   const units = await findLegacySystemdUnits(env);
   const existing = units.find((unit) => unit.definition !== undefined);
   if (existing && !(await isSystemctlAvailable(env))) {
@@ -764,12 +834,17 @@ async function removeLegacySystemdUnits(
       );
     if (!preliminaryOwned) {
       const loaded = await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
-      if (loaded || unit.definition !== undefined) {
-        onPreservedUnit?.(unitName);
+      if (loaded || unit.definition !== undefined || unit.backupPresent) {
+        preserve(unit.backupOnly ? `${unit.unitPath}.bak` : unit.unitPath);
       }
       continue;
     }
-    if (!(await isSystemdUserUnitMutationPath(env, unit.unitPath))) {
+    const artifact = await fs.lstat(unit.backupOnly ? `${unit.unitPath}.bak` : unit.unitPath);
+    if (
+      !artifact.isFile() ||
+      (unit.backupOnly && (artifact.uid !== process.geteuid?.() || artifact.mode & 0o022)) ||
+      (unit.backupOnly && !(await isSystemdUserUnitMutationPath(env, unit.unitPath)))
+    ) {
       throw legacySystemdOwnershipError(unitName);
     }
     const command = !unit.backupOnly
@@ -797,7 +872,7 @@ async function removeLegacySystemdUnits(
       }
       await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
       if (await hasWaitingLegacySystemdDropIns(env, unit)) {
-        onPreservedUnit?.(unitName);
+        preserve(`${unit.unitPath}.bak`);
         continue;
       }
       const backupPath = `${unit.unitPath}.bak`;
@@ -827,20 +902,21 @@ async function removeLegacySystemdUnits(
       ))
     ) {
       await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
-      onPreservedUnit?.(unitName);
+      preserve(unit.unitPath);
       continue;
     }
     const backupPath = `${unit.unitPath}.bak`;
-    const backup = await fs.readFile(backupPath, "utf8").catch(ignoreMissingPath);
+    const backup = await readLegacySystemdBackup(backupPath);
     const ownedBackup =
-      backup !== undefined &&
-      (await detectSelectedSystemdGatewayServiceMarker(backup, inheritedEnvironment, env));
-    if (backup !== undefined && !ownedBackup) {
-      onPreservedUnit?.(unitName);
+      backup.contents !== undefined &&
+      (await detectSelectedSystemdGatewayServiceMarker(backup.contents, inheritedEnvironment, env));
+    if (backup.present && !ownedBackup) {
+      preserve(backupPath);
     }
     await assertLegacySystemdMutationScope(env, unit, command);
     await assertLegacySystemdProcessOwnership(env, unitName, command);
-    await disableAndStopSystemdUserUnitForRemoval(env, unitName, true);
+    const installEnvironment = await prepareSystemdUnitDisable(env, unit.unitPath);
+    await disableAndStopSystemdUserUnitForRemoval(env, unitName, installEnvironment);
     await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
 
     try {

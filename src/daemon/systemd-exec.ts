@@ -303,30 +303,20 @@ export async function execBusctlUser(
   );
 }
 
-async function disableSystemdUserUnitForRemovalInternal(
-  env: GatewayServiceEnv,
+function assertSystemdDisableResult(
+  result: ExecResult,
   unitName: string,
-  confirmStop: boolean,
-  noReload = false,
-): Promise<void> {
-  const result = await execSystemctlUser(
-    env,
-    confirmStop
-      ? ["disable", ...(noReload ? ["--no-reload"] : []), unitName]
-      : ["disable", "--now", unitName],
-  );
+  allowBareUnitMissing: boolean,
+): void {
   const detail = readSystemctlDetail(result);
   if (
     result.code !== 0 &&
     !(
       result.termination === "exit" &&
-      isSystemdUnitAlreadyMissingOrInactive(detail, unitName, confirmStop)
+      isSystemdUnitAlreadyMissingOrInactive(detail, unitName, allowBareUnitMissing)
     )
   ) {
     throw new Error(`systemctl disable failed: ${detail || "unknown error"}`);
-  }
-  if (confirmStop) {
-    await stopSystemdUserUnitForRemoval(env, unitName);
   }
 }
 
@@ -334,15 +324,27 @@ export async function disableSystemdUserUnitForRemoval(
   env: GatewayServiceEnv,
   unitName: string,
 ): Promise<void> {
-  await disableSystemdUserUnitForRemovalInternal(env, unitName, false);
+  assertSystemdDisableResult(
+    await execSystemctlUser(env, ["disable", "--now", unitName]),
+    unitName,
+    false,
+  );
 }
 
 export async function disableAndStopSystemdUserUnitForRemoval(
   env: GatewayServiceEnv,
   unitName: string,
-  noReload = false,
+  installEnvironment: GatewayServiceEnv,
 ): Promise<void> {
-  await disableSystemdUserUnitForRemovalInternal(env, unitName, true, noReload);
+  assertSystemdDisableResult(
+    await execSystemctl(
+      ["--user", "--root=/", "disable", "--no-reload", unitName],
+      installEnvironment,
+    ),
+    unitName,
+    true,
+  );
+  await stopSystemdUserUnitForRemoval(env, unitName);
 }
 
 async function stopSystemdUserUnitForRemoval(
