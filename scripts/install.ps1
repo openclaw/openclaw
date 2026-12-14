@@ -2570,6 +2570,8 @@ function Complete-NpmShimBackup {
 function Switch-OpenClawToGit {
     $npmShimBackup = $null
     $shared = $false
+    $packageRoot = $null
+    $switchingFromNpm = $false
     $previousNpmRoot = $null
     $installedVersion = $null
     $restoreNpm = $true
@@ -2599,21 +2601,21 @@ function Switch-OpenClawToGit {
                         $packageRoot = Join-Path $bin "node_modules/openclaw"
                     }
                 }
-                if ($npmSelected -or $retry) {
-                    $previousNpmRoot = Resolve-PhysicalDirectoryPath -Path $packageRoot
-                }
+                $switchingFromNpm = $npmSelected -or $retry
             }
         } catch {
             Write-Host "[!] Could not verify an npm-to-Git switch; leaving any previous npm install untouched. $($_.Exception.Message)" -ForegroundColor Yellow
         }
-        if ($previousNpmRoot) {
+        if ($packageRoot -and (Test-Path -LiteralPath $packageRoot -PathType Container)) {
             try {
+                $packageRoot = Resolve-PhysicalDirectoryPath -Path $packageRoot
                 $existing = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($GitDir)
                 while (-not (Test-Path -LiteralPath $existing -PathType Container)) {
                     $existing = Split-Path -Parent $existing
                     if (-not $existing) { throw "Cannot resolve the Git directory $GitDir." }
                 }
-                Assert-GitCheckoutOutsideNpm -PackageRoot $previousNpmRoot -Directory $existing
+                Assert-GitCheckoutOutsideNpm -PackageRoot $packageRoot -Directory $existing
+                if ($switchingFromNpm) { $previousNpmRoot = $packageRoot }
             } catch {
                 Write-Host "[!] $($_.Exception.Message) Keeping the previous npm install." -ForegroundColor Red
                 Fail-Install
