@@ -56,7 +56,11 @@ import {
   applyMessageCrossContextMarker,
   executeGatewayAction,
 } from "./message-action-execution.js";
-import { collectAttachmentSources, normalizeSandboxMediaSource } from "./message-action-params.js";
+import {
+  collectAttachmentSources,
+  isLocalMessageMediaSource,
+  normalizeSandboxMediaSource,
+} from "./message-action-params.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import {
   applySendLocationToActionParams,
@@ -551,16 +555,23 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);
-          const staged =
+          const workspaceRead =
             localPath &&
-            (workspaceRoots.some((root) =>
+            workspaceRoots.some((root) =>
               isPathInside(path.resolve(root), path.resolve(localPath)),
-            ) ||
-              (input.requesterOrigin && !resolveManagedMediaRoot(localPath)));
-          if (!staged) {
+            );
+          // The Gateway cannot reconstruct the sender's read policy for relative paths.
+          const turnRead =
+            input.requesterOrigin &&
+            (localPath ? !resolveManagedMediaRoot(localPath) : isLocalMessageMediaSource(mediaUrl));
+          if (!workspaceRead && !turnRead) {
             return mediaUrl;
           }
-          return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;
+          const staged = await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, {
+            mediaAccess,
+            optimizeImages: sendPayload.forceDocument ? false : undefined,
+          });
+          return staged.path;
         }),
       );
       if (!stagedMediaUrls.every((mediaUrl, index) => mediaUrl === mediaUrls[index])) {

@@ -7,6 +7,7 @@ export async function resolveOutboundAttachmentFromUrl(
   maxBytes: number,
   options?: {
     mediaAccess?: OutboundMediaAccess;
+    optimizeImages?: boolean;
     localRoots?: readonly string[];
     readFile?: (filePath: string) => Promise<Buffer>;
     sourceRoot?: string;
@@ -18,6 +19,7 @@ export async function resolveOutboundAttachmentFromUrl(
     ...buildOutboundMediaLoadOptions({
       maxBytes,
       mediaAccess: options?.mediaAccess,
+      optimizeImages: options?.optimizeImages,
       mediaLocalRoots: options?.localRoots,
       mediaReadFile: options?.readFile,
     }),
