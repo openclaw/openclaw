@@ -1,9 +1,3 @@
-/**
- * git show <base>:src/gateway/session-yield-sweep.ts > .local/baseline.ts
- * node --import ./scripts/tsx.mjs scripts/perf/session-yield-gateway-measure.mjs --root .local/yield-run --baseline .local/baseline.ts
- * The isolated Gateway shares startup, background work and transport. Alternate only the
- * sweep called by its registered minute callback; run it directly to omit idle time.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

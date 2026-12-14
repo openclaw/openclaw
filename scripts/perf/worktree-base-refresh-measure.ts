@@ -1,23 +1,3 @@
-/**
- * Real default-base owner, local synthetic origin; no operator state or network.
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-base-refresh-measure.ts \
- *   --seed <disposable-seed> --base-file <saved-base-ref.ts> --output <new-directory>
- * Five serial AB/BA pairs, then five A/A pairs; fresh clone/process per sample.
- * Add --profile for a separate phase-scoped candidate CPU profile.
- * Acceptance: unchanged origin selects the same commit with fetches 1 -> 0,
- * lower baseRefresh wall/CPU/allocation, no >20% regression in owner metrics.
- * Add --advancing for a newer local origin HEAD: both arms must fetch once,
- * preserve the target/ancestry, and reduce ref-completeness without extra objects.
- * --base-fetch-file compares the extracted fetch owner. --registration starts a
- * real no-checkout worktree registration when the fetch reaches Git execution;
- * reports its admission wait separately, with no injected network delay.
- * --repair --repair-target <sha> measures missing-tip recovery through project refresh;
- * --base-repair-file selects its baseline owner. The seed must lack that remote commit.
- * Run on Node 26 for the exact V8 total_allocated_bytes counter.
- * JS allocation is exact V8 allocation; native Git CPU/RSS uses macOS time -l.
- * File copying, startup and hydration are outside baseRefresh. This is neither
- * a Gateway send benchmark nor a reproduction of production network latency.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -175,7 +155,6 @@ if (!values.arm) {
     assert.notEqual(cached, expected, "Repair requires a missing newer commit");
     const fixtureGit = (cwd: string, args: string[], input?: Buffer) =>
       execFileSync(actualGit, ["-C", cwd, ...args], { env: gitEnv, input });
-    // Own a tiny remote metadata copy; borrow only the immutable fixture objects.
     const remote = path.join(output, "origin.git");
     fixtureGit(output, ["init", "--bare", "--initial-branch=main", remote]);
     const sourceObjects = fixtureGit(fileURLToPath(origin), [
@@ -215,7 +194,6 @@ if (!values.arm) {
       `exec /usr/bin/time -l -o "$receipt.time" ${shellQuote(actualGit)} "$@"\n`,
     { mode: 0o755 },
   );
-  // Keep Git's transport configuration isolated while retaining the timing shim.
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("GIT_")) {
       delete process.env[key];

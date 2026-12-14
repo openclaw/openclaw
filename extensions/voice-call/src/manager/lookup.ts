@@ -1,6 +1,5 @@
 import type { CallId, CallRecord } from "../types.js";
 
-/** Resolve an active call through the index maintained by call mutations. */
 export function getCallByProviderCallId(params: {
   activeCalls: Map<CallId, CallRecord>;
   providerCallIdMap: Map<string, CallId>;

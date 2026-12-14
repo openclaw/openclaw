@@ -37,8 +37,6 @@ function normalizeCopilotAnthropicToolIds(messages: unknown[]): void {
     }
   }
 
-  // Reserve valid IDs globally so an earlier invalid call cannot steal the ID
-  // of a later native call; replaying this payload patch must also be stable.
   const validId = /^[a-zA-Z0-9_-]{1,64}$/;
   const reserved = new Set(
     blocks
@@ -85,8 +83,6 @@ function normalizeCopilotAnthropicToolIds(messages: unknown[]): void {
       continue;
     }
 
-    // Upstream projection can collapse distinct raw calls to the same string;
-    // consume occurrences in order so each result answers its own tool call.
     const pending = pendingByRawId.get(block.rawId);
     const wireId =
       pending?.shift() ?? lastResolvedByRawId.get(block.rawId) ?? allocate(block.rawId);
@@ -111,7 +107,6 @@ function patchCopilotAnthropicPayload(payload: unknown): void {
   applyAnthropicEphemeralCacheControlMarkers(record);
 }
 
-/** Direct completions skip the agent wrapper but still need Copilot's request identity. */
 export function wrapCopilotSimpleCompletionStream(
   ctx: ProviderWrapStreamFnContext,
 ): StreamFn | undefined {

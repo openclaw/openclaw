@@ -124,7 +124,6 @@ export class DiscordRealtimeTurns {
       this.partialUserTranscript,
       this.params.wakeNames(),
     );
-    // Incomplete words can look like fuzzy names; defer those to the final transcript.
     if (wakeNameResult?.edge !== "leading" || wakeNameResult.match !== "exact") {
       return;
     }
@@ -189,14 +188,10 @@ export class DiscordRealtimeTurns {
 
   consumePendingSpeakerContext(): DiscordRealtimeSpeakerContext | undefined {
     this.pendingAudio = false;
-    // Capture boundaries and final-transcript counts need not match. Identity belongs to
-    // the connection's sole input source, never to whichever capture remains in a queue.
     return this.speakerContext();
   }
 
   speakerContext(): DiscordRealtimeSpeakerContext | undefined {
-    // Roster text and display names may refresh; every capture still has the same frozen
-    // Discord principal and owner flag, checked before any audio enters this connection.
     return this.lastSpeakerTurn?.context;
   }
 
@@ -222,8 +217,6 @@ export class DiscordRealtimeTurns {
       this.registerSpeakerTurnAudioStarted(turn);
       if (
         !turn.interruptedPlayback &&
-        // PCM16 amplitude is independent of rate/channels; exclude current
-        // transport silence even when the resampler still emits earlier speech.
         isRealtimeVoiceAudioAudible(discordPcm48kStereo, REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ) &&
         isRealtimeVoiceAudioAudible(realtimePcm, REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ) &&
         this.params.interruptRoomPlayback()

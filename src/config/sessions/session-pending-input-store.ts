@@ -57,8 +57,6 @@ export async function preparePendingInputStore(
   if (memoryOwner) {
     assertCurrent();
     const acquired = await acquireSessionActorStorage(scope, {
-      // The actor holds settlement custody after Stop ends execution authority.
-      // Stage, reads, and completion still use the caller's live authority.
       lifetime: { assertCurrent() {}, assertReadable() {} },
       authority: { assertCurrent, authorize: assertCurrent },
     });
@@ -147,7 +145,6 @@ export async function preparePendingInputStore(
     void operation.then(
       () => pending.delete(operation),
       (error: unknown) => {
-        // Retirement can rethrow the same mutation failure it waited for.
         failures.add(error);
         pending.delete(operation);
       },
@@ -252,7 +249,6 @@ export async function preparePendingInputStore(
         })(),
       );
     },
-    // Released SDK completion retains immediate transaction semantics; stage/finish use workers.
     nativeMutation,
     mutate(
       input: PendingInputMutation,
@@ -304,7 +300,6 @@ export async function preparePendingInputStore(
                 if (!entry) {
                   throw new Error("Input actor lost its staged session");
                 }
-                // Select lifecycle facts inside the FIFO, then retain them across version rebasing.
                 const resume = input.expected.existing ? undefined : lifecycleAdmission;
                 expectedState ??=
                   resume?.expectedState ?? buildSessionTranscriptTurnExpectedState(entry);

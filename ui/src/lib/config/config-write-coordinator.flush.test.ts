@@ -3,11 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import {
-  createConfigServerMock,
-  createDeferredSetServerMock,
-  createConfigCapabilityHarness,
-} from "./config-test-harness.ts";
+import { createConfigServerMock, createDeferredSetServerMock } from "./config-test-harness.ts";
+import { loadHarness } from "./config-write.test-support.ts";
 
 describe("config form commit flush", () => {
   it("keeps a field-reported save uncertain without taking over an unrelated failure", async () => {
@@ -18,10 +15,7 @@ describe("config form commit flush", () => {
       }
       return server.request(method, params);
     });
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
     const report = vi.fn(() => true);
     runtimeConfig.patchForm(["count"], 2);
     await expect(runtimeConfig.flushFormChanges(report)).resolves.toBe(false);
@@ -46,10 +40,7 @@ describe("config form commit flush", () => {
   it("flushes a field commit immediately and waits for the acknowledged trailing draft", async () => {
     vi.useFakeTimers();
     const { request, submissions, firstSet } = createDeferredSetServerMock();
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
     runtimeConfig.patchForm(["count"], 2);
     const committed = vi.fn();
     const first = runtimeConfig.flushFormChanges().then(committed);
@@ -73,10 +64,7 @@ describe("config form commit flush", () => {
   it("does not flush a retained draft into a replacement Gateway client", async () => {
     vi.useFakeTimers();
     const server = createConfigServerMock();
-    const { runtimeConfig, publish } = createConfigCapabilityHarness(
-      server.request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig, publish } = await loadHarness(server.request);
     runtimeConfig.patchForm(["count"], 2);
     publish(false);
     publish(true, createTestGatewayClient(server.request as GatewayBrowserClient["request"]));

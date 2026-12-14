@@ -116,7 +116,6 @@ describe("run-owned tool usage", () => {
       kind: "flush",
       rows: [{ toolId: "openclaw:core:read", score: 1 }],
     });
-    // No committed receipt arrives for this submitted batch.
     await recorder.settle();
     expect(storage.flushAgentToolUsage).not.toHaveBeenCalled();
   });

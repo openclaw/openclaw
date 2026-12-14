@@ -1,4 +1,3 @@
-/* A full-viewport top-layer surface holding the backdrop and the bottom-anchored panel. */
 .oc-popover.oc-sheet {
   --oc-popover-padding: 0;
 
@@ -35,14 +34,12 @@
   animation: fade-in var(--motion-sheet);
 }
 
-/* Anchored to the shell canvas, like the sidebar's sheets, so it rides above the keyboard. */
 .oc-sheet__panel {
   position: absolute;
   padding-block-end: var(--shell-safe-area-bottom);
   corner-shape: superellipse(1.5);
 }
 
-/* Equal tracks either side keep the title on the sheet's center. */
 .oc-sheet__header {
   display: grid;
   flex: none;
@@ -69,8 +66,6 @@
   --icon-button-glyph: 16px;
 }
 
-/* One rhythm for every sheet's form. Real inputs sit on iOS's 16px floor, so the rest of the
-   sheet matches it instead of going below it. */
 .oc-sheet__body {
   --settings-control-height: 40px;
 
@@ -92,7 +87,6 @@
   font-size: var(--control-ui-text-md);
 }
 
-/* A customizable select can't ellipsize its own label, so a long value would push the chevron out. */
 @media not (forced-colors: active) {
   .oc-sheet__body .field select:not([multiple], [size]) {
     display: block;

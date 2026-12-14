@@ -77,12 +77,8 @@ export function registerCompletionCli(program: Command) {
     )
     .option("-y, --yes", "Skip confirmation (non-interactive)", false)
     .action(async (options) => {
-      // Route logs to stderr so plugin loading messages do not corrupt
-      // the completion script written to stdout.
       routeLogsToStderr();
 
-      // Cached installation needs only the existing script; loading the command tree can
-      // introduce unrelated plugin failures before the cache can be checked or installed.
       if (options.install && !options.writeState) {
         const targetShell = options.shell ?? resolveShellFromEnv();
         await installCompletion(targetShell, false, program.name());
@@ -91,8 +87,6 @@ export function registerCompletionCli(program: Command) {
 
       const shell = options.shell ?? resolveShellFromEnv();
 
-      // Completion needs the full Commander command tree (including nested subcommands).
-      // Our CLI defaults to lazy registration for perf; force-register core commands here.
       const ctx = getProgramContext(program);
       if (ctx) {
         for (const entry of getCoreCliCompletionGroups(ctx)) {
@@ -132,7 +126,6 @@ export function registerCompletionCli(program: Command) {
         const generateScript = createCompletionScriptGenerator(program);
         for (const writeShell of writeShells) {
           const script = generateScript(writeShell);
-          // Windows PowerShell otherwise decodes Unicode command and choice literals as ANSI.
           const content =
             writeShell === "powershell" && process.platform === "win32" && /\P{ASCII}/u.test(script)
               ? `\uFEFF${script}`
@@ -199,7 +192,6 @@ function generateZshArgs(cmd: Command): string {
     .map(({ option: opt, flags }) => {
       const name = flags.find((flag) => flag === opt.long) ?? flags[0] ?? opt.flags;
       const alternate = flags.find((flag) => flag !== name);
-      // `_arguments` hides `!` specs but still skips their values when locating subcommands.
       const visibility = opt.hidden ? "!" : "";
       const desc = escapeZshDoubleQuotedDescription(opt.description);
       const choices = opt.argChoices?.map(escapeZshCompletionChoice).join(" ");
@@ -207,7 +199,6 @@ function generateZshArgs(cmd: Command): string {
         opt.required || opt.optional
           ? `${opt.optional ? "::" : ":"}${opt.attributeName()}:${choices ? `(${choices})` : ""}`
           : "";
-      // `=` permits long-option values both after an equals sign and in the next word.
       const optionSpec = (flag: string) => (argument && flag.startsWith("--") ? `${flag}=` : flag);
       if (alternate) {
         return `"${visibility}(${name} ${alternate})"{${optionSpec(name)},${optionSpec(alternate)}}"[${desc}]${argument}"`;
@@ -218,7 +209,6 @@ function generateZshArgs(cmd: Command): string {
 }
 
 function escapeZshCompletionChoice(choice: string): string {
-  // `_arguments` parses this list after zsh parses the surrounding double-quoted spec.
   return escapeZshDoubleQuotedDescription(choice.replace(/([\\\s:()[\]{}*?!|&;<>"'$`])/g, "\\$1"));
 }
 
@@ -227,7 +217,6 @@ function escapeZshDoubleQuotedDescription(description: string): string {
 }
 
 function zshSubcommandFunctionName(parentFunctionName: string, index: number): string {
-  // Sibling indices preserve node identity across hyphens, underscores, and nested paths.
   return `${parentFunctionName}_${index}`;
 }
 
@@ -463,7 +452,6 @@ function escapeFishDescription(value: string): string {
 }
 
 function quoteFishCompletionChoice(value: string): string {
-  // Fish evaluates -a expressions during completion; single quotes keep choices as inert values.
   return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
 
@@ -500,8 +488,6 @@ ${pathOptions}
     end
   end`
     : "";
-  // The destination's options cannot describe tokens before a shadowing child.
-  // Advance the active option contract only after consuming each command word.
   return `
 function __${rootCmd}_command_path_matches
   set -l expected $argv
@@ -548,8 +534,6 @@ function generateFishCompletion(tree: ShellCompletionCommandTree): string {
 
   for (const context of [root, ...descendants]) {
     const cmd = context.command;
-    // One condition per alias-expanded parent path so completion keeps working
-    // after the user typed an alias segment.
     const conditions = context.pathVariants.map((parents) =>
       `__${rootCmd}_command_path_matches ${parents.join(" ")}`.trimEnd(),
     );
@@ -581,7 +565,6 @@ function generateFishCompletion(tree: ShellCompletionCommandTree): string {
         }
         line += ` -d '${description}'\n`;
         if (choices && !opt.required) {
-          // Fish only binds separated values to required options; keep Commander optional values optional.
           const pendingOption = `contains -- (commandline -opc)[-1] ${flags.join(" ")}`;
           line += `complete -c ${rootCmd} -n "${condition}; and ${pendingOption}" -f -a "${choices}" -d '${description}'\n`;
         }

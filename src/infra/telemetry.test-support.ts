@@ -2,7 +2,6 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import * as workerStore from "../state/openclaw-state-worker-store.js";
 import { sqliteWorkerOwnerProbe as probe } from "./sqlite-worker-owner-probe.test-support.js";
 
-/** Reject only this fixture's telemetry success writes while retaining real reads. */
 export function blockTelemetryPersistence(): () => void {
   const databasePath = resolveOpenClawStateSqlitePath();
   let blocked = true;

@@ -1,4 +1,3 @@
-/** Builds installed-index records from normalized plugin manifest registry entries. */
 import path from "node:path";
 import { normalizeOptionalString as normalizeStringField } from "@openclaw/normalization-core/string-coerce";
 import { normalizeSortedUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
@@ -81,7 +80,6 @@ const ACTIVATION_COMPAT_CODES = [
   ["onCapabilities", "activation-capability-hint"],
 ] as const;
 
-/** Collects compatibility codes implied by a manifest's legacy or activation surfaces. */
 export function collectPluginManifestCompatCodes(
   record: PluginManifestRecord,
 ): readonly PluginCompatCode[] {
@@ -113,7 +111,6 @@ function resolvePackageJsonRecord(params: {
   if (!isPathInside(rootDir, file.path)) {
     return undefined;
   }
-  // Persist the package entry path, even when its checked target uses another filename.
   const packageJsonPath = path.join(file.rootRealPath, "package.json");
   const relativePath = path.relative(rootDir, packageJsonPath) || "package.json";
   return {
@@ -194,7 +191,6 @@ function readRecordFile(params: {
   return undefined;
 }
 
-/** Disk inventory facts only; activation is projected per config by the index owner. */
 export type InstalledPluginIndexInventoryRecord = Omit<InstalledPluginIndexRecord, "enabled">;
 
 export function buildInstalledPluginIndexRecords(params: {
@@ -202,7 +198,6 @@ export function buildInstalledPluginIndexRecords(params: {
   registry: PluginManifestRegistry;
   diagnostics: PluginDiagnostic[];
   installRecords: Record<string, InstalledPluginInstallRecordInfo>;
-  /** Index builds scoped to an explicit env stamp that env's compat decisions. */
   env?: NodeJS.ProcessEnv;
 }): InstalledPluginIndexInventoryRecord[] {
   const candidateBySource = new Map(

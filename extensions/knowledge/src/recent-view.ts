@@ -6,7 +6,6 @@ import { button, disclosureLabel, el, label, tile, time, type Summary } from "./
 import { formatSourceDate } from "./temporal.js";
 import { icon } from "./ui-icons.js";
 
-/** Recent activity feed, grouped by source, with cursor paging. */
 export async function recent(ui: Page, n: number, target: HTMLElement) {
   const { s, feature, recentBack, recentExpanded, live, failure, empty, open, load } = ui;
   const activity = await feature.invoke("recent", {
@@ -26,8 +25,6 @@ export async function recent(ui: Page, n: number, target: HTMLElement) {
     group: HTMLElement | undefined,
     lifecycleGroup: HTMLElement | undefined;
   let firstSource = true;
-  // Each day orders its cards: corrections, source groups, then saves
-  // with no source page ("Edited outside OpenClaw", "Saved in conversation").
   let sourceGroups: HTMLElement | undefined;
   const looseGroups = new Map<string, HTMLElement>();
   const looseGroup = (heading: string) => {
@@ -40,8 +37,6 @@ export async function recent(ui: Page, n: number, target: HTMLElement) {
     }
     return section;
   };
-  // A loose save of a page that also heads a source group on this page is
-  // shown as that group's source row instead of a second row.
   const sourceMarkers = new Map<string, (status: string) => void>(),
     looseSaves: Array<{ id: string; row: HTMLElement; status: string }> = [];
   for (const entry of activity.items) {
@@ -223,7 +218,6 @@ export async function recent(ui: Page, n: number, target: HTMLElement) {
         recordRow.append(tile(record.type, 28, record.kind), recordCopy, icon("chevronRight", 14));
         return recordRow;
       };
-      // Keep the source reachable even when its save is outside this activity page.
       let sourceRow = saveRow(source);
       pages.append(sourceRow);
       let sourceMarked = false;

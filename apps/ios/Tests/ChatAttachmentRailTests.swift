@@ -145,6 +145,33 @@ struct ChatAttachmentRailTests {
         #expect(model.preparingAttachments.isEmpty)
     }
 
+    @Test func `failed attachments can be retried without keeping a discarded chat alive`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let recoverable = directory.appendingPathComponent("notes.pdf")
+        weak var retired: OpenClawChatViewModel?
+        do {
+            let model = OpenClawChatViewModel(
+                sessionKey: "main", transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))
+            retired = model
+            model.addAttachments(urls: [recoverable, directory.appendingPathComponent("gone.pdf")])
+            await Self.settled(model)
+
+            let tile = try #require(model.preparingAttachments.first)
+            let retry = try #require(tile.retry)
+            try Data(count: 2048).write(to: recoverable)
+            retry()
+            await Self.settled(model)
+            #expect(model.attachments.map(\.id) == [tile.id])
+            model.removeAttachment(tile.id)
+            #expect(model.preparingAttachments.first?.retry != nil)
+            #expect(!model.isAttachmentOwnerPinned)
+            model.detachTransport()
+        }
+        #expect(retired == nil)
+    }
+
     @Test func `send works while an image prepares and keeps its muted face once it fails`() {
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))

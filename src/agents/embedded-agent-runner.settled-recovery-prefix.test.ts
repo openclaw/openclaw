@@ -1,4 +1,3 @@
-// The NO_REPLY recovery request is one more request of the settled turn: it sends that turn's prefix.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -21,7 +20,6 @@ import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/sessio
 
 type Payload = Record<string, unknown> & { messages?: unknown[]; input?: unknown[] };
 type Reply = "tool" | "silent" | "answer";
-// A cold first runner turn took over 120s on a loaded host.
 const TEST_TIMEOUT_MS = 240_000;
 
 const digest = (value: unknown) =>
@@ -29,7 +27,6 @@ const digest = (value: unknown) =>
     .update(JSON.stringify(value ?? null))
     .digest("hex");
 
-/** Anthropic reply with a synthetic signed thinking block before its answer. */
 function thinkingAnswer(model: string): Response {
   const blocks = [
     { type: "thinking", thinking: "<placeholder>", signature: "sig-1" },
@@ -119,7 +116,6 @@ async function runSettledTurn(params: {
     await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
     const host = getAiTransportHost();
     const requests: Payload[] = [];
-    // Responses continuations send a delta; record each request's effective input.
     const responseInputs = new Map<string, unknown[]>();
     const replies = [...params.replies];
     configureAiTransportHost({
@@ -212,7 +208,6 @@ it.each([
     const [, turn, recovery] = requests as [Payload, Payload, Payload];
     const turnItems = turn[items]!;
     const recoveryItems = recovery[items]!;
-    // System, tools, model, thinking and cache key: every parameter but tool_choice matches.
     const params = (payload: Payload) => ({
       ...payload,
       [items]: undefined,
@@ -223,11 +218,9 @@ it.each([
       digest(turn.system ?? turn.instructions),
     );
     expect(digest(params(recovery))).toBe(digest(params(turn)));
-    // Byte-identical to the turn's request up to the new user message.
     expect(digest(recoveryItems.slice(0, turnItems.length))).toBe(digest(turnItems));
     expect(recoveryItems.length).toBeGreaterThan(turnItems.length);
     expect(JSON.stringify(recoveryItems.at(-1))).toContain("Your turn ended without a final");
-    // tool_choice is outside the cache key on both protocols; the recovery forbids tool calls.
     expect(recovery.tool_choice).toEqual(api === "anthropic-messages" ? { type: "none" } : "none");
     expect(result.payloads?.map((payload) => payload.text)).toEqual(["Recovered final answer."]);
   },

@@ -15,7 +15,6 @@ type PreparedTarget = {
   facts: Awaited<ReturnType<typeof prepareSessionSharingRead>>;
 };
 
-/** One bounded set of retained sharing facts for the Inbox's current view. */
 export function createMentionTargetCache(params: {
   getRuntimeConfig: () => OpenClawConfig;
   readItems: () => Iterable<StoredMention>;
@@ -73,7 +72,6 @@ export function createMentionTargetCache(params: {
         existing.aliases.add(key);
         return;
       }
-      // Sharing owns target selection; display reads use that exact physical source.
       const { entries } = await readSessionEntriesFromStoreInWorker({
         agentId: target.readSource?.agentId ?? target.agentId,
         storePath: target.readSource?.path ?? target.storePath,
@@ -132,7 +130,6 @@ export function createMentionTargetCache(params: {
     for (const item of params.readItems()) {
       retained.add(targetAliases.get(item.targetKey) ?? item.targetKey);
     }
-    // The view owns its complete source set; aliases never consume another source slot.
     for (const key of connectedTargets.keys()) {
       if (!retained.has(key)) {
         removeTarget(key);

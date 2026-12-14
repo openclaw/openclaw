@@ -53,7 +53,6 @@ type HistoryDatabase = {
   coverage_segments: { import_id: number; turn: number };
 };
 
-/** Reconstructible display index; canonical transcript bytes are never changed. */
 export class CliSessionHistoryIndex {
   private readonly database;
   private readonly db;
@@ -79,7 +78,6 @@ export class CliSessionHistoryIndex {
   constructor() {
     this.database = openNodeSqliteDatabase("");
     this.db = getNodeSqliteKysely<HistoryDatabase>(this.database);
-    // Only imported bodies live here; local rows retain their canonical sequence.
     const columns = `id INTEGER PRIMARY KEY, local_seq INTEGER, import_ref INTEGER, message_id TEXT, payload TEXT, bytes INTEGER NOT NULL, role TEXT,
       text TEXT, drift_text TEXT, timestamp REAL, external_key TEXT, media_key TEXT,
       media_prompt INTEGER NOT NULL, metadata TEXT, consumed INTEGER NOT NULL,
@@ -218,7 +216,6 @@ export class CliSessionHistoryIndex {
           const id = seq - 1;
           this.nextLocal = Math.max(this.nextLocal, id + 1);
           const row = createCliHistoryRow(message, id, seq);
-          // Native text cannot replace an attachment-owning canonical row.
           if (
             isCliAssistantAggregateMessage(message, row.role ?? undefined) &&
             !cliAssistantAggregateOwnsCanonicalAttachments(message)
@@ -293,7 +290,6 @@ export class CliSessionHistoryIndex {
 
   finish(): void {
     this.flushImports();
-    // Reserve every existing external identity before text matching can consume it.
     executeSqliteQuerySync(
       this.database,
       this.db
@@ -319,7 +315,6 @@ export class CliSessionHistoryIndex {
     if (this.hasAggregates) {
       this.coverage.setLocalUsers(readCliHistoryCoverageUsers(this.database));
     }
-    // Reserve only correlated uploads; unmarked native histories still use the text fallback.
     executeSqliteQuerySync(
       this.database,
       this.db
@@ -486,7 +481,6 @@ export class CliSessionHistoryIndex {
       });
     }
     this.coverage.release();
-    // Local rows keep transcript order. Unmatched imports splice in by timestamp.
     let selected = executeSqliteQuerySync(
       this.database,
       this.db.selectFrom("messages").select(["id", "local_seq", "timestamp"]).orderBy("id"),

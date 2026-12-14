@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import OpenClawKit
+import os
 import SQLite3
 import Testing
 @testable import OpenClawChatUI
@@ -82,6 +83,18 @@ private struct CacheMessageRowProbe: Sendable {
     let position: Int
     let idempotencyKey: String?
     let payloadJSON: String
+}
+
+private final class TranscriptDecodeWork: NSObject, NSCacheDelegate, Sendable {
+    let counts = OSAllocatedUnfairLock(initialState: (decoded: 0, evicted: 0))
+
+    var requiredDecodes: ClosedRange<Int> {
+        self.counts.withLock { ($0.decoded - $0.evicted)...$0.decoded }
+    }
+
+    func cache(_: NSCache<AnyObject, AnyObject>, willEvictObject _: Any) {
+        self.counts.withLock { $0.evicted += 1 }
+    }
 }
 
 private final class OutboxReadCounter: @unchecked Sendable {
@@ -399,6 +412,26 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(reopened.store(gatewayID: "gw-b").loadAgentIdentities().isEmpty)
     }
 
+    @Test func `agent refresh writes only changed identities and rejects duplicates atomically`() async throws {
+        func agent(_ id: String, avatar: UInt8) -> OpenClawChatCachedAgentIdentity {
+            OpenClawChatCachedAgentIdentity(
+                agentID: id, rosterName: id, identityName: nil, emoji: nil, isDefault: false, avatar: Data([avatar]))
+        }
+        let first = agent("a", avatar: 1)
+        let old = agent("b", avatar: 2)
+        let updated = agent("b", avatar: 3)
+        await store.storeAgentIdentities([first, old])
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        await store.storeAgentIdentities([first, old])
+        await store.storeAgentIdentities([first, updated])
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(after - before == 1)
+        await store.storeAgentIdentities([old, old])
+        #expect(store.loadAgentIdentities() == [first, updated])
+        await store.storeAgentIdentities([updated])
+        #expect(store.loadAgentIdentities() == [updated])
+    }
+
     @Test func `agent identity written by a newer build loads and ignores keys it does not know`() async throws {
         try await databases.cacheQueue.write { db in
             try db.execute(
@@ -543,6 +576,47 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try Data(contentsOf: stateURL) == bytes)
     }
 
+    @Test func `returning to a chat decodes only changed or evicted messages`() async throws {
+        let writer = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? writer.close() }
+        let other = writer.store(gatewayID: "gw-a")
+        let work = TranscriptDecodeWork()
+        databases.decodedTranscriptMessages.entries.delegate = work
+        databases.cacheDecoder.keyDecodingStrategy = .custom { path in
+            let key = path[path.count - 1]
+            if path.count == 1, key.stringValue == "role" {
+                work.counts.withLock { $0.decoded += 1 }
+            }
+            return key
+        }
+        let first = cacheMessage(role: "assistant", text: "first", timestamp: 1)
+        let edit = cacheMessage(role: "assistant", text: "other", timestamp: 1)
+        let last = cacheMessage(role: "user", text: "last", timestamp: 2, idempotencyKey: "turn:user")
+        await store.storeTestTranscript(sessionKey: "a", messages: [first, last])
+        await store.storeTestTranscript(sessionKey: "b", messages: [last])
+        let initial = await store.loadTranscript(sessionKey: "a")
+        #expect(messageTexts(initial) == ["first", "last"])
+        #expect(work.requiredDecodes.contains(2))
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "b")) == ["last"])
+        #expect(work.requiredDecodes.contains(3))
+        let repeated = await store.loadTranscript(sessionKey: "a")
+        #expect(messageTexts(repeated) == ["first", "last"])
+        #expect(Set(initial.map(\.id)).isDisjoint(with: repeated.map(\.id)))
+        #expect(work.requiredDecodes.contains(3))
+
+        await other.storeTestTranscript(sessionKey: "a", messages: [edit, last])
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "a")) == ["other", "last"])
+        #expect(work.requiredDecodes.contains(4))
+        await other.storeTestTranscript(sessionKey: "a", messages: [first, last])
+        await store.mergeCanonicalTranscriptMessage(
+            sessionKey: "a", agentID: nil, message: last, canonicalMessageIdempotencyKey: "turn:user")
+        #expect(work.requiredDecodes.contains(5))
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "a")) == ["first", "last"])
+        #expect(work.requiredDecodes.contains(5))
+        await other.storeTestTranscript(sessionKey: "a", messages: [])
+        #expect(await store.loadTranscript(sessionKey: "a").isEmpty)
+    }
+
     @Test func `transcripts are scoped by gateway and agent in one cache`() async {
         let storeA = databases.store(gatewayID: "gw-a")
         let storeB = databases.store(gatewayID: "gw-b")
@@ -654,6 +728,21 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(stored.filter { $0.idempotencyKey == key }.count == 1)
     }
 
+    @Test(arguments: [true, false])
+    func `rolling transcript only writes the correction and the new tail`(atStart: Bool) async throws {
+        let limit = OpenClawChatSQLiteTranscriptCache.maxCachedMessagesPerSession
+        let rows = (0...limit).map { cacheMessage(role: "assistant", text: "m\($0)", timestamp: Double($0)) }
+        await store.storeTestTranscript(sessionKey: "main", messages: Array(rows.dropLast()))
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        var next = Array(rows.dropFirst())
+        next[atStart ? 0 : limit - 2].content = [.init(type: "text", text: "corrected")]
+
+        await store.storeTestTranscript(sessionKey: "main", messages: next)
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(after - before == 2)
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == messageTexts(next))
+    }
+
     @Test func `empty transcript deletes its partition`() async throws {
         await store.storeTestTranscript(
             sessionKey: "main",
@@ -664,6 +753,20 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try await databases.cacheQueue.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_transcripts")
         } == 0)
+    }
+
+    @Test func `unconfirmed rows never displace the last full canonical window`() async {
+        let limit = OpenClawChatSQLiteTranscriptCache.maxCachedMessagesPerSession
+        let accepted = (0..<limit).map { cacheMessage(role: "assistant", text: "m\($0)", timestamp: Double($0)) }
+        let local = (0..<limit).map {
+            cacheMessage(role: "user", text: "local", timestamp: Double(limit + $0), idempotencyKey: "\($0):user")
+        }
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: nil,
+            messages: accepted + local,
+            canonicalMessageIdempotencyKeys: [])
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == messageTexts(accepted))
     }
 
     @Test func `canonical cache excludes optimistic outbox rows`() async {
@@ -703,6 +806,29 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             canonicalMessageIdempotencyKeys: [])
 
         #expect(await store.loadTranscript(sessionKey: "main").isEmpty)
+    }
+
+    @Test func `obsolete cache reads stop decoding after a canceled row`() async throws {
+        struct CancelOnFirstRow: Decodable {
+            init(from decoder: Decoder) throws {
+                let value = try decoder.singleValueContainer().decode(Int.self)
+                #expect(value == 1)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+
+        let read = Task {
+            try await self.databases.cacheQueue.write { db in
+                try OpenClawChatSQLiteTranscriptCache.readCachedRows(
+                    CancelOnFirstRow.self,
+                    in: db,
+                    select: "SELECT 1 AS rowid, X'31' AS payload_json UNION ALL SELECT 2, X'32'",
+                    discard: "SELECT ?",
+                    arguments: [],
+                    context: "canceled cache read")
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await read.value }
     }
 
     @Test func `malformed transcript row preserves neighboring messages`() async throws {
@@ -759,6 +885,22 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try await databases.cacheQueue.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_agent_sessions WHERE payload_json = 'not-json'")
         } == 0)
+    }
+
+    @Test(arguments: [0.0, 2.0])
+    func `a late confirmation leaves existing positions intact in a partial window`(timestamp: Double) async throws {
+        let first = cacheMessage(role: "assistant", text: "first", timestamp: 1)
+        let last = cacheMessage(role: "assistant", text: "last", timestamp: 3)
+        await store.storeTestTranscript(sessionKey: "main", messages: [first, last])
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        let key = "ack:user"
+        let ack = cacheMessage(role: "user", text: "late", timestamp: timestamp, idempotencyKey: key)
+        await store.mergeCanonicalTranscriptMessage(
+            sessionKey: "main", agentID: nil, message: ack, canonicalMessageIdempotencyKey: key)
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(after - before == 1)
+        let expected = timestamp == 0 ? ["late", "first", "last"] : ["first", "late", "last"]
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == expected)
     }
 
     @Test func `canonical merge preserves newer cache rows`() async {

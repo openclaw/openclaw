@@ -134,7 +134,6 @@ export function createTeamScaleSessionInventory({
   const pinnedKeys = pinnedRows.filter((row) => row.pinned).map((row) => row.key);
   const persistentParent = sidebarPersistentChildren ? sessions[5]! : undefined;
   if (persistentParent) {
-    // Keep child details outside the owned root page so expansion needs its own read.
     for (const row of sessions.slice(0, counts.firstPage + 1)) {
       row.owner = sessions[0]!.owner;
     }

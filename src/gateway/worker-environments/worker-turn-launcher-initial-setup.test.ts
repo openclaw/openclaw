@@ -40,7 +40,6 @@ import {
 
 afterAll(closeStateDatabaseForTest);
 
-// Pause the real placement store/coordinator at the producer's published setup state.
 async function setup(
   executionMode: "worker-turn" | "remote-exec",
   onActivated?: () => Promise<void>,
@@ -103,7 +102,6 @@ async function setup(
   };
 }
 
-// Exercise real remote-exec admission and settlement; only the remote transport is synthetic.
 function readyEnvironment() {
   return remoteExecEnvironment(
     async (command) =>

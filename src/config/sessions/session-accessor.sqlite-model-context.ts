@@ -99,7 +99,6 @@ type TranscriptContextSnapshot = {
   ) => Map<ContextEntry, SessionTreeEntry>;
 };
 
-/** Unadmitted context retains the prefix captured by its original read snapshot. */
 export function validateSessionTranscriptContextVersion(
   scope: SessionTranscriptReadScope,
   version: SessionTranscriptContextVersion | undefined,
@@ -129,7 +128,6 @@ function validateContextVersion(
   ) {
     throw changed();
   }
-  // Generation preserves prefix bytes; navigation must also preserve the original path.
   const entries = Array.from(
     iterateSqliteQuerySync(
       database.db,
@@ -166,7 +164,6 @@ function validateContextVersion(
   }
 }
 
-/** Revalidate admission after an asynchronous read before accepting its detached result. */
 export function validateSessionTranscriptContextAdmission(
   scope: SessionTranscriptReadScope,
   admission: UserTurnTranscriptAdmissionReceipt | undefined,
@@ -184,7 +181,6 @@ type TranscriptContextValidation = {
   expectedAuthority?: TranscriptSourceAuthority;
 };
 
-/** Released validators share admission; only multi-statement version reads need a snapshot. */
 function validateDetachedSessionTranscriptContext(
   scope: SessionTranscriptReadScope,
   validation: Pick<TranscriptContextValidation, "version" | "admission">,
@@ -205,7 +201,6 @@ function validateDetachedSessionTranscriptContext(
   }
 }
 
-/** Validate detached context using the final reader's transaction-local facts. */
 export function validateSessionTranscriptContextInDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
@@ -255,7 +250,6 @@ function modelContextBatchSql(requests: readonly ModelContextRequest[]) {
   return { bySeq, omitCheckpoint, omission };
 }
 
-/** Read a transient context without opening the writer lifecycle or copying native evidence. */
 export function readSessionTranscriptModelContext(
   scope: SessionTranscriptReadScope,
   through?: TranscriptEntryAnchor,
@@ -284,7 +278,6 @@ export function readSessionTranscriptModelContext(
   return result.found ? result.value : { events: [] };
 }
 
-/** Consume full-fidelity context lazily inside one read snapshot, never retaining raw history. */
 export function readSessionTranscriptContextMessages<T>(
   scope: SessionTranscriptReadScope,
   read: (
@@ -298,14 +291,12 @@ export function readSessionTranscriptContextMessages<T>(
     try {
       return read(messages, header, version);
     } finally {
-      // Retained iterators cannot read after the snapshot closes, including early rejection.
       messages.return(undefined);
     }
   });
   return result.found ? result.value : read([], undefined);
 }
 
-/** Select native history in its original snapshot before full payloads cross the worker. */
 export function readSessionTranscriptContextSeed(
   scope: SessionTranscriptReadScope,
   seed: SessionContextSeedRequest,
@@ -338,7 +329,6 @@ function withTranscriptContextSnapshot<T>(
         database.db,
         () => {
           const db = getSessionKysely(database.db);
-          // Compressed rows were validated before encoding; inspect raw identity only.
           const nativeJsonValid = jsonValid(database.db, sql`coalesce(event_json, '{}')`);
           const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
           const version = readTranscriptContextVersionInTransaction(database, resolved.sessionId);
@@ -410,7 +400,6 @@ function withTranscriptContextSnapshot<T>(
                 entry,
                 bytes: bytes(row.model_bytes, false),
                 withoutCheckpointBytes: bytes(row.retained_bytes ?? row.model_bytes, true),
-                // PostgreSQL rows JSONB cannot decode use the JavaScript projection owner.
                 ...(raw === null ? {} : { exceptional: true as const }),
               };
             }
@@ -432,7 +421,6 @@ function withTranscriptContextSnapshot<T>(
               through?.rawSeq ?? Infinity,
             ),
             readRows,
-            // Historical/fenced, full-fidelity and PostgreSQL reads keep canonical navigation.
             readCompacted:
               limits && !through && !fence && !isMainThread && !isPostgresSqlConnection(database.db)
                 ? () => readCompactedModelContextNavigation(database, resolved, readRows)
@@ -453,9 +441,6 @@ function withTranscriptContextSnapshot<T>(
               ),
           );
           if (seed) {
-            // Full-fidelity seed policy needs two scalar facts absent from model navigation.
-            // Read them inside this same snapshot. Only exceptional JSON needs a full payload
-            // fallback, matching the model reader when native field decoding is unavailable.
             if (seed.admittedKey) {
               const source = transcriptEventNavigationSql(database.db);
               const native = jsonNativeFieldsValid(database.db, source);
@@ -466,8 +451,6 @@ function withTranscriptContextSnapshot<T>(
                 database.db,
                 base
                   .select(["seq", native.as("native")])
-                  // General role predicates and SQLite model navigation can select the first
-                  // outer message. Admission instead follows the full reader's final members.
                   .where((eb) =>
                     eb.or([
                       eb.and([eb(key, "=", seed.admittedKey!), eb(role, "=", "user")]),
@@ -498,8 +481,6 @@ function withTranscriptContextSnapshot<T>(
             const native = jsonNativeFieldsValid(database.db, source);
             const summary = jsonLastStringValue(database.db, source, ["summary"]);
             const summaries = new Set<number>();
-            // Predicate discriminators intentionally omit branch_summary. Select the
-            // canonical path's identities instead of losing those entries before hydration.
             for (const batch of chunkItems(
               entries.filter((entry) => entry.type === "branch_summary"),
               MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
@@ -530,7 +511,6 @@ function withTranscriptContextSnapshot<T>(
               }
             }
           }
-          // Cached navigation rows keep the classification when warm reads skip readRows.
           const exceptional = (request: ModelContextRequest) =>
             navigation.get(request.entry.seq)?.exceptional === true;
           const projectExceptional = (request: ModelContextRequest) =>
@@ -549,7 +529,6 @@ function withTranscriptContextSnapshot<T>(
             version,
             readEntry,
             *readMessages() {
-              // PostgreSQL's synchronous adapter buffers a whole result, unlike SQLite's cursor.
               if (isPostgresSqlConnection(database.db)) {
                 yield* iterateSessionContextMessages(entries, readEntry);
                 return;
@@ -561,8 +540,6 @@ function withTranscriptContextSnapshot<T>(
                   Parameters<typeof projectSessionContextMessage<ContextEntry>>[0]
                 > = [];
                 let failure: { error: unknown } | undefined;
-                // Compaction and background placements can reorder rows. Split at each reversal
-                // so the primary-key cursor preserves context order without sorting payloads.
                 while (
                   !next.done &&
                   batch.length < MODEL_CONTEXT_PAYLOAD_BATCH_SIZE &&
@@ -574,7 +551,6 @@ function withTranscriptContextSnapshot<T>(
                   try {
                     next = selections.next();
                   } catch (error) {
-                    // A short consumer must not observe a later malformed placement.
                     failure = { error };
                     break;
                   }
@@ -657,7 +633,6 @@ function withTranscriptContextSnapshot<T>(
                   hydrated.type === "message" &&
                   hydrated.message.role === "toolResult"
                 ) {
-                  // Retain pairing provenance after SQL removes opaque tool details.
                   hydrated.message.details = { [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true };
                 }
                 payloads.set(entry, hydrated);
@@ -671,8 +646,6 @@ function withTranscriptContextSnapshot<T>(
               });
               for (const batch of chunkItems(native, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
                 const { bySeq, omitCheckpoint, omission } = modelContextBatchSql(batch);
-                // Bound both IN lists while keeping payload selection inside the navigation snapshot.
-                // SQL removes obsolete replay/private fields before they enter JavaScript.
                 const query = base
                   .select([
                     "seq",

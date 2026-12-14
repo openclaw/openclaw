@@ -4,12 +4,10 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 
-/** Return true when an allowFrom-like list has at least one normalized sender entry. */
 export function hasAllowFromEntries(list?: unknown) {
   return Array.isArray(list) && normalizeStringEntries(list).length > 0;
 }
 
-/** Visit the channel before reading accounts so repairs retain parent-first semantics. */
 export function* iterateDoctorChannelAccounts(
   channel: Record<string, unknown>,
   prefix: string,

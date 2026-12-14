@@ -1,6 +1,5 @@
 import type { SandboxDockerConfig, SandboxScope } from "./types.js";
 
-/** Disposable tool state stays outside managed results; pnpm retains its prepared store identity. */
 export function resolveSandboxDependencyStore(docker: SandboxDockerConfig): SandboxDockerConfig {
   const storeDir =
     docker.env?.PNPM_CONFIG_STORE_DIR ??
@@ -16,7 +15,6 @@ export function resolveSandboxDependencyStore(docker: SandboxDockerConfig): Sand
       PIP_CACHE_DIR: "/tmp/openclaw-deps/cache/pip",
       UV_CACHE_DIR: "/tmp/openclaw-deps/cache/uv",
       ...docker.env,
-      // pnpm 12 uses its own prefix; older custom images use npm's spelling.
       npm_config_store_dir: storeDir,
       PNPM_CONFIG_STORE_DIR: storeDir,
     },
