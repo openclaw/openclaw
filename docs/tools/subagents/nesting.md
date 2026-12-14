@@ -21,7 +21,7 @@ create leaf workers sooner.
     defaults: {
       subagents: {
         maxSpawnDepth: 2, // stop nesting after depth 2 (default: 5, range 1-5)
-        maxChildrenPerAgent: 5, // max active children per agent session (default: 5, range 1-20)
+        maxChildrenPerAgent: 5, // max active children per agent session (default: 5, range 1-100)
         maxConcurrent: 8, // concurrent child runs per spawning session (default: 8)
         runTimeoutSeconds: 900, // default timeout for sessions_spawn (0 = no timeout)
         announceTimeoutMs: 120000, // gateway announce timeout, excluding accepted queue waits
@@ -75,10 +75,13 @@ result; a silent token cannot settle the child task.
 ### Per-agent spawn limit
 
 Each agent session (at any depth) can have at most `maxChildrenPerAgent`
-(default `5`) active children at a time. This prevents runaway fan-out
-from a single orchestrator. Separately, `maxConcurrent` limits executing child
+(default `5`, range `1–100`) active children at a time. This prevents runaway fan-out
+from a single orchestrator. Separately, `maxConcurrent` limits ordinary child
 runs for that immediate spawning session. Each nested orchestrator gets its own
 execution budget; its children do not share the root session's slots.
+
+To run 100 ordinary children at once, set both `maxChildrenPerAgent` and
+`maxConcurrent` to `100` under `agents.defaults.subagents`.
 
 ### Reset a conversation
 
@@ -89,7 +92,11 @@ Completed subagent history does not block reset. Completed children still partic
 ### Cascade stop
 
 Explicit cancellation of an orchestrator cascades through its descendant
-tree. `/stop` in the main chat applies to that requester's child tree.
+tree. A Stop cancels the children of every run it stops: Esc in the TUI, Stop
+in a connected app and an exact-run Stop stop the children of the stopped
+turn, while children that an earlier, finished turn started keep running.
+`/stop` in the main chat and `sessions.abort` stop the session's whole child
+tree.
 See [Stopping](/tools/subagents/operations#stopping) for scope and incomplete-cancellation behavior.
 
 ## Authentication

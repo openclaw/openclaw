@@ -56,7 +56,6 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
         { signal },
       );
       const target = { sessionKey: key, agentId: "main" };
-      // Retain the same prompt owner across creator → participant → creator requests.
       using promptOwner = retainEmbeddedSessionPromptState(sessionId);
       void promptOwner;
       const creatorTurn = async (runId: string, client = sender) => {
@@ -171,7 +170,6 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
         ),
       ).rejects.toThrow();
 
-      // The creator starts Full work as admin, then reviews as a non-admin named role.
       await sender.request("sessions.patch", { key, permissionMode: "full" }, { signal });
       await access("send");
       setUserProfileRole(alice.id, "creator");
@@ -407,7 +405,6 @@ it("serializes the exact invited tool ceiling without leaking it into creator or
       providerReplies.reply = (_body, response) => {
         if (!issued) {
           issued = true;
-          // A provider can still emit a removed tool name; it must not reach an executor.
           writeToolCall(response, "exec", {
             command: "printf forbidden-exec-ran",
             host: "gateway",
@@ -520,5 +517,111 @@ it("admits exact invited publication without adding session-write or owner actio
       invitedScopes: ["operator.sessions.read"],
       invitedTools: ["github_publish"],
     },
+  );
+});
+
+it("lets a view role read every shared session but send only where a mention invited it", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, invited, carol }) => {
+      const create = (label: string) =>
+        sender.request<{ key: string }>(
+          "sessions.create",
+          { agentId: "main", label, visibility: "shared" },
+          { signal },
+        );
+      const joined = await create("Invited by mention");
+      const other = await create("Not invited");
+      const send = (sessionKey: string, runId: string) =>
+        invited.request(
+          "chat.send",
+          { sessionKey, agentId: "main", message: runId, idempotencyKey: runId },
+          { signal },
+        );
+      const listed = await invited.request<{ sessions: { key: string }[] }>(
+        "sessions.list",
+        { agentId: "main" },
+        { signal },
+      );
+      expect(listed.sessions.map(({ key }) => key)).toEqual(
+        expect.arrayContaining([joined.key, other.key]),
+      );
+      await expect(
+        invited.request("chat.history", { sessionKey: other.key, agentId: "main" }, { signal }),
+      ).resolves.toBeDefined();
+      await expect(send(joined.key, "before-invitation")).rejects.toThrow();
+
+      await sender.request(
+        "chat.send",
+        {
+          sessionKey: joined.key,
+          agentId: "main",
+          message: "@Carol please join.",
+          idempotencyKey: "invite-carol",
+          mentions: [{ profileId: carol.id, start: 0, end: 6, access: "send" }],
+        },
+        { signal },
+      );
+      const members = await sender.request<{ members: { identityId: string; access?: string }[] }>(
+        "session.members.list",
+        { sessionKey: joined.key, agentId: "main" },
+        { signal },
+      );
+      expect(members.members).toContainEqual(
+        expect.objectContaining({ identityId: carol.id, access: "send" }),
+      );
+
+      await send(joined.key, "invited-send");
+      await expect(
+        sender.request("agent.wait", { runId: "invited-send" }, { signal }),
+      ).resolves.toMatchObject({ status: "ok" });
+      await expect(send(other.key, "uninvited-send")).rejects.toThrow();
+      const patch = (permissionMode: "read-only" | "guarded") =>
+        invited.request(
+          "sessions.patch",
+          { key: joined.key, agentId: "main", permissionMode },
+          { signal },
+        );
+      await expect(patch("read-only")).resolves.toMatchObject({ ok: true });
+      await expect(patch("guarded")).rejects.toThrow(/only tighten/);
+    },
+    { others: "view", invitedScopes: ["operator.sessions.read"], maxInvitedAccess: "send" },
+  );
+});
+
+it("bounds a view role's member sessions by the invitation even with Gateway-wide write", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, invited, carol }) => {
+      const { key } = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", visibility: "shared" },
+        { signal },
+      );
+      const member = { sessionKey: key, agentId: "main", identityId: carol.id };
+      await sender.request("session.members.add", { ...member, access: "read" }, { signal });
+      await expect(
+        invited.request(
+          "chat.send",
+          {
+            sessionKey: key,
+            agentId: "main",
+            message: "read member",
+            idempotencyKey: "read-member",
+          },
+          { signal },
+        ),
+      ).rejects.toThrow();
+      await sender.request("session.members.setAccess", { ...member, access: "send" }, { signal });
+      const patch = (permissionMode: "read-only" | "guarded") =>
+        invited.request("sessions.patch", { key, agentId: "main", permissionMode }, { signal });
+      await expect(patch("read-only")).resolves.toMatchObject({ ok: true });
+      await expect(patch("guarded")).rejects.toThrow(/only tighten/);
+    },
+    { others: "view", maxInvitedAccess: "send" },
   );
 });

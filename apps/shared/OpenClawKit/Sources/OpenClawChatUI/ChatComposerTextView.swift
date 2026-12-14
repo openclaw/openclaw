@@ -241,10 +241,12 @@ final class ChatComposerNSTextView: NSTextView {
             y: origin.y,
             width: max(0, self.bounds.width - origin.x * 2 - padding * 2),
             height: self.bounds.height - origin.y)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
         (self.placeholder as NSString).draw(
             with: rect,
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor],
+            options: [.usesFontLeading],
+            attributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor, .paragraphStyle: style],
             context: nil)
     }
 
@@ -306,9 +308,9 @@ final class ChatComposerNSTextView: NSTextView {
         from pasteboard: NSPasteboard,
         matching preferredType: NSPasteboard.PasteboardType?) -> Bool
     {
-        // Finder may also advertise an image preview. Prefer the original file
-        // URL so every file uses the view model's admission and owner pinning.
-        let urls = ChatComposerPasteSupport.fileURLs(from: pasteboard, matching: preferredType)
+        // Finder offers the original file URL even when AppKit picks a filename, text, or image representation.
+        let fileType = pasteboard.types?.contains(.fileURL) == true ? .fileURL : preferredType
+        let urls = ChatComposerPasteSupport.fileURLs(from: pasteboard, matching: fileType)
         if !urls.isEmpty {
             self.onPasteFiles?(urls)
             return true
@@ -423,7 +425,7 @@ enum ChatComposerPasteSupport {
     }
 
     private static func defaultFileName(index: Int, ext: String) -> String {
-        "pasted-image-\(index + 1).\(ext)"
+        "\(OpenClawChatGeneratedAttachmentName.pasted(index: index)).\(ext)"
     }
 }
 #endif

@@ -1,31 +1,26 @@
 export const AGENT_GIT_SANDBOX_BIN = "/openclaw/git-tools";
 export const AGENT_GIT_SANDBOX_SCRIPT = "/tmp/openclaw-agent-git/git";
 
-/** Validate native Git without pinning upgrade-managed symlinks to their current target. */
 export const RESOLVE_AGENT_GIT = `
 remaining=$PATH
 while :; do
   entry=\${remaining%%:*}
   case $entry in (/*) ;; (*) entry=$PWD/\${entry:-.} ;; esac
   candidate=$entry/git
-  if [ "$entry" != "$wrapper_bin" ]; then
-    resolved=$(command -p realpath -- "$candidate" 2>/dev/null) || resolved=
-    if [ -f "$resolved" ] && [ -x "$resolved" ]; then
-      # Reject scripts and symlinks to wrappers without executing candidates.
-      magic=$(command -p od -An -tx1 -N4 "$resolved" 2>/dev/null)
-      set -- $magic
-      case "$*" in
-        ('7f 45 4c 46'|'ce fa ed fe'|'cf fa ed fe'|'fe ed fa ce'|'fe ed fa cf'|'ca fe ba be'|'be ba fe ca'|'ca fe ba bf'|'bf ba fe ca')
-          printf '%s\\n' "$candidate"
-          exit 0 ;;
-      esac
-    fi
+  if [ "$entry" != "$wrapper_bin" ] && [ -f "$candidate" ] && [ -x "$candidate" ]; then
+    # Reject scripts and symlinks to wrappers without executing candidates.
+    magic=$(command -p od -An -tx1 -N4 "$candidate" 2>/dev/null)
+    set -- $magic
+    case "$*" in
+      ('7f 45 4c 46'|'ce fa ed fe'|'cf fa ed fe'|'fe ed fa ce'|'fe ed fa cf'|'ca fe ba be'|'be ba fe ca'|'ca fe ba bf'|'bf ba fe ca')
+        printf '%s\\n' "$candidate"
+        exit 0 ;;
+    esac
   fi
   case $remaining in (*:*) remaining=\${remaining#*:} ;; (*) exit 0 ;; esac
 done
 `;
 
-/** A PATH tool contract: local probes, shared history, and partial-clone fetches/hydration. */
 export const AGENT_GIT_SHIM = `
 if [ ! -x "$git" ]; then
   wrapper_bin=\${0%/*}
@@ -265,7 +260,7 @@ EOF
         grep) set -- "$@" rev-list --objects --no-walk --missing=print ;;
         diff) set -- "$@" diff ;;
         log) set -- "$@" log ;;
-        blame) set -- "$@" -c log.follow=false log -m --root ;;
+        blame) set -- "$@" -c log.follow=false log -m --root --remove-empty ;;
         *) set -- "$@" log -m ;;
       esac
       while IFS= read -r arg; do [ -z "$arg" ] || set -- "$@" "$arg"; done <<EOF
@@ -279,7 +274,23 @@ EOF
       while IFS= read -r arg; do [ -z "$arg" ] || set -- "$@" "$arg"; done <<EOF
 $blob_paths
 EOF
-      { GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" 2>/dev/null && echo complete; } | LC_ALL=C awk -v query="$query" '
+      (
+        set -- "$git" "$@"
+        if [ "$blob_verb" = blame ]; then
+          # Sparse history can consume the budget before Git emits a raw record.
+          remaining=$((blame_deadline - $(command -p date +%s)))
+          [ "$remaining" -gt 0 ] || exit 1
+          if [ -n "$blame_timeout" ]; then
+            set -- "$blame_timeout" -k 1 "$remaining" "$@"
+          else
+            cpu_limit=$(ulimit -S -t)
+            if [ "$cpu_limit" = unlimited ] || [ "$cpu_limit" -gt "$remaining" ]; then
+              ulimit -S -t "$remaining" || exit 1
+            fi
+          fi
+        fi
+        GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$@" 2>/dev/null && echo complete
+      ) | LC_ALL=C awk -v query="$query" '
         function add(oid, mode) {
           if (mode == "160000" || oid ~ /^0+$/ || seen[oid]++) return
           if (++count > 2048 || (bytes += length(oid) + 1) > 131072) exit
@@ -433,6 +444,8 @@ log.follow'*)
   [ "$blob_verb" = show ] || prepared_blobs=1
   (
     if [ "$blob_verb" = blame ]; then
+      blame_deadline=$(($(command -p date +%s) + 5))
+      blame_timeout=$(command -p -v timeout)
       # Rename detection needs content. Follow deleted-path candidates in the
       # same commits offline first, including earlier names across rename chains.
       while :; do

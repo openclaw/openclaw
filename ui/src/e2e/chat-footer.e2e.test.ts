@@ -1,7 +1,7 @@
 import type { CDPSession, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/scroll.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { closeChatDetails, openChatTaskProgress } from "./chat-details.test-support.ts";
 import {
@@ -157,8 +157,6 @@ async function verifyFooter(page: Page, width: number, height: number, touch: bo
     .poll(() => chatThreadDistanceFromBottom(page))
     .toBeLessThanOrEqual(CHAT_TRANSCRIPT_END_THRESHOLD_PX);
   await waitForChatScrollIdle(page);
-  // The transcript runs under the composer's rounded top corners instead of
-  // stopping above them, while the latest turn still ends above the composer.
   const boundary = await thread.evaluate((element) => {
     const shell = document.querySelector(".chat-footer .agent-chat__composer-shell")!;
     const input = shell.querySelector(".agent-chat__input")!;

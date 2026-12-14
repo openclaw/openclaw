@@ -110,7 +110,6 @@ export async function forgetMemoryEntries(params: MemoryForgetParams): Promise<M
       await context.database?.release();
     }
   };
-  // Replanning retains this workspace owner and, once acquired, its exact database borrow.
   return params.dryRun ? run() : withMemoryWorkspaceLock(workspaceDir, run);
 }
 
@@ -174,8 +173,6 @@ async function forgetWorkspaceMemory(
         return true;
       }
       const snippet = /^\[[^\]]+#L\d+\]\s*(.+)$/u.exec(line.trimEnd())?.[1]?.trim();
-      // Ingestion only admits snippets of at least 12 characters; shorter
-      // malformed corpus rows must never trigger broad substring deletion.
       if (snippet && snippet.length >= 12) {
         corpusSnippets.add(snippet);
       }
@@ -198,9 +195,11 @@ async function forgetWorkspaceMemory(
   const memoryFiles = await listWorkspaceMemoryFiles(
     workspaceDir,
     DREAMS_FILENAMES.map((name) => path.join(workspaceDir, name)),
+    undefined,
+    undefined,
+    false,
   );
   for (const absolutePath of memoryFiles) {
-    // Corpus evidence must survive until every dependent artifact is clean.
     if (path.dirname(absolutePath) === corpusDir) {
       continue;
     }
@@ -316,7 +315,6 @@ async function forgetWorkspaceMemory(
       (entry.artifactKind === "archive-artifact" &&
         (!entry.sessionKind || entry.sessionKind === "unknown"))
     ) {
-      // Summaries carry provenance and observe messages without retaining the export.
       const parsed = await streamSessionEntry(entry.sessionFile, {
         generatedByDreamingNarrative: entry.generatedByDreamingNarrative === true,
         generatedByCronRun: entry.generatedByCronRun === true,
@@ -407,7 +405,6 @@ async function forgetWorkspaceMemory(
     if (lineage.current) {
       return true;
     }
-    // Keep observed selected keys even if another workspace later removes their rows.
     context.origins = lineage.origins;
     return false;
   };
@@ -434,7 +431,6 @@ async function forgetWorkspaceMemory(
         }
         context.tombstoned = true;
       }
-      // The marker has committed. A purge failure must leave it durable for retry.
       return acceptLineage(
         await scope.execute({
           type: "forget.purge",
@@ -456,8 +452,6 @@ async function forgetWorkspaceMemory(
       delete phaseSignals.entries[key];
     }
     phaseSignals.updatedAt = nowIso;
-    // Phase signals are derived from recall rows. Remove them first so a
-    // later failure leaves the authoritative recall evidence for a retry.
     await writePhaseSignalStore(workspaceDir, phaseSignals);
   }
   if (retainedShortTerm.length !== shortTermEntries.length) {

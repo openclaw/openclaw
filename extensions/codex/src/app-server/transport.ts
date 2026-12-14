@@ -1,4 +1,5 @@
 import { finished } from "node:stream/promises";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { terminateCodexAppServerDescendants } from "./transport-process-containment.js";
 import { waitForCodexAppServerProcessRegistrationCleanup } from "./transport-process-registration.js";
 
@@ -6,32 +7,35 @@ export type CodexAppServerCloseResult =
   | { exited: true; cleanup: "closed" | "terminated" | "uncertain" }
   | { exited: false; cleanup: "uncertain" };
 
+type ContainmentOutcome = "natural" | "graceful" | "contained" | "uncertain";
+type StdioDrain = {
+  drained: Promise<boolean>;
+  retain: () => void;
+  release: () => void;
+};
 type TransportClose = {
-  closing: Promise<"natural" | "graceful" | "contained" | "uncertain">;
+  closing: Promise<ContainmentOutcome>;
   naturalExit: boolean;
   wasForced: () => boolean;
+  exitWaitReady: Promise<void>;
+  drainStdio: () => StdioDrain;
 };
 const CODEX_APP_SERVER_TRANSPORT_CLOSES = new WeakMap<object, TransportClose>();
 
 type TransportCloseOptions = {
   forceKillDelayMs?: number;
   drainStdio?: boolean;
-  /** Safe only when native commands cannot have left untracked descendants. */
   gracefulExit?: boolean;
 };
 
-/** True only after bounded settlement proves an exit that cleanup did not cause. */
 export function hasCodexAppServerNaturalExit(child: CodexAppServerTransport): boolean {
   return CODEX_APP_SERVER_TRANSPORT_CLOSES.get(child)?.naturalExit === true;
 }
 
 export type CodexAppServerTransport = {
-  /** External transport closure does not imply a native process exit or signal. */
   closed?: boolean;
-  /** Duplex facades retain close origin/cause rather than pretending to observe a local process. */
   exitError?: Error;
   startupFailure?: { error?: Error; complete(): void };
-  /** External duplex owners retain credential cleanup until physical close settlement. */
   waitForCleanup?: () => Promise<void>;
   maxFrameBytes?: number;
   stdin: {
@@ -59,7 +63,6 @@ export type CodexAppServerTransport = {
   off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
 };
 
-/** Starts graceful transport shutdown and schedules a force kill fallback. */
 export function closeCodexAppServerTransport(
   child: CodexAppServerTransport,
   options: TransportCloseOptions = {},
@@ -69,13 +72,27 @@ export function closeCodexAppServerTransport(
 
 function beginCodexAppServerTransportClose(
   child: CodexAppServerTransport,
-  options: TransportCloseOptions,
+  options: TransportCloseOptions & { exitTimeoutMs?: number },
 ): TransportClose {
   const current = CODEX_APP_SERVER_TRANSPORT_CLOSES.get(child);
   if (current) {
     return current;
   }
   let forced = false;
+  const exitWaitReady = createDeferred<void>();
+  let drain: StdioDrain | undefined;
+  const drainStdio = () =>
+    (drain ??= ownStdioDrain(child, exitWaitReady.promise, options.exitTimeoutMs ?? 2_000));
+  if (options.drainStdio) {
+    void drainStdio();
+  }
+  const forceKillDelayMs = options.forceKillDelayMs ?? 1_000;
+  const releaseUndrainedPipes = () => {
+    if (!drain) {
+      child.stdout.destroy?.();
+      child.stderr.destroy?.();
+    }
+  };
   const forceKill = () => {
     forced = true;
     signalCodexAppServerTransport(child, "SIGKILL");
@@ -85,45 +102,59 @@ function beginCodexAppServerTransportClose(
       return "natural";
     }
     if (options.gracefulExit) {
-      // The npm launcher owns the native server as a child. Killing descendants
-      // first kills that server, and the launcher mirrors its fatal signal.
       child.stdin.end?.();
-      // Client admission is closed; discard late notifications so stdout cannot
-      // block Codex's shutdown drain after the message reader has detached.
       child.stdout.resume();
-      if (await waitForCodexAppServerTransportExit(child, options.forceKillDelayMs ?? 1_000)) {
+      if (await waitForCodexAppServerTransportExit(child, forceKillDelayMs)) {
         return "graceful";
       }
     }
     if (process.platform === "win32" || !child.pid || !child.kill) {
-      finishCodexAppServerTransportClose(child, options, forceKill);
+      finishCodexAppServerTransportClose(child, forceKillDelayMs, forceKill, releaseUndrainedPipes);
       return "uncertain";
     }
-    const contained = await terminateCodexAppServerDescendants(child).catch(() => undefined);
+    const contained = await terminateCodexAppServerDescendants(child, {
+      startRecovery: () => {
+        exitWaitReady.resolve();
+        const retryMs =
+          options.drainStdio && !options.gracefulExit ? forceKillDelayMs / 3 : forceKillDelayMs;
+        return performance.now() + retryMs;
+      },
+    }).catch(() => undefined);
     if (contained === "exited") {
       return options.gracefulExit ? "graceful" : "natural";
     }
     try {
-      finishCodexAppServerTransportClose(child, options, forceKill, contained?.resume);
+      finishCodexAppServerTransportClose(
+        child,
+        options.gracefulExit ? 0 : forceKillDelayMs,
+        forceKill,
+        releaseUndrainedPipes,
+        contained?.resume,
+      );
     } catch {
       forceKill();
     }
-    // A forced root exit is safe only after descendant termination was observed.
-    // Failed containment cannot certify cleanup from the root's exit alone.
     return contained ? "contained" : "uncertain";
   })();
-  const closure = { closing, naturalExit: false, wasForced: () => forced };
+  const closure: TransportClose = {
+    closing,
+    naturalExit: false,
+    wasForced: () => forced,
+    exitWaitReady: exitWaitReady.promise,
+    drainStdio,
+  };
+  void closing.then(() => exitWaitReady.resolve(), exitWaitReady.reject);
   CODEX_APP_SERVER_TRANSPORT_CLOSES.set(child, closure);
   return closure;
 }
 
 function finishCodexAppServerTransportClose(
   child: CodexAppServerTransport,
-  options: TransportCloseOptions,
+  forceKillDelayMs: number,
   killTransport: () => void,
+  releaseUndrainedPipes: () => void,
   resumeRoot?: () => void,
 ): void {
-  const forceKillDelayMs = options.forceKillDelayMs ?? 1_000;
   const forceKill = setTimeout(
     () => {
       if (hasCodexAppServerTransportExited(child)) {
@@ -136,10 +167,7 @@ function finishCodexAppServerTransportClose(
   forceKill.unref?.();
   child.once("exit", () => {
     clearTimeout(forceKill);
-    if (!options.drainStdio) {
-      child.stdout.destroy?.();
-      child.stderr.destroy?.();
-    }
+    releaseUndrainedPipes();
   });
   try {
     child.stdin.end?.();
@@ -153,42 +181,41 @@ function finishCodexAppServerTransportClose(
   child.stdin.unref?.();
 }
 
-/** Reports physical settlement separately from confirmed process cleanup. */
 export async function closeCodexAppServerTransportAndWait(
   child: CodexAppServerTransport,
   options: TransportCloseOptions & { exitTimeoutMs?: number } = {},
 ): Promise<CodexAppServerCloseResult> {
-  const drained = options.drainStdio
-    ? Promise.all(
-        [child.stdout, child.stderr].map((stream) => finished(stream, { cleanup: true })),
-      ).then(
-        () => true,
-        () => false,
-      )
-    : undefined;
+  const ownsDiagnosticClose =
+    options.drainStdio && !options.gracefulExit && !CODEX_APP_SERVER_TRANSPORT_CLOSES.has(child);
   const closure = beginCodexAppServerTransportClose(child, options);
-  const containment = await closure.closing;
-  const settled = await waitForCodexAppServerTransportExit(
-    child,
-    options.exitTimeoutMs ?? 2_000,
-    drained,
-  );
-  if (settled) {
+  const drain = options.drainStdio ? closure.drainStdio() : undefined;
+  drain?.retain();
+  let settled: boolean;
+  try {
+    await (ownsDiagnosticClose ? closure.closing : closure.exitWaitReady);
+    settled = await waitForCodexAppServerTransportExit(
+      child,
+      options.exitTimeoutMs ?? 2_000,
+      closure.closing.then(
+        () => drain?.drained ?? true,
+        () => false,
+      ),
+    );
+  } finally {
+    drain?.release();
+  }
+  const exited = settled || (!options.drainStdio && hasCodexAppServerTransportExited(child));
+  if (exited) {
     await Promise.all([
       waitForCodexAppServerProcessRegistrationCleanup(child),
       child.waitForCleanup?.(),
     ]);
   }
+  const containment = settled ? await closure.closing : undefined;
   closure.naturalExit =
     containment === "natural" && settled && (child.exitCode != null || child.signalCode != null);
-  if (options.drainStdio) {
-    // Share the existing exit budget with pipe draining. A timed-out drain is
-    // not a complete natural-exit diagnostic and must not authorize a retry.
-    child.stdout.destroy?.();
-    child.stderr.destroy?.();
-  }
   if (!settled) {
-    return { exited: false, cleanup: "uncertain" };
+    return { exited, cleanup: "uncertain" };
   }
   if (containment === "contained") {
     return {
@@ -204,6 +231,39 @@ export async function closeCodexAppServerTransportAndWait(
       child.signalCode == null
         ? "closed"
         : "uncertain",
+  };
+}
+
+function ownStdioDrain(
+  child: CodexAppServerTransport,
+  ready: Promise<void>,
+  timeoutMs: number,
+): StdioDrain {
+  const drained = Promise.all(
+    [child.stdout, child.stderr].map((stream) => finished(stream, { cleanup: true })),
+  ).then(
+    () => true,
+    () => false,
+  );
+  let readers = 1;
+  const release = () => {
+    if (--readers === 0) {
+      child.stdout.destroy?.();
+      child.stderr.destroy?.();
+    }
+  };
+  void ready
+    .then(
+      () => waitForCodexAppServerTransportExit(child, timeoutMs, drained),
+      () => false,
+    )
+    .then(release, release);
+  return {
+    drained,
+    retain: () => {
+      readers++;
+    },
+    release,
   };
 }
 
@@ -250,10 +310,7 @@ function signalCodexAppServerTransport(
     try {
       process.kill(-child.pid, signal);
       return;
-    } catch {
-      // Fall back to the child handle. The process may already be gone or not
-      // be a process-group leader on older call sites.
-    }
+    } catch {}
   }
   child.kill?.(signal);
 }

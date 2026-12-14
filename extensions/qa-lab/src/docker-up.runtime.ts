@@ -95,17 +95,13 @@ export async function runQaDockerUp(params: {
 
   const composeFile = path.join(outputDir, "docker-compose.qa.yml");
 
-  // Tear down any previous stack from this compose file so ports are freed
-  // and we get a clean restart every time.
   try {
     await execCommand(
       "docker",
       ["compose", "-f", composeFile, "down", "--remove-orphans"],
       repoRoot,
     );
-  } catch {
-    // First run or already stopped — ignore.
-  }
+  } catch {}
 
   const composeArgs = ["compose", "-f", composeFile, "up"];
   if (!params.usePrebuiltImage) {

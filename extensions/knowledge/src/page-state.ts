@@ -1,13 +1,13 @@
 import type { ControlUiViewContext } from "openclaw/plugin-sdk/control-ui";
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "./contract.js";
+import { t } from "./i18n/index.js";
 import type { loadVocabulary } from "./inspection-client.js";
 import { locationKey, type KnowledgeLocation } from "./page-location.js";
 
 type StoresSnapshot = FeatureOutput<FullOutputContract, "stores_snapshot">;
 export type RecentCursor = { upperSequence: number; beforeSequence: number } | undefined;
 
-/** Mutable state of one mounted Knowledge page, shared by its view modules. */
 export type PageState = {
   context: ControlUiViewContext;
   viewing: string;
@@ -19,11 +19,10 @@ export type PageState = {
   scopeChecked: boolean;
   scopeMismatch: boolean;
   storeState: FeatureOutput<FullOutputContract, "status">["store"];
-  storeMessage: string | undefined;
   tab: KnowledgeLocation["tab"];
   selectedId: string;
-  /** Scribe detail on the Scribes tab; empty for the list. */
   scribe: string;
+  stoppingImports: Set<string>;
   query: string;
   kind: KnowledgeLocation["kind"];
   type: string;
@@ -57,16 +56,13 @@ export type PageState = {
   timer: ReturnType<typeof setTimeout> | undefined;
   suggestGeneration: number;
   vocabulary: Awaited<ReturnType<typeof loadVocabulary>> | undefined;
-  /** Agent whose Scribes tab count is shown; another agent's count is read again. */
   scribesCountAgent: string;
-  /** Last committed content of recently left views, keyed by view key, shown again on return. */
   retainedViews: Map<string, Node[]>;
   refreshing: boolean;
   refreshAgain: boolean;
   pendingReplaceLocation: boolean;
 };
 
-/** Initial page state for a mount opened at `location`. */
 export function createPageState(
   context: ControlUiViewContext,
   location: KnowledgeLocation,
@@ -82,10 +78,10 @@ export function createPageState(
     scopeChecked: false,
     scopeMismatch: false,
     storeState: "ready",
-    storeMessage: undefined,
     tab: location.tab,
     selectedId: location.record,
     scribe: location.scribe,
+    stoppingImports: new Set(),
     query: location.query,
     kind: location.kind,
     type: location.type,
@@ -127,17 +123,18 @@ export function createPageState(
   };
 }
 
-// Loading belongs to the destination pane, not the whole application.
 export function loadingLabel(s: PageState) {
   return s.selectedId
-    ? "Opening record…"
-    : "Loading " +
-        (s.tab === "browse"
-          ? s.kind === "relationship"
-            ? "connections"
-            : s.kind === "claim"
-              ? "claims"
-              : "pages"
-          : s.tab) +
-        "…";
+    ? t("knowledge.loading.record")
+    : t(
+        `knowledge.loading.${
+          s.tab === "browse"
+            ? s.kind === "relationship"
+              ? "connections"
+              : s.kind === "claim"
+                ? "claims"
+                : "pages"
+            : s.tab
+        }`,
+      );
 }

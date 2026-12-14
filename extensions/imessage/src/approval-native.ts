@@ -65,8 +65,6 @@ const imessageApproval = createApproverRestrictedNativeApprovalCapabilityFromFor
     resolveDefaultAccountId: resolveDefaultIMessageAccountId,
     normalizeTo: normalizeIMessageMessagingTarget,
     resolveApprovers: getIMessageApprovalApprovers,
-    // Selectors need explicit approvers: without resolved chat facts, implicit
-    // same-chat auth could let a group participant approve the request.
     isOriginTargetAllowed: ({ cfg, accountId, target }) =>
       isDirectHandleTarget(target.to) ||
       getIMessageApprovalApprovers({ cfg, accountId }).length > 0,
@@ -227,11 +225,6 @@ export function shouldSuppressLocalIMessageExecApprovalPrompt(params: {
     return false;
   }
 
-  // The Pi tool-result path currently rebuilds the local approval prompt from
-  // exec result details that omit agentId/sessionKey. The native iMessage
-  // approval runtime has already received the full request and will deliver the
-  // reaction prompt. When explicit iMessage approvers exist, keep the local
-  // fallback from sending a second manual prompt for the same approval.
   if (metadata.agentId || metadata.sessionKey) {
     return false;
   }

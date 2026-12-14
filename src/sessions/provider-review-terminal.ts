@@ -5,7 +5,6 @@ import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { snapshotSessionProviderReview, type ProviderReviewTarget } from "./provider-review.js";
 
-/** Carried only by the existing run owner; never serialized into event metadata. */
 export type ProviderReviewTerminalFact = Readonly<{
   target: Readonly<ProviderReviewTarget>;
   review: Readonly<SessionProviderReview>;
@@ -21,7 +20,6 @@ const issuedFacts = resolveGlobalSingleton(
   () => new WeakSet<ProviderReviewTerminalFact>(),
 );
 
-/** Incognito metadata joins its existing terminal write instead of opening another store. */
 export function captureAgentRunProviderReview(params: {
   runId: string;
   target: ProviderReviewTarget;
@@ -48,7 +46,6 @@ export function captureAgentRunProviderReview(params: {
     storePath: resolveIncognitoOpenClawAgentSqlitePath({ agentId: params.target.agentId }),
   });
   const review = snapshotSessionProviderReview(params.review);
-  // Normal runtime closure releases tools before the retained terminal write settles.
   const assertSourceCurrent = context.assertSourceCurrent;
   const fact: ProviderReviewTerminalFact = Object.freeze({
     target,

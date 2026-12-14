@@ -11,10 +11,6 @@ import {
   normalizeChannelConfigEntries,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 
-// Google Chat's nested streaming schema is delivery-only ({chunkMode, block});
-// it has no preview mode (legacy streamMode is removed outright above), so
-// only the delivery flat aliases migrate. The plugin doctor below then
-// materializes Google Chat's root < accounts.default < named precedence.
 const streamingAliasMigration = defineChannelAliasMigration({
   channelId: "googlechat",
   streaming: { defaultMode: "partial", deliveryOnly: true },

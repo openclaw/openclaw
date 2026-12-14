@@ -122,7 +122,7 @@ describe("McpServerEditor", () => {
     );
   });
 
-  it("never saves a stdio server without a command", () => {
+  it("explains why a blank command was restored and accepts a replacement", () => {
     const { container, onFormPatch } = mountEditor(
       { local: { command: "npx" } },
       summary("local", "stdio"),
@@ -131,8 +131,14 @@ describe("McpServerEditor", () => {
     change(command, "   ");
     expect(onFormPatch).not.toHaveBeenCalled();
     expect(command.value).toBe("npx");
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe(
+      "OpenClaw kept the previous command because this MCP server needs one to start. Enter a replacement command.",
+    );
+    expect(command.getAttribute("aria-describedby")).toBe(alert?.id);
     change(command, "uvx");
     expect(onFormPatch).toHaveBeenCalledWith(["mcp", "servers", "local", "command"], "uvx");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("renames by moving the entry and reports the new name", () => {
@@ -150,8 +156,11 @@ describe("McpServerEditor", () => {
   });
 
   it.each([
-    ["other", "already exists"],
-    ["bad name!", "letters, numbers"],
+    ["other", "An MCP server named “other” already exists. Choose an unused name."],
+    [
+      ".notes",
+      "Start the name with A–Z, a–z, or 0–9. After that, you can also use dots, dashes, and underscores.",
+    ],
   ])("refuses the name %s and restores the field", (next, reason) => {
     const { container, onFormPatch } = mountEditor(
       { docs: { url: "https://mcp.test" }, other: { url: "https://other.test" } },
@@ -161,7 +170,7 @@ describe("McpServerEditor", () => {
     change(name, next);
     expect(onFormPatch).not.toHaveBeenCalled();
     expect(name.value).toBe("docs");
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(reason);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(reason);
   });
 
   it("does not carry a redacted credential to a new name", () => {

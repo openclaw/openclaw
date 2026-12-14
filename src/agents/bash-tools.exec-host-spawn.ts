@@ -2,7 +2,9 @@ import path from "node:path";
 import { omitGatewayCredentialEnv } from "../infra/host-env-security.js";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
+import { getGatewayAgentGitHubBinDir } from "../infra/openclaw-cli-shim.js";
 import { findPathKey, removePathPrepend } from "../infra/path-prepend.js";
+import { carryShellScript } from "../infra/shell-script-carrier.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getShellConfig } from "./shell-utils.js";
@@ -18,12 +20,13 @@ export async function prepareHostExecSpawn(params: {
 }) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
     const { shell, args: shellArgs } = await getShellConfig();
-    // The env may predate an approval wait; credential names published since then stay out.
     const env = omitGatewayCredentialEnv(params.env);
     let commandWithPathPrepend = params.execCommand ?? params.command;
-    const pathPrepend = params.pathPrepend;
+    const githubBinDir = params.githubProfileDir ? getGatewayAgentGitHubBinDir() : undefined;
+    const pathPrepend = githubBinDir
+      ? [githubBinDir, ...(params.pathPrepend ?? [])]
+      : params.pathPrepend;
     if (process.platform !== "win32" && pathPrepend && pathPrepend.length > 0) {
-      // Reapply prefixes after shell startup without duplicating them in the base PATH.
       const pathKey = findPathKey(env);
       const currentPath = env[pathKey];
       if (currentPath) {
@@ -39,7 +42,6 @@ export async function prepareHostExecSpawn(params: {
       );
     }
     const commandWithShellSnapshot = await maybeWrapCommandWithShellSnapshot({
-      // A bound execution plan must not load aliases/functions or replace its PATH.
       enabled: params.execCommand === undefined,
       command: commandWithPathPrepend,
       shell,
@@ -47,12 +49,13 @@ export async function prepareHostExecSpawn(params: {
       cwd: params.workdir,
       env,
     });
-    const shellArgv = [shell, ...shellArgs, commandWithShellSnapshot];
+    const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
     return {
       mode: params.usePty ? ("pty" as const) : ("child" as const),
       argv: params.githubProfileDir
         ? buildGitHubExecLaunchArgv(shellArgv, params.githubProfileDir, {
             githubHost: env.GH_HOST,
+            bashEnv: githubBinDir && path.join(githubBinDir, "bash-env"),
           })
         : shellArgv,
       env,
@@ -62,7 +65,6 @@ export async function prepareHostExecSpawn(params: {
   });
 }
 
-/** Final launch env; host launches re-apply the credential names published right now. */
 export function resolveExecLaunchEnv(
   env: NodeJS.ProcessEnv | undefined,
   sandboxed: boolean,

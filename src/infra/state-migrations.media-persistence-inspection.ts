@@ -57,7 +57,6 @@ export async function inspectPostgresMediaPersistence(params: {
           transformMediaArchiveContent,
         )))
     ) {
-      // Healthy PostgreSQL history needs no native schema or backup work.
       requireNativeDatabaseFile("postgres", "repair");
     }
     return {

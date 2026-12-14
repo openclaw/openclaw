@@ -64,7 +64,6 @@ function assertWorkspaceSkillSupportPathSetIsFileOnly(paths: readonly string[]):
     if (!filePath.includes("/")) {
       throw new Error("Support file paths must include a file below an allowed support directory.");
     }
-    // A parent may not neighbor its descendant when another name sorts between them.
     const ancestor = sorted.find((candidate) => filePath.startsWith(`${candidate}/`));
     if (ancestor) {
       throw new Error(`Support file paths cannot overlap: ${ancestor} and ${filePath}`);
@@ -135,8 +134,6 @@ export async function prepareWorkspaceSkillRestoration(params: {
 export async function restoreWorkspaceSkillMutation(
   mutation: PreparedWorkspaceSkillMutation,
 ): Promise<void> {
-  // SKILL.md is the activation marker: restore support first for updates, but
-  // remove it first for failed creates so a partial new skill is not discoverable.
   const files =
     mutation.mode === "create"
       ? [mutation.skillFile, ...mutation.supportFiles.toReversed()]

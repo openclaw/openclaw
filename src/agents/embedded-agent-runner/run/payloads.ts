@@ -16,11 +16,11 @@ import type { ReasoningLevel, ThinkLevel, VerboseLevel } from "../../../auto-rep
 import { applyAssistantDeliveryDirectives } from "../../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { readAgentAssistantSource } from "../../../infra/agent-events.js";
-import { hasMeaningfulAutomationResult } from "../../../infra/agent-run-registry.automation.js";
 import { hasReplyPayloadContent } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
 import { readAssistantTextBlocksForPhase } from "../../../shared/chat-message-content.js";
+import { resolveProviderFailure } from "../../../shared/provider-failure-notice.js";
 import { sanitizeAssistantVisibleText } from "../../../shared/text/assistant-visible-text.js";
 import { trimTextPreservingCode } from "../../../shared/text/text-projection.js";
 import { extractTtsDirectiveFacts } from "../../../tts/directive-facts.js";
@@ -30,7 +30,7 @@ import {
 } from "../../agent-run-terminal-reply.js";
 import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import { classifyOAuthRefreshFailure } from "../../auth-profiles/oauth-refresh-failure.js";
-import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import { resolveAssistantFailoverFacts } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
@@ -50,6 +50,7 @@ import {
   extractAssistantThinking,
   extractAssistantVisibleText,
 } from "../../embedded-agent-utils.js";
+import { classifySpecificProviderAccessFailure } from "../../failover/assistant-request-failure-copy.js";
 import { isTimeoutErrorMessage } from "../../failover/classify.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { renderRateLimitRetryExhaustion } from "../../failover/user-copy.js";
@@ -60,7 +61,7 @@ import {
   hasVisibleCommittedMessagingToolDeliveryEvidence,
 } from "../delivery-evidence.js";
 import { buildSourceReplyPayloadState } from "./source-reply-payloads.js";
-import { buildFailureWarning } from "./tool-error-warning.js";
+import { createToolFailureWarningPayload } from "./tool-error-warning.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 function renderNativeAssistantReply(
@@ -76,7 +77,6 @@ function renderNativeAssistantReply(
     ? finalBlocks
     : readAssistantTextBlocksForPhase(assistant);
   const prefixLength = rawText.endsWith(preparedText) ? rawText.length - preparedText.length : 0;
-  // Only project native parts when they still represent the authoritative prepared source.
   if (
     sourceBlocks.map((block) => block.text).join("") !== rawText ||
     (prefixLength === 0 && !rawText.startsWith(preparedText))
@@ -88,7 +88,6 @@ function renderNativeAssistantReply(
     content: assistant.content.map((block) => ({ ...block })),
   };
   if (rawText !== preparedText) {
-    // Map the prepared range before directives consume bytes from the native parts.
     let remainingPrefix = prefixLength;
     let remainingLength = preparedText.length;
     for (const block of readAssistantTextBlocksForPhase(
@@ -101,19 +100,13 @@ function renderNativeAssistantReply(
       remainingLength -= block.text.length;
     }
   }
-  // Native part boundaries carry fence context that is lost after joining the text.
   applyAssistantDeliveryDirectives(rendered);
   return extractAssistantVisibleText(rendered);
 }
 
-/**
- * Converts a completed embedded attempt into reply payloads for channels. This
- * is the boundary that suppresses duplicate source replies, filters raw API
- * errors, preserves directive metadata, and decides when tool failures must be
- * surfaced to the user.
- */
 export function buildEmbeddedRunPayloads(params: {
   assistantTexts: string[];
+  cleanYield?: boolean;
   preparedTerminalReply?: PreparedAgentRunTerminalReply;
   answerSegments?: EmbeddedAgentSubscribeState["answerSegments"];
   keptAnswer?: EmbeddedAgentSubscribeState["keptAnswer"];
@@ -131,7 +124,6 @@ export function buildEmbeddedRunPayloads(params: {
   provider?: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model?: string;
-  /** Credential auth mode for billing copy (#80877). */
   authMode?: string;
   verboseLevel?: VerboseLevel;
   reasoningLevel?: ReasoningLevel;
@@ -152,8 +144,6 @@ export function buildEmbeddedRunPayloads(params: {
   didSendDeterministicApprovalPrompt?: boolean;
 }): ReplyPayload[] {
   const sourceReplyPending = params.sourceReplyDeliveryState === "pending";
-  // Internal source replies always need transcript/UI mirrors. A committed
-  // tool-authored batch replaces the model answer in either delivery mode.
   const sourceReplyStateFor = (payloads: MessagingToolSourceReplyPayload[]) =>
     buildSourceReplyPayloadState({
       ...params,
@@ -189,7 +179,6 @@ export function buildEmbeddedRunPayloads(params: {
     | "sourceReplyDeliveryState"
     | "rateLimitRetriesExhausted"
   >) => {
-    // Delivery receipts span the attempt; canonical completion belongs to one input.
     const completedSourceReplyViaMessageTool =
       sourceReplyDeliveryState !== undefined
         ? sourceReplyDeliveryState === "delivered"
@@ -207,8 +196,6 @@ export function buildEmbeddedRunPayloads(params: {
           completedSourceReplyViaMessageTool));
     suppressFailureArtifacts =
       params.didSendDeterministicApprovalPrompt === true || completedSourceReplyViaMessageTool;
-    // Silence belongs to this input's answer. An earlier steered input must not
-    // hide a later input that actually failed without producing an answer.
     hasIntentionalSilentFinal = false;
     hasUserFacingReply = completedSourceReplyViaMessageTool;
     const authoredReplies = [...pendingAuthoredReplies].filter((payload) =>
@@ -222,7 +209,6 @@ export function buildEmbeddedRunPayloads(params: {
       hasUserFacingReply = true;
       return;
     }
-    // Unresolved delivery retains custody; it cannot authorize a replacement answer or error.
     if (sourceReplyDeliveryState === "pending") {
       return;
     }
@@ -237,12 +223,8 @@ export function buildEmbeddedRunPayloads(params: {
     const nonEmptyAssistantTexts = assistantTextSources.map(({ text }) => text);
     const terminalAssistant =
       currentAssistant ?? (nonEmptyAssistantTexts.length === 1 ? undefined : lastAssistant);
-    // The subscriber decides when an earlier completed answer stays the reply. Only the answer
-    // lane is restored; its reasoning was emitted at its own message_end.
     const assistantForPayload = keptAnswer?.assistant ?? terminalAssistant;
     const assistantMessageIndex = keptAnswer?.messageIndex ?? terminalMessageIndex;
-    // Pre-upgrade recovered messages have no stored facts, and recovery intentionally does not
-    // reparse text; one in-flight reply can lose delivery or speech intent across this boundary.
     const storedDelivery = assistantForPayload?.openclawDelivery;
     const lastAssistantStopReason = assistantForPayload?.stopReason;
     const lastAssistantErrored = lastAssistantStopReason === "error";
@@ -287,12 +269,36 @@ export function buildEmbeddedRunPayloads(params: {
       isTimeoutErrorMessage(rawErrorMessage) &&
       errorText === SYNTHESIZED_TIMEOUT_ERROR_TEXT;
     if (errorText && !deferAssistantTimeoutError) {
+      const failureFacts = resolveAssistantFailoverFacts(assistantForPayload, errorContext);
+      const selectedError =
+        !runAborted && lastAssistantErrored && assistantForPayload === params.currentAssistant;
+      const isAuth = failureFacts?.reason === "auth" || failureFacts?.reason === "auth_permanent";
+      const failure =
+        selectedError &&
+        assistantForPayload &&
+        failureFacts &&
+        !(isAuth && params.authMode === "api-key") &&
+        !classifySpecificProviderAccessFailure({
+          message: rawErrorMessage,
+          body: assistantForPayload.errorBody,
+          code: assistantForPayload.errorCode,
+          errorType: assistantForPayload.errorType,
+          status: failureFacts.status,
+        })
+          ? resolveProviderFailure({
+              provider: params.provider ?? assistantForPayload.provider,
+              model: params.model ?? assistantForPayload.model,
+              failoverReason: failureFacts.reason,
+              rateLimitResetAt: failureFacts.rateLimitResetAt,
+            })
+          : undefined;
       const errorPayload = {
         text: errorText,
         isError: true,
+        ...(failure ? { failure } : {}),
         ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
       };
-      if (!runAborted && lastAssistantErrored && assistantForPayload === params.currentAssistant) {
+      if (selectedError) {
         selectedProviderErrorPayload = errorPayload;
       }
       replyItems.push(
@@ -305,8 +311,13 @@ export function buildEmbeddedRunPayloads(params: {
             assistantForPayload.errorBody)
             ? {
                 providerFailure: {
-                  reason: classifyAssistantFailoverReason(assistantForPayload, errorContext),
+                  reason: failureFacts?.reason ?? null,
                   rawError: rawErrorMessage,
+                  ...(typeof assistantForPayload.retryAfterMs === "number" &&
+                  Number.isFinite(assistantForPayload.retryAfterMs) &&
+                  assistantForPayload.retryAfterMs > 0
+                    ? { rateLimitResetAt: Date.now() + assistantForPayload.retryAfterMs }
+                    : {}),
                   rateLimitRetriesExhausted,
                 },
               }
@@ -350,8 +361,6 @@ export function buildEmbeddedRunPayloads(params: {
           (normalizedAssistantTexts.length > 0 &&
             normalizedAssistantTexts ===
               normalizeTextForComparison(rawAnswerDirectiveState?.text ?? "")));
-      // When streamed text lost media directives but the canonical assistant answer
-      // still contains them, keep the raw answer so attachments are not dropped.
       const fallbackAnswerSourceText =
         shouldPreferRawAnswerText && fallbackRawAnswerText
           ? fallbackRawAnswerText
@@ -368,7 +377,6 @@ export function buildEmbeddedRunPayloads(params: {
             fallbackAnswerDirectiveState.mediaUrls?.length)) ||
         storedDelivery?.tts?.text?.trim(),
       );
-      // An empty canonical terminal is still authoritative; accumulated text may precede tools.
       const answerDirectives =
         shouldUseCanonicalFinalAnswer || shouldPreferRawAnswerText
           ? [fallbackAnswerDirectiveState ?? parseReplyDirectives(fallbackAnswerSourceText)]
@@ -428,9 +436,16 @@ export function buildEmbeddedRunPayloads(params: {
         ) {
           continue;
         }
+        const waitingCommentary =
+          params.cleanYield &&
+          !assistantForPayload &&
+          !mediaUrls?.length &&
+          !mediaFailures?.length &&
+          !delivery.audioAsVoice;
         const replyPayload = withAssistantReplySource(
           {
             text: cleanedText,
+            ...(waitingCommentary ? { isCommentary: true } : {}),
             ...(mediaUrls?.[0] ? { mediaUrl: mediaUrls[0] } : {}),
             ...(mediaUrls?.length ? { mediaUrls } : {}),
             ...(delivery.audioAsVoice ? { audioAsVoice: true } : {}),
@@ -475,14 +490,7 @@ export function buildEmbeddedRunPayloads(params: {
     textStart = segment.textEnd;
   }
   appendSegmentAnswer({ ...params, assistantTexts: params.assistantTexts.slice(textStart) });
-  // Native projections with no assistant text still deliver their committed reply.
   replyItems.push(...sourceReplyStateFor([...pendingAuthoredReplies]).replyItems);
-  // A conversational NO_REPLY is an authored outcome, not a missing answer.
-  // Native shell calls are conservatively classified as mutating even when
-  // they only search files. That replay-safety classification must not replace
-  // a completed answer with a synthetic warning. A scheduled report can also
-  // finish silently after a confirmed completed message-tool delivery. Progress
-  // updates alone must not suppress a scheduled task's failure reporting.
   const respectIntentionalSilence =
     hasIntentionalSilentFinal &&
     (!params.isCronTrigger ||
@@ -490,36 +498,22 @@ export function buildEmbeddedRunPayloads(params: {
         hasCompletedMessagingToolDeliveryEvidence(params))) &&
     !params.runAborted;
   if (params.lastToolError && !respectIntentionalSilence && !sourceReplyPending) {
-    // A restart intentionally aborts the active tool while the Gateway takes over.
-    // Report the lifecycle status instead of a tool failure.
-    const isRestartStatus = params.runStopReason === "restart";
-    const warningText = isRestartStatus
-      ? "Gateway restarting…"
-      : buildFailureWarning({
-          lastToolError: params.lastToolError,
-          // A recorded progress/done/blocked summary already reports the scheduled run.
-          hasUserFacingReply: hasUserFacingReply || hasMeaningfulAutomationResult(params.runId),
-          verboseLevel: params.verboseLevel,
-          useMarkdown,
-        });
-    if (warningText) {
-      const normalizedWarning = normalizeTextForComparison(warningText);
+    const warning = createToolFailureWarningPayload({
+      lastToolError: params.lastToolError,
+      hasUserFacingReply,
+      runId: params.runId,
+      runStopReason: params.runStopReason,
+      verboseLevel: params.verboseLevel,
+      useMarkdown,
+    });
+    if (warning?.text) {
+      const normalizedWarning = normalizeTextForComparison(warning.text);
       const duplicateWarning = normalizedWarning
         ? replyItems.some(
             (item) => item.text && normalizeTextForComparison(item.text) === normalizedWarning,
           )
         : false;
       if (!duplicateWarning) {
-        const warning = {
-          text: warningText,
-          ...(!isRestartStatus ? { isError: true } : {}),
-        };
-        setReplyPayloadMetadata(
-          warning,
-          isRestartStatus
-            ? { hostNotice: true }
-            : { toolErrorWarning: { toolName: params.lastToolError.toolName } },
-        );
         replyItems.push(warning);
       }
     }
@@ -559,7 +553,6 @@ export function buildEmbeddedRunPayloads(params: {
       if (hasAudioAsVoiceTag && item.mediaUrls?.length) {
         payload.audioAsVoice = true;
       }
-      // Tag the final producer-owned payload, after normalization creates its copy.
       return item === selectedProviderErrorPayload
         ? withAgentTerminalPayloadSnapshot(payload, params.agentTerminal)
         : payload;

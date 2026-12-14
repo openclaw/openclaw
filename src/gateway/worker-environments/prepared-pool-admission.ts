@@ -34,7 +34,6 @@ export type Generation = {
   slots?: number;
 };
 export const DEFAULT_MAX_TOTAL = 4;
-/** Explicit repository builds have no service-owned user credential after their RPC closes. */
 export function isRequestScopedRepositoryBuild(record: Environment): boolean {
   if (record.preparation?.purpose !== "build") {
     return false;
@@ -50,14 +49,13 @@ export type PoolOptions = Omit<PreparedPoolPresenceOptions, "schedule" | "prepar
   ) => Promise<WorkerProviderPreparedIntent>;
   prepareRetention: ReturnType<typeof createWorkerProviderIntent>["prepareRetention"];
   reconcile: (record: Environment, signal: AbortSignal, before: () => void) => Promise<void>;
+  info: (message: string) => void;
   warn: (message: string) => void;
 };
 export const groupKey = (record: Environment) => {
   const sourceKey = workerPreparationSourceKey(record.profileSnapshot);
   return sourceKey ? JSON.stringify([record.providerId, record.profileId, sourceKey]) : undefined;
 };
-// Failed claims inherit only the original preparation window; success records
-// a separate fact that survives teardown and placement retirement.
 export const demandAt = (record: Environment) =>
   record.lastActivatedAtMs ?? record.preparation?.demandAtMs;
 export const snapshotSettings = (record: Environment) => {
@@ -105,7 +103,6 @@ export type PassContext = Readonly<{
   options: Readonly<PoolOptions>;
   presence: ReturnType<typeof createPreparedPoolPresence>;
   preparations: Map<string, AbortController>;
-  isAdmitted: () => boolean;
   activeDemand: ReturnType<PassContext["presence"]["current"]>;
   presenceDeferred: boolean;
   preserveReconstructing: ReturnType<PassContext["presence"]["captureReconstruction"]>;
@@ -145,9 +142,6 @@ export function admitSources(ctx: PassContext): Generations {
     if (key && build && record.state !== "ready") {
       buildingKeys.add(key);
     }
-    // Exclude superseded presence generations before choosing the newest
-    // demand, so a later old-base activation cannot hide current reserves.
-    // Consumed workers remain owned by their active placements.
     if (
       demand &&
       (demand.retireAtMs ?? Infinity) > now() &&
@@ -210,9 +204,6 @@ export function admitSources(ctx: PassContext): Generations {
       const timeout = provider.resolvePreparedIdleTimeoutMs?.(snapshotSettings(record));
       const presenceOwned = matchingPreparedPoolPresenceDemand(record, demand);
       const presenceExpiresAtMs = demand?.retireAtMs ?? Number.MAX_SAFE_INTEGER;
-      // A newer spare may supply the snapshot, but only this exact generation's
-      // real activation can supply its independent foreground demand deadline.
-      // An image reserve's creation timestamp is not independent session demand.
       const activationDemandAtMs =
         presenceOwned || workerPreparationSourceKey(record.profileSnapshot) === "image"
           ? activationByGeneration.get(JSON.stringify([key, preparationKey]))
@@ -244,12 +235,15 @@ export function admitSources(ctx: PassContext): Generations {
             Boolean(presenceOwned && deferred && !activationEligible),
           activationEligible,
         });
+      } else if (demand === null) {
+        throw new Error(
+          "Demand validation is unavailable. Check the repository integration and cloud profile.",
+        );
       } else {
         skipRefill(ctx, record, "activation demand expired or provider idle policy is ineligible");
       }
     } catch (error) {
       signal.throwIfAborted();
-      // Unknown provider policy cannot renew demand or invalidate an already owned lease.
       const expiresAtMs = rows.reduce((latest, reserved) => {
         const reservedPreparation = reserved.preparation;
         return reservedPreparation?.consumedAtMs === null &&
@@ -269,13 +263,24 @@ export function admitSources(ctx: PassContext): Generations {
   }
   return eligible;
 }
-export function assertGenerationCurrent(ctx: PassContext, generation: Generation): void {
-  const { options, presence, isAdmitted } = ctx;
+export function assertGenerationCurrent(
+  ctx: PassContext,
+  generation: Generation,
+  presenceAdmitted = false,
+): void {
+  const { options, presence, presenceDeferred } = ctx;
   options.signal.throwIfAborted();
   generation.assertImagePolicyCurrent?.();
-  if (generation.presenceOwned && !generation.activationEligible) {
-    if (!isAdmitted() || !presence.isDemandActive()) {
-      throw new Error("Prepared capacity demand is unavailable for preparation");
+  if (!presenceAdmitted && generation.presenceOwned && !generation.activationEligible) {
+    if (presenceDeferred) {
+      throw new Error(
+        "Prepared capacity admission is pending. Wait for repository admission to finish.",
+      );
+    }
+    if (!presence.isDemandActive()) {
+      throw new Error(
+        "Prepared capacity presence demand ended. Check the default cloud profile or reconnect an authorized Control UI browser.",
+      );
     }
   }
   if (!generation.retention?.isCurrent()) {

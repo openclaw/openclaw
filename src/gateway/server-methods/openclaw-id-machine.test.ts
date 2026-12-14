@@ -3,7 +3,6 @@ import type { OpenClawIdService } from "../openclaw-id/service.js";
 import { handleOpenClawIdMachineAction } from "./openclaw-id-machine.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-// Machine-only actions are refused over the tunnel before the service is asked anything.
 function setup() {
   const respond = vi.fn();
   const service = {

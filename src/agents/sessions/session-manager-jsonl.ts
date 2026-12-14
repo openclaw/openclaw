@@ -2,7 +2,6 @@ import { logWarn } from "../../logger.js";
 import { normalizeLoadedFileEntry } from "./session-manager-codec.js";
 import type { FileEntry } from "./session-manager-types.js";
 
-// Legacy JSONL diagnostics stay host-owned; transcript navigation needs no logger.
 export function parseSessionEntries(content: string): FileEntry[] {
   const entries: FileEntry[] = [];
   let skipped = 0;

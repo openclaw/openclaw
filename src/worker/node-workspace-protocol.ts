@@ -20,8 +20,6 @@ export const NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES = 128 * 1024;
 const OUTPUT_MAX_BYTES = 64 * 1024;
 const STDERR_MAX_BYTES = 16 * 1024;
 const ARGV_MAX_ITEMS = 128;
-// Workspace scripts are shipped through this private command and remain bounded by
-// REQUEST_MAX_BYTES; the canonical manifest script is larger than an ordinary argv item.
 const ARG_MAX_BYTES = 128 * 1024;
 const TIMEOUT_MAX_MS = 10 * 60 * 1000;
 export const NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND =
@@ -131,11 +129,9 @@ export type NodeWorkerWorkspaceExecResult = SpawnResult & {
   process?: NodeWorkerWorkspaceProcessResult;
 };
 
-/** Device folders cannot receive staged files; chat ingress and worker media preparation refuse them. */
 export const DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED =
-  "Attachments are not supported in sessions that use an existing device folder. Send the message without attachments.";
+  "Sessions that use an existing device folder accept only images, and only with a model that reads images. Remove other files, or choose a model with image input.";
 
-/** User-owned folders only run commands; ingress parsing and direct node execution share this rule. */
 export function assertNodeWorkspaceDeviceFolderCommand(input: NodeWorkerWorkspaceExecInput): void {
   if (
     input.deviceFolder !== undefined &&

@@ -46,7 +46,6 @@ async function bufferedCommand(marker: string, assertCurrent = () => {}) {
   try {
     return await run.result;
   } finally {
-    // Small buffered results are already owned by Execa; acknowledge their unused transfer pipes.
     run.outputDrained(1);
     run.outputDrained(2);
     await closed;
@@ -63,7 +62,6 @@ async function expectRemoved(observed: Array<{ directory: string; mode: number }
 
 describe.skipIf(!supportsSpawnBrokerCommandTransport())("buffered broker temp paths", () => {
   it("preserves output with absolute long and UTF-8-byte-overlong temp roots", async () => {
-    // Explicit short root isolates the UTF-8 byte limit from a long CI checkout pathname.
     const root = directories.make("oc-bp-", "/tmp");
     const observed = observeSocketDirectories();
     for (const segment of ["native-repository-inheritance-".repeat(4), "é".repeat(40)]) {

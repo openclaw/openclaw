@@ -424,8 +424,6 @@ function tryExtractSmartQuotedToolCallArguments(
   );
 }
 
-// Every accepted buffer, preserved or repaired, ends with the object's `}` plus at most an
-// allowed suffix (see finishToolCallArgumentRepair), so other streamed buffers skip the parse.
 function endsWithRepairableObjectClose(raw: string): boolean {
   const tail = raw.trimEnd();
   let end = tail.length;
@@ -536,7 +534,6 @@ function wrapStreamRepairMalformedToolCallArguments(
       if (repair) {
         state.hadPreexistingArgs = hadPreexistingArgs;
       }
-      // Keep args that predate repair, but clear stale repair-only state.
       if (repair || !hadPreexistingArgs) {
         for (const block of blocks) {
           if (block) {

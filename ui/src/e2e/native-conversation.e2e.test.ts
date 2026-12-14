@@ -229,8 +229,6 @@ suite.define(() => {
       expect(await dragMessages()).toEqual([{ type: "window-drag" }]);
       await page.keyboard.press("Escape");
       await page.setViewportSize({ width: 700, height: viewport.height });
-      // Narrow desktop breadcrumbs stack two 28px rows. A taller host band
-      // expands the compact header; clearing it restores that intrinsic floor.
       for (const [height, expected] of [
         ["80px", 76],
         ["", 56],
@@ -295,7 +293,6 @@ suite.define(() => {
         name: "Linked conversation",
         exact: true,
       });
-      // An empty native-session preview must not starve the next frame or navigation.
       await linkedConversation.focus();
       await page.evaluate(
         () =>

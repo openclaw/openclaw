@@ -52,10 +52,10 @@ export function toStreamingMarkdownDomParts(
   streamKey?: string,
 ): [MarkdownContent, MarkdownContent] {
   const renderOptions = normalizeMarkdownRenderOptions(options);
-  // Explicit selections are complete user input, not incremental assistant text.
   if (renderOptions.humanMentions.length) {
     return partitionMarkdownHtml(toSanitizedMarkdownHtml(markdownLocal, options), streamKey);
   }
+  renderOptions.hexPalette = "stream";
   const rawInput = normalizeStreamingMarkdownInput(markdownLocal, streamKey);
   if (isMarkdownBlockArtText(rawInput)) {
     return ["", renderSanitizedMarkdown(rawInput, renderOptions)];
@@ -79,12 +79,9 @@ export function toStreamingMarkdownDomParts(
   const previous = state?.rendered;
   const renderKey = markdownRenderKey(renderOptions);
   const append = previous && stableMarkdown.startsWith(previous.markdown);
-  // Literal code cannot acquire HTML ownership after its block is complete.
   const hasHtml = append
     ? previous.hasHtml || hasStreamingMarkdownHtml(stableMarkdown.slice(previous.markdown.length))
     : hasStreamingMarkdownHtml(stableMarkdown);
-  // Containers and block-art classification can outlive a completed boundary.
-  // The message parse guard also keeps applying to the complete prefix.
   const incremental =
     previous?.options === renderKey &&
     append &&
@@ -97,43 +94,61 @@ export function toStreamingMarkdownDomParts(
         !previous.html.includes('class="markdown-block-art"') &&
         (renderOptions.mode === "document" || boundary <= MARKDOWN_PARSE_LIMIT)));
   let stableHtml = incremental ? previous.html : "";
+  const mathBudget = { rendered: incremental ? previous.mathExpressions : 0 };
   const stableAppend = stableMarkdown.slice(incremental ? previous.markdown.length : 0);
   if (stableAppend) {
     const appendedHtml = markdownContentHtml(
-      renderSanitizedMarkdown(stableAppend, { ...renderOptions, streamingPrefix: true }),
+      renderSanitizedMarkdown(stableAppend, {
+        ...renderOptions,
+        streamingPrefix: true,
+        mathBudget,
+      }),
     );
-    // File-label collisions and standalone block art depend on the whole prefix.
-    stableHtml =
+    if (
       (stableHtml.length > 0 && isMarkdownBlockArtText(stableAppend)) ||
       (renderOptions.fileLinks &&
         stableHtml.includes('class="markdown-file-link"') &&
         appendedHtml.includes('class="markdown-file-link"'))
-        ? markdownContentHtml(
-            renderSanitizedMarkdown(stableMarkdown, { ...renderOptions, streamingPrefix: true }),
-          )
-        : stableHtml + appendedHtml;
+    ) {
+      mathBudget.rendered = 0;
+      stableHtml = markdownContentHtml(
+        renderSanitizedMarkdown(stableMarkdown, {
+          ...renderOptions,
+          streamingPrefix: true,
+          mathBudget,
+        }),
+      );
+    } else {
+      stableHtml += appendedHtml;
+    }
   }
   if (HIGHLIGHTABLE_CODE_RE.test(stableHtml) && markdownHighlightingPending()) {
-    // Keep provisional code in the mutable tail so highlighting can arrive
-    // before its DOM is promoted to stable content, preserving reader controls.
     const retained = previous?.options === renderKey && append ? previous : undefined;
     boundary = retained?.markdown.length ?? 0;
     stableHtml = retained?.html ?? "";
+    mathBudget.rendered = retained?.mathExpressions ?? 0;
     streamingTail = input.slice(boundary);
   } else if (state) {
-    state.rendered = { options: renderKey, markdown: stableMarkdown, html: stableHtml, hasHtml };
+    state.rendered = {
+      options: renderKey,
+      markdown: stableMarkdown,
+      html: stableHtml,
+      hasHtml,
+      mathExpressions: mathBudget.rendered,
+    };
   }
   if (!streamingTail.trim()) {
     return [stableHtml, ""];
   }
-  // Only the live tail uses direct construction; settled messages and the
-  // completed prefix retain the bulk HTML + DOMPurify path.
-  // The whole input was classified above; an isolated tail is not block art.
   const tailHtml = renderSanitizedMarkdown(
     tailRepairStart === null
       ? streamingTail
       : repairStreamingMarkdownTail(streamingTail, tailRepairStart - boundary),
-    tailRepairStart === null ? { ...renderOptions, streamingOpenFence: true } : renderOptions,
+    {
+      ...renderOptions,
+      mathBudget: { rendered: mathBudget.rendered },
+      streamingOpenFence: tailRepairStart === null,
+    },
     false,
     renderMarkdownTokens,
   );

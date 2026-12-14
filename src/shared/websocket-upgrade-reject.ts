@@ -26,7 +26,6 @@ export function rejectWebSocketUpgrade(
     params.body?.text ?? "",
   ].join("\r\n");
   try {
-    // Reused HTTP sockets can buffer upgrade writes; destroy only after flushing.
     socket.end(response, () => socket.destroy());
   } catch (error) {
     socket.destroy();

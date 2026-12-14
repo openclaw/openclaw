@@ -15,7 +15,6 @@ import * as resultStaging from "./workspace-result-staging.js";
 
 afterAll(closeStateDatabaseForTest);
 
-// Pause only the physical admission boundary, without holding a native database lock.
 vi.mock("../../agents/sessions/session-manager-write-admission.js", () => ({
   withSessionManagerWrite: vi.fn(),
 }));
@@ -82,7 +81,6 @@ describe("cloud transcript write admission", () => {
         expectedWriterRunId: input.runId,
         expectedLifecycleRevision: entry.lifecycleRevision,
       };
-      // Delete inside the admitted writer context; unrelated callers cannot delete an active turn.
       const gate = deferTranscriptWrite(
         change === "missing" ? () => deleteEntry(entry.sessionId) : undefined,
       );

@@ -8,7 +8,6 @@ import { getImageMetadata } from "openclaw/plugin-sdk/media-runtime";
 import { expect, it } from "vitest";
 import { registerLevantoTestProvider } from "./registration.test-support.js";
 
-// The same synthetic 32x32 red square, encoded once with Rastermill's internal codecs.
 const images = {
   png: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAK0lEQVR4nO3OIQEAAAwEoetfeovxBoGnq1tKQEBAQEBAQEBAQEBAQEBgHXhUDfhqRFDd3gAAAABJRU5ErkJggg==",
   jpeg: "data:image/jpeg;base64,/9j/wAARCAAgACADAREAAhEBAxEB/9sAQwAFAwQEBAMFBAQEBQUFBgcMCAcHBwcPCwsJDBEPEhIRDxERExYcFxMUGhURERghGBodHR8fHxMXIiQiHiQcHh8e/9sAQwEFBQUHBgcOCAgOHhQRFB4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4e/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDyyvzk/ssKACgAoAKACgAoAKACgAoAKACgAoAKACgAoA//2Q==",
@@ -35,7 +34,6 @@ const questions: DecisionBatchV2["questions"] = {
 
 function assertReportedUsage(result: DecisionBatchResultV2) {
   const usage = result.usage;
-  // Native usage is optional, including for Sort. Preserve it only when supplied.
   if (!usage) {
     return;
   }
@@ -58,7 +56,6 @@ it.runIf(process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(process.env.LEVANTO_A
     const provider = registerLevantoTestProvider(getImageMetadata);
     assert(provider?.contractVersion === 2);
     const evaluate = async (name: string, batch: DecisionBatchV2) => {
-      // Prepared credentials are fixture input; native transport, media and validation stay real.
       const outcome = await provider.evaluate(batch, {
         model: {
           provider: "levanto",
@@ -93,7 +90,6 @@ it.runIf(process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(process.env.LEVANTO_A
     ];
     for (const [name, state] of states) {
       const result = await evaluate(name, { state, questions });
-      // Abstention is valid; per-question errors do not qualify the native contract.
       expect(result.answers.red?.type).toBe("boolean");
       expect(result.answers.color?.type).toBe("choice");
       expect(result.answers.count?.type).toBe("score");

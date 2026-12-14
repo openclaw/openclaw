@@ -1,5 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-source-demand.mts
-// Fresh captured generations, serial samples; first sample is cold, later samples are warm.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import Module from "node:module";
@@ -52,7 +50,6 @@ fs.writeFileSync(
 for (let index = 0; index < unused; index++) {
   fs.writeFileSync(path.join(pluginRoot, "unused-" + index + ".ts"), "export const unused = 1;");
 }
-// A second real instance exercises deferred compilation and immutable package metadata demands.
 const deferredRoot = path.join(root, "deferred");
 fs.mkdirSync(deferredRoot);
 fs.writeFileSync(

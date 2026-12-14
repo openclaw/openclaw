@@ -36,7 +36,6 @@ function snapshotFrom(value: unknown): NativeGatewaysSnapshot | null {
     return null;
   }
   const snapshot = value as Partial<NativeGatewaysSnapshot>;
-  // The native app owns this payload; postMessage snapshots are validated separately.
   return Array.isArray(snapshot.gateways) && typeof snapshot.currentId === "string"
     ? (snapshot as NativeGatewaysSnapshot)
     : null;
@@ -59,7 +58,6 @@ function createNativeGatewaysCapability(): NativeGatewaysCapability | null {
   }
   let snapshot = embedded ? null : snapshotFrom(nativeWindow["__OPENCLAW_NATIVE_GATEWAYS__"]);
   const listeners = new Set<(snapshot: NativeGatewaysSnapshot) => void>();
-  // This singleton and its transport listener share the document's lifetime.
   listen(window, embedded ? "message" : NATIVE_GATEWAYS_CHANGED_EVENT, (event: Event) => {
     let next: NativeGatewaysSnapshot | null;
     if (embedded) {
@@ -102,7 +100,6 @@ function createNativeGatewaysCapability(): NativeGatewaysCapability | null {
     }
     listeners.forEach((listener) => listener(next));
     if (embedded) {
-      // Keep the existing display-only sidebar projection and its wake-up event.
       window.dispatchEvent(new CustomEvent(NATIVE_GATEWAYS_CHANGED_EVENT, { detail: next }));
     }
   });
@@ -127,7 +124,6 @@ function createNativeGatewaysCapability(): NativeGatewaysCapability | null {
 
 let singleton: NativeGatewaysCapability | null | undefined;
 
-// Loaded by native chat features, sidebar menus, and remote-ingress startup.
 export function nativeGatewaysCapability(): NativeGatewaysCapability | null {
   if (singleton === undefined) {
     singleton = createNativeGatewaysCapability();

@@ -88,6 +88,7 @@ function TranscriptEntry(props: {
   actions: CustodianActions["session"];
   message: CustodianMessage;
   activeWizardMessage: CustodianMessage | undefined;
+  onSkip: (message: CustodianMessage) => void;
 }) {
   const question = () => props.message.question;
   const questionKey = () => `${props.message.id}:${question()?.id}`;
@@ -131,7 +132,7 @@ function TranscriptEntry(props: {
                 !props.store().canSend ||
                 props.store().answeredQuestions.has(questionKey()),
               onSelect: (label: string) => props.actions.answerQuestion(props.message, label),
-              onSkip: () => props.actions.dismissQuestion(props.message),
+              onSkip: () => props.onSkip(props.message),
             }}
           />
         </div>
@@ -196,6 +197,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
   const actions = () => props.actions ?? presentation.actions;
   const ownerSending = createMemo(() => store().sending);
   const sending = () => actions().session.sending || ownerSending();
+  const startupError = () => (store().messages.length === 0 && !sending() ? store().error : null);
   const eventNudge = createMemo(() => {
     const source = store();
     return source.eventNudgePending ? null : source.eventNudge;
@@ -211,7 +213,6 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
     });
   });
   const currentAlert = createMemo(() => {
-    // Alert admission derives from the session's current authority as well as the alert store.
     projection().revision();
     return alerts.read();
   });
@@ -226,7 +227,6 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
       presentation.retire();
       if (!queued) {
         queued = true;
-        // Bridge properties arrive separately during one render.
         queueMicrotask(() => {
           if (queued) {
             connectSession();
@@ -273,7 +273,6 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
   let transcriptNode: HTMLDivElement | null = null;
   let markdown: MarkdownBlocks | undefined;
   let lastPluginHelpFocus = 0;
-  // The composer and Markdown owners require committed nodes; alerts retain send admission.
   createEffect(
     () => ({
       source: store(),
@@ -314,7 +313,6 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
     },
   });
   let revealedMessages = false;
-  // Only a new message schedules a reveal; drafts and status updates must not cancel it.
   const latestMessageId = createMemo(() => store().messages.at(-1)?.id ?? null);
   createScrollPosition(
     () => {
@@ -323,7 +321,6 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
         reveal: {
           identity: [initialMessageId],
           target: () => {
-            // Initial empty chrome does not reveal; clearing an existing transcript still does.
             if (initialMessageId === null && !revealedMessages) {
               return undefined;
             }
@@ -368,6 +365,16 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
       className="custodian__transcript-status"
     />
   );
+  const errorNotice = (message: () => string, startup = false) => (
+    <div class={["custodian__error", { "custodian__startup-error": startup }]} role="alert">
+      <span>{message()}</span>
+      <Show when={store().activeClient && store().chatAvailable && store().canRetry()}>
+        <button class="btn btn--sm" type="button" onClick={() => actions().session.retry()}>
+          {t("common.retry")}
+        </button>
+      </Show>
+    </div>
+  );
   return (
     <Show
       when={!store().setupRequired && !store().autoSetup.blocksGreeting}
@@ -404,8 +411,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
           "custodian-surface",
           {
             "custodian-surface--panel": props.compact,
-            "custodian-surface--empty-error":
-              store().messages.length === 0 && store().error !== null && !sending(),
+            "custodian-surface--empty-error": Boolean(startupError()),
           },
         ]}
       >
@@ -421,7 +427,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
           {setupCard()}
           {alertCard()}
           {props.channelOnboardingContent}
-          {/* Independent health events stay visible while a user turn is pending. */}
+          {}
           <Show when={!props.onboarding ? latest(eventNudge) : null}>
             {(nudge) => (
               <CustodianEventNudgeView
@@ -475,10 +481,16 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
                 actions={actions().session}
                 message={message()}
                 activeWizardMessage={activeWizardMessage()}
+                onSkip={(entry) => {
+                  if (entry.question?.skipAction !== "exit") {
+                    textarea?.focus({ preventScroll: true });
+                  }
+                  actions().session.dismissQuestion(entry);
+                }}
               />
             )}
           </For>
-          {/* Mount the canvas from owner admission, outside the pending action. */}
+          {}
           <Show when={ownerSending()}>
             <div class="chat-group assistant custodian__thinking-row" role="status">
               <div class="chat-avatar assistant custodian__mascot-avatar" aria-hidden="true">
@@ -508,18 +520,10 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
               {transcriptNotice(transcriptStatus())}
             </Errored>
           </Loading>
-          <Show when={store().error}>
-            <div class="custodian__error" role="alert">
-              <span>{store().error}</span>
-              <Show when={store().activeClient && store().chatAvailable && store().canRetry()}>
-                <button class="btn btn--sm" type="button" onClick={() => actions().session.retry()}>
-                  {t("common.retry")}
-                </button>
-              </Show>
-            </div>
-          </Show>
+          <Show when={!startupError() && store().error}>{(message) => errorNotice(message)}</Show>
         </div>
         {props.historyContent}
+        <Show when={startupError()}>{(message) => errorNotice(message, true)}</Show>
         <Show when={!activeWizardMessage()}>
           <div class="agent-chat__composer-shell">
             <div class="agent-chat__input">
