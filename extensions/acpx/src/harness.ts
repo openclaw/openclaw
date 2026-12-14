@@ -12,6 +12,10 @@ import { runNativeCliSignIn } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const LOCAL_TOOL_REQUIREMENTS = ["ls", "read", "write", "edit", "exec"] as const;
+const NATIVE_PROMPT_TEXT_LIMIT_BYTES: Readonly<Record<string, number>> = {
+  antigravity: 160 * 1024,
+};
+
 const NATIVE_TOOL_REQUIREMENTS = {
   "grok-build": [
     ...LOCAL_TOOL_REQUIREMENTS,
@@ -427,6 +431,9 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        ...(Object.hasOwn(NATIVE_PROMPT_TEXT_LIMIT_BYTES, params.agent)
+          ? { promptTextLimitBytes: NATIVE_PROMPT_TEXT_LIMIT_BYTES[params.agent] }
+          : {}),
         ...(config
           ? {
               containment: {
