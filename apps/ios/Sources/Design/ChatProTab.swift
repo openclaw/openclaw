@@ -40,8 +40,8 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
-    @State private var sideChat: ChatSideChatClient?
-    @State private var sideChatTranscript = ChatSideChatTranscript()
+    @State private var sideChat: ChatSideChatVisit?
+    @State private var lastSideChat: ChatSideChatVisit?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
     private var sideChatGeneration: UInt64? {
@@ -53,9 +53,17 @@ struct ChatProTab: View {
               let model = self.viewModel else { return nil }
         return {
             guard supported.generation == self.sideChatGeneration, self.viewModel === model else { return }
-            if self.sideChatTranscript.pending == nil { self.sideChatTranscript = ChatSideChatTranscript() }
-            self.sideChat = ChatSideChatClient(
+            if let visit = self.lastSideChat, visit.client.target == model.currentSessionTarget,
+               visit.client.route == supported.route, visit.transcript.pending != nil
+            {
+                self.sideChat = visit
+                return
+            }
+            let client = ChatSideChatClient(
                 gateway: self.appModel.operatorSession, route: supported.route, target: model.currentSessionTarget)
+            let visit = ChatSideChatVisit(client: client, transcript: ChatSideChatTranscript())
+            self.lastSideChat = visit
+            self.sideChat = visit
         }
     }
 
@@ -241,12 +249,12 @@ struct ChatProTab: View {
             .sheet(isPresented: self.$showsShare) {
                 if let viewModel { ChatShareSheet(viewModel: viewModel) }
             }
-            .sheet(item: self.$sideChat) { client in
-                ChatSideChatSheet(client: client, transcript: self.sideChatTranscript)
+            .sheet(item: self.$sideChat) { visit in
+                ChatSideChatSheet(client: visit.client, transcript: visit.transcript)
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil
-                self.sideChatTranscript = ChatSideChatTranscript()
+                self.lastSideChat = nil
             }
             .task(id: self.sideChatGeneration) {
                 self.sideChatRoute = nil
@@ -268,7 +276,7 @@ struct ChatProTab: View {
                 self.showsPeople = false
                 self.showsShare = false
                 self.sideChat = nil
-                self.sideChatTranscript = ChatSideChatTranscript()
+                self.lastSideChat = nil
             }
     }
 

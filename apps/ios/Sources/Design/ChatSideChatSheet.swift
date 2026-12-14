@@ -11,7 +11,13 @@ struct ChatSideChatExchange: Decodable, Equatable, Identifiable {
     }
 }
 
-struct ChatSideChatClient: Identifiable {
+struct ChatSideChatVisit: Identifiable {
+    let id = UUID()
+    let client: ChatSideChatClient
+    let transcript: ChatSideChatTranscript
+}
+
+struct ChatSideChatClient {
     private struct Target: Encodable {
         let sessionKey: String
         let agentId: String?
@@ -31,9 +37,6 @@ struct ChatSideChatClient: Identifiable {
     let gateway: GatewayNodeSession
     let route: GatewayNodeSessionRoute
     let target: OpenClawChatSessionTarget
-    var id: OpenClawChatSessionTarget {
-        self.target
-    }
 
     private static let stateMethod = "sessions.companion.state"
     private static let askMethod = "sessions.companion.ask"
