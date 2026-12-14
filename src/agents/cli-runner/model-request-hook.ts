@@ -116,7 +116,7 @@ export function createCliModelRequestGate(params: {
   model: string;
   requestKind?: PluginHookModelRequestKind;
   messages: () => Promise<readonly unknown[]>;
-  beforePrompt?: () => Promise<void>;
+  beforePrompt?: RunCliAgentParams["beforePrompt"];
 }): CliModelRequestGate {
   return async (payload, currentMessage) => {
     if (!params.hookRunner.hasHooks("before_model_request")) {
@@ -127,7 +127,9 @@ export function createCliModelRequestGate(params: {
       ...(await params.messages()),
       ...(currentMessage === undefined ? [] : [currentMessage]),
     ]);
-    await params.beforePrompt?.();
+    if (params.beforePrompt) {
+      await params.beforePrompt();
+    }
     const result = await params.hookRunner.runBeforeModelRequest(
       {
         runtime: "cli",

@@ -330,9 +330,13 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     }));
     const context = buildPreparedContext(createContextEngine({ bootstrap, assemble }));
     const { systemPrompt } = context;
+    const beforePrompt = vi.fn(async () => {});
+    context.params.beforePrompt = beforePrompt;
 
     await runPreparedCliAgent(context);
 
+    expect(historyMock).toHaveBeenCalledBefore(beforePrompt);
+    expect(beforePrompt).toHaveBeenCalledBefore(assemble);
     expect(assemble).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ messages: history, prompt: "transcript visible ask" }),
     );

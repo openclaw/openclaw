@@ -620,31 +620,32 @@ async function prepareCliRunContextWithinReadFence(
   const projectMemoryBudget = projectMemoryBudgetForRun(getAgentRunContext(params.runId));
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
   if (!skipsTurnPreparation) {
+    let handingOff = false;
+    const beforePromptHooks = async () => {
+      if (
+        params.beforePrompt &&
+        (promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
+          promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext))
+      ) {
+        handingOff = true;
+        await params.beforePrompt();
+        handingOff = false;
+      }
+    };
     try {
-      openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params);
+      promptBuildHookResult = await resolvePromptBuildHookResult({
+        config: runConfig,
+        prompt: params.prompt,
+        messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
+        hookCtx: promptBuildHookContext,
+        hookRunner: promptBuildHookRunner,
+        beforePromptHooks: params.beforePrompt ? beforePromptHooks : undefined,
+        projectMemoryBudget,
+      });
     } catch (error) {
-      cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
-    }
-    if (
-      params.beforePrompt &&
-      openClawHistoryMessages &&
-      (promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
-        promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext))
-    ) {
-      await params.beforePrompt();
-    }
-    try {
-      promptBuildHookResult = openClawHistoryMessages
-        ? await resolvePromptBuildHookResult({
-            config: runConfig,
-            prompt: params.prompt,
-            messages: openClawHistoryMessages,
-            hookCtx: promptBuildHookContext,
-            hookRunner: promptBuildHookRunner,
-            projectMemoryBudget,
-          })
-        : undefined;
-    } catch (error) {
+      if (handingOff) {
+        throw error;
+      }
       cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
     }
   }
