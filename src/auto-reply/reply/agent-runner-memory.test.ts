@@ -726,6 +726,7 @@ describe("runMemoryFlushIfNeeded", () => {
           profileId: "guest",
           sessionKey: "main",
           tools: [...tools],
+          permission: "guarded",
           source: {
             agentId: "main",
             sessionId: "session",
