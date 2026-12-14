@@ -166,6 +166,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "src/shared/html-escape.ts":
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":
+    // Shared path helpers must stay neutral or settings pull in the chat bundle.
     case "ui/src/components/file-kind.ts":
     case "ui/src/lib/shortest-suffix-labels.ts":
     case "ui/src/lib/reactive/application-native.ts":
