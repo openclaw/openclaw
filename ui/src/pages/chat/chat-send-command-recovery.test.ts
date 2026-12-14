@@ -133,6 +133,14 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
     ]);
     expect(reopened.chatMessages).toHaveLength(1);
     expect(readPendingSendStatus(reopened.chatMessages[0])).toBeNull();
+    if (mode === "local") {
+      const items = buildItems({
+        messages: reopened.chatMessages,
+        runId: "original",
+        stream: "Draft so far",
+      });
+      expect(items[0]).toMatchObject({ kind: "stream", text: "Draft so far" });
+    }
     expect(reopen().chatMessages).toEqual(reopened.chatMessages);
     const saved = {
       role: "user",

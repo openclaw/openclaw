@@ -9,8 +9,8 @@ import {
   buildMessageItems,
   hasRenderableNormalizedMessage,
   insertChatItemsByTimestamp,
+  isPendingSendMessage,
   queuedSendThreadMessage,
-  readPendingSendStatus,
 } from "./chat-thread-items.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
@@ -231,7 +231,7 @@ export function placeChatInputs(
       if (!hasRenderableNormalizedMessage(item.message)) {
         continue;
       }
-      if (readPendingSendStatus(item.message)?.state === "sending" && !pendingKeys.has(item.key)) {
+      if (isPendingSendMessage(item.message) && !pendingKeys.has(item.key)) {
         const sendId = readSessionMessageIdentity(item.message)?.sendId;
         if (sendId && sendId !== currentRunId) {
           pendingKeys.add(item.key);

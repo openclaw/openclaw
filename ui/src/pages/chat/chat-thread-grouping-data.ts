@@ -15,7 +15,7 @@ import {
   type SenderIdentity,
 } from "../../lib/chat/sender-label.ts";
 import { prepareMessagesForGrouping } from "./chat-thread-duplicates.ts";
-import { isPendingSendMessage, persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
@@ -421,10 +421,7 @@ function groupChatItemSegment(
     const timestamp = normalized.timestamp || Date.now();
     const runId =
       role === "assistant" || role === "tool" ? transcriptRunId(item.message) : undefined;
-    const steerTarget =
-      role === "user" && !isPendingSendMessage(item.message)
-        ? persistedSteerTargetRunId(item.message)
-        : null;
+    const steerTarget = role === "user" ? persistedSteerTargetRunId(item.message) : null;
     const userTurnIdentity = role === "user" ? (steerTarget ?? userTurnRunId(item.message)) : null;
     const replyTargetKey =
       role === "assistant" ? JSON.stringify(normalized.replyTarget ?? null) : null;

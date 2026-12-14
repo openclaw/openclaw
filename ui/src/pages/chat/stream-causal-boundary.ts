@@ -45,7 +45,9 @@ export function lastUserMessageIndex(messages: unknown[], beforeIndex = messages
 
 export function persistedSteerTargetRunId(message: unknown): string | null {
   const metadata = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
-  return normalizeOptionalString(metadata?.steerTargetRunId) ?? null;
+  return metadata?.kind === "pending-send"
+    ? null
+    : (normalizeOptionalString(metadata?.steerTargetRunId) ?? null);
 }
 
 function inputBelongsToRun(message: unknown, runId: string) {
