@@ -246,7 +246,11 @@ describe("settled fork cache identity and fastMode propagation", () => {
       unresolvedToolNames: [replacement.name, ordinary.name],
     });
     const pin = capturedCall!.sessionForkRequest!.pin!;
-    const listed = listSessionForkTools(pin, [replacement, ordinary]);
+    const listed = listSessionForkTools(pin, [
+      replacement,
+      createStubTool(replacement.name.toUpperCase()),
+      ordinary,
+    ]);
     expect(listed.map((entry) => entry.name)).toEqual(["history_tool", "read"]);
     expect(listed[1]?.execute).toBe(ordinary.execute);
   });

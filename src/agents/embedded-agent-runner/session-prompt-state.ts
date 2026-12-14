@@ -398,11 +398,15 @@ export function readSessionToolReservations(
   const bindings = sessionBindings(params);
   let reserved: Set<string> | undefined;
   if (bindings) {
+    const byName = new Map(
+      Array.from(bindings, ([name, identity]) => [name.toLowerCase(), identity]),
+    );
     for (const tool of tools) {
-      if (!bindings.has(tool.name)) {
+      const name = tool.name.toLowerCase();
+      if (!byName.has(name)) {
         continue;
       }
-      const saved = bindings.get(tool.name);
+      const saved = byName.get(name);
       const live = sessionToolMcpIdentity(tool);
       if (saved === undefined ? isUnverifiedMcpName(tool.name) || live !== null : saved !== live) {
         (reserved ??= new Set()).add(tool.name);
@@ -623,10 +627,10 @@ export function prepareSessionToolSurface(
     } else {
       pinned = recovered ?? pinned?.slice() ?? [];
     }
-    const reserved = new Set(pinned.map((tool) => tool.name));
+    const reserved = normalizeReservedToolNames(pinned.map((tool) => tool.name));
     for (const name of params.legacyRefusalAliases ?? []) {
-      if (!reserved.has(name)) {
-        reserved.add(name);
+      if (!reserved.has(name.toLowerCase())) {
+        reserved.add(name.toLowerCase());
         pinned.push(unavailable(name));
       }
     }
@@ -635,7 +639,7 @@ export function prepareSessionToolSurface(
       if (rebound?.has(tool)) {
         continue;
       }
-      if (!reserved.has(tool.name)) {
+      if (!reserved.has(tool.name.toLowerCase())) {
         pinned.push(describeSessionToolDefinition(tool));
         continue;
       }

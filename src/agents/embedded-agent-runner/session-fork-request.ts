@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { Model } from "../../llm/types.js";
+import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -200,8 +201,14 @@ export function listSessionForkTools(
 ): AnyAgentTool[] {
   const tools = cachePrewarm ? [] : builtTools;
   const built = indexSessionTools(tools);
-  const unresolved = pin.unresolvedToolNames && new Set(pin.unresolvedToolNames);
-  const pinned = new Set(pin.tools.flatMap(({ name, mcpIdentity }) => [name, mcpIdentity ?? name]));
+  const unresolved = pin.unresolvedToolNames && normalizeReservedToolNames(pin.unresolvedToolNames);
+  const nodeNames = pin.reservedNodeNames && normalizeReservedToolNames(pin.reservedNodeNames);
+  const pinned = new Set(
+    pin.tools.flatMap(({ name, mcpIdentity }) => [
+      name.toLowerCase(),
+      mcpIdentity ?? name.toLowerCase(),
+    ]),
+  );
   return [
     ...pin.tools.map((definition) => {
       const { name, description, parameters, mcpIdentity } = definition;
@@ -223,7 +230,7 @@ export function listSessionForkTools(
           `${name} is not available in this background run. Do not retry ${name}.`,
         );
       }
-      return !unresolved?.has(name) && sameToolParameters(parameters, tool.parameters)
+      return !unresolved?.has(name.toLowerCase()) && sameToolParameters(parameters, tool.parameters)
         ? copyAgentToolMetadata(tool, {
             ...tool,
             name,
@@ -235,14 +242,14 @@ export function listSessionForkTools(
           : copyAgentToolMetadata(tool, { ...tool, name });
     }),
     ...tools.filter((tool) => {
-      if (pinned.has(tool.name)) {
+      const name = tool.name.toLowerCase();
+      if (pinned.has(name)) {
         return false;
       }
       const identity = sessionToolMcpIdentity(tool);
       return identity === null
-        ? !unresolved?.has(tool.name) ||
-            (!isUnverifiedMcpName(tool.name) && !pin.reservedNodeNames?.includes(tool.name))
-        : !pinned.has(identity) && !unresolved?.has(tool.name);
+        ? !unresolved?.has(name) || (!isUnverifiedMcpName(tool.name) && !nodeNames?.has(name))
+        : !pinned.has(identity) && !unresolved?.has(name);
     }),
   ];
 }
