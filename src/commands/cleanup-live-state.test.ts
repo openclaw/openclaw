@@ -500,13 +500,28 @@ for (const layout of ["configured", "database-link", "agent-layout", "cold-link"
       const coldRows = fixture
         .database()
         .prepare(
-          "SELECT event_json, event_zstd FROM transcript_events WHERE session_id = ? ORDER BY seq",
+          "SELECT seq, event_json, event_zstd, navigation_json FROM transcript_events WHERE session_id = ? ORDER BY seq",
         )
         .all(fixture.scope.sessionId);
       expect(coldRows).toHaveLength(original.length);
-      expect(coldRows.every((row) => row.event_json === null && row.event_zstd === null)).toBe(
-        true,
-      );
+      const [header, ...messages] = coldRows;
+      expect(original[0]).toMatchObject({ type: "session" });
+      expect(header).toEqual({
+        seq: 0,
+        event_json: fixture.original.events.find(
+          (row) => row.session_id === fixture.scope.sessionId && row.seq === 0,
+        )?.event_json,
+        event_zstd: null,
+        navigation_json: null,
+      });
+      expect(JSON.parse(String(header?.event_json))).toEqual(original[0]);
+      expect(messages).toHaveLength(original.length - 1);
+      expect(
+        messages.every(
+          (row) =>
+            row.navigation_json !== null && row.event_json === null && row.event_zstd === null,
+        ),
+      ).toBe(true);
       expect(() => loadTranscriptEventsSync(fixture.scope)).toThrow(/cold storage/);
       const archiveBytes = await readFiles(archiveFiles);
       const coldDirectory = resolveSessionColdArchiveDirectory(storePath);
