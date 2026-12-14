@@ -50,6 +50,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     admissionClock.delayCommit = false;
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await closeOpenClawStateDatabaseAsync();
     cleanup();
   }),
@@ -288,6 +289,7 @@ it("records Gateway update history off-thread and publishes merged writes to war
 it.each(["selected", "unrelated", "replaced", "cancelled"] as const)(
   "records update progress only after the selected startup owner releases (%s)",
   async (ownership) => {
+    vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", "openclaw-ledger-startup.service");
     const controller = new AbortController();
     const cancellation = new Error("Startup update cancelled");
     const options = {
@@ -330,8 +332,11 @@ it.each(["selected", "unrelated", "replaced", "cancelled"] as const)(
       const service = gatewayService.resolveGatewayService();
       vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
         ...service,
-        readRuntime: async () => {
-          if (ownership === "unrelated") {
+        readRuntime: async (env) => {
+          if (
+            env.OPENCLAW_SYSTEMD_UNIT !== "openclaw-ledger-startup.service" ||
+            ownership === "unrelated"
+          ) {
             return { status: "running", pid: process.pid };
           }
           if (ownership === "cancelled") {

@@ -118,7 +118,7 @@ export async function recordUpdateRunMutationAsync(
     const { readServiceStartupState } =
       await import("../cli/daemon-cli/service-start-maintenance.js");
     return readServiceStartupState(run, "repair", undefined, {
-      serviceEnv: captured.serviceEnv ?? captured.env,
+      serviceEnv: captured.serviceEnv,
       signal: captured.signal,
     });
   })();
