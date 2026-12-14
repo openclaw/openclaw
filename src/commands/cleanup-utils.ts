@@ -6,6 +6,7 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import {
+  LEGACY_WORKSPACE_ATTESTATION_DIRNAME,
   prepareLegacyWorkspaceStateReset,
   removeLegacyWorkspaceStateForReset,
 } from "../agents/workspace-legacy-state.js";
@@ -29,6 +30,7 @@ import {
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
 import { retireFileLogForStateRemoval } from "../logging/logger.js";
+import { isValidAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { IncompatibleOpenClawDatabase } from "../state/openclaw-database-preflight.types.js";
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
@@ -63,6 +65,7 @@ type RemovalOptions = {
 type StateRemovalOptions = {
   dryRun?: boolean;
   preservePaths?: readonly string[];
+  preserveDefaultWorkspaces?: boolean;
   removeCompletionHooks?: boolean;
 };
 
@@ -412,6 +415,7 @@ async function removeLinkedCleanupPaths(
 async function preservedRemovalEntries(
   targets: readonly string[],
   stateDir: string,
+  preserveDefaultWorkspaces: boolean,
 ): Promise<string[]> {
   const entries = await Promise.all(
     targets.map(async (target) => {
@@ -424,7 +428,33 @@ async function preservedRemovalEntries(
       return path.join(parent, path.basename(target));
     }),
   );
-  return entries.filter((entry) => isPathInside(stateDir, entry));
+  const preserved = new Set(entries.filter((entry) => isPathInside(stateDir, entry)));
+  if (preserveDefaultWorkspaces) {
+    const children = await fs.readdir(stateDir, { withFileTypes: true }).catch((error: unknown) => {
+      if (isMissingPathError(error)) {
+        return [];
+      }
+      throw error;
+    });
+    for (const child of children) {
+      if (
+        !child.isDirectory() ||
+        !child.name.startsWith("workspace-") ||
+        !isValidAgentId(child.name.slice("workspace-".length))
+      ) {
+        continue;
+      }
+      const dir = path.join(stateDir, child.name);
+      if (
+        child.name === LEGACY_WORKSPACE_ATTESTATION_DIRNAME &&
+        (await fs.readdir(dir)).every((name) => /^[a-f0-9]{64}\.attested$/.test(name))
+      ) {
+        continue;
+      }
+      preserved.add(dir);
+    }
+  }
+  return [...preserved];
 }
 
 export async function removeStateAndLinkedPaths(
@@ -433,12 +463,18 @@ export async function removeStateAndLinkedPaths(
   opts?: StateRemovalOptions,
 ): Promise<boolean> {
   const requestedStateDir = path.resolve(cleanup.stateDir);
+  const preserveDefaultWorkspaces =
+    opts?.preserveDefaultWorkspaces === true && !(await pathExists(cleanup.configPath));
   const requestedPreservePaths = opts?.dryRun
     ? (opts.preservePaths ?? []).map((target) => path.resolve(target))
     : await existingPaths(opts?.preservePaths ?? []);
   if (opts?.dryRun) {
     const stateDir = resolveIdentityPathViaExistingAncestorSync(requestedStateDir);
-    const preservePaths = await preservedRemovalEntries(requestedPreservePaths, stateDir);
+    const preservePaths = await preservedRemovalEntries(
+      requestedPreservePaths,
+      stateDir,
+      preserveDefaultWorkspaces,
+    );
     if (opts.removeCompletionHooks) {
       for (const profilePath of await removeCompletionRegistrations({
         stateDirs: [...new Set([requestedStateDir, stateDir])],
@@ -516,7 +552,11 @@ export async function removeStateAndLinkedPaths(
       prepareOpenClawStateDatabaseRemoval(databasePath, lock.assertCurrent),
     );
     removalAdmission = admission;
-    const preservePaths = await preservedRemovalEntries(requestedPreservePaths, stateDir);
+    const preservePaths = await preservedRemovalEntries(
+      requestedPreservePaths,
+      stateDir,
+      preserveDefaultWorkspaces,
+    );
     const overlappingPreservePath = preservePaths.find((target) =>
       lockDirs.some((lockDir) => isPathInside(lockDir, target) || isPathInside(target, lockDir)),
     );

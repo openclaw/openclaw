@@ -502,6 +502,29 @@ describe("cleanup path removals", () => {
     },
   );
 
+  it("keeps per-agent workspaces when retrying state removal after the config is gone", async () => {
+    const { stateDir, configPath, remove } = await cleanupFixture();
+    const workspace = path.join(stateDir, "workspace-support");
+    const notes = path.join(workspace, "MEMORY.md");
+    await fs.mkdir(workspace);
+    await fs.writeFile(notes, "Support notes");
+    await remove({}, { preservePaths: [workspace], preserveDefaultWorkspaces: true });
+    await expect(fs.stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const cache = path.join(stateDir, "workspace-attestations");
+    await fs.mkdir(cache);
+    await fs.writeFile(path.join(cache, `${"a".repeat(64)}.attested`), "stale");
+    await remove(
+      {},
+      { preservePaths: [path.join(stateDir, "workspace")], preserveDefaultWorkspaces: true },
+    );
+    await expect(fs.readFile(notes, "utf8")).resolves.toBe("Support notes");
+    await expect(fs.stat(cache)).rejects.toMatchObject({ code: "ENOENT" });
+
+    await remove();
+    await expect(fs.stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("preserves nested workspace paths during state-only removal", async () => {
     const { stateDir, configPath, remove } = await cleanupFixture();
     const workspaceDir = path.join(stateDir, "tmp", "workspace");
