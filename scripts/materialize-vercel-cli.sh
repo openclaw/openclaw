@@ -8,7 +8,7 @@ github_output="${3:-}"
 cli_label=Vercel
 cli_package=vercel
 expected_version=65.2.0
-expected_lock_sha256="4cd62c0ac651e325980b158e83824e4ec8592e95efb280dfe176b962a87337f4"
+expected_lock_sha256="693c2ce53b31b4c50251b97f6c8c9edf7b42531c4dd6414272358e59f498ace7"
 expected_integrity="sha512-IPalObt3xnaY9Njbwb3wbQR7ht0gyL3XYt4z1wjFui3r5pkJPKSAGaGSD4B5AX5B4tOXxSbnXpWnKx+RJgdKrg=="
 
 additional_bin=sandbox_cli=sandbox
