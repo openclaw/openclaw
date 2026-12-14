@@ -22,7 +22,11 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { evaluateSkillInstallPolicy } from "../../plugins/install-security-scan.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
 import type { InstallPolicyOrigin, InstallPolicySource } from "../../security/install-policy.js";
-import { containsDiscoverableSkill } from "../loading/skill-root-discovery.js";
+import {
+  resolveSkillDiscoveryLimits,
+  type ResolvedSkillDiscoveryLimits,
+} from "../loading/skill-root-discovery.js";
+import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { resolveWorkspaceSkillInstallDir } from "./install-paths.js";
 import {
   dispatchCommittedSkillChangeBestEffort,
@@ -76,7 +80,10 @@ async function hasSkillArchiveRoot(
   return false;
 }
 
-async function normalizeClawHubInstructions(stageDir: string) {
+async function normalizeClawHubInstructions(
+  stageDir: string,
+  limits?: ResolvedSkillDiscoveryLimits,
+) {
   const entries = await fs.readdir(stageDir, { withFileTypes: true });
   if (entries.some((entry) => entry.isFile() && entry.name === "SKILL.md")) {
     return;
@@ -85,7 +92,11 @@ async function normalizeClawHubInstructions(stageDir: string) {
   if (
     entries.some((entry) => entry.isDirectory()) &&
     !(await pathExists(canonical)) &&
-    containsDiscoverableSkill(stageDir)
+    loadSkillRootRecords({
+      dir: stageDir,
+      source: "openclaw-workspace",
+      config: { skills: { limits } },
+    }).length > 0
   ) {
     return;
   }
@@ -162,6 +173,9 @@ export async function installExtractedSkillRoot(
     params.beforePersistentApply?.();
     const result = await applyRoot({
       ...files,
+      ...(params.policy?.origin.type === "clawhub" && params.policy.config?.skills?.limits
+        ? { discoveryLimits: resolveSkillDiscoveryLimits(params.policy.config) }
+        : {}),
       ...(beforePersistentEffect
         ? {
             authorizeMutation: async () => {
@@ -323,7 +337,9 @@ export async function applyExtractedSkillRoot(
       timeoutMs: params.timeoutMs ?? 120_000,
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
-      afterCopy: isClawHub ? normalizeClawHubInstructions : undefined,
+      afterCopy: isClawHub
+        ? (stageDir) => normalizeClawHubInstructions(stageDir, params.discoveryLimits)
+        : undefined,
       beforePersistentApply: params.beforePersistentApply,
       authorizeMutation: params.authorizeMutation,
       requireExistingTarget: Boolean(params.deferCommit && expectedClawHubState),

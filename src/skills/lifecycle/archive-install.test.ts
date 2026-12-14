@@ -273,6 +273,14 @@ describe("skill archive install", () => {
     await expect(read(dir, "skills.md")).resolves.toBe(skillFileContent("Parent"));
   });
 
+  it("does not let an invalid example hide a usable legacy skill", async () => {
+    const dir = await installClawHubZip({
+      "mydir/skills.md": skillFileContent("Parent"),
+      "mydir/examples/SKILL.md": "# Example without a description",
+    });
+    await expect(read(dir)).resolves.toBe(skillFileContent("Parent"));
+  });
+
   it.each(["SKILL.md", "skill.md", "skills.md", "SKILL.MD"])(
     "installs a single-root ClawHub archive with marker %s",
     async (marker) => {
