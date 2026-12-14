@@ -14,7 +14,11 @@ import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js"
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
-import { memoryImportDates, type VerifiedLines } from "./memory-import-dates.js";
+import {
+  memoryImportDates,
+  memoryImportEntries,
+  type VerifiedLines,
+} from "./memory-import-dates.js";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { referenceIds } from "./merge.js";
 import {
@@ -504,11 +508,15 @@ export class StorageIngestion extends StorageLifecycle {
     authoredExcerpt?: string | null,
     workspace?: string,
   ): Promise<RememberOutput & { unresolvedDate?: true }> {
+    const importEntries =
+      "memoryImport" in submission && submission.verified
+        ? memoryImportEntries(submission.memoryImport.excerpt, submission.verified)
+        : undefined;
     const input: RememberInput =
       "memoryImport" in submission
         ? {
             ...submission.memoryImport,
-            items: memoryImportDates(submission.memoryImport, submission.verified),
+            items: memoryImportDates(submission.memoryImport, importEntries),
           }
         : submission;
     if (
@@ -656,6 +664,7 @@ export class StorageIngestion extends StorageLifecycle {
             {
               items: input.items,
               submittedImportItems: "memoryImport" in submission ? submitted.items : undefined,
+              importEntries,
               attribution: sourceLabel,
               excerpt: document ? document.passage : sourceExcerpt,
             },

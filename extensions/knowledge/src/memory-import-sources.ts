@@ -105,11 +105,11 @@ case "$1" in memory/*) [ ! -L memory ] || exit 1 ;; esac
 [ -e "$1" ] || exit 3
 [ -f "$1" ] || exit 1
 sha256sum < "$1"
-[ "$2" = hash ] || LC_ALL=C awk '
+[ "$2" = hash ] || LC_ALL=C awk -v bytes="$(wc -c < "$1")" '
   FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
   { window = tail $0 "\\n"
     consumed += length($0) + 1
-    if (index(window, quote)) {
+    if (index(consumed > bytes ? substr(window, 1, length(window) - 1) : window, quote)) {
       lines = (length(window) == consumed ? "\\n" : "") window
       found = 1
       if (index(lines, "\\n" quote "\\n") || index(lines, "\\n" quote "\\r\\n")) {

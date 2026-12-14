@@ -5,24 +5,27 @@ import { validSourceDate } from "./temporal.js";
 
 export type VerifiedLines = { start: boolean; end: boolean };
 
-export function memoryImportDates(
-  learning: MemoryImportLearning,
-  verified: VerifiedLines | undefined,
-): RememberItem[] {
-  const lines = verified ? learning.excerpt.split(/\r?\n/u) : [];
-  if (!verified?.start) {
+export function memoryImportEntries(excerpt: string, verified: VerifiedLines) {
+  const lines = excerpt.split(/\r?\n/u);
+  if (!verified.start) {
     lines.shift();
   }
-  if (!verified?.end) {
+  if (!verified.end) {
     lines.pop();
   }
-  const entries = new Set(lines.map((line) => line.replace(/^- /u, "")));
+  return new Set(lines.map((line) => line.replace(/^- /u, "")));
+}
+
+export function memoryImportDates(
+  learning: MemoryImportLearning,
+  entries: ReadonlySet<string> | undefined,
+): RememberItem[] {
   return learning.items.map(
     ({ occurred_at, due_at: _due, valid_from: _start, expires_at: _end, ...item }) =>
       item.kind === "event" &&
       occurred_at &&
       (isOccurrencePeriod(occurred_at) || validSourceDate(occurred_at)) &&
-      entries.has(occurred_at + " — " + item.text)
+      entries?.has(occurred_at + " — " + item.text)
         ? { ...item, occurred_at }
         : item,
   );

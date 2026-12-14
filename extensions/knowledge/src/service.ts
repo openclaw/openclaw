@@ -21,6 +21,7 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import type { VerifiedLines } from "./memory-import-dates.js";
 import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
@@ -404,7 +405,7 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            let verified;
+            let verified: VerifiedLines | undefined;
             if (finishing && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
