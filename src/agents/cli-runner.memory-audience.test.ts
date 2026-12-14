@@ -86,7 +86,6 @@ describe("runPreparedCliAgent memory audience", () => {
         expect(ctx.memoryAudience).toBe(audience);
         expect(() => ctx.assertMemoryAudienceCurrent?.()).not.toThrow();
       }
-      // The guard revalidates the lineage at call time, as on embedded turns.
       write(AUDIENCE_ROOT_KEY, { ...root, lifecycleRevision: randomUUID(), updatedAt: 2 });
       for (const ctx of contexts) {
         expect(() => ctx.assertMemoryAudienceCurrent?.()).toThrow(

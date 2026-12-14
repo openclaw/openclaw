@@ -203,7 +203,6 @@ it.each([false, true])(
       follower.toggle().click();
       draw();
       reopened.render();
-      // An explicit toggle in any pane is shared by every pane of the session.
       await waitForSolid(() => {
         expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
         expect(reopened.toggle().getAttribute("aria-expanded")).toBe("true");
@@ -315,7 +314,6 @@ it.each([false, true])(
   },
 );
 
-// Short rows in a tall viewport keep every reply inside the virtualized window.
 async function renderTallTranscript(name: string, messages: unknown[]) {
   transcriptDomState.measuredRowHeight = 20;
   transcriptDomState.detachedRowHeight = 20;
@@ -412,6 +410,5 @@ it("keeps a later run's source cards when an earlier run's reply stays visible",
     },
   ]);
   expect(container.textContent).toContain("Child A finished.");
-  // The search result sits in the rollup above both replies; the citing reply keeps its card.
   await waitForSolid(() => expect(container.querySelector(".chat-source-card")).not.toBeNull());
 });

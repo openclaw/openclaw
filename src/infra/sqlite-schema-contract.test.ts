@@ -94,6 +94,21 @@ it("ignores unloaded unrelated vector tables but requires facts for declared vir
   }
 });
 
+it("accepts either reported type of the FTS5 table-name column", () => {
+  using database = new DatabaseSync(":memory:");
+  database.exec("CREATE VIRTUAL TABLE search USING fts5(body)");
+  const catalog = readSqliteSchemaCatalog(database);
+  const tables = catalog.tables.map((table) => ({
+    ...table,
+    columns: table.columns.map((column) =>
+      column.hidden === 1 && column.name === "search"
+        ? { ...column, type: column.type === "" ? "BLOB" : "" }
+        : column,
+    ),
+  }));
+  expect(collectSqliteSchemaIssues(database, { ...catalog, tables })).toEqual([]);
+});
+
 it("includes virtual column facts when a shared reader reaches a later declared fragment", () => {
   const ordinary = "CREATE TABLE records (id INTEGER PRIMARY KEY);";
   const virtual = "CREATE VIRTUAL TABLE record_search USING fts5(body);";
@@ -184,14 +199,12 @@ describe("assertSqliteSchemaContains", () => {
     ).replace("session_entry_snapshots_after_insert", "MixedCaseSnapshotInsert");
     const database = createDatabase(schema);
     try {
-      // Warm only the expected contract; every inspection must reread the actual catalog.
       expect(collectSqliteSchemaIssues(database, schema)).toEqual([]);
       database.exec("PRAGMA trusted_schema=OFF;");
       const reads = observeMainThreadReads();
       const inspect = () => {
         reads.clear();
         const issues = collectSqliteSchemaIssues(database, schema);
-        // Five metadata queries plus the PRAGMA that pins the read snapshot.
         expect(reads.count()).toBe(6);
         return issues.map(({ code, objectName }) => ({ code, objectName }));
       };
@@ -243,7 +256,6 @@ describe("assertSqliteSchemaContains", () => {
     `;
     const database = createDatabase(schema);
     try {
-      // The primary key has no sqlite_schema index row; its terms must still match.
       expect(collectSqliteSchemaIssues(database, schema)).toEqual([]);
       database.exec('DROP INDEX "expression index";');
       database.exec(

@@ -31,11 +31,9 @@ export type BrowserAnnotationAttachment = {
 
 export type ChatSelectionSource = {
   text: string;
-  /** Markdown for a math selection: literal prose around the original equations. */
   quoteText?: string;
   messageId?: string;
   entryId?: string;
-  /** UTF-16 offsets in the source bubble’s concatenated DOM text nodes. */
   start: number;
   end: number;
 };
@@ -43,6 +41,7 @@ export type ChatSelectionSource = {
 export type ChatSelectionAnnotation = ChatSelectionSource & {
   comment: string;
   sessionKey: string;
+  destinationSessionKey?: string;
 };
 
 export type ChatAttachment = {
@@ -53,14 +52,11 @@ export type ChatAttachment = {
   origin?: "paste" | "file";
   fileName?: string;
   sizeBytes?: number;
-  /** UI-local context that must remain coupled to its annotated screenshot. */
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
-  /** Context-only plugin reference; sends carry it as work context, never as a file. */
   workContext?: ChatWorkContext;
 };
 
-// Shared payload contract: draft and outbox storage must not import each other's runtime.
 export type DurableComposerDraftAttachment = Omit<
   ChatAttachment,
   "id" | "dataUrl" | "previewUrl"
@@ -95,7 +91,6 @@ export type DurableDraftModelSelection = {
 
 export type DurableComposerDraft = {
   revision: number;
-  /** Unchanged attachments keep their identity across caption edits. */
   attachmentVersion?: string;
   text: string;
   mentions?: readonly HumanMention[];
@@ -105,7 +100,6 @@ export type DurableComposerDraft = {
   permissionMode?: SessionPermissionMode;
   attachments: DurableComposerDraftAttachment[];
   questionDrafts?: DurableQuestionDraft[];
-  /** Context-only comments have no uploaded file payload. */
   selectionAnnotations?: ChatSelectionAnnotation[];
 };
 
@@ -121,9 +115,14 @@ export type ChatReplyTarget = {
   sourceMessageId?: string | null;
 };
 
-export type ChatGoalDraftMode = { sessionId?: string } & (
+export type ChatInputDraft = {
+  chatMessage: string;
+  chatMentions?: readonly HumanMention[];
+};
+
+export type ChatGoalDraftMode<Draft = ChatInputDraft> = { sessionId?: string } & (
   | { action: "start"; fromCommand?: true }
-  | { action: "edit"; goalId: string; previousDraft: string }
+  | { action: "edit"; goalId: string; previousDraft: Draft }
 );
 
 export type ChatGoalDraft = { sessionId?: string } & (
@@ -134,13 +133,7 @@ export type ChatGoalDraft = { sessionId?: string } & (
 type ChatGoalAction = "pause" | "resume" | "clear";
 export type ChatGoalActionHandler = (goalId: string, action: ChatGoalAction, note?: string) => void;
 
-export type ChatGoalRecovery = {
-  pending: boolean;
-  goalId?: string;
-  action?: ChatGoalAction | "edit" | "replace" | "complete" | "block";
-  retired?: "expired" | "invalid";
-  onCheck: () => Promise<boolean>;
-};
+export type ChatGoalPending = { goalId: string; action: ChatGoalMutationAction["action"] };
 
 export type ChatComposerMemoryFallback = {
   incognito?: boolean;
@@ -178,9 +171,7 @@ export type ChatQueueDisplayItem = ChatQueueItem & {
 
 export type ChatQueueItem = {
   id: string;
-  /** Captured local storage identity; never a server credential. */
   storageScope?: string;
-  /** UI question associated with this input; delivery and retry stay outbox-owned. */
   asyncQuestionItemId?: string;
   appContext?: ChatAppContextAttachment[];
   workContext?: ChatWorkContext;
@@ -188,39 +179,31 @@ export type ChatQueueItem = {
   text: string;
   mentions?: readonly HumanMention[];
   createdAt: number;
-  /** Stable arrival position; only an explicit reorder moves an existing input. */
   orderKey?: number;
-  /** Immutable bytes belong to this queued input; routing belongs to the outbox metadata. */
   attachmentPayload?: { key: string; recoveryScope: string; tabId: string };
   attachmentStorageError?: "capacity" | "unavailable" | "missing";
   attachments?: ChatAttachment[];
   refreshSessions?: boolean;
-  /** Transcript id of the replied-to message; Gateway hydrates reply context. */
   replyToId?: string;
   localCommandArgs?: string;
   localCommandName?: string;
-  /** Text came from an agent-authored widget prompt; commands are never interpreted. */
   widgetPrompt?: true;
   pendingRunId?: string;
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
-  /** One-send override retained with the durable row for reconnect and retry. */
+  supersededFailureRunId?: string;
   queueMode?: QueueMode;
-  /** Admission intent and its original issue time survive transport retries together. */
   intent?: ChatSendIntent;
-  /** For structured admissions, preserve the originally selected session incarnation. */
   sessionId?: string;
   expectedLeafEntryId?: string | null;
   sendState?:
-    // Process-local submission handoff; durable custody remains waiting-idle.
     | "submitting"
     | "waiting-model"
     | "waiting-idle"
     | "executing-command"
     | "sending"
     | "waiting-reconnect"
-    // Provider review requires a new operator decision even if delivery has prior attempts.
     | "held"
     | "failed";
   sendSubmittedAtMs?: number;
@@ -240,7 +223,6 @@ export type ChatCompaction = {
   tokensAfter?: number;
   durationMs?: number;
   timestamp: number;
-  /** An actual agent run, never the standalone manual operation ID. */
   runId?: string;
 };
 
@@ -250,7 +232,6 @@ export type ChatItem =
       kind: "message";
       key: string;
       message: unknown;
-      /** A distinct input remains a presentation boundary before execution starts. */
       startsTurn?: true;
     }
   | {
@@ -261,20 +242,19 @@ export type ChatItem =
       icon?: IconName;
       label?: string;
       modelChange?: { from: string; to: string };
+      /** The turn after the change got a bounded history; what it was sent. */
+      handoffDetail?: string;
+      /** Visible detail under the line, such as a fallback's reason. */
+      description?: string;
       sentenceCase?: true;
       startsTurn?: true;
       boundaryId?: string;
       tone?: "danger";
-      /** Informational source-owned event eligible for timeline folding. */
       systemEvent?: "info";
-      /** Collapse the body behind a disclosure; the label line stays visible. */
       collapsedBody?: true;
       showTimestamp?: true;
-      /** Structural only: separates a handed-off run from its resumption. Never rendered. */
       handoffBoundary?: true;
-      /** Invisible narration boundary, consumed before rendered rows are built. */
       activityBoundary?: true;
-      /** A background skill review's changes; rendered as a native row instead of `text`. */
       skillChanges?: SkillWorkshopChangeNotice;
       pluginNotice?: {
         pluginId: string;
@@ -284,10 +264,8 @@ export type ChatItem =
         data: Record<string, unknown>;
       };
       runError?: RunFailureNotice;
-      /** Total identical failures represented by the latest display notice. */
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
-      /** Retained cancelled input that may be dismissed. */
       retiredPendingInput?: { id: string; preview: string };
     }
   | {
@@ -316,14 +294,8 @@ export type ChatItem =
   | {
       kind: "reading-indicator";
       key: string;
-      /** When this status began on the browser clock; no later than `request.askedAt`. */
       startedAt: number;
-      /** The run handed off and is idle; its subagents are what is still working. */
       waitingOn?: "subagents";
-      /**
-       * Set while waiting on or resuming a handoff: when its request was asked,
-       * on the transcript's clock, and its handed-off runs, oldest first.
-       */
       request?: { askedAt: number; runIds: readonly string[] };
       runId?: string;
       boundaryId?: string;
@@ -338,12 +310,10 @@ export type SystemEventGroup = {
 };
 
 export type ChatStreamSegment = {
-  /** Input observed when live commentary first arrived; omitted for history replay. */
   afterUserSendId?: string;
   text: string;
   ts: number;
   runId?: string;
-  /** Hidden durable replacement; cumulative text still owns the prefix baseline. */
   persisted?: true;
   toolCallId?: string;
   itemId?: string;
@@ -359,11 +329,6 @@ export function streamSegmentUsesAccumulatedText(
   return !streamSegmentHasItemId(segment);
 }
 
-/** Advance the accumulated-text tracker only when the segment genuinely
-    extends it. A standalone (itemId-less) preamble whose text is not part of
-    the cumulative run text must not become the prefix baseline: the next
-    cumulative snapshot would fail the startsWith check and re-render every
-    earlier segment's text. */
 export function advanceAccumulatedStreamText(
   previousText: string | null,
   text: string,
@@ -394,11 +359,8 @@ export function accumulatedStreamText(
   return accumulated;
 }
 
-/** A group of consecutive messages from the same role (Slack-style layout) */
 export type MessageGroup = {
-  /** Presentation of a real compaction event; no synthetic message or model call. */
   compaction?: ChatCompaction;
-  /** Keep this activity separate after hidden narration or beside its own inline view. */
   startsActivityGroup?: true;
   kind: "group";
   key: string;
@@ -406,24 +368,18 @@ export type MessageGroup = {
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
   sender?: SenderIdentity;
-  /** Author credited on an approved suggestion; the sender is the approver. */
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   replyToSender?: SenderIdentity;
   replyToMessage?: { message: unknown; key: string };
-  /** Last visible message before this group, even when search hides that row. */
   replyPreviousMessageId?: string;
-  /** Reply context: more than one person speaks in the conversation. */
   replyShared?: true;
-  /** Assistant reply context: the user prompt that opened this turn. */
   replyTurnSource?: { message: unknown; key: string };
-  /** Assistant reply context: the prompt that started this run, resolving reply_to_current. */
   replyCurrentSource?: { message: unknown; key: string };
   messages: Array<{
     message: unknown;
     key: string;
     replyTarget?: NormalizedMessage["replyTarget"];
-    /** Rendered reply content, excluding assistant thinking tags. */
     hasVisibleContent: boolean;
   }>;
   visibleContent: "none" | "text" | "non-text";
@@ -454,7 +410,6 @@ export type MessageContentItem =
   | {
       type: "image";
       sources: MessageImageSource[];
-      /** Canonical image blocks consume a persisted inline-layout slot, even if empty. */
       inlineSlot?: true;
       expiresAtMs?: number;
     }
@@ -520,7 +475,6 @@ export type NormalizedMessage = {
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
   sender?: SenderIdentity;
-  /** Author credited on an approved suggestion; the sender is the approver. */
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   audioAsVoice?: boolean;
@@ -554,43 +508,27 @@ export type ToolCard = {
   args?: unknown;
   inputText?: string;
   outputText?: string;
-  /** Transient newest stdout after captured output fills; never transcript output. */
   liveOutput?: LiveToolOutput;
-  /** Result identity stays distinct from the assistant call after presentation grouping. */
   resultMessageId?: string;
-  /** agents_wait per-ID errors recorded before the output cap; they have no completion row. */
   subagentCollectionErrors?: number;
-  /** Name from a matching stop notice folded into this chat row. */
   recordedStopName?: string;
-  /** Gateway display projection omitted content; the durable result may still be complete. */
   outputTruncated?: boolean;
-  /** Bounded external preview; does not authorize full-message recovery. */
   catalogTruncated?: boolean;
   toolOutput?: ToolOutputMetadata;
-  /** Structured tool result details (e.g. the edit tool's precomputed diff). */
   details?: unknown;
-  /** Monotonic edit counts while a live tool call is still receiving input. */
   liveDiffStat?: { added: number; removed: number };
-  /** Producer-reported process exit code, when the result supplies one. */
   exitCode?: number;
-  /** Code-mode receipt confirms dispatch began, even when the execution failed. */
   bridgeDispatchStarted?: boolean;
   isError?: boolean;
-  /** Prepared presentation facts; never replace the raw execution fields above. */
   activity?: AgentActivityItem;
-  /** True when the card comes from the live tool stream of the current run. */
   live?: boolean;
-  /** True once a result landed, including historical results with empty output. */
   completed?: boolean;
   messageId?: string;
-  /** UI-local preview identity for results without a call or transcript id. */
   previewRevision?: string;
-  /** Tab actions can identify a route without a previewable page URL. */
   browserTab?: BrowserTabTarget;
   preview?:
     | (NonNullable<ReturnType<typeof extractCanvasFromText>> & {
         surface: "assistant_message";
-        /** UI-only handoff from the same live tool call, never a document capability. */
         inputViewId?: string;
       })
     | {

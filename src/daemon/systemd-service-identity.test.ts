@@ -280,7 +280,6 @@ it("refuses an explicit adopted account to a non-root inspector", async () => {
 it("checks effect-specific process facts after native inspection without requiring them after stop", async () => {
   let serving = true;
   native.query.mockImplementationOnce(async () => {
-    // An asynchronous pre-effect revalidation may lose the observed process.
     serving = false;
     return [[current.busId]];
   });

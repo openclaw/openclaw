@@ -6,8 +6,6 @@ import type { ExperienceReviewCandidate } from "./experience-review-scheduler.js
 import { runSkillExperienceReview } from "./experience-review.js";
 import { setWorkshopRuntime } from "./runtime.js";
 
-// The fork mechanics (admission, fencing, drain, source effects) belong to the host's
-// runForkedTurn and its own tests; these cover what the plugin does around one fork.
 const mocks = vi.hoisted(() => ({
   listWorkshopChanges: vi.fn(),
   postWorkshopChangeNotice: vi.fn(async () => {}),
@@ -111,6 +109,24 @@ it("carries the finished turn's restriction to the fork owner", async () => {
   });
 });
 
+it("delivers a proposal when a writable turn's queued review starts read-only", async () => {
+  outcome = {
+    runId: "",
+    ok: true,
+    readOnly: true,
+    source: { sessionId: "session-1", lifecycleRevision: "rev-2" },
+    text: "Check the reconciled balance before closing the account.",
+  };
+  await runSkillExperienceReview({ ...candidate, readOnly: false });
+  expect(forks[0]?.readOnly).toBe(false);
+  expect(forks[0]?.prompt).toContain("If this review runs read-only");
+  expect(mocks.postWorkshopProposalNotice).toHaveBeenCalledWith({
+    generation: { ...generation, lifecycleRevision: "rev-2" },
+    runId: forks[0]?.runId,
+    text: outcome.text,
+  });
+});
+
 it("announces changes committed before the review run failed, to the admitted generation", async () => {
   mocks.listWorkshopChanges.mockResolvedValue([committed]);
   outcome = {
@@ -184,7 +200,6 @@ it("stops the running review model when learning is turned off", async () => {
         runForkedTurn: async (params: ForkParams) => {
           forks.push(params);
           started.resolve();
-          // The model run ends only when its signal aborts.
           const error = await new Promise<unknown>((resolve) => {
             params.signal?.addEventListener("abort", () => resolve(params.signal?.reason), {
               once: true,

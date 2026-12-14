@@ -1,14 +1,3 @@
-/**
- * Attribute the inclusive session-resource-loader checkpoint on synthetic state.
- * Seed with team-shape-fixture.ts; no production state or credentials are needed.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-resource-loader-measure.mjs \
- *   --root .local/fixture --workspace .local/workspace --owner context --mode timing --output result.json
- * Owners: loader (actual embedded factories), settings, context (bounded SQL owner).
- * Run timing/allocation separately; alternate identical A/A controls, then saved
- * baseline/candidate owners via --baseline (and --source for A/A). Imports,
- * warmup and GC are untimed. Both arms share the same fixture and dependencies.
- * context measures worker SQL on this thread, not Gateway latency or worker IPC.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

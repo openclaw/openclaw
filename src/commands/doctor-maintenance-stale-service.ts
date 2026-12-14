@@ -48,12 +48,11 @@ export function doctorGatewayMaintenanceError(params: {
     : new UpdateDoctorError(message, failureFacts, { cause: params.cause });
 }
 
-/** Identify predecessor code without requiring startup before offline migrations. */
 export async function inspectStaleDoctorGateway(params: {
   root: string;
   env: NodeJS.ProcessEnv;
   before: PreManagedServiceStop;
-  assertCurrent?: () => void;
+  assertCurrent?: () => void | Promise<void>;
 }): Promise<DoctorStaleGateway | undefined> {
   const { before, root, env } = params;
   const legacy = await readLegacyGatewayLockIdentity(
@@ -76,13 +75,11 @@ export async function inspectStaleDoctorGateway(params: {
     readBuiltGatewayBuildId(root),
     service.readCommand(serviceEnv).catch(() => null),
   ]);
-  params.assertCurrent?.();
+  await params.assertCurrent?.();
   if ((!version || !buildId) && !legacy) {
     return undefined;
   }
   const port = await resolveUpdatedGatewayRestartPort({ serviceEnv, serviceCommand });
-  // A live legacy lock is already positive stale evidence. RPC can be unavailable
-  // until Doctor imports retained sessions, so do not require it at admission.
   const health = legacy
     ? undefined
     : await inspectGatewayRestart({
@@ -92,7 +89,7 @@ export async function inspectStaleDoctorGateway(params: {
         expectedVersion: version,
         expectedBuildId: buildId,
       });
-  params.assertCurrent?.();
+  await params.assertCurrent?.();
   const stale =
     legacy ||
     health?.buildIdMismatch?.actual != null ||
@@ -148,8 +145,6 @@ export async function assertStaleDoctorGatewayStopped(params: {
     legacy.pid === params.stale.pid &&
     isPidDefinitelyDead(legacy.pid)
   ) {
-    // The native stop can leave April's temp file behind. Never unlink it or
-    // skip its heartbeat: give the normal reader one chance to confirm expiry.
     const heartbeat = readLockHeartbeat(legacy.path);
     const delay =
       heartbeat === undefined
@@ -185,7 +180,6 @@ export async function assertStaleDoctorGatewayStopped(params: {
   if (runtime.status !== "stopped" || (runtime.pid ?? 0) > 0 || port !== "free" || legacy) {
     const observed = `service=${runtime.status}, PID=${runtime.pid ?? "none"}, port ${params.stale.port}=${port}, legacy lock owner=${legacy?.pid ?? "none"}`;
     const stale = `Stale Gateway PID ${params.stale.pid ?? "unknown"}`;
-    // Only a running service, a busy port or a live lock shows the old Gateway still runs.
     const stillRunning = runtime.status === "running" || port === "busy" || Boolean(legacy);
     const skipped =
       !params.stopped.stopped &&

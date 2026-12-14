@@ -1,4 +1,3 @@
-// Whatsapp tests cover socket timing plugin behavior.
 import type { AnyMessageContent, WAMessage } from "baileys";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -64,7 +63,6 @@ describe("withWhatsAppSocketOperationTimeout", () => {
 
   it("bounds a stalled readMessages socket operation with a typed timeout", async () => {
     vi.useFakeTimers();
-    // A WhatsApp read-receipt call that never resolves (socket stall).
     const stalled = new Promise<void>(() => {});
     const bounded = withWhatsAppSocketOperationTimeout(
       "readMessages",
@@ -81,7 +79,6 @@ describe("withWhatsAppSocketOperationTimeout", () => {
       deliveryState: "unknown",
     });
     expect(isWhatsAppSocketOperationTimeoutError(failure)).toBe(true);
-    // The bounding timer is cleared once the operation settles.
     expect(vi.getTimerCount()).toBe(0);
   });
 

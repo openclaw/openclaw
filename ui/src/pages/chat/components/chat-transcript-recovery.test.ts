@@ -56,7 +56,6 @@ class RecoveryTranscriptElement extends TranscriptTestHost {
   override renderTranscript = () => renderChatThread(this.props, this.transcript, { search: true });
 
   override disconnectedCallback() {
-    // Match the pane-specific production reset before disposing the transcript.
     if (this.resetPresentationOnDisconnect) {
       resetChatViewState(this.props.paneId);
     }
@@ -195,7 +194,6 @@ describe("chat transcript full-message recovery", () => {
         displayFacts,
         loadFullAssistantMessage: () => pending.promise,
       });
-      // Exercise the cold transcript's task yield without depending on machine load.
       let renderTime = performance.now();
       const renderClock = vi.spyOn(performance, "now").mockImplementation(() => (renderTime += 20));
       document.body.append(pane);
@@ -319,7 +317,6 @@ describe("chat transcript full-message recovery", () => {
       await render(pane, { messages: [] });
       await render(pane, { messages: [previewMessage] });
     } else {
-      // Reconnect retains presentation; remount also exercises the pane reset.
       pane.resetPresentationOnDisconnect = retirement === "remount";
       pane.remove();
       if (retirement === "reconnect") {

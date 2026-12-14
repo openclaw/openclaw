@@ -133,7 +133,6 @@ it("releases replies and preserves idle collection across buffered admissions", 
     admit(await receive("admission-request"));
     await receive("lease");
     expect(await receive("reclaimed")).toMatchObject({ operationId: 1, settled: true });
-    // Delivery of the result follows the worker's draining of its buffered admission reply.
     expect(gc.pending).toBeTypeOf("function");
 
     request();

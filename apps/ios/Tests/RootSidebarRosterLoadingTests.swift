@@ -17,6 +17,8 @@ struct RootSidebarRosterLoadingTests {
             let archived: Bool?
             let search: String?
             let includeDerivedTitles: Bool?
+            let ifRowsRevision: String?
+            let rowMode: String?
         }
 
         let id: String
@@ -163,8 +165,11 @@ struct RootSidebarRosterLoadingTests {
         """#
     }
 
-    @Test func `roster owner decodes all wire pages without changing request scope`() async throws {
-        try await self.withGateway(reply: { Self.page(offset: $0, total: 401) }) { appModel, requests in
+    @Test(arguments: [false, true])
+    func `roster owner decodes all wire pages without changing request scope`(packed: Bool) async throws {
+        try await self.withGateway(reply: { offset in
+            Self.page(offset: offset, total: 401, packed: packed, includePageCategory: true)
+        }) { appModel, requests in
             let roster = try await appModel.loadChatSessionRoster(limit: 200, archived: true)
 
             #expect(roster.sessions.count == 401)
@@ -173,12 +178,45 @@ struct RootSidebarRosterLoadingTests {
             #expect(roster.totalCount == 401)
             #expect(roster.isComplete)
             #expect(!roster.isCached)
+            #expect(roster.sessions.allSatisfy { $0.agentId == "alpha" && $0.archived == true })
+            #expect(roster.sessions[0].category == "Page 0")
+            #expect(roster.sessions[200].category == "Page 200")
+            #expect(roster.sessions[400].category == "Page 400")
             let captured = await requests.values
             #expect(captured.map(\.params.offset) == [0, 200, 400])
             #expect(captured.allSatisfy {
                 $0.method == "sessions.list" && $0.params.limit == 200 &&
-                    $0.params.agentId == "alpha" && $0.params.archived == true
+                    $0.params.agentId == "alpha" && $0.params.archived == true &&
+                    $0.params.includeDerivedTitles == true && $0.params.ifRowsRevision == "" &&
+                    $0.params.rowMode == nil
             })
+        }
+    }
+
+    @Test(arguments: [
+        "invalid sessions.list params: at root: unexpected property 'ifRowsRevision'",
+        "missing scope: operator.read",
+    ])
+    func `roster retries only an unsupported shared facts parameter`(message: String) async throws {
+        try await self.withGateway(
+            reply: { Self.page(offset: $0, total: 2) }, listError: message)
+        { appModel, requests in
+            if message.contains("unexpected property") {
+                let roster = try await appModel.loadChatSessionRoster(limit: 200, archived: true)
+                #expect(roster.sessions.count == 2 && roster.isComplete)
+                let values = await requests.values
+                #expect(values.map(\.params.ifRowsRevision) == ["", nil])
+                #expect(values.allSatisfy {
+                    $0.params.offset == 0 && $0.params.limit == 200 && $0.params.archived == true &&
+                        $0.params.agentId == "alpha" && $0.params.includeDerivedTitles == true &&
+                        $0.params.rowMode == nil
+                })
+            } else {
+                await #expect(throws: GatewayResponseError.self) {
+                    try await appModel.loadChatSessionRoster(limit: 200, archived: true)
+                }
+                #expect(await requests.values.count == 1)
+            }
         }
     }
 
@@ -243,15 +281,21 @@ struct RootSidebarRosterLoadingTests {
         }
     }
 
-    private nonisolated static func page(offset: Int, total: Int, archived: Bool = true, start: Int = 0) -> String {
+    private nonisolated static func page(
+        offset: Int, total: Int, archived: Bool = true, start: Int = 0, packed: Bool = false,
+        includePageCategory: Bool = false) -> String
+    {
         let end = min(offset + 200, total)
+        let category = includePageCategory ? #","category":"Page \#(offset)""# : ""
+        let facts = #""agentId":"alpha","archived":\#(archived)\#(category)"#
         let rows = ((start + offset)..<(start + end)).map {
             #"""
-            {"key":"agent:alpha:session-\#($0)","agentId":"alpha","kind":"direct",
-            "sessionId":"id-\#($0)","label":"Session \#($0)","archived":\#(archived)}
+            {"key":"agent:alpha:session-\#($0)","kind":"direct",
+            "sessionId":"id-\#($0)","label":"Session \#($0)",\#(packed ? "\"sharedFacts\":[0]" : facts)}
             """#
         }.joined(separator: ",")
-        return #"{"sessions":[\#(rows)],"totalCount":\#(total),"nextOffset":\#(end),"hasMore":\#(end < total)}"#
+        let shared = packed ? #","sharedFacts":[{\#(facts)}]"# : ""
+        return #"{"sessions":[\#(rows)],"totalCount":\#(total),"nextOffset":\#(end),"hasMore":\#(end < total)\#(shared)}"#
     }
 
     private func withGateway(
@@ -259,6 +303,7 @@ struct RootSidebarRosterLoadingTests {
         cronReplies: [String] = [],
         searchReply: (@Sendable (String) async -> String)? = nil,
         subscribeEvent: String? = nil,
+        listError: String? = nil,
         run: @MainActor (NodeAppModel, Requests) async throws -> Void) async throws
     {
         let requests = Requests(cronReplies: cronReplies)
@@ -284,6 +329,12 @@ struct RootSidebarRosterLoadingTests {
                     return
                 }
                 let request = try await requests.record(message)
+                if let listError, request.params.ifRowsRevision != nil {
+                    socket.emitReceiveSuccess(.data(Data(
+                        #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"INVALID_REQUEST","message":"\#(listError)"}}"#
+                            .utf8)))
+                    return
+                }
                 let payload = if let search = request.params.search, let searchReply {
                     await searchReply(search)
                 } else {

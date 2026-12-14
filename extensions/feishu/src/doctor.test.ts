@@ -99,7 +99,6 @@ function insertRawSessionEntry(sessionKey: string, entry: SessionEntry, agentId 
         "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, ?)",
       )
       .run(sessionKey, entry.sessionId, JSON.stringify(entry), entry.updatedAt ?? 0);
-    // This preserved session is healthy; settle the validity projection like the canonical writer.
     database
       .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
       .run(sessionKey);

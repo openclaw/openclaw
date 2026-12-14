@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Enforces a hard-zero policy for Knip's unused exports.
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { checkUnusedFiles } from "./check-deadcode-unused-files.mts";
@@ -36,7 +35,6 @@ const KNIP_COMMON_ARGS = [
   "--no-config-hints",
 ];
 
-/** Parses compact Knip export sections into one path-and-symbol entry per finding. */
 export function parseKnipCompactUnusedExportsResult(output: string) {
   const entries: string[] = [];
   let inExportSection = false;
@@ -100,7 +98,6 @@ function checkUnusedExports(output: string) {
   };
 }
 
-/** Classifies Knip export output, rejecting findings after resolution failures. */
 export function checkExportScan(scanName: string, output: string) {
   const resolutionErrors = output
     .split(/\r?\n/u)
@@ -144,9 +141,6 @@ function reportUnusedExportScan(scan: (typeof KNIP_SCANS)[number], result: KnipR
   }
 
   const parsed = parseKnipCompactUnusedExportsResult(result.output);
-  // Knip's compact reporter omits empty sections, so a clean scan (exit 0)
-  // legitimately prints no export sections; sectionless output is only a
-  // failure signal when Knip also exited nonzero (crash/config error).
   if (!parsed.sawExportSection && result.status !== 0) {
     console.error(`deadcode ${scan.name} produced no export sections.`);
     if (result.output) {
@@ -166,8 +160,6 @@ function reportUnusedExportScan(scan: (typeof KNIP_SCANS)[number], result: KnipR
   return true;
 }
 
-// Namespace-only inclusion extends Knip's production defaults; listing the export
-// categories here instead would silently remove dependency analysis.
 const KNIP_REPORT_SCANS = [
   {
     name: "production report",
@@ -197,8 +189,6 @@ const KNIP_REPORT_SCANS = [
   },
 ];
 
-// Keep Knip's native diagnostics and dependency severity. The existing parsers
-// add the repository's hard-zero file/export policy, including warning rules.
 function reportKnipScan(scan: (typeof KNIP_REPORT_SCANS)[number], result: KnipRunResult) {
   const exports = checkExportScan(scan.name, stripVTControlCharacters(result.output));
   const files = checkUnusedFiles(stripVTControlCharacters(result.stdout));

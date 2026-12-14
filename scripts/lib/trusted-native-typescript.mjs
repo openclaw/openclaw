@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** Validate the tooling installation before executing its parser or native compiler. */
 export async function createTrustedNativeTypeScriptParser(toolingRoot) {
   const tooling = realpathSync(toolingRoot);
   const modules = join(tooling, "node_modules");
@@ -124,7 +123,6 @@ export async function createTrustedNativeTypeScriptParser(toolingRoot) {
   }
   accessSync(tsserverPath, constants.X_OK);
 
-  // All package and executable admission checks precede the first dependency import.
   const { createNativeTypeScriptParser } = await import(pathToFileURL(helperPath));
   const ast = await import(pathToFileURL(join(packageRoot, "dist/ast/index.js")));
   return { parser: createNativeTypeScriptParser({ cwd: tooling, tsserverPath }), ast };

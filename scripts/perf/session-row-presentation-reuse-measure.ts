@@ -1,17 +1,3 @@
-/**
- * Owner-only cache-miss benchmark: prepare temporal facts, then present the row.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-presentation-reuse-measure.ts \
- *   --iterations 3000 [--allocation] [--source-file .local/base/session-utils-row.ts]
- * Save the baseline owner with git show before editing. Alternate base/candidate
- * processes; allocation sampling runs separately from untraced CPU measurements.
- * Defaults cycle 100-row pages through 10,000 immutable completed child sessions.
- * Imports, materialization, warmup, work-count proof and wire hashing are untimed.
- * The digest covers every fixture at one fixed clock, preserving JSON field order.
- * Both arms prepare the same live facts; the baseline owner ignores the handoff.
- * This measures presentation misses, not cache hit frequency, viewers, SQLite,
- * socket transport, real model work or whole-Gateway throughput/latency.
- * Reject timing pairs with 1-minute host load above 40 at either boundary.
- */
 import assert from "node:assert/strict";
 import { createHash, hash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -129,7 +115,7 @@ function present(index: number, context = rowContext) {
     projectedSubagentActivity: context.projectedSubagentActivity,
     preparedRunState,
     childActivity,
-    backgroundProcessActivity: { count: 0, waiting: false },
+    yieldWait: { background: { count: 0, waiting: false }, subagent: undefined },
   });
 }
 let runReads = 0;

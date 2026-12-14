@@ -22,7 +22,7 @@ export function SkillMenuOptions(props: { menu: SkillMenuState; host: SkillMenuH
           hover={() => props.menu.hover(index())}
           icon={
             <ComposerContent>
-              <Icon name="pencilSparkles" />
+              <Icon name="sparkles" />
             </ComposerContent>
           }
           name={renderSlashMatchedName(

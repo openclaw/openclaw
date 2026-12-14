@@ -69,13 +69,11 @@ function spawnGogServe(
   log.info(`starting gog ${buildGogWatchServeLogArgs(cfg, transport).join(" ")}`);
   let addressInUse = false;
   let spawnFailed = false;
-  // Carry a bounded tail so bind markers split across stderr chunks survive until close.
   let stderrTail = "";
   const invocation = resolveGogServeInvocation(args, executable);
 
   const child = spawn(invocation.command, invocation.args, {
     stdio: ["ignore", "pipe", "pipe"],
-    // Own process group on Unix so killProcessTree can reach descendants on shutdown.
     detached: process.platform !== "win32",
     windowsHide: invocation.windowsHide,
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,
@@ -105,7 +103,6 @@ function spawnGogServe(
   });
   child.stderr?.on("data", (data: Buffer) => {
     const chunk = data.toString();
-    // Classify before truncation so a marker completed across the retention boundary survives.
     const combined = stderrTail + chunk;
     if (!addressInUse && /address already in use|EADDRINUSE/i.test(combined)) {
       addressInUse = true;
@@ -119,7 +116,6 @@ function spawnGogServe(
   });
 
   child.on("error", (err) => {
-    // Failed spawn emits close without a pid; later errors on a running child remain retryable.
     if (child.pid === undefined) {
       spawnFailed = true;
     }
@@ -128,14 +124,11 @@ function spawnGogServe(
 
   const releaseOutput = releaseChildProcessOutputAfterExit(child);
   child.once("exit", () => {
-    // The detached POSIX group remains ours after its leader dies. Windows
-    // taskkill requires a live root PID; only bound inherited-pipe drain there.
     if (!shuttingDown && watcherProcess === child && process.platform !== "win32" && child.pid) {
       killProcessTree(child.pid, { force: true, detached: true });
     }
   });
 
-  // `close` follows bounded stdio drain, so late stderr still classifies bind failures.
   child.once("close", (code, signal) => {
     releaseOutput();
     if (shuttingDown || watcherProcess !== child) {
@@ -166,7 +159,6 @@ function spawnGogServe(
       if (shuttingDown || currentConfig !== cfg) {
         return;
       }
-      // Keep the negotiated transport across retries; serve failures never authorize downgrade.
       watcherProcess = spawnGogServe(cfg, executable, transport, nextBindRetries);
     }, delayMs);
   });
@@ -174,13 +166,7 @@ function spawnGogServe(
   return child;
 }
 
-/**
- * Signal the gog process tree to exit gracefully (SIGTERM, SIGKILL after 3 s)
- * and resolve on exit/close/error or a final 8 s safety timeout.
- */
 function settleProcess(proc: ChildProcess): Promise<void> {
-  // A Windows root PID can be reused after exit, even while inherited pipes
-  // delay close. The spawn owner's bounded drain releases those pipes safely.
   if (process.platform === "win32" && (proc.exitCode != null || proc.signalCode != null)) {
     return Promise.resolve();
   }
@@ -222,17 +208,12 @@ function settleProcess(proc: ChildProcess): Promise<void> {
     proc.on("close", settleAfterEscalation);
     proc.on("error", settleAfterEscalation);
 
-    // killProcessTree sends SIGTERM to the process group (Unix) or uses taskkill /T
-    // (Windows) and escalates to SIGKILL after graceMs, reaching any descendants
-    // spawned by gog that plain proc.kill() would miss.
     if (typeof proc.pid === "number") {
       const graceMs = 3_000;
       killProcessTree(proc.pid, {
         graceMs,
         detached: process.platform !== "win32",
       });
-      // killProcessTree owns escalation but intentionally unrefs its timer.
-      // Keep shutdown referenced until that escalation has had a chance to run.
       graceTimer = setTimeout(() => {
         graceElapsed = true;
         if (processSettled) {
@@ -240,12 +221,9 @@ function settleProcess(proc: ChildProcess): Promise<void> {
         }
       }, graceMs + 25);
     } else {
-      // pid absent means spawn never started; direct kill clears any lingering state.
       try {
         proc.kill("SIGTERM");
-      } catch {
-        /* process may not exist */
-      }
+      } catch {}
       graceElapsed = true;
     }
   });
@@ -314,7 +292,6 @@ export async function startGmailWatcher(
   return startGmailWatcherService(resolved.value, options);
 }
 
-/** Start the shared watcher lifecycle after the caller resolves config and prerequisites. */
 export async function startGmailWatcherService(
   runtimeConfig: GmailHookRuntimeConfig,
   options: GmailWatcherStartOptions,
@@ -324,10 +301,6 @@ export async function startGmailWatcherService(
   }
   currentConfig = runtimeConfig;
 
-  // Stop any existing watcher before doing async setup so a re-entry
-  // does not orphan the old serve process or leave a dangling timer.
-  // This must run before Tailscale/watch-start to prevent the old
-  // process from exiting and queuing a respawn during async work.
   if (watcherProcess || renewalScope || respawnTimeout) {
     await stopWatcherResources();
     shuttingDown = false;

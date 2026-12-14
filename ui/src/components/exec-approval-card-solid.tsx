@@ -1,7 +1,7 @@
 import "../styles/exec-approval-card.css";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import {
   approvalReviewPath,
@@ -73,11 +73,11 @@ export type ExecApprovalCardProps = {
   canGrant: boolean;
   error: string | null;
   variant: "inline" | "modal";
-  /** The mobile composer opts in using native mobile presentation facts, not pane width. */
   presentation?: "mobile";
   queueCount?: number;
   pendingCount?: number;
-  onOpenPending?: () => void;
+  onOpenPending?: (opener: HTMLButtonElement) => void;
+  onReviewHeading?: (element: HTMLDivElement) => void;
   renderPendingQueue?: (agentLabel: (id: string) => string) => SolidJSX.Element;
   onDecision: (approvalId: string, decision: ExecApprovalDecision) => void | Promise<void>;
   onDecisionReady?: (decide: ExecApprovalCardProps["onDecision"], deciding: () => boolean) => void;
@@ -255,6 +255,11 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
             )}
           </Show>
           <ApprovalTurnLabel actor={approval().request.turnActor} sidebar />
+          <Show when={approval().kind === "plugin"}>
+            <a href={approvalReviewPath(approval(), application?.basePath)}>
+              {t("execApproval.details")}
+            </a>
+          </Show>
           <div
             class="sidebar-approval-row__actions"
             role="group"
@@ -341,7 +346,6 @@ function ExecApprovalCardContent(
   );
   const decisions = createMemo(() => {
     const eligible = resolveApprovalDecisions(active());
-    // Right-aligned footers keep the primary decision at the trailing edge.
     const order =
       props.variant === "modal" || active().kind === "exec" ? MODAL_DECISION_ORDER : undefined;
     return order ? order.filter((item) => eligible.includes(item)) : eligible;
@@ -383,7 +387,6 @@ function ExecApprovalCardContent(
         ? "execApproval.agentStartWatcher"
         : "execApproval.agentChangeWatcher"
       : "execApproval.agentRunCommand";
-  // Split the translation template before inserting names so parameter text stays literal.
   const title = () =>
     (commandAgent()
       ? t(commandTitleKey(), {
@@ -394,11 +397,23 @@ function ExecApprovalCardContent(
   const shortcuts = () =>
     props.variant === "modal" && (active().kind !== "exec" || props.onDecisionReady !== undefined);
   const sourceSession = () => props.variant === "inline" && active().sourceSessionKey;
+  const reviewTitleId = createUniqueId();
   const content = () => (
     <>
       <div class="exec-approval-header">
-        <div class="exec-approval-heading">
-          <div class="exec-approval-title" title={title()}>
+        <div
+          class="exec-approval-heading"
+          role={props.onReviewHeading ? "heading" : undefined}
+          aria-level={props.onReviewHeading ? 2 : undefined}
+          aria-labelledby={props.onReviewHeading ? reviewTitleId : undefined}
+          tabindex={props.onReviewHeading ? -1 : undefined}
+          ref={(element) => props.onReviewHeading?.(element)}
+        >
+          <div
+            class="exec-approval-title"
+            id={props.onReviewHeading ? reviewTitleId : undefined}
+            title={title()}
+          >
             <Show when={active().kind === "exec"} fallback={approvalTitle(active())}>
               <Show
                 when={commandAgent()}
@@ -498,7 +513,16 @@ function ExecApprovalCardContent(
       <Show
         when={active().kind === "exec" && active().id}
         keyed
-        fallback={renderPluginBody(active(), props.variant)}
+        fallback={
+          <>
+            {renderPluginBody(active(), props.variant)}
+            <Show when={active().kind === "plugin"}>
+              <a href={approvalReviewPath(active(), application?.basePath)}>
+                {t("execApproval.details")}
+              </a>
+            </Show>
+          </>
+        }
       >
         {(_requestId) => (
           <Show
@@ -655,7 +679,7 @@ function ExecApprovalCardContent(
             <button
               class="exec-approval-more"
               type="button"
-              onClick={() => props.onOpenPending?.()}
+              onClick={(event) => props.onOpenPending?.(event.currentTarget)}
             >
               {t("execApproval.morePending", { count: String(props.pendingCount) })}
             </button>

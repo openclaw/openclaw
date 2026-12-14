@@ -27,7 +27,6 @@ export function emptyInstalledPluginComponents(): PluginInstalledComponents {
   };
 }
 
-/** Projects only components that the installed OpenClaw runtime can actually use. */
 export function projectInstalledPluginComponents(params: {
   manifest?: PluginManifestRecord;
   declared: PluginDeclaredSurface;

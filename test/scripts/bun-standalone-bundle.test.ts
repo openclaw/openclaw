@@ -7,7 +7,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const configuredBun = process.env.OPENCLAW_BUN_PATH?.trim();
 const bunCommand = configuredBun || "bun";
-// Explicit compilers are exercised by the fixtures; probing cannot change admission.
 const hasBun =
   Boolean(configuredBun) || spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
 
@@ -27,6 +26,41 @@ function runBundleFixture(
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout.trim()).toBe(expectedOutput);
 }
+
+it.skipIf(!hasBun)("bundles staged packages when the output is inside the checkout", () => {
+  runBundleFixture(
+    "standalone-bundle-checkout-",
+    (root) => {
+      fs.writeFileSync(
+        path.join(root, "tsconfig.json"),
+        '{"compilerOptions":{"paths":{"example/*":["./src/*.ts"]}}}',
+      );
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, "src/value.ts"), 'export const value = "checkout source";');
+      return `import fs from "node:fs";
+import path from "node:path";
+import { bundleStandaloneModules } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-bundle.mjs", import.meta.url).href)};
+import { createStandaloneStagingRoot } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-snapshot.mjs", import.meta.url).href)};
+const write = (filename, contents) => {
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  fs.writeFileSync(filename, contents);
+  return filename;
+};
+const stage = createStandaloneStagingRoot(${JSON.stringify(path.join(root, "standalone-aot"))});
+const modules = path.join(stage, "runtime/node_modules/example");
+write(path.join(modules, "package.json"), '{"name":"example","type":"module","exports":{"./value":"./value.js"}}');
+write(path.join(modules, "value.js"), 'export const value = "staged package";');
+const entry = write(path.join(stage, "runtime/dist/entry.js"), 'export { value } from "example/value";');
+const built = await bundleStandaloneModules(
+  { root: stage, entrypoints: [entry], outdir: path.join(stage, "modules"), target: "bun", metafile: true },
+  Bun.build,
+);
+console.log((await import(built.outputs[0].path)).value);
+`;
+    },
+    "staged package",
+  );
+});
 
 it.skipIf(!hasBun)(
   "excludes orphan dynamic chunks while rejecting reachable unrendered module URLs",
@@ -89,7 +123,6 @@ console.log("orphan removed; reachable and declared markers rejected");
   },
 );
 
-// Node-only CI does not provision Bun; an explicit compiler override must work.
 it.skipIf(!hasBun)(
   "removes dead exports inside live chunks without removing namespace or declared exports",
   () => {

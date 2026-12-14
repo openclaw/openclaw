@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-/** Synthetic Whisper writes the same transcript-file contract as the real CLI. */
 export async function createWhisperExecutable(dir: string, transcript = "mocked-local-whisper") {
   const executablePath = path.join(dir, "whisper");
   const quotedTranscript = "'" + transcript.replaceAll("'", "'\\''") + "'";

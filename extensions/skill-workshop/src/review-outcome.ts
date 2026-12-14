@@ -13,7 +13,6 @@ import {
 import { workshopReviewIdOf } from "./review-undo.js";
 import { getWorkshopRuntime, workshopLog } from "./runtime.js";
 
-/** The reviewed session generation a notice belongs to. */
 export type WorkshopSessionGeneration = Parameters<
   PluginRuntime["system"]["postSessionNotice"]
 >[0]["generation"];
@@ -50,7 +49,6 @@ export async function postWorkshopProposalNotice(params: {
   }
 }
 
-/** The notice keeps a creation or latest edit; undo keeps the version before the first edit. */
 function formatWorkshopChangeNotice(
   agentId: string,
   runId: string,
@@ -80,7 +78,6 @@ function formatWorkshopChangeNotice(
     ({ name, action, summary }) => `${action} \`${name}\`${summary ? ` (${summary})` : ""}`,
   );
   const text = `💾 Learned: ${parts.join("; ")}. Say "undo" to revert this skill change.`;
-  // No prior version means the review created the skill, so undo archives it.
   const reverts = [...bySkill.values()].map(({ first: { skillName, versionId } }) =>
     versionId
       ? `skill_workshop action=restore name=${skillName} version=${versionId}`
@@ -108,15 +105,8 @@ function formatWorkshopChangeNotice(
   };
 }
 
-/**
- * Opted-in, supported channels except Slack also get a durable send; every session gets the
- * Learned row. The next foreground turn also gets a system event naming the exact revert call,
- * because an assistant line the model did not write is weak evidence that "undo" means it.
- * A conversation reset or replaced since the review started gets none of it.
- */
 export async function postWorkshopChangeNotice(params: {
   config: OpenClawConfig;
-  /** The reviewed session generation; the notice belongs to it, not to a later reset. */
   generation: WorkshopSessionGeneration;
   runId: string;
   changes: readonly WorkshopChange[];
@@ -134,7 +124,6 @@ export async function postWorkshopChangeNotice(params: {
     notice: { type: SKILL_WORKSHOP_CHANGE_NOTICE_TYPE, text, data, presentation },
     idempotencyKey: `skill-workshop-notice:${params.runId}`,
     systemEvent: undoContext,
-    // Slack never gets a channel message (owner decision).
     ...(resolveSkillWorkshopConfig(params.config).autonomous.channelNotices
       ? { deliver: { skipChannels: ["slack"] } }
       : {}),
@@ -144,7 +133,6 @@ export async function postWorkshopChangeNotice(params: {
       `skill workshop notice skipped: session ${params.generation.sessionKey} was reset`,
     );
   } else if (result.status === "failed") {
-    // The system event still carries the change to the next turn.
     workshopLog().warn(`skill workshop notice ${result.stage} failed: ${result.error}`);
   }
 }

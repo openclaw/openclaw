@@ -1,4 +1,3 @@
-/** The node-local command surface owns both advertised commands and their capabilities. */
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { NODE_CLAUDE_SKILLS_CAPABILITY } from "../infra/node-claude-skill-protocol.js";
@@ -76,8 +75,6 @@ export function buildNodeHostManifest(params: {
   ]
     .filter((command) => !commandAllowlist || commandAllowlist.has(command))
     .toSorted();
-  // Plugin capabilities are already filtered at their registry owner, where the
-  // command-to-capability relation is authoritative.
   const caps = [
     ...new Set([
       ...builtins

@@ -18,7 +18,6 @@ export function readPackageForwardingLauncher(root: string) {
     .catch(ignoreMissingPath);
 }
 
-/** The selected package serves the version; the original global package still records its owner. */
 export async function resolveServingNpmFrontend(
   root: string,
   timeoutMs: number,

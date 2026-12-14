@@ -138,9 +138,8 @@ struct ChatActivitySheetView: View {
     }
 
     private func pullRequestPage(_ id: String) -> some View {
-        ChatActivityPullRequestPage(viewModel: self.viewModel, pullRequestID: id)
+        ChatActivityPullRequestPage(viewModel: self.viewModel, pullRequestID: id) { self.dismiss() }
             .navigationBarTitleDisplayMode(.inline)
-            .modifier(ChatPRSheetActions(viewModel: self.viewModel, id: id, dismiss: self.dismiss))
     }
 }
 
@@ -156,7 +155,6 @@ enum ChatActivitySheetMetrics {
 private struct ChatActivityGoalPage: View {
     let viewModel: OpenClawChatViewModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @State private var controls = (update: false, clear: false)
     @State private var confirmsDelete = false
     @State private var editingGoal: OpenClawChatSessionGoal?
@@ -220,16 +218,9 @@ private struct ChatActivityGoalPage: View {
                                 .accessibilityIdentifier("chat-activity-goal-objective")
                         }
                     }
-                    .font(OpenClawChatTypography.settingsBody)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 15)
+                    .chatReadingText()
                 }
-                .background(
-                    Color(uiColor: self.colorScheme == .dark
-                        ? .tertiarySystemGroupedBackground : .secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 26))
-                .clipShape(.rect(cornerRadius: 26))
+                .chatSectionSurface()
                 if let budget {
                     self.progress(budget, for: goal)
                         .fixedSize(horizontal: false, vertical: true)
@@ -308,19 +299,19 @@ private struct ChatActivityGoalPage: View {
                         self.dismiss()
                     }
                 } label: {
-                    Image(systemName: "xmark").font(.body.weight(.semibold))
+                    OpenClawFloatingActionSymbol(systemName: "xmark")
                 }
-                .modifier(ChatActivityButtonStyle(circle: true))
+                .openClawFloatingAction(.circle)
                 .accessibilityLabel(self.editing ? Text("Cancel") : Text("Close"))
                 .accessibilityIdentifier("chat-activity-sheet-close")
                 Spacer(minLength: 0)
                 if let goal, self.editing {
                     Button { self.perform(.edit(self.objective), goal: goal) } label: {
-                        Image(systemName: "checkmark").font(.body.weight(.semibold))
+                        OpenClawFloatingActionSymbol(systemName: "checkmark")
                             .opacity(self.pending ? 0 : 1)
                             .overlay { if self.pending { ProgressView().controlSize(.small) } }
                     }
-                    .modifier(ChatActivityButtonStyle(circle: true, prominent: true))
+                    .openClawFloatingAction(.circle, prominent: true)
                     .disabled(self.disabled || self.changed(goal) || self.objective.isEmpty ||
                         self.objective == goal.objective || self.objective.utf16.count > 16000)
                     .accessibilityLabel(Text("Save"))
@@ -329,11 +320,8 @@ private struct ChatActivityGoalPage: View {
                         self.error = nil
                         self.draft = goal.objective ?? ""
                         self.editingGoal = goal
-                    } label: { Text("Edit").font(OpenClawChatTypography.body(
-                        size: 17,
-                        weight: .medium,
-                        relativeTo: .body)) }
-                        .modifier(ChatActivityButtonStyle())
+                    } label: { Text("Edit") }
+                        .openClawFloatingAction()
                         .disabled(self.disabled)
                         .accessibilityLabel(Text("Edit goal"))
                 }
@@ -369,18 +357,34 @@ private struct ChatActivityGoalPage: View {
     {
         let resumeBusy = goal.status != .active && (self.viewModel.hasBlockingRunActivity || self.viewModel.isSending)
         let showsControls = self.controls.update || self.controls.clear
+        let footer = self.editing || showsControls ? self.footer(goal: goal, retry: retry, resumeBusy: resumeBusy) : nil
         return VStack(alignment: .leading, spacing: 0) {
+            // The sentence that explains the state sits on top of the action it describes.
+            if let footer {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.circle")
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                    Text(verbatim: footer)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(OpenClawChatTypography.settingsFootnote)
+                .padding(.horizontal, 4)
+                .padding(.top, 20)
+            }
             if showsControls {
                 HStack {
                     if self.controls.clear, !retry {
                         Button { self.confirmsDelete = true } label: {
-                            Image(systemName: "trash").foregroundStyle(Color(uiColor: .systemRed))
+                            OpenClawFloatingActionSymbol(systemName: "trash")
+                                .foregroundStyle(Color(uiColor: .systemRed))
                                 .opacity(self.pending && operation?.action == .clear ? 0 : 1)
                                 .overlay { if self.pending,
                                               operation?.action == .clear { ProgressView().controlSize(.small) }
                                 }
                         }
-                        .modifier(ChatActivityButtonStyle(circle: true))
+                        .openClawFloatingAction(.circle)
                         .accessibilityLabel(Text("Delete goal"))
                         .accessibilityIdentifier("chat-goal-delete")
                         .confirmationDialog(
@@ -403,43 +407,28 @@ private struct ChatActivityGoalPage: View {
                             Text(operation
                                 .action == .resume ? LocalizedStringKey("Retry resume") :
                                 LocalizedStringKey("Check outcome"))
-                                .font(OpenClawChatTypography.body(size: 17, weight: .medium, relativeTo: .body))
                                 .opacity(self.pending ? 0 : 1)
                                 .overlay { if self.pending { ProgressView().controlSize(.small) } }
                         }
-                        .modifier(ChatActivityButtonStyle())
+                        .openClawFloatingAction()
                     } else if self.controls.update {
                         let active = goal.status == .active
                         let busy = self.pending && (operation?.action == .pause || operation?.action == .resume)
                         Button { self.perform(active ? .pause : .resume, goal: goal) } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: active ? "pause.fill" : "play.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(active ? LocalizedStringKey("Pause") : LocalizedStringKey("Resume"))
-                                    .font(OpenClawChatTypography.body(size: 17, weight: .medium, relativeTo: .body))
-                            }
-                            .opacity(busy ? 0 : 1)
-                            .overlay { if busy { ProgressView().controlSize(.small) } }
+                            OpenClawFloatingActionLabel(
+                                active ? "Pause" : "Resume",
+                                systemImage: active ? "pause.fill" : "play.fill")
+                                .opacity(busy ? 0 : 1)
+                                .overlay { if busy { ProgressView().controlSize(.small) } }
                         }
-                        .modifier(ChatActivityButtonStyle(prominent: !active))
+                        .openClawFloatingAction(prominent: !active)
                         .disabled(resumeBusy)
                         .accessibilityLabel(active ? Text("Pause goal") : Text("Resume goal"))
                     }
                 }
                 .disabled(self.disabled || self.editing)
                 .opacity(self.editing ? 0.5 : 1)
-                .padding(.top, 20)
-            }
-            if self.editing || showsControls, let footer = self.footer(
-                goal: goal,
-                retry: retry,
-                resumeBusy: resumeBusy)
-            {
-                Text(verbatim: footer)
-                    .font(OpenClawChatTypography.settingsFootnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 10)
+                .padding(.top, footer == nil ? 20 : 12)
             }
         }
     }
@@ -589,36 +578,6 @@ private struct ChatActivitySoftBottomEdge: ViewModifier {
     }
 }
 
-/// The floating glass actions of the Goal and Task progress sheets.
-private struct ChatActivityButtonStyle: ViewModifier {
-    var circle = false
-    var prominent = false
-
-    func body(content: Content) -> some View {
-        Group {
-            if #available(iOS 26, *) {
-                if self.prominent {
-                    content.buttonStyle(.glassProminent)
-                        .tint(OpenClawChatTheme.prominentFill)
-                        .foregroundStyle(OpenClawChatTheme.prominentForeground)
-                } else {
-                    content.buttonStyle(.glass)
-                }
-            } else {
-                if self.prominent {
-                    content.buttonStyle(.borderedProminent)
-                        .tint(OpenClawChatTheme.prominentFill)
-                        .foregroundStyle(OpenClawChatTheme.prominentForeground)
-                } else {
-                    content.buttonStyle(.bordered)
-                }
-            }
-        }
-        .controlSize(.large)
-        .buttonBorderShape(self.circle ? .circle : .capsule)
-    }
-}
-
 /// Fit prose before capping its viewport; never clip its controls or fade an edge with no hidden text.
 private struct ChatGoalScrollRegion<Content: View>: View {
     @Binding var height: CGFloat
@@ -716,15 +675,14 @@ private struct ChatActivityProgressPage: View {
             if let plan {
                 if !plan.steps.isEmpty {
                     Section {
-                        self.summary(plan)
-                    }
-                    Section {
                         ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
                             ChatActivityStepRow(
                                 step: step,
                                 isCurrent: index == plan.currentIndex && !plan.isComplete,
                                 isRunning: plan.runActive)
                         }
+                    } header: {
+                        self.ending(plan)
                     }
                 }
                 if let note = plan.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
@@ -752,10 +710,20 @@ private struct ChatActivityProgressPage: View {
                     }
                 }
             } else {
-                ChatActivityEmptyRow(text: String(localized: "No plan"))
+                ContentUnavailableView {
+                    Label {
+                        Text(verbatim: String(localized: "No plan"))
+                            .font(OpenClawChatTypography.settingsBody)
+                    } icon: {
+                        Image(systemName: "checklist")
+                    }
+                }
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("chat-activity-progress-empty")
             }
         }
         .navigationTitle(Text("Task progress"))
+        .modifier(ChatActivityProgressSubtitle(text: plan.flatMap(Self.count)))
         // The Goal sheet's floating actions: the destructive one alone on the leading side, the rest trailing.
         .modifier(ChatSafeAreaBar(edge: .bottom) {
             if let plan { self.actions(plan) }
@@ -763,17 +731,26 @@ private struct ChatActivityProgressPage: View {
         .modifier(ChatActivitySoftBottomEdge())
         .toolbar {
             // The web chat's task progress menu: turning it off is this device's choice, undone in Settings › Chat.
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        self.showsTaskProgress = false
-                        self.onTurnOff()
-                    } label: { Label("Don’t show task progress again", systemImage: "eye.slash") }
-                } label: { Label("More actions", systemImage: "ellipsis").labelStyle(.iconOnly) }
-                    .tint(.primary)
-                    .accessibilityIdentifier("chat-activity-progress-menu")
+            // Without a plan the sheet offers no actions at all.
+            if plan != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            self.showsTaskProgress = false
+                            self.onTurnOff()
+                        } label: { Label("Don’t show task progress again", systemImage: "eye.slash") }
+                    } label: { Label("More actions", systemImage: "ellipsis").labelStyle(.iconOnly) }
+                        .tint(.primary)
+                        .accessibilityIdentifier("chat-activity-progress-menu")
+                }
             }
         }
+    }
+
+    /// The count the checklist already implies, under the title. No bar, percentage or estimate.
+    private static func count(_ plan: ChatActivityPlan) -> String? {
+        guard !plan.steps.isEmpty else { return nil }
+        return String(format: String(localized: "%lld of %lld completed"), plan.completed, plan.steps.count)
     }
 
     private func actions(_ plan: ChatActivityPlan) -> some View {
@@ -781,9 +758,9 @@ private struct ChatActivityProgressPage: View {
             HStack(spacing: 10) {
                 if self.viewModel.progressCardStoreAvailable == true {
                     Button { self.confirmsClear = true } label: {
-                        Image(systemName: "trash").foregroundStyle(Color(uiColor: .systemRed))
+                        OpenClawFloatingActionSymbol(systemName: "trash").foregroundStyle(Color(uiColor: .systemRed))
                     }
-                    .modifier(ChatActivityButtonStyle(circle: true))
+                    .openClawFloatingAction(.circle)
                     .accessibilityLabel(Text("Clear saved plan for everyone"))
                     .accessibilityIdentifier("chat-activity-progress-clear")
                     .confirmationDialog(
@@ -805,21 +782,21 @@ private struct ChatActivityProgressPage: View {
                         self.viewModel.requestProgressCardRefresh()
                     } label: {
                         // Busy keeps the button's size: a spinner takes the label's place.
-                        self.actionLabel("Refresh", symbol: "arrow.clockwise")
+                        OpenClawFloatingActionLabel("Refresh", systemImage: "arrow.clockwise")
                             .opacity(plan.refreshPending ? 0 : 1)
                             .overlay { if plan.refreshPending {
                                 OpenClawRingSpinner(lineWidth: 1.75).frame(width: 16, height: 16)
                             } }
                     }
-                    .modifier(ChatActivityButtonStyle())
+                    .openClawFloatingAction()
                     .disabled(plan.refreshPending)
                     .accessibilityLabel(Text("Refresh plan"))
                     .accessibilityIdentifier("chat-activity-progress-refresh")
                 }
                 Button(action: self.onHide) {
-                    self.actionLabel("Hide", symbol: "eye.slash")
+                    OpenClawFloatingActionLabel("Hide", systemImage: "eye.slash")
                 }
-                .modifier(ChatActivityButtonStyle())
+                .openClawFloatingAction()
                 .accessibilityLabel(Text("Hide plan"))
                 .accessibilityIdentifier("chat-activity-progress-dismiss")
             }
@@ -829,45 +806,33 @@ private struct ChatActivityProgressPage: View {
         .padding(.bottom, 8)
     }
 
-    private func actionLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: symbol).font(.subheadline.weight(.semibold))
-            Text(title).font(OpenClawChatTypography.body(size: 17, weight: .medium, relativeTo: .body))
+    /// A reply that ended badly keeps its words above the steps. Running work shows on the current step instead.
+    @ViewBuilder
+    private func ending(_ plan: ChatActivityPlan) -> some View {
+        if [.timedOut, .failed, .stopped].contains(plan.outcome), let ended = ChatActivityRules.progress(plan).badge {
+            HStack(spacing: 6) {
+                ChatActivityStatusMark(badge: ended, size: 14)
+                Text(verbatim: ended.label)
+            }
+            .font(OpenClawChatTypography.settingsFootnote)
+            .foregroundStyle(ChatActivityStatusMark.ink(ended.tone))
+            .textCase(nil)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("chat-activity-progress-ended")
         }
     }
+}
 
-    /// The checklist already counts the steps, so the bar carries no count. A spinner shows only while the agent
-    /// works on the plan; an idle or finished plan shows no mark, and a reply that ended badly keeps its words.
-    private func summary(_ plan: ChatActivityPlan) -> some View {
-        let total = plan.steps.count
-        let completed = plan.completed
-        let outcome = ChatActivityRules.progress(plan).badge
-        let working = plan.outcome == .running || plan.outcome == .updating
-        let ended = [.timedOut, .failed, .stopped].contains(plan.outcome) ? outcome : nil
-        var spoken = String(format: String(localized: "%lld of %lld completed"), completed, total)
-        if let outcome, plan.outcome != .waiting { spoken += ", " + outcome.label }
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                ProgressView(value: Double(completed), total: Double(max(total, 1)))
-                    .tint(OpenClawChatTheme.assistantText)
-                if working, let outcome {
-                    ChatActivityStatusMark(badge: outcome, size: 16)
-                        .accessibilityIdentifier("chat-activity-progress-working")
-                }
-            }
-            if let ended {
-                HStack(spacing: 6) {
-                    ChatActivityStatusMark(badge: ended, size: 14)
-                    Text(verbatim: ended.label)
-                }
-                .font(OpenClawChatTypography.settingsFootnote)
-                .foregroundStyle(ChatActivityStatusMark.ink(ended.tone))
-            }
+/// iOS 26 puts the count under the sheet's title, as Settings does for an agent's skills.
+private struct ChatActivityProgressSubtitle: ViewModifier {
+    let text: String?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *), let text {
+            content.navigationSubtitle(Text(verbatim: text))
+        } else {
+            content
         }
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: spoken))
-        .accessibilityIdentifier("chat-activity-progress-summary")
     }
 }
 
@@ -953,13 +918,18 @@ private struct ChatActivitySubagentsPage: View {
             } else if children.isEmpty, activity.load == .pending {
                 ChatActivityLoadingRow().listRowBackground(Color.clear)
             } else if activity.load != .failed || !children.isEmpty {
-                Text(selected == .running ? LocalizedStringKey("No subagents running") :
-                    LocalizedStringKey("No finished subagents"))
-                    .font(OpenClawChatTypography.settingsBody)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                ContentUnavailableView {
+                    Label {
+                        Text(selected == .running ? LocalizedStringKey("No subagents running") :
+                            LocalizedStringKey("No finished subagents"))
+                            .font(OpenClawChatTypography.settingsBody)
+                    } icon: {
+                        Image(systemName: selected == .running ? "checkmark.circle" : "clock")
+                    }
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("chat-activity-subagents-empty")
             }
             if activity.load == .failed {
                 ChatActivityFailedRow(text: String(localized: "Couldn’t load every subagent.")) {
@@ -1038,10 +1008,7 @@ private struct ChatActivityChildRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: self.child.name).font(OpenClawChatTypography.settingsBody)
                         .foregroundStyle(.primary).lineLimit(2)
-                    TimelineView(.periodic(from: .now, by: self.child.state.isFinished ? 60 : 1)) { context in
-                        self.metadata(at: context.date).font(OpenClawChatTypography.settingsFootnote)
-                            .foregroundStyle(.secondary).monospacedDigit()
-                    }
+                    self.rowMetadata
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
@@ -1109,29 +1076,30 @@ private struct ChatActivityChildRow: View {
 
     /// The model's provider mark, as the composer's model control shows it. Nil without a shipped mark.
     private var markAsset: String? {
-        guard let provider = self.child.modelProvider,
-              let mark = ChatProviderMarks.markProviderID(provider: provider, modelID: self.child.model ?? "")
-        else { return nil }
-        return ChatProviderMarks.assetName(for: mark)
+        self.child.modelProvider.flatMap(ChatProviderMarks.assetName(for:))
     }
 
-    /// The status (when it is news), then the model with its provider's mark, then the time. Only the model
-    /// and time truncate.
-    private func metadata(at date: Date) -> some View {
-        let now = date.timeIntervalSince1970 * 1000
-        let time: String?
-        if !self.child.state.isFinished {
-            time = self.child.startedAt.map { ChatWorkingDurationFormatter.compact(milliseconds: now - $0) }
-        } else if let end = self.child.endedAt {
-            let age = Duration.seconds(max(0, (now - end) / 1000)).formatted(.units(
-                allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 1))
-            time = String(format: String(localized: "%@ ago"), age)
+    /// A running child counts up; a finished one shows how long it ran, in the same units.
+    @ViewBuilder
+    private var rowMetadata: some View {
+        if self.child.state.isFinished {
+            self.metadata(time: ChatActivityChildFacts.elapsedMs(self.child)
+                .flatMap { ChatWorkingDurationFormatter.completed(milliseconds: $0) })
+        } else if let started = self.child.startedAt {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                self.metadata(time: ChatWorkingDurationFormatter.compact(
+                    milliseconds: context.date.timeIntervalSince1970 * 1000 - started))
+            }
         } else {
-            time = nil
+            self.metadata(time: nil)
         }
+    }
+
+    /// Every state but Working is named first, so each finished row says how it ended. Only Failed is red.
+    private func metadata(time: String?) -> some View {
         let model = self.modelChoice?.name ?? self.child.model
         let facts = [model, time].compactMap(\.self).joined(separator: " · ")
-        let showsStatus = self.child.state != .done && self.child.state != .working
+        let showsStatus = self.child.state != .working
         let mark = model == nil ? nil : self.markAsset
         return HStack(spacing: 0) {
             if showsStatus {
@@ -1151,6 +1119,9 @@ private struct ChatActivityChildRow: View {
             Text(verbatim: facts).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
         }
         .lineLimit(1)
+        .font(OpenClawChatTypography.settingsFootnote)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
     }
 }
 
@@ -1179,10 +1150,14 @@ enum ChatActivityChildFacts {
     }
 
     static func duration(_ child: ChatActivityChild, now: Date = Date()) -> String? {
-        if let runtime = child.runtimeMs, child.state != .working { return ChatActivityFormat.duration(ms: runtime) }
+        self.elapsedMs(child, now: now).map { ChatActivityFormat.duration(ms: $0) }
+    }
+
+    static func elapsedMs(_ child: ChatActivityChild, now: Date = Date()) -> Double? {
+        if let runtime = child.runtimeMs, child.state != .working { return runtime }
         guard let started = child.startedAt else { return nil }
         let end = child.endedAt ?? (child.state == .working ? now.timeIntervalSince1970 * 1000 : nil)
-        return end.map { ChatActivityFormat.duration(ms: $0 - started) }
+        return end.map { $0 - started }
     }
 }
 

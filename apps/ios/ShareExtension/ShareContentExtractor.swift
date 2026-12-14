@@ -26,17 +26,25 @@ enum ShareContentExtractor {
 
         var providersWithLoadedContent = Set<ObjectIdentifier>()
         var sharedURL: URL?
+        var urlProvider: NSItemProvider?
         let prose = providers.filter { ShareDocument.representation(in: $0) == nil }
         for provider in prose {
-            guard let providerURL = await self.loadURL(from: provider) else { continue }
-            sharedURL = providerURL
+            if let url = await self.loadURL(from: provider) {
+                sharedURL = url
+                urlProvider = provider
+            } else if let text = await self.loadTextValue(from: provider, type: .text) {
+                sharedURL = SharePayloadNormalizer.webURL(from: text)
+            }
+            guard sharedURL != nil else { continue }
             providersWithLoadedContent.insert(ObjectIdentifier(provider))
             break
         }
 
         var sharedText: String?
         for provider in prose {
-            guard let providerText = await self.loadText(from: provider) else { continue }
+            guard let providerText = await self.loadText(from: provider, includingURL: provider !== urlProvider) else {
+                continue
+            }
             providersWithLoadedContent.insert(ObjectIdentifier(provider))
             guard let distinctText = SharePayloadNormalizer.distinctProviderText(
                 providerText,
@@ -85,52 +93,29 @@ enum ShareContentExtractor {
             attachmentSummary: attachmentSummary)
     }
 
-    private static func loadURL(from provider: NSItemProvider) async -> URL? {
-        if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-           let url = await self.loadURLValue(from: provider), !url.isFileURL
-        {
-            return url
-        }
-
-        if provider.hasItemConformingToTypeIdentifier(UTType.text.identifier),
-           let text = await self.loadTextValue(from: provider, typeIdentifier: UTType.text.identifier),
-           let url = SharePayloadNormalizer.webURL(from: text)
-        {
-            return url
-        }
-
-        return nil
-    }
-
-    private static func loadText(from provider: NSItemProvider) async -> String? {
+    private static func loadText(from provider: NSItemProvider, includingURL: Bool) async -> String? {
         for type in [UTType.plainText, .text] {
-            if provider.hasItemConformingToTypeIdentifier(type.identifier),
-               let text = await self.loadTextValue(from: provider, typeIdentifier: type.identifier)
-            {
-                return text
-            }
+            if let text = await self.loadTextValue(from: provider, type: type) { return text }
         }
-
-        if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-           let url = await self.loadURLValue(from: provider), !url.isFileURL
-        {
-            return url.absoluteString
-        }
-
-        return nil
+        guard includingURL else { return nil }
+        return await self.loadURL(from: provider)?.absoluteString
     }
 
-    private static func loadURLValue(from provider: NSItemProvider) async -> URL? {
-        await withCheckedContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
+    private static func loadURL(from provider: NSItemProvider) async -> URL? {
+        guard provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) else { return nil }
+        let url: URL? = await withCheckedContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { @Sendable item, _ in
                 continuation.resume(returning: (item as? URL) ?? (item as? String).flatMap(URL.init(string:)))
             }
         }
+        guard let url, !url.isFileURL else { return nil }
+        return url
     }
 
-    private static func loadTextValue(from provider: NSItemProvider, typeIdentifier: String) async -> String? {
-        await withCheckedContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, _ in
+    private static func loadTextValue(from provider: NSItemProvider, type: UTType) async -> String? {
+        guard provider.hasItemConformingToTypeIdentifier(type.identifier) else { return nil }
+        return await withCheckedContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: type.identifier, options: nil) { @Sendable item, _ in
                 continuation.resume(returning: (item as? String) ?? (item as? NSAttributedString)?.string)
             }
         }

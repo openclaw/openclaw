@@ -44,7 +44,6 @@ export function createPlacementPane(
   return { ...fixture, request, reconcileMutation };
 }
 
-/** Select a displayed OS or machine through the native configuration menu. */
 export async function selectPlacementConfiguration(label: string, value: string) {
   const trigger = document.body.querySelector<HTMLButtonElement>(
     `button[aria-haspopup="menu"][aria-label="${label}"]`,

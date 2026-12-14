@@ -1,21 +1,11 @@
-// TCP fault injector in front of the owned admission proxy. It shapes the byte stream,
-// so HTTP, service-worker fetches, and WebSockets all share one simulated link.
 import net from "node:net";
 
 export type NetworkFaults = {
-  /** Added round trip; each chunk waits half of it per direction. */
   rttMs: number;
-  /** Uniform extra per-chunk delay in [0, jitterMs]. */
   jitterMs: number;
-  /** Shared per-direction bandwidth in bytes per second; 0 is unlimited. */
   downBps: number;
   upBps: number;
-  /**
-   * Hold every byte; new connections are accepted but stay silent. Flows that carried
-   * bytes meanwhile stay silently dead afterwards.
-   */
   blackhole: boolean;
-  /** Reset new connections immediately; existing flows are unaffected. */
   refuse: boolean;
 };
 
@@ -23,7 +13,6 @@ type Direction = "down" | "up";
 type Flow = {
   client: net.Socket;
   upstream: net.Socket;
-  /** First request line, enough to tell a stuck fetch from a WebSocket upgrade. */
   label: string;
   blackholed: boolean;
   dead: boolean;
@@ -41,7 +30,6 @@ export async function startFlakyNetworkProxy(options: { port: number; upstreamPo
   };
   const stats = { accepted: 0, refused: 0, bytesDown: 0, bytesUp: 0 };
   const flows = new Set<Flow>();
-  // Each direction's link is busy until this time; flows share it like one radio.
   const linkFreeAt = { down: 0, up: 0 };
   const transmitMs = (direction: Direction, bytes: number) => {
     const bps = direction === "down" ? faults.downBps : faults.upBps;
@@ -79,7 +67,6 @@ export async function startFlakyNetworkProxy(options: { port: number; upstreamPo
       if (queue[0]) {
         timer = setTimeout(pump, Math.max(1, queue[0].due - now));
       } else if (ended && !to.destroyed && !to.writableEnded) {
-        // Forward FIN only after queued bytes, so a close never overtakes data.
         to.end();
       }
     };
@@ -159,7 +146,6 @@ export async function startFlakyNetworkProxy(options: { port: number; upstreamPo
   return {
     stats,
     faults: () => ({ ...faults }),
-    /** Open flows; dead ones never deliver again and show what is stuck after an outage. */
     flows: () => ({
       open: flows.size,
       dead: [...flows].filter((flow) => flow.dead).map((flow) => flow.label),
@@ -168,7 +154,6 @@ export async function startFlakyNetworkProxy(options: { port: number; upstreamPo
       const wasBlackhole = faults.blackhole;
       Object.assign(faults, patch);
       if (wasBlackhole && !faults.blackhole) {
-        // Lost NAT state: these flows never deliver again, and neither side sees FIN or RST.
         for (const flow of flows) {
           flow.dead ||= flow.blackholed;
         }
@@ -181,7 +166,6 @@ export async function startFlakyNetworkProxy(options: { port: number; upstreamPo
         }
       }
     },
-    /** Abruptly reset every live flow, as after an IP change or captive portal. */
     resetAll() {
       for (const flow of flows) {
         flow.client.resetAndDestroy();

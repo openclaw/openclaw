@@ -132,7 +132,6 @@ function recordToolStarted(
     toolName: event.toolName,
     toolCallId: event.toolCallId,
     startedAt: now,
-    // Start delivery is asynchronous; retain the owner's live reference across preparation.
     get deadlineAtMs() {
       return resolveToolExecutionRecoveryDeadlineAtMs(liveness?.deadlineAtMs) ?? event.deadlineAtMs;
     },
@@ -149,7 +148,6 @@ function recordToolEnded(event: DiagnosticToolStartedActivityEvent): void {
   touchSessionActivity(activity, `tool:${event.toolName}:ended`);
 }
 
-/** Capture at source execution, before a tool can outlive its attempt. */
 export function captureDiagnosticToolProgress(event: DiagnosticToolStartedActivityEvent) {
   const runId = event.runId;
   const activity = runId ? activityByRunId.get(runId) : undefined;
@@ -329,7 +327,6 @@ export function markDiagnosticRunProgress(
   ) {
     return;
   }
-  // Observers may touch an existing activity, never create or merge session/run owners.
   touchSessionActivity(activity, params.reason);
 }
 
@@ -345,8 +342,6 @@ function applyRunProgress(
     return;
   }
   const runId = params.runId?.trim() || undefined;
-  // Exact owners record transport progress synchronously. Delayed public events
-  // must neither merge their session refs nor refresh a replacement or tool phase.
   if (provenance === "unbound" && hasDiagnosticOwnerForRefs({ ...params, runId })) {
     return;
   }
@@ -354,7 +349,6 @@ function applyRunProgress(
   if (!activity) {
     return;
   }
-  // Only an explicit fact from the current owner may clear its recovery evidence.
   if (provenance !== true || !runId) {
     touchSessionActivity(activity, params.reason);
     return;
@@ -376,7 +370,7 @@ function recordRunCompleted(
   activity.activeModelCalls.clear();
   activityByRunId.delete(event.runId);
   if (activity.repeatedRequestOwnerRunId === event.runId) {
-    touchSessionActivity(activity, "run:attempt_completed"); // Session evidence survives retry re-arm.
+    touchSessionActivity(activity, "run:attempt_completed");
     return;
   }
   embeddedRunIndex.clear(activity);
@@ -412,7 +406,6 @@ export function markDiagnosticEmbeddedRunStarted(params: {
   }
   const ownerRunId = params.runId?.trim() || params.sessionId.trim();
   const activity = resolveSessionActivity({ ...params, runId: ownerRunId, create: true })!;
-  // New owners must not inherit the prior owner's semantic-stall clock.
   if (activity.repeatedRequestOwnerRunId !== ownerRunId) {
     clearRepeatedRequestActivity(activity);
   }
@@ -434,7 +427,6 @@ export function markDiagnosticEmbeddedRunStarted(params: {
   touchSessionActivity(activity, "embedded_run:started");
 }
 
-/** Synchronously retires one exact queue owner before its handle authority is lost. */
 export function closeDiagnosticEmbeddedRunOwner(owner: DiagnosticEmbeddedRunOwner): void {
   owner.watchdogAttempt?.close();
   const registration = activeDiagnosticOwners.get(owner.generation);
@@ -480,7 +472,7 @@ export function markDiagnosticEmbeddedRunEnded(params: {
   activity.activeTools.clear();
   activity.activeModelCalls.clear();
   activity.activeCoreModelCalls.clear();
-  touchSessionActivity(activity, "embedded_run:ended"); // Retained retry evidence is inert here.
+  touchSessionActivity(activity, "embedded_run:ended");
 }
 
 export function getDiagnosticSessionActivitySnapshot(
@@ -492,7 +484,6 @@ export function getDiagnosticSessionActivitySnapshot(
   if (operation) {
     return {
       ...projectControllerDiagnosticActivity(operation.watchdog.snapshot(), now),
-      // Repeated-request history is diagnostic evidence, never controller authority.
       repeatedRequestNoProgressAgeMs: activity
         ? resolveRepeatedRequestNoProgressAgeMs(
             activity,
@@ -562,8 +553,6 @@ export function getDiagnosticSessionActivitySnapshot(
     if (!activeTool || tool.startedAt < activeTool.startedAt) {
       activeTool = tool;
     }
-    // Nested tool wrappers keep the oldest identity, but the current run's
-    // enforced waits own its allowance. Prior runs cannot extend that budget.
     if (currentOwnerRunId !== undefined && tool.runId === currentOwnerRunId) {
       const deadline = tool.deadlineAtMs;
       if (deadline !== undefined) {
@@ -622,8 +611,6 @@ export function startDiagnosticRunActivityTracking(): void {
   const startAfterEventSequence = getInternalDiagnosticEventSequence();
   unregisterDiagnosticRunActivityListener = onInternalDiagnosticEvent(
     (event, metadata) => {
-      // A prior lifecycle can leave already-sequenced events in the async queue.
-      // Ignore them so a restart cannot recreate activity that stop cleared.
       if (event.seq <= startAfterEventSequence) {
         return;
       }

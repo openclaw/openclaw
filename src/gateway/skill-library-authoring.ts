@@ -22,6 +22,7 @@ import {
 } from "../skills/library/service.js";
 import { SkillLibraryError } from "../skills/skill-library-error.js";
 import { readResidentUserProfileId } from "../state/user-profile-list.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   activateLibrarySelection,
   libraryAuthority,
@@ -30,7 +31,6 @@ import {
 
 const active = new Map<string, Set<{ profileId: string; revoke: () => void }>>();
 
-/** A mixed-person steer revokes mutation authority without changing the session's committed pins. */
 export function invalidateSkillAuthoringForOtherRequester(
   sessionKey: string,
   profileId?: string,
@@ -80,7 +80,6 @@ export async function prepareGatewaySkillLibraryTurn(
   return prepareGatewaySkillAuthoring(request.owner, request.sessionKey, request.grant, prepared);
 }
 
-/** The turn's admitted grant mints the namespace; actions remain normal tool policy. */
 export async function prepareGatewaySkillAuthoring(
   options: SkillLibraryRequestOwner,
   sessionKey: string,
@@ -94,7 +93,7 @@ export async function prepareGatewaySkillAuthoring(
   const library = prepared?.presentation ?? (await resolveSkillLibraryPresentation(authority));
   prepared?.assertCurrent();
   authority.assertCurrent();
-  if (!library.profileId || library.defaultTarget === "unavailable") {
+  if (!library.profileId) {
     return undefined;
   }
   const profileId = library.profileId;
@@ -121,23 +120,9 @@ export async function prepareGatewaySkillAuthoring(
     caller.receiptAuthority();
   };
   const currentAuthority = { ...authority, assertCurrent, namespace: "personal" as const };
-  const assertMutationCurrent = () => {
-    assertCurrent();
-    if (getGatewayToolCallerIdentity()?.readOnly) {
-      throw new SkillLibraryError(
-        "FORBIDDEN",
-        "This run is read-only. Present the proposed skill change in your reply for later authorized application.",
-      );
-    }
-  };
-  const mutationAuthority = {
-    ...currentAuthority,
-    assertCurrent: assertMutationCurrent,
-    assertFileMutationAllowed: assertMutationCurrent,
-  };
   return {
     target: "personal",
-    defaultTarget: library.defaultTarget,
+    defaultTarget: grant.owner ? "workspace" : "personal",
     multipleProfiles: library.multipleProfiles,
     bind(context) {
       if (bound) {
@@ -178,20 +163,15 @@ export async function prepareGatewaySkillAuthoring(
         stop();
       });
     },
-    assertWorkspaceCurrent() {
-      assertCurrent();
-      // Decided once at admission; a role change applies to the next turn.
-      if (!grant.owner) {
-        throw new SkillLibraryError(
-          "FORBIDDEN",
-          "Workspace authoring requires administrator authority.",
-        );
-      }
-    },
     async invoke(input) {
       assertCurrent();
-      if (input.action !== "list" && input.action !== "read") {
-        assertMutationCurrent();
+      if (input.action !== "list" && input.action !== "read" && input.action !== "activate") {
+        if (getGatewayToolCallerIdentity()?.readOnly) {
+          throw new SkillLibraryError(
+            "FORBIDDEN",
+            operatorRefusalText("managed-skill-read-only", "change this skill"),
+          );
+        }
       }
       if (input.action === "list") {
         return listSkillLibrary(currentAuthority);
@@ -204,7 +184,7 @@ export async function prepareGatewaySkillAuthoring(
           return readSkillLibrary(currentAuthority, input.skillId, input.revision);
         }
         return activateLibrarySelection(
-          { ...options, sessionMutationCommitGuard: assertMutationCurrent },
+          { ...options, sessionMutationCommitGuard: assertCurrent },
           { sessionKey, action: "attach", skillId: input.skillId, revision: input.revision },
         );
       }
@@ -227,7 +207,7 @@ export async function prepareGatewaySkillAuthoring(
             "Creating a skill requires name (the human slug) and complete proposal_content.",
           );
         }
-        return saveSkillLibrary(mutationAuthority, {
+        return saveSkillLibrary(currentAuthority, {
           slug,
           content,
           files: mergeSkillLibrarySupportFiles(
@@ -239,7 +219,7 @@ export async function prepareGatewaySkillAuthoring(
           expectedRevision: input.action === "create" ? null : input.expectedRevision!,
         });
       }
-      return mutateSkillLibrary(mutationAuthority, {
+      return mutateSkillLibrary(currentAuthority, {
         action: input.action,
         skillId: input.skillId!,
         expectedRevision: input.expectedRevision!,

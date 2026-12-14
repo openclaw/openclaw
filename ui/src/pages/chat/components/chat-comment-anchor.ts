@@ -1,7 +1,6 @@
 import { selectedMathParts } from "../../../components/markdown-math-element.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 
-/** Resolve the saved DOM text offsets without changing the transcript's text nodes. */
 export function resolveChatCommentAnchor(
   bubbles: Iterable<HTMLElement>,
   source: ChatSelectionSource,
@@ -40,8 +39,6 @@ export function resolveChatCommentAnchor(
     }
     offset = next;
   }
-  // Rendered selections include line breaks that DOM Range text can omit. Never
-  // pin a stale offset to different content after a message is replaced.
   if (!ended) {
     return null;
   }

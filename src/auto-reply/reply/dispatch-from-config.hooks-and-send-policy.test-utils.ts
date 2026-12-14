@@ -1,4 +1,3 @@
-// Imported by a dispatch-from-config entrypoint to keep its mocked suite in one Vitest module graph.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE } from "../../agents/failover/user-copy.js";
 import {
@@ -387,9 +386,7 @@ describe("before_dispatch hook", () => {
       cfg: emptyConfig,
       dispatcher,
     });
-    // Hook handled the message (no model dispatch)
     expect(hookMocks.runner.runBeforeDispatch).toHaveBeenCalled();
-    // But delivery must be suppressed
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     expect(mocks.routeReply).not.toHaveBeenCalled();
     expect(result.queuedFinal).toBe(false);
@@ -429,7 +426,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // The agent MUST process the message (replyResolver called)
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
 
@@ -504,7 +500,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // Delivery MUST be suppressed
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     expect(result.queuedFinal).toBe(false);
     expect(result.sendPolicyDenied).toBe(true);
@@ -909,9 +904,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
 
   it("keeps room_event turns silent even when they carry a mention", async () => {
     setNoAbort();
-    // A room_event is ambient by construction; a stray WasMentioned/direct
-    // classification must not promote it to a directed turn (only a command
-    // turn does, matching the room_event source-reply suppression bypass).
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => undefined);
     const ctx = buildTestCtx({
@@ -945,8 +937,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     const replyResolver = vi.fn(async () => undefined);
     const ctx = createMentionedGroupContext();
 
-    // No silentReply config: group default is "allow", but an explicit mention
-    // is a directed turn and must never end silently.
     const result = await dispatchReplyFromConfig({
       ctx,
       cfg: emptyConfig,
@@ -1003,7 +993,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(result.queuedFinal).toBe(false);
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
     expect(result.sourceReplyDeliveryMode).toBe("message_tool_only");
-    // Transport suppression does not waive the required answer.
     expect(result.noVisibleReplyFallbackEligible).toBe(true);
   });
 
@@ -1058,8 +1047,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // The empty final routes as { ok: true } without sending; the fallback must
-    // still fire instead of trusting route success as visibility.
     const fallbackCall = mocks.routeReply.mock.calls.find(
       (call) =>
         (call[0] as { payload?: { text?: string } }).payload?.text ===
@@ -1084,8 +1071,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // Neither the phantom empty route nor the suppressed fallback was visible;
-    // eligibility must survive for channel-level recovery.
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
     expect(result.noVisibleReplyFallbackEligible).toBe(true);
   });
@@ -1130,9 +1115,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // A routed media-only block contributes no accumulated text
-    // nor dispatcher counts; the delivered-routed-block fact must suppress the
-    // fallback so users never see failure text after valid media.
     const fallbackCall = mocks.routeReply.mock.calls.find(
       (call) =>
         (call[0] as { payload?: { text?: string } }).payload?.text ===
@@ -1158,8 +1140,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // The stub dispatcher exposes no settlement, so the ledger keeps the block's
-    // admission as its visibility fact and no misleading fallback is sent.
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith({
       text: NO_VISIBLE_REPLY_FALLBACK_TEXT,
       isError: true,
@@ -1239,8 +1219,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
 
   it("delivers routed fallback when a suppressed contentful final settles invisible", async () => {
     setNoAbort();
-    // A contentful routed final that reports ok+suppressed was never visible;
-    // admission-based gating used to end this turn silently.
     mocks.routeReply.mockImplementation(async (paramsUnknown: unknown) => {
       const params = paramsUnknown as { payload?: { text?: string } };
       return params.payload?.text === NO_VISIBLE_REPLY_FALLBACK_TEXT
@@ -1269,10 +1247,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
 
   it("delivers fallback when a queued streamed block is cancelled before delivery", async () => {
     setNoAbort();
-    // A generated block only proves visibility once its delivery settles; a
-    // pre-transport cancellation used to suppress the fallback silently.
-    // Started-then-failed sends stay conservative: they may
-    // have shown partial content, so they do not trigger the fallback.
     const deliver = vi.fn(async (_payload: ReplyPayload) => {});
     const dispatcher = createReplyDispatcher({
       deliver,
@@ -1298,32 +1272,31 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(result.noVisibleReplyFallbackDelivered).toBe(true);
   });
 
-  it("keeps eligibility when a beforeDeliver hook cancels the queued fallback", async () => {
-    setNoAbort();
-    // The fallback's own admission can still be cancelled by a beforeDeliver
-    // hook; the delivered flag must follow settlement so channel recovery stays
-    // eligible.
-    const deliver = vi.fn(async () => {});
-    const dispatcher = createReplyDispatcher({
-      deliver,
-      beforeDeliver: async () => null,
-    });
-    const replyResolver = vi.fn(async () => undefined);
-    const ctx = createMentionedGroupContext();
+  it.each([undefined, "Working"])(
+    "keeps eligibility when a hook cancels the queued fallback after status %s",
+    async (status) => {
+      setNoAbort();
+      const deliver = vi.fn(async (_payload: ReplyPayload) => {});
+      const dispatcher = createReplyDispatcher({
+        deliver,
+        beforeDeliver: async (payload) =>
+          payload.text === NO_VISIBLE_REPLY_FALLBACK_TEXT ? null : payload,
+      });
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
-    dispatcher.markComplete();
-    await dispatcher.waitForIdle();
+      const result = await dispatchReplyFromConfig({
+        ctx: createMentionedGroupContext(),
+        cfg: groupSilenceConfig("disallow"),
+        dispatcher,
+        replyResolver: async () => (status ? { text: status, isStatusNotice: true } : undefined),
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
 
-    expect(deliver).not.toHaveBeenCalled();
-    expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
-    expect(result.noVisibleReplyFallbackEligible).toBe(true);
-  });
+      expect(deliver.mock.calls.map(([payload]) => payload.text)).toEqual(status ? [status] : []);
+      expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
+      expect(result.noVisibleReplyFallbackEligible).toBe(true);
+    },
+  );
 
   it("delivers fallback when a beforeDeliver hook cancels the model final", async () => {
     setNoAbort();
@@ -1372,7 +1345,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // Trigger a tool result — delivery should be suppressed
     await requireToolResultHandler(capturedOnToolResult)({ text: "tool output" });
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
   });
@@ -1401,7 +1373,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       replyResolver,
     });
 
-    // Trigger a block reply — delivery should be suppressed
     await requireBlockReplyHandler(capturedOnBlockReply)({ text: "streaming chunk" });
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
   });
@@ -1481,9 +1452,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("suppresses the fast-abort reply under sendPolicy deny", async () => {
-    // Fast-abort runs before sendPolicy in the old code, so the abort reply
-    // leaked. Under the guard, the abort is still recorded but no reply is
-    // dispatched.
     mocks.tryFastAbortFromMessage.mockResolvedValue({
       handled: true,
       aborted: true,
@@ -1689,9 +1657,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("skips plugin-bound claim hook under deny and falls through to suppressed agent dispatch", async () => {
-    // Plugin-bound inbound handlers can emit outbound replies we cannot
-    // rewind. Under deny, skip the plugin claim entirely and let the agent
-    // process the message with delivery suppressed.
     setNoAbort();
     mockPluginBindingClaim();
     mockPluginBoundDiscordBinding({
@@ -1716,18 +1681,13 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
 
     await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
 
-    // Binding is still tracked (touch runs before the gate)...
     expect(sessionBindingMocks.touch).toHaveBeenCalledWith(
       "binding-deny",
       undefined,
       expect.objectContaining({ channel: "discord", accountId: "default" }),
     );
-    // ...but the plugin claim hook MUST NOT be invoked under deny — the
-    // plugin can't be trusted to honor suppressDelivery on its outbound path.
     expect(hookMocks.runner.runInboundClaimForPluginOutcome).not.toHaveBeenCalled();
-    // Agent still processes the message (the whole point of the PR)...
     expect(replyResolver).toHaveBeenCalledTimes(1);
-    // ...but no final reply is delivered.
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });
 

@@ -27,7 +27,6 @@ export const updateRecoverySchema = z.discriminatedUnion("serviceRestartSafe", [
 
 export type UpdateRecovery = z.infer<typeof updateRecoverySchema>;
 
-/** Secondary recovery failures retain the owner's stronger restart refusal. */
 export function unsafeUpdateRecovery(
   recovery: UpdateRecovery | undefined,
   dataAtRisk?: string,

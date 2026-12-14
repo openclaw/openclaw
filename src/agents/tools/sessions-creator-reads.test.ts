@@ -73,7 +73,6 @@ test("registered sandbox read tools recall the requesting human's independent se
         {
           sessionId,
           updatedAt: Date.now(),
-          // Draft: only the creator reads it. Creator reads admit a Draft source and land only in a Draft transcript.
           visibility: key === sharedRequester ? "shared" : "draft",
           createdActor: { type: "human", source: "profile", id: creator },
           owner: { actor: { type: "human", id: owner } },
@@ -96,16 +95,12 @@ test("registered sandbox read tools recall the requesting human's independent se
         );
       }
     }
-    // Shared rows the requester created: a dashboard session is theirs to read. Rows many people
-    // write to are not: direct senders collapse into the agent main row, and group and channel
-    // chats collect every member. Ambient recall also leaves out individual cron runs.
     const ownShared = "agent:main:dashboard:own-shared";
     const otherShared = "agent:main:dashboard:other-shared";
     const hubs = [
       "agent:main:main",
       "agent:main:discord:group:hub-group",
       "agent:main:slack:channel:hub-channel",
-      // A group row whose stored chat type was never stamped is still a group by its key.
       "agent:main:telegram:group:hub-unstamped",
     ] as const;
     const cronRun = "agent:main:cron:nightly:run:hub-run";
@@ -204,8 +199,6 @@ test("registered sandbox read tools recall the requesting human's independent se
           expect.objectContaining({ sessionKey: ownShared }),
         ]),
       });
-      // Not another person's row, not a hub, and not an individual cron run, even one the
-      // requester created: recall still drops cron runs.
       for (const key of [other, otherShared, ...hubs, cronRun]) {
         expect.soft(recall.details, key).toMatchObject({
           results: expect.not.arrayContaining([expect.objectContaining({ sessionKey: key })]),
@@ -276,7 +269,6 @@ test("registered sandbox read tools recall the requesting human's independent se
       await expect(invoke("session_status", { sessionKey: incognito })).rejects.toThrow(
         /not visible/,
       );
-      // A shared transcript has other readers: creator reads are refused with the next step.
       currentKey = sharedRequester;
       tools = await createTools();
       const nextStep = /in a Draft session, which only you can read/;
@@ -297,7 +289,6 @@ test("registered sandbox read tools recall the requesting human's independent se
       });
       currentKey = requester;
       tools = await createTools();
-      // Each configuration starts new calls, not a policy change during admitted work.
       const baseConfig = config;
       for (const [policy, target] of [
         [{ sessions: { visibility: "self" } }, own],
@@ -331,8 +322,6 @@ test("the creator fact follows the run's requester even when the Gateway connect
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const human = ensureProfileForEmail("run-requester@example.test");
     const foreign = ensureProfileForEmail("someone-else@example.test");
-    // No named roles: a Gateway client without a sharing identity is owner-equivalent on every row.
-    // session.scope=global: the bare `global` session is agent-wide and every sender writes to it.
     const config: OpenClawConfig = {
       agents: { defaults: { sandbox: { sessionToolsVisibility: "spawned" } } },
       session: { scope: "global" },
@@ -353,7 +342,6 @@ test("the creator fact follows the run's requester even when the Gateway connect
         {
           sessionId,
           updatedAt: Date.now(),
-          // The agent-wide `global` session stays shared: every sender writes to it.
           visibility: key === other || key === "global" ? "shared" : "draft",
           createdActor: { type: "human", source: "profile", id: creator },
         },
@@ -376,7 +364,6 @@ test("the creator fact follows the run's requester even when the Gateway connect
     const context = requestContext(config);
     context.trackExecution = async (operation) => await operation();
     await initializeSessionReadContext(context);
-    // A shared-secret connection: scopes, no signed-in profile.
     const connection: GatewayClient = { connect: identifiedClient(foreign.id).connect };
     const authority = createTestOperatorAuthority({
       profileId: human.id,
@@ -433,7 +420,6 @@ test("the creator fact follows the run's requester even when the Gateway connect
       await expect(invoke("session_status", { sessionKey: other })).rejects.toThrow(
         /restricted|visible/,
       );
-      // Created by the requester but not private to them: no tool admits it as a creator read.
       for (const [name, args, leak] of [
         ["sessions_list", {}, /"key":"global"/],
         ["sessions_history", { sessionKey: "global" }, /quartz global/],

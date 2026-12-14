@@ -53,8 +53,6 @@ const loadResponsesStream = createLazyRuntimeModule(() => import("./responses-st
 const wrapOpenAIResponsesProviderStreamFn: NonNullable<
   OpenAIResponsesProviderHooks["wrapStreamFn"]
 > = (ctx) => {
-  // Catalog registration keeps synchronous hooks; StreamFn already permits async
-  // startup, so transport and tool execution load only when the stream is invoked.
   const loadStream = createLazyRuntimeSurface(loadResponsesStream, (runtime) =>
     runtime.wrapOpenAIResponsesStream(ctx),
   );
@@ -65,7 +63,6 @@ export function buildOpenAIResponsesProviderHooks(options?: {
   transport?: "auto" | "sse" | "websocket" | "websocket-cached";
 }): OpenAIResponsesProviderHooks {
   return {
-    // Native OpenAI caching is automatic; custom routes must explicitly opt in.
     isCacheTtlEligible: ({ provider, baseUrl, supportsPromptCacheKey }) =>
       normalizeProviderId(provider) === "openai" &&
       (supportsPromptCacheKey ??
@@ -84,7 +81,6 @@ export function buildOpenAIResponsesProviderHooks(options?: {
       ctx.auth?.mode === "oauth" && ctx.auth.authFlow === TOKEN_SHARING_AUTH_FLOW
         ? wrapOpenAIResponsesProviderStreamFn({
             ...ctx,
-            // Isolated completions share credential policy but must remain tool-free.
             nativeWebSearchAllowedByToolPolicy: false,
           })
         : undefined,

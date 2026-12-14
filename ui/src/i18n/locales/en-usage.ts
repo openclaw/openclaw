@@ -2,7 +2,6 @@ import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Analysis copy loads with Usage; shared labels and Settings search stay eager.
 const enUsage = {
   usage: {
     common: {
@@ -98,9 +97,10 @@ const enUsage = {
     },
     export: {
       label: "Export",
-      changed: "Session context changed while preparing the export. Refresh usage and try again.",
+      changed:
+        "OpenClaw couldn’t confirm that the export matches the Usage report. Select Refresh, then export again.",
       incomplete:
-        "Usage data is incomplete. Refresh usage and try again, or narrow the date range.",
+        "OpenClaw didn’t export the report because the usage data is incomplete. Select Refresh, narrow the date range, or select a single session. Then export again.",
       sessionsCsv: "Sessions CSV",
       dailyCsv: "Daily CSV",
       json: "JSON",

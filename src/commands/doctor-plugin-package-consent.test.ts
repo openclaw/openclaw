@@ -1,4 +1,3 @@
-// Mock registration must precede the transitive Doctor imports.
 import "../flows/doctor-health.test-support.js";
 import fs from "node:fs";
 import { note } from "@clack/prompts";
@@ -61,7 +60,6 @@ it.each([
           agents: { ownership: "explicit", entries: { main: { workspace: state.workspaceDir } } },
           gateway: { mode: "local", auth: { mode: "none" } },
         });
-        // Exercise Doctor's invocation and real preflight; only external package I/O is fixed.
         vi.spyOn(configFlow, "loadAndMaybeMigrateDoctorConfig").mockImplementation(
           loadAndMaybeMigrateDoctorConfig,
         );

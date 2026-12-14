@@ -2,13 +2,9 @@ import { loadBundleMcpRuntimeModules } from "./agent-bundle-mcp-runtime-modules.
 import type { BundleMcpSession } from "./agent-bundle-mcp-runtime-shared.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 
-/** Client closures owned by one server runtime. */
 export type McpSessionDisposals = {
-  /** Set once any closure could not confirm that its client and process are gone. */
   failed: boolean;
-  /** Closures still running; runtime cleanup joins them before it reports. */
   readonly pending: ReadonlySet<Promise<void>>;
-  /** Closes a session's client once; repeated calls join the first closure. */
   dispose(session: BundleMcpSession): Promise<void>;
 };
 

@@ -1,12 +1,3 @@
-/**
- * Catalog key allocation/CPU on frozen neutral, session, account, view, and option scopes.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-catalog-key-measure.mjs \
- *   [--owner .local/base-model-catalog-cache.ts] [--iterations 100000]
- * --owner overlays only the saved baseline module, retaining canonical dependency paths.
- * Alternate five serial baseline/candidate pairs. Acceptance: lower allocation/key,
- * non-adverse CPU/key, byte-identical keys, unchanged inputs. This measures key generation,
- * not RPC counts or production frequency. Requires Node 26 cumulative allocation counters.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

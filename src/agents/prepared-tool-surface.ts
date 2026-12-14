@@ -25,7 +25,6 @@ type CoreToolPolicyOptions = Pick<
   | "modelHasVision"
 >;
 
-/** Resolve once on the Gateway; placement hosts consume these secret-free facts. */
 export function prepareCoreToolPolicy(
   options: CoreToolPolicyOptions,
   execConfig = resolveExecToolConfig({ cfg: options.config, agentId: options.agentId }),
@@ -54,7 +53,6 @@ export function prepareCoreToolPolicy(
         : "config";
   return {
     workspaceOnly,
-    // Participation is Gateway-local; ordinary worker policies retain their wire shape.
     ...(participationCeiling ? { strictWorkspaceRoot: true } : {}),
     readOnly,
     applyPatchEnabled:
@@ -67,7 +65,6 @@ export function prepareCoreToolPolicy(
     imageSanitization: resolveImageSanitizationLimits(options.config),
     modelContextWindowTokens: options.modelContextWindowTokens,
     modelHasVision: options.modelHasVision,
-    // Worker turns run the repeat guard themselves and follow tools.loopDetection.enabled.
     ...(isAgentToolRepeatGuardEnabled(options.config, options.agentId)
       ? {}
       : { toolRepeatGuard: false as const }),

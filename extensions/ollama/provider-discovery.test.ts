@@ -1,6 +1,6 @@
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { jsonResponse, withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
+import { jsonResponse, withFetchPreconnect, withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createModel } from "./model.test-support.js";
 import { ollamaProviderDiscovery } from "./provider-discovery.js";
@@ -82,6 +82,59 @@ describe("Ollama provider", () => {
     });
     expect(provider).toMatchObject({ baseUrl, api: "openai-completions", apiKey });
     expect(tagAuthHeaders(fetch)).toEqual([`Bearer ${apiKey}`]);
+  });
+
+  it("discovers protected proxy models with tenant-scoped metadata", async () => {
+    const inspections: string[] = [];
+    await withServer(
+      (req, res) => {
+        const tenant = req.headers["x-tenant-key"];
+        if (
+          (tenant !== "tenant-a" && tenant !== "tenant-b") ||
+          req.headers.authorization !== "Bearer configured-key"
+        ) {
+          res.writeHead(401).end();
+          return;
+        }
+        res.setHeader("Content-Type", "application/json");
+        if (req.url === "/api/tags") {
+          res.end(JSON.stringify({ models: [{ name: "tenant-model", digest: "same-digest" }] }));
+          return;
+        }
+        inspections.push(tenant);
+        res.end(
+          JSON.stringify({
+            capabilities: ["completion", "vision"],
+            model_info: { "tenant.context_length": tenant === "tenant-a" ? 8192 : 16384 },
+          }),
+        );
+      },
+      async (baseUrl) => {
+        const providers = await Promise.all(
+          ["tenant-a", "tenant-b", "tenant-a"].map((tenant) =>
+            runOllamaCatalog({
+              provider: configuredProvider({
+                baseUrl,
+                apiKey: "configured-key",
+                headers: {
+                  "X-Tenant-Key": tenant,
+                  Authorization: "Bearer first-overridden-key",
+                  authorization: "Bearer overridden-key",
+                },
+                models: [],
+              }),
+              env: liveEnv,
+            }),
+          ),
+        );
+        expect(providers.map((provider) => provider?.models)).toMatchObject(
+          [8192, 16384, 8192].map((contextWindow) => [
+            { id: "tenant-model", contextWindow, input: ["text", "image"] },
+          ]),
+        );
+        expect(inspections.toSorted()).toEqual(["tenant-a", "tenant-b"]);
+      },
+    );
   });
 
   it("caps /api/show requests when /api/tags returns a very large model list", async () => {

@@ -11,6 +11,7 @@ import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recove
 import * as exec from "../process/exec.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { isNodeOnlyUpdateInstallation } from "../update/installation-identity.js";
+import { writeLauncher } from "../update/launcher.js";
 import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import * as gatewayEntrypoint from "./gateway-entrypoint.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
@@ -125,6 +126,16 @@ it("routes a node-only LaunchAgent install to its package installer", async () =
 
 describe("LaunchAgent plist", () => {
   beforeEach(mockPlutil);
+  it("limits each plist conversion to the remaining service budget", async () => {
+    const remaining = vi.fn().mockReturnValueOnce(100).mockReturnValue(35);
+    await decodeLaunchdPlistMetadata(Buffer.from(buildPlist()), 5000, remaining);
+    const timeouts = vi.mocked(exec.runExec).mock.calls.map((call) => {
+      const options = call[2];
+      return typeof options === "object" ? options.timeoutMs : options;
+    });
+    expect(timeouts).toEqual([100, 35]);
+  });
+
   it.each([undefined, "/runtime/bun", "/runtime/node", null])(
     "observes Program=%s without rewriting saved argv",
     async (Program) => {
@@ -245,7 +256,6 @@ console.log("service-path-import-ok");`,
   });
 });
 
-// Binary plist containing only a synthetic label, command, and inline environment value.
 const binaryPlist = Buffer.from(
   "YnBsaXN0MDDVAQIDBAUGBwkMDFVMYWJlbF8QEFByb2dyYW1Bcmd1bWVudHNfEBRFbnZpcm9ubWVudFZhcmlhYmxlc1lSdW5BdExvYWRZS2VlcEFsaXZlXxAZYWkub3BlbmNsYXcucm9sbGJhY2stdGVzdKEIXS91c3IvYmluL3RydWXRCgtfEBBTWU5USEVUSUNfSU5MSU5FXxAVcHJpdmF0ZSBmaXh0dXJlIHZhbHVlCQgTGSxDTVdzdYOGmbEAAAAAAAABAQAAAAAAAAANAAAAAAAAAAAAAAAAAAAAsg==",
   "base64",
@@ -291,13 +301,23 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     const old = path.join(stable, "openclaw.mjs");
     const tail = ["gateway", "--port", "28789", "--bind", "loopback"];
     const heap = "--max-old-space-size=4096";
+    const library = path.join(env.HOME, "libsqlite3.dylib");
+    const replacement = `${library}.new`;
+    const installEnv = {
+      ...env,
+      OPENCLAW_SQLITE_LIBRARY: path.relative(process.cwd(), replacement),
+    };
+    await fs.writeFile(library, "");
+    await fs.copyFile(library, replacement);
     await stageLaunchAgent({
       ...args,
+      workingDirectory: env.HOME,
       programArguments: ["/usr/bin/node", heap, old, ...tail],
       environment: {
         ...env,
         OPENCLAW_SERVICE_MARKER: "openclaw",
         NODE_OPTIONS: "--max-old-space-size=3072",
+        OPENCLAW_SQLITE_LIBRARY: " ./libsqlite3.dylib ",
       },
     });
     const source = await fs.readFile(plistPath, "utf8");
@@ -311,9 +331,15 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     const before = await fs.readFile(envFile);
     const entry = path.join(root, "dist", "index.js");
     vi.spyOn(gatewayEntrypoint, "resolveGatewayInstallEntrypoint").mockResolvedValue(entry);
-    vi.spyOn(runtimePaths, "resolvePinnedDaemonRuntimePath").mockResolvedValue("/opt/bun");
+    vi.spyOn(runtimePaths, "resolvePinnedDaemonRuntimePath").mockImplementation(
+      async (_path, _runtime, probeEnv) => {
+        await fs.access(probeEnv.OPENCLAW_SQLITE_LIBRARY ?? "");
+        return "/opt/bun";
+      },
+    );
     await seedCompletedRuntimePinMigration(env);
-    const refresh = () => serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: "/opt/bun" });
+    const refresh = () =>
+      serviceFiles.stageLaunchAgentBunRuntime({ env: installEnv, runtimePath: "/opt/bun" });
     await refresh();
     expect((await readLaunchAgentProgramArguments(env))?.programArguments).toEqual([
       "/opt/bun",
@@ -323,6 +349,16 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       ...tail,
     ]);
     expect(await fs.readFile(envFile)).toEqual(before);
+    await fs.unlink(library);
+    const { ino } = await fs.stat(envFile);
+    native.ownership.mockRejectedValueOnce(new Error("system-owned"));
+    await expect(refresh()).rejects.toThrow("system-owned");
+    expect((await fs.stat(envFile)).ino).toBe(ino);
+    await refresh();
+    const installed =
+      (await readLaunchAgentProgramArguments(env))?.environment?.OPENCLAW_SQLITE_LIBRARY ?? "";
+    expect(path.isAbsolute(installed)).toBe(true);
+    expect(await fs.realpath(installed)).toBe(await fs.realpath(replacement));
     await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
     const saved = await fs.readFile(plistPath);
     const job = await decodeLaunchdPlistMetadata(saved);
@@ -332,6 +368,61 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     expect(await refresh()).toBe(false);
     expect(await fs.readFile(plistPath)).toEqual(saved);
     expect(native.launchctl).not.toHaveBeenCalled();
+  });
+
+  it("switches the resident Gateway launcher to Bun without bypassing its release selection", async () => {
+    mockPlutil();
+    const { env, label, plistPath } = fixture("resident-bun", {});
+    const prefix = path.join(env.OPENCLAW_STATE_DIR, "git-install");
+    const launcher = await writeLauncher(prefix);
+    const release = path.join(prefix, "releases", "active", "openclaw");
+    await fs.mkdir(release, { recursive: true });
+    await fs.symlink(release, path.join(prefix, "openclaw"), "junction");
+    await writePlist(plistPath, {
+      label,
+      programArguments: ["/usr/bin/node", launcher, "gateway"],
+      environment: { ...env, OPENCLAW_SERVICE_MARKER: "openclaw" },
+    });
+    await seedCompletedRuntimePinMigration(env);
+    vi.spyOn(runtimePaths, "resolvePinnedDaemonRuntimePath").mockResolvedValue("/opt/bun");
+    const refresh = () => serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: "/opt/bun" });
+    const original = await fs.readFile(launcher);
+    await fs.appendFile(launcher, "\nconsole.log('operator startup');\n");
+    expect(await refresh()).toBe(false);
+    await fs.writeFile(launcher, original);
+    await refresh();
+    const saved = await readLaunchAgentProgramArguments(env);
+    expect(saved?.programArguments).toEqual(["/opt/bun", "--no-install", launcher, "gateway"]);
+  });
+
+  it("switches a stopped Gateway from a removed nvm installation to Bun", async () => {
+    mockPlutil();
+    const { env, label, plistPath, home } = fixture("removed-nvm-bun", {});
+    const prefix = path.join(home, ".nvm/versions/node/v24.22.1");
+    const oldEntry = path.join(prefix, "lib/node_modules/openclaw/dist/index.js");
+    await writePlist(plistPath, {
+      label,
+      programArguments: ["/opt/homebrew/bin/node", oldEntry, "gateway"],
+      environment: {
+        ...env,
+        OPENCLAW_SERVICE_MARKER: "openclaw",
+        OPENCLAW_SQLITE_LIBRARY: path.join(prefix, "libsqlite3.dylib"),
+      },
+    });
+    await seedCompletedRuntimePinMigration(env);
+    const entry = "/opt/openclaw/dist/index.js";
+    vi.spyOn(gatewayEntrypoint, "resolveGatewayInstallEntrypoint").mockResolvedValue(entry);
+    vi.spyOn(runtimePaths, "resolvePinnedDaemonRuntimePath").mockResolvedValue("/opt/bun");
+    const installEnv = { ...env, OPENCLAW_SQLITE_LIBRARY: path.join(home, "libsqlite3.dylib") };
+    const refresh = () =>
+      serviceFiles.stageLaunchAgentBunRuntime({ env: installEnv, runtimePath: "/opt/bun" });
+    await writeFile(oldEntry, "console.log('custom launcher')", 0o644);
+    expect(await refresh()).toBe(false);
+    await fs.rm(prefix, { recursive: true });
+    await refresh();
+    const saved = await readLaunchAgentProgramArguments(env);
+    expect(saved?.programArguments).toEqual(["/opt/bun", "--no-install", entry, "gateway"]);
+    expect(saved?.environment?.OPENCLAW_SQLITE_LIBRARY).toBe(installEnv.OPENCLAW_SQLITE_LIBRARY);
   });
 
   const actions = [

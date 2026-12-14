@@ -62,7 +62,6 @@ function startMcpCommand(stateDir, args) {
         ...process.env,
         OPENCLAW_STATE_DIR: stateDir,
         OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-        // Keep this exact child as the state owner for the SIGKILL recovery case.
         NODE_DISABLE_COMPILE_CACHE: "1",
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -240,8 +239,6 @@ async function exercise(mode) {
         assert.equal(requests.filter((entry) => entry.method === "tools/list").length, 2);
       }
     }
-    // Successful Docker enumeration is required: daemon errors must not be
-    // mistaken for absence. Include stopped/Created containers, not just live ones.
     assert.equal(
       await docker(["ps", "-aq", "--no-trunc", "--filter", `id=${id}`]),
       "",

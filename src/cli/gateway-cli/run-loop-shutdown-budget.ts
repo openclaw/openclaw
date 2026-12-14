@@ -9,8 +9,6 @@ import {
 import { readLaunchdStopTimeout } from "../../infra/launchd-stop-timeout.js";
 import { readSystemdStopTimeout } from "../../infra/systemd-stop-timeout.js";
 
-// Only an inconclusive probe may retain the startup budget; a confirmed absence
-// of a native deadline must not constrain an in-process restart.
 async function readNativeStopTimeout(stopping: boolean) {
   if (process.platform === "linux") {
     const systemd = await readSystemdStopTimeout();
@@ -20,10 +18,8 @@ async function readNativeStopTimeout(stopping: boolean) {
       inconclusive: !systemd || Boolean(systemd.warning),
     };
   }
-  // launchd's ExitTimeOut applies only while launchd is stopping the job.
   if (process.platform === "darwin" && stopping) {
     const read = await readLaunchdStopTimeout();
-    // A warned, non-null deadline confirms a stop with a defaulted timeout.
     return { ...read, inconclusive: read.stop === null && read.warning !== undefined };
   }
   return { stop: null, inconclusive: false };
@@ -39,14 +35,14 @@ export async function resolveGatewayShutdownBudget(
 ) {
   const native = await readNativeStopTimeout(refresh !== undefined);
   const nativeStop = native.stop;
-  const retained =
+  const retainedStartupBudget =
     refresh?.previous.nativeStopBudget && native.inconclusive ? refresh.previous : undefined;
   if (native.warning) {
     logger.warn(native.warning);
   }
-  if (retained) {
+  if (retainedStartupBudget) {
     logger.warn(
-      `Retaining the startup shutdown budget of ${retained.timeoutMs}ms because the current supervisor stop timeout could not be confirmed.`,
+      `Retaining the startup shutdown budget of ${retainedStartupBudget.timeoutMs}ms because the current supervisor stop timeout could not be confirmed.`,
     );
   }
   const stop = nativeStop ?? {
@@ -56,15 +52,13 @@ export async function resolveGatewayShutdownBudget(
         : GATEWAY_SERVICE_STOP_TIMEOUT_MS,
     source: supervisor === "launchd" ? "launchd ExitTimeOut" : "Gateway stop policy",
   };
-  // ExitTimeOut=0 is unlimited. It is an observed job value, not a native
-  // deadline that may cap a requested restart or arm a forced exit.
   const nativeStopBudget = nativeStop
     ? Number.isFinite(nativeStop.timeoutMs)
-    : supervisor === "launchd" || Boolean(retained);
-  // Scale margin and reserve to retain drain time under short native deadlines.
+    : supervisor === "launchd" || Boolean(retainedStartupBudget);
   const exitMarginMs = resolveSupervisorExitMarginMs(stop.timeoutMs);
   const limitMs =
-    retained?.timeoutMs ?? Math.min(GATEWAY_SHUTDOWN_TIMEOUT_MS, stop.timeoutMs - exitMarginMs);
+    retainedStartupBudget?.timeoutMs ??
+    Math.min(GATEWAY_SHUTDOWN_TIMEOUT_MS, stop.timeoutMs - exitMarginMs);
   const elapsedMs =
     refresh && nativeStopBudget
       ? Math.max(0, Math.ceil(performance.now() - refresh.acceptedAtMs))
@@ -75,7 +69,6 @@ export async function resolveGatewayShutdownBudget(
     nativeStopBudget,
     timeoutMs,
     reserveMs,
-    // Let cleanup failures reach the run loop before its native exit timer wins.
     cleanupBudget: (deadline: number | undefined, hardExitGraceMs: number) =>
       deadline === undefined
         ? undefined
@@ -87,7 +80,7 @@ export async function resolveGatewayShutdownBudget(
           },
     log: (phase: "startup" | "shutdown") => {
       logger.info(
-        `shutdown budget at ${phase}: drain=${Math.max(0, timeoutMs - reserveMs)}ms shutdown=${timeoutMs}ms reserve=${reserveMs}ms exitMargin=${exitMarginMs}ms; source=${retained ? `startup shutdown budget=${retained.timeoutMs}ms` : `${stop.source}=${stop.timeoutMs}ms`}`,
+        `shutdown budget at ${phase}: drain=${Math.max(0, timeoutMs - reserveMs)}ms shutdown=${timeoutMs}ms reserve=${reserveMs}ms exitMargin=${exitMarginMs}ms; source=${retainedStartupBudget ? `startup shutdown budget=${retainedStartupBudget.timeoutMs}ms` : `${stop.source}=${stop.timeoutMs}ms`}`,
       );
     },
   };

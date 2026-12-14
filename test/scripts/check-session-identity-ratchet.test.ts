@@ -39,6 +39,42 @@ it("distinguishes ID presence and type checks from identity comparisons", () => 
   }
 });
 
+it.each([
+  {
+    kind: "retrospective QA evidence",
+    excludedFile: "extensions/qa-lab/src/runtime-tool-search-evidence.ts",
+    adjacentFile: "extensions/qa-lab/src/runtime-tool-fixture.ts",
+    id: "runId",
+  },
+  {
+    kind: "Node inspector protocol sessions",
+    excludedFile: "src/logging/diagnostic-heap-snapshot.ts",
+    adjacentFile: "src/logging/diagnostic-profile.ts",
+    id: "sessionId",
+  },
+])("excludes $kind while checking adjacent runtime code", ({ excludedFile, adjacentFile, id }) => {
+  const root = tempDirs.make("openclaw-session-evidence-");
+  const { write } = fixtureFiles(root);
+  const comparison = `export const matches = event.${id} === target.${id};\n`;
+  write(excludedFile, "export {};\n");
+  write(adjacentFile, "export {};\n");
+  write("config/session-identity-allowlist.txt", "");
+  for (const args of [["init"], ["add", "."], ["commit", "-m", "fixture"]]) {
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      cwd: root,
+      env: createNestedGitEnv(),
+      stdio: "ignore",
+    });
+  }
+  write(excludedFile, comparison);
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(main(root, ["--base", "HEAD"]), JSON.stringify(errors.mock.calls)).toBe(0);
+  write(adjacentFile, comparison);
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${adjacentFile}: 2 > 0`));
+});
+
 it("accepts a presence guard without allowing additional identity comparisons", () => {
   const root = tempDirs.make("openclaw-session-identity-");
   const { write } = fixtureFiles(root);

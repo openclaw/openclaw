@@ -530,7 +530,6 @@ it.runIf(CONTAINER_WIRE_ENABLED)(
       await workerNode.waitForWorkersIdle();
       await expect(containerIds(`id=${container.id}`)).resolves.toBe("");
 
-      // Reuse the accepted Docker result for the move/teardown authority boundary.
       const request = operator.request.bind(operator);
       const session = <T>(method: string, params = {}) =>
         request<T>(`sessions.${method}`, { key: sessionKey, ...params });

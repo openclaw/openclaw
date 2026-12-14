@@ -57,7 +57,6 @@ describe("runCodexAppServerAttempt agent-end context", () => {
       setCodexTestModelSupportsTools(params, true);
       setCodexTestToolFactory(params, () => [createRuntimeDynamicTool("skill_workshop")]);
 
-      // Protocol events drive these cases; host load must not spend the execution budget.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const run = runCodexAppServerAttempt(params);
       try {

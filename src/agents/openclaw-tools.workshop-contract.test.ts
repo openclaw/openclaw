@@ -62,7 +62,6 @@ afterEach(async () => {
   await state.cleanup();
 });
 
-/** A Workshop background review: the plugin's own fork of the reviewed session. */
 function reviewFork(sourceSessionKey: string) {
   return {
     inputProvenance: {
@@ -81,8 +80,6 @@ function tools(overrides: Partial<NonNullable<Parameters<typeof createOpenClawTo
     workspaceDir: state.workspaceDir,
     agentSessionKey: "agent:main:contract",
     runId,
-    // Run facts an embedded attempt gives its tools: the admitted-run guard, and the run id
-    // the tool-call wrapper attributes plugin-reported skill use to.
     assertInvocationCurrent: () => {},
     beforeToolCallHookContext: { runId },
     ...overrides,
@@ -644,7 +641,6 @@ describe("Workshop through the OpenClaw tool set", () => {
         tools(overrides)
           .map((tool) => tool.name)
           .filter((name) => name === "skill_workshop" || name === "skill_library");
-      // A session lists skill_library on every turn; without the host's grant the call is refused.
       expect(skillToolNames({ sandboxed: true })).toEqual(["skill_library"]);
       expect(skillToolNames({}).toSorted()).toEqual(["skill_library", "skill_workshop"]);
       const ungranted = tools({}).find((tool) => tool.name === "skill_library")!;
@@ -682,7 +678,7 @@ describe("Workshop through the OpenClaw tool set", () => {
         "agent:main:contract",
         decideTurnGrant(["operator.admin"]),
       );
-      expect(capability?.defaultTarget).toBe(multiple ? "personal" : "workspace");
+      expect(capability?.defaultTarget).toBe("workspace");
       const admission = prepareSystemAgentRunAdmission(
         config,
         randomUUID(),
@@ -692,12 +688,7 @@ describe("Workshop through the OpenClaw tool set", () => {
       try {
         const admitted = await admission.admit("embedded");
         capability!.bind(admitted);
-        // Documented loss: the plugin tool refuses sandboxed runs, so this library turn is not
-        // sandboxed (it was `sandboxed: true` while core admitted Workshop through the grant).
         const run = { sandboxed: false, skillLibraryAuthoring: capability };
-        // Plugin tools follow core tools; provider requests sort tools by name, so only the set
-        // of skill tools is model-visible behavior.
-        // A personal-default requester keeps Workshop listed and refused (see below).
         expect(skillToolNames(run).toSorted()).toEqual(["skill_library", "skill_workshop"]);
         const surface = tools(run);
         const invoke = (name: string, args: Record<string, unknown>) =>
@@ -710,20 +701,14 @@ describe("Workshop through the OpenClaw tool set", () => {
             },
             () => surface.find((tool) => tool.name === name)!.execute("personal", args),
           );
-        if (multiple) {
-          const refused = await invoke("skill_workshop", { action: "list" });
-          expect(refused.details).toMatchObject({ gated: true });
-          expect(JSON.stringify(refused.content)).toContain("Use skill_library instead.");
-        } else {
-          await invoke("skill_workshop", {
-            action: "create",
-            name: "workspace",
-            content: skill("workspace"),
-          });
-          expect(await fs.readFile(path.join(root, "workspace", "SKILL.md"), "utf8")).toBe(
-            skill("workspace"),
-          );
-        }
+        await invoke("skill_workshop", {
+          action: "create",
+          name: "workspace",
+          content: skill("workspace"),
+        });
+        expect(await fs.readFile(path.join(root, "workspace", "SKILL.md"), "utf8")).toBe(
+          skill("workspace"),
+        );
         const personal = multiple ? {} : { target: "personal" };
         const receipt = await invoke("skill_library", {
           ...personal,

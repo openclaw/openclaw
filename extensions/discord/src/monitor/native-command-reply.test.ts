@@ -30,6 +30,7 @@ vi.mock("openclaw/plugin-sdk/web-media", async (importOriginal) => ({
 
 function createInteraction() {
   return {
+    rawData: {},
     reply: vi.fn<(payload: MessagePayload) => Promise<unknown>>().mockResolvedValue({ ok: true }),
     followUp: vi
       .fn<(payload: MessagePayload) => Promise<unknown>>()
@@ -310,6 +311,7 @@ it("sends singular WebP media after blank plural URLs across a real multipart re
     kind: "image",
   });
   const interaction = {
+    rawData: {},
     reply: vi.fn(),
     followUp: vi.fn(async (data: unknown) =>
       loopback.rest.post("/webhooks/123/token", { body: data }),
