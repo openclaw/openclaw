@@ -436,6 +436,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 contextTokenBudget: promptContext.contextTokenBudget,
                 reserveTokens,
                 maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
+                streamStrategy,
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,

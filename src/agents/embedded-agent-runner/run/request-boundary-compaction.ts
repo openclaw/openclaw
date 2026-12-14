@@ -102,6 +102,7 @@ export function createRequestBoundaryCompaction(params: {
     onRequested: () => void;
   };
   maxOutputTokens?: number;
+  streamStrategy?: string;
   runId?: string;
   isToolBoundarySafe?: () => boolean;
   timeoutMs: number;
@@ -391,14 +392,22 @@ export function createRequestBoundaryCompaction(params: {
     }
     const requestedMaxTokens =
       (options?.maxTokens ?? params.maxOutputTokens) || model.compactionOutputTokens;
+    const usesApiTransport =
+      !params.streamStrategy ||
+      params.streamStrategy === "provider" ||
+      params.streamStrategy === `boundary-aware:${model.api}`;
     const reservation =
       requestedMaxTokens === null
         ? undefined
-        : await resolveRequestOutputTokens(model, {
-            maxTokens: requestedMaxTokens,
-            reasoning: options?.reasoning,
-            thinkingBudgets: options?.thinkingBudgets,
-          });
+        : await resolveRequestOutputTokens(
+            model,
+            {
+              maxTokens: requestedMaxTokens,
+              reasoning: options?.reasoning,
+              thinkingBudgets: options?.thinkingBudgets,
+            },
+            usesApiTransport,
+          );
     const maxOutputTokens =
       reservation ?? (requestedMaxTokens === null ? windowTokens : model.maxTokens);
     if (

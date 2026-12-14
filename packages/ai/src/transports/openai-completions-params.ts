@@ -229,6 +229,27 @@ export function resolveCompletionsContextOutputBudget(
   return budget.cap;
 }
 
+export function resolveCompletionsMaxTokens(
+  model: Pick<OpenAIModeModel, "params" | "maxTokens">,
+  requested: number | undefined,
+  mode: "direct" | "managed",
+) {
+  const limit = asPositiveFiniteNumber(model.maxTokens);
+  const modelMaxTokens = limit === undefined ? undefined : Math.floor(limit);
+  const useDefault = mode === "managed" && !requested;
+  const effectiveMaxTokens = useDefault
+    ? resolveMaxTokensParam(model.params) || model.maxTokens
+    : requested;
+  const maxTokens =
+    !useDefault &&
+    requested !== undefined &&
+    modelMaxTokens !== undefined &&
+    requested > modelMaxTokens
+      ? modelMaxTokens
+      : effectiveMaxTokens;
+  return { effectiveMaxTokens, maxTokens, modelMaxTokens };
+}
+
 export function buildOpenAICompletionsRequest(
   model: OpenAIModeModel,
   context: ProviderContext,
@@ -409,34 +430,23 @@ export function buildOpenAICompletionsRequest(
   const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, requestedEffort);
   const direct = policy.mode === "direct";
   {
-    let effectiveMaxTokens = options?.maxTokens;
-    const clampToModelMaxTokens = direct || Boolean(effectiveMaxTokens);
-    if (!direct && !effectiveMaxTokens) {
-      effectiveMaxTokens = resolveMaxTokensParam(model.params) || model.maxTokens;
-    }
+    const { effectiveMaxTokens, maxTokens, modelMaxTokens } = resolveCompletionsMaxTokens(
+      model,
+      options?.maxTokens,
+      policy.mode,
+    );
+    let clampedMaxTokens = maxTokens;
     const effectiveContextTokens =
       asPositiveFiniteNumber((model as { contextTokens?: number }).contextTokens) ??
       asPositiveFiniteNumber(model.contextWindow);
-    let clampedMaxTokens = effectiveMaxTokens;
-    const modelOutputLimit = asPositiveFiniteNumber(model.maxTokens);
-    const modelMaxTokens =
-      modelOutputLimit === undefined ? undefined : Math.floor(modelOutputLimit);
-    if (
-      clampToModelMaxTokens &&
-      clampedMaxTokens !== undefined &&
-      modelMaxTokens !== undefined &&
-      clampedMaxTokens > modelMaxTokens
-    ) {
-      clampedMaxTokens = modelMaxTokens;
-      if (policy.mode === "managed") {
-        emitModelTransportDebug(
-          log,
-          () =>
-            `[completions] clamp_max_tokens provider=${model.provider} api=${model.api} ` +
-            `model=${model.id} requested=${effectiveMaxTokens} output=${clampedMaxTokens} ` +
-            `modelMaxTokens=${modelMaxTokens}`,
-        );
-      }
+    if (!direct && effectiveMaxTokens && clampedMaxTokens !== effectiveMaxTokens) {
+      emitModelTransportDebug(
+        log,
+        () =>
+          `[completions] clamp_max_tokens provider=${model.provider} api=${model.api} ` +
+          `model=${model.id} requested=${effectiveMaxTokens} output=${clampedMaxTokens} ` +
+          `modelMaxTokens=${modelMaxTokens}`,
+      );
     }
     if (
       compatDetection?.capabilities.usesExplicitProxyLikeEndpoint &&

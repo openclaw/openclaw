@@ -5,7 +5,7 @@ import {
   resolveCompletionTokenReservation,
 } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
-import { resolveMaxTokensParam } from "./model-max-tokens-params.js";
+import { resolveCompletionsMaxTokens } from "./openai-completions-params.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import {
@@ -102,7 +102,7 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
     {
       create: createOpenAICompletionsTransportStreamFn,
       reserveOutput: (model, options) =>
-        options.maxTokens || resolveMaxTokensParam(model.params) || model.maxTokens,
+        resolveCompletionsMaxTokens(model, options.maxTokens, "managed").maxTokens,
     },
   ],
   [
@@ -134,8 +134,9 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
 export async function resolveRequestOutputTokens(
   model: Model,
   options: OutputOptions,
+  usesApiTransport: boolean,
 ): Promise<number | undefined> {
-  const reserve = TRANSPORT_STREAM_FACTORIES.get(model.api)?.reserveOutput;
+  const reserve = usesApiTransport && TRANSPORT_STREAM_FACTORIES.get(model.api)?.reserveOutput;
   if (reserve) {
     return reserve(model, options);
   }

@@ -295,6 +295,7 @@ async function fixture(
     model?: Parameters<ReturnType<typeof createRequestBoundaryCompaction>>[1];
     maxOutputTokens?: number;
     contextTokenBudget?: number;
+    streamStrategy?: string;
     systemPrompt?: string;
     runtimeContext?: string;
     timeoutMs?: number;
@@ -367,6 +368,7 @@ async function fixture(
           session,
           engineRequest: options.engineRequest,
           maxOutputTokens: options.maxOutputTokens,
+          streamStrategy: options.streamStrategy,
           contextTokenBudget,
           reserveTokens: contextTokenBudget / 4,
           isToolBoundarySafe: () => options.toolSafe ?? true,
@@ -502,6 +504,8 @@ describe("warm text compaction at the request boundary", () => {
   it.each([
     ["anthropic-messages", model.id, 128_000, undefined, undefined, 0, 110_000],
     ["anthropic-messages", model.id, 128_000, 50_000, undefined, 1, 110_000],
+    ["anthropic-messages", model.id, 128_000, undefined, undefined, 1, 110_000, "anthropic-vertex"],
+    ["openai-completions", "local", 1_200, 3_000, undefined, 0],
     ["openai-completions", "local", 1_200, undefined, undefined, 0],
     ["openai-responses", "local", 3_000, undefined, undefined, 1],
     ["openai-responses", "local", 1_200, undefined, undefined, 0],
@@ -518,8 +522,18 @@ describe("warm text compaction at the request boundary", () => {
     ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 0],
     ["google-vertex", "gemini-2.5-pro", 3_000, 1_200, 1_024, 1],
   ] as const)(
-    "reserves the reply on %s/%s (%i to %s, thinking budget %s)",
-    async (api, id, limit, maxTokens, budget, count, contextTokenBudget = 8_000) => {
+    "reserves the reply on %s/%s (%i to %s, thinking budget %s) case %#",
+    async (
+      api,
+      id,
+      limit,
+      maxTokens,
+      budget,
+      count,
+      windowTokens?: number,
+      streamStrategy?: string,
+    ) => {
+      const contextTokenBudget = windowTokens ?? 8_000;
       const history = SessionManager.inMemory();
       await history.appendMessageAsync({
         role: "user",
@@ -529,10 +543,12 @@ describe("warm text compaction at the request boundary", () => {
       const f = await fixture({
         history,
         contextTokenBudget,
+        streamStrategy,
         model: {
           ...model,
           api,
           id,
+          provider: streamStrategy ?? model.provider,
           reasoning: true,
           maxTokens: limit,
           contextWindow: contextTokenBudget,
