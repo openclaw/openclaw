@@ -143,7 +143,7 @@ export function createDispatchFixture(
       unavailableCandidateArtifact?: string;
     }>;
     releaseNotes?: string;
-    npmLatest?: string;
+    npmLatest?: string | unknown[];
     notesBaseline?: string;
     candidateOpenPrHead?: boolean;
     candidateWebFlowMerge?: boolean;

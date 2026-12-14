@@ -12,6 +12,7 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
@@ -74,9 +75,55 @@ async function armStoppedRun(
     entry,
     producer: { abortSignal: new AbortController().signal, completed },
   });
-  const stop = () => registration.controller.abort(createAgentRunDirectAbortError("rpc"));
+  const stop = (cause: "rpc" | "subagent-kill" = "rpc") =>
+    registration.controller.abort(createAgentRunDirectAbortError(cause));
   return { scope, text, runId, registration, entry, warn, broadcast, before, stop };
 }
+
+it.each(["rpc", "subagent-kill"] as const)(
+  "saves a partial after %s without inheriting another session's transcript writer",
+  (cause) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const producer = createDeferred<unknown>();
+      const run = await armStoppedRun(state.sessionsDir(), producer.promise);
+      const parent = {
+        ...run.scope,
+        sessionKey: "agent:main:parent",
+        sessionId: "parent-session",
+      };
+      await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: 1 });
+      const beforeParent = await loadTranscriptEvents(parent);
+      try {
+        await withOwnedSessionTranscriptWrites(
+          {
+            sessionTarget: parent,
+            assertCommitAllowed: () => {},
+            withTranscriptWrite: trackAsyncWork,
+          },
+          async () => run.stop(cause),
+        );
+        producer.resolve(undefined);
+        await expect(run.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
+        expect(await loadTranscriptEvents(run.scope)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              message: expect.objectContaining({
+                role: "assistant",
+                openclawDisplayContent: [{ type: "text", text: run.text }],
+                openclawAbort: { aborted: true, origin: "rpc", runId: run.runId },
+              }),
+            }),
+          ]),
+        );
+        expect(await loadTranscriptEvents(parent)).toEqual(beforeParent);
+        expect(run.warn).not.toHaveBeenCalled();
+      } finally {
+        producer.resolve(undefined);
+        await run.entry.adapter.abortedPartialSave;
+        run.registration.cleanup();
+      }
+    }),
+);
 
 it.each([
   ["rejected partial", CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE, false, false],
