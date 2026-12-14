@@ -85,7 +85,19 @@ export function preloadEvidenceProblem(
     return "preload evidence does not match the measured run";
   const effect = evidence.effect;
   if (preload.mode === "heap-limit") {
+    const pressureAt = (sample: unknown, boundary: number) =>
+      isRecord(sample) &&
+      count(sample.at) &&
+      sample.at >= boundary &&
+      sample.at - boundary <= 10_000 &&
+      count(sample.heapSizeLimitBytes) &&
+      sample.heapSizeLimitBytes === effect.heapSizeLimitBytes &&
+      count(sample.usedHeapBytes) &&
+      sample.usedHeapBytes <= sample.heapSizeLimitBytes &&
+      sample.usedHeapBytes / sample.heapSizeLimitBytes >= 0.79;
     if (
+      !pressureAt(effect.startSample, window.start) ||
+      !pressureAt(effect.stopSample, window.end) ||
       !count(effect.heapSizeLimitBytes) ||
       effect.heapSizeLimitBytes === 0 ||
       !count(effect.usedHeapAfterBytes) ||
@@ -102,7 +114,9 @@ export function preloadEvidenceProblem(
     !count(effect.held) ||
     effect.held === 0 ||
     !count(effect.attempts) ||
-    !count(effect.refused) ||
+    effect.refused !== 0 ||
+    !count(effect.longestGapMs) ||
+    effect.longestGapMs > 6000 ||
     effect.held + effect.refused !== effect.attempts ||
     !count(effect.first) ||
     !count(effect.last) ||

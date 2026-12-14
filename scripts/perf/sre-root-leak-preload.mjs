@@ -33,7 +33,9 @@ if (isMainThread) {
   let timer;
   const observations = [];
   let cutoff = Infinity;
-  const start = () => {
+  let startedAt;
+  const start = (at) => {
+    startedAt = at;
     timer = setInterval(() => {
       const at = Date.now();
       const lease = begin(ORIGIN);
@@ -60,6 +62,10 @@ if (isMainThread) {
         attempts: measured.length,
         first: measured[0]?.at,
         last: measured.at(-1)?.at,
+        longestGapMs: measured.reduce(
+          (gap, entry, index) => Math.max(gap, entry.at - (measured[index - 1]?.at ?? startedAt)),
+          cutoff - (measured.at(-1)?.at ?? startedAt),
+        ),
       };
     },
   );

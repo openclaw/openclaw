@@ -99,7 +99,14 @@ function messageBody(payload: Record<string, unknown>): "missing" | "required" |
       : "missing";
   }
   const receipt = nested ? nestedToolBody(message) : hasBodyContent(message.content) && message;
-  if (!receipt) {
+  if (
+    !receipt ||
+    typeof receipt.toolName !== "string" ||
+    !receipt.toolName.trim() ||
+    typeof receipt.toolCallId !== "string" ||
+    !receipt.toolCallId.trim() ||
+    typeof receipt.isError !== "boolean"
+  ) {
     return "missing";
   }
   return typeof payload.messageId === "string" &&

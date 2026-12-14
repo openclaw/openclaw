@@ -73,7 +73,11 @@ import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
 import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
 import { measurementMemoryScope } from "./team-shape-heap-containment.ts";
 import { controlSrePreload, resolveSrePreload } from "./team-shape-preload.ts";
-import { resolveRefusedCallStormOptions, startSreFaultModes } from "./team-shape-sre.ts";
+import {
+  resolveRefusedCallStormOptions,
+  startSreFaultModes,
+  SRE_PROBE_INTERVAL_MS,
+} from "./team-shape-sre.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import {
   createTeamStressFanoutReceipts,
@@ -6854,12 +6858,20 @@ try {
           connectParams,
           storm: refusedCallStorm,
           probes: values["usability-probes"]
-            ? { intervalMs: 5_000, stopSessionKey: parentKey }
+            ? { intervalMs: SRE_PROBE_INTERVAL_MS, stopSessionKey: parentKey }
             : undefined,
           paramsFor: (method) =>
             method === "workboard.cards.list" ? { sessionKey: parentKey } : {},
         })
       : undefined;
+  if (sreFaults?.setupInvalid) {
+    await sreFaults.stop();
+    writeFileSync(
+      path.join(output, "sre-faults.json"),
+      JSON.stringify(await sreFaults.summarize(0), null, 2),
+    );
+    throw new Error(`INVALID FAULT during setup: ${sreFaults.setupInvalid}`);
+  }
   if (values["start-file"]) {
     while (!existsSync(values["start-file"])) {
       assertGatewayAlive();

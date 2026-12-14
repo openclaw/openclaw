@@ -29,12 +29,26 @@ if (isMainThread) {
     usedHeapBeforeBytes: before.used_heap_size,
     usedHeapAfterBytes: after.used_heap_size,
   };
+  const sample = () => {
+    const heap = getHeapStatistics();
+    return {
+      at: Date.now(),
+      heapSizeLimitBytes: heap.heap_size_limit,
+      usedHeapBytes: heap.used_heap_size,
+    };
+  };
+  let startSample;
+  let stopSample;
   installPreloadEvidence(
     "heap-limit",
     new URL(import.meta.url),
-    () => {},
-    () => {},
-    () => effect,
+    () => {
+      startSample = sample();
+    },
+    () => {
+      stopSample = sample();
+    },
+    () => ({ ...effect, startSample, stopSample }),
   );
   console.log(`SRE_HEAP_BALLAST ${JSON.stringify(effect)}`);
 }

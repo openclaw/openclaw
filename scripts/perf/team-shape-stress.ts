@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -215,6 +216,7 @@ type SreCampaign = {
   builds: Record<string, unknown>;
   toolingSourceSha256: Record<string, string>;
   hostFingerprint: string | null;
+  harnessSourceTree: string | null;
   node: string;
 };
 
@@ -267,6 +269,70 @@ function baselineLatency(value: unknown) {
   return undefined;
 }
 
+export function stressHarnessTree(directory: string): string | null {
+  try {
+    const git = (...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-C", directory, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", ...args],
+        {
+          encoding: "utf8",
+          timeout: 60_000,
+          maxBuffer: 64 * 1024 ** 2,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+    if (
+      realpathSync(git("rev-parse", "--show-toplevel").trim()) !== realpathSync(directory) ||
+      git("status", "--porcelain=v1", "--untracked-files=all").trim() ||
+      git("ls-files", "-v", "-z")
+        .split("\0")
+        .some((row) => row && !row.startsWith("H "))
+    )
+      return null;
+    git("diff", "--no-ext-diff", "--no-textconv", "--exit-code", "HEAD", "--");
+    const tree = git("rev-parse", "HEAD^{tree}").trim();
+    return /^[a-f0-9]{40}$/u.test(tree) ? tree : null;
+  } catch {
+    return null;
+  }
+}
+
+function sreProvenanceProblem(campaign: SreCampaign, arm: SreArm): string | undefined {
+  if (
+    !sha256(campaign.hostFingerprint) ||
+    !campaign.node ||
+    !/^[a-f0-9]{40}$/u.test(campaign.harnessSourceTree ?? "")
+  )
+    return "host, Node runtime or clean harness source tree is unverified";
+  if (
+    [
+      "team-shape-stress.ts",
+      "team-shape-stress-fixture.ts",
+      "transcript-broadcast-measure.ts",
+      "scripts/lib",
+    ].some((name) => !sha256(campaign.toolingSourceSha256[name])) ||
+    !Object.values(campaign.toolingSourceSha256).every(sha256)
+  )
+    return "measurement source fingerprints are incomplete";
+  const build = campaign.builds[arm.control ? "base" : arm.side];
+  if (
+    !isRecord(build) ||
+    !sha256(build.entrySha256) ||
+    !sha256(build.distSha256) ||
+    !isRecord(build.buildInfo) ||
+    typeof build.buildInfo.commit !== "string" ||
+    !/^[a-f0-9]{40}$/u.test(build.buildInfo.commit) ||
+    typeof build.buildInfo.buildId !== "string" ||
+    !build.buildInfo.buildId.trim() ||
+    typeof build.buildInfo.builtAt !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(build.buildInfo.builtAt) ||
+    !Number.isFinite(Date.parse(build.buildInfo.builtAt))
+  )
+    return "Gateway distribution or build provenance is unverified";
+  return undefined;
+}
+
 export function selectSreBaseline(
   source: unknown,
   current: SreCampaign,
@@ -285,6 +351,8 @@ export function selectSreBaseline(
   ) {
     return reject("expected a team-stress campaign");
   }
+  const provenanceProblem = sreProvenanceProblem(current, arm);
+  if (provenanceProblem) return reject(provenanceProblem);
   const options = source.options;
   if (
     options.sreTargets !== true ||
@@ -298,22 +366,13 @@ export function selectSreBaseline(
     current.options.smoke !== false ||
     !sha256(current.hostFingerprint) ||
     source.hostFingerprint !== current.hostFingerprint ||
-    source.node !== current.node
+    source.node !== current.node ||
+    source.harnessSourceTree !== current.harnessSourceTree
   ) {
     return reject("smoke status, host identity or Node runtime is incompatible or unverified");
   }
-  if (
-    [
-      "team-shape-stress.ts",
-      "team-shape-stress-fixture.ts",
-      "transcript-broadcast-measure.ts",
-      "scripts/lib",
-    ].some((name) => !sha256(current.toolingSourceSha256[name])) ||
-    !Object.values(current.toolingSourceSha256).every(sha256) ||
-    !isDeepStrictEqual(source.toolingSourceSha256, current.toolingSourceSha256)
-  ) {
+  if (!isDeepStrictEqual(source.toolingSourceSha256, current.toolingSourceSha256))
     return reject("harness or fixture source differs or is unverified");
-  }
   for (const field of shapeFields) {
     if (current.options[field] === undefined || options[field] !== current.options[field]) {
       return reject(`fixture or workload mismatch: ${field}`);
@@ -325,24 +384,13 @@ export function selectSreBaseline(
   if (
     !isRecord(build) ||
     !isRecord(anchor) ||
-    !sha256(build.entrySha256) ||
     build.entrySha256 !== anchor.entrySha256 ||
-    !sha256(build.distSha256) ||
     build.distSha256 !== anchor.distSha256 ||
-    !isRecord(build.buildInfo) ||
-    typeof build.buildInfo.commit !== "string" ||
-    !/^[0-9a-f]{40}$/u.test(build.buildInfo.commit) ||
-    typeof build.buildInfo.buildId !== "string" ||
-    !build.buildInfo.buildId.trim() ||
-    typeof build.buildInfo.builtAt !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(build.buildInfo.builtAt) ||
-    !Number.isFinite(Date.parse(build.buildInfo.builtAt)) ||
     !isDeepStrictEqual(anchor.buildInfo, build.buildInfo)
-  ) {
+  )
     return reject(
       `actual ${buildSide} build content or build-info provenance differs or is unverified`,
     );
-  }
   if (
     options.mode !== arm.mode &&
     !(options.mode === "both" && ["timing", "allocation"].includes(arm.mode))
@@ -594,6 +642,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
   const comparisonIssues: Record<string, string> = {};
   const manifest = {
     format: "openclaw-team-stress-v1",
+    harnessSourceTree: stressHarnessTree(root),
     comparisonIssues,
     options: {
       ...options,
@@ -672,7 +721,11 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
       for (const side of order) {
         const arm = { mode, control, pair: pair + 1, side };
         const runName = runKey(arm);
-        const baseline =
+        if (options.sreTargets && !options.smoke && mode === "timing") {
+          const problem = sreProvenanceProblem(manifest, arm);
+          if (problem) throw new Error(`SRE provenance preflight: ${problem}`);
+        }
+        let baseline =
           baselineSource !== undefined && mode === "timing"
             ? selectSreBaseline(baselineSource, manifest, arm)
             : options.smoke || !noFault(manifest.options)
@@ -842,6 +895,18 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             preload,
           });
           if (!options.smoke && mode === "timing") {
+            if (baseline === undefined) {
+              try {
+                selectSreBaseline(manifest, manifest, arm);
+              } catch (error) {
+                const problem = error instanceof Error ? error.message : "S0 is not reusable";
+                comparisonIssues[runName] = problem;
+                measurements[runName].invalidFault = [measurements[runName].invalidFault, problem]
+                  .filter(Boolean)
+                  .join("; ");
+                baseline = {};
+              }
+            }
             targets[runName] = judgeUsabilityTargets(measurements[runName], baseline);
           }
           writeFileSync(

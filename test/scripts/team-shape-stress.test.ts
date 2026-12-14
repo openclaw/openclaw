@@ -181,7 +181,13 @@ it("requires error bodies even on optional roster clients", () => {
 it.each([{ content: [] }, { content: "" }, { content: [{ type: "text", text: "" }] }])(
   "requires structural error bodies even with empty content: %j",
   ({ content }) => {
-    const message = { role: "toolResult", toolName: "read", isError: true, content };
+    const message = {
+      role: "toolResult",
+      toolName: "read",
+      toolCallId: "empty-result",
+      isError: true,
+      content,
+    };
     const envelope = {
       sessionKey: "parent",
       messageId: "empty-error",
@@ -674,8 +680,8 @@ it("never awards passing latency for failed probes or a Stop without positive id
     pair: 1,
     mode: "timing",
     smoke: true,
-    durationMs: 1000,
-    workloadWindow: { start: 1, end: 1001 },
+    durationMs: 10000,
+    workloadWindow: { start: 1, end: 10001 },
     metrics: { eventLoopP99Ms: 2, mainThreadCpuPercent: 5 },
     rpc: {
       "chat.send": { count: 1, p50Ms: 3, p95Ms: 3, p99Ms: 3, maxMs: 3 },
@@ -695,24 +701,24 @@ it("never awards passing latency for failed probes or a Stop without positive id
       JSON.stringify({
         format: "openclaw-team-sre-faults-v1",
         startedAtEpochMs: 1,
-        stoppedAtEpochMs: 1001,
+        stoppedAtEpochMs: 10001,
         probes: {
-          intervalMs: 500,
+          intervalMs: 5000,
           window: run.workloadWindow,
           coverage: {
             health: {
-              first: 251,
-              last: 751,
-              completed: 753,
-              longestGapMs: 500,
+              first: 2501,
+              last: 7501,
+              completed: 7503,
+              longestGapMs: 5000,
               calls: 2,
               lastDurationMs: 2,
             },
             "chat.abort": {
-              first: 251,
-              last: 751,
-              completed: 753,
-              longestGapMs: 500,
+              first: 2501,
+              last: 7501,
+              completed: 7503,
+              longestGapMs: 5000,
               calls: 2,
               lastDurationMs: 2,
             },
@@ -730,15 +736,32 @@ it("never awards passing latency for failed probes or a Stop without positive id
   );
   expect(baseline.invalidFault).toBeUndefined();
   expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
+  const incompleteRoots = JSON.parse(
+    fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"),
+  );
+  incompleteRoots.probes.rootRequests = {
+    samples: [
+      { elapsedMs: 1, count: 1 },
+      { elapsedMs: 2, count: null },
+    ],
+    quiesce: { afterMs: 60000, count: 20 },
+  };
+  fs.writeFileSync(path.join(resultDir, "sre-faults.json"), JSON.stringify(incompleteRoots));
+  expect(
+    judgeUsabilityTargets(usabilityMeasurementsForRun(run), baseline).find((row) =>
+      row.id.startsWith("T5"),
+    )?.verdict,
+  ).toBe("FAIL");
+  save(good("OK"), good("IDLE"));
   const slow = JSON.parse(fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
-  slow.probes.byMethod.health = { count: 1, p99Ms: 1000, codes: { OK: 1 } };
+  slow.probes.byMethod.health = { count: 1, p99Ms: 10000, codes: { OK: 1 } };
   slow.probes.coverage.health = {
     first: 1,
     last: 1,
-    completed: 1001,
+    completed: 10001,
     longestGapMs: 0,
     calls: 1,
-    lastDurationMs: 1000,
+    lastDurationMs: 10000,
   };
   fs.writeFileSync(path.join(resultDir, "sre-faults.json"), JSON.stringify(slow));
   expect(
@@ -771,6 +794,12 @@ it("never awards passing latency for failed probes or a Stop without positive id
       judgeUsabilityTargets(invalidFault, baseline).find((row) => row.id === "T3a")?.verdict,
     ).toBe("FAIL");
   }
+  save({ count: 1, p99Ms: 2, codes: { OK: 1, RPC_TRANSPORT: 1 } }, good("IDLE"));
+  const staleError = JSON.parse(fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
+  staleError.probes.coverage.health.last = 10002;
+  staleError.probes.coverage.health.completed = 10004;
+  fs.writeFileSync(path.join(resultDir, "sre-faults.json"), JSON.stringify(staleError));
+  expect(usabilityMeasurementsForRun(run).healthUnavailable).toBeUndefined();
   for (const requested of [
     { storm: resolveRefusedCallStormOptions({ preset: "workboard-forbidden" }) },
     { preload: { mode: "unverified" as const, sha256: "a".repeat(64) } },
@@ -893,6 +922,7 @@ it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns"
     options,
     node: "synthetic",
     hostFingerprint: hash,
+    harnessSourceTree: "c".repeat(40),
     builds: { candidate: build },
     toolingSourceSha256: {
       "team-shape-stress.ts": hash,
@@ -944,6 +974,7 @@ it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns"
   ).toMatchObject(m);
   for (const invalid of [
     { ...source, hostFingerprint: undefined },
+    { ...source, harnessSourceTree: "d".repeat(40) },
     { ...source, runs: [{ ...source.runs[0], workloadWindow: undefined }] },
     { ...source, runs: [{ ...source.runs[0], workloadWindow: { start: 1, end: 600_000 } }] },
     { ...source, builds: { candidate: { ...build, distSha256: "c".repeat(64) } } },

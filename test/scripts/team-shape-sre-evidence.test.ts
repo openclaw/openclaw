@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,10 +15,152 @@ import {
   probeEvidenceProblem,
 } from "../../scripts/perf/team-shape-sre.ts";
 import { createTeamStressFanoutReceipts } from "../../scripts/perf/team-shape-stress-receipts.ts";
+import { stressHarnessTree } from "../../scripts/perf/team-shape-stress.ts";
 import { judgeUsabilityTargets } from "../../scripts/perf/team-shape-usability-targets.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
+it("binds the baseline to a clean full harness tree, including package decoder changes", () => {
+  const root = temporary.make("harness-tree-");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", root, ...args], { stdio: "ignore" });
+  git("init", "-q");
+  fs.mkdirSync(path.join(root, "packages/gateway-client/src"), { recursive: true });
+  const decoder = path.join(root, "packages/gateway-client/src/websocket-data.ts");
+  fs.writeFileSync(decoder, "export const decode = 1;");
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "-c",
+    "commit.gpgSign=false",
+    "commit",
+    "-qm",
+    "fixture",
+  );
+  const first = stressHarnessTree(root);
+  expect(first).toMatch(/^[a-f0-9]{40}$/);
+  fs.writeFileSync(decoder, "export const decode = 2;");
+  expect(stressHarnessTree(root)).toBeNull();
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "-c",
+    "commit.gpgSign=false",
+    "commit",
+    "-qm",
+    "changed decoder",
+  );
+  expect(stressHarnessTree(root)).not.toBe(first);
+});
+
+it("retains an invalid grant result when other clients in the setup batch are cancelled", async () => {
+  let clients = 0;
+  const recorder = await startSreFaultModes({
+    connectParams: {},
+    paramsFor: () => ({}),
+    storm: resolveRefusedCallStormOptions({ preset: "workboard-forbidden" }),
+    createClient: () => {
+      const first = clients++ === 0;
+      const pending = Promise.withResolvers<void>();
+      return {
+        waitOpen: () => (first ? Promise.resolve() : pending.promise),
+        close: () => {
+          if (!first) pending.reject(new Error("closed"));
+        },
+        request: async () => ({
+          type: "res",
+          id: "fixture",
+          ok: true,
+          payload: { auth: { scopes: ["operator.admin"] } },
+        }),
+      };
+    },
+  });
+  expect(clients).toBe(8);
+  expect(recorder.setupInvalid).toContain("privileges");
+  await recorder.stop();
+  expect((await recorder.summarize(0)).storm).toMatchObject({
+    valid: false,
+    invalidReason: "unverified or unexpected connection privileges",
+  });
+  await recorder.dispose();
+});
+
+it("records an owner-interrupted probe as cancellation, not Gateway unavailability", async () => {
+  const abort = new AbortController();
+  const issued = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<{
+    type: "res";
+    id: string;
+    ok: boolean;
+    payload?: unknown;
+  }>();
+  const recorder = await startSreFaultModes({
+    signal: abort.signal,
+    connectParams: {},
+    paramsFor: () => ({}),
+    probes: { intervalMs: 5000, stopSessionKey: "fixture" },
+    createClient: () => ({
+      waitOpen: async () => {},
+      close: () => pending.reject(new Error("closed")),
+      request: async (method) => {
+        if (method === "health") {
+          issued.resolve();
+          return pending.promise;
+        }
+        return {
+          type: "res",
+          id: "fixture",
+          ok: true,
+          payload:
+            method === "connect"
+              ? { auth: { scopes: [] } }
+              : method === "chat.abort"
+                ? { ok: true, aborted: false, runIds: [] }
+                : { shutdownBudget: { activeWork: { rootRequests: 0 } } },
+        };
+      },
+    }),
+  });
+  recorder.beginMeasurementWindow(Date.now());
+  await issued.promise;
+  abort.abort();
+  await recorder.stop();
+  const summary = await recorder.summarize(0);
+  expect(summary.probes?.failure).toBeTruthy();
+  expect(summary.probes?.byMethod.health?.codes).toEqual({ HARNESS_CANCELLED: 1 });
+  await recorder.dispose();
+});
+
+it.each([
+  { exitCode: null, signal: undefined, verdict: "NOT MEASURED" },
+  { exitCode: null, signal: "SIGTERM", verdict: "FAIL" },
+  { exitCode: 0, signal: null, verdict: "PASS" },
+])("requires a confirmed zero exit for T4: %j", ({ exitCode, signal, verdict }) => {
+  const rows = judgeUsabilityTargets({
+    restarts: [{ shutdownMs: 10, deadlineMs: 100, deadlineReached: false, exitCode, signal }],
+  });
+  expect(rows.find((row) => row.id === "T4")?.verdict).toBe(verdict);
+});
+
+it("retains a known root-quiescence breach without enough samples for a slope", () => {
+  const rows = judgeUsabilityTargets({
+    rootRequests: {
+      samples: [
+        { elapsedMs: 0, count: 1 },
+        { elapsedMs: 60000, count: 2 },
+      ],
+      quiesce: 20,
+    },
+  });
+  expect(rows.find((row) => row.id.startsWith("T5"))?.verdict).toBe("FAIL");
+});
 it("writes preload evidence only for acknowledged control boundaries", async ({ signal }) => {
   const root = temporary.make("preload-ipc-");
   const output = path.join(root, "sre-preload.json");
@@ -157,15 +300,29 @@ it("withholds paired comparisons after probe cancellation but retains full-windo
     intervalMs: 500,
     coverage: { health: span, "chat.abort": span },
     byMethod: {
-      health: { count: 0, codes: { RPC_TRANSPORT: 2 } },
-      "chat.abort": { count: 2, codes: { IDLE: 2 } },
+      health: { count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 2 } },
+      "chat.abort": { count: 2, p99Ms: 2, codes: { IDLE: 2 } },
     },
   };
-  expect(probeEvidenceProblem(probes, window)).toBeUndefined();
+  expect(probeEvidenceProblem(probes, window, 500)).toBeUndefined();
+  expect(probeEvidenceProblem(probes, window)).toBeTruthy();
   expect(
-    probeEvidenceProblem({ ...probes, failure: "chat.abort probe: NOT_IDLE" }, window),
+    probeEvidenceProblem(
+      {
+        ...probes,
+        byMethod: {
+          ...probes.byMethod,
+          "chat.abort": { count: 0, p99Ms: null, codes: { IDLE: 2 } },
+        },
+      },
+      window,
+      500,
+    ),
   ).toBeTruthy();
-  expect(probeEvidenceProblem(probes, { start: 2, end: 1002 })).toBeTruthy();
+  expect(
+    probeEvidenceProblem({ ...probes, failure: "chat.abort probe: NOT_IDLE" }, window, 500),
+  ).toBeTruthy();
+  expect(probeEvidenceProblem(probes, { start: 2, end: 1002 }, 500)).toBeTruthy();
 });
 
 it("validates attained built-in preload effects against this source and workload window", () => {
@@ -189,12 +346,24 @@ it("validates attained built-in preload effects against this source and workload
     heapSizeLimitBytes: 2 ** 31,
     goalBytes: Math.floor(2 ** 31 * 0.8),
     usedHeapAfterBytes: Math.floor(2 ** 31 * 0.8),
+    startSample: {
+      at: 1000,
+      heapSizeLimitBytes: 2 ** 31,
+      usedHeapBytes: Math.floor(2 ** 31 * 0.8),
+    },
+    stopSample: {
+      at: 11000,
+      heapSizeLimitBytes: 2 ** 31,
+      usedHeapBytes: Math.floor(2 ** 31 * 0.8),
+    },
   };
   save("heap-limit", heap);
   expect(preloadEvidenceProblem(run, { mode: "heap-limit", sha256 }, true)).toBeUndefined();
   for (const effect of [
     { ...heap, usedHeapAfterBytes: 0 },
     { ...heap, goalBytes: 1 },
+    { ...heap, startSample: { ...heap.startSample, usedHeapBytes: 1 } },
+    { ...heap, stopSample: { ...heap.stopSample, usedHeapBytes: 1 } },
   ]) {
     save("heap-limit", effect);
     expect(preloadEvidenceProblem(run, { mode: "heap-limit", sha256 }, true)).toBeTruthy();
@@ -206,8 +375,32 @@ it("validates attained built-in preload effects against this source and workload
     attempts: 3,
     first: 4000,
     last: 10000,
+    longestGapMs: 3000,
   });
   expect(preloadEvidenceProblem(run, { mode: "root-pileup", sha256 }, true)).toBeUndefined();
+  for (const effect of [
+    {
+      everyMs: 3000,
+      held: 2,
+      refused: 0,
+      attempts: 2,
+      first: 4000,
+      last: 10000,
+      longestGapMs: 7000,
+    },
+    {
+      everyMs: 3000,
+      held: 1,
+      refused: 2,
+      attempts: 3,
+      first: 4000,
+      last: 10000,
+      longestGapMs: 3000,
+    },
+  ]) {
+    save("root-pileup", effect);
+    expect(preloadEvidenceProblem(run, { mode: "root-pileup", sha256 }, true)).toBeTruthy();
+  }
   save("root-pileup", { everyMs: 3000, held: 1, refused: 0, attempts: 1, first: 4000, last: 4000 });
   expect(preloadEvidenceProblem(run, { mode: "root-pileup", sha256 }, true)).toBeTruthy();
   save("heap-limit", heap, { window: { start: 1, end: 10001 } });
@@ -237,6 +430,23 @@ it("separates strict event parity from optional body delivery and compares tool 
     receipts.trackForeground(["parent"], false);
     receipts.observe(0, "session.message", { ...envelope, message: body });
     receipts.observe(1, "session.message", { ...envelope, message: changed });
+    expect(() => receipts.assertComplete()).toThrow();
+  }
+});
+
+it("rejects empty tool bodies without identifying structure even when every viewer agrees", () => {
+  for (const message of [
+    { role: "toolResult", content: [] },
+    { role: "custom", customType: "openclaw.nested-tool.v1", details: { result: { content: [] } } },
+  ]) {
+    const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
+    receipts.trackForeground(["parent"], false);
+    for (const client of [0, 1])
+      receipts.observe(client, "session.message", {
+        sessionKey: "parent",
+        messageId: "one",
+        message,
+      });
     expect(() => receipts.assertComplete()).toThrow();
   }
 });

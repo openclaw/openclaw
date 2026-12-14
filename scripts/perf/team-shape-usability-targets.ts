@@ -60,6 +60,7 @@ export type UsabilityMeasurements = {
     /** The Gateway's own shutdown deadline for that restart (status.shutdownBudget.timeoutMs). */
     deadlineMs: number;
     exitCode: number | null;
+    signal?: string | null;
     deadlineReached: boolean;
   }>;
   rootRequests?: {
@@ -182,11 +183,12 @@ export function judgeUsabilityTargets(
       Number.isFinite(r.deadlineMs) &&
       r.deadlineMs > 0 &&
       typeof r.deadlineReached === "boolean" &&
-      (r.exitCode === null || Number.isInteger(r.exitCode)),
+      r.exitCode === 0,
   );
   const late = restarts.filter(
     (r) =>
       r.deadlineReached === true ||
+      (typeof r.signal === "string" && r.signal.length > 0) ||
       (Number.isInteger(r.exitCode) && r.exitCode !== 0) ||
       (Number.isFinite(r.shutdownMs) &&
         Number.isFinite(r.deadlineMs) &&
@@ -210,6 +212,11 @@ export function judgeUsabilityTargets(
   const roots = m.rootRequests;
   const slope = roots ? rootSlopePerMinute(roots.samples) : undefined;
   const floor = roots?.samples[0]?.count;
+  const quietOk =
+    roots && floor !== undefined
+      ? roots.quiesce <= floor + USABILITY_TARGETS.rootQuiesceMargin
+      : undefined;
+  const slopeOk = slope === undefined ? undefined : slope <= USABILITY_TARGETS.rootSlopePerMinute;
   rows.push({
     id: "T5 (provisional)",
     target: `open roots after load <= first sample + ${USABILITY_TARGETS.rootQuiesceMargin}, slope <= ${USABILITY_TARGETS.rootSlopePerMinute}/min`,
@@ -218,10 +225,11 @@ export function judgeUsabilityTargets(
         ? `floor ${floor}, after quiet ${roots.quiesce}, slope ${slope === undefined ? "n/a (<3 samples)" : `${slope.toFixed(2)}/min`} (${roots.samples.length} samples)`
         : "no sample",
     verdict: judged(
-      roots && floor !== undefined && slope !== undefined
-        ? roots.quiesce <= floor + USABILITY_TARGETS.rootQuiesceMargin &&
-            slope <= USABILITY_TARGETS.rootSlopePerMinute
-        : undefined,
+      quietOk === false || slopeOk === false
+        ? false
+        : quietOk === true && slopeOk === true
+          ? true
+          : undefined,
     ),
   });
   if (m.invalidFault) {

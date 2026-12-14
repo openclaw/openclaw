@@ -144,6 +144,7 @@ export function resolveRefusedCallStormOptions(values: {
   };
 }
 
+export const SRE_PROBE_INTERVAL_MS = 5_000;
 const ROOT_SAMPLE_INTERVAL_MS = 60_000;
 const MAX_RECORDED_SAMPLES = 100_000;
 const MAX_TIMER_MS = 2_147_483_647;
@@ -246,8 +247,8 @@ function recordCoverage(
 ) {
   const observed = coverage[method];
   coverage[method] = {
-    first: observed?.first ?? issuedAt,
-    last: issuedAt,
+    first: Math.min(observed?.first ?? issuedAt, issuedAt),
+    last: Math.max(observed?.last ?? issuedAt, issuedAt),
     completed: result.completedAt,
     calls: (observed?.calls ?? 0) + 1,
     lastDurationMs: result.durationMs,
@@ -476,15 +477,18 @@ export async function startSreFaultModes(params: {
           isCount(result.payload.ts) &&
           result.payload.ts > 0 &&
           nonnegativeNumber(result.payload.durationMs));
-    const code = !result.ok
-      ? `RPC_${result.code}`
-      : !valid
-        ? method === "chat.abort"
-          ? "NOT_IDLE"
-          : "INVALID_HEALTH"
-        : method === "chat.abort"
-          ? "IDLE"
-          : "OK";
+    const code =
+      !result.ok && result.code === "TRANSPORT" && disposal.signal.aborted
+        ? "HARNESS_CANCELLED"
+        : !result.ok
+          ? `RPC_${result.code}`
+          : !valid
+            ? method === "chat.abort"
+              ? "NOT_IDLE"
+              : "INVALID_HEALTH"
+            : method === "chat.abort"
+              ? "IDLE"
+              : "OK";
     recordCall(probeStats.get(method)!, valid ? result.durationMs : null, code);
     if (!valid && (result.ok || result.code === "INVALID_RESPONSE")) {
       probeFailure ??= `${method} probe: ${code}`;
@@ -543,9 +547,11 @@ export async function startSreFaultModes(params: {
         try {
           clients.push(...(await Promise.all(pending)));
         } catch (error) {
+          const observedGrantMismatch =
+            invalidReason === "unverified or unexpected connection privileges";
           stopController.abort();
           await Promise.allSettled(pending);
-          throw error;
+          if (!observedGrantMismatch || params.signal?.aborted) throw error;
         }
       }
       clients.forEach((client, connectionIndex) => {
@@ -657,6 +663,7 @@ export async function startSreFaultModes(params: {
   setupClients.clear();
   let stoppedAtEpochMs = 0;
   return {
+    setupInvalid: invalidReason,
     beginMeasurementWindow(start: number) {
       if (probeStartAt !== undefined || stoppedAtEpochMs)
         throw new Error("probe window already decided");
@@ -755,7 +762,7 @@ export async function startSreFaultModes(params: {
           byMethod: Object.fromEntries(
             [...probeStats].map(([method, stats]) => [method, summarize(stats)]),
           ),
-          ...(probeFailure ? { failure: probeFailure } : {}),
+          ...((probeFailure ?? invalidReason) ? { failure: probeFailure ?? invalidReason } : {}),
           rootRequests: {
             samples: rootSamples,
             completedAfterCutoff: rootObservationsAfterCutoff,
@@ -783,29 +790,39 @@ function measuredLatency(entry: unknown, code: string) {
   return { p99Ms: entry.p99Ms, count: entry.count };
 }
 
-function failedProbeCodes(entry: unknown, successCode: string): string[] {
+function probeOutcome(entry: unknown, successCode: "OK" | "IDLE") {
   if (
     !isRecord(entry) ||
     !isCount(entry.count) ||
     !isRecord(entry.codes) ||
     (entry.codes[successCode] ?? 0) !== entry.count ||
     (entry.count === 0 ? entry.p99Ms !== null : !nonnegativeNumber(entry.p99Ms))
-  ) {
-    return [];
-  }
+  )
+    return undefined;
   const failures: string[] = [];
+  let calls = 0;
+  let cancelled = false;
   for (const [code, count] of Object.entries(entry.codes)) {
     if (
       !isCount(count) ||
-      (code !== successCode && !["RPC_ERROR", "RPC_TRANSPORT", "RPC_FORBIDDEN"].includes(code))
-    ) {
-      return [];
-    }
-    if (code !== successCode && count > 0) {
-      failures.push(code);
-    }
+      (code !== successCode &&
+        !["RPC_ERROR", "RPC_TRANSPORT", "RPC_FORBIDDEN", "HARNESS_CANCELLED"].includes(code))
+    )
+      return undefined;
+    calls += count;
+    if (code === "HARNESS_CANCELLED" && count > 0) cancelled = true;
+    else if (code !== successCode && count > 0) failures.push(code);
   }
-  return failures;
+  if (!isCount(calls) || calls === 0) return undefined;
+  return {
+    calls,
+    failures,
+    cancelled,
+    latency:
+      !failures.length && !cancelled && entry.count > 0 && nonnegativeNumber(entry.p99Ms)
+        ? { count: entry.count, p99Ms: entry.p99Ms }
+        : undefined,
+  };
 }
 
 export function stormEvidenceProblem(
@@ -904,6 +921,7 @@ export function stormEvidenceProblem(
 export function probeEvidenceProblem(
   probes: unknown,
   window: StressRun["workloadWindow"],
+  expectedIntervalMs = SRE_PROBE_INTERVAL_MS,
 ): string | undefined {
   if (
     !window ||
@@ -917,21 +935,23 @@ export function probeEvidenceProblem(
     !isRecord(probes.coverage) ||
     !isRecord(probes.byMethod) ||
     !isCount(probes.intervalMs) ||
-    probes.intervalMs < 1
+    probes.intervalMs !== expectedIntervalMs
   )
     return "probe evidence does not match the workload window";
   if (probes.failure !== undefined) return "requested probe workload ended early or was invalid";
   for (const method of ["health", "chat.abort"]) {
     const span = probes.coverage[method];
-    const entry = probes.byMethod[method];
+    const outcome = probeOutcome(probes.byMethod[method], method === "health" ? "OK" : "IDLE");
     if (
       !isRecord(span) ||
-      !coversWindow(span, probes.intervalMs, window) ||
-      !isRecord(entry) ||
-      !isRecord(entry.codes) ||
-      Object.values(entry.codes).some((count) => !isCount(count)) ||
-      Object.values(entry.codes).reduce<number>((sum, count) => sum + Number(count), 0) !==
-        span.calls
+      !coversWindow(span, expectedIntervalMs, window) ||
+      !outcome ||
+      outcome.cancelled ||
+      outcome.calls !== span.calls ||
+      !isCount(span.first) ||
+      !isCount(span.last) ||
+      !isCount(span.calls) ||
+      span.last - span.first < (span.calls - 1) * Math.max(0, expectedIntervalMs - 1) - 2
     )
       return "requested probes do not cover the workload window";
   }
@@ -950,6 +970,17 @@ function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements[
   ) {
     return undefined;
   }
+  const first = roots.samples[0];
+  const quietOnly =
+    isRecord(first) &&
+    nonnegativeNumber(first.elapsedMs) &&
+    first.elapsedMs <= Math.min(windowMs, ROOT_SAMPLE_INTERVAL_MS) &&
+    isCount(first.count)
+      ? {
+          samples: [{ elapsedMs: first.elapsedMs, count: first.count }],
+          quiesce: roots.quiesce.count,
+        }
+      : undefined;
   const samples: Array<{ elapsedMs: number; count: number }> = [];
   for (const sample of roots.samples) {
     if (
@@ -959,7 +990,7 @@ function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements[
       !isCount(sample.count) ||
       (samples.length > 0 && sample.elapsedMs <= samples[samples.length - 1]!.elapsedMs)
     ) {
-      return undefined;
+      return quietOnly;
     }
     samples.push({ elapsedMs: sample.elapsedMs, count: sample.count });
   }
@@ -970,7 +1001,7 @@ function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements[
     windowMs - samples.at(-1)!.elapsedMs > maxGap ||
     samples.some((s, i) => i > 0 && s.elapsedMs - samples[i - 1]!.elapsedMs > maxGap)
   ) {
-    return undefined;
+    return quietOnly;
   }
   return { samples, quiesce: roots.quiesce.count };
 }
@@ -1025,7 +1056,8 @@ export function usabilityMeasurementsForRun(
     isRecord(probes) &&
     isRecord(probes.coverage) &&
     isCount(probes.intervalMs) &&
-    coversWindow(probes.coverage[method], probes.intervalMs, window);
+    probes.intervalMs === SRE_PROBE_INTERVAL_MS &&
+    coversWindow(probes.coverage[method], SRE_PROBE_INTERVAL_MS, window);
   const observedInWindow = (method: string) => {
     const span =
       isRecord(probes) && isRecord(probes.coverage) ? probes.coverage[method] : undefined;
@@ -1035,36 +1067,23 @@ export function usabilityMeasurementsForRun(
       isCount(span.first) &&
       span.first >= window.start &&
       span.first <= window.end &&
+      isCount(span.last) &&
+      span.last >= span.first &&
+      span.last <= window.end &&
       isCount(span.calls) &&
       span.calls > 0
     );
   };
   const probeMethods: Record<string, unknown> =
     isRecord(probes) && isRecord(probes.byMethod) ? probes.byMethod : {};
-  const observedHealth = measuredLatency(probeMethods.health, "OK");
-  const observedStop = measuredLatency(probeMethods["chat.abort"], "IDLE");
-  const health = spansWindow("health") ? observedHealth : undefined;
-  const stop = spansWindow("chat.abort") ? observedStop : undefined;
-  const healthErrors = observedInWindow("health")
-    ? failedProbeCodes(probeMethods.health, "OK")
-    : [];
-  const stopErrors = observedInWindow("chat.abort")
-    ? failedProbeCodes(probeMethods["chat.abort"], "IDLE")
-    : [];
-  if (
-    isRecord(probes) &&
-    probes.failure !== undefined &&
-    !healthErrors.some((code) => probes.failure === `health probe: ${code}`) &&
-    !stopErrors.some((code) => probes.failure === `chat.abort probe: ${code}`)
-  ) {
-    problems.push("probe reported a failure");
-  }
-  if (
-    (probeMethods.health !== undefined && !observedHealth && !healthErrors.length) ||
-    (probeMethods["chat.abort"] !== undefined && !observedStop && !stopErrors.length)
-  ) {
+  const healthOutcome = probeOutcome(probeMethods.health, "OK");
+  const stopOutcome = probeOutcome(probeMethods["chat.abort"], "IDLE");
+  const health = spansWindow("health") ? healthOutcome?.latency : undefined;
+  const stop = spansWindow("chat.abort") ? stopOutcome?.latency : undefined;
+  const healthErrors = observedInWindow("health") ? (healthOutcome?.failures ?? []) : [];
+  const stopErrors = observedInWindow("chat.abort") ? (stopOutcome?.failures ?? []) : [];
+  if (!healthOutcome || !stopOutcome)
     problems.push("missing or malformed health or idle Stop evidence");
-  }
   const rootRequests =
     bound && isRecord(probes)
       ? measuredRoots(probes.rootRequests, window.end - window.start)

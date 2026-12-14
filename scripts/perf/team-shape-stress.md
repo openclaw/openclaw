@@ -348,7 +348,10 @@ S0 reports that lack compatible evidence. Record a fresh S0 instead.
 
 T2 covers the whole measured window, not each minute. Probes run in every run
 with this option, faulted or not, so they are part of the steady state. Run S0 on
-a quiet host: a slow S0 loosens every relative limit.
+a quiet host: a slow S0 loosens every relative limit. SRE timing runs require a
+clean Git checkout of the harness, complete build metadata and a verified host
+identity before setup; the full harness source tree is bound to the baseline.
+A completed S0 is checked again before its measurements are labeled reusable.
 
 To record a no-fault S0 for one build:
 
@@ -428,8 +431,8 @@ This is resource containment for trusted benchmark launchers, not a sandbox
 against hostile same-user processes.
 
 The built-in preloads write source-hash and window-bound effect evidence. The report
-checks attained heap pressure or root admissions through cutoff before permitting a
-comparison. Unknown custom preloads remain usable without SRE certification; SRE
+checks heap pressure at both measurement boundaries or uninterrupted successful
+root admissions through cutoff before permitting a comparison. Unknown custom preloads remain usable without SRE certification; SRE
 verdicts require a supported effect record. Smoke, allocation and retention runs retain observations but issue no
 timing verdict. Only untraced timing arms with workload timestamps covering the
 matched campaign duration can supply no-fault latency anchors.
