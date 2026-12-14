@@ -5,6 +5,7 @@ import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
 import { getGuildMember, Message, MessageType } from "../internal/discord.js";
+import type { DiscordHistoryEditWindow } from "./history-edits.js";
 import {
   createDiscordHistorySenderProvenance,
   filterDiscordHistoryEntriesForContext,
@@ -31,6 +32,7 @@ export async function recoverDiscordChannelHistory(params: {
   isCurrent: () => boolean;
   mode: ContextVisibilityMode;
   isSenderAllowed: Parameters<typeof filterDiscordHistoryEntriesForContext>[0]["isSenderAllowed"];
+  historyEdits?: DiscordHistoryEditWindow;
 }): Promise<DiscordHistoryEntry[]> {
   const { ctx, isCurrent } = params;
   if (ctx.historyLimit <= 0 || !isCurrent()) {
@@ -62,8 +64,7 @@ export async function recoverDiscordChannelHistory(params: {
       }
       const window = page.slice(0, limit);
       remaining -= window.length;
-      for (const raw of window) {
-        const row: HistoryMessage = raw;
+      const candidates = window.flatMap((row: HistoryMessage) => {
         const timestamp = parseDateStringTimestampMs(row.timestamp);
         if (
           row.channel_id !== ctx.messageChannelId ||
@@ -79,11 +80,11 @@ export async function recoverDiscordChannelHistory(params: {
           row.type === MessageType.ContextMenuCommand ||
           row.author.id === ctx.botUserId
         ) {
-          continue;
+          return [];
         }
         excludedIds.add(row.id);
         const message = new Message(ctx.client, row);
-        let body = resolveDiscordMessageHistoryText(message, { includeForwarded: true });
+        const body = resolveDiscordMessageHistoryText(message, { includeForwarded: true });
         if (
           !body ||
           isRecentOutboundMessageIdentity({
@@ -104,8 +105,30 @@ export async function recoverDiscordChannelHistory(params: {
             text: body,
           })
         ) {
-          continue;
+          return [];
         }
+        const mediaIds = resolveDiscordHistoryMediaIds(message);
+        const cached = cachedMedia.get(row.id);
+        const media =
+          mediaIds.length > 0 &&
+          cached?.mediaIds?.length === mediaIds.length &&
+          cached.mediaIds.every((id, index) => id === mediaIds[index])
+            ? cached.media
+            : undefined;
+        const withMediaNotice = (text: string) =>
+          mediaIds.length > (media?.length ?? 0)
+            ? formatInboundMediaUnavailableText({
+                body: text,
+                notice: "[discord historical attachment unavailable]",
+              })
+            : text;
+        const initial = withMediaNotice(body);
+        const read = params.historyEdits?.track(message, initial, (edited) =>
+          withMediaNotice(resolveDiscordMessageHistoryText(edited, { includeForwarded: true })),
+        );
+        return [{ row, message, timestamp, initial, read, media }];
+      });
+      for (const { row, message, timestamp, initial, read, media } of candidates) {
         const needsPluralKitLookup = Boolean(
           ctx.discordConfig?.pluralkit?.enabled && message.webhookId,
         );
@@ -146,23 +169,11 @@ export async function recoverDiscordChannelHistory(params: {
           sender,
           memberRoleIds: member?.roles ?? [],
         });
-        const mediaIds = resolveDiscordHistoryMediaIds(message);
-        const cached = cachedMedia.get(row.id);
-        const media =
-          mediaIds.length > 0 &&
-          cached?.mediaIds?.length === mediaIds.length &&
-          cached.mediaIds.every((id, index) => id === mediaIds[index])
-            ? cached.media
-            : undefined;
-        if (mediaIds.length > (media?.length ?? 0)) {
-          body = formatInboundMediaUnavailableText({
-            body,
-            notice: "[discord historical attachment unavailable]",
-          });
-        }
         entries.push({
           sender: sender.label,
-          body,
+          get body() {
+            return read?.() ?? initial;
+          },
           timestamp,
           messageId: row.id,
           senderProvenance,

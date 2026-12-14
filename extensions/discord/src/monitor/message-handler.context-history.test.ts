@@ -1,12 +1,14 @@
 import path from "node:path";
-import { ChannelType, type APIMessage } from "discord-api-types/v10";
+import { ChannelType, GatewayDispatchEvents, type APIMessage } from "discord-api-types/v10";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Message } from "../internal/discord.js";
+import { Client, Message } from "../internal/discord.js";
 import { setDiscordRuntime } from "../runtime.js";
+import { createDiscordHistoryEditWindow } from "./history-edits.js";
+import { DiscordMessageUpdateListener } from "./listeners.js";
 import { buildDiscordMessageProcessContext as buildProcessContext } from "./message-handler.context.js";
 import type { DiscordHistoryEntry } from "./message-handler.history.js";
 import { preflightDiscordMessage } from "./message-handler.preflight.js";
@@ -113,6 +115,76 @@ const writeSession = (
 describe("Discord native recent history through process context", () => {
   beforeEach(() => {
     setDiscordRuntime(createPluginRuntimeMock());
+  });
+
+  it("keeps a cold history correction and cached attachment on the same selected row", async () => {
+    const attachment = {
+      id: "image-899",
+      filename: "delivery.png",
+      url: "https://cdn.discordapp.com/attachments/delivery.png",
+      proxy_url: "https://media.discordapp.net/attachments/delivery.png",
+      size: 12,
+      content_type: "image/png",
+    };
+    const original = nativeMessage(899, "Thursday", { attachments: [attachment] });
+    const client = new Client(
+      { clientId: "777", token: "fixture" },
+      { listeners: [new DiscordMessageUpdateListener()] },
+    );
+    const edit = (content: string, overrides: Partial<APIMessage> = {}) =>
+      client.dispatchGatewayEvent(GatewayDispatchEvents.MessageUpdate, {
+        id: original.id,
+        channel_id: original.channel_id,
+        author: original.author,
+        edited_timestamp: "2026-01-01T00:00:12.000Z",
+        content,
+        ...overrides,
+      });
+    const image = { path: "/fixture/delivery.png", contentType: "image/png", messageId: "899" };
+    vi.spyOn(client.rest, "get").mockImplementation(async (url: string) => {
+      if (url === "/channels/c1/messages") {
+        return [nativeMessage(900, "first row"), original];
+      }
+      await edit("Friday");
+      return { roles: ["333"], nick: "Reviewer" };
+    });
+    const ctx = await recentContext({
+      client,
+      cached: [
+        { ...cachedEntry("899", "Thursday"), mediaIds: ["attachment:image-899"], media: [image] },
+      ],
+      channelConfig: { allowed: true, roles: ["333"] },
+    });
+    ctx.cfg = { ...ctx.cfg, channels: { discord: { contextVisibility: "allowlist" } } };
+    const historyEdits = createDiscordHistoryEditWindow(client, "c1");
+    const stop = historyEdits.subscribe();
+    const retention = new AbortController();
+    try {
+      const result = await buildProcessContext({
+        ctx,
+        text: "Which day?",
+        mediaList: [],
+        historyEdits,
+      });
+      const payload = result?.ctxPayload;
+      expect(payload?.InboundHistory?.map((row) => row.messageId)).toEqual(["899", "900"]);
+      const selected = payload!.InboundHistory![0]!;
+      expect(selected.body).toContain("Friday");
+      expect(selected.media).toEqual([image]);
+      const read = historyEdits
+        .replyOptions(payload!, 20)
+        ?.retainQueuedRows?.(() => [selected], retention.signal);
+      await edit("not this channel", { channel_id: "other" });
+      await edit("not this author", { author: { ...original.author, id: "222" } });
+      expect(read?.(selected)).toContain("Friday");
+      await edit("Saturday");
+      expect(read?.(selected)).toBe(selected.body.replace("Friday", "Saturday"));
+      expect(payload?.BodyForAgent).toBe("Which day?");
+      expect(selected.media).toEqual([image]);
+    } finally {
+      stop();
+      retention.abort();
+    }
   });
 
   it("keeps quiet ingress quiet, then excludes each debounced original without losing its current text", async () => {

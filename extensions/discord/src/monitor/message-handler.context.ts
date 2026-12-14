@@ -28,6 +28,7 @@ import {
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
 import { ChannelType } from "../internal/discord.js";
 import { normalizeDiscordAllowList, normalizeDiscordSlug } from "./allow-list.js";
+import type { DiscordHistoryEditWindow } from "./history-edits.js";
 import {
   buildDiscordInboundAccessContext,
   createDiscordSupplementalContextAccessChecker,
@@ -63,6 +64,7 @@ export async function buildDiscordMessageProcessContext(params: {
   ctx: DiscordMessagePreflightContext;
   text: string;
   mediaList: DiscordMediaInfo[];
+  historyEdits?: DiscordHistoryEditWindow;
 }) {
   const { ctx, text, mediaList } = params;
   const {
@@ -237,6 +239,7 @@ export async function buildDiscordMessageProcessContext(params: {
                 isCurrent: isHistoryCurrent,
                 mode: contextVisibilityMode,
                 isSenderAllowed: isSupplementalContextSenderAllowed,
+                historyEdits: params.historyEdits,
               });
       } else {
         visibleChannelHistory = filterDiscordHistoryEntriesForContext({
