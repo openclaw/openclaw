@@ -261,7 +261,9 @@ Enabling a native app does not sign you in to that app.
 
 In a **Full access** chat, including a chat that runs with Full access through
 remembered consent, OpenClaw approves the agent's ACP tool permission requests
-without an approval prompt. Remembered consent also covers the owner's
+without an approval prompt. When the agent's tool restrictions keep it in a contained workspace,
+OpenClaw still approves calls to its own `openclaw` MCP tools, matched by
+exact tool name, and denies the agent's native tools. Remembered consent also covers the owner's
 scheduled automations on that agent, unless the automation limits its tools.
 A request still becomes an OpenClaw approval when
 the chat runs without Full access, or when the turn tightens exec with
@@ -572,6 +574,9 @@ What this does:
 - Exposes selected built-in OpenClaw tools when the agent's tool policy allows
   them. The server exposes the scheduler tool as `automations`; `cron` stays an
   accepted alias in tool allow and deny lists and in calls.
+- Applies the session agent's tool profile and `tools.allow`/`tools.deny`
+  (global and per-agent). A denial added while the session runs blocks the
+  next call.
 - Keeps core-tool exposure explicit and default-off.
 
 With both settings on, the agent gets both servers, each with its own

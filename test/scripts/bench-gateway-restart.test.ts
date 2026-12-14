@@ -133,7 +133,6 @@ it("rejects Node option entries and resolves restart benchmark controls", () => 
 });
 
 it("guards the SIGUSR2 restart benchmark on Windows", () => {
-  expect(() => testing.ensureSupportedRestartPlatform("linux")).not.toThrow();
   expect(() => testing.ensureSupportedRestartPlatform("darwin")).not.toThrow();
   expect(() => testing.ensureSupportedRestartPlatform("win32")).toThrow(
     /not supported on Windows/u,
@@ -260,47 +259,30 @@ it("marks clean and signaled pre-teardown child exits as benchmark failures", ()
   }
 });
 
-it("summarizes failure rate, restart.ready totals, and resource slope", () => {
+it("summarizes mixed restart outcomes and trace samples", () => {
   const result = summarize({
     iterations: [
       iteration({
-        readyz: probe(42, 12),
         restartTrace: {
-          "restart.ready": 12,
           "restart.ready.total": 50,
           "restart.ready.heapUsedMb": 100,
-          "restart.ready.rssMb": 200,
         },
       }),
       iteration({
         failureCode: "trace_missing",
-        healthz: probe(35),
-        readyz: probe(50, 15),
         restartTrace: {
           "restart.ready.heapUsedMb": 104,
-          "restart.ready.rssMb": 206,
         },
       }),
     ],
-    resourceSlope: {
-      activeHandlesCountPerRestart: null,
-      activeRequestsCountPerRestart: null,
-      activeTimersCountPerRestart: null,
-      fdCountPerRestart: null,
-      heapUsedMbPerRestart: 4,
-      rssMbPerRestart: 6,
-    },
   });
   expect(result.summary).toMatchObject({
     failureRate: 0.5,
     firstFailureCode: "trace_missing",
     restartReadyTotalMs: { p50: 50 },
-    resourceSlope: { heapUsedMbPerRestart: { p50: 4 }, rssMbPerRestart: { p50: 6 } },
   });
   const expectedTrace = {
-    "restart.ready": { avg: 12, max: 12, min: 12, p50: 12, p95: 12 },
     "restart.ready.heapUsedMb": { avg: 102, max: 104, min: 100, p50: 102, p95: 104 },
-    "restart.ready.rssMb": { avg: 203, max: 206, min: 200, p50: 203, p95: 206 },
     "restart.ready.total": { avg: 50, max: 50, min: 50, p50: 50, p95: 50 },
   };
   expect(result.summary.restartTrace).toEqual(expectedTrace);

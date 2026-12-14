@@ -18,6 +18,7 @@ export async function main(argv = process.argv.slice(2)) {
   ];
   const checks = [
     { name: "env-var-count", args: ["check:env-var-count", ...argv] },
+    { name: "updater-size", args: ["check:updater-size", ...argv] },
     { name: "lint-disables", args: ["check:lint-disables"] },
     { name: "assertion-safety", args: ["check:assertion-safety", ...argv] },
     { name: "session-identity", args: ["check:session-identity-ratchet", ...argv] },

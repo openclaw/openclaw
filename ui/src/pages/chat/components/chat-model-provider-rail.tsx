@@ -10,7 +10,7 @@ import { createTabList } from "../../../lib/tabs.ts";
 import { ChatModelProviderIcon, ChatModelTargetIcon } from "./chat-model-picker-options.tsx";
 import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider-order.ts";
 
-export function mergeProviderOrder(saved: readonly string[], live: readonly string[]): string[] {
+function mergeProviderOrder(saved: readonly string[], live: readonly string[]): string[] {
   if (saved.length === 0) {
     return [...live];
   }

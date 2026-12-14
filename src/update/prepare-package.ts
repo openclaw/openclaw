@@ -55,7 +55,6 @@ export async function preparePackage(params: {
   };
   let reason = "package-install-failed";
   try {
-    await fs.mkdir(params.staging, { recursive: true });
     await params.onStep?.("pack", "in_progress");
     let archivePath = params.archivePath;
     if (!archivePath) {

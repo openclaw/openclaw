@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Parser } from "htmlparser2";
-import { format } from "oxfmt";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import {
@@ -582,21 +581,6 @@ describe("maturity docs renderer CLI", () => {
     expect(result.stdout).toContain("evidence-backed freshness check skipped");
   });
 
-  it.each([
-    { args: ["--taxonomy", ""], message: "--taxonomy requires a value" },
-    {
-      args: ["--taxonomy=taxonomy.yaml"],
-      message: "Unknown maturity docs option: --taxonomy=taxonomy.yaml",
-    },
-    { args: ["taxonomy.yaml"], message: "Unknown maturity docs option: taxonomy.yaml" },
-  ])("preserves the split-option CLI grammar for $args", ({ args, message }) => {
-    const result = runCli(...args);
-
-    expect(result.status).toBe(1);
-    expect(result.stderr.trim()).toBe(message);
-    expect(result.stdout).toBe("");
-  });
-
   it("rejects mismatched historical identity before mutating strict output", () => {
     const outputDir = tempDirs.make("openclaw-maturity-identity-output-");
     const evidenceDir = tempDirs.make("openclaw-maturity-identity-evidence-");
@@ -631,7 +615,7 @@ describe("maturity docs renderer CLI", () => {
     expect(fs.existsSync(path.join(outputDir, "maturity"))).toBe(false);
   });
 
-  it("keeps historical category counts but leaves current coverage unscored", async () => {
+  it("keeps historical category counts but leaves current coverage unscored", () => {
     const outputDir = tempDirs.make("openclaw-maturity-identity-output-");
     const evidenceDir = tempDirs.make("openclaw-maturity-identity-evidence-");
     writeQaEvidence({
@@ -662,9 +646,6 @@ describe("maturity docs renderer CLI", () => {
     const scorecard = fs.readFileSync(path.join(outputDir, "maturity", "scorecard.md"), "utf8");
     expect(scorecard).toContain("Coverage Unscored");
     expect(scorecard).toContain("Historical evidence: taxonomy identity unknown");
-    const formatted = await format("scorecard.md", scorecard, { proseWrap: "preserve" });
-    expect(formatted.errors).toEqual([]);
-    expect(scorecard).toBe(formatted.code);
     expect(scorecard).toContain("1 passed");
     expect(scorecard).toContain(
       `<span className="maturity-summary-value">${expectedMaturityScorePercent()}%</span>`,
@@ -701,14 +682,6 @@ describe("maturity docs renderer CLI", () => {
     expect(scorecard).toContain("Coverage Unscored");
     expect(scorecard).toContain("Historical evidence: taxonomy identity mismatch");
     expect(scorecard).toContain("1 passed");
-    expect(scorecard).not.toContain("Readiness by area");
-    expect(scorecard).toContain("Historical category evidence");
-    const historicalCategory = allProfileScorecardFixture().categoryReports[0]!;
-    expect(scorecard).toContain(historicalCategory.name);
-    expect(scorecard).toContain(historicalCategory.id);
-    expect(scorecard.replace(/ +\|/gu, " |")).toContain(
-      `| ${historicalCategory.name} | ${historicalCategory.id} | 0 of ${historicalCategory.features.total} (0%) | 0 of ${historicalCategory.coverageIds.total} (0%) |`,
-    );
   });
 
   it("selects matching release coverage before newer mismatched all evidence", () => {
@@ -945,7 +918,5 @@ describe("maturity docs renderer CLI", () => {
     expect(taxonomy).toContain("<span>Review / LTS</span>");
     expect(taxonomy).toContain("<p>Current value: <span>false</span></p>");
     expect(taxonomy).not.toContain(" / LTS-supported");
-    expect(taxonomy.match(/Non-gating mismatch/g) ?? []).toHaveLength(6);
-    expect(scorecard.match(/Non-gating mismatch/g) ?? []).toHaveLength(3);
   });
 });

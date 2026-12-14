@@ -512,10 +512,15 @@ you to resend it. Other file attachments are refused because they would
 have to be copied into the folder; refer to files already in the folder by
 path, or use a managed workspace when you need to upload them. New Session
 doesn't accept attachments for an existing device folder: start the session
-without them, then send images in the chat. The Gateway Files panel and workspace reveal
-are unavailable for device-folder sessions; use the agent's file tools on the
-selected device instead. Gateway file operations reject these sessions rather
-than reading or writing a similarly named local workspace.
+without them, then send images in the chat.
+
+While the device is connected and runs the session, Session files, inline media
+previews, and relative links in replies read the folder through that device,
+including files from earlier messages. When the device is offline, these show
+the file as unavailable; the Gateway never reads a similarly named local path
+instead. Editing files from the Files panel and workspace reveal are unavailable
+for device-folder sessions; use the agent's file tools on the selected device
+instead.
 
 ### Restrict Linux worker filesystem access
 
