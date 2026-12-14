@@ -399,12 +399,18 @@ function createStreamFnWithExtraParams(
     if (Object.keys(streamParams).length === 0 && !cacheRetention && !cacheRetentionDefault) {
       return underlying(callModel, context, options);
     }
+    const effectiveCacheRetentionDefault =
+      options?.cacheRetentionDefault === undefined
+        ? cacheRetentionDefault
+        : options.cacheRetentionDefault;
     const effectiveCacheRetention = options?.cacheRetention ?? cacheRetention;
     const promptCacheTtl = options?.promptCacheTtl ?? streamParams.promptCacheTtl;
     return underlying(callModel, context, {
       ...streamParams,
-      ...(cacheRetentionDefault ? { cacheRetentionDefault } : {}),
       ...options,
+      ...(effectiveCacheRetentionDefault !== undefined
+        ? { cacheRetentionDefault: effectiveCacheRetentionDefault }
+        : {}),
       ...(effectiveCacheRetention ? { cacheRetention: effectiveCacheRetention } : {}),
       ...(promptCacheTtl ? { promptCacheTtl } : {}),
     });

@@ -372,6 +372,37 @@ describe("prepared cache runtime consumer", () => {
       expect(wire.headers[0]?.session_id).toBe(retention === "none" ? undefined : "cache-session");
     },
   );
+  it.each(
+    (["none", "short", "long"] as const).flatMap((retention) =>
+      ([undefined, "none", "short", "long"] as const).map((cacheRetentionDefault) => ({
+        retention,
+        cacheRetentionDefault,
+      })),
+    ),
+  )(
+    "preserves profile $retention with late default $cacheRetentionDefault",
+    async ({ retention, cacheRetentionDefault }) => {
+      const { agent, model } = preparedAgent(retention);
+      completeWire();
+      const options: StreamOptions = {
+        apiKey: "fixture-key",
+        sessionId: "cache-session",
+        cacheRetentionDefault,
+      };
+      const result = await (await agent.streamFn(model, { messages: [] }, options)).result();
+      const effective = cacheRetentionDefault ?? retention;
+      expect(result.stopReason).toBe("stop");
+      expect(wire.requests[0]?.prompt_cache_key).toBe(
+        effective === "none" ? undefined : "cache-session",
+      );
+      expect(wire.requests[0]?.prompt_cache_options).toEqual(
+        effective === "long" ? { ttl: "30m" } : undefined,
+      );
+      expect(wire.headers[0]?.session_id).toBe(effective === "none" ? undefined : "cache-session");
+      expect(options.cacheRetentionDefault).toBe(cacheRetentionDefault);
+      expect(options.cacheRetention).toBeUndefined();
+    },
+  );
   it("preserves custom delegation, late explicit options, and changed-route absence", async () => {
     const seen: Array<StreamOptions | undefined> = [];
     const custom = vi.fn<StreamFn>((_model, _context, options) => {
