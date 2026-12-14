@@ -1,12 +1,15 @@
 import path from "node:path";
 import { afterEach, expect, it, onTestFinished } from "vitest";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { taskCompletionEvents } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import { deliverSubagentAnnouncement } from "../../agents/subagents/announce/subagent-announce-delivery.js";
 import { loadSubagentRegistryFromSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { getSubagentRunByRunId } from "../../agents/subagents/registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
+  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -116,5 +119,35 @@ it.each([
       sourceRun: active ? runId : undefined,
       copyRun: active ? runId : undefined,
     });
+    if (active) {
+      const result = "Inventory complete";
+      const deliver = () =>
+        deliverSubagentAnnouncement({
+          requesterSessionKey: key,
+          targetRequesterSessionKey: key,
+          requesterIsSubagent: false,
+          sourceSessionKey: sessionKey,
+          sourceRunId: runId,
+          expectsCompletionMessage: true,
+          directIdempotencyKey: runId,
+          triggerMessage: result,
+          internalEvents: taskCompletionEvents({
+            childSessionKey: sessionKey,
+            childSessionId: source.sessionId,
+            result,
+          }),
+        });
+      await deliver();
+      await deliver();
+      const events = await loadTranscriptEvents({
+        agentId,
+        sessionKey: key,
+        storePath,
+        sessionId: entry.sessionId,
+      });
+      expect(events.filter((event) => event.type === "message")).toMatchObject([
+        { message: { role: "assistant", content: [{ type: "text", text: result }] } },
+      ]);
+    }
   });
 });

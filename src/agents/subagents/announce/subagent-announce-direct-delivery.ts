@@ -203,6 +203,40 @@ async function sendSubagentAnnounceDirectlyBound(
     if (!isCompletionAdmissionAllowed()) {
       return completionHandoffPendingResult();
     }
+    if (
+      params.expectsCompletionMessage &&
+      !parentOnly &&
+      !deliveryTarget.deliver &&
+      params.sourceRunId &&
+      requesterEntry?.$movedRunId === params.sourceRunId &&
+      trustedCompletionEvent?.status === "ok" &&
+      !trustedCompletionEvent.noVisibleResult &&
+      requesterEntry.forkSource?.sessionKey === trustedCompletionEvent.childSessionKey &&
+      requesterEntry.forkSource.sessionId === trustedCompletionEvent.childSessionId &&
+      !trustedCompletionEvent.attachments?.length &&
+      !trustedCompletionEvent.mediaUrls?.length
+    ) {
+      const { appendAssistantMessageToSessionTranscript } =
+        await import("../../../config/sessions/transcript.runtime.js");
+      const saved = await appendAssistantMessageToSessionTranscript({
+        sessionKey: canonicalRequesterSessionKey,
+        agentId: requesterAgentId,
+        storePath: requester.storePath,
+        expectedSessionId: requesterSessionId,
+        expectedLifecycleRevision: requesterLifecycleRevision ?? null,
+        idempotencyKey: params.directIdempotencyKey,
+        text: trustedCompletionEvent.result,
+        assertCurrent: () => {
+          params.signal?.throwIfAborted();
+          if (!isCompletionAdmissionAllowed()) {
+            throw new SourceOwnerChangedError();
+          }
+        },
+      });
+      return saved.ok
+        ? { delivered: true, path: "direct", requesterVisibleFinalDelivered: true }
+        : { delivered: false, path: "direct", error: saved.reason };
+    }
     const tryTextCompletionDirectDelivery = (agentResult?: { payloads?: unknown }) => {
       return deliverCompletionDirect({
         cfg,
