@@ -453,6 +453,7 @@ function endedSubagentTask(entry: SubagentRunRecord) {
     if (launch) {
       const scope = session.sessionKey ?? session.scopeKey;
       return (
+        session.startedAt <= endedAt &&
         scope !== undefined &&
         scopes.has(scope) &&
         runs.some(
