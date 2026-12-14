@@ -433,6 +433,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       const nextJob = await validateUpdate(currentJob);
       const currentRevision = resolveCronOperatorExecutionRevision(currentJob);
       const controlOnly = cronJobControlInputsEqual(currentJob, nextJob, currentRevision);
+      const scriptExecutionUnchanged =
+        currentJob.requiresOperatorSource || currentJob.name === nextJob.name
+          ? controlOnly
+          : resolveCronScriptCopyEditRevision(currentJob, nextJob) === currentRevision;
       if (
         sealed &&
         !currentJob.ownerTransferPending &&
@@ -449,7 +453,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           accountOnly ||
           (currentJob.ownerTransferPending === true && patch.enabled === true) ||
           (nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name) ||
-          resolveCronScriptCopyEditRevision(currentJob, nextJob) !== currentRevision;
+          !scriptExecutionUnchanged;
         const savesPendingTransfer =
           !transferredCreator &&
           currentJob.ownerTransferPending === true &&
@@ -495,18 +499,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
       const legacyActivation =
         !sealed && !currentJob.ownerTransferPending && patch.enabled === true;
-      if (
-        !authenticatedSave &&
-        !takingOwnership &&
-        currentJob.ownerProfileId === nextJob.ownerProfileId
-      ) {
+      if (!takingOwnership && currentJob.ownerProfileId === nextJob.ownerProfileId) {
         if (dashboard && controlOnly && legacyActivation && !requiresStreamExec) {
           if (currentJob.ownerProfileId && !isHumanCronJobOwner(client, currentJob)) {
             throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
           }
         } else if (
-          (dashboard && (needsReview || controlOnly)) ||
-          (staleDefinition && controlOnly)
+          !authenticatedSave &&
+          ((dashboard && (needsReview || controlOnly)) || (staleDefinition && controlOnly))
         ) {
           keepExecutionSource = true;
         }
@@ -527,21 +527,18 @@ export const cronHandlers: GatewayRequestHandlers = {
         requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
-          ? renewScriptCopy ||
-            (authenticatedSave && staleDefinition) ||
-            resolveCronScriptCopyEditRevision(currentJob, nextJob) !== currentRevision
+          ? renewScriptCopy || (authenticatedSave && staleDefinition) || !scriptExecutionUnchanged
           : receivingOwnerSave ||
             (sealed && (authenticatedSave || creatorScope || (dashboard && !controlOnly))) ||
             (!sealed &&
               (patch.enabled === true ||
                 (nextJob.payload.kind === "script" || nextJob.trigger !== undefined
-                  ? resolveCronScriptCopyEditRevision(currentJob, nextJob)
-                  : operatorSourceExecutionRevision) !== currentRevision)) ||
+                  ? !scriptExecutionUnchanged
+                  : operatorSourceExecutionRevision !== currentRevision))) ||
             (sealed &&
               sourceBound &&
-              (requiresStreamExec ||
-                patch.enabled === true ||
-                sealed?.executionRevision !== operatorSourceExecutionRevision ||
+              (patch.enabled === true ||
+                sealed.executionRevision !== operatorSourceExecutionRevision ||
                 accountOnly)));
       const captureNativeStreamSource =
         requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
@@ -568,11 +565,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
             retainExecutionSource: keepExecutionSource || cannotRefresh ? true : undefined,
             scriptExecutionUnchanged:
-              currentJob.operatorSource &&
-              !takingOwnership &&
-              resolveCronScriptCopyEditRevision(currentJob, nextJob) === currentRevision
-                ? true
-                : undefined,
+              sealed && !takingOwnership && scriptExecutionUnchanged ? true : undefined,
             executionParent:
               currentJob.sourceConversation &&
               currentJob.agentId === nextJob.agentId &&

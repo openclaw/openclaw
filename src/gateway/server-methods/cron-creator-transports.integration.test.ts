@@ -353,19 +353,21 @@ it("edits the requester’s personal automations from any conversation without b
     () => true,
   );
   try {
-    const unsealed = await cronService.add(
-      {
-        name: "Unsealed legacy watch",
-        enabled: false,
-        agentId: "main",
-        schedule: { kind: "every", everyMs: 60_000 },
-        sessionTarget: "isolated",
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: "Legacy work", toolsAllow: [] },
-        delivery: { mode: "none" },
-      },
-      { createdActor: { type: "human", source: "profile", id: alice } },
-    );
+    const legacyWatch = (ownerId?: string) =>
+      cronService.add(
+        {
+          name: "Unsealed legacy watch",
+          enabled: false,
+          agentId: "main",
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "Legacy work", toolsAllow: [] },
+          delivery: { mode: "none" },
+        },
+        ownerId ? { createdActor: { type: "human", source: "profile", id: ownerId } } : {},
+      );
+    const unsealed = await legacyWatch(alice);
     for (const patch of [
       { description: "Administrator metadata save" },
       { name: unsealed.name, payload: unsealed.payload },
@@ -382,24 +384,45 @@ it("edits the requester’s personal automations from any conversation without b
       expect((await cronService.readJob(unsealed.id))?.operatorSource).toBeUndefined();
     }
     const legacy = expectDefined(await cronService.readJob(unsealed.id), "legacy watch");
-    const enable = (patch: Record<string, unknown>) =>
+    const enable = (job: typeof legacy, patch: Record<string, unknown>) =>
       dispatchGatewayRequestInProcess(
         "cron.update",
-        { id: legacy.id, expectedConfigRevision: resolveCronJobConfigRevision(legacy), patch },
+        { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(job), patch },
         {
           client: administrator,
           context: fixture.context,
           hasCurrentClientAuthority: adminCapture.isCurrent,
         },
       );
-    await expect(enable({ enabled: true })).rejects.toMatchObject({
-      details: { code: "automation-edit-sign-in" },
+    const before = await fixture.read();
+    expect(legacy.ownerProfileId).toBe(alice);
+    for (const patch of [
+      { enabled: true },
+      { enabled: true, name: legacy.name, payload: legacy.payload },
+    ]) {
+      await expect(enable(legacy, patch)).rejects.toMatchObject({
+        details: { code: "automation-edit-sign-in" },
+      });
+      expect(await cronService.readJob(legacy.id)).toEqual(legacy);
+      expect(await fixture.read()).toEqual(before);
+    }
+    await enable(legacy, {
+      enabled: true,
+      name: legacy.name,
+      payload: { ...legacy.payload, message: "Updated work" },
     });
-    expect(await cronService.readJob(legacy.id)).toEqual(legacy);
-    await enable({ enabled: true, name: legacy.name, payload: legacy.payload });
     expect(
       (await cronService.readJob(unsealed.id))?.operatorSource?.source.snapshot.profileId,
     ).toBe(bob);
+    for (const ownerId of [bob, undefined]) {
+      const job = await legacyWatch(ownerId);
+      expect(job.ownerProfileId).toBe(ownerId);
+      await enable(job, { enabled: true, name: job.name, payload: job.payload });
+      expect((await fixture.read()).find((j) => j.id === job.id)).toMatchObject({
+        enabled: true,
+        operatorSource: { source: { snapshot: { profileId: bob } } },
+      });
+    }
     for (const patch of [
       { description: "Administrator metadata save" },
       { name: original.name, payload: original.payload },
