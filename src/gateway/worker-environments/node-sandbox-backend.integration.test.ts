@@ -314,7 +314,7 @@ it.skipIf(process.platform === "win32")("stops a node process at the exec timeou
   const node = await startPairedNodeSandbox();
   const startedAt = performance.now();
 
-  const result = await node.exec.execute("exec-timeout", { command: "sleep 30", timeout: 1 });
+  const result = await node.exec.execute("exec-timeout", { command: "sleep 30", timeoutSeconds: 1 });
 
   expect(performance.now() - startedAt).toBeLessThan(15_000);
   expect(text(result)).toMatch(/timed out/i);

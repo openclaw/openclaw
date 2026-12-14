@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -98,7 +99,11 @@ export type NodeWorkerSandboxExecOutputMessage = z.infer<typeof OutputMessage>;
 
 const Exit = z.strictObject({
   code: z.number().int().nullable(),
-  signal: z.string().max(32).nullable(),
+  signal: z
+    .custom<NodeJS.Signals>(
+      (value) => typeof value === "string" && Object.hasOwn(os.constants.signals, value),
+    )
+    .nullable(),
 });
 export type NodeWorkerSandboxExecExit = z.infer<typeof Exit>;
 
