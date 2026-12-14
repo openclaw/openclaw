@@ -183,11 +183,11 @@ function handler<T extends { sessionKey: string; serverName?: string }>(
         active = await prepareMcpAppExtensionRuntime(options);
         if (
           params.serverName &&
-          !Object.hasOwn(active.catalog.servers, params.serverName) &&
+          !active.catalog.servers[params.serverName]?.toolCount &&
           (await active.canSignInToPlugin(params.serverName))
         ) {
           throw new Error(
-            "This app isn’t available in this chat. If needed, select Sign in on the plugin’s page in Settings. Then start a new chat and open the app again.",
+            "This app isn’t available in this chat. Plugin sign-in requires a local app server. If needed, select Sign in on the plugin’s page in Settings, then start a new chat and reopen the app.",
           );
         }
         const result = await operation(active, params);

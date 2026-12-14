@@ -73,7 +73,7 @@ For example, the official basic React demo can be configured as:
 
 ## Connect a plugin App
 
-For plugin Apps that need sign-in, open the plugin in OpenClaw Settings and select **Sign in**. If the chat already tried to open the App before you connected, start a new chat and open it there. Reopening the panel in the same chat can reuse the previous connection state.
+Plugin Apps can use your OpenClaw sign-in only with a local app server. For Apps that need an account, open the plugin in OpenClaw Settings and select **Sign in**. If the chat already tried to open the App before you connected, start a new chat and open it there. Reopening the panel in the same chat can reuse the previous connection state.
 
 ## Plugin extensions
 

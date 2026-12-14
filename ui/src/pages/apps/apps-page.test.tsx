@@ -163,6 +163,13 @@ it("loads app view and conversation alongside discovery, retries errors, and ret
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
 
+it("does not suggest sign-in when no session was available for discovery", async () => {
+  const mounted = mountApps(Promise.resolve(), { sessionKey: "" });
+  mounted.setSearch("?plugin=issues&tool=show");
+  await waitForSolid(() => expect(mounted.getByRole("alert").textContent).not.toContain("sign in"));
+  expect(mounted.request).not.toHaveBeenCalled();
+});
+
 it("offers sign-in recovery for a missing app but not for a bad link to an available app", async () => {
   const mounted = mountApps(Promise.resolve());
   mounted.setSearch("?plugin=issues&tool=show");

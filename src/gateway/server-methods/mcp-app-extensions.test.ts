@@ -165,7 +165,10 @@ describe("registered MCP App extensions", () => {
     );
     expect(mocks.call).not.toHaveBeenCalled();
   });
-  it("shows sign-in recovery only when opening the disconnected App", async () => {
+  it.each(["absent", "empty"])("shows sign-in recovery for an %s plugin server", async (state) => {
+    if (state === "empty") {
+      catalog.servers.issues = { serverName: "issues", launchSummary: "Tracker", toolCount: 0 };
+    }
     const launch = (serverName: string) =>
       invoke("mcp.app.launch", { serverName, toolName: "show", entrypointType: "global" });
     expect(await launch("issues")).toHaveBeenCalledWith(

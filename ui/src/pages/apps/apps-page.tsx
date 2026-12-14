@@ -70,7 +70,10 @@ export function AppsPage(props: { appSearch?: string }) {
     if (!server) {
       return {
         key,
-        missingApp: !discovered.servers.some((candidate) => matchesMcpAppRoute(candidate, route)),
+        missingApp:
+          Boolean(target.sessionKey) &&
+          catalog.available() &&
+          !discovered.servers.some((candidate) => matchesMcpAppRoute(candidate, route)),
       };
     }
     const entrypoint =
