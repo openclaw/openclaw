@@ -80,4 +80,33 @@ describe("models/shared", () => {
       "Multiple agents are configured, but the model command has no explicit owner. Pass --agent <id>.",
     );
   });
+
+  it("rejects unrepresentable --agent values instead of falling back to main", () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        entries: { main: {}, work: {} },
+      },
+    };
+
+    expect(resolveModelsTargetAgent(cfg, "MAIN", { kind: "mutation" }).agentId).toBe("main");
+    expect(resolveModelsTargetAgent(cfg, "WORK", { kind: "read" }).agentId).toBe("work");
+
+    for (const invalidAgent of ["客服", "---", "🚀"] as const) {
+      expect(() => resolveModelsTargetAgent(cfg, invalidAgent, { kind: "mutation" })).toThrow(
+        `Unknown agent id "${invalidAgent}".`,
+      );
+      expect(() => resolveModelsTargetAgent(cfg, invalidAgent, { kind: "read" })).toThrow(
+        `Unknown agent id "${invalidAgent}".`,
+      );
+    }
+
+    for (const emptyAgent of ["", "   "] as const) {
+      expect(() => resolveModelsTargetAgent(cfg, emptyAgent, { kind: "mutation" })).toThrow(
+        "--agent must not be blank",
+      );
+      expect(() => resolveModelsTargetAgent(cfg, emptyAgent, { kind: "read" })).toThrow(
+        "--agent must not be blank",
+      );
+    }
+  });
 });
