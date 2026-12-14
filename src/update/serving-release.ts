@@ -52,11 +52,14 @@ async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undef
   );
 }
 
-export async function readNestedGitSlot(prefix: string): Promise<string | undefined> {
+export async function readNestedGitSlot(prefix: string, mode?: "route") {
   const slot = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
-  const selected = readPackageReleaseSlotSync(slot);
+  const canonical = gitReleaseSlot(prefix);
+  const entry = await fs.lstat(canonical).catch(ignoreMissingPath);
+  const selected = readPackageReleaseSlotSync(entry ? canonical : slot);
+  const link = entry && mode === "route" && (await fs.readlink(slot).catch(() => ""));
   return selected &&
-    !(await fs.lstat(gitReleaseSlot(prefix)).catch(ignoreMissingPath)) &&
+    (!entry || (link && path.resolve(path.dirname(slot), link) === canonical)) &&
     (await fs.lstat(path.join(selected.releaseRoot, ".git")).catch(ignoreMissingPath))
     ? slot
     : undefined;

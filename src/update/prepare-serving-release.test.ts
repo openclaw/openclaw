@@ -424,9 +424,10 @@ describe("preparing the selected Git release", () => {
     expect((await getUpdateRunAsync(runId))?.before.version).toBe(servingVersion);
   });
 
-  it.each([false, true])(
-    "requires consent before preparing an older SHA (nested: %s)",
-    async (nested) => {
+  it.each(["canonical", "nested restart", "nested no-restart"] as const)(
+    "requires consent before preparing an older SHA (%s)",
+    async (mode) => {
+      const nested = mode !== "canonical";
       const fixture = await selectedRelease(nested);
       const layout = nested ? ["lib", "node_modules", "openclaw"] : ["openclaw"];
       const newer = path.join(fixture.prefix, "releases", "newer", ...layout);
@@ -444,7 +445,7 @@ describe("preparing the selected Git release", () => {
       try {
         const options = {
           runningRoot: fixture.updater,
-          restart: nested,
+          restart: mode === "nested restart",
           ...(nested ? { channel: "dev" } : {}),
           json: true,
           storedChannel: "dev",
@@ -833,6 +834,24 @@ describe("preparing the selected Git release", () => {
       };
       const legacySlot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
       const canonicalSlot = path.join(fixture.prefix, "openclaw");
+      let previousOnRetry: string | undefined;
+      const pinFromCheckout = async () => {
+        const { exitCode, execPath } = process;
+        try {
+          process.execPath = node;
+          await runReleaseUpdateCli({
+            runningRoot: localPin ? fixture.updater : fixture.checkout,
+            sha: fixture.targetSha,
+            restart: invoker === "nested receipt",
+            json: true,
+            storedChannel: "dev",
+          });
+        } finally {
+          process.execPath = execPath;
+          process.exitCode = exitCode;
+        }
+        return (await listUpdateRunsAsync())[0];
+      };
       if (invoker === "nested retry") {
         const rename = fs.rename;
         for (const slot of [canonicalSlot, legacySlot]) {
@@ -860,8 +879,9 @@ describe("preparing the selected Git release", () => {
         const writeReceipt = vi
           .spyOn(updateStore, "createTrialPending")
           .mockRejectedValueOnce(new Error("No receipt"));
-        expect((await prepare()).status).toBe("failed");
+        expect((await pinFromCheckout())?.status).toBe("failed");
         expect(await readTrial()).toBeNull();
+        previousOnRetry = await fs.realpath(canonicalSlot);
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
         const publish = updateStore.createTrialPending;
         writeReceipt.mockImplementationOnce(async (...args) => {
@@ -870,22 +890,7 @@ describe("preparing the selected Git release", () => {
         });
       }
       if (nested) {
-        const exitCode = process.exitCode;
-        const execPath = process.execPath;
-        try {
-          process.execPath = node;
-          await runReleaseUpdateCli({
-            runningRoot: localPin ? fixture.updater : fixture.checkout,
-            sha: fixture.targetSha,
-            restart: false,
-            json: true,
-            storedChannel: "dev",
-          });
-        } finally {
-          process.execPath = execPath;
-          process.exitCode = exitCode;
-        }
-        const [record] = await listUpdateRunsAsync();
+        const record = await pinFromCheckout();
         expect(record?.phase, [record?.reason, record?.nextAction].join(": ")).toBe("activating");
       } else {
         expect((await prepare()).status).toBe("pending");
@@ -896,6 +901,9 @@ describe("preparing the selected Git release", () => {
       assert(trial);
       const previous = path.resolve(fixture.prefix, trial.previous);
       expect(await fs.realpath(canonicalSlot)).toBe(previous);
+      if (invoker === "nested receipt") {
+        expect(previous).toBe(previousOnRetry);
+      }
       if (nested) {
         expect(path.relative(fixture.prefix, previous).split(path.sep)).toEqual([
           "releases",
