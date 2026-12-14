@@ -288,6 +288,7 @@ export function buildSessionEventContext(params: {
     Provider: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     OriginatingChannel: deliveryContext?.channel,
     OriginatingTo: deliveryContext?.to,
+    ChatId: sessionRoute ? target.settings?.nativeChannelId : undefined,
     AccountId: deliveryContext?.accountId,
     MessageThreadId: deliveryContext?.threadId,
     MessageSid: params.readmissionAttempt

@@ -319,10 +319,13 @@ describe("slackPlugin status", () => {
       sessionKey: "agent:main:slack:channel:team:t123:channel:c456:thread:1712345678.123456",
       threadId: THREAD_TS,
       to: "team:T123:channel:C456",
+      nativeChannelId: "C456",
     });
     expect(dmRoute).toMatchObject({
       baseSessionKey: "agent:main:main:account:default:team:t123",
       to: "team:T123:user:U456",
+      nativeDirectUserId: "U456",
+      from: "slack:team:T123:user:U456",
     });
   });
 

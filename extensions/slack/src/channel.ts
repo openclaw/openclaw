@@ -351,6 +351,8 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
         }
         const apiTargetId = canonicalizeSlackApiTargetId(parsed.kind, parsed.id, params.target);
         const isDm = parsed.kind === "user";
+        const nativeChannelId = isDm ? undefined : apiTargetId;
+        let nativeDirectUserId = isDm ? apiTargetId : undefined;
         if (
           params.deliveryPurpose === "heartbeat-owner" &&
           isDm &&
@@ -383,6 +385,7 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
             return null;
           }
           peerKind = "direct";
+          nativeDirectUserId = conversation.user;
           peerId = formatSlackTarget({
             teamId: parsed.teamId,
             kind: "user",
@@ -428,6 +431,8 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
             sessionKey: baseSessionKey,
             baseSessionKey,
             recipientSessionExact,
+            nativeChannelId,
+            nativeDirectUserId,
             peer,
             chatType: peerKind === "direct" ? ("direct" as const) : ("channel" as const),
             from:

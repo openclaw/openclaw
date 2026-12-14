@@ -181,6 +181,7 @@ describe("telegram session route", () => {
       from: `telegram:group:${target}`,
       to,
       threadId,
+      nativeChannelId: "-100",
     });
   });
 

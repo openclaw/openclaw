@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChannelRouteRef } from "../../plugin-sdk/channel-route.js";
+import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
@@ -74,14 +75,32 @@ export const mergeSessionOrigin = (
     delete merged.accountId;
     delete merged.threadId;
   }
-  if (
+  const sameNativePeer =
+    existing?.provider != null &&
+    existing.provider === next?.provider &&
+    existing.accountId === next.accountId &&
+    existing.to != null &&
+    existing.to === next.to &&
+    ((existing.from != null &&
+      next.nativeDirectUserId != null &&
+      normalizeConversationPeerId(existing.provider, existing.from) === next.nativeDirectUserId) ||
+      (next.from != null &&
+        existing.nativeDirectUserId != null &&
+        normalizeConversationPeerId(next.provider, next.from) === existing.nativeDirectUserId));
+  const peerChanged =
     existing &&
     next &&
+    !sameNativePeer &&
     ((next.from != null && existing.from != null && next.from !== existing.from) ||
-      (next.chatType != null && existing.chatType != null && next.chatType !== existing.chatType) ||
       (next.nativeDirectUserId != null &&
         existing.nativeDirectUserId != null &&
-        next.nativeDirectUserId !== existing.nativeDirectUserId))
+        next.nativeDirectUserId !== existing.nativeDirectUserId));
+  if (peerChanged && (next.chatType ?? existing.chatType) === "direct") {
+    delete merged.nativeChannelId;
+  }
+  if (
+    peerChanged ||
+    (next?.chatType != null && existing?.chatType != null && next.chatType !== existing.chatType)
   ) {
     delete merged.avatar;
   }

@@ -83,7 +83,13 @@ export type SessionEventTarget = {
   generation: string;
   deliveryContext?: DeliveryContext;
   chatType?: SessionEntry["chatType"];
-  settings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">> | undefined;
+  settings?:
+    | Readonly<{
+        permissionMode?: SessionEntry["permissionMode"];
+        toolOverrides?: SessionEntry["toolOverrides"];
+        nativeChannelId?: string;
+      }>
+    | undefined;
   toolsAllow?: string[];
   agentId?: string;
   sessionKey?: string;

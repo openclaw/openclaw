@@ -12,6 +12,7 @@ export function narrowSessionEventSettings(
       current?.permissionMode,
     ),
     toolOverrides: intersectSessionToolOverrides(retained?.toolOverrides, current?.toolOverrides),
+    nativeChannelId: current?.nativeChannelId,
   };
 }
 

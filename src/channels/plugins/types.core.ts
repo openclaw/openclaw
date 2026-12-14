@@ -253,6 +253,8 @@ export type ChannelOutboundSessionRoute = {
   from: string;
   to: string;
   threadId?: string | number;
+  nativeChannelId?: string;
+  nativeDirectUserId?: string;
 };
 
 export type ChannelThreadingAdapter = {

@@ -32,6 +32,7 @@ import {
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import { bindOutboundSessionEntry } from "../../infra/outbound/outbound-session.js";
 import {
   registerSessionBindingAdapter,
   unregisterSessionBindingAdapter,
@@ -54,6 +55,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { sessionDeliveryOrigin, sessionDeliveryRoute } from "../../utils/delivery-context.read.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import {
@@ -204,6 +206,263 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
+  it("carries the persisted native conversation ID into a completion turn", async ({
+    nativeState: { env },
+  }) => {
+    const nativeChannelId = "123456789012345678";
+    const deliveryContext = { channel: "discord", to: `channel:${nativeChannelId}` };
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    writeSessionEntry(database, sessionKey, {
+      sessionId: "original-session",
+      lifecycleRevision: "original-revision",
+      updatedAt: 1,
+      delivery: normalizeSessionDeliveryState({
+        context: deliveryContext,
+        origin: { provider: "discord", nativeChannelId },
+      }),
+    });
+
+    const target = await captureTarget("main", sessionKey, { env });
+    const ctx = buildSessionEventContext({
+      cfg: {},
+      ...eventScope,
+      text: "Process completed",
+      options: { source: "exec" },
+      occurrenceId: "native-conversation",
+      deliveryContext: target.deliveryContext,
+      target,
+      assertCurrent() {},
+    });
+
+    expect(ctx.ChatId).toBe(nativeChannelId);
+    expect(ctx.OriginatingTo).toBe(deliveryContext.to);
+  });
+
+  it.for([
+    {
+      channel: "discord",
+      peerId: "222222222222222222",
+      to: "user:222222222222222222",
+      oldNativeId: "123456789012345678",
+      verifiedId: "987654321098765432",
+    },
+    {
+      channel: "slack",
+      peerId: "team:T01234567:user:U98765432",
+      to: "team:T01234567:user:U98765432",
+      oldNativeId: "D01234567",
+      verifiedId: "D98765432",
+    },
+  ] as const)(
+    "requires inbound evidence for a rebound $channel DM",
+    async ({ channel, peerId, to, oldNativeId, verifiedId }, { nativeState: { env } }) => {
+      const sharedSessionKey = "agent:main:main";
+      const deliveryContext = { channel, accountId: "default", to };
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      const writeOrigin = (nativeChannelId: string, observed: boolean) =>
+        writeSessionEntry(
+          database,
+          sharedSessionKey,
+          {
+            sessionId: "shared-dm-session",
+            chatType: "direct",
+            updatedAt: observed ? 2 : 1,
+            delivery: normalizeSessionDeliveryState({
+              context: deliveryContext,
+              origin: {
+                provider: channel,
+                accountId: "default",
+                chatType: "direct",
+                from: `${channel}:${peerId}`,
+                to: deliveryContext.to,
+                nativeChannelId,
+              },
+            }),
+          },
+          observed ? { routeContext: { peerId } } : {},
+        );
+      writeOrigin(oldNativeId, false);
+      const unverified = await captureTarget("main", sharedSessionKey, { env });
+      expect(unverified.deliveryContext).toMatchObject(deliveryContext);
+      expect(unverified.settings?.nativeChannelId).toBeUndefined();
+
+      writeOrigin(verifiedId, true);
+      const verified = await captureTarget("main", sharedSessionKey, { env });
+      expect(verified.deliveryContext).toMatchObject(deliveryContext);
+      expect(verified.settings?.nativeChannelId).toBe(verifiedId);
+    },
+  );
+
+  it.for([
+    {
+      channel: "slack",
+      to: "team:T01234567:channel:C01234567",
+      peerId: "team:T01234567:channel:C01234567",
+      chatType: "channel",
+      threadId: undefined,
+    },
+    {
+      channel: "telegram",
+      to: "telegram:-1001234567890:topic:42",
+      peerId: "-1001234567890:topic:42",
+      chatType: "group",
+      threadId: 42,
+    },
+  ] as const)(
+    "does not expose a saved $channel routing peer as ChatId",
+    async ({ channel, to, peerId, chatType, threadId }, { nativeState: { env } }) => {
+      const deliveryContext = { channel, to, accountId: "default", threadId };
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      writeSessionEntry(database, sessionKey, {
+        sessionId: "legacy-channel-session",
+        chatType,
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({
+          context: deliveryContext,
+          origin: { provider: channel, chatType, nativeChannelId: peerId, threadId },
+        }),
+      });
+      const target = await captureTarget("main", sessionKey, { env });
+      const ctx = buildSessionEventContext({
+        cfg: {},
+        ...eventScope,
+        text: "Process completed",
+        options: { source: "exec" },
+        occurrenceId: "legacy-routing-peer",
+        deliveryContext: target.deliveryContext,
+        target,
+        assertCurrent() {},
+      });
+      expect(ctx.OriginatingTo).toBe(to);
+      expect(ctx.ChatId).toBeUndefined();
+      expect(ctx.MessageThreadId).toBe(threadId);
+    },
+  );
+
+  it.for([
+    { channel: "discord", recipient: "111111111111111111", chatType: "direct" },
+    { channel: "discord", recipient: "222222222222222222", chatType: "direct" },
+    { channel: "slack", recipient: "team:T01234567:user:U01234567", chatType: "direct" },
+    { channel: "slack", recipient: "team:T01234567:channel:C01234567", chatType: "channel" },
+    { channel: "telegram", recipient: "-1001234567890:topic:42", chatType: "group" },
+    {
+      channel: "slack",
+      recipient: "team:T01234567:user:U01234567",
+      chatType: "direct",
+      previousPeer: "team:T01234567:user:U01234567",
+      previousNativePeer: "team:T01234567:user:U01234567",
+    },
+    {
+      channel: "slack",
+      recipient: "team:T76543210:user:U01234567",
+      chatType: "direct",
+      previousPeer: "team:T01234567:user:U01234567",
+      previousNativePeer: "U01234567",
+      changedWorkspace: true,
+    },
+    {
+      channel: "slack",
+      recipient: "team:T76543210:user:U01234567",
+      chatType: "direct",
+      changedWorkspace: true,
+    },
+  ] as const)(
+    "binds a completion to its native conversation: %j",
+    async (testCase, { nativeState: { env, storePath } }) => {
+      const { channel, recipient, chatType } = testCase;
+      const sharedKey = "agent:main:main";
+      const firstPeer = channel === "discord" ? "111111111111111111" : "U01234567";
+      const nativeChannelId = channel === "discord" ? "123456789012345678" : "D01234567";
+      const to =
+        channel === "discord"
+          ? `user:${recipient}`
+          : channel === "telegram"
+            ? `telegram:${recipient}`
+            : recipient;
+      const previousTo =
+        channel === "slack" ? "team:T01234567:user:U01234567" : `user:${firstPeer}`;
+      const expectedNativeId =
+        channel === "telegram"
+          ? "-1001234567890"
+          : "changedWorkspace" in testCase
+            ? undefined
+            : chatType === "channel"
+              ? "C01234567"
+              : channel === "slack" || recipient === firstPeer
+                ? nativeChannelId
+                : undefined;
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      writeSessionEntry(
+        database,
+        sharedKey,
+        {
+          sessionId: "shared-dm-session",
+          updatedAt: 1,
+          delivery: normalizeSessionDeliveryState({
+            context: { channel, to: previousTo, accountId: "default" },
+            origin: {
+              provider: channel,
+              chatType: "direct",
+              from: `${channel}:${"previousPeer" in testCase ? testCase.previousPeer : firstPeer}`,
+              to: previousTo,
+              nativeDirectUserId:
+                "previousNativePeer" in testCase
+                  ? testCase.previousNativePeer
+                  : channel === "discord"
+                    ? firstPeer
+                    : undefined,
+              nativeChannelId: chatType === "direct" ? nativeChannelId : undefined,
+              accountId: "default",
+            },
+          }),
+        },
+        channel === "discord" || channel === "slack"
+          ? { routeContext: { peerId: channel === "slack" ? previousTo : firstPeer } }
+          : {},
+      );
+      await bindOutboundSessionEntry({
+        cfg: { session: { store: storePath, dmScope: "main" } },
+        channel,
+        accountId: "default",
+        route: {
+          sessionKey: sharedKey,
+          baseSessionKey: sharedKey,
+          peer: { kind: chatType, id: recipient },
+          chatType,
+          from: `${channel}:${recipient}`,
+          to,
+          ...(channel === "telegram" ? { nativeChannelId: "-1001234567890", threadId: 42 } : {}),
+          ...(channel === "slack"
+            ? chatType === "direct"
+              ? { nativeDirectUserId: firstPeer }
+              : { nativeChannelId: "C01234567" }
+            : {}),
+        },
+      });
+      const entry = loadSessionEntry({ agentId: "main", sessionKey: sharedKey, env });
+      const target = await captureTarget("main", sharedKey, { env });
+      const ctx = buildSessionEventContext({
+        cfg: {},
+        agentId: "main",
+        sessionKey: sharedKey,
+        text: "Process completed",
+        options: { source: "exec" },
+        occurrenceId: "shared-dm-completion",
+        deliveryContext: target.deliveryContext,
+        target,
+        assertCurrent() {},
+      });
+      expect(sessionDeliveryRoute(entry)?.target?.to).toBe(to);
+      expect(sessionDeliveryOrigin(entry)?.nativeChannelId).toBe(expectedNativeId);
+      expect(target.settings?.nativeChannelId).toBe(expectedNativeId);
+      expect(ctx.ChatId).toBe(expectedNativeId);
+      expect(ctx.OriginatingTo).toBe(to);
+      if (channel === "telegram") {
+        expect(String(ctx.MessageThreadId)).toBe("42");
+      }
+    },
+  );
+
   it.for(["busy", "aborted"] as const)(
     "reports a final dispatch refusal before event execution (%s)",
     async (refusal, { receiptState: { env } }) => {
