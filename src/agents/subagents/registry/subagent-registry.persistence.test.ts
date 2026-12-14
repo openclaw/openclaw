@@ -130,6 +130,60 @@ describe("subagent registry persistence", () => {
     },
   );
 
+  it("retires stale timing and commits the successor timing exactly once", async () => {
+    const { key, storePath } = await timingFixture("timing-handoff", 999, {});
+    const oldRun = makeRun("run-timing-handoff-old", {
+      childSessionKey: key,
+      startedAt: 1_000,
+      endedAt: 1_500,
+      outcome: { status: "error", error: "old owner" },
+    });
+    const successorRun = makeRun("run-timing-handoff-new", {
+      childSessionKey: key,
+      startedAt: 2_000,
+      endedAt: 2_500,
+      outcome: { status: "ok" },
+    });
+    const entered = createDeferred();
+    const released = createDeferred();
+    const blocker = patchSessionEntryCore(
+      { storePath, sessionKey: key },
+      async () => {
+        entered.resolve();
+        await released.promise;
+        return null;
+      },
+      { skipMaintenance: true },
+    );
+    let owner: "old" | "new" = "old";
+    let oldWrite: Promise<void> | undefined;
+    let successorWrite: Promise<void> | undefined;
+    try {
+      await entered.promise;
+      oldWrite = persistSubagentSessionTiming(oldRun, {
+        isCurrentGeneration: () => owner === "old",
+      });
+      owner = "new";
+      successorWrite = persistSubagentSessionTiming(successorRun, {
+        isCurrentGeneration: () => owner === "new",
+      });
+    } finally {
+      released.resolve();
+      await blocker;
+      await oldWrite;
+      await successorWrite;
+    }
+
+    expect((await readSubagentSessionStore(storePath))[key]).toMatchObject({
+      sessionId: "sess-timing-handoff",
+      updatedAt: 999,
+      startedAt: 2_000,
+      endedAt: 2_500,
+      runtimeMs: 500,
+      status: "done",
+    });
+  });
+
   it.each(["reset", "delete"] as const)(
     "preserves the retained session row when late timing settles during %s",
     async (kind) => {
