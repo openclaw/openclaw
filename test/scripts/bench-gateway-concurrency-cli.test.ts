@@ -56,8 +56,11 @@ import { syncBuiltinESMExports } from "node:module";
 import { getFileLockProcessStartTime } from ${JSON.stringify(new URL("../../src/shared/pid-alive.ts", import.meta.url).href)};
 const spawn = childProcess.spawn;
 childProcess.spawn = (command, args, options) => {
-  const child = spawn(command, args, options);
   const role = args[0] === "scripts/e2e/mock-openai-server.mjs" ? "mock" : args.includes(${JSON.stringify(entry)}) ? "gateway" : null;
+  if (role === "gateway" && ${scenario === "workload" && !profile}) {
+    options.env.OPENCLAW_BENCH_TEST_COLLISION = "1";
+  }
+  const child = spawn(command, args, options);
   if (role && child.pid) appendFileSync(${JSON.stringify(receipts)}, JSON.stringify({ role, pid: child.pid, startTime: getFileLockProcessStartTime(child.pid), root: options.env.HOME ?? "" }) + "\\n");
   if (role === "gateway") child.on("message", (message) => {
     if (message.type === "openclaw-startup-benchmark:stopping") appendFileSync(${JSON.stringify(shutdowns)}, JSON.stringify({ pid: child.pid, type: "ack", accepted: message.accepted }) + "\\n");
@@ -68,6 +71,7 @@ syncBuiltinESMExports();\n`,
   );
   let children: OwnedChild[] = [];
   const errors: unknown[] = [];
+  const collide = scenario === "workload" && !profile;
   try {
     const result = spawnSync(
       testNodeExecPath,
@@ -117,9 +121,15 @@ syncBuiltinESMExports();\n`,
         cleanup: { rootRemoved: true },
       },
     });
-    expect(children.map((child) => child.role)).toEqual(
-      scenario === "workload" ? ["mock", "gateway", "mock", "gateway"] : ["mock", "gateway"],
-    );
+    expect(children.map((child) => child.role)).toEqual([
+      ...(collide ? ["mock", "gateway"] : []),
+      ...(scenario === "workload" ? ["mock", "gateway"] : []),
+      "mock",
+      "gateway",
+    ]);
+    if (collide) {
+      expect(readFileSync(path.join(root, "collision"), "utf8")).toBe("bound");
+    }
     const stopped = readFileSync(shutdowns, "utf8")
       .trim()
       .split("\n")
@@ -130,6 +140,10 @@ syncBuiltinESMExports();\n`,
       if (child.role === "gateway") {
         expect(existsSync(child.root)).toBe(false);
         const events = stopped.filter((event) => event.pid === child.pid);
+        if (collide && child === children[1]) {
+          expect(events).toEqual([]);
+          continue;
+        }
         expect(events.filter((event) => event.type === "ack")).toEqual([
           { pid: child.pid, type: "ack", accepted: true },
         ]);
