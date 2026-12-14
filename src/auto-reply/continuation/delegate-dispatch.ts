@@ -287,6 +287,18 @@ export async function dispatchToolDelegates(
   // Q3 (RFC §5.4.4): a claim whose admission cannot be proven ends in one
   // durable interrupted notice and is never spawned again.
   for (const { delegate, evidence } of interruptedDelegates) {
+    if (
+      params.persistBeforeTerminalCommit &&
+      delegate.persistedChainState &&
+      (!delegate.persistedChainState.expectedRequesterOccurrence?.sessionId ||
+        !delegate.persistedChainState.expectedRequesterOccurrence?.lifecycleRevision)
+    ) {
+      log.warn(
+        `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding interrupted claim without requester write`,
+      );
+      rejected -= 1;
+      continue;
+    }
     log.info(
       `[continuation:delegate-spawn-interrupted] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} evidence=${evidence?.kind ?? "none"}`,
     );

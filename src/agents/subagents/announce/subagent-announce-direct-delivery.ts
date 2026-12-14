@@ -1,4 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { matchesContinuationRequesterIncarnation } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
@@ -121,6 +122,12 @@ async function sendSubagentAnnounceDirectlyBound(
     );
     const requesterEntry = requester.entry;
     const requesterAgentId = requester.agentId;
+    if (
+      params.expectedRequesterTarget &&
+      !matchesContinuationRequesterIncarnation(requesterEntry, params.expectedRequesterTarget)
+    ) {
+      return { delivered: false, path: "none", reason: "requester_incarnation_mismatch" };
+    }
     const operatorAuthority =
       getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority;
     const participating = operatorAuthority?.participationCeiling !== undefined;

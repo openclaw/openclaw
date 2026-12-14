@@ -17,6 +17,7 @@ type SubagentAnnounceDeliveryFailureReason =
   | "delivery_suppressed"
   | "gateway_restarting"
   | "requester_abandoned"
+  | "requester_incarnation_mismatch"
   | "requester_turn_pending"
   | "source_owner_changed";
 
@@ -53,6 +54,11 @@ type SubagentAnnounceDispatchPhaseResult = {
 export type SubagentAnnounceDirectParams = {
   requesterSessionKey: string;
   requesterAgentId?: string;
+  expectedRequesterTarget?: {
+    sessionId: string;
+    lifecycleRevision: string;
+    chainId: string;
+  };
   requesterCwd?: string;
   targetRequesterSessionKey: string;
   triggerMessage: string;

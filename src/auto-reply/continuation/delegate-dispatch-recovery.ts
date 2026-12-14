@@ -76,11 +76,14 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
         // prove the historical occurrence (never apply a predecessor marker without one).
         const bootOccurrenceMismatch =
           !expectedSessionId || !isSameSessionOccurrence(sessionEntry, bootOccurrence);
-        const advancesOrRenamesChain =
+        const modifiesChainState =
           nextState.currentChainCount !== (sessionEntry.continuationChainCount ?? 0) ||
-          nextState.chainId !== sessionEntry.continuationChainId;
+          nextState.chainId !== sessionEntry.continuationChainId ||
+          nextState.chainStartedAt !== sessionEntry.continuationChainStartedAt ||
+          committedContinuationChainTokens(sessionEntry, nextState) !==
+            (sessionEntry.continuationChainTokens ?? 0);
         const historicalMismatch =
-          (advancesOrRenamesChain || nextState.expectedRequesterOccurrence !== undefined) &&
+          (modifiesChainState || nextState.expectedRequesterOccurrence !== undefined) &&
           (!nextState.expectedRequesterOccurrence?.sessionId ||
             !nextState.expectedRequesterOccurrence?.lifecycleRevision ||
             !isSameSessionOccurrence(sessionEntry, {

@@ -2163,3 +2163,121 @@ it("closes A10 ledger findings: A1 rejects chain-only change on ordinary notice,
       a5ClaimStatus: "running",
     });
   }));
+
+it("closes A11 ledger findings: A1 uses fresh durable requester read before notice delivery and A5 writes nothing (incl. startedAt) on predecessor marker without expectedRequesterOccurrence", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         import { readFileSync } from "node:fs";
+         const imp = (p) => import(pathToFileURL(path.join(process.cwd(), p)).href);
+         const { setRuntimeConfigSnapshot } = await imp("src/config/runtime-snapshot.ts");
+         const cfg = {
+           gateway: { mode: "local" },
+           agents: { defaults: { continuation: { enabled: true } } },
+         };
+         setRuntimeConfigSnapshot(cfg);
+         const { resolveSessionStorePathCore } = await imp("src/config/sessions/paths.ts");
+         const { replaceSessionEntrySync, loadSessionEntry } = await imp("src/config/sessions/session-accessor.sqlite-entry.ts");
+         const { matchesContinuationRequesterIncarnation, UNNAMED_ROOT_REQUESTER_CHAIN_ID } = await imp("src/auto-reply/continuation/delegate-fold-payment.ts");
+         const { createSubagentAnnounceEntryReaders } = await imp("src/agents/subagents/announce/subagent-announce-owner-coordination.ts");
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         // (A1) Chain changes AFTER origin read: cached read stays stale, fresh ({ refresh: true }) read rejects.
+         const rKey = "agent:main:dashboard:a11-fresh-read";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+           sessionId: "r-a11-sess", lifecycleRevision: "r-a11-rev", updatedAt: 1,
+           continuationChainTokens: 1000,
+         });
+         const target = {
+           sessionId: "r-a11-sess",
+           lifecycleRevision: "r-a11-rev",
+           chainId: UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+         };
+         const readers = createSubagentAnnounceEntryReaders();
+         const originRead = await readers.readRequesterSessionEntry(rKey, "main");
+         const originMatched = matchesContinuationRequesterIncarnation(originRead.entry, target);
+         // Mutate ONLY continuationChainId on disk between origin read and notice delivery.
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+           sessionId: "r-a11-sess", lifecycleRevision: "r-a11-rev", updatedAt: 2,
+           continuationChainId: "later-chain-a11", continuationChainTokens: 1500,
+         });
+         const freshRead = await readers.readRequesterSessionEntry(rKey, "main", { refresh: true });
+         const freshMatched = matchesContinuationRequesterIncarnation(freshRead.entry, target);
+         const announceSrc = readFileSync(path.join(process.cwd(), "src/agents/subagents/announce/subagent-announce.ts"), "utf8");
+         const announceUsesRefresh = announceSrc.includes("{ refresh: true }");
+         // Delivery-admission fence (Ronan cut): chain changed AFTER fresh read, BEFORE direct delivery admission.
+         const { sendSubagentAnnounceDirectly } = await imp("src/agents/subagents/announce/subagent-announce-direct-delivery.ts");
+         const directResult = await sendSubagentAnnounceDirectly({
+           requesterSessionKey: rKey,
+           requesterAgentId: "main",
+           targetRequesterSessionKey: rKey,
+           expectedRequesterTarget: target,
+           triggerMessage: "child result",
+           expectsCompletionMessage: true,
+           directIdempotencyKey: "a11-direct-fence-idem",
+           requesterIsSubagent: false,
+         });
+
+         // (A5) Predecessor marker (no expectedRequesterOccurrence) whose count & chainId happen to match
+         // a later revision that independently reached count 2 with its own startedAt (1797256911368) and 41 tokens.
+         // Recovery MUST write NOTHING (preserve startedAt=1797256911368) and keep claim visibly running.
+         const { recoverPendingContinuationDelegates } = await imp("src/auto-reply/continuation/delegate-dispatch-recovery.ts");
+         const { enqueuePendingDelegate, consumePendingDelegates, markPendingDelegateChainStatePersistPlanned } = await imp("src/auto-reply/continuation/delegate-store.ts");
+         const { getDelegateRecord } = await imp("src/auto-reply/continuation/delegate-flow-store.ts");
+         const a5Key = "agent:main:dashboard:a11-same-count-predecessor";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a11-fleet", lifecycleRevision: "rev-a11-1", updatedAt: 1,
+           continuationChainId: "chain-a11-fleet", continuationChainCount: 1, continuationChainTokens: 30,
+         });
+         await enqueuePendingDelegate(a5Key, { task: "hop-2-a11-fleet", createdAt: 1000 });
+         const claimed = await consumePendingDelegates(a5Key);
+         await markPendingDelegateChainStatePersistPlanned(claimed[0], {
+           currentChainCount: 2,
+           chainStartedAt: 1797256653611,
+           accumulatedChainTokens: 30,
+           chainId: "chain-a11-fleet",
+         }, "advanced");
+         // Later revision independently at count 2 with its own startedAt and 41 tokens.
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a11-fleet", lifecycleRevision: "rev-a11-2", updatedAt: 2,
+           continuationChainId: "chain-a11-fleet", continuationChainCount: 2,
+           continuationChainStartedAt: 1797256911368, continuationChainTokens: 41,
+         });
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [a5Key] });
+         const a5After = loadSessionEntry({ sessionKey: a5Key, storePath, readConsistency: "latest" });
+         const a5Record = await getDelegateRecord(claimed[0].flowId);
+
+         console.log("A11_RESULT=" + JSON.stringify({
+           originMatched,
+           freshMatched,
+           announceUsesRefresh,
+           directFenceReason: directResult.reason ?? null,
+           directFenceDelivered: directResult.delivered,
+           a5CountAfter: a5After?.continuationChainCount ?? null,
+           a5StartedAtAfter: a5After?.continuationChainStartedAt ?? null,
+           a5TokensAfter: a5After?.continuationChainTokens ?? null,
+           a5ClaimStatus: a5Record?.status ?? null,
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("A11_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("A11_RESULT=".length))).toEqual({
+      originMatched: true,
+      freshMatched: false,
+      announceUsesRefresh: true,
+      directFenceReason: "requester_incarnation_mismatch",
+      directFenceDelivered: false,
+      a5CountAfter: 2,
+      a5StartedAtAfter: 1797256911368,
+      a5TokensAfter: 41,
+      a5ClaimStatus: "running",
+    });
+  }));

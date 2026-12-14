@@ -416,16 +416,20 @@ export const finalizeResumedAnnounceGiveUp = async (
   );
   let liveRequesterMatchesOrigin = hasProvedRequesterTuple;
   if (continuationEnabled && hasProvedRequesterTuple) {
-    const requesterAgentId = resolveSubagentRequesterAgentId(params.getRuntimeConfig(), entry);
-    const liveRequesterEntry = await loadSessionEntryByKey(
-      entry.requesterSessionKey,
-      requesterAgentId,
-    );
-    liveRequesterMatchesOrigin = matchesContinuationRequesterIncarnation(liveRequesterEntry, {
-      sessionId: entry.completionRequesterSessionId!,
-      lifecycleRevision: entry.completionRequesterLifecycleRevision!,
-      chainId: entry.completionRequesterContinuationChainId!,
-    });
+    try {
+      const requesterAgentId = resolveSubagentRequesterAgentId(params.getRuntimeConfig(), entry);
+      const liveRequesterEntry = await loadSessionEntryByKey(
+        entry.requesterSessionKey,
+        requesterAgentId,
+      );
+      liveRequesterMatchesOrigin = matchesContinuationRequesterIncarnation(liveRequesterEntry, {
+        sessionId: entry.completionRequesterSessionId!,
+        lifecycleRevision: entry.completionRequesterLifecycleRevision!,
+        chainId: entry.completionRequesterContinuationChainId!,
+      });
+    } catch {
+      liveRequesterMatchesOrigin = false;
+    }
   }
   if (continuationEnabled && !liveRequesterMatchesOrigin) {
     await finishSubagentCleanup(context, {

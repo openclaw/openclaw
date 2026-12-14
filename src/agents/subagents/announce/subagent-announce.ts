@@ -753,16 +753,21 @@ async function runSubagentAnnounceFlowBound(
 
         failureStage = "completion-delivery";
         if (continuation.continuationEnabled && continuation.expectedRequesterTarget) {
-          const latestRequester = await readRequesterSessionEntry(
-            targetRequesterSessionKey,
-            targetRequesterAgentId,
-          );
-          if (
-            !matchesContinuationRequesterIncarnation(
+          let latestMatches: boolean;
+          try {
+            const latestRequester = await readRequesterSessionEntry(
+              targetRequesterSessionKey,
+              targetRequesterAgentId,
+              { refresh: true },
+            );
+            latestMatches = matchesContinuationRequesterIncarnation(
               latestRequester.entry,
               continuation.expectedRequesterTarget,
-            )
-          ) {
+            );
+          } catch {
+            latestMatches = false;
+          }
+          if (!latestMatches) {
             shouldDeleteChildSession = false;
             params.onRequesterIdentityUnproven?.();
             obligation.consume();
@@ -775,6 +780,9 @@ async function runSubagentAnnounceFlowBound(
         const delivery = await deliverSubagentAnnouncement({
           requesterSessionKey: targetRequesterSessionKey,
           requesterAgentId: targetRequesterAgentId,
+          ...(continuation.continuationEnabled && continuation.expectedRequesterTarget
+            ? { expectedRequesterTarget: continuation.expectedRequesterTarget }
+            : {}),
           triggerMessage,
           internalEvents,
           subagentCompletions: [
@@ -809,6 +817,12 @@ async function runSubagentAnnounceFlowBound(
           resolveGatewayContext: params.resolveGatewayContext,
           controllerInput: params.controllerInput,
         });
+        if (delivery.reason === "requester_incarnation_mismatch") {
+          shouldDeleteChildSession = false;
+          params.onRequesterIdentityUnproven?.();
+          obligation.consume();
+          return;
+        }
         await reportDeliveryResult(delivery);
       },
       () => params.controllerInput,
