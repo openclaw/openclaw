@@ -577,8 +577,56 @@ describe("sidebar session feedback", () => {
     expect(describeWorker).toHaveBeenCalledTimes(2);
     expect(during).toContain(child.key);
     expect(visible()).toContain(child.key);
+    harness.publishList({ result: first });
+    expect(visible()).toContain(child.key);
   });
 
+  it("keeps loaded chats beyond the first page when toggling scheduled sessions", async () => {
+    const { sidebar, list } = await mountPagedSidebar("agent:main:project");
+    const chats = Array.from({ length: 450 }, (_, i) => ({
+      key: "agent:main:item-" + i,
+      kind: "direct" as const,
+      updatedAt: 500 - i,
+    }));
+    const job = { key: "agent:main:cron:weekly", kind: "direct" as const, updatedAt: 700 };
+    const older = chats[346]!;
+    const hold = createDeferred();
+    list.mockImplementation(async (query) => {
+      const rows = query?.excludeCron ? chats : [job, ...chats];
+      const offset = query?.offset ?? 0,
+        limit = query?.limit ?? 200;
+      if (query?.excludeCron === false) {
+        await hold.promise;
+      }
+      const next = offset + limit;
+      return {
+        ...sessionsResult(rows.slice(offset, next)),
+        hasMore: next < rows.length,
+        nextOffset: next < rows.length ? next : null,
+        totalCount: rows.length,
+        offset,
+        limitApplied: limit,
+      };
+    });
+    const shown = () => sidebar.findSidebarMenuSessionByKey(older.key);
+    await sidebar.loadMoreSidebarSessions();
+    expect(list).toHaveBeenCalledOnce();
+    expect(list.mock.lastCall?.[0]?.excludeCron).toBe(true);
+    expect(list.mock.lastCall?.[0]?.excludeSubagentKeys).toBe(true);
+    expect(sidebar.findSidebarMenuSessionByKey(job.key)).toBeUndefined();
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    expect(shown()).toBeDefined();
+    setSessionsShowCron(sidebar.sessionOrganizer, true);
+    try {
+      await vi.waitFor(() => expect(list.mock.lastCall?.[0]?.excludeCron).toBe(false));
+      expect.soft(shown()).toBeDefined();
+    } finally {
+      hold.resolve();
+    }
+    await vi.waitFor(() => expect(sidebar.sessionData.sessionsLoading).toBe(false));
+    expect(shown()).toBeDefined();
+    expect(sidebar.findSidebarMenuSessionByKey(job.key)).toBeDefined();
+  });
   it("paces a page of distinct missing worker parents", async () => {
     const hold = createDeferred();
     const second = createDeferred();
@@ -605,35 +653,6 @@ describe("sidebar session feedback", () => {
       hold.resolve();
       second.resolve();
     }
-  });
-
-  it("only skips hidden cron rows when paging", async () => {
-    const { sidebar, list, first } = await mountPagedSidebar("agent:main:project");
-    const job = { key: "agent:main:cron:weekly", kind: "direct" as const };
-    const older = { key: "agent:main:older", kind: "direct" as const };
-    const worker = { key: "agent:main:subagent:quiet", kind: "direct" as const };
-    list.mockImplementation(async (query) => ({
-      ...sessionsResult([
-        ...first.sessions,
-        ...(query?.excludeCron ? [] : [job]),
-        ...(query?.excludeSubagentKeys ? [] : [worker]),
-        older,
-      ]),
-      hasMore: false,
-      nextOffset: null,
-    }));
-    await sidebar.loadMoreSidebarSessions();
-    expect(list).toHaveBeenCalledOnce();
-    expect(list.mock.lastCall?.[0]?.excludeCron).toBe(true);
-    expect(list.mock.lastCall?.[0]?.excludeSubagentKeys).toBe(true);
-    expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(older.key);
-    expect(sidebar.sessionData.sessionsResult?.sessions.map((row) => row.key)).not.toContain(
-      worker.key,
-    );
-    setSessionsShowCron(sidebar.sessionOrganizer, true);
-    await vi.waitFor(() =>
-      expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(job.key),
-    );
   });
 
   it("skips a duplicate page but stops at a new chat waiting for its worker", async () => {

@@ -9,6 +9,7 @@ import {
   prepareSessionRefreshOptions,
   supportsWorkerKeyFilter,
 } from "../lib/sessions/session-list-query.ts";
+import type { SessionListSnapshot } from "../lib/sessions/session-types.ts";
 import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
 import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
 import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
@@ -104,7 +105,7 @@ async function appendDisplayedRoster(owner: SessionDataOwner) {
 
 export function pageSidebarSessions(
   owner: SessionDataOwner,
-  intent: "append" | "restore" | "rebind" = "append",
+  intent: "append" | "restore" = "append",
 ) {
   const { gateway } = owner.context;
   if (!supportsWorkerKeyFilter(gateway.snapshot)) {
@@ -120,7 +121,11 @@ export function pageSidebarSessions(
   return undefined;
 }
 
-function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
+function openSidebarContinuation(
+  owner: SessionDataOwner,
+  restore: boolean,
+  retained?: SessionListSnapshot,
+) {
   const { sessions, gateway, connectionBootstrap } = owner.context;
   const query = owner.sessionListQuery(owner.expandedAgentId());
   const canonical = isPrimarySessionListQuery(query);
@@ -133,6 +138,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   if (restore && snapshot.readSucceeded === undefined) {
     return undefined;
   }
+  const refreshingPage = { hasMore: true, nextOffset: undefined };
   const projection = new SidebarProjectionMemo<SessionsListResult | null>();
   let lineageRevision = 0;
   let queue = Promise.resolve();
@@ -145,6 +151,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   const workers = new Map<string, WorkerLookup>();
   const mainKeys = new Set<string>();
   const pendingLineage = new Set<string>();
+  let shownWhilePending = new Set<string>();
   const entry: SidebarContinuation = {
     pendingLineage,
     scope,
@@ -159,7 +166,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         entry.publish();
       } else if (scope.excludeCron === owner.sessionsShowCron) {
         entry.dispose();
-        void pageSidebarSessions(owner, "rebind");
+        openSidebarContinuation(owner, false, snapshot.result ? snapshot : retained);
       }
     },
     publish() {
@@ -177,8 +184,8 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         return primary;
       }
       const base = primary.result;
-      const continuation = snapshot.result;
-      const page = snapshot.pagination ?? continuation;
+      const continuation = retained?.result ?? snapshot.result;
+      const page = retained ? refreshingPage : (snapshot.pagination ?? continuation);
       const result = projection.read(
         () => [base, continuation, page, lineageRevision],
         () => {
@@ -276,6 +283,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   function projectWorkers(base: GatewaySessionRow[], held: GatewaySessionRow[]) {
     const needed = new Set<string>();
     pendingLineage.clear();
+    const stillShown = new Set<string>();
     const baseRows = new Map(base.map((row) => [row.key, row]));
     for (const row of held) {
       const listed = baseRows.get(row.key);
@@ -291,14 +299,19 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         }
         const parent = known ?? workerRow(key);
         if (!parent) {
-          if (!listed && parent === undefined) {
-            pendingLineage.add(row.key);
+          if (parent === undefined) {
+            if (listed || shownWhilePending.has(row.key)) {
+              stillShown.add(row.key);
+            } else {
+              pendingLineage.add(row.key);
+            }
           }
           break;
         }
         current = parent;
       }
     }
+    shownWhilePending = stillShown;
     const visible = needed.size ? [...held] : held;
     for (const [key, lookup] of workers) {
       if (!needed.has(key)) {
@@ -321,6 +334,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     snapshot = next;
     entry.error = next.error;
     if (next.pagination?.prefixSampledAt !== undefined && next.pagination !== previous.pagination) {
+      retained = undefined;
       for (const lookup of workers.values()) {
         lookup.refresh?.();
       }
@@ -330,6 +344,13 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   if (owner.sidebarContinuation !== entry) {
     observation.dispose();
     return undefined;
+  }
+  if (retained) {
+    const minimumRows = Math.max(
+      scope.limit ?? 0,
+      retained.pagination?.count ?? retained.result?.sessions.length ?? 0,
+    );
+    void observation.refresh({ minimumRows }).catch(() => undefined);
   }
   return entry;
 }
