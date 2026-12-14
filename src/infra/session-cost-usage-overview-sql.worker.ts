@@ -1,4 +1,4 @@
-import { expressionBuilder, sql, type RawBuilder, type SqlBool } from "kysely";
+import { expressionBuilder, sql, type NotNull, type RawBuilder, type SqlBool } from "kysely";
 import { INTERNAL_SESSION_EFFECTS_SEGMENT } from "../config/sessions/internal-session-key.js";
 import {
   parseSqliteSessionFileMarker,
@@ -348,7 +348,9 @@ function readUsageOverviewSqlInDatabase(
     return "foreign-keys";
   }
 
-  const windowRows = windows.select(["w.session_id", "w.transcript_updated_at as mtime_ms"]);
+  const windowRows = windows
+    .select(["w.session_id", "w.transcript_updated_at as mtime_ms"])
+    .$narrowType<{ mtime_ms: NotNull }>();
   const keptSources = readKeptUsageSourcesInDatabase(
     db,
     { startMs: usageFrom, endMs: params.endMs },
@@ -724,7 +726,7 @@ UNION ALL SELECT ${columns({ kind: "sel-source", k1: sql`json_group_array(DISTIN
     ? sql`SELECT DISTINCT source_id FROM pop WHERE state < 2 AND source_id IS NOT NULL`
     : sql`SELECT source_id FROM range_sources WHERE counted`;
   const sourceId = expressionBuilder<
-    Pick<DB, "session_usage_sources">,
+    Pick<UsageTablesDatabase, "session_usage_sources">,
     "session_usage_sources"
   >().ref("source_id");
   const noRows = (names: readonly string[]) =>
@@ -857,7 +859,7 @@ models AS MATERIALIZED (
 ),
 range_quarter_sources AS MATERIALIZED (
   SELECT q.source_id, max(q.missing_cost_entries) AS missing
-  FROM session_usage_quarters q
+  FROM ${restricted ? sql`(${rangeSources}) p CROSS JOIN session_usage_quarters q ON q.source_id = p.source_id` : sql`session_usage_quarters q`}
   WHERE ${quarterRange}
   GROUP BY q.source_id
 ),
@@ -867,7 +869,7 @@ mq AS MATERIALIZED (
     sum(m.missing_cost_entries) AS n
   FROM range_quarter_sources p
     CROSS JOIN session_usage_models m ON m.source_id = p.source_id
-  WHERE p.missing > 0 AND p.source_id IN (SELECT source_id FROM pop WHERE state < 2)
+  WHERE p.missing > 0${restricted ? sql`` : sql` AND p.source_id IN (SELECT source_id FROM pop WHERE state < 2)`}
     AND m.missing_cost_entries > 0 AND ${reported(sql`m.quarter_time`)}
   GROUP BY m.source_id, m.quarter_time, label
 ),
