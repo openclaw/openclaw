@@ -278,7 +278,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   const attachSourceReplyDeliveryMode = (
     result: DispatchFromConfigResult,
   ): DispatchFromConfigResult => {
-    // A broadcast participant can finish silently before the parent is canceled.
     if (toolExecutionStarted && !result.observedReplyDelivery) {
       result.inboundReplayUnsafe = true;
     }

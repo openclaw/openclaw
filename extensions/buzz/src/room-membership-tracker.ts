@@ -977,7 +977,6 @@ export async function createBuzzRoomMembershipTracker(params: {
       }
       const room = rooms.get(roomId);
       if (room?.close) {
-        // A signed roster can restore this subscription before the add notice arrives.
         return notification.kind === BUZZ_MEMBER_ADDED_NOTIFICATION_KIND;
       }
       if (room) {
