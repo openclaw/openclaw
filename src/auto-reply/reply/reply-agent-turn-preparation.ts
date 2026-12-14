@@ -407,7 +407,9 @@ export async function prepareReplyAgentTurn<TConfigured>(
                 ? undefined
                 : update(preparedTranscript, promptOffset),
           };
-          recorder?.replaceTextBeforePersistence?.(edited.transcriptPrompt ?? edited.prompt);
+          recorder?.replaceTextBeforePersistence?.(
+            (edited.transcriptPrompt ?? edited.prompt).slice(promptOffset).trim(),
+          );
           Object.assign(queuedSource, edited);
           Object.assign(queued, edited);
         }

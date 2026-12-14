@@ -321,12 +321,13 @@ describe("followup queue durable input consumption", () => {
     ];
     const file = "\n\n<file>Audio</file>";
     const body = formatMediaUnderstandingBody({ body: "Audio", outputs }) + file;
-    const transcriptPrompt = `[attachment: Audio]\n${body}`;
+    const prefix = "[media attached: Audio]\n";
+    const transcriptPrompt = prefix + body;
     const caption = latest ? `User text:\n${latest}\n` : "";
-    const expected = `[attachment: Audio]\n[Audio]\n${caption}Transcript:\nAudio\nline 2${file}`;
+    const expected = `[Audio]\n${caption}Transcript:\nAudio\nline 2${file}`;
     const marker = "\n\n[Image not processed]";
     const recorder = createUserTurnTranscriptRecorder({
-      input: { text: transcriptPrompt, idempotencyKey: "edit:user" },
+      input: { text: body, idempotencyKey: "edit:user" },
       target: { ...scope(), sessionEntry: undefined, config },
       updateMode: "none",
     });
@@ -374,8 +375,8 @@ describe("followup queue durable input consumption", () => {
     expect(read).toHaveBeenCalledTimes(2);
     expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        commandBody: expected + marker,
-        transcriptCommandBody: expected,
+        commandBody: prefix + expected + marker,
+        transcriptCommandBody: prefix + expected,
       }),
     );
     expect(await loadMessages()).toMatchObject([{ message: { content: expected } }]);
