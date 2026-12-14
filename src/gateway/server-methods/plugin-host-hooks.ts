@@ -29,6 +29,8 @@ import {
 import { authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
 import { captureAmbientGatewayOperatorAuthority } from "../operator-invocation-authority.js";
 import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
+import { retainGatewayOperatorInvocation } from "../operator-run-invocation.js";
+import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
@@ -232,6 +234,7 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
                   return { ...captured, stopTarget: preparedTarget };
                 }
                 try {
+                  const source = captureQueuedOperatorRecoverySource(captured.authority);
                   const read = await (
                     await import("../session-sharing-preparation.js")
                   ).prepareSessionMutationFacts({
@@ -240,15 +243,40 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
                     allowMissing: true,
                   });
                   try {
-                    return {
-                      ...captured,
-                      stopTarget: {
-                        ...target,
-                        storePath: read.storageTarget.storePath,
-                        sessionId: read.readCurrent(context.getRuntimeConfig()).target?.entry
-                          .sessionId,
-                      },
+                    const stopTarget = {
+                      ...target,
+                      storePath: read.storageTarget.storePath,
+                      sessionId: read.readCurrent(context.getRuntimeConfig()).target?.entry
+                        .sessionId,
                     };
+                    const admitted = captured.authority
+                      ? await (
+                          await import("../operator-run-recovery.js")
+                        ).restoreGatewayQueuedOperatorRecovery({
+                          source,
+                          liveAuthority: captured.authority,
+                          agentId: target.agentId,
+                          context,
+                          assertCurrent: captured.assertInvocationCurrent ?? (() => {}),
+                          requiredQueuedStartScope: "operator.write",
+                        })
+                      : undefined;
+                    try {
+                      return {
+                        ...captured,
+                        ...(admitted
+                          ? retainGatewayOperatorInvocation(admitted, {
+                              assertCurrent: captured.assertInvocationCurrent ?? (() => {}),
+                              signal: captured.authority?.signal,
+                              release: captured.release,
+                            })
+                          : {}),
+                        stopTarget,
+                      };
+                    } catch (error) {
+                      admitted?.release();
+                      throw error;
+                    }
                   } finally {
                     read.release();
                   }
