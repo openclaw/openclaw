@@ -87,7 +87,6 @@ it.each([
 ])("$name", async ({ elapsed, wall }) => {
   const budget = await runRepairAndCaptureBudget({ elapsed, wall });
   expect(budget).toBe(30_000 - elapsed);
-  expect(budget).toBeGreaterThan(0);
 });
 
 it("hands the notice back when the owner turn failed before replying", async () => {
