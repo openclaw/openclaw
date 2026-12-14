@@ -53,6 +53,8 @@ export type MemberRecoveryUse = {
   usedAt: number;
 };
 
+export type InvitePublication = "ready" | "pending" | "unconfirmed";
+
 export type Invite = {
   inviteId: string;
   label: string;

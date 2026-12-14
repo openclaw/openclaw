@@ -14,7 +14,7 @@ import {
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { signAsOwner, signMembershipChange } from "./owner-signing.ts";
 import { isUnconfirmedInviteError, peopleErrorCode } from "./people-error.ts";
-import type { Invite, Link, RemovalSummary } from "./types.ts";
+import type { Invite, InvitePublication, Link, RemovalSummary } from "./types.ts";
 
 type Request = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
 
@@ -23,7 +23,7 @@ export type CreatedInvite = {
   url: string;
   expiresAt: number;
   profileId?: string;
-  publication: "ready" | "pending" | "unconfirmed";
+  publication: InvitePublication;
   registration: Readonly<{
     gatewayUrl: string;
     clawId: string;

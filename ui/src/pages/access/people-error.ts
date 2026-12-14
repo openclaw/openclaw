@@ -1,11 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { CreatedInvite } from "./invites.ts";
+import type { InvitePublication } from "./types.ts";
 
-export type PeopleErrorAction =
-  | "load"
-  | "update"
-  | "approve"
-  | { retryInvite: CreatedInvite["publication"] };
+export type PeopleErrorAction = "load" | "update" | "approve" | { retryInvite: InvitePublication };
 
 export type PeopleError = { message: string; diagnostic: string; approvalUncertain?: boolean };
 
