@@ -55,8 +55,6 @@ describe("plugin gateway gauntlet helpers", () => {
   });
 
   afterEach(async () => {
-    // Vitest runs afterEach before onTestFinished; preserve fixture PID records
-    // and mocked clocks until an aborted body has finished its asynchronous cleanup.
     await fixtureCompletion;
     fixtureCompletion = undefined;
     vi.restoreAllMocks();
@@ -224,7 +222,6 @@ describe("plugin gateway gauntlet helpers", () => {
   }
 
   function trackFixtureCompletion<T>(fixture: Promise<T>): Promise<T> {
-    // The body retains its failure; both teardown paths join its existing cleanup.
     const settled = fixture.then(
       () => undefined,
       () => undefined,
@@ -242,8 +239,6 @@ describe("plugin gateway gauntlet helpers", () => {
         }
         throw error;
       });
-    // Receipt delivery and command settlement are unordered; the fixture writes
-    // this durable record before it exits or lets its parent proceed.
     const settled = operation.then(
       async () => {
         if ((await readReady()) !== "ready") {
@@ -260,8 +255,6 @@ describe("plugin gateway gauntlet helpers", () => {
   }
 
   async function waitForDead(pid: number, signal: AbortSignal) {
-    // The command joins its process group, but Darwin can still expose a zombie
-    // PID until the orphan is reaped. No ChildProcess handle owns that final reap.
     while (isProcessAlive(pid)) {
       try {
         await delay(5, undefined, { signal });
@@ -469,7 +462,6 @@ describe("plugin gateway gauntlet helpers", () => {
       timeoutKillGraceMs: 25,
       timeoutMs: normalExit ? 1000 : 250,
     });
-    // Observe early rejection while readiness is checked; the original is awaited below.
     void rowPromise.catch(() => undefined);
 
     await trackFixtureCompletion(
@@ -902,7 +894,6 @@ try {
     });
     const scheduleTimeout = globalThis.setTimeout;
     let fireDeadline: (() => void) | undefined;
-    // Drive only the policy deadline after the real child's signal handler is ready.
     const timerSpy = vi
       .spyOn(globalThis, "setTimeout")
       .mockImplementation((callback, ms, ...args) => {

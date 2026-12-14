@@ -239,7 +239,7 @@ it.for([
           );
           expect(done.status).toBe("ok");
           expect(inputs).toHaveLength(4);
-          expect(JSON.stringify(inputs[3])).not.toContain(reminder);
+          expect(JSON.stringify(inputs[3]).split(reminder)).toHaveLength(2);
         }
         const starts = toolEvents.filter((data) => (data as { phase?: string })?.phase === "start");
         expect(starts).toHaveLength(3);
