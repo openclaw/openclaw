@@ -1,6 +1,9 @@
 import SwiftUI
 
 extension EnvironmentValues {
+    #if os(iOS)
+    @Entry public var openClawChatPluginTile: (@MainActor (String, String) -> AnyView)?
+    #endif
     @Entry public var openClawChatIsObscured: Bool = false
     @Entry public var openClawChatWrapCodeLines: Bool = false
     @Entry public var openClawChatUsesFloatingComposer = false

@@ -255,6 +255,20 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     /// The dispatcher call a nested tool row carries (`openclaw.nested-tool.v1`): both record one invocation.
     public internal(set) var parentToolCallId: String?
 
+    private var kind: String?
+
+    var pluginRecommendation: (id: String, name: String)? {
+        #if os(iOS)
+        guard self.type == "clawhub", self.kind == "plugin", let id, id.hasPrefix("ch_"),
+              (4...512).contains(id.utf8.count), id.utf8.allSatisfy({
+                  (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45
+              }), let name, (1...120).contains(name.count) else { return nil }
+        return (id, name)
+        #else
+        return nil
+        #endif
+    }
+
     var isToolCall: Bool {
         ["toolcall", "tool_call", "tooluse", "tool_use"].contains(self.type?.lowercased() ?? "") ||
             (self.name != nil && self.arguments != nil)
@@ -354,12 +368,12 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case type, text, textSignature, thinking, thinkingSignature, mimeType, fileName, artifactId, url, openUrl
         case alt, width, height, sizeBytes, durationSeconds, playback, preview, runId, id, name, arguments, details
-        case isError, exitCode, parentToolCallId
+        case isError, exitCode, parentToolCallId, kind
         case payload = "content"
     }
 
     private enum DecodingKeys: String, CodingKey {
-        case attachment
+        case attachment, kind
         case type
         case text
         case textSignature
@@ -400,6 +414,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: DecodingKeys.self)
         self.type = try container.decodeIfPresent(String.self, forKey: .type)
+        self.kind = self.type == "clawhub" ? try? container.decode(String.self, forKey: .kind) : nil
         self.text = try container.decodeIfPresent(String.self, forKey: .text)
         self.textSignature = try container.decodeIfPresent(String.self, forKey: .textSignature)
         self.thinking = try container.decodeIfPresent(String.self, forKey: .thinking)
