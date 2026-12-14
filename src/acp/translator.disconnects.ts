@@ -1,8 +1,9 @@
 import type { GatewayClient } from "../gateway/client.js";
-import type {
-  AcpAgentWaitResult,
-  AcpDisconnectContext,
-  AcpPendingPrompt,
+import {
+  activeReplyRunId,
+  type AcpAgentWaitResult,
+  type AcpDisconnectContext,
+  type AcpPendingPrompt,
 } from "./translator.prompt-state.js";
 
 const ACP_GATEWAY_DISCONNECT_GRACE_MS = 5_000;
@@ -179,17 +180,18 @@ export class AcpTranslatorDisconnects {
         }
       }
       let result: AcpAgentWaitResult | undefined;
+      const waitRunId = activeReplyRunId(pending);
       try {
         result = await this.gateway.request(
           "agent.wait",
           {
-            runId: pending.idempotencyKey,
+            runId: waitRunId,
             timeoutMs: 0,
           },
           { timeoutMs: null },
         );
       } catch (err) {
-        this.log(`agent.wait reconcile failed for ${pending.idempotencyKey}: ${String(err)}`);
+        this.log(`agent.wait reconcile failed for ${waitRunId}: ${String(err)}`);
       }
 
       const currentPending = this.getPendingPrompt(sessionId, pending.idempotencyKey);

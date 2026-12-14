@@ -25,12 +25,13 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
 import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disconnects.js";
 import { prepareAcpPromptInput } from "./translator.prompt-input.js";
-import type {
-  AcpAgentWaitResult,
-  AcpDisconnectContext,
-  AcpPendingApprovalRelay,
-  AcpPendingPrompt,
-  AcpSessionMessageSubscription,
+import {
+  activeReplyRunId,
+  type AcpAgentWaitResult,
+  type AcpDisconnectContext,
+  type AcpPendingApprovalRelay,
+  type AcpPendingPrompt,
+  type AcpSessionMessageSubscription,
 } from "./translator.prompt-state.js";
 import type { GatewayChatContentBlock } from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
@@ -282,6 +283,15 @@ export class AcpTranslatorPromptStream {
       if (runId && (state === "delta" || state === "final")) {
         void pending.confirmAcceptance?.();
       }
+      if (pending.replyRunId && (state === "delta" || state === "final")) {
+        if (state === "final") {
+          await this.settleRecoveredPrompt(pending, {
+            status: "ok",
+            ...(typeof payload.stopReason === "string" ? { stopReason: payload.stopReason } : {}),
+          });
+        }
+        return;
+      }
       if (state !== "delta" && pending.recoverToolResults) {
         await pending.recoverToolResults;
         if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
@@ -340,8 +350,12 @@ export class AcpTranslatorPromptStream {
       const atTokenLimit = isTokenLimit(payload.stopReason);
       if (state === "final") {
         if (payload.message === undefined) {
-          await this.emitCommittedReplyRemainder(pending);
+          const steerTargetRunId = await this.emitCommittedReplyRemainder(pending);
           if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+            return;
+          }
+          if (steerTargetRunId) {
+            await this.followSteerTarget(pending, steerTargetRunId);
             return;
           }
         }
@@ -868,7 +882,8 @@ export class AcpTranslatorPromptStream {
       result?.terminalReply?.disposition === "silent" ||
       result?.terminalReply?.disposition === "empty";
     const reply = await recoverTerminalReply({
-      runId: pending.idempotencyKey,
+      runId: activeReplyRunId(pending),
+      ...(pending.replyRunId ? { userTurnRunId: pending.idempotencyKey } : { followSteer: true }),
       scope: { sessionKey: pending.sessionKey },
       result: noReply && recoverTools ? { ...result, terminalReply: undefined } : result,
       request: (method, params, requestSignal) =>
@@ -960,7 +975,7 @@ export class AcpTranslatorPromptStream {
         }
         await this.agentEvents.handleAgentEvent({
           sessionKey: pending.sessionKey,
-          runId: pending.idempotencyKey,
+          runId: activeReplyRunId(pending),
           stream: "tool",
           data,
         });
@@ -969,8 +984,14 @@ export class AcpTranslatorPromptStream {
     return noReply ? { outputText: "" } : reply;
   }
 
-  private async emitCommittedReplyRemainder(pending: AcpPendingPrompt): Promise<void> {
-    const fullText = (await this.readCommittedReply(pending)).outputText?.trimEnd() ?? "";
+  private async emitCommittedReplyRemainder(
+    pending: AcpPendingPrompt,
+  ): Promise<string | undefined> {
+    const reply = await this.readCommittedReply(pending);
+    if (reply.steerTargetRunId) {
+      return reply.steerTargetRunId;
+    }
+    const fullText = reply.outputText?.trimEnd() ?? "";
     const sent = await this.resolveSentReplyText(pending, fullText);
     if (
       fullText.length <= sent.length ||
@@ -983,10 +1004,31 @@ export class AcpTranslatorPromptStream {
     await this.emitPromptChunk(pending, "agent_message_chunk", fullText.slice(sent.length));
   }
 
+  private async followSteerTarget(pending: AcpPendingPrompt, runId: string): Promise<void> {
+    pending.replyRunId = runId;
+    let result: AcpAgentWaitResult | undefined;
+    try {
+      result = await this.gateway.request<AcpAgentWaitResult>(
+        "agent.wait",
+        { runId, timeoutMs: 0 },
+        { timeoutMs: null },
+      );
+    } catch (err) {
+      this.log(`agent.wait failed for steered run ${runId}: ${String(err)}`);
+      return;
+    }
+    if (
+      (result?.status === "ok" || result?.status === "error") &&
+      this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending
+    ) {
+      await this.settleRecoveredPrompt(pending, result);
+    }
+  }
+
   private async settleRecoveredPrompt(
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
-    disconnectContext: AcpDisconnectContext,
+    disconnectContext = pending.disconnectContext,
   ): Promise<void> {
     const { sessionId } = pending;
     const disposition = result.terminalReply?.disposition;
@@ -1002,6 +1044,9 @@ export class AcpTranslatorPromptStream {
       }
     }
     const reply = await this.readCommittedReply(pending, result);
+    if (reply.steerTargetRunId) {
+      return this.followSteerTarget(pending, reply.steerTargetRunId);
+    }
     if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {
         interruption: result.error?.trim() || "The run timed out before replying.",
@@ -1062,7 +1107,7 @@ export class AcpTranslatorPromptStream {
       if (pending.sessionKey !== sessionKey) {
         continue;
       }
-      if (runId && pending.idempotencyKey !== runId) {
+      if (runId && activeReplyRunId(pending) !== runId) {
         continue;
       }
       return pending;

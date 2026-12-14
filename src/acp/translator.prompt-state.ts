@@ -19,6 +19,7 @@ export type AcpPendingPrompt = {
   sessionKey: string;
   ledgerSessionId?: string;
   idempotencyKey: string;
+  replyRunId?: string;
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
   messageSubscription: AcpSessionMessageSubscription;
@@ -60,3 +61,7 @@ export type AcpAgentWaitResult = {
   error?: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
+
+export function activeReplyRunId(pending: AcpPendingPrompt): string {
+  return pending.replyRunId ?? pending.idempotencyKey;
+}
