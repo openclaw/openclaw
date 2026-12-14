@@ -283,46 +283,36 @@ export async function loadWorkspaceBootstrapFiles(
 ): Promise<WorkspaceBootstrapFile[]> {
   const resolvedDir = resolveUserPath(dir);
   const access = getAgentWorkspaceAccess(resolvedDir);
-  const entries = WORKSPACE_BOOTSTRAP_FILENAMES.filter(
+  const requested = WORKSPACE_BOOTSTRAP_FILENAMES.filter(
     (name) => names === undefined || names.includes(name),
-  ).map((name) => ({ name, filePath: path.join(resolvedDir, name) }));
-
-  const exactName = (name: WorkspaceBootstrapFileName) =>
+  );
+  const requiresExactName = (name: WorkspaceBootstrapFileName) =>
     name === DEFAULT_MEMORY_FILENAME || name === DEFAULT_USER_FILENAME;
   const rootNames =
-    !access && entries.some(({ name }) => exactName(name))
+    !access && requested.some(requiresExactName)
       ? await readWorkspaceEntryNames(resolvedDir).catch(() => undefined)
       : undefined;
-  let foldedNames: Set<string> | undefined;
-  const requested = entries.filter(({ name }) => {
-    if (!rootNames || rootNames.includes(name)) {
-      return true;
-    }
-    if (exactName(name)) {
-      return false;
-    }
-    foldedNames ??= new Set(rootNames.map((file) => file.toUpperCase()));
-    return foldedNames.has(name.toUpperCase());
-  });
+  const entries = requested
+    .filter((name) => !rootNames || !requiresExactName(name) || rootNames.includes(name))
+    .map((name) => ({ name, filePath: path.join(resolvedDir, name) }));
   const reads =
     isMainThread && !access && !getAgentWorkspaceAccess(resolvedDir)
       ? await runWorkspaceFilesystemReads(
           resolvedDir,
-          requested.map((entry) => entry.filePath),
+          entries.map((entry) => entry.filePath),
         )
       : await settleCurrentReadPreparations(
-          requested.map(({ filePath }) =>
+          entries.map(({ filePath }) =>
             readWorkspaceFileWithGuards({ filePath, workspaceDir: resolvedDir }),
           ),
         );
   const result: WorkspaceBootstrapFile[] = [];
-  let nextRead = 0;
-  for (const entry of entries) {
-    const loaded = requested[nextRead] === entry ? reads[nextRead++] : undefined;
-    if (loaded?.ok) {
+  for (const [index, entry] of entries.entries()) {
+    const loaded = reads[index]!;
+    if (loaded.ok) {
       result.push(createLoadedWorkspaceBootstrapFile(entry.name, entry.filePath, loaded));
-    } else if (!loaded || isRootFileMissingFailure(loaded)) {
-      if (exactName(entry.name)) {
+    } else if (isRootFileMissingFailure(loaded)) {
+      if (requiresExactName(entry.name)) {
         continue;
       }
       result.push({ name: entry.name, path: entry.filePath, missing: true });
