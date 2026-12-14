@@ -172,7 +172,10 @@ export async function detectGatewayLauncherMarker(
   }
   const raw = command.args[command.entryIndex]!;
   const rawEntry = normalizeLowercaseStringOrEmpty(raw);
-  const cwd = command.entryIndex > 0 || raw.includes("/") ? workingDirectory : undefined;
+  const cwd =
+    command.args === programArguments && (command.entryIndex > 0 || raw.includes("/"))
+      ? workingDirectory
+      : undefined;
   const script = path.isAbsolute(raw)
     ? await realpathOrResolve(raw)
     : typeof cwd === "string" && path.isAbsolute(cwd)

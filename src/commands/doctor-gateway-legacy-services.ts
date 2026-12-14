@@ -33,13 +33,11 @@ async function legacyUnitAction(
     if (
       !command ||
       command.sourcePath !== target.unitPath ||
-      (available && hasGatewayServiceLauncherOverride(command))
+      ((available || command.definitionPaths?.length) && hasGatewayServiceLauncherOverride(command))
     ) {
       return undefined;
     }
-    const { programArguments, workingDirectory } = available
-      ? command
-      : (command.managedDefinition ?? command);
+    const { programArguments, workingDirectory } = command;
     if (
       (await detectGatewayLauncherMarker("linux", programArguments, workingDirectory)) !==
       "clawdbot"

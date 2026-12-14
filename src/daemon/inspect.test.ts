@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveLiveManagedGatewayDistFence } from "../../scripts/lib/live-gateway-dist-fence.mts";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { detectGatewayLauncherMarker } from "./inspect-markers.js";
 import {
   findExtraGatewayServices,
   findSystemGatewayServices,
@@ -509,6 +510,16 @@ it.each([
     });
   },
 );
+
+it("does not resolve a wrapped relative launcher against the unit directory", async () => {
+  const { home, write } = nativeFixture("linux", "legacy-cwd-");
+  await write(path.join(home, "package.json"), '{"name":"clawdbot"}');
+  await write(path.join(home, "dist/entry.js"), "");
+  const args = ["node", "dist/entry.js", "gateway"];
+  expect(await detectGatewayLauncherMarker("linux", args, home)).toBe("clawdbot");
+  const wrapped = ["/usr/bin/env", "--chdir=/opt/clawdbot-tools", ...args];
+  expect(await detectGatewayLauncherMarker("linux", wrapped, home)).not.toBe("clawdbot");
+});
 
 it("identifies old LaunchAgents by the Gateway they run, not the label or filename", async () => {
   const { home, write, userDir } = nativeFixture("darwin", "launcher-identity-");

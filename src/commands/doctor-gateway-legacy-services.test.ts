@@ -278,6 +278,7 @@ const linuxCleanupCases = [
   "offline-backup-changed",
   "worker",
   "offline-worker",
+  "offline-override",
   "unverified",
   "unreadable",
   "backup-error",
@@ -325,6 +326,15 @@ it.each(linuxCleanupCases)(
       sourcePath: service.sourcePath,
     };
     read.mockResolvedValue(command);
+    if (kind === "offline-override") {
+      read.mockResolvedValue({
+        ...command,
+        definitionPaths: [service.detail, `${service.detail}.d/override.conf`],
+        managedDefinition: command,
+        managedOverrides: { launcher: "command" },
+        programArguments: ["/usr/bin/sleep", "infinity"],
+      });
+    }
     if (kind === "unreadable") {
       read.mockRejectedValue(Object.assign(new Error("access denied"), { code: "EACCES" }));
     }
