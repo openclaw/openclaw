@@ -390,12 +390,12 @@ async function routeReplyOperation(
         if (
           embedded.pages &&
           !pages?.includes("unknown") &&
-          embedded.pages.join("") + tail === embedded.rest
+          embedded.pages.join("") + tail.trimStart() === embedded.rest
         ) {
           remainder = (
             (prefixHere ? "" : embedded.prefix) +
             embedded.pages.filter((_, i) => !pageHere[i]).join("") +
-            tail
+            (pageHere.at(-1) ? tail : tail.trimStart())
           ).trim();
         } else if (!prefixHere && captionRoute && !evidence.caption) {
           remainder = embedded.prefix.trimEnd();

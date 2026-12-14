@@ -634,6 +634,7 @@ describe("prepared reply routing", () => {
     "success",
     "rendered voice",
     "label",
+    "leading tail",
   ])("credits only matching receipt portions (%s)", async (mode) => {
     const other = "!other:example.invalid";
     const group = mode === "group";
@@ -641,13 +642,16 @@ describe("prepared reply routing", () => {
     const label = mode === "label";
     const success = mode === "success";
     const spaced = mode === "spaced";
-    const text = group
-      ? "A"
-      : rendered
-        ? "**A**BC"
-        : spaced || mode === "partial"
-          ? "A B C"
-          : "ABC";
+    const interrupted = mode === "leading tail";
+    const text = interrupted
+      ? "A B C D"
+      : group
+        ? "A"
+        : rendered
+          ? "**A**BC"
+          : spaced || mode === "partial"
+            ? "A B C"
+            : "ABC";
     const partial = mode === "partial";
     const results = [
       {
@@ -660,7 +664,7 @@ describe("prepared reply routing", () => {
         channel: "matrix",
         messageId: "two",
         roomId: group || partial || success || spaced ? other : room.to,
-        content: mode === "separate" || label ? "AB" : spaced ? " B" : "B",
+        content: mode === "separate" || label ? "AB" : spaced || interrupted ? " B" : "B",
       },
       ...(group || partial
         ? []
@@ -669,7 +673,7 @@ describe("prepared reply routing", () => {
               channel: "matrix",
               messageId: "three",
               roomId: rendered || success || spaced || label ? room.to : other,
-              content: spaced ? " C" : "C",
+              content: spaced || interrupted ? " C" : "C",
             },
           ]),
       ...(success
@@ -706,8 +710,8 @@ describe("prepared reply routing", () => {
           {
             visibleReplySent: true,
             receipt,
-            content: partial ? "A B " : text,
-            mediaProgress: { accepted: 1, attempted: partial ? 1 : 2 },
+            content: interrupted ? "A B C" : partial ? "A B " : text,
+            mediaProgress: { accepted: 1, attempted: partial || interrupted ? 1 : 2 },
           },
         );
       },
@@ -731,7 +735,13 @@ describe("prepared reply routing", () => {
             ? {}
             : {
                 status: "pending",
-                captionRemainder: partial ? "B C" : spaced || success ? "B" : "C",
+                captionRemainder: interrupted
+                  ? "C D"
+                  : partial
+                    ? "B C"
+                    : spaced || success
+                      ? "B"
+                      : "C",
               }),
       }),
     );
