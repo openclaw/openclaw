@@ -1005,7 +1005,7 @@ struct ChatToolActivityRowContent: View {
     }
 
     private var collapsedRow: some View {
-        HStack(alignment: self.collapsedAlignment, spacing: 8) {
+        HStack(alignment: self.collapsedAlignment, spacing: Self.collapsedSpacing) {
             #if os(iOS)
             ChatToolRowLabel(asset: ChatToolIcon.asset(
                 for: self.display.name, icon: self.display.icon, args: self.displayCall.args))
@@ -1066,7 +1066,7 @@ struct ChatToolActivityRowContent: View {
                     if self.item.isError { self.failureMark }
                     #endif
                     Text(verbatim: statusText)
-                        .font(OpenClawChatTypography.footnote)
+                        .font(Self.outcomeFont)
                         .foregroundStyle(self.item.isError ? self.failureTint : .secondary)
                 }
                 .fixedSize()
@@ -1074,6 +1074,20 @@ struct ChatToolActivityRowContent: View {
         }
         .padding(.vertical, 3)
     }
+
+    #if os(iOS)
+    private static let collapsedSpacing: CGFloat = 8
+    private static let detailMonoSize: CGFloat = 14
+    private static var outcomeFont: Font {
+        OpenClawChatTypography.footnote
+    }
+    #else
+    private static let collapsedSpacing: CGFloat = 7
+    private static let detailMonoSize: CGFloat = 12
+    private static var outcomeFont: Font {
+        OpenClawChatTypography.caption
+    }
+    #endif
 
     private var showsCollapsedOutcome: Bool {
         #if os(iOS)
@@ -1104,7 +1118,7 @@ struct ChatToolActivityRowContent: View {
     private var toolDetail: some View {
         if let detailLine = self.detailLine {
             Text(detailLine)
-                .font(OpenClawChatTypography.mono(size: 14, relativeTo: .footnote))
+                .font(OpenClawChatTypography.mono(size: Self.detailMonoSize, relativeTo: .footnote))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
