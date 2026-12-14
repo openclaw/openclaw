@@ -191,9 +191,9 @@ export function loadChangelogShippedBaseline(
       }
     }
   }
-  // The notes-only tag commit preserves its sole parent's audited Astra backport
+  // The audited .11 release retains the Astra backport not listed in its record
   // (c2eb848a8bf97cc5c4c4eaa7d0fd4a0e222d91b3, Source PR #218671).
-  if (ref === "v2026.12.10" && commit === "0f68edcaed4adacaf1ce2df4d887bf603949b664") {
+  if (ref === "v2026.12.11" && commit === "15f856ab7c63f5817ca790b51c387292725127cb") {
     pullRequests.add(218671);
   }
   return { ref, commit, pullRequests, diagnostics };
