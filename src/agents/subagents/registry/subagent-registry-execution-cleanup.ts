@@ -269,7 +269,7 @@ export async function captureSubagentProcessTask(
   if (bound === "pending") {
     return { pendingTask: binding.then((active) => (active === false ? taskRunId : undefined)) };
   }
-  return bound ? undefined : { taskRunId };
+  return bound === false ? { taskRunId } : undefined;
 }
 
 export function settlePendingSubagentProcessTask(session: ProcessSession) {
@@ -422,6 +422,7 @@ function endedSubagentTask(entry: SubagentRunRecord) {
     runs.every(
       (run) =>
         run.spawnMode !== "session" &&
+        isSameSubagentTask(run, entry) &&
         !holdsProcesses(run) &&
         (run.execution.endedAt ?? 0) <= endedAt,
     );
@@ -437,13 +438,31 @@ function endedSubagentTask(entry: SubagentRunRecord) {
       }
     }
   }
-  const matches = (session: ProcessSession) =>
-    session.startedByTaskRunId !== undefined
-      ? belongsToTask(session, taskRunId, scopes)
-      : legacy &&
-        session.startedAt <= endedAt &&
-        session.scopeKey !== undefined &&
-        legacyScopes.has(session.scopeKey);
+  const matches = (session: ProcessSession) => {
+    if (session.startedByTaskRunId !== undefined) {
+      return belongsToTask(session, taskRunId, scopes);
+    }
+    const launch = session.startedByRunId;
+    if (launch) {
+      const scope = session.sessionKey ?? session.scopeKey;
+      return (
+        scope !== undefined &&
+        scopes.has(scope) &&
+        runs.some(
+          (run) =>
+            run.spawnMode !== "session" &&
+            isSameSubagentTask(run, entry) &&
+            matchesPersistedClientRunId(launch, run.runId),
+        )
+      );
+    }
+    return (
+      legacy &&
+      session.startedAt <= endedAt &&
+      session.scopeKey !== undefined &&
+      legacyScopes.has(session.scopeKey)
+    );
+  };
   return { taskRunId, endedAt, matches };
 }
 

@@ -223,7 +223,7 @@ it.each<EndCause>([
 );
 
 it.skipIf(process.platform === "win32")(
-  "stops only the finished hidden follow-up's commands",
+  "stops only commands confirmed to belong to the finished hidden follow-up",
   async () => {
     const childSessionKey = "agent:main:subagent:kept";
     const storePath = await writeChildSession(
@@ -266,7 +266,9 @@ it.skipIf(process.platform === "win32")(
       await register("other");
       other.push(...(await startChildProcesses(childSessionKey, "other")));
       lifecycle("followup", childSessionKey, { phase: "end" });
-      await vi.waitFor(() => expect(owned.filter(isPidAlive)).toEqual([]), { timeout: 30_000 });
+      await vi.waitFor(() => expect(owned.filter(isPidAlive)).toEqual(owned.slice(0, 1)), {
+        timeout: 30_000,
+      });
       await fixture.settle();
       expect(other.filter(isPidAlive)).toEqual(other);
       const followup = subagentRuns.get("followup");
