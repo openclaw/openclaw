@@ -68,6 +68,8 @@ jobs:
       group: ${{ vars.OPENCLAW_GOOGLE_ULTRA_RELEASE_RUNNER_GROUP }}
       labels: openclaw-google-ultra-release
     environment: google-ultra-release
+    # Candidate code must not have GitHub Actions cache service access.
+    cache-mode: none
     timeout-minutes: 25
     steps:
       - name: Checkout exact qualification probe tooling

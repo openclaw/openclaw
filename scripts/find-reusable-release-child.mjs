@@ -55,6 +55,7 @@ try {
   const requiredJobs =
     role === "releaseChecksIndependent" &&
     ["stable", "full"].includes(inputs.release_profile) &&
+    inputs.validation_purpose !== "main-qualification" &&
     ["all", "live-e2e"].includes(inputs.rerun_group) &&
     !inputs.live_suite_filter
       ? qualificationProfileAdditionalJobs(

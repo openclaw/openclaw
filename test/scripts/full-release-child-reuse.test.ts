@@ -272,7 +272,7 @@ describe("independent release child reuse", () => {
     probe.name = job.name = GOOGLE_ULTRA_RELEASE_JOB;
     probe.conclusion = job.conclusion = "skipped";
     data.receipt.jobs.sort(compareReleaseJobsByName);
-    for (const conclusion of ["skipped", "success"]) {
+    for (const conclusion of ["skipped", "neutral", "success"]) {
       probe.conclusion = job.conclusion = conclusion;
       data.receipt.compositeJobsSha256 = jsonDigest({
         effectiveRunAttempt: 1,
@@ -282,6 +282,51 @@ describe("independent release child reuse", () => {
       await data.seal();
       const reusable = await discoverReusableReleaseChild(upgradedRequest, data.deps);
       expect(Boolean(reusable)).toBe(conclusion === "success");
+      if (conclusion === "skipped") {
+        const policyTargetVersion = "2026.9.23";
+        const waiverPolicy = [
+          {
+            targetVersion: policyTargetVersion,
+            targetSha: TARGET,
+            childRole: "releaseChecksIndependent",
+            jobName: GOOGLE_ULTRA_RELEASE_JOB,
+            reason: "Synthetic operator approval",
+          },
+        ];
+        const waived = await discoverReusableReleaseChild(
+          { ...upgradedRequest, policyTargetVersion },
+          {
+            ...data.deps,
+            async github(endpoint: string) {
+              if (
+                endpoint ===
+                "contents/scripts/lib/release-validation-waivers.json?ref=" +
+                  data.request.workflowSha
+              ) {
+                const bytes = Buffer.from(
+                  JSON.stringify({
+                    schema: "openclaw.release-validation-waivers/v1",
+                    waivers: waiverPolicy,
+                  }),
+                );
+                return {
+                  type: "file",
+                  path: "scripts/lib/release-validation-waivers.json",
+                  encoding: "base64",
+                  size: bytes.length,
+                  content: bytes.toString("base64"),
+                  sha: createHash("sha1")
+                    .update("blob " + bytes.length + "\0")
+                    .update(bytes)
+                    .digest("hex"),
+                };
+              }
+              return data.deps.github(endpoint);
+            },
+          },
+        );
+        expect(waived, data.deps.report.mock.calls.flat().join("\n")).not.toBeNull();
+      }
     }
   });
 

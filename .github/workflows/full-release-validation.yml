@@ -1672,6 +1672,9 @@ jobs:
                 -f skip_package_telegram_e2e="$SKIP_PACKAGE_TELEGRAM_E2E"
                 -f rerun_group="$RERUN_GROUP"
               )
+              if [[ "${VALIDATION_PURPOSE:-publish}" != publish ]]; then
+                args+=(-f validation_purpose="$VALIDATION_PURPOSE")
+              fi
               if [[ -n "${TARGET_CONTEXT_REF// }" ]]; then
                 args+=(-f target_context_ref="$TARGET_CONTEXT_REF")
                 # Consume the sealed request, not a fresh C/Q comparison.
@@ -1846,6 +1849,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHILD_WORKFLOW_KIND: release-checks
           QUALIFICATION_BASELINES_JSON: ${{ needs.resolve_target.outputs.qualification_baselines_json }}
+          VALIDATION_PURPOSE: ${{ needs.resolve_target.outputs.validation_purpose }}
           PHASE: independent
           TARGET_REF: ${{ inputs.ref }}
           TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}

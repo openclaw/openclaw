@@ -14,6 +14,7 @@ type Workflow = {
       needs?: string[];
       uses?: string;
       outputs?: Record<string, string>;
+      "cache-mode"?: string;
       steps?: { id?: string; name: string; run?: string; with?: Record<string, string> }[];
     }
   >;
@@ -73,6 +74,25 @@ describe("Google AI Ultra stable release validation", () => {
     expect(result.stdout).toBe(expected);
   });
 
+  it("does not select Ultra for unattended main qualification", () => {
+    const result = spawnSync(
+      "bash",
+      ["-eu", "-c", select + '\nprintf "%s" "$google_ultra_scheduled"'],
+      {
+        encoding: "utf8",
+        env: {
+          release_profile: "stable",
+          live_e2e_scheduled: "true",
+          live_suite_filter: "",
+          GITHUB_REPOSITORY: "openclaw/openclaw",
+          VALIDATION_PURPOSE_INPUT: "main-qualification",
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("false");
+  });
+
   it.each([
     ["true", "false", "skipped", 1],
     ["true", "true", "skipped", 1],
@@ -106,6 +126,10 @@ describe("Google AI Ultra stable release validation", () => {
     expect(releaseChecks.jobs.google_ultra_release_check?.uses).toBe(
       "./.github/workflows/google-ultra-release-reusable.yml",
     );
+  });
+
+  it("denies Actions cache access to the credentialed candidate job", () => {
+    expect(reusable.jobs.probe?.["cache-mode"]).toBe("none");
   });
 
   it("rejects a different reusable revision before contacting the candidate source", () => {

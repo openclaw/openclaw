@@ -37,6 +37,9 @@ paths:
   .github/workflows/android-release-e2e.yml:
     ignore:
       - '^unexpected key "cache-mode" for "job" section\.'
+  .github/workflows/google-ultra-release-reusable.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
   .github/workflows/ios-release-e2e.yml:
     ignore:
       - '^unexpected key "cache-mode" for "job" section\.'

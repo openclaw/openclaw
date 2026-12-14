@@ -46,6 +46,15 @@ on:
           - beta
           - stable
           - full
+      validation_purpose:
+        description: Parent validation purpose (main qualification cannot attest to Ultra)
+        required: false
+        default: publish
+        type: choice
+        options:
+          - publish
+          - main-qualification
+          - postpublish-confidence
       run_release_soak:
         description: Run exhaustive live/Docker and upgrade-survivor soak lanes; forced on for release_profile=stable and full
         required: false
@@ -389,6 +398,7 @@ jobs:
           RELEASE_PROVIDER_INPUT: ${{ inputs.provider }}
           RELEASE_MODE_INPUT: ${{ inputs.mode }}
           RELEASE_PHASE_INPUT: ${{ inputs.phase }}
+          VALIDATION_PURPOSE_INPUT: ${{ inputs.validation_purpose }}
           RELEASE_PROFILE_INPUT: ${{ inputs.release_profile }}
           RELEASE_RUN_RELEASE_SOAK_INPUT: ${{ inputs.run_release_soak }}
           RELEASE_FAIL_FAST_INPUT: ${{ inputs.fail_fast }}
@@ -639,7 +649,8 @@ jobs:
           wait "$!"
           google_ultra_scheduled=false
           if [[ "${GITHUB_REPOSITORY:-}" == openclaw/openclaw && "$live_e2e_scheduled" == true &&
-                -z "$live_suite_filter" && "$release_profile" != beta ]]; then
+                -z "$live_suite_filter" && "$release_profile" != beta &&
+                "${VALIDATION_PURPOSE_INPUT:-publish}" != main-qualification ]]; then
             google_ultra_scheduled=true
           fi
           if [[ "$phase" == "candidate" ]]; then run_maturity_scorecard=false; fi
