@@ -21,6 +21,7 @@ import {
   loadSessionEntry,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
+import * as sessionTargetPaths from "../config/sessions/session-sqlite-target-paths.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
@@ -272,6 +273,135 @@ it("retains authored skill revision files during workspace removal", async () =>
   await expectWorkspaceRefusalPreserves([state.configPath, skill]);
 });
 
+it.skipIf(process.platform === "win32").for([
+  { mode: "json", link: false },
+  { mode: "singleValue", link: true },
+] as const)("retains an unused $mode file provider (link=$link)", async ({ mode, link }) => {
+  const state = await makeState();
+  const workspace = state.path("selected-workspace");
+  await fs.mkdir(workspace);
+  const credential = path.join(workspace, "credential");
+  await fs.writeFile(credential, "retained bytes that are not valid JSON");
+  const providerPath = link ? state.path("credential-link") : credential;
+  if (link) {
+    await fs.symlink(credential, providerPath);
+  }
+  await state.writeConfig({
+    agents: { entries: { main: { workspace } } },
+    secrets: { providers: { retained: { source: "file", path: providerPath, mode } } },
+  });
+  await expectWorkspaceRefusalPreserves([state.configPath, credential]);
+  if (link) {
+    expect((await fs.lstat(providerPath)).isSymbolicLink()).toBe(true);
+  }
+});
+
+it("does not invent file storage for environment and exec secret providers", async () => {
+  const state = await makeState();
+  const workspace = state.path("selected-workspace");
+  await fs.mkdir(workspace);
+  const command = path.join(workspace, "unused-command");
+  await fs.writeFile(command, "unused command must not execute");
+  await state.writeConfig({
+    agents: { entries: { main: { workspace } } },
+    secrets: {
+      providers: { environment: { source: "env" }, command: { source: "exec", command } },
+    },
+  });
+  await uninstallWorkspaces();
+  await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.skipIf(process.platform === "win32").for(["outside", "parent", "child"] as const)(
+  "limits an unlistable session family to its conservative scope (%s)",
+  async (selection, context) => {
+    if (process.getuid?.() === 0) {
+      context.skip("Root bypasses directory read permissions.");
+      return;
+    }
+    const state = await makeState();
+    const directory = state.path("session-family");
+    const workspace =
+      selection === "parent"
+        ? directory
+        : selection === "child"
+          ? path.join(directory, "unrelated-workspace")
+          : state.path("removable-workspace");
+    await fs.mkdir(directory);
+    await fs.mkdir(workspace, { recursive: true });
+    const marker = path.join(workspace, "MEMORY.md");
+    await fs.writeFile(marker, "selected workspace notes");
+    const session = {
+      agentId: "main",
+      sessionKey: "agent:main:unlistable-family",
+      storePath: path.join(directory, "history.sqlite"),
+    };
+    const entry = { sessionId: "unlistable-family-session", updatedAt: Date.now() };
+    await replaceSessionEntry(session, entry);
+    await closeOpenClawAgentDatabaseByPathAsync(session.storePath, session.agentId);
+    const orphan = path.join(directory, "history.main.3.sqlite-wal");
+    await fs.writeFile(orphan, "retained orphan sidecar");
+    await state.writeConfig({
+      agents: { entries: { main: { workspace } } },
+      session: { store: path.join(directory, "history.json") },
+    });
+    const retained = [state.configPath, session.storePath, orphan];
+    const before = await readFiles(retained);
+    const mode = (await fs.stat(directory)).mode & 0o777;
+    await fs.chmod(directory, 0o111);
+    try {
+      await expect(fs.readdir(directory)).rejects.toMatchObject({ code: "EACCES" });
+      if (selection !== "outside") {
+        await expectWorkspaceRefusalPreserves([...retained, marker]);
+        return;
+      }
+      for (const dryRun of [true, false]) {
+        const runtime = quietRuntime();
+        await uninstallCommand(runtime, {
+          workspace: true,
+          dryRun,
+          yes: true,
+          nonInteractive: true,
+        });
+        expect(runtime.log).toHaveBeenCalledWith(
+          expect.stringContaining("Could not list session database family"),
+        );
+        expect(await readFiles(retained)).toEqual(before);
+        expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(true);
+        expect(loadSessionEntry(session)).toMatchObject(entry);
+        await closeOpenClawAgentDatabaseByPathAsync(session.storePath, session.agentId);
+        if (dryRun) {
+          await expect(fs.readFile(marker, "utf8")).resolves.toBe("selected workspace notes");
+        } else {
+          await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      }
+    } finally {
+      await fs.chmod(directory, mode);
+    }
+  },
+);
+
+it("does not downgrade a session-family I/O error to incomplete inventory", async () => {
+  const state = await makeState();
+  const workspace = state.path("selected-workspace");
+  await fs.mkdir(workspace);
+  const marker = path.join(workspace, "MEMORY.md");
+  await fs.writeFile(marker, "selected workspace notes");
+  await state.writeConfig({ agents: { entries: { main: { workspace } } } });
+  const error = Object.assign(new Error("synthetic session directory I/O failure"), {
+    code: "EIO",
+  });
+  vi.spyOn(
+    sessionTargetPaths,
+    "inspectSqliteTargetCandidatePathsForSessionStorePath",
+  ).mockReturnValue({
+    paths: [state.path("retained.sqlite")],
+    scanFailure: { directory: state.path("session-family"), error },
+  });
+  await expectWorkspaceRefusalPreserves([state.configPath, marker], error.message);
+});
+
 async function writeRetainedResourcePlugin(
   state: OpenClawTestState,
   resource: {
@@ -424,7 +554,7 @@ it.skipIf(process.platform === "win32").for([false, true])(
     const loop = path.join(inside ? workspace : outside, "loop");
     await fs.symlink(loop, loop);
     await fs.mkdir(path.join(state.stateDir, "retention-owner"));
-    await fs.symlink(loop, path.join(state.stateDir, "retention-owner", "data"));
+    await fs.symlink(`${loop}/child`, path.join(state.stateDir, "retention-owner", "data"));
     const plugin = await writeRetainedResourcePlugin(state, {
       scope: "state",
       relativePath: "retention-owner/data",

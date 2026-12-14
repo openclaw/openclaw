@@ -2,7 +2,7 @@ import path from "node:path";
 import { listAgentIds, resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
 import { listWorkspaceStateAliases } from "../agents/workspace-state-store.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { listSqliteTargetCandidatePathsForSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
+import { inspectSqliteTargetCandidatePathsForSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
@@ -11,12 +11,13 @@ import {
   resolveLegacyClientCredentialSources,
 } from "../infra/client-credential-paths.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { realpathViaExistingPrefix } from "../infra/path-containment.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { resolveRetainedPluginResources } from "../plugins/manifest-backup-resources.js";
-import { listSecretsDotEnvPaths } from "../secrets/storage-paths.js";
+import { listSecretsDotEnvPaths, listSecretsFileProviderPaths } from "../secrets/storage-paths.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { resolveSkillLibraryRoot } from "../skills/library/paths.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
@@ -100,7 +101,7 @@ function unresolvedParentsMayOverlap(
     const target =
       [input.requested, ...input.links.map((link) => link.target)]
         .filter((candidate) => isCleanupEntryInside(frontier.prefix, candidate))
-        .sort((left, right) => right.length - left.length)[0] ?? frontier.prefix;
+        .toSorted((left, right) => right.length - left.length)[0] ?? frontier.prefix;
     unresolved.push({ target, frontier, rawSuffix: target.slice(frontier.prefix.length) });
   }
   for (const { target, frontier, rawSuffix } of unresolved) {
@@ -109,7 +110,7 @@ function unresolvedParentsMayOverlap(
     }
     const anchor = input.entries
       .filter((entry) => entry.stat?.isDirectory() && isCleanupEntryInside(entry.requested, target))
-      .sort((left, right) => right.requested.length - left.requested.length)[0];
+      .toSorted((left, right) => right.requested.length - left.requested.length)[0];
     if (!anchor) {
       return true;
     }
@@ -171,17 +172,27 @@ async function retainedPaths(
     env,
     includeIncompatibleSchemaVersions: true,
   });
+  const uncertainSessionDirectories = new Set<string>();
+  const sessionDatabases = listConfiguredSessionStoreAgentIds(cfg).flatMap((agentId) => {
+    const result = inspectSqliteTargetCandidatePathsForSessionStorePath(
+      resolveSessionStorePathCore(cfg.session?.store, { agentId, env }),
+      agentId,
+    );
+    if (result.scanFailure) {
+      const { directory, error } = result.scanFailure;
+      if (!hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM")) {
+        throw error;
+      }
+      uncertainSessionDirectories.add(directory);
+    }
+    return result.paths;
+  });
   const databases = [
     resolveOpenClawStateSqlitePath(env),
     resolveClientCredentialStorePath(env),
     resolveDaemonRuntimePinStorePath(env),
     ...registered.map((entry) => entry.path),
-    ...listConfiguredSessionStoreAgentIds(cfg).flatMap((agentId) =>
-      listSqliteTargetCandidatePathsForSessionStorePath(
-        resolveSessionStorePathCore(cfg.session?.store, { agentId, env }),
-        agentId,
-      ),
-    ),
+    ...sessionDatabases,
   ];
   const pluginResources = resolveRetainedPluginResources({
     config: cfg,
@@ -203,14 +214,25 @@ async function retainedPaths(
     ({ sourcePath, claimPath, nativeClaimPath }) => [sourcePath, claimPath, nativeClaimPath],
   );
   return {
-    diagnostics: pluginResources.diagnostics,
+    warnings: pluginResources.diagnostics
+      .map((diagnostic) => diagnostic.message)
+      .concat(
+        Array.from(
+          uncertainSessionDirectories,
+          (directory) =>
+            `Could not list session database family ${shortenHomeInString(directory)}; preserving the entire directory during workspace removal.`,
+        ),
+      ),
     paths: [
       { target: state.stateDir, subtree: false },
       { target: state.configPath, subtree: false },
       ...(state.includedPaths ?? []).map((target) => ({ target, subtree: false })),
-      ...[...dotEnvPaths, ...(gatewayEnvPath ? [gatewayEnvPath] : []), ...legacyCredentials].map(
-        (target) => ({ target, subtree: false }),
-      ),
+      ...[
+        ...dotEnvPaths,
+        ...(gatewayEnvPath ? [gatewayEnvPath] : []),
+        ...legacyCredentials,
+        ...listSecretsFileProviderPaths(cfg),
+      ].map((target) => ({ target, subtree: false })),
       ...[locks.configLockPath, locks.stateLockPath, locks.ownerLockPath, ...activeLockPaths].map(
         (target) => ({ target, subtree: false }),
       ),
@@ -221,6 +243,9 @@ async function retainedPaths(
         ...agentDirs,
         resolveSkillLibraryRoot(env),
         ...pluginPaths,
+        // A failed listing cannot prove which children belong to the family.
+        // Protect its whole scope without blocking a disjoint workspace.
+        ...uncertainSessionDirectories,
       ].map((target) => ({
         target,
         subtree: true,
@@ -243,7 +268,7 @@ export async function prepareWorkspaceRemoval(
   const retainedIdentities = new Map<string, CleanupPathEntry>();
   const unlistedLinks: CleanupUnlistedLink[] = [];
   const inventory = await retainedPaths(retainedState, activeLockPaths, workspaceDirs);
-  const warnings = inventory.diagnostics.map((diagnostic) => diagnostic.message);
+  const warnings = inventory.warnings;
   const retained = dedupeByKey(inventory.paths, ({ target, subtree }) => `${subtree}:${target}`);
   const workspaces = await Promise.all(
     workspaceDirs.map(async (dir) => {

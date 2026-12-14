@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
-import { ignoreMissingPath } from "../../infra/errno.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 
 export const MULTI_STORE_PATH_SENTINEL = "(multiple)";
 
@@ -45,18 +45,19 @@ export function resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath: str
   };
 }
 
-export function listSqliteTargetCandidatePathsForSessionStorePath(
+export function inspectSqliteTargetCandidatePathsForSessionStorePath(
   storePath: string,
   agentId?: string,
-): string[] {
+): { paths: string[]; scanFailure?: { directory: string; error: unknown } } {
   const unsuffixedTarget = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath);
   if (unsuffixedTarget.agentId || unsuffixedTarget.shared) {
-    return [unsuffixedTarget.path];
+    return { paths: [unsuffixedTarget.path] };
   }
   const directory = path.dirname(unsuffixedTarget.path);
   const baseName = path.basename(unsuffixedTarget.path, ".sqlite");
   const prefix = agentId ? `${baseName}.${normalizeAgentId(agentId)}` : undefined;
   const candidateNames = new Set([path.basename(unsuffixedTarget.path)]);
+  let scanFailure: { directory: string; error: unknown } | undefined;
   try {
     for (const fileName of fs.readdirSync(directory)) {
       const databaseName = fileName.replace(/-(?:wal|shm|journal)$/u, "");
@@ -69,9 +70,25 @@ export function listSqliteTargetCandidatePathsForSessionStorePath(
       }
     }
   } catch (error) {
-    ignoreMissingPath(error);
+    if (!hasErrnoCode(error, "ENOENT")) {
+      scanFailure = { directory, error };
+    }
   }
-  return [...candidateNames].map((fileName) => path.join(directory, fileName));
+  return {
+    paths: [...candidateNames].map((fileName) => path.join(directory, fileName)),
+    ...(scanFailure ? { scanFailure } : {}),
+  };
+}
+
+export function listSqliteTargetCandidatePathsForSessionStorePath(
+  storePath: string,
+  agentId?: string,
+): string[] {
+  const result = inspectSqliteTargetCandidatePathsForSessionStorePath(storePath, agentId);
+  if (result.scanFailure) {
+    throw result.scanFailure.error;
+  }
+  return result.paths;
 }
 
 export function parseSqliteTargetSuffixIndex(fileName: string, prefix: string): number | undefined {

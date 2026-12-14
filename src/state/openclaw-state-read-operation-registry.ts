@@ -10,7 +10,9 @@ import {
 
 const loaders = {
   workspace: () =>
-    import("../agents/workspace-state-store.kernel.js").then((m) => m.workspaceStateReadOperations),
+    import("../agents/workspace-state-aliases.read.worker.js").then(
+      (m) => m.workspaceStateReadOperations,
+    ),
   devicePairingJoin: () =>
     import("../infra/device-pairing-join-code.worker.js").then(
       (m) => m.devicePairingJoinReadOperations,

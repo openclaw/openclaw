@@ -200,8 +200,8 @@ it("does not create a database or sidecars when listing absent workspace aliases
 });
 
 it("lists every stored alias deterministically without registering or resolving paths", async () => {
-  const aliases = ["WoRkSpAcE-Link", "Workspace-Link", "workspace-link", "other-link"].map(
-    (name) => createWorkspaceStateIdentity(testState.path(name)),
+  const aliases = ["WoRkSpAcE-Link", "Workspace-Link", "workspace-link", "other-link"].map((name) =>
+    createWorkspaceStateIdentity(testState.path(name)),
   );
   const oldTarget = createWorkspaceStateIdentity(testState.path("old-target"));
   const target = createWorkspaceStateIdentity(dir);
