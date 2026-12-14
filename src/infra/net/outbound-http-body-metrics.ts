@@ -26,6 +26,15 @@ export function withOutboundHttpFamily<T>(
   return state.observers && family ? state.context.run(family, fetch) : fetch();
 }
 
+export function resolveOutboundHttpFamily(): OutboundHttpFamily | undefined {
+  if (!state.observers) {
+    return undefined;
+  }
+  return (
+    state.context.getStore() ?? (getPluginExecutionFrame()?.runtimePluginId ? "plugin" : undefined)
+  );
+}
+
 /** Process totals, borrowed synchronously by the stall monitor and the exporter. */
 export function getOutboundHttpBodyMetrics(): readonly Readonly<BodyCounts>[] {
   return state.totals;
@@ -43,10 +52,8 @@ export function observeOutboundHttpBodies(): () => void {
       if (request.method === "CONNECT") {
         return;
       }
-      const family =
-        state.context.getStore() ??
-        (getPluginExecutionFrame()?.runtimePluginId ? "plugin" : "other");
-      const total = byFamily.get(family) ?? other;
+      const family = resolveOutboundHttpFamily();
+      const total = (family && byFamily.get(family)) || other;
       total.requests++;
       requests.set(request, total);
     };

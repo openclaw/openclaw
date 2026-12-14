@@ -4,9 +4,18 @@ import { expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { PinnedDispatcherPool } from "./pinned-dispatcher-pool.js";
 
+function testDispatcher(close = vi.fn<() => Promise<void>>(async () => undefined)) {
+  return {
+    close,
+    compose() {
+      return this;
+    },
+  };
+}
+
 function poolFixture() {
   const pool = new PinnedDispatcherPool();
-  const create = vi.fn(() => ({ close: vi.fn(async () => undefined) }));
+  const create = vi.fn(() => testDispatcher());
   const acquire = (key: string) =>
     pool.acquire({ key, createDispatcher: () => create() as unknown as Dispatcher });
   const expectClosed = (calls: number) => {
@@ -61,7 +70,7 @@ it.each(["expiry", "shutdown"] as const)(
             createDispatcher: () => {
               expect(requests.getStore()).toBe(request);
               expect(sessions.getStore()).toBe(session);
-              return { close } as unknown as Dispatcher;
+              return testDispatcher(close) as unknown as Dispatcher;
             },
           });
           expect(lease).toBeDefined();
