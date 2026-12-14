@@ -1,5 +1,7 @@
-import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context-state.js";
-import type { GatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.types.js";
+import {
+  getGatewayToolCallerModelSource,
+  type GatewayToolCallerModelSource,
+} from "../../agents/tools/gateway-caller-context-state.js";
 import {
   readPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
@@ -11,13 +13,13 @@ import {
 
 export type RuntimeLlmInvocationSource = {
   borrowed: PluginSessionWorkAuthority | undefined;
-  caller: GatewayToolCallerIdentity | undefined;
+  caller: GatewayToolCallerModelSource | undefined;
   action: CapturedSessionActionModelScope | undefined;
 };
 
 export function captureRuntimeLlmInvocationSource(pluginId?: string): RuntimeLlmInvocationSource {
   const borrowed = readPluginSessionWorkAuthority();
-  const caller = getGatewayToolCallerIdentity();
+  const caller = getGatewayToolCallerModelSource();
   return {
     borrowed,
     caller,

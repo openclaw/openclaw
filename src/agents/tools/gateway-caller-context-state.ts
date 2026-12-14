@@ -1,10 +1,17 @@
 import { AsyncContext } from "../../shared/async-context.js";
-import type { GatewayToolCallerIdentity } from "./gateway-caller-context.types.js";
 
-export const gatewayToolCallerStorage = new AsyncContext<GatewayToolCallerIdentity>(
-  Symbol("gatewayToolCaller"),
-);
+export type GatewayToolCallerModelSource = Readonly<{
+  agentId: string;
+  sessionKey: string;
+}>;
 
-export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | undefined {
-  return gatewayToolCallerStorage.getStore();
+const key = Symbol("gatewayToolCaller");
+const source = new AsyncContext<GatewayToolCallerModelSource>(key);
+
+export function createGatewayToolCallerStorage<T extends GatewayToolCallerModelSource>() {
+  return new AsyncContext<T>(key);
+}
+
+export function getGatewayToolCallerModelSource(): GatewayToolCallerModelSource | undefined {
+  return source.getStore();
 }
