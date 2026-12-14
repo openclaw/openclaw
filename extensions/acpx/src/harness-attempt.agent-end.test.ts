@@ -2677,6 +2677,35 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     },
   );
 
+  it("keeps a fitting summary and correction ahead of the optional history notice", async () => {
+    const summary = {
+      type: "compaction",
+      id: "missed-0",
+      firstKeptEntryId: "missed-1",
+      summary: "SUMMARY of earlier work",
+      tokensBefore: 100,
+      timestamp: new Date(2).toISOString(),
+    };
+    const correction = { role: "user", content: "Use B", timestamp: 4 };
+    await runAttempt(makeInput(), missed([summary, correction]));
+    const expected = sent();
+    expect(expected).toContain(summary.summary);
+    expect(replayParts(expected).at(-1)).toBe("[User]: Use B");
+    const runtime = missed([
+      summary,
+      { role: "user", content: "x".repeat(5_000), timestamp: 3 },
+      correction,
+    ]);
+    await runAttempt(
+      makeInput(),
+      runtime,
+      ["fixture"],
+      "fixture",
+      Buffer.byteLength(expected) + 10,
+    );
+    expect(replayParts(sent(1))).toEqual(replayParts(expected));
+  });
+
   it("keeps a complete newest correction when the summary cannot fit beside it", async () => {
     const fixed = await fixedPromptBytes();
     const runtime = missed([

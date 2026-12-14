@@ -203,6 +203,12 @@ function boundReplayContext(
     return full || undefined;
   }
   const newest = replay.turns.at(-1);
+  if (replay.summary && newest) {
+    const useful = join(replay.summary, newest.text);
+    if (fits(useful) && !fits(join(replay.summary, HISTORY_OMITTED, newest.text))) {
+      return useful;
+    }
+  }
   if (newest && fits(newest.text) && !fits(join(HISTORY_OMITTED, newest.text))) {
     return newest.text;
   }
