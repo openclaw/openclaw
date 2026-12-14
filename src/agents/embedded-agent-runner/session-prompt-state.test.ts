@@ -660,7 +660,7 @@ describe("session tool surface", () => {
           state: fixture.state,
           routeKey,
           toolPolicy: "policy-a",
-          getEntries: () => entries,
+          entries,
           tools: [current],
           refresh,
         });

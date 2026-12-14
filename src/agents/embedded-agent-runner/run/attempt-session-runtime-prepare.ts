@@ -300,15 +300,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   };
   if (usesSystemPromptSeries) {
     const changed = await input.toolCatalog.installToolListingPin(
-      (tools, refresh) => {
-        const scope = toolScope();
-        return prepareSessionPublicationToolListing({
-          ...scope,
-          getEntries: () => scope.entries,
-          tools,
-          refresh,
-        });
-      },
+      (tools, refresh) => prepareSessionPublicationToolListing({ ...toolScope(), tools, refresh }),
       () => (forkPin ? forkPin.tools : readSessionPinnedTools(toolScope())),
       (tools) => readSessionToolReservations(forkPin ?? toolScope(), tools),
     );

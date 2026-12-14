@@ -233,14 +233,18 @@ async function plan(
   }
 }
 
-function recordedTools(calls: string[], catalog: ReturnType<typeof fixtureCatalog>) {
+function recordedTools(
+  calls: string[],
+  catalog: ReturnType<typeof fixtureCatalog>,
+  result?: string,
+) {
   return buildBundleMcpToolsFromCatalog({
     catalog,
     createExecute:
       ({ toolName }) =>
       async () => {
         calls.push(toolName);
-        return jsonResult(toolName);
+        return jsonResult(result ?? toolName);
       },
   });
 }
@@ -330,19 +334,16 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const both = weatherTools(calls, "weather-probe", "weather.probe");
   const initial = mode === "suffix" ? both : weatherTools(calls, "weather.probe");
   const alias = mode === "suffix" ? "weather__weather-probe-2" : "weather__weather-probe";
+  const selectors = {
+    enabled: true,
+    mode: "tools" as const,
+    include: [{ source: "mcp" as const }],
+    exclude: [{ source: "mcp" as const, name: alias }],
+  };
   const options = {
     allow: null,
     clientTools: [],
-    toolSearch: direct
-      ? false
-      : mode === "selectors"
-        ? {
-            enabled: true,
-            mode: "tools" as const,
-            include: [{ source: "mcp" as const }],
-            exclude: [{ source: "mcp" as const, name: alias }],
-          }
-        : undefined,
+    toolSearch: direct ? (false as const) : mode === "selectors" ? selectors : undefined,
   };
   let routeKey = "mcp-alias-pin";
   let toolPolicy = "same-policy";
@@ -350,7 +351,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const pinInput = () => toolPin(manager, routeKey, toolPolicy, requesterMcpListingKey);
   const assertCalls = async (
     listed: AnyAgentTool[],
-    live: Set<string>,
+    catalog: LiveCatalog,
     originalAvailable: boolean,
   ) => {
     const available = originalAvailable && !legacy && !scopeChanged;
@@ -366,7 +367,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
           ...(mode === "suffix" || direct ? [] : dispatchCalls(alias)),
           [{ type: "text", text: "done" }],
         ]),
-        live,
+        catalog.toolSearchRunPlan.liveAllowedToolNames,
         { unknownToolThreshold: 10 },
       ),
     });
@@ -414,7 +415,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       if (mode === "default") {
         tools.splice(0, tools.length, ...both);
         catalog.refreshTools(() => {});
-        await assertCalls(list(), catalog.toolSearchRunPlan.liveAllowedToolNames, true);
+        await assertCalls(list(), catalog, true);
       }
     },
   });
@@ -475,11 +476,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
           expect(listed[0]?.description).toContain("saved tool name is no longer available");
         }
         if (!offline) {
-          await assertCalls(
-            listed,
-            catalog.toolSearchRunPlan.liveAllowedToolNames,
-            originalAvailable,
-          );
+          await assertCalls(listed, catalog, originalAvailable);
         }
         if (mode === "verified-direct-inventory" && tools === both) {
           const replacement = listed.find((item) => item.name !== alias);
@@ -489,9 +486,8 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         }
         if (legacy || mode.startsWith("verified-")) {
           await savePin(manager, pin);
-          if (offline || !legacy) {
-            return;
-          }
+        }
+        if (legacy && !offline) {
           expect(
             readSessionPinnedTools(pinInput())?.find((definition) => definition.name === alias),
           ).toMatchObject({ mcpIdentity: "legacy:unavailable" });
@@ -557,7 +553,7 @@ it("requires the exact ID when an offline alias returns to a valid pin", async (
 it("defers a pinned MCP tool when its server starts advertising instructions", async () => {
   const calls: string[] = [];
   const source = fixtureCatalog("guided", [{ toolName: "query" }]);
-  const build = () => recordedTools(calls, source);
+  const build = () => recordedTools(calls, source, "queried");
   const pin = toolPin(SessionManager.inMemory(), "instructions-pin", "same-policy");
   await plan({
     allow: null,

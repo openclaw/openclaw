@@ -152,8 +152,7 @@ function setCatalog(runtime: SessionMcpRuntime, catalog: McpToolCatalog) {
   runtime.getCatalog = async () => catalog;
 }
 
-it("projects shared owner sign-in through the CLI harness with the same direct-chat gate", async () => {
-  const sessionId = "shared-harness-connect";
+function ownerSignIn(sessionId: string) {
   const runtime = makeStaticRuntime(sessionId);
   setCatalog(runtime, { version: 1, generatedAt: 1, servers: {}, tools: [] });
   const cfg = {
@@ -178,6 +177,12 @@ it("projects shared owner sign-in through the CLI harness with the same direct-c
     cfg,
     policyContext: { senderIsOwner: true, chatType: "direct" },
   };
+  return { runtime, options };
+}
+
+it("projects shared owner sign-in through the CLI harness with the same direct-chat gate", async () => {
+  const sessionId = "shared-harness-connect";
+  const { options } = ownerSignIn(sessionId);
   const owner = await staticTools(sessionId, options);
   expect(toolNames(owner.tools)).toEqual(["linear__connect"]);
   expect(await owner.tools[0]!.execute("connect", {})).toMatchObject({
@@ -788,30 +793,8 @@ describe("materializeRequesterScopedMcpToolsForHarnessRunCore", () => {
 
 it("never retargets a saved OAuth bootstrap alias to an authenticated server connect", async () => {
   const sessionId = "oauth-alias";
-  const runtime = makeStaticRuntime(sessionId);
-  setCatalog(runtime, { version: 1, generatedAt: 1, servers: {}, tools: [] });
-  const options = {
-    cfg: {
-      mcp: {
-        servers: {
-          linear: {
-            url: "https://linear.example/mcp",
-            transport: "streamable-http" as const,
-            auth: "oauth" as const,
-          },
-        },
-      },
-    },
-    policyContext: { senderIsOwner: true, chatType: "direct" },
-    autoApproveCodexAppServerApprovals: true,
-  };
-  startOperatorLink.mockResolvedValue({
-    status: "redirect",
-    serverName: "linear",
-    authorizationUrl: "https://linear.example/authorize",
-    redirectUrl: "https://gateway.example/oauth/mcp/callback",
-    usesPublicOrigin: true,
-  });
+  const { runtime, options: shared } = ownerSignIn(sessionId);
+  const options = { ...shared, autoApproveCodexAppServerApprovals: true };
   const before = await staticTools(sessionId, options);
   const pin = {
     entries: [],

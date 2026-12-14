@@ -348,20 +348,14 @@ export function readSessionToolReservations(
 }
 
 export function prepareSessionPublicationToolListing(
-  params: Omit<ToolSurfaceInput, "entries"> & {
-    getEntries: () => SessionEntry[];
-    refresh?: boolean;
-  },
+  params: ToolSurfaceInput & { refresh?: boolean },
 ): AnyAgentTool[] {
   const current = params.tools.find((tool) => tool.name === "github_publish");
   const scope = current && getAgentToolListingScope(current);
   if (!current || scope === undefined) {
     return params.tools;
   }
-  const { known, historyId } = resolveSessionToolSurface({
-    ...params,
-    entries: params.getEntries(),
-  });
+  const { known, historyId } = resolveSessionToolSurface(params);
   const previous = known?.publicationListing;
   const { name, description, parameters } =
     known?.tools?.find((tool) => tool.name === current.name) ??
@@ -492,14 +486,17 @@ export function prepareSessionToolSurface(
     }
   }
   if (!pinned || additions || legacy || recovered) {
-    const bindings = snapshot.bindings && new Map(snapshot.bindings);
+    const bindings = snapshot.bindings;
     const fresh = !pinned;
     const rebuilding = fresh || legacy;
-    const unavailable = (name: string): ToolDefinition => ({
+    const unavailable = (
+      name: string,
+      mcpIdentity: string | null = unavailableIdentity,
+    ): ToolDefinition => ({
       name,
       description: "This saved tool name is no longer available. Choose a current tool.",
       parameters: { type: "object", properties: {} },
-      mcpIdentity: unavailableIdentity,
+      mcpIdentity,
     });
     let rebound: Set<AnyAgentTool> | undefined;
     if (!pinned && bindings) {
@@ -513,7 +510,7 @@ export function prepareSessionToolSurface(
           pinned.push({ ...describeSessionToolDefinition(current), name });
           (rebound ??= new Set()).add(current);
         } else {
-          pinned.push({ ...unavailable(name), mcpIdentity: identity });
+          pinned.push(unavailable(name, identity));
         }
       }
     } else if (legacy && pinned) {
@@ -530,7 +527,7 @@ export function prepareSessionToolSurface(
         const current = built.get(definition.name);
         return current
           ? describeSessionToolDefinition(current)
-          : { ...unavailable(definition.name), mcpIdentity: null };
+          : unavailable(definition.name, null);
       });
     } else {
       pinned = recovered ?? pinned?.slice() ?? [];
@@ -567,21 +564,15 @@ export function prepareSessionToolSurface(
         pinned.push({ ...describeSessionToolDefinition(tool), name });
       }
     }
-    if (bindings) {
-      for (const { name, mcpIdentity: id } of pinned) {
-        if (id === null && !built.has(name)) {
-          continue;
-        }
-        if (
-          id &&
-          id !== reservedMcpIdentity &&
-          bindings.get(name) === id &&
-          !built.has(id) &&
-          (pending?.has(name) || rebuilding)
-        ) {
-          continue;
-        }
-        bindings.delete(name);
+    const unresolved = new Set(bindings?.keys());
+    for (const { name, mcpIdentity: id } of pinned) {
+      const missing =
+        id === null ||
+        (id !== reservedMcpIdentity &&
+          id === bindings?.get(name) &&
+          (rebuilding || pending?.has(name)));
+      if (!missing || built.has(id ?? name)) {
+        unresolved.delete(name);
       }
     }
     if (fresh) {
@@ -594,7 +585,7 @@ export function prepareSessionToolSurface(
       publicationListing: known?.publicationListing,
       requesterMcpListingKey,
       tools: pinned,
-      unresolvedToolNames: bindings?.size ? [...bindings.keys()] : undefined,
+      unresolvedToolNames: unresolved.size ? [...unresolved] : undefined,
     };
   }
   return pinned.map((pin) => {
