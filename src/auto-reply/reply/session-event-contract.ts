@@ -90,6 +90,14 @@ export type SessionEventTarget = {
   sessionKey?: string;
 };
 
+type RestartProgressTarget = {
+  channel: string;
+  to: string;
+  accountId?: string;
+  threadId?: string | number;
+  isCurrent: () => boolean;
+};
+
 export type SessionEventOptions = {
   agentId: string;
   sessionKey: string;
@@ -113,6 +121,18 @@ export type SessionEventOptions = {
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   restartReplyToId?: string;
+  restartProgress?: {
+    startTyping?: (
+      params: RestartProgressTarget & { agentId: string; runId: string },
+    ) => () => void;
+    sendNotice: (
+      params: RestartProgressTarget & {
+        replyToId?: string;
+        text: string;
+        idempotencyKey: string;
+      },
+    ) => Promise<unknown>;
+  };
   memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;

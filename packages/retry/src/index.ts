@@ -102,8 +102,13 @@ export type BackoffPolicy = {
 
 export function computeBackoff(policy: BackoffPolicy, attempt: number): number {
   const base = Math.min(policy.maxMs, policy.initialMs * policy.factor ** Math.max(attempt - 1, 0));
-  const jitter = base * policy.jitter * Math.random();
-  return Math.min(policy.maxMs, Math.round(base + jitter));
+  const multiplier = 1 + policy.jitter;
+  const upper = Math.min(policy.maxMs, base * multiplier);
+  const lower =
+    policy.jitter > 0
+      ? Math.min(base, Math.max(policy.initialMs, policy.maxMs / multiplier))
+      : base;
+  return Math.min(policy.maxMs, Math.round(lower + (upper - lower) * Math.random()));
 }
 
 export function computeBackoffSchedule(scheduleMs: readonly number[], attempt: number): number {
