@@ -400,7 +400,9 @@ export async function resolveSlackThreadContextData(params: {
           ? "Bot (this assistant)"
           : (msgUser?.name ?? (historyMsg.botId ? `Bot (${historyMsg.botId})` : "Unknown"));
         if (resolveHistoryMedia && historyMsg.ts !== currentBotRootTs) {
-          threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
+          for (const item of await resolveHistoryMedia(historyMsg)) {
+            threadHistoryMedia.push({ ...item, messageId: historyMsg.ts });
+          }
         }
         const msgWithId = `${historyBody(historyMsg)}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`;
         const formatted = formatInboundEnvelope({

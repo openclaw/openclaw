@@ -90,6 +90,7 @@ export async function resolveSlackMessageContent(params: {
       ? await loadSlackMediaModule().then(({ resolveSlackAttachmentContent }) =>
           resolveSlackAttachmentContent({
             files: ownFiles,
+            directFileMessageId: params.message.ts ?? params.message.event_ts,
             attachments: params.message.attachments,
             client: params.client,
             token: params.botToken,

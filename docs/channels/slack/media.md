@@ -111,6 +111,7 @@ When a message arrives in a thread (has a `thread_ts` parent):
 - If the reply itself has no direct media, Slack can hydrate files and forwarded/shared image or file attachments from the included root message as thread-starter context.
 - Root media is hydrated only while seeding a new or reset thread session. Later text-only replies reuse the existing session context and do not reattach root media as fresh uploads.
 - Direct reply attachments take precedence over root-message attachments.
+- The inbound media `messageId` identifies the Slack message that supplied a file. A new upload carries the reply ID. Media loaded from the thread root or earlier replies keeps the corresponding message ID. A forwarded attachment without a known source ID leaves this field unset.
 - A root message that has only files and no text is represented with an attachment placeholder so the fallback can still include its files.
 
 ### Multi-attachment handling

@@ -1510,6 +1510,21 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
+  it("identifies a reply upload separately from a forwarded attachment", async () => {
+    mediaFetchMock.mockImplementation(async () => imageResponse());
+    const ctx = createThreadSlackCtx({ replies: async () => slackReply([]) });
+    const prepared = await prepareThreadMessage(ctx, {
+      ts: "101.000",
+      files: [slackFile("current.png", "image/png")],
+      attachments: [{ is_share: true, image_url: "https://files.slack.com/forwarded.png" }],
+    });
+
+    expect(prepared?.ctxPayload.media?.map((entry) => entry.messageId)).toEqual([
+      "101.000",
+      undefined,
+    ]);
+  });
+
   it("keeps unavailable thread-root files visible beside hydrated media", async () => {
     mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
       (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).includes(
