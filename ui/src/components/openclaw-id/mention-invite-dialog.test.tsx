@@ -166,7 +166,7 @@ it("offers only roles that can reach the mentioned session", async () => {
   );
 });
 
-it("recovers the same saved mention invitation and its placeholder after repeated pending", async () => {
+it.each(["Mention them", "Close"])("recovers the same pending invite: %s", async (action) => {
   const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
   const link = {
     linked: true,
@@ -226,8 +226,8 @@ it("recovers the same saved mention invitation and its placeholder after repeate
   expect(message()).toContain("same link");
   vi.mocked(client.request).mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
   button("Retry")!.click();
-  await vi.waitFor(() => expect(message()).toMatch(/saved.*this page.*reconnect.*Retry/i));
-  expect(message()).not.toMatch(/refresh/i);
+  await vi.waitFor(() => expect(message()).toMatch(/saved.*this page.*select Retry.*same link/i));
+  expect(message()).not.toMatch(/refresh|reconnect/i);
   button("Retry")!.click();
   await vi.waitFor(() => expect(authority).toHaveLength(2));
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
@@ -235,8 +235,11 @@ it("recovers the same saved mention invitation and its placeholder after repeate
   expect(resolvePerson).not.toHaveBeenCalled();
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
   button("Retry")!.click();
+  if (action === "Close") {
+    button("Close")!.focus();
+  }
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
-  expect(document.activeElement).toBe(button("Mention them"));
+  expect(document.activeElement).toBe(button(action));
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")?.textContent).toBe(
     savedUrl,
   );
@@ -251,6 +254,6 @@ it("recovers the same saved mention invitation and its placeholder after repeate
     "secretHash",
   ]);
   expect(resolvePerson).toHaveBeenCalledWith("dana@example.test", "placeholder-dana");
-  button("Mention them")!.click();
-  await expect(done).resolves.toEqual(dana);
+  button(action)!.click();
+  await expect(done).resolves.toEqual(action === "Close" ? undefined : dana);
 });

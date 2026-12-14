@@ -51,6 +51,7 @@ export function showMentionInviteDialog(params: {
         person: MentionPerson | undefined;
       }>();
       let emailInput: HTMLInputElement | undefined;
+      let closeButton: HTMLButtonElement | undefined;
       let retryButton: HTMLButtonElement | undefined;
       let completionButton: HTMLButtonElement | undefined;
       const roles = () => sessionRoles(link()?.roles ?? []);
@@ -283,10 +284,22 @@ export function showMentionInviteDialog(params: {
                   </Show>
                   <OperationError error={error()} />
                   <openclaw-modal-actions>
-                    <Show when={made().invite.publication !== "ready"}>
-                      <button type="button" class="btn" onClick={() => modal.finish(undefined)}>
+                    <Show
+                      when={
+                        made().invite.publication !== "ready" ||
+                        (made().person && document.activeElement === closeButton)
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="btn"
+                        ref={(element) => (closeButton = element)}
+                        onClick={() => modal.finish(undefined)}
+                      >
                         {t("common.close")}
                       </button>
+                    </Show>
+                    <Show when={made().invite.publication !== "ready"}>
                       <button
                         type="button"
                         class="btn primary"

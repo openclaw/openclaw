@@ -221,8 +221,8 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   button(container, "Retry")!.click();
   await vi.waitFor(() => expect(authority).toHaveLength(2));
   await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
-  expect(message()).toMatch(/saved.*this page.*reconnect.*Retry/i);
-  expect(message()).not.toMatch(/refresh/i);
+  expect(message()).toMatch(/saved.*this page.*select Retry.*same link/i);
+  expect(message()).not.toMatch(/refresh|reconnect/i);
   button(container, "Retry")!.click();
   await vi.waitFor(() => expect(authority).toHaveLength(3));
   await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));

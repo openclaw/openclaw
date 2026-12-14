@@ -15,6 +15,7 @@ export type PeopleOperationError = PeopleError & {
 
 const OWNER_BROWSER =
   "This browser cannot manage access to this claw. Use an approved owner browser.";
+const RETRY_INVITE = "Stay on this page and select Retry to recover the same link.";
 const MESSAGES: Readonly<Record<string, string>> = {
   no_owner_key: OWNER_BROWSER,
   not_owner:
@@ -39,8 +40,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   invite_unknown: "This invitation is no longer available. Refresh this page to see its status.",
   invite_publication_pending:
     "Your invitation was saved, but the link isn’t ready yet. Select Retry to finish setting up the same link.",
-  invite_registration_unconfirmed:
-    "Could not confirm whether the invitation was saved. Retry to recover the same link.",
+  invite_registration_unconfirmed: `Could not confirm whether the invitation was saved. ${RETRY_INVITE}`,
   invite_used:
     "This invitation is already in use or has been used. Refresh this page to see its status.",
   target_mismatch:
@@ -113,12 +113,11 @@ export function peopleError(
   const code = peopleErrorCode(error);
   const diagnostic = diagnosticText(error, code, redact);
   if (typeof action === "object" && (code === "CLIENT_TIMEOUT" || code === "UNAVAILABLE")) {
-    const status =
-      action.retryInvite === "unconfirmed"
-        ? "Could not confirm whether the invitation was saved."
-        : "Your invitation was saved, but we couldn’t check the link.";
     return {
-      message: `${status} Stay on this page, reconnect and select Retry to recover the same link.`,
+      message:
+        action.retryInvite === "unconfirmed"
+          ? MESSAGES.invite_registration_unconfirmed!
+          : `Your invitation was saved, but we couldn’t check the link. ${RETRY_INVITE}`,
       diagnostic,
     };
   }
