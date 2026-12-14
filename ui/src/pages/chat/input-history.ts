@@ -24,7 +24,11 @@ type ChatInputRecall = {
   items: Array<string | { messageId: string | null }>;
   index: number;
   draft: ChatInputDraft;
-  pending?: Promise<boolean>;
+  pending?: {
+    input: ChatInputHistoryKeyInput;
+    request?: Promise<boolean>;
+    error?: string | null;
+  };
 };
 
 export type ChatDraftWithRecall = ChatInputDraft & {
@@ -34,6 +38,7 @@ export type ChatDraftWithRecall = ChatInputDraft & {
 
 export type ChatInputHistoryState = ChatDraftWithRecall & {
   connected: boolean;
+  chatError?: string | null;
   currentSessionId?: string | null;
   chatLoading: boolean;
   chatMessages: unknown[];
@@ -145,9 +150,9 @@ export function handleChatInputHistoryKey(
   }
 
   const up = input.key === "ArrowUp";
-  if (recall?.pending) {
+  if (recall?.pending?.request) {
     if (up) {
-      return recall.pending;
+      return recall.pending.request;
     }
     recall.pending = undefined;
     if (recall.index === -1) {
@@ -162,6 +167,7 @@ export function handleChatInputHistoryKey(
     index: -1,
     draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
   };
+  round.pending = undefined;
   let index = round.index + (up ? 1 : -1);
   while (!state.connected && typeof round.items[index] === "object") {
     index += up ? 1 : -1;
@@ -181,36 +187,31 @@ export function handleChatInputHistoryKey(
       }
       state.chatInputRecall = round;
       const messageId = text.messageId;
-      const isCurrent = (): boolean =>
-        activeChatInputRecall(state) === round &&
-        state.currentSessionId === round.sessionId &&
-        round.pending === pending;
-      const pending = recovery.load(messageId, round.sessionId).then(
-        (full) => {
-          if (!isCurrent()) {
+      const pending = recovery
+        .load(messageId, round.sessionId)
+        .catch(() => null)
+        .then((full) => {
+          if (
+            activeChatInputRecall(state) !== round ||
+            state.currentSessionId !== round.sessionId ||
+            round.pending?.request !== pending
+          ) {
+            return false;
+          }
+          if (full === null) {
+            recovery.onError();
+            round.pending = { input, error: state.chatError };
             return false;
           }
           round.pending = undefined;
-          if (full === null) {
-            recovery.onError();
-            return false;
-          }
           const normalized = full.replace(/\r\n?/g, "\n");
           round.items[index] = normalized;
           round.index = index;
           state.chatMessage = normalized;
           state.chatMentions = [];
           return true;
-        },
-        () => {
-          if (isCurrent()) {
-            round.pending = undefined;
-            recovery.onError();
-          }
-          return false;
-        },
-      );
-      round.pending = pending;
+        });
+      round.pending = { input, request: pending };
       return pending;
     }
     round.index = index;

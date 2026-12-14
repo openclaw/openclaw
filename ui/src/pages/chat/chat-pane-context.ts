@@ -66,6 +66,7 @@ import type { HumanMentionAccess } from "./components/chat-composer-mention-menu
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import { retireChatPrivateDisplay } from "./history-merge.ts";
+import { activeChatInputRecall } from "./input-history.ts";
 import { reconcileChatRunLifecycle, replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cancelChatScroll } from "./scroll.ts";
 import {
@@ -390,8 +391,12 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         state.chatSendingScopeKey = null;
       }
       this.connectionGeneration += 1;
-      if (state.chatInputRecall) {
-        state.chatInputRecall.pending = undefined;
+      if (state.chatInputRecall?.pending) {
+        if (draftOwnerChanged) {
+          state.chatInputRecall.pending = undefined;
+        } else {
+          state.chatInputRecall.pending.request = undefined;
+        }
       }
       this.retireReplyMessages();
       this.retireHeaderSessionMutations();
@@ -599,6 +604,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         void this.loadCatalogSession(catalogRouteKey, false);
         return;
       }
+      const pending = activeChatInputRecall(state)?.pending;
       const historyRefresh = refreshPageChat(state, {
         startup: true,
         awaitHistory: true,
@@ -607,7 +613,19 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       });
       this.deferSessionHydrationUntilTranscript(
         startupSessionKey,
-        historyRefresh.then(() => getChatHistoryLoadState(state).phase === "committed"),
+        historyRefresh.then(() => {
+          const committed = getChatHistoryLoadState(state).phase === "committed";
+          if (
+            committed &&
+            pending &&
+            clientIsCurrent() &&
+            activeChatInputRecall(state)?.pending === pending &&
+            (state.chatError ?? null) === (pending.error ?? null)
+          ) {
+            void state.handleChatInputHistoryKey(pending.input);
+          }
+          return committed;
+        }),
       );
       void historyRefresh.finally(() => {
         void finishStartup();

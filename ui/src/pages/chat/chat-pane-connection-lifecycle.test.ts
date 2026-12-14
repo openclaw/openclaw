@@ -381,6 +381,54 @@ describe("chat pane connection lifecycle", () => {
     expect(h.state.chatSessionMessageSubscription).toBeNull();
   });
 
+  it.each(["failed", "interrupted", "edited"])(
+    "resumes only the requested full message after reconnect: %s",
+    async (action) => {
+      const preview = {
+        role: "user",
+        content: "Notes",
+        __openclaw: { id: "notes", truncated: true },
+      };
+      const history = { sessionId: "retained", messages: [preview] };
+      const first = createDeferred<{ ok: boolean }>();
+      const load = vi
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValue({ ok: true, message: { role: "user", content: "Notes in full" } });
+      const { pane, state } = reconnectPane(history, { "chat.message.get": load });
+      const connected = pane.context.gateway.snapshot;
+      pane.applyGatewaySnapshot(connected);
+      await waitForSolid(() => expect(state.currentSessionId).toBe("retained"));
+      state.handleChatDraftChange("Unsent");
+      const press = (key: "ArrowUp" | "ArrowDown") =>
+        state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
+      const lookup = press("ArrowUp");
+      expect(load).toHaveBeenCalledTimes(1);
+      if (action !== "interrupted") {
+        first.resolve({ ok: false });
+        expect(await lookup).toBe(false);
+      }
+      disconnect(pane);
+      if (action === "edited") {
+        state.handleChatDraftChange("New text");
+      }
+      pane.applyGatewaySnapshot(connected);
+      await waitForSolid(() => expect(state.chatLoading).toBe(false));
+      if (action === "edited") {
+        expect(state.chatMessage).toBe("New text");
+        expect(load).toHaveBeenCalledTimes(1);
+        return;
+      }
+      await waitForSolid(() => expect(state.chatMessage).toBe("Notes in full"));
+      first.resolve({ ok: false });
+      await lookup;
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(state.chatError).toBeNull();
+      await press("ArrowDown");
+      expect(state.chatMessage).toBe("Unsent");
+    },
+  );
+
   it("uses bundled history when reconnecting during an ordinary refresh", async () => {
     const interrupted = createDeferred<ChatHistoryResult>();
     const acceptedHello = createDeferred();

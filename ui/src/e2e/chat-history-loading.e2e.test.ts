@@ -165,7 +165,7 @@ suite.define(() => {
       await gateway.waitForRequest("chat.message.get");
       const notice = page.locator(".chat-topbar-notices").getByRole("alert");
       expect(await notice.textContent()).toBe(
-        "Couldn’t load your previous message. When you’re online, open Search in the sidebar.",
+        "Couldn’t load the full text of your earlier message.",
       );
       expect(blocked).toBe(true);
       const box = await notice.boundingBox();
