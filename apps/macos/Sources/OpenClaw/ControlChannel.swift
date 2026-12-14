@@ -332,7 +332,7 @@ final class ControlChannel {
         return payload
     }
 
-    func acquireServerLease() async throws -> GatewayConnection.ServerLease {
+    func acquireServerLease(retryRejectedConnection: Bool = false) async throws -> GatewayConnection.ServerLease {
         let generation = self.synchronizeRouteGeneration()
         return try await self.performRequest {
             let connected = await self.gateway.captureServerLease()
@@ -341,7 +341,7 @@ final class ControlChannel {
             // must not become a fresh request that reopens the connection.
             guard generation == self.synchronizeRouteGeneration() else { throw CancellationError() }
             if let connected { return connected }
-            return try await self.gateway.acquireServerLease()
+            return try await self.gateway.acquireServerLease(retryRejectedConnection: retryRejectedConnection)
         }
     }
 

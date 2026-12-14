@@ -411,6 +411,7 @@ actor GatewayConnection: Observable {
         params: [String: AnyCodable]?,
         timeoutMs: Double? = nil,
         retryTransportFailures: Bool = true,
+        retryRejectedConnection: Bool = false,
         preflightRoute: Route? = nil) async throws -> Data
     {
         let shutdownGeneration = shutdownGeneration
@@ -428,6 +429,10 @@ actor GatewayConnection: Observable {
             generation: self.routeGeneration,
             activationBindingKey: self.configuredConnection?.activationBindingKey)
 
+        if retryRejectedConnection, await client.rejectedCredentialsAreFinal {
+            try await client.connect()
+            try self.requireCurrentShutdownGeneration(shutdownGeneration)
+        }
         do {
             return try await client.request(method: method, params: params, timeoutMs: timeoutMs)
         } catch {
@@ -799,8 +804,11 @@ extension GatewayConnection {
     /// socket. The read-only health preflight intentionally uses the ordinary
     /// recovery path so a fresh local Gateway can start and a remote tunnel can
     /// recover before onboarding freezes the successful physical connection.
-    func acquireServerLease() async throws -> ServerLease {
-        try await self.acquireServerLease(timeoutMs: 15000, retryTransportFailures: true)
+    func acquireServerLease(retryRejectedConnection: Bool = false) async throws -> ServerLease {
+        try await self.acquireServerLease(
+            timeoutMs: 15000,
+            retryTransportFailures: true,
+            retryRejectedConnection: retryRejectedConnection)
     }
 
     /// Captures the currently connected physical socket without probing or
@@ -822,6 +830,7 @@ extension GatewayConnection {
     func acquireServerLease(
         timeoutMs: Double,
         retryTransportFailures: Bool,
+        retryRejectedConnection: Bool = false,
         preflightRoute: Route? = nil) async throws -> ServerLease
     {
         let shutdownGeneration = self.shutdownGeneration
@@ -830,6 +839,7 @@ extension GatewayConnection {
             params: nil,
             timeoutMs: timeoutMs,
             retryTransportFailures: retryTransportFailures,
+            retryRejectedConnection: retryRejectedConnection,
             preflightRoute: preflightRoute)
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
         let endpoint = try await currentEndpoint()

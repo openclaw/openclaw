@@ -370,10 +370,11 @@ public actor GatewayChannelActor {
                 error: error,
                 pendingDeviceTokenRetry: self.pendingDeviceTokenRetry,
                 supportedProtocols: self.supportedProtocols)
-            // Publish the pause before waiters resume so their retry decisions see it.
-            self.reconnectPausedForAuthFailure = self.shouldPauseReconnectAfterAuthFailure(error)
-            self.finalCredentialRejection = self.reconnectPausedForAuthFailure
-                ? self.finalCredentialRejection(error) : nil
+            if self.finalCredentialRejection == nil || error is GatewayConnectAuthError {
+                self.reconnectPausedForAuthFailure = self.shouldPauseReconnectAfterAuthFailure(error)
+                self.finalCredentialRejection = self.reconnectPausedForAuthFailure
+                    ? self.finalCredentialRejection(error) : nil
+            }
             self.finishConnectAttempt(error: error)
             self.scheduleReconnect()
         }
