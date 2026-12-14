@@ -180,7 +180,7 @@ describe("createTelegramIngressMonitor", () => {
       message: "has no visible text",
     },
     {
-      name: "partially delivered callback",
+      name: "partially delivered callback: 503",
       callback: true,
       error: createChannelPartialDeliveryError(telegramApiError(503, "Service Unavailable"), {
         messageIds: ["42"],
@@ -188,6 +188,25 @@ describe("createTelegramIngressMonitor", () => {
       }),
       reason: "callback-partial-delivery",
       message: "confirmed message IDs: 42;",
+      causeMessage: "503: Service Unavailable",
+    },
+    {
+      name: "partially delivered callback: 403",
+      callback: true,
+      error: createChannelPartialDeliveryError(
+        telegramApiError(403, "Forbidden: bot was blocked by the user"),
+        { messageIds: ["42"], visibleReplySent: true },
+      ),
+      reason: "callback-partial-delivery",
+      message: "confirmed message IDs: 42;",
+      causeMessage: "403: Forbidden: bot was blocked by the user",
+    },
+    {
+      name: "blocked callback recipient before delivery",
+      callback: true,
+      error: telegramApiError(403, "Forbidden: bot was blocked by the user"),
+      reason: "recipient-unreachable",
+      message: "bot was blocked by the user",
     },
     {
       name: "expired callback query",
@@ -260,6 +279,11 @@ describe("createTelegramIngressMonitor", () => {
           message: expect.stringContaining(message),
         }),
       ]);
+      if ("causeMessage" in testCase) {
+        expect((await queue.listFailed?.({ limit: "all" }))?.[0]?.message).toContain(
+          testCase.causeMessage,
+        );
+      }
       expect(await queue.listPending({ limit: "all" })).toEqual([]);
       await monitor.stop();
       await closeOpenClawStateDatabaseAsync();

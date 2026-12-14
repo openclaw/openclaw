@@ -74,10 +74,17 @@ const longCallbackChunks = [`${"a".repeat(3997)}🦊`, "b".repeat(3998), "c".rep
 
 it.each(
   (["reply", "editMessage"] as const).flatMap((operation) =>
-    [undefined, 1, 2]
-      .map((rejectSend) => ({
+    [
+      { rejectSend: undefined, rejectCode: 503 },
+      { rejectSend: 1, rejectCode: 503 },
+      { rejectSend: 2, rejectCode: 503 },
+      { rejectSend: 1, rejectCode: 403 },
+      { rejectSend: 2, rejectCode: 403 },
+    ]
+      .map(({ rejectSend, rejectCode }) => ({
         operation,
         rejectSend,
+        rejectCode,
         name: "long text",
         text: longCallbackText,
         expectedChunks: longCallbackChunks,
@@ -88,6 +95,7 @@ it.each(
         [true, false].map((leading) => ({
           operation,
           rejectSend: undefined,
+          rejectCode: 503,
           name: leading ? "leading blank chunk" : "trailing blank chunk",
           text: leading
             ? `${" ".repeat(4096)}${"A".repeat(100)}`
@@ -99,6 +107,7 @@ it.each(
         {
           operation,
           rejectSend: undefined,
+          rejectCode: 503,
           name: "blank text",
           text: " \n".repeat(3000),
           expectedChunks: [],
@@ -108,8 +117,8 @@ it.each(
       ),
   ),
 )(
-  "settles callback $operation with $name and next same-chat message (rejected send=$rejectSend)",
-  async ({ operation, rejectSend, text, expectedChunks, empty, inPlace }) => {
+  "settles callback $operation with $name and next same-chat message (rejected send=$rejectSend, code=$rejectCode)",
+  async ({ operation, rejectSend, rejectCode, text, expectedChunks, empty, inPlace }) => {
     downstream.mockClear();
     const stateDir = sessionDirs.make();
     const env = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -131,11 +140,13 @@ it.each(
       },
     });
     let sendAttempts = 0;
+    const rejectionDescription =
+      rejectCode === 403 ? "Forbidden: bot was blocked by the user" : "Service Unavailable";
     fixture.handleRequest = (method, fields, response) => {
       if (method === "sendMessage" && ++sendAttempts === rejectSend) {
-        response.writeHead(503);
+        response.writeHead(rejectCode);
         response.end(
-          JSON.stringify({ ok: false, error_code: 503, description: "Service Unavailable" }),
+          JSON.stringify({ ok: false, error_code: rejectCode, description: rejectionDescription }),
         );
         return true;
       }
@@ -225,7 +236,7 @@ it.each(
       await monitor.waitForIdle();
       await monitor.waitForDeferredClaims();
       const queue = openTelegramIngressQueue({ stateDir });
-      if (rejectSend === 1) {
+      if (rejectSend === 1 && rejectCode === 503) {
         expect(downstream).not.toHaveBeenCalled();
         expect(await queue.listPending({ limit: "all" })).toMatchObject([
           { attempts: 1 },
@@ -237,23 +248,31 @@ it.each(
         await monitor.waitForIdle();
         await monitor.waitForDeferredClaims();
       }
-      if (rejectSend === 2 || empty) {
+      if (rejectSend === 2 || empty || (rejectSend === 1 && rejectCode === 403)) {
         expect(downstream).toHaveBeenCalledOnce();
         const acceptedIndex = fixture.requests.findIndex(({ method }) => method === "sendMessage");
         expect(await queue.listFailed?.({ limit: "all" })).toEqual([
           expect.objectContaining({
-            reason: empty ? "callback-message-rejected" : "callback-partial-delivery",
+            reason: empty
+              ? "callback-message-rejected"
+              : rejectSend === 1
+                ? "recipient-unreachable"
+                : "callback-partial-delivery",
             message: expect.stringContaining(
-              empty ? "has no visible text" : `confirmed message IDs: ${acceptedIndex + 1};`,
+              empty
+                ? "has no visible text"
+                : rejectSend === 1
+                  ? rejectionDescription
+                  : `confirmed message IDs: ${acceptedIndex + 1};`,
             ),
           }),
         ]);
         expect((await queue.listFailed?.({ limit: "all" }))?.[0]?.message).toContain(
-          empty ? "has no visible text" : "Service Unavailable",
+          empty ? "has no visible text" : rejectionDescription,
         );
         expect(await queue.listPending({ limit: "all" })).toEqual([]);
         expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(
-          empty ? 0 : 2,
+          empty ? 0 : rejectSend === 1 ? 1 : 2,
         );
         expect(fixture.requests.some(({ method }) => method === "deleteMessage")).toBe(false);
         if (empty) {
@@ -276,7 +295,7 @@ it.each(
         await monitor.waitForDeferredClaims();
         expect(downstream).toHaveBeenCalledTimes(2);
         expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(
-          empty ? 0 : 2,
+          empty ? 0 : rejectSend === 1 ? 1 : 2,
         );
         return;
       }
