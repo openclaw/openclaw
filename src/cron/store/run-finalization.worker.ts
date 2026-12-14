@@ -226,8 +226,6 @@ export function finalizeCronRunsInWorker(
                 if (!(completed.request?.preserveCadence && !job.enabled)) {
                   if (expiredSlot) {
                     delete job.state.runningScheduleChangeId;
-                  } else if (matchedSlot && completed.status === "error" && receipt) {
-                    job.state.runningScheduleChangeId ??= receipt.receiptId;
                   }
                   recomputeSingleJobForMaintenance(
                     state,
