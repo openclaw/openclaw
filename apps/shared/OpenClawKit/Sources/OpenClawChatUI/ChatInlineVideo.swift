@@ -139,7 +139,7 @@ struct ChatInlineVideo<Fallback: View>: View {
                             cornerRadius: ChatImageViewerThumbnail.cornerRadius, style: .continuous))
                     }
                     if !allowed {
-                        Text(String(localized: "Stop Talk mode or finish the voice note to play this attachment."))
+                        Text(String(localized: "Stop Talk mode, dictation or voice recording to play this attachment."))
                             .font(OpenClawChatTypography.caption)
                             .foregroundStyle(.secondary)
                     }
