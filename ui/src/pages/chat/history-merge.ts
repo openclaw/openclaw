@@ -563,17 +563,18 @@ export function publishChatSessionProjectionMessages(
 
 const userIdentities = new WeakMap<
   readonly unknown[],
-  { userIds: Set<string>; sendKeys: Set<string>; steerSendKeys: Set<string> }
+  { userIds: Set<string>; sends: Map<string, unknown> }
 >();
 
 export function selectChatInputDisplay(
   messages: readonly unknown[],
   queue: readonly ChatQueueItem[],
   inputs: ChatPendingInputsPage["items"],
+  replaceSending?: (message: unknown, input: ChatPendingInputsPage["items"][number]) => boolean,
 ) {
   let identities = userIdentities.get(messages);
   if (!identities) {
-    identities = { userIds: new Set(), sendKeys: new Set(), steerSendKeys: new Set() };
+    identities = { userIds: new Set(), sends: new Map() };
     for (const message of messages) {
       const identity = readSessionMessageIdentity(message);
       if (identity?.role === "user") {
@@ -581,29 +582,37 @@ export function selectChatInputDisplay(
           identities.userIds.add(identity.id);
         }
         if (identity.idempotencyKey) {
-          identities.sendKeys.add(identity.idempotencyKey);
-          if (awaitsSteerTranscript(message)) {
-            identities.steerSendKeys.add(identity.idempotencyKey);
-          }
+          identities.sends.set(identity.idempotencyKey, message);
         }
       }
     }
     userIdentities.set(messages, identities);
   }
-  const { userIds, sendKeys, steerSendKeys } = identities;
+  const { userIds, sends } = identities;
   const accepted = new Set(inputs.map((input) => input.runId));
-  const retainedSteer = (runId: string | undefined) =>
-    Boolean(runId && (steerSendKeys.has(runId) || steerSendKeys.has(`${runId}:user`)));
-  const unseenInputs = inputs.filter(
-    (input) => !userIds.has(input.id) && !retainedSteer(input.runId),
-  );
+  let remaining = messages.length;
+  const unseenInputs = inputs.filter((input) => {
+    if (userIds.has(input.id)) {
+      return false;
+    }
+    const local = input.runId && (sends.get(input.runId) ?? sends.get(`${input.runId}:user`));
+    if (!local || !awaitsSteerTranscript(local)) {
+      return true;
+    }
+    if (!replaceSending?.(local, input)) {
+      return false;
+    }
+    remaining--;
+    return true;
+  });
   return {
+    hasHistory: remaining > 0,
     queue: queue.filter(
       (item) =>
         !item.sendRunId ||
         (!accepted.has(item.sendRunId) &&
-          !sendKeys.has(item.sendRunId) &&
-          !sendKeys.has(`${item.sendRunId}:user`)),
+          !sends.has(item.sendRunId) &&
+          !sends.has(`${item.sendRunId}:user`)),
     ),
     pendingInputs: unseenInputs.filter(
       (input) =>

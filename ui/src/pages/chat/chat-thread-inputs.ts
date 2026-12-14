@@ -48,22 +48,14 @@ export function placeChatInputs(
   hideSearchMiss: (message: unknown, key: string) => void,
 ) {
   const orderedQueue = (props.queue ?? []).toSorted(compareChatQueueOrder);
-  const inputs = props.pendingInputs ?? [];
-  const displayed = inputs.length
-    ? history.filter((message) => {
-        if (readPendingSendStatus(message)?.state !== "sending") {
-          return true;
-        }
-        const id = readSessionMessageIdentity(message)?.sendId;
-        return !inputs.some(
-          (input) =>
-            input.runId &&
-            input.runId === id &&
-            (input.steerNow || pendingInputSetupStatus(input, props)),
-        );
-      })
-    : history;
-  const { queue, pendingInputs } = selectChatInputDisplay(displayed, orderedQueue, inputs);
+  const { queue, pendingInputs, hasHistory } = selectChatInputDisplay(
+    history,
+    orderedQueue,
+    props.pendingInputs ?? [],
+    (message, input) =>
+      readPendingSendStatus(message)?.state === "sending" &&
+      Boolean(input.steerNow || pendingInputSetupStatus(input, props)),
+  );
   const historicalKeys = new Set<string>();
   const pendingKeys = new Set<string>();
   const unstartedRunIds = new Set<string>();
@@ -92,7 +84,7 @@ export function placeChatInputs(
         runId: input.runId,
         targetRunId: input.steerNow ? (currentRunId ?? undefined) : undefined,
       });
-      if (currentRunId ? input.runId === currentRunId : displayed.length === 0 && !activeInputKey) {
+      if (currentRunId ? input.runId === currentRunId : !hasHistory && !activeInputKey) {
         activeInputKey = first.key;
       }
       continue;

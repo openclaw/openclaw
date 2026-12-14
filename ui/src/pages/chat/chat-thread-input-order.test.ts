@@ -708,5 +708,19 @@ describe("transcript input order", () => {
 
     expect(next).toBe(first);
     expect(messageReads).toBe(0);
+
+    const place = () =>
+      chatInputs.placeChatInputs(
+        [],
+        input.messages,
+        { pendingInputs: [accepted] },
+        { keys: [] },
+        null,
+        vi.fn(),
+      );
+    place();
+    messageReads = 0;
+    expect(place().pendingKeys.size).toBe(1);
+    expect(messageReads).toBe(0);
   });
 });
