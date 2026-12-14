@@ -225,7 +225,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
     if (!/^[0-9a-f]{40,64}$/iu.test(selected)) {
       return { metadataUnreadable: "the explicit symbolic Git target requires a fetch to verify" };
     }
-    revision = selected;
+    revision = `${selected}^{commit}`;
   } else {
     const branch = await readBranchName(runCommand, root, params.timeoutMs);
     const resolved = await resolveCurrentRemoteBranchRevision({
