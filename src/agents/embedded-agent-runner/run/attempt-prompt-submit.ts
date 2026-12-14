@@ -8,6 +8,7 @@ import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
+import { type ContextHandoffRecord, withContextHandoff } from "../../harness/context-handoff.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -92,6 +93,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
   appendContext?: string;
   contextTokenBudget: number;
   compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
+  /** The switch view this attempt opens its model's run with; its replies record it. */
+  contextHandoff?: ContextHandoffRecord;
   images: ImageContent[];
   modelPrompt: string;
   normalizeToolCallIds?: Parameters<typeof wrapStreamFnWithMessageTransform>[1];
@@ -235,6 +238,12 @@ export async function submitEmbeddedAttemptPrompt(input: {
             projectionRecorder?.markSentToProvider?.();
           }
           const stream = await baseStreamFn(model, context, options);
+          const handoff = foregroundRequest ? input.contextHandoff : undefined;
+          if (handoff) {
+            // Later turns of this model's run keep the view only when its replies record it.
+            const result = stream.result.bind(stream);
+            stream.result = async () => withContextHandoff(await result(), handoff);
+          }
           return stream;
         },
         { checkAfter: false },
