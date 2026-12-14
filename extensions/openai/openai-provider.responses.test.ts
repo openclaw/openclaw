@@ -194,17 +194,38 @@ describe("configured speed defaults", () => {
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
 
-  it("refuses a tier excluded by the selected model before sending a Responses request", async () => {
+  it.each([
+    { tiers: ["default", "priority"], requested: "ultrafast", expected: "priority" },
+    { tiers: ["default"], requested: "ultrafast", expected: "default" },
+    { tiers: ["default"], requested: true, expected: "default" },
+    { tiers: ["default", "priority"], requested: true, expected: "priority" },
+    { tiers: ["default", "ultrafast"], requested: true, expected: "default" },
+    { tiers: ["default", "ultrafast"], requested: "ultrafast", expected: "ultrafast" },
+  ])(
+    "sends $expected for a saved $requested speed on $tiers",
+    async ({ tiers, requested, expected }) => {
+      const selected = { ...model, compat: { supportedServiceTiers: tiers } };
+      const send = wrapOpenAIResponsesStream({
+        provider: "openai",
+        modelId: selected.id,
+        model: selected,
+        streamFn: streamSimple,
+        nativeWebSearchAllowedByToolPolicy: false,
+        extraParams: { fastMode: () => requested },
+      });
+      const before = params.length;
+      await (await send(selected, { messages: [] }, { apiKey: "synthetic-test-key" })).result();
+      expect(params.slice(before)).toMatchObject([{ service_tier: expected }]);
+    },
+  );
+
+  it("refuses an explicit service tier excluded by the selected model", async () => {
     const astra = {
       ...model,
       id: "fast-only-model",
       compat: { supportedServiceTiers: ["default", "priority"] },
     };
-    for (const extraParams of [
-      { fastMode: () => "ultrafast" },
-      { serviceTier: "ultrafast" },
-      { service_tier: "ultrafast" },
-    ]) {
+    for (const extraParams of [{ serviceTier: "ultrafast" }, { service_tier: "ultrafast" }]) {
       const stream = wrapOpenAIResponsesStream({
         provider: "openai",
         modelId: astra.id,
@@ -223,7 +244,11 @@ describe("configured speed defaults", () => {
   it.each([
     ["gpt-daybreak-blue-latest", ["default"], { serviceTier: "priority" }],
     ["gpt-daybreak-red-latest", ["default", "priority", "ultrafast"], { serviceTier: "priority" }],
-    ["gpt-daybreak-blue-latest", ["default", "priority", "ultrafast"], { fastMode: "ultrafast" }],
+    [
+      "gpt-daybreak-blue-latest",
+      ["default", "priority", "ultrafast"],
+      { serviceTier: "ultrafast" },
+    ],
   ] as const)(
     "rejects a paid speed outside either the alias or the account ceiling on %s",
     async (id, tiers, extraParams) => {
