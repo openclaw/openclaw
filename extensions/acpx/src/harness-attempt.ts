@@ -890,9 +890,12 @@ export async function runAcpHarnessAttempt(params: {
     const excludeCurrent = (message: AgentMessage) =>
       !admission?.idempotencyKey ||
       Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey;
-    // A switch or fallback into this agent seeds a bounded view, sized as the text it sends.
+    // A switch or fallback into a fresh session of this agent seeds a bounded view, sized as the
+    // text it sends. A resumed session keeps its own context and the missed-history budget.
     const switched =
-      handoffRoute || (input.contextEngine && input.contextEngine.info.id !== "legacy")
+      lastRequestId ||
+      handoffRoute ||
+      (input.contextEngine && input.contextEngine.info.id !== "legacy")
         ? undefined
         : selectNativeSwitchHistory({
             messages: buildReplayMessages(entries, previousIndex, admission?.entryId).filter(

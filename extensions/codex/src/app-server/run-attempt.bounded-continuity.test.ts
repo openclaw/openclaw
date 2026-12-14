@@ -143,7 +143,7 @@ describe("Codex bounded assistant continuity", () => {
   });
 
   it("keeps pending measurements and represents repeated silent output once on a fresh thread", async () => {
-    const { params, manager } = await createHistory();
+    const { params, manager } = await createHistory("openai");
     const common = "routine output line\n".repeat(12).trimEnd();
     manager.appendMessage(
       userMessage("Collect A, B and C silently. Report them together later.", 0),
@@ -229,7 +229,7 @@ describe("Codex bounded assistant continuity", () => {
   });
 
   it("retains an assistant-only bounded suffix on a rotated native thread", async () => {
-    const { params, manager } = await createHistory();
+    const { params, manager } = await createHistory("openai");
     manager.appendMessage(
       userMessage("Explain the synthetic migration plan." + "x".repeat(16 * 1024 * 1024), 1),
     );
