@@ -17,6 +17,7 @@ import { useWorkspaceFilesystemBlock } from "../../../test/helpers/workspace-fil
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { getTrackedWorkerPoolSnapshot } from "../../infra/worker-cpu.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { nodeFilePath } from "../../test-utils/node-file-path.js";
 import {
@@ -182,12 +183,15 @@ describe("syncWorkspaceSkills", () => {
   describe("independent destinations", () => {
     const block = useWorkspaceFilesystemBlock("lstat");
 
-    it("finishes another copy while a revoked destination is blocked", async ({ signal }) => {
+    it.for([
+      { cpus: 2, slots: 1 },
+      { cpus: 4, slots: 2 },
+    ])("isolates revoked copies on $cpus CPUs", async ({ cpus, slots }, { signal }) => {
       const { source, target } = await setupSkills(["alpha"]);
       const other = await newDir("other");
       await fs.mkdir(skillPath(target));
       await skillsRefresh.closeSkillsWatchers();
-      const parallelism = vi.spyOn(os, "availableParallelism").mockReturnValue(4);
+      const parallelism = vi.spyOn(os, "availableParallelism").mockReturnValue(cpus);
       syncBuiltinESMExports();
       const entered = block.arm(skillPath(target), 1);
       const refusal = new Error("first destination revoked");
@@ -204,8 +208,14 @@ describe("syncWorkspaceSkills", () => {
         await withinTest(awaitGateBeforeSettlement(entered, first, "Skipped target lstat"), signal);
         revoked = true;
         second = sync(source, other);
+        if (slots === 1) {
+          block.release();
+        }
         await withinTest(second, signal);
         expect(await readText(skillPath(other, "alpha", "SKILL.md"))).toContain("alpha skill");
+        expect(getTrackedWorkerPoolSnapshot().workerCensus).toContainEqual(
+          expect.objectContaining({ workerClass: "file-reader", cap: slots, count: slots }),
+        );
       } finally {
         block.release();
         await Promise.allSettled([first, second]);
