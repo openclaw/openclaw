@@ -1,5 +1,10 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import {
+  readRunFailureNotice,
+  type RunFailureNotice,
+} from "../../../../src/shared/run-failure-notice.js";
+import type { GatewayHelloOk } from "../../api/gateway.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import {
@@ -9,9 +14,25 @@ import {
 } from "../../lib/chat/outbox-store.ts";
 import { canPresentGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
-import type { ChatProps } from "./chat-view-frame.ts";
+import type { ModelProviderSettingsAction } from "../model-providers/settings-action.ts";
 import { readCapabilityDependentInlineTitle } from "./components/chat-failure-text.ts";
-import { chatFailureRunId } from "./run-lifecycle.ts";
+import { chatFailureRunId, type ChatRunError } from "./run-lifecycle.ts";
+
+type FailureRetirementInput = {
+  historyState?: ChatComposerScope & { hello: GatewayHelloOk | null };
+  sessionKey: string;
+  messages: readonly unknown[];
+  runError?: ChatRunError | null;
+  selectedSession: GatewaySessionRow | undefined;
+  connected: boolean;
+  runActive?: boolean;
+  onChooseRunFailureModel?: (runId: string) => void;
+  runFailureModelsAction?: (
+    runId: string,
+    provider: string,
+  ) => ModelProviderSettingsAction | undefined;
+  providerFailureContinue?: (notice: RunFailureNotice) => (() => void) | undefined;
+};
 
 type FailureEvidence = { decision: Map<string, boolean>; pending: readonly string[] };
 const paneEvidence = new WeakMap<object, Map<string, FailureEvidence>>();
@@ -22,7 +43,10 @@ export function readInlineFailuresBeforeSend(host: ChatComposerScope, sessionKey
     ?.get(chatOutboxDeliveryKey(host, resolveUiConversationIdentity(host, sessionKey)))?.pending;
 }
 
-export function projectChatFailureRetirements(props: ChatProps, queue: readonly ChatQueueItem[]) {
+export function projectChatFailureRetirements(
+  props: FailureRetirementInput,
+  queue: readonly ChatQueueItem[],
+) {
   const state = props.historyState;
   const scope = state && resolveUiConversationIdentity(state, props.sessionKey);
   const stored = state && scope ? readRetiredOutboxFailureRuns(state, scope) : [];
