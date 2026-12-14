@@ -392,6 +392,9 @@ it("previews a local SHA downgrade against the serving release on an untracked b
   await git(fixture.root, "add", "package.json");
   await git(fixture.root, ...gitIdentity, "commit", "-qm", "older release");
   const sha = await git(fixture.root, "rev-parse", "HEAD");
+  const manifest = path.join(fixture.root, "package.json");
+  fs.writeFileSync(manifest, JSON.stringify({ name: "openclaw", version: "2026.11.1" }));
+  await git(fixture.root, ...gitIdentity, "commit", "-qam", "newer checkout");
   vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
   vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
