@@ -91,7 +91,7 @@ export async function resolveMemoryImportFile(
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
   excerpt?: string,
-) {
+): Promise<{ path: string; sha256?: string; wholeLine?: boolean } | undefined> {
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
   if (tool.sandbox) {
     const result = await tool.sandbox.run({
@@ -106,8 +106,12 @@ case "$1" in memory/*) [ ! -L memory ] || exit 1 ;; esac
 sha256sum < "$1"
 [ "$2" = hash ] || LC_ALL=C awk '
   FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
-  { window = tail $0 "\\n"; if (index(window, quote)) { found = 1; exit }
-    tail = substr(window, length(window) - length(quote) + 2) }
+  { window = tail $0 "\\n"
+    if (index(window, quote)) {
+      if (index((FNR == 1 ? "\\n" : "") window, "\\n" quote "\\n")) print "line"
+      found = 1; exit
+    }
+    tail = substr(window, length(window) - length(quote)) }
   END { exit !found }' - "$1"`,
         "memory-import",
         file.path,
@@ -124,7 +128,12 @@ sha256sum < "$1"
         `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
       );
     }
-    return { path: file.path, sha256: result.stdout.trim().split(/\s+/, 1)[0] };
+    const [sha256] = result.stdout.trim().split(/\s+/, 1);
+    return {
+      path: file.path,
+      sha256,
+      ...(excerpt !== undefined && { wholeLine: result.stdout.trimEnd().endsWith("\nline") }),
+    };
   }
   if (!workspace || tool.sandboxed) {
     return file;
@@ -153,12 +162,28 @@ sha256sum < "$1"
   const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
   let tail: Buffer = Buffer.alloc(0);
   let matched = !needle;
+  let wholeLine = false;
+  let endedAtChunk = false;
   for await (const bytes of createReadStream(absolutePath, { fd: opened.fd, signal })) {
     hash.update(bytes);
+    if (endedAtChunk) {
+      wholeLine = bytes[0] === 10 || bytes[0] === 13;
+      endedAtChunk = false;
+    }
     if (needle && !matched) {
       const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
-      matched = window.includes(needle);
-      tail = window.subarray(Math.max(0, window.length - needle.length + 1));
+      const start = window.indexOf(needle);
+      if (start < 0) {
+        tail = window.subarray(-needle.length);
+        continue;
+      }
+      matched = true;
+      const end = start + needle.length;
+      if (start === 0 ? !tail.length : window[start - 1] === 10) {
+        endedAtChunk = end === window.length && needle.at(-1) !== 10;
+        wholeLine =
+          end === window.length || needle.at(-1) === 10 || window[end] === 10 || window[end] === 13;
+      }
     }
   }
   if (!matched) {
@@ -166,7 +191,11 @@ sha256sum < "$1"
       `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
     );
   }
-  return { path: file.path, sha256: hash.digest("hex") };
+  return {
+    path: file.path,
+    sha256: hash.digest("hex"),
+    ...(excerpt !== undefined && { wholeLine }),
+  };
 }
 
 export async function verifyMemoryImportSource(
@@ -205,5 +234,5 @@ export async function verifyMemoryImportSource(
   if (file.sha256 !== undefined && file.sha256 !== hash) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
-  return true;
+  return found.wholeLine === true;
 }

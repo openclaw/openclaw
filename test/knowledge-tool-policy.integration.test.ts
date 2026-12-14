@@ -272,6 +272,11 @@ it.each([
   { text: "The committee meets at 1200.", kind: "event", occurred_at: "1200" },
   { text: "Clock in 1200 UTC.", kind: "event", occurred_at: "1200" },
   {
+    text: "Submit the report next Friday and attach the invoice that was due on 2026-12-16.",
+    kind: "commitment",
+    due_at: "2026-12-16",
+  },
+  {
     text: "Submit the report by 2026-12-15 or by 2026-12-16.",
     kind: "commitment",
     due_at: "2026-12-16",
@@ -310,6 +315,20 @@ it.each([
   expect(saved.record.metadata.due_at).toBeUndefined();
   expect(saved.record.metadata.expires_at).toBeUndefined();
   expect(saved.evidence[0]).toMatchObject({ verified: true, excerpt: text });
+});
+
+it("keeps a date unresolved when the excerpt cuts off a warning", async () => {
+  const excerpt = "the pass expires on 2025-01-01T00:00:00Z.";
+  const { f, file } = await openImport("Do not assume " + excerpt);
+  const result = {
+    excerpt,
+    items: [{ kind: "fact", text: excerpt, expires_at: "2025-01-01T00:00:00Z" }],
+  };
+  expect(await f.tool(progress, { operation: "save", file, result })).toMatchObject({
+    saved: 1,
+    unresolvedDate: true,
+  });
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(1);
 });
 
 it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is retried", async () => {

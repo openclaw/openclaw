@@ -100,7 +100,11 @@ function statedDates(text: string, kind: RememberItem["kind"]) {
     const role = closesValidity ? "expires_at" : (dateRole(prefix, suffix, kind) ?? "occurred_at");
     afterValidityStart =
       role === "valid_from" && validSourceDate(raw) ? match.index + raw.length : undefined;
-    if (role === "due_at" && /[;\n]|\b(?:and|but|while|then|whereas)\b/iu.test(suffix)) {
+    if (
+      role === "due_at" &&
+      (/[;\n]|\b(?:and|but|while|then|whereas)\b/iu.test(suffix) ||
+        /[;\n]|\b(?:that|which|whose|who|while|then|whereas)\b/iu.test(prefix))
+    ) {
       continue;
     }
     let value = raw;
