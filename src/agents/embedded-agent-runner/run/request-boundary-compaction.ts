@@ -4,6 +4,7 @@ import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-ch
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
@@ -258,7 +259,8 @@ export function createRequestBoundaryCompaction(params: {
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
       idle?: PromptCacheIdleCompaction,
-    ): Promise<void> => {
+    ): Promise<Error | undefined> => {
+      let compactionError: Error | undefined;
       if (params.hookContext) {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
         await runCompactionHooks({
@@ -276,13 +278,17 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
+        onError: (error) => {
+          compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
+        },
         ...(idle ? { precomputed: idle } : {}),
       });
       assertActive();
       if (!compacted) {
-        return;
+        return compactionError;
       }
       await finishCompaction(compacted, idle);
+      return undefined;
     };
     const manager = params.session.sessionManager;
     const idle = idleKey
@@ -439,8 +445,11 @@ export function createRequestBoundaryCompaction(params: {
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
-    const continueWithoutCompaction = () => {
+    const continueWithoutCompaction = (compactionError?: Error) => {
       if (overWindow) {
+        if (compactionError !== undefined) {
+          throw compactionError;
+        }
         throw new Error(`Auto-compaction failed. ${CONTEXT_OVERFLOW_ERROR_MESSAGE}`);
       }
       return undefined;
@@ -454,7 +463,7 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    await compact(
+    const compactionError = await compact(
       overWindow || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
@@ -498,6 +507,6 @@ export function createRequestBoundaryCompaction(params: {
     );
     failed = true;
     log.warn("Request-boundary compaction committed nothing; continuing without it");
-    return continueWithoutCompaction();
+    return continueWithoutCompaction(compactionError);
   };
 }

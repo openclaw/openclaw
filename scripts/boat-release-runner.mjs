@@ -118,6 +118,7 @@ function runnerReceipt(text) {
 }
 
 if (command === "provision") {
+  const smallNightly = role === "nightly" && env.BOAT_NIGHTLY_SMALL === "true";
   if (!env.BOAT_API_KEY || !env.BOAT_ORG) {
     throw new Error("Set BOAT_API_KEY and BOAT_ORG before provisioning.");
   }
@@ -144,9 +145,9 @@ if (command === "provision") {
       "--slug",
       label,
       "--class",
-      "standard",
+      smallNightly ? "small" : "standard",
       "--type",
-      "default",
+      smallNightly ? "small" : "default",
       "--arch",
       "amd64",
       "--target",
