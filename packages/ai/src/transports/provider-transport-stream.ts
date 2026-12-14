@@ -87,6 +87,8 @@ function createSupportedTransportStreamFn(
   return TRANSPORT_STREAM_FACTORIES.get(model.api)?.create(model, ctx);
 }
 
+export { isPromptCachePrewarmRefusal } from "./anthropic-prewarm.js";
+
 export function resolvePromptCachePrewarmRefusal(
   model: Pick<Model, "api" | "baseUrl" | "id" | "provider" | "compat" | "reasoning">,
   requestParams?: Record<string, unknown>,

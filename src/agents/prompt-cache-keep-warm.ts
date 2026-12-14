@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { resolvePromptCachePrewarmRefusal } from "@openclaw/ai/transports";
+import {
+  isPromptCachePrewarmRefusal,
+  resolvePromptCachePrewarmRefusal,
+} from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
@@ -76,6 +79,7 @@ import {
 import {
   clearPromptCacheKeepWarmState,
   MAX_WARM_TTL_MS,
+  MIN_WARM_TTL_MS,
   nextPromptCacheKeepWarmDueAtMs as nextDueAtMs,
   promptCacheKeepWarmCandidateKey as candidateKey,
   promptCacheKeepWarmState as state,
@@ -132,6 +136,7 @@ const NOTED_SKIPS = new Set([
   "model unavailable",
   "near context limit",
   "no known warmable lifetime",
+  "prewarm unsupported on this route",
   "prewarm unsupported on the ultrafast tier",
   "not interactive",
 ]);
@@ -360,7 +365,7 @@ async function readPlan(
     retention,
     promptCacheTtl: extraParams?.promptCacheTtl,
   });
-  if (ttlMs === undefined || ttlMs > MAX_WARM_TTL_MS) {
+  if (ttlMs === undefined || ttlMs < MIN_WARM_TTL_MS || ttlMs > MAX_WARM_TTL_MS) {
     return "no known warmable lifetime";
   }
   const anchorAt = reply.timestamp;
@@ -1119,6 +1124,15 @@ async function processCandidate(
     outcome = await ping();
   }
   if (!outcome.ok) {
+    // Refused before sending (the request's own thinking or output settings): no provider was
+    // contacted, so other sessions on the provider keep their prewarms.
+    if (isPromptCachePrewarmRefusal(outcome.error)) {
+      log.info("Prompt cache keep-warm skipped", {
+        sessionKeyHash: redactIdentifier(candidate.sessionKey),
+        reason: "prewarm unsupported on this route",
+      });
+      return undefined;
+    }
     if (!outcome.cancelled) {
       state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
       log.warn(

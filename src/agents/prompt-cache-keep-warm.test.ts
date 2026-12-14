@@ -1164,6 +1164,54 @@ describe("keep-warm eligibility", () => {
     });
   });
 
+  // A prewarm refused before sending contacted no provider, so it pauses nobody else.
+  it.each([
+    [
+      "refused before sending",
+      "Anthropic cache prewarm is not available with budget thinking.",
+      false,
+    ],
+    ["failed at the provider", "429 rate limited", true],
+  ])("backs off the provider for a ping %s: %s", async (_label, message, backsOff) => {
+    await withSessionState("keep-warm-refusal", async ({ scope, state: fixtureState }) => {
+      const recovered = promptCacheKeepWarmState.recovered;
+      promptCacheKeepWarmState.recovered = true;
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.providerBackoffUntil.clear();
+      const replyTs = 1_700_000_000_000;
+      try {
+        await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: "agent:main:dashboard:refused",
+          sessionId: "refused-sid",
+          promptTokens: 100_000,
+          replyTimestamp: replyTs,
+        });
+        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+        });
+        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+        vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
+        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+          workspaceDir: fixtureState.workspaceDir,
+        });
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (_params, settle) =>
+          settle({ ok: false, error: new Error(message), cancelled: false }),
+        );
+
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(backsOff);
+      } finally {
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        promptCacheKeepWarmState.recovered = recovered;
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
   const anthropic = {
     api: "anthropic-messages" as const,
     provider: "anthropic",
@@ -1195,6 +1243,8 @@ describe("keep-warm eligibility", () => {
       undefined,
     ],
     ["a provider-declared lifetime", completions, undefined, 0, 5],
+    // The first wake after a settled turn comes too late to warm a shorter cache.
+    ["a provider-declared lifetime under five minutes", completions, undefined, 0, 2],
   ])(
     "decides the prewarm on %s",
     async (label, modelOverride, params, earlierCacheWrite5m, declaredMinutes) => {

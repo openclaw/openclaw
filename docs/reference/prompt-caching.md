@@ -334,7 +334,7 @@ written to the transcript. Each prewarm records its usage as an internal
 
 A session gets prewarms only when all of these hold:
 
-- The route has a known cache lifetime of at most one hour, from the first of:
+- The route has a known cache lifetime from 5 minutes to one hour, from the first of:
   - OpenAI Responses: the documented 30-minute lifetime on the native API
     (GPT-5.6 and later).
   - The cache-write tier the session's own responses reported (5 minutes or 1
@@ -366,7 +366,8 @@ A session gets prewarms only when all of these hold:
   output cap, and a changed budget invalidates the cached conversation, so a
   capped prewarm would rewrite the history it meant to read. On Chat
   Completions routes (such as OpenRouter) any reasoning setting counts; the
-  prewarm is refused before it is sent. With `cacheRetention: "none"` the request carries no
+  prewarm is refused before it is sent, logged as a skip, and other sessions on
+  the provider keep their prewarms. With `cacheRetention: "none"` the request carries no
   cache markers, so it gets none even when earlier replies wrote a cache.
 - The session runs on the embedded OpenClaw runtime (non-embedded harnesses
   such as Codex or Agents API get none).

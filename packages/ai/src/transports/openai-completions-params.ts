@@ -41,6 +41,7 @@ import {
 import { withPreparedToolSchemaNormalization } from "../providers/tool-schema-normalization-cache.js";
 import { normalizeToolSchema } from "../providers/tool-schema-normalization.js";
 import { shortHash } from "../utils/hash.js";
+import { anthropicPrewarmRefusal } from "./anthropic-prewarm.js";
 import { resolveMaxTokensParam } from "./model-max-tokens-params.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import {
@@ -230,7 +231,7 @@ export function assertCompletionsPrewarmable(
     effortOn(payload.reasoning_effort) ||
     thinking?.type === "enabled"
   ) {
-    throw new Error("Anthropic cache prewarm is not available with budget thinking.");
+    throw anthropicPrewarmRefusal("budget thinking");
   }
 }
 
