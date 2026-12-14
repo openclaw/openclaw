@@ -11,12 +11,14 @@ struct ChatActionsMenu: View {
         case pin
         case rename
         case moveToGroup
+        case hiddenPullRequests
         case contextUsage
         case archive
     }
 
     /// The menu's sections, in order. A chat the server doesn't have yet (a new chat before its first message)
-    /// has nothing to pin, rename, move or archive.
+    /// has nothing to pin, rename, move or archive. Rename and context usage live on the chat's info page when it
+    /// has one.
     nonisolated static func sections(
         isMainChat: Bool,
         isSaved: Bool,
@@ -27,7 +29,7 @@ struct ChatActionsMenu: View {
     {
         let sections: [[Item]] = [
             (isMainChat ? [] : [.newChat]) + (isSaved && canShare ? [.share] : []),
-            isSaved ? [.pin] + (isMainChat || !hasInfoPage ? [.rename] : []) + [.moveToGroup] : [],
+            isSaved ? [.pin] + (isMainChat || !hasInfoPage ? [.rename] : []) + [.moveToGroup, .hiddenPullRequests] : [],
             !hasInfoPage && hasContextUsage ? [.contextUsage] : [],
             isSaved && canArchive ? [.archive] : [],
         ]
@@ -73,7 +75,6 @@ struct ChatActionsMenu: View {
 
     var body: some View {
         Menu {
-            if let viewModel { ChatPRRestoreMenu(viewModel: viewModel) }
             ForEach(Array(self.sections.enumerated()), id: \.offset) { _, section in
                 Section {
                     ForEach(section, id: \.self) { item in
@@ -149,6 +150,8 @@ struct ChatActionsMenu: View {
             .disabled(self.isDisabled)
         case .moveToGroup:
             self.groupMenu.disabled(self.isDisabled)
+        case .hiddenPullRequests:
+            if let viewModel { ChatPRRestoreMenu(viewModel: viewModel) }
         case .contextUsage:
             if let viewModel, let usage = viewModel.contextUsage {
                 Menu {
@@ -187,17 +190,17 @@ struct ChatActionsMenu: View {
                 self.draftText = ""
                 self.editor = .newGroup
             } label: {
-                Label("New group…", systemImage: "folder.badge.plus")
+                Label("New Group…", systemImage: "folder.badge.plus")
             }
             if current != nil {
                 Button {
                     self.patch(category: .some(nil))
                 } label: {
-                    Label("Remove from group", systemImage: "folder.badge.minus")
+                    Label("Remove from Group", systemImage: "folder.badge.minus")
                 }
             }
         } label: {
-            Label("Move to group", systemImage: "folder")
+            Label("Move to Group", systemImage: "folder")
         }
     }
 
@@ -247,7 +250,7 @@ struct ChatActionsMenu: View {
     }
 
     private var editorTitle: String {
-        self.editor == .newGroup ? String(localized: "New group") : String(localized: "Rename chat")
+        self.editor == .newGroup ? String(localized: "New Group") : String(localized: "Rename chat")
     }
 
     private var editorPlaceholder: String {

@@ -3,7 +3,7 @@ import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindAgentToolListingScope } from "../agent-tool-metadata.js";
+import { bindAgentToolListingScope, bindAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { canonicalizeSessionEntry } from "../sessions/session-manager-persistence-entry.js";
@@ -24,6 +24,7 @@ import {
   persistSessionSystemPrompt,
   retainEmbeddedSessionPromptState,
   readSessionSentTools,
+  readSessionToolReservations,
   retireSessionSystemPrompt,
 } from "./session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "./session-prompt-update.js";
@@ -597,14 +598,14 @@ describe("session tool surface", () => {
     entries: SessionEntry[] = [],
     route = routeKey,
     toolPolicy = "policy-a",
-  ) =>
-    prepareSessionToolSurface({
-      state: fixture.state,
-      routeKey: route,
-      toolPolicy,
-      entries,
+  ) => {
+    const input = { state: fixture.state, routeKey: route, toolPolicy, entries };
+    return prepareSessionToolSurface({
+      ...input,
       tools,
+      legacyRefusalAliases: readSessionToolReservations(input, tools),
     });
+  };
   const definitions = (tools: AnyAgentTool[]) =>
     tools
       .map(({ name, description, parameters }) => ({ name, description, parameters }))
@@ -659,7 +660,7 @@ describe("session tool surface", () => {
           state: fixture.state,
           routeKey,
           toolPolicy: "policy-a",
-          getEntries: () => entries,
+          entries,
           tools: [current],
           refresh,
         });
@@ -715,7 +716,7 @@ describe("session tool surface", () => {
       expect(definitions(changed)).toEqual(definitions([bob]));
       expect(changed[0]!.execute).toBe(bob.execute);
       expect(fixture.state.pendingToolSurface).not.toBe(previous);
-      expect(previous.tools).toEqual(definitions([alice]));
+      expect(previous.tools).toEqual([{ ...definitions([alice])[0], mcpIdentity: null }]);
       expect(fixture.prepare("Base.", entries).restart).toBe(false);
       await persist(entries);
       fixture.reload();
@@ -791,6 +792,48 @@ describe("session tool surface", () => {
       data: { tools: pinned, renderedPrefix: "Base.\n## Skills\nRefreshed." },
     });
   });
+
+  it.each([
+    ["policy-a", "policy-a", "gateway"],
+    ["policy-a", "policy-b", "gateway"],
+    ["policy-b", "policy-b", "gateway"],
+    ["policy-b", "policy-b", "calendar_sync"],
+    ["policy-a", "policy-a", "calendar_with_node"],
+    ["policy-b", "policy-b", "calendar_with_node"],
+  ])(
+    "recovers an ordinary tool after an upgrade from %s to %s (%s)",
+    async (offlinePolicy, policy, name) => {
+      const entries: SessionEntry[] = [];
+      const legacy = tool(name, "Legacy description");
+      checkpointWriter(entries)("openclaw.system-prompt", {
+        prefix: "Base.",
+        routeKey,
+        historyId: null,
+        toolPolicy: "policy-a",
+        tools: definitions([legacy]),
+      });
+      expect(readSessionSentTools(entries)?.[0]?.description).toBe(legacy.description);
+      const history = JSON.stringify(entries);
+      const node = tool(name);
+      bindAgentToolNodeInvocation(node, { nodeId: "paired", command: "calendar.sync" });
+      const inventory = name === "calendar_with_node" ? [node] : [];
+      const offline = surface(inventory, entries, routeKey, offlinePolicy);
+      if (offlinePolicy === "policy-a" || inventory.length) {
+        const absent = offline.find((t) => t.name === name)!;
+        expect((await absent.execute("absent", {})).details).toMatchObject({ gated: true });
+      } else {
+        expect(offline).toEqual([]);
+      }
+      expect(JSON.stringify(entries)).toBe(history);
+      await persist(entries);
+      fixture.reload();
+      const live = tool(name);
+      const [restored] = surface([live], entries, routeKey, policy);
+      expect(restored!.execute).toBe(live.execute);
+      expect(restored!.description).toBe(live.description);
+      expect(JSON.stringify((await restored!.execute("upgraded", {})).content)).toContain("ran");
+    },
+  );
 
   it("keeps every pinned definition on a turn that builds fewer tools and refuses the missing ones", async () => {
     const entries: SessionEntry[] = [];
@@ -868,10 +911,18 @@ describe("session tool surface", () => {
     info.mockRestore();
   });
 
-  it("starts a pin when neither the session state nor the checkpoint has one", async () => {
+  it.each(["missing", "legacy"])("starts a pin for a %s listing", async (kind) => {
     const entries: SessionEntry[] = [];
     await persist(entries);
     expect(entries[0]).not.toHaveProperty("data.tools");
+    if (kind === "legacy") {
+      checkpointWriter(entries)("openclaw.system-prompt", {
+        routeKey,
+        historyId: null,
+        toolPolicy: "policy-a",
+        tools: definitions([tool("read")]),
+      });
+    }
     fixture.reload();
     expect(names(surface([tool("read"), tool("message")], entries))).toEqual(["message", "read"]);
     await persist(entries);

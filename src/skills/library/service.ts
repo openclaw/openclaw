@@ -21,9 +21,9 @@ import {
   decodeSkillLibraryFile,
   prepareSkillLibraryBundle,
   readSkillLibraryManifestTree,
-  skillLibraryRevisionDir,
   stageSkillLibraryBundle,
 } from "./bundle.js";
+import { skillLibraryRevisionDir } from "./paths.js";
 import { captureSkillLibraryAccess } from "./store-access.js";
 import { assertSkillLibraryRevision, type SkillLibraryAuthority } from "./store.js";
 export { skillLibraryReceipt } from "./receipt.js";
