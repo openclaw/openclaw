@@ -91,6 +91,7 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
               ? { currentVersion: VERSION, latestVersion: version, channel: tag }
               : null;
           lifecycle.packageRefreshRevision++;
+          lifecycle.manualPackageChannel = channel;
           if (!lifecycle.campaign?.getState()) {
             const { target: _target, ...schedule } = getGatewayUpdateSchedule(getConfig(), channel);
             setUpdateScheduleCache({

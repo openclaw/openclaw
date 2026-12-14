@@ -35,7 +35,8 @@ vi.mock("../../version.js", () => ({ VERSION: "2026.9.7" }));
 const history = vi.hoisted(() => vi.fn(async () => ({ activeRun: undefined, lastRun: undefined })));
 const install = vi.hoisted(() => vi.fn());
 const registry = vi.hoisted(() => vi.fn());
-vi.mock("../../infra/update-check-package-target.js", () => ({
+vi.mock("../../infra/update-check-package-target.js", async (original) => ({
+  ...(await original<typeof import("../../infra/update-check-package-target.js")>()),
   fetchNpmPackageTargetStatus: registry,
 }));
 const resolveManager = vi.hoisted(() => vi.fn());
