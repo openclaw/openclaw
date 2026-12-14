@@ -461,6 +461,9 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   terminalAtMs = Date.now();
                 },
                 onReply: reply.deliver,
+                ...(activeWorkerTurn
+                  ? { bindToolAuthorityRoute: activeWorkerTurn.bindToolAuthorityRoute }
+                  : {}),
                 placement,
                 placements: options.placements,
                 workspace,

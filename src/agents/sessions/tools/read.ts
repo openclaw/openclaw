@@ -43,7 +43,7 @@ import {
 import { assertFileToolNotAborted } from "./file-tool-abort.js";
 import { normalizePositiveLimit } from "./limits.js";
 import {
-  getReadPathVariants,
+  selectReadPath,
   getReadQueuePaths,
   resolveLocalPathToCwd,
   resolveToCwd,
@@ -332,48 +332,29 @@ async function resolveReadToolPathFromAbsolute(
   access = ops.access,
   suggestPaths = ops === defaultReadOperations,
 ): Promise<{ absolutePath: string; note?: string }> {
-  try {
-    await access(absolutePath, signal);
+  const selected = await selectReadPath(absolutePath, access, signal);
+  if (selected.kind === "exact") {
     return { absolutePath };
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
-      throw error;
-    }
-
-    const matches: string[] = [];
-    for (const candidate of getReadPathVariants(absolutePath)) {
-      try {
-        await access(candidate, signal);
-        matches.push(candidate);
-      } catch (candidateError) {
-        if (!hasErrnoCode(candidateError, "ENOENT") && !hasErrnoCode(candidateError, "ENOTDIR")) {
-          throw candidateError;
-        }
-      }
-    }
-
-    if (matches.length > 1) {
-      throw new Error(
-        `Read path is ambiguous: ${basename(absolutePath)} matches ${matches.map((match) => basename(match)).join(", ")}.`,
-        { cause: error },
-      );
-    }
-    const match = matches[0];
-    if (match !== undefined) {
-      return {
-        absolutePath: match,
-        note: `[Resolved filename: ${basename(absolutePath)} -> ${basename(match)}.]`,
-      };
-    }
-
-    const suggestion = suggestPaths ? await suggestLocalReadPaths(absolutePath) : "";
-    throw Object.assign(
-      new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: error }),
-      {
-        code: "ENOENT",
-      },
+  }
+  if (selected.kind === "ambiguous") {
+    throw new Error(
+      `Read path is ambiguous: ${basename(absolutePath)} matches ${selected.matches.map((match) => basename(match)).join(", ")}.`,
+      { cause: selected.error },
     );
   }
+  if (selected.kind === "variant") {
+    return {
+      absolutePath: selected.absolutePath,
+      note: `[Resolved filename: ${basename(absolutePath)} -> ${basename(selected.absolutePath)}.]`,
+    };
+  }
+  const suggestion = suggestPaths ? await suggestLocalReadPaths(absolutePath) : "";
+  throw Object.assign(
+    new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: selected.error }),
+    {
+      code: "ENOENT",
+    },
+  );
 }
 
 function formatCompactReadCall(

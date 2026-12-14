@@ -578,7 +578,7 @@ export function tryResolveConfiguredAgentWorkspaceDir(
   return configured ? stripNullBytes(resolveUserPath(configured, env)) : undefined;
 }
 
-type AgentDirResolutionEnv = { env?: NodeJS.ProcessEnv; homedir?: () => string };
+type AgentDirResolutionEnv = { env?: NodeJS.ProcessEnv; homedir?: () => string; stateDir?: string };
 
 export function resolveEffectiveAgentDir(
   cfg: OpenClawConfig,
@@ -590,7 +590,7 @@ export function resolveEffectiveAgentDir(
   const env = deps?.env ?? process.env;
   return configured
     ? resolveUserPath(configured, env, deps?.homedir)
-    : path.join(resolveStateDir(env, deps?.homedir), "agents", id, "agent");
+    : path.join(deps?.stateDir ?? resolveStateDir(env, deps?.homedir), "agents", id, "agent");
 }
 
 export function resolveAgentDir(

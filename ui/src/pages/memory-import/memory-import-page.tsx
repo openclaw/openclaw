@@ -21,6 +21,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { createCollectionReaderHistory } from "./collection-reader-history.ts";
 import { memoryImportDestination } from "./destination.ts";
 import type { MemoryImportClient, MemoryImportState } from "./memory-import-state.ts";
 import type {
@@ -106,6 +107,9 @@ export function MemoryImportPage() {
   const agents = projectAgents(context.agents);
   const selection = projectAgentSelection(context.agentSelection);
   const destination = memoryImportDestination(context);
+  const collectionReaders = createCollectionReaderHistory(
+    () => gatewayPresentationScope(context.gateway).key,
+  );
   let presentationScopeKey = gatewayPresentationScope(context.gateway).key;
   const state: MemoryImportState = {
     replaceExisting: false,
@@ -719,6 +723,7 @@ export function MemoryImportPage() {
           readPlan={planRead}
           readPreview={previewRead}
           readScope={presentationScope()}
+          collectionReaders={collectionReaders}
           loading={loading() || agents.read().agentsLoading}
           error={
             (currentAgentId() ? null : agents.read().agentsError) ?? (plan() ? planFailure() : null)
