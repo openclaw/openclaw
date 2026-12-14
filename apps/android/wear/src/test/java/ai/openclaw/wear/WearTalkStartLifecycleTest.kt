@@ -8,6 +8,8 @@ import android.content.Intent
 import android.media.AudioRecord
 import android.os.Looper
 import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CoroutineScope
@@ -260,8 +262,100 @@ class WearTalkStartLifecycleTest {
       assertFalse(client.isCapturing.value)
     }
 
+  @Test
+  fun blockingTheLiveChannelWhileHiddenEndsTalk() =
+    assertLosingTheNotificationEndsHiddenTalk { service ->
+      app.sendBroadcast(Intent(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED).setPackage(app.packageName))
+      idle()
+      assertFalse("an unrelated block change keeps the service", shadowOf(service.get()).isStoppedBySelf)
+      notifications.getNotificationChannel(WearTalkForegroundService.CHANNEL_ID).importance = NotificationManager.IMPORTANCE_NONE
+      app.sendBroadcast(Intent(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED).setPackage(app.packageName))
+      idle()
+    }
+
+  @Test
+  fun blockingAppNotificationsWhileHiddenEndsTalk() =
+    assertLosingTheNotificationEndsHiddenTalk {
+      shadowOf(notifications).setNotificationsEnabled(false)
+      app.sendBroadcast(Intent(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED).setPackage(app.packageName))
+      idle()
+    }
+
+  @Test
+  fun dismissingTheNotificationWhileHiddenEndsTalk() =
+    assertLosingTheNotificationEndsHiddenTalk { service ->
+      val dismissed = shadowOf(service.get()).lastForegroundNotification.deleteIntent
+      assertNotNull("the system reports a dismissed notification", dismissed)
+      assertTrue(shadowOf(dismissed).isService)
+      service.get().onStartCommand(shadowOf(dismissed).savedIntent, 0, 2)
+      idle()
+    }
+
+  @Test
+  fun leavingWithABlockedNotificationEndsTalkBeforeTheSystemReportsIt() =
+    withLiveTalk(backgroundTalk = true) { controller, _, client, fixture ->
+      deliverMicrophoneServiceStart()
+      shadowOf(notifications).setNotificationsEnabled(false)
+      controller.pause()
+      controller.stop()
+      idle()
+      assertFalse(client.isCapturing.value)
+      assertEquals(1, fixture.input.closes.get())
+    }
+
+  @Test
+  fun displayMayTimeOutOnlyWhileBackgroundLiveHoldsTheCall() =
+    withLiveTalk(backgroundTalk = true) { controller, _, client, _ ->
+      assertTrue("the display stays on until the service holds the microphone", holdsDisplay(controller))
+      val service = deliverMicrophoneServiceStart()
+      assertFalse("a call that survives the stop lets the display time out", holdsDisplay(controller))
+      shadowOf(notifications).setNotificationsEnabled(false)
+      app.sendBroadcast(Intent(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED).setPackage(app.packageName))
+      idle()
+      service.destroy()
+      idle()
+      assertTrue("a visible call is unaffected", client.isCapturing.value)
+      assertTrue("the wake hold returns once the call would end on stop", holdsDisplay(controller))
+    }
+
+  @Test
+  fun settingOffKeepsTheDisplayOnDuringLive() =
+    withLiveTalk(backgroundTalk = false) { controller, vm, _, _ ->
+      assertTrue(holdsDisplay(controller))
+      vm.stopRealtimeTalk()
+      idle()
+      assertFalse(holdsDisplay(controller))
+    }
+
+  private fun assertLosingTheNotificationEndsHiddenTalk(lose: (ServiceController<WearTalkForegroundService>) -> Unit) =
+    withLiveTalk(backgroundTalk = true) { controller, vm, client, fixture ->
+      val service = deliverMicrophoneServiceStart()
+      controller.pause()
+      controller.stop()
+      idle()
+      assertTrue(client.isCapturing.value)
+      lose(service)
+      assertTrue("no microphone service without its notification", shadowOf(service.get()).isStoppedBySelf)
+      service.destroy()
+      idle()
+      assertFalse(client.isCapturing.value)
+      assertFalse(vm.state.value.realtimeTalk.active)
+      assertEquals(1, fixture.input.closes.get())
+      assertTrue("the phone attempt is stopped too", fixture.rpcEntered.isCompleted)
+    }
+
+  private fun holdsDisplay(controller: ActivityController<MainActivity>): Boolean {
+    fun View.holds(): Boolean = keepScreenOn || (this is ViewGroup && (0 until childCount).any { getChildAt(it).holds() })
+    return controller
+      .get()
+      .window.decorView
+      .holds()
+  }
+
   private val app: WearApplication
     get() = RuntimeEnvironment.getApplication() as WearApplication
+  private val notifications: NotificationManager
+    get() = app.getSystemService(NotificationManager::class.java)
   private val serviceName = WearTalkForegroundService::class.java.name
 
   private fun deliverMicrophoneServiceStart(): ServiceController<WearTalkForegroundService> {
@@ -278,9 +372,16 @@ class WearTalkStartLifecycleTest {
     backgroundTalk: Boolean,
     notificationsEnabled: Boolean = true,
     test: (ActivityController<MainActivity>, WearViewModel, WearRealtimeTalkClient, WearTalkTestFixture) -> Unit,
-  ) = withActivity { controller, vm ->
+  ) {
     WearSettingsStore(app).writeBackgroundTalk(backgroundTalk)
-    shadowOf(app.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(notificationsEnabled)
+    withLiveTalk(notificationsEnabled, test)
+  }
+
+  private fun withLiveTalk(
+    notificationsEnabled: Boolean,
+    test: (ActivityController<MainActivity>, WearViewModel, WearRealtimeTalkClient, WearTalkTestFixture) -> Unit,
+  ) = withActivity { controller, vm ->
+    shadowOf(notifications).setNotificationsEnabled(notificationsEnabled)
     val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
     val fixture =
       WearTalkTestFixture(controller.get(), client) { id ->

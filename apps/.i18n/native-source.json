@@ -3980,6 +3980,7 @@
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.6fbf6311578ca7b1","source":"Microphone permission required"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.72f7a30e41879e03","source":"Model"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.e238a849f3745e16","source":"More phases not shown"},
+    {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.1b727393b9287dfd","source":"Needs notifications"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.6ee644e07a5cdf12","source":"New"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.cdce24622e369d03","source":"New message"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.7653538ae5e521a9","source":"Next part"},

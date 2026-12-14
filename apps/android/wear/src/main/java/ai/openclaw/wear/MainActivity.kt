@@ -215,6 +215,8 @@ internal fun OpenClawWearApp(
   var themeMode by remember { mutableStateOf(initialSettings.themeMode) }
   var autoSpeak by remember { mutableStateOf(initialSettings.autoSpeak) }
   var backgroundTalk by remember { mutableStateOf(initialSettings.backgroundTalk) }
+  val backgroundTalkReady by viewModel.backgroundTalkReady.collectAsState()
+  var backgroundTalkBlocked by remember { mutableStateOf(!viewModel.backgroundTalkNotificationVisible()) }
 
   fun hasNotificationPermission(): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -325,6 +327,7 @@ internal fun OpenClawWearApp(
   val notificationPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       notificationsGranted = granted
+      backgroundTalkBlocked = !viewModel.backgroundTalkNotificationVisible()
     }
 
   DisposableEffect(lifecycleOwner, view.context) {
@@ -341,6 +344,7 @@ internal fun OpenClawWearApp(
             microphoneSettingsRequired = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == false
           }
           notificationsGranted = hasNotificationPermission()
+          backgroundTalkBlocked = !viewModel.backgroundTalkNotificationVisible()
         }
         if (event == Lifecycle.Event.ON_PAUSE) {
           viewModel.cancelPendingRealtimeTalkStart()
@@ -354,10 +358,11 @@ internal fun OpenClawWearApp(
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  // Screen-off stops the activity, and ON_STOP suspends Talk; hold the screen while the mic is live.
+  // Screen-off stops the activity, and ON_STOP suspends Talk; hold the screen while the mic is live unless Background Live keeps the call.
   val realtimeLive = state.realtimeTalk.active || state.realtimeCapturing
-  DisposableEffect(view, realtimeLive) {
-    view.keepScreenOn = realtimeLive
+  val holdDisplay = realtimeLive && !retainBackgroundTalk(backgroundTalk, realtimeLive, backgroundTalkReady)
+  DisposableEffect(view, holdDisplay) {
+    view.keepScreenOn = holdDisplay
     onDispose { view.keepScreenOn = false }
   }
 
@@ -499,6 +504,7 @@ internal fun OpenClawWearApp(
         themeMode = themeMode,
         autoSpeak = autoSpeak,
         backgroundTalk = backgroundTalk,
+        backgroundTalkBlocked = backgroundTalkBlocked,
         notificationsGranted = notificationsGranted,
         initialPage = initialPage,
         navigationRequest = navigationRequest,

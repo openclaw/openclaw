@@ -152,6 +152,7 @@ internal fun OpenClawWearScreens(
   onSendDraft: () -> Unit = {},
   voiceSwipeHintEnabled: Boolean = true,
   backgroundTalk: Boolean = false,
+  backgroundTalkBlocked: Boolean = false,
   onBackgroundTalkChange: (Boolean) -> Unit = {},
   speechFailed: Boolean = false,
   realtimeStopping: Boolean = false,
@@ -391,6 +392,7 @@ internal fun OpenClawWearScreens(
               themeMode = themeMode,
               autoSpeak = autoSpeak,
               backgroundTalk = backgroundTalk,
+              backgroundTalkBlocked = backgroundTalkBlocked,
               notificationsGranted = notificationsGranted,
               actionBusy = actionBusy,
               onThemeModeChange = onThemeModeChange,
@@ -1173,6 +1175,7 @@ private fun ControlsPage(
   themeMode: WearThemeMode,
   autoSpeak: Boolean,
   backgroundTalk: Boolean,
+  backgroundTalkBlocked: Boolean,
   notificationsGranted: Boolean,
   actionBusy: Boolean,
   onThemeModeChange: (WearThemeMode) -> Unit,
@@ -1244,11 +1247,27 @@ private fun ControlsPage(
     item {
       SelectionButton(
         title = stringResource(R.string.background_live),
-        detail = stringResource(if (backgroundTalk) R.string.on else R.string.off),
-        selected = backgroundTalk,
+        detail =
+          stringResource(
+            when {
+              !backgroundTalk -> R.string.off
+              backgroundTalkBlocked -> R.string.background_live_needs_notifications
+              else -> R.string.on
+            },
+          ),
+        selected = backgroundTalk && !backgroundTalkBlocked,
         enabled = !actionBusy,
         onClick = { onBackgroundTalkChange(!backgroundTalk) },
       )
+    }
+    if (backgroundTalk && backgroundTalkBlocked && notificationsGranted) {
+      item {
+        SecondaryButton(
+          label = stringResource(R.string.open_notification_settings),
+          enabled = !actionBusy,
+          onClick = onOpenNotificationSettings,
+        )
+      }
     }
     item {
       PhoneBoundaryPanel()

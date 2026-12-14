@@ -5,10 +5,17 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal fun retainBackgroundTalk(
   enabled: Boolean,
@@ -19,8 +26,8 @@ internal fun retainBackgroundTalk(
 internal class WearBackgroundTalk(
   private val app: WearApplication,
 ) {
-  var microphoneServiceReady = false
-    private set
+  private val mutableMicrophoneServiceReady = MutableStateFlow(false)
+  val microphoneServiceReady: StateFlow<Boolean> = mutableMicrophoneServiceReady.asStateFlow()
   private var serviceWanted = false
   private var endTalk: (() -> Unit)? = null
 
@@ -50,12 +57,20 @@ internal class WearBackgroundTalk(
     app.stopService(Intent(app, WearTalkForegroundService::class.java))
   }
 
+  fun notificationVisible(): Boolean {
+    val manager = app.getSystemService(NotificationManager::class.java)
+    return manager.areNotificationsEnabled() &&
+      manager.getNotificationChannel(WearTalkForegroundService.CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+  }
+
+  fun canRetainTalk(): Boolean = microphoneServiceReady.value && notificationVisible()
+
   fun microphoneServiceStarted() {
-    microphoneServiceReady = true
+    mutableMicrophoneServiceReady.value = true
   }
 
   fun microphoneServiceStopped() {
-    microphoneServiceReady = false
+    mutableMicrophoneServiceReady.value = false
     if (!serviceWanted) return
     serviceWanted = false
     if (!app.isActivityVisible()) endTalk?.invoke()
@@ -72,6 +87,15 @@ class WearTalkForegroundService : Service() {
   private val backgroundTalk: WearBackgroundTalk
     get() = (application as WearApplication).backgroundTalk
   private var foreground = false
+  private val notificationBlockReceiver =
+    object : BroadcastReceiver() {
+      override fun onReceive(
+        context: Context,
+        intent: Intent,
+      ) {
+        if (!backgroundTalk.notificationVisible()) stopSelf()
+      }
+    }
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -83,6 +107,8 @@ class WearTalkForegroundService : Service() {
     if (intent?.action == ACTION_END_TALK) {
       val ended = backgroundTalk.endTalkRequested()
       if (!ended || !foreground) stopSelf()
+    } else if (intent?.action == ACTION_NOTIFICATION_DISMISSED) {
+      stopSelf()
     } else if (!foreground && !enterForeground()) {
       stopSelf()
     }
@@ -90,6 +116,7 @@ class WearTalkForegroundService : Service() {
   }
 
   override fun onDestroy() {
+    if (foreground) unregisterReceiver(notificationBlockReceiver)
     backgroundTalk.microphoneServiceStopped()
     super.onDestroy()
   }
@@ -101,11 +128,19 @@ class WearTalkForegroundService : Service() {
         NotificationChannel(CHANNEL_ID, getString(R.string.background_live), NotificationManager.IMPORTANCE_LOW),
       )
     }
-    val visible = manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL_ID).importance != NotificationManager.IMPORTANCE_NONE
-    if (!visible) return false
+    if (!backgroundTalk.notificationVisible()) return false
     return try {
       startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
       foreground = true
+      ContextCompat.registerReceiver(
+        this,
+        notificationBlockReceiver,
+        IntentFilter().apply {
+          addAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED)
+          addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+        },
+        ContextCompat.RECEIVER_NOT_EXPORTED,
+      )
       backgroundTalk.microphoneServiceStarted()
       true
     } catch (_: SecurityException) {
@@ -139,6 +174,13 @@ class WearTalkForegroundService : Service() {
           Intent(this, WearTalkForegroundService::class.java).setAction(ACTION_END_TALK),
           PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         ),
+      ).setDeleteIntent(
+        PendingIntent.getService(
+          this,
+          NOTIFICATION_ID,
+          Intent(this, WearTalkForegroundService::class.java).setAction(ACTION_NOTIFICATION_DISMISSED),
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        ),
       ).setCategory(NotificationCompat.CATEGORY_SERVICE)
       .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
       .setOngoing(true)
@@ -148,6 +190,7 @@ class WearTalkForegroundService : Service() {
 
   internal companion object {
     const val ACTION_END_TALK = "ai.openclaw.wear.action.END_TALK"
+    const val ACTION_NOTIFICATION_DISMISSED = "ai.openclaw.wear.action.NOTIFICATION_DISMISSED"
     const val ACTION_OPEN_TALK = "ai.openclaw.wear.action.OPEN_TALK"
     const val CHANNEL_ID = "openclaw_wear_live"
     const val NOTIFICATION_ID = 7302

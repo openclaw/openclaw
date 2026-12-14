@@ -616,9 +616,21 @@ If an earlier network request is still stopping, the app waits for it before sta
   - Both flavors: `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` for foreground checks.
   - Third-party flavor only: `ACCESS_BACKGROUND_LOCATION` plus `FOREGROUND_SERVICE_LOCATION` for user-enabled `Always` checks.
 - Foreground service notification (Android 13+): `POST_NOTIFICATIONS`
+- Wear OS Background Live (opt-in): `FOREGROUND_SERVICE_MICROPHONE` for the watch's microphone foreground service and `POST_NOTIFICATIONS` for its ongoing notification. The service runs only while that notification is visible.
 - Camera:
   - `CAMERA` for `camera.snap` and `camera.clip`
   - `RECORD_AUDIO` for `camera.clip` when `includeAudio=true`
+
+## Google Play Foreground Service Declaration
+
+For apps that target Android 14 or newer, Google Play asks for a [foreground service declaration](https://support.google.com/googleplay/android-developer/answer/13392821) (Play Console, **App content**) for every service type in a published bundle: a description of the feature, the user impact when the task is deferred or interrupted, and a video of the user starting it.
+
+The phone and Wear bundles share one application ID and one Play listing:
+
+- Phone, Play flavor: `connectedDevice` and `microphone` (`NodeForegroundService`; Talk Mode and Voice Wake hold the microphone type).
+- Wear: `microphone` (`WearTalkForegroundService`), used only by the opt-in **Background Live** control to keep a Live call the user started on the watch running after the display turns off.
+
+Before a Wear bundle with that service reaches a Play track, the release owner confirms that the listing's `microphone` declaration covers the watch use.
 
 ## Google Play Restricted Permissions
 

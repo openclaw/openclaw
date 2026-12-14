@@ -705,10 +705,15 @@ internal class WearViewModel(
       retainBackgroundTalk(
         enabled = settings.read().backgroundTalk,
         talkRunning = realtimeTalkRunning(),
-        microphoneServiceReady = app.backgroundTalk.microphoneServiceReady,
+        microphoneServiceReady = app.backgroundTalk.canRetainTalk(),
       )
     if (!retain) endRealtimeTalk()
   }
+
+  val backgroundTalkReady: StateFlow<Boolean>
+    get() = app.backgroundTalk.microphoneServiceReady
+
+  fun backgroundTalkNotificationVisible(): Boolean = app.backgroundTalk.notificationVisible()
 
   fun backgroundTalkChanged(enabled: Boolean) {
     if (!enabled) {
