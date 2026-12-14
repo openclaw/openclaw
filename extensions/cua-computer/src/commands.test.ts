@@ -282,6 +282,16 @@ describe("cua-computer provider", () => {
     });
   });
 
+  it("never moves the desktop pointer using window-relative coordinates", async () => {
+    const { native, computer } = await windowExecution("win32");
+    const target = await observedWindowTarget(computer);
+    const frame = await computer.capture();
+    await expect(
+      computer.send("mouse_move", { ...windowPoint, ...target, ...frameTarget(frame) }),
+    ).rejects.toThrow("COMPUTER_UNSUPPORTED_ACTION");
+    expect(native.moveCursor).not.toHaveBeenCalled();
+  });
+
   it("rejects forged window, observation, and element refs before native resolution", async () => {
     const { session, callTool } = windowDriver();
     const computer = await execution(session);

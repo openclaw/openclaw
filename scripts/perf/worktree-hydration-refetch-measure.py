@@ -72,7 +72,6 @@ if args.prepare:
         assert process.wait() == 0
         command(seed, "fetch", "--filter=blob:none", "--no-auto-maintenance", "origin",
                 f"{name}:refs/heads/{name}")
-        # Construction owns the absent set; avoid a costly setup-only missing-object census.
         tree = command(origin, "ls-tree", "-r", "--format=%(objectname) %(path)", name)
         missing = []
         for line in tree.splitlines():

@@ -1,4 +1,3 @@
-// Run with Node --expose-gc --import ./scripts/tsx.mjs; synthetic live registry owners only.
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -36,7 +35,6 @@ const callbacks = parseStrictIntegerOption({
 });
 const text = "output sparse log 🦞 \ud800 completed\n";
 const churn = "x".repeat(Buffer.poolSize / 2 - 8);
-// Native pool backing can include extra bytes beyond the configured pool size.
 const slabBytes = Buffer.from("marker").buffer.byteLength;
 const sessions = Array.from({ length: sessionCount }, (_, index) => {
   const session = createProcessSession({
@@ -78,7 +76,6 @@ await collect();
 const before = process.memoryUsage();
 for (let index = 0; index < callbacks; index++) {
   for (const session of sessions) {
-    // Sparse callbacks arrive between unrelated process-wide allocations.
     for (let churnIndex = 0; churnIndex < 3; churnIndex++) {
       Buffer.from(churn);
     }

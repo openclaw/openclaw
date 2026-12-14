@@ -78,8 +78,6 @@ export async function withIMessageReceiptGuidReader<T>(
     closed = true;
     try {
       await store?.close();
-    } catch {
-      // Receipt recovery remains best effort after a successful native send.
-    }
+    } catch {}
   }
 }

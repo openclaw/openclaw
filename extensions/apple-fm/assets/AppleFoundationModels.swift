@@ -37,7 +37,6 @@ private struct HostTool: Tool {
 
     func call(arguments: GeneratedContent) async throws -> String {
         await self.calls.record(name: self.name, arguments: arguments)
-        // OpenClaw owns execution and approval. Stop the native loop before any tool executes.
         throw ToolBoundary()
     }
 }
@@ -174,7 +173,6 @@ private func dynamicSchema(_ schema: [String: Any], name: String) throws -> Dyna
         guard minimum >= 0, maximum.map({ $0 >= minimum }) ?? true else {
             throw BridgeError("Invalid string length bounds: \(name)")
         }
-        // AFM has no length guides and rejects regex guides. Host validation retains these constraints.
         return .init(type: String.self)
     default: throw BridgeError("Unsupported schema type \(type) in \(name)")
     }
@@ -251,7 +249,6 @@ private func replay(
         }
     }
     guard pending.isEmpty else { throw BridgeError("Tool calls are missing results") }
-    // An empty prompt resumes after tool output without adding synthetic user instructions.
     return (Transcript(entries: entries), prompt)
 }
 
@@ -308,7 +305,6 @@ private func run(_ request: [String: Any], model: SystemLanguageModel) async thr
             let arguments = try JSONSerialization.jsonObject(with: Data(call.arguments.utf8))
             return try ["id": call.id, "name": call.name, "arguments": object(arguments, "generated arguments")]
         }
-        // A throwing tool rolls back native transcript additions, so count the emitted calls directly.
         let emittedCalls = try captured.map { call in
             try Transcript.ToolCall(
                 id: call.id,

@@ -104,16 +104,10 @@ function resolveHintForPath(
   const segments = path.map(String);
   let wildcardHints = wildcardHintCache.get(hints);
   if (!wildcardHints) {
-    wildcardHints = new Map();
-    for (const [hintKey, hint] of Object.entries(hints)) {
-      if (!hintKey.includes("*")) {
-        continue;
-      }
-      const parts = hintKey.split(".");
-      const bucket = wildcardHints.get(parts.length) ?? [];
-      bucket.push([parts, hint]);
-      wildcardHints.set(parts.length, bucket);
-    }
+    const entries: Array<[string[], ConfigUiHint]> = Object.entries(hints)
+      .filter(([hintKey]) => hintKey.includes("*"))
+      .map(([hintKey, hint]) => [hintKey.split("."), hint]);
+    wildcardHints = Map.groupBy(entries, ([parts]) => parts.length);
     wildcardHintCache.set(hints, wildcardHints);
   }
   for (const [hintSegments, hint] of wildcardHints.get(segments.length) ?? []) {
@@ -128,7 +122,6 @@ export function hintForPath(path: Array<string | number>, hints: ConfigUiHints) 
   return resolveHintForPath(path, hints)?.hint;
 }
 
-/** The schema marks some array rows as list[].field rather than list.*.field. */
 function arrayHintKey(path: ReadonlyArray<string | number>): string {
   return path.reduce<string>(
     (key, segment) =>
@@ -137,7 +130,6 @@ function arrayHintKey(path: ReadonlyArray<string | number>): string {
   );
 }
 
-/** The schema's own marking decides; the nearest explicit hint on the path wins. */
 export function isSecretConfigField(
   path: ReadonlyArray<string | number>,
   hints: ConfigUiHints,
@@ -184,7 +176,6 @@ export function serializeConfigForm(form: Record<string, unknown>): string {
 
 export const REDACTED_SENTINEL = "__OPENCLAW_REDACTED__";
 
-/** True when a form subtree still carries server-redacted secret placeholders. */
 export function containsRedactedSentinel(value: unknown): boolean {
   const children = Array.isArray(value) ? value : isRecord(value) ? Object.values(value) : [];
   return value === REDACTED_SENTINEL || children.some(containsRedactedSentinel);
@@ -210,7 +201,6 @@ function pruneEmptyConfigValue(value: unknown, originalValue: unknown): unknown 
   );
 }
 
-/** Prune newly empty objects without removing authored empties or array positions. */
 export function pruneEmptyConfigForm(
   form: Record<string, unknown>,
   original: Record<string, unknown> | null | undefined,
@@ -290,7 +280,6 @@ function patchPathValue(
   if (last && remove) {
     delete next[segment];
   } else {
-    // Own keys are data: never invoke the inherited __proto__ setter.
     Object.defineProperty(next, segment, {
       value: child.value,
       enumerable: true,
@@ -328,10 +317,6 @@ export function removePathValue(
   patchPathValue(obj, path, 0, undefined, "remove");
 }
 
-/**
- * The named fields of a setting whose string form is shorthand for its `primary` field, such as a
- * model and its fallbacks. Those fields describe the setting better than a raw JSON box can.
- */
 export function objectFormOfUnion(schema: JsonSchema): JsonSchema | undefined {
   const branches = (schema.anyOf ?? schema.oneOf ?? []).filter(
     (branch) => schemaType(branch) !== "null",

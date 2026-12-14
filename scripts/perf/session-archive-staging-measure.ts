@@ -1,17 +1,3 @@
-/**
- * Archive materialization owner benchmark; existing offline synthetic state only.
- * node --import ./scripts/tsx.mjs scripts/perf/session-archive-staging-measure.ts
- *   --state-dir .local/team-state --iterations 2000 --output .local/base.json
- *   [--owner-dir /absolute/source-overlay]
- * Overlay src/config/sessions/session-accessor.sqlite-archive.worker.ts with the
- * pinned baseline bytes; omit --owner-dir for candidate. Both use the same loader.
- * Alternate baseline/candidate launches against the same undeleted session 800.
- * This invokes the worker owner in this process, excluding worker startup/IPC,
- * deletion, and durable archive publication. It does not measure Gateway latency.
- * CPU/allocation/GC describe this isolate; zstd/native allocation is not included.
- * fsync timing is real, with no injected delay. Natural GC is observed, not forced.
- * Preparation and byte-for-byte source/archive verification are outside timing.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";

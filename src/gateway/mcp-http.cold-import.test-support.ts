@@ -47,7 +47,6 @@ export async function assertColdImportContextCleared(): Promise<void> {
       },
     ],
   }));
-  // A local CLI turn evaluates the listener module for the first time.
   const mcp = await turnLocal.run("first-turn", () =>
     runWithSessionTranscriptReadFence(receipt, () => import("./mcp-http.js")),
   );

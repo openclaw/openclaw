@@ -451,13 +451,13 @@ describe("gateway auth", () => {
         delete req.headers["tailscale-user-login"];
       },
       whois: lookupTailscaleIdentity,
-      expectedReason: "token_missing",
+      expectedReason: "tailscale_identity_invalid",
     },
     {
       name: "mismatched identity",
       mutate: () => {},
       whois: async () => ({ login: "mallory", name: "Mallory" }),
-      expectedReason: "token_missing",
+      expectedReason: "tailscale_identity_invalid",
     },
     {
       name: "non-loopback source",
@@ -620,6 +620,44 @@ describe("trusted-proxy auth", () => {
     });
   }
 
+  it.each([
+    {
+      name: "matches a mixed-case email allowlist entry",
+      allowedUser: "Nick@Example.com",
+      user: "nick@example.com",
+      allowed: true,
+    },
+    {
+      name: "matches a mixed-case email header without rewriting it",
+      allowedUser: "nick@example.com",
+      user: "Nick@Example.com",
+      allowed: true,
+    },
+    {
+      name: "matches a non-email identity exactly",
+      allowedUser: "Nick",
+      user: "Nick",
+      allowed: true,
+    },
+    {
+      name: "rejects a non-email identity with different case",
+      allowedUser: "Nick",
+      user: "nick",
+      allowed: false,
+    },
+  ])("$name", async ({ allowedUser, user, allowed }) => {
+    await expect(
+      authorizeTrustedProxy({
+        auth: { ...auth, trustedProxy: { ...trustedProxy, allowUsers: [allowedUser] } },
+        headers: { ...identityHeaders, "x-forwarded-user": user },
+      }),
+    ).resolves.toEqual(
+      allowed
+        ? { ok: true, method: "trusted-proxy", user }
+        : { ok: false, reason: "trusted_proxy_user_not_allowed" },
+    );
+  });
+
   it("rejects trusted-proxy headers from the host non-loopback interface address", async () => {
     mockLocalInterfaces("10.0.0.1");
     await expect(authorizeTrustedProxy()).resolves.toEqual({
@@ -676,8 +714,6 @@ describe("trusted-proxy auth", () => {
       const signed = `${encode({ alg: "RS256", kid, typ: "JWT" })}.${encode(claims)}`;
       return `${signed}.${sign("RSA-SHA256", Buffer.from(signed), key).toString("base64url")}`;
     };
-    // Shape of a live https://<team>.cloudflareaccess.com/cdn-cgi/access/certs answer
-    // (recorded 2026-11-16) with a test key, since Access's private keys sign real ones.
     const certs = {
       keys: [{ kid, alg: "RS256", use: "sig", ...teamKey.publicKey.export({ format: "jwk" }) }],
     };
@@ -734,7 +770,6 @@ describe("trusted-proxy auth", () => {
         method: "trusted-proxy",
         user: "nick@example.com",
       });
-      // Access sends no email header for a service token; the node then uses its own credentials.
       const serviceToken = jwt({
         iss: issuer,
         aud: [audience],
@@ -948,7 +983,6 @@ it.each(["ready", "mode", "roles", "user-header", "jwt-header"] as const)(
   },
 );
 
-// Tunnel admission is explicit peer authority, not ambient Tailscale identity.
 it.each([undefined, "https://linked-claw.example.test"])(
   "admits tunnel Control UI reads with origin %s while ambient Tailscale is enabled",
   async (origin) => {

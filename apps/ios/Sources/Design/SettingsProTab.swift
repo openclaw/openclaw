@@ -37,6 +37,8 @@ struct SettingsProTab: View {
     @State var isRefreshingGateway = false
     @State var connectingGateway: GatewayConnectionAttempt?
     @State var gatewayRegistry = GatewaySettingsStore.GatewayRegistry.empty
+    @State var renamingGateway: GatewaySettingsStore.GatewayRegistryEntry?
+    @State var gatewayNameDraft = ""
     @State var pendingForgetGateway: GatewaySettingsStore.GatewayRegistryEntry?
     @State var gatewayAuthFields = GatewayConnectionController.ManualAuthOverride.Fields()
     @State var manualGatewayPortText = ""
@@ -47,19 +49,18 @@ struct SettingsProTab: View {
     @State var manualConnectGeneration: UInt64 = 0
     @State var stagedGatewaySetupLink: GatewayConnectDeepLink?
     @State var scannerResultHandoff = QRScannerResultHandoff()
-    @State var scannerScanID: UInt64 = 0
+    @State var scannerScanID: UInt64?
     @State var pendingTargetSuppression = GatewayPendingTargetSuppression()
-    @State var showQRScanner = false
-    @State var pairUsingCode = false
-    @State var scannerError: String?
+    @State var showGatewayPairing = false
     @State var showResetOnboardingAlert = false
     @State var suppressCredentialPersist = false
     @State var watchDirectSetupStatusText: String?
     @State var isSendingWatchDirectSetup = false
+    @State var systemReview: NodeAppModel.ExecApprovalPrompt?
     @State var notificationStatus: SettingsNotificationStatus = .checking
     @State var diagnosticsLastRunText: String?
     @State var diagnosticsIssueCount: Int?
-    let directRoute: SettingsRoute?
+    let directRoute: SettingsRoute
     let registersNavigationDestinations: Bool
     let acceptsGatewaySetupRequests: Bool
     let headerSidebarAction: OpenClawSidebarHeaderAction?
@@ -69,7 +70,7 @@ struct SettingsProTab: View {
     let onGatewaySetupRequestHandled: ((Int) -> Void)?
 
     init(
-        directRoute: SettingsRoute? = nil,
+        directRoute: SettingsRoute,
         registersNavigationDestinations: Bool = true,
         acceptsGatewaySetupRequests: Bool = false,
         headerSidebarAction: OpenClawSidebarHeaderAction? = nil,
@@ -88,6 +89,11 @@ struct SettingsProTab: View {
         self.onGatewaySetupRequestHandled = onGatewaySetupRequestHandled
     }
 
+    /// The fallback root also owns the Gateway destinations in its navigation stack.
+    var usesGatewaySettingsState: Bool {
+        self.directRoute == nil || self.directRoute == .gateway || self.directRoute == .gatewayDetails
+    }
+
     var body: some View {
         self.settingsModalPresentation(
             self.settingsLifecycle(
@@ -95,44 +101,20 @@ struct SettingsProTab: View {
     }
 
     @ViewBuilder private var settingsContent: some View {
+        let detail = self.destination(for: self.directRoute)
         if self.registersNavigationDestinations {
-            self.settingsRootContent
-                .navigationDestination(for: SettingsRoute.self) { route in
-                    self.destination(for: route)
-                }
-        } else {
-            self.settingsRootContent
-        }
-    }
-
-    @ViewBuilder
-    private var settingsRootContent: some View {
-        if let directRoute {
-            self.destination(for: directRoute)
-        } else {
-            self.settingsNavigationContent
-        }
-    }
-
-    private var settingsNavigationContent: some View {
-        List {
-            self.offlineDeviceSection
-            self.gatewayDestination
-        }
-        .accessibilityIdentifier("SettingsHub.Fallback")
-        .font(OpenClawType.body)
-        .navigationTitle("Settings")
-        .toolbar {
-            if let headerSidebarAction {
-                OpenClawSidebarToolbarItem(
-                    action: headerSidebarAction,
-                    placement: .topBarLeading)
+            detail.navigationDestination(for: SettingsRoute.self) { route in
+                self.destination(for: route)
             }
+        } else {
+            detail
         }
     }
 
     private func settingsLifecycle(_ content: some View) -> some View {
-        content
+        let registryChanges = NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
+            .receive(on: DispatchQueue.main)
+        return content
             .onDisappear {
                 self.invalidateGatewaySetupAttempt()
             }
@@ -155,8 +137,9 @@ struct SettingsProTab: View {
                     self.refreshNotificationSettings()
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
-                .receive(on: DispatchQueue.main)) { _ in self.refreshGatewayRegistry() }
+            .onReceive(registryChanges) { _ in
+                if self.usesGatewaySettingsState { self.refreshGatewayRegistry() }
+            }
             .onChange(of: self.appModel.isLocalGatewayFixtureEnabled) { _, _ in
                 // Leaving a fixture must reload the saved registry and credentials before they are editable.
                 self.syncSettingsState()
@@ -177,10 +160,32 @@ struct SettingsProTab: View {
             }
     }
 
-    private func gatewayPairingSheet(scanID: UInt64) -> some View {
+    private func gatewayPairingSheet(scanID: UInt64?) -> some View {
         NavigationStack {
             Group {
-                if self.pairUsingCode {
+                if let scanID {
+                    QRScannerView(
+                        onResult: { self.queueScannedResult($0, scanID: scanID) },
+                        onError: { _ in
+                            guard self.scannerResultHandoff.isActive(scanID: scanID) else { return }
+                            self.showPairingCode()
+                        },
+                        onDismiss: {
+                            guard self.scannerResultHandoff.isActive(scanID: scanID) else { return }
+                            self.showGatewayPairing = false
+                        })
+                        .ignoresSafeArea()
+                        .safeAreaInset(edge: .bottom) {
+                            Button {
+                                self.showPairingCode()
+                            } label: {
+                                Text("Paste setup code")
+                                    .font(OpenClawType.subheadSemiBold)
+                            }
+                            .buttonStyle(.bordered)
+                            .padding()
+                        }
+                } else {
                     Form {
                         SecureField(text: self.$setupCode) {
                             Text("Setup code").font(OpenClawType.body)
@@ -197,34 +202,18 @@ struct SettingsProTab: View {
                             Text("Connect").font(OpenClawType.subheadSemiBold)
                         }
                         .disabled(!self.canApplyGatewaySetup || self.connectingGateway != nil)
+                        Button {
+                            self.openGatewayQRScanner()
+                        } label: {
+                            Text("Scan QR").font(OpenClawType.subheadSemiBold)
+                        }
+                        .disabled(self.connectingGateway != nil)
                         if let status = self.setupStatusLine, self.setupStatusText != nil {
                             Text(status)
                                 .font(OpenClawType.footnote)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                } else {
-                    QRScannerView(
-                        onResult: { self.queueScannedResult($0, scanID: scanID) },
-                        onError: { _ in
-                            guard self.scannerResultHandoff.isActive(scanID: scanID) else { return }
-                            self.showPairingCode()
-                        },
-                        onDismiss: {
-                            guard self.scannerResultHandoff.isActive(scanID: scanID) else { return }
-                            self.showQRScanner = false
-                        })
-                        .ignoresSafeArea()
-                        .safeAreaInset(edge: .bottom) {
-                            Button {
-                                self.showPairingCode()
-                            } label: {
-                                Text("Paste setup code")
-                                    .font(OpenClawType.subheadSemiBold)
-                            }
-                            .buttonStyle(.bordered)
-                            .padding()
-                        }
                 }
             }
             .navigationTitle("Pair Gateway")
@@ -232,7 +221,7 @@ struct SettingsProTab: View {
             .toolbar {
                 OpenClawSheetCloseItem {
                     self.scannerResultHandoff.cancel()
-                    self.showQRScanner = false
+                    self.showGatewayPairing = false
                     self.setupCode = ""
                 }
             }
@@ -241,27 +230,24 @@ struct SettingsProTab: View {
         .tint(.primary)
     }
 
-    private func showPairingCode() {
+    func showPairingCode() {
         self.scannerResultHandoff.cancel()
         self.setupStatusText = nil
         self.pendingTargetSuppression.resumeAutoConnect(.qrScanner, controller: self.gatewayController)
-        self.pairUsingCode = true
+        self.scannerScanID = nil
     }
 
     private func settingsModalPresentation(_ content: some View) -> some View {
-        let scanID = self.scannerScanID
-        return content
+        content
             .sheet(
-                isPresented: self.$showQRScanner,
+                isPresented: self.$showGatewayPairing,
                 onDismiss: {
                     self.processQueuedScannerResult()
-                    if self.pairUsingCode {
-                        self.setupCode = ""
-                        self.pairUsingCode = false
-                    }
+                    self.scannerScanID = nil
+                    self.setupCode = ""
                 },
                 content: {
-                    self.gatewayPairingSheet(scanID: scanID)
+                    self.gatewayPairingSheet(scanID: self.scannerScanID)
                 })
             .alert("Reset Onboarding?", isPresented: self.$showResetOnboardingAlert) {
                 Button(role: .destructive) {
@@ -279,36 +265,41 @@ struct SettingsProTab: View {
                     .font(OpenClawType.subhead)
             }
             .alert(
-                "QR Scanner Unavailable",
+                String(localized: "Rename connection"),
                 isPresented: Binding(
-                    get: { self.scannerError != nil },
-                    set: {
-                        if !$0 {
-                            self.scannerError = nil
-                        }
-                    })) {
-                Button(role: .cancel) {} label: {
-                    Text("OK")
-                        .font(OpenClawType.subheadSemiBold)
-                }
-            } message: {
-                Text(self.scannerError ?? "")
-                    .font(OpenClawType.subhead)
+                    get: { self.renamingGateway != nil },
+                    set: { if !$0 { self.renamingGateway = nil } }),
+                presenting: self.renamingGateway)
+            { entry in
+                TextField(text: self.$gatewayNameDraft) { Text("Name").font(SettingsType.label) }
+                    .font(SettingsType.label)
+                    .autocorrectionDisabled()
+                Button(role: .cancel) {} label: { Text("Cancel").font(OpenClawType.subhead) }
+                Button {
+                    if !GatewaySettingsStore.setGatewayName(self.gatewayNameDraft, stableID: entry.stableID) {
+                        self.gatewayActionStatusText = String(localized: "Couldn’t save the name")
+                    }
+                } label: { Text("Save").font(OpenClawType.subheadSemiBold) }
+                    .disabled(self.gatewayNameDraft.trimmedNonEmpty == nil)
+                    .keyboardShortcut(.defaultAction)
+            } message: { entry in
+                Text(verbatim: self.gatewayEndpointSummary(entry)).font(SettingsType.description)
             }
             .confirmationDialog(
-                String(
-                    format: String(localized: "Forget %@?"),
-                    self.pendingForgetGateway?.name ?? String(localized: "gateway")),
-                isPresented: Binding(
-                    get: { self.pendingForgetGateway != nil },
-                    set: {
-                        if !$0 {
-                            self.pendingForgetGateway = nil
-                        }
-                    }),
-                titleVisibility: .visible,
-                // The action only schedules Task; dismissal clears state before that task resumes.
-                presenting: self.pendingForgetGateway)
+                    String(
+                        format: String(localized: "Forget %@?"),
+                        self.pendingForgetGateway
+                            .map(self.gatewayRegistry.compactName) ?? String(localized: "Connection")),
+                    isPresented: Binding(
+                        get: { self.pendingForgetGateway != nil },
+                        set: {
+                            if !$0 {
+                                self.pendingForgetGateway = nil
+                            }
+                        }),
+                    titleVisibility: .visible,
+                    // The action only schedules Task; dismissal clears state before that task resumes.
+                    presenting: self.pendingForgetGateway)
             { entry in
                 Button(role: .destructive) {
                     Task { await self.forgetGateway(entry) }
@@ -322,14 +313,14 @@ struct SettingsProTab: View {
                     Text("Cancel")
                         .font(OpenClawType.subheadSemiBold)
                 }
-            } message: { _ in
-                // Keep the extraction key contiguous for the native localization inventory.
-                Text(
-                    String(
-                        localized:
-                        "This removes saved credentials, device access, TLS trust, and cached chats for this gateway."))
-                    .font(OpenClawType.subhead)
-            }
+                } message: { _ in
+                    // Keep the extraction key contiguous for the native localization inventory.
+                    Text(
+                        String(
+                            localized:
+                            "This removes credentials, device access, TLS trust, and chats saved for this connection."))
+                        .font(OpenClawType.subhead)
+                }
     }
 
     private func applyGatewaySetupRequestIfNeeded() {

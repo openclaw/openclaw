@@ -1,4 +1,3 @@
-// Control UI tests cover the authenticated default-on link-favicon flow and explicit opt-out.
 import { expect, it } from "vitest";
 import { createChatFlowE2eSuite, installMockGateway } from "./chat-flow.test-support.ts";
 

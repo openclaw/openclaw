@@ -134,7 +134,6 @@ describe("registered DeepInfra request wrapper", () => {
       );
     });
     vi.stubGlobal("fetch", capture);
-    // String-only content is a managed transport contract.
     const base = stringOnly ? createOpenAICompletionsTransportStreamFn() : streamSimple;
     const wrapped = await registeredWrapper(base, id, retention, level);
     const stream = await wrapped(

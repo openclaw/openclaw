@@ -95,8 +95,6 @@ const questionBatch = (id: string, question: DecisionQuestionV2): DecisionBatchV
 const unavailable = (reason: string) => ({ status: "unavailable", reason });
 const unsupported = unavailable("unsupported-input");
 beforeEach(() => {
-  // The fixture owns a finite caller budget, not a cold request-policy benchmark.
-  // Only deadline scenarios advance time; HTTP, credentials and parsing stay real.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
 });
 afterEach(() => {

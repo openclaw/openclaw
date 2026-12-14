@@ -8,9 +8,6 @@ export function collectUnavailableAgentSkills(report: SkillStatusReport): SkillS
       !skill.disabled &&
       !skill.blockedByAllowlist &&
       !skill.blockedByAgentFilter &&
-      // Platform-incompatible skills (declared OS requirement excludes this host)
-      // are not broken installs to disable — they remain applicable on a matching
-      // OS, so doctor --fix should leave them alone.
       !skill.platformIncompatible,
   );
 }
@@ -31,7 +28,6 @@ export function formatMissingSkillSummary(skill: SkillStatusEntry): string {
   );
 }
 
-/** Disables unavailable skills in config while preserving existing skill entries. */
 export function disableUnavailableSkillsInConfig(
   config: OpenClawConfig,
   skills: readonly SkillStatusEntry[],

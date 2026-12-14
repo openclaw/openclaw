@@ -1,4 +1,3 @@
-// Real stdio registration/initialize/cleanup from an isolated, resident-memory-heavy Gateway.
 import assert from "node:assert/strict";
 import { ChildProcess } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -38,7 +37,7 @@ const samples = integer(values.samples, "--samples", 1);
 const ballastBytes = integer(values["ballast-mib"], "--ballast-mib", 1) * 1024 * 1024;
 const startAt = values["start-at"] ? integer(values["start-at"], "--start-at", 1) : undefined;
 const root = path.resolve(values["state-dir"]);
-mkdirSync(root); // Never adopt another run's state or orphan registrations.
+mkdirSync(root);
 mkdirSync(path.join(root, "tmp"));
 mkdirSync(path.join(root, "home"));
 const configPath = path.join(root, "openclaw.json");
@@ -54,7 +53,6 @@ writeFileSync(
     cron: { enabled: false },
   }),
 );
-// A synthetic peer needs neither provider credentials nor the operator's home/config.
 process.env = createGatewayBenchEnv(root, configPath, {
   startupTrace: false,
   caseEnv: { TMPDIR: path.join(root, "tmp"), OPENCLAW_SKIP_CHANNELS: "1" },
@@ -118,7 +116,6 @@ Object.defineProperty(ChildProcess.prototype, "spawn", {
       } finally {
         const syncMs = performance.now() - started;
         if (currentSpawns) {
-          // Inspect only fixture identifiers; never retain argv or environment in the report.
           const options = args[0];
           const argv =
             options !== null && typeof options === "object" && "args" in options
@@ -242,12 +239,11 @@ async function startup() {
 }
 
 try {
-  // Startup and worker heaps shrink after readiness; fixed ballast preserves the memory shape.
   for (let bytes = 0; bytes < ballastBytes; bytes += 64 * 1024 * 1024) {
     resident.push(Buffer.alloc(Math.min(64 * 1024 * 1024, ballastBytes - bytes), 0x5a));
     await setImmediate();
   }
-  await startup(); // Warm module/database setup; cold startup is not mixed into warm samples.
+  await startup();
   if (values["snapshot-owner"]) {
     assert(snapshotOwnerLoads > 0, "baseline snapshot owner was not loaded");
   }

@@ -1,4 +1,3 @@
-// Runtime facade for chat command discovery without importing the full discovery module.
 export {
   expandExplicitSkillReferences,
   prepareBundledSkillCommandForWorkspace,

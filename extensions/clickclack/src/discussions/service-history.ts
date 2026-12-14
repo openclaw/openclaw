@@ -9,7 +9,6 @@ import { resolvePreparedDiscussionBindingAccount } from "./eligibility.js";
 import { prepareClickClackDiscussionChannelRevocation } from "./revoked-channel-store.js";
 import { prepareDiscussionSessionEntry } from "./session-authority.js";
 
-// JSON-escape plus Unicode line separators so one history record stays one line.
 function discussionRecordJson(value: string): string {
   return JSON.stringify(value).replace(
     /[\u0085\u2028\u2029]/gu,
@@ -17,7 +16,6 @@ function discussionRecordJson(value: string): string {
   );
 }
 
-/** Renders channel history as line-per-message records for the discussion tool. */
 function formatDiscussionHistory(
   history: Awaited<ReturnType<ClickClackClient["latestChannelMessages"]>>,
 ): string {
@@ -78,7 +76,6 @@ export async function readDiscussionHistory(params: {
         return false;
       }
     };
-    // The credentialed fetch and the later disclosure each require current authority.
     if (!canReadHistory()) {
       return { text: "No discussion is bound to this session." };
     }

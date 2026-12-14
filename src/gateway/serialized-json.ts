@@ -5,7 +5,6 @@ const serializedArrays = new WeakMap<
   readonly unknown[],
   { rows?: readonly string[]; bytes?: Uint8Array; retainedBytes: number }
 >();
-/** Owned immutable segments; only transports that require contiguous bytes materialize them. */
 export class SerializedGatewayFrame {
   readonly byteLength: number;
   #buffer?: Buffer;
@@ -32,7 +31,6 @@ export class SerializedGatewayFrame {
   }
 }
 
-/** Own the optional payload field, including JSON omission, before socket fanout. */
 export class SerializedJsonPayload {
   readonly bytes: Uint8Array;
 
@@ -54,7 +52,17 @@ export class SerializedJsonPayload {
   }
 }
 
-/** Retain immutable row encodings; conditional replies may never send the full array. */
+export class SerializedJsonField {
+  constructor(
+    readonly json: string,
+    readonly value: unknown,
+  ) {}
+
+  toJSON(): unknown {
+    return this.value;
+  }
+}
+
 export function registerSerializedJsonArray<T>(
   values: readonly T[],
   encodedRows: readonly string[],
@@ -62,7 +70,6 @@ export function registerSerializedJsonArray<T>(
 ): readonly T[] {
   serializedArrays.set(values, {
     rows: encodedRows,
-    // Reserve eventual UTF-8 bytes plus string references, without building an unused buffer.
     retainedBytes: utf8Bytes + encodedRows.length * 8 + 2 + Math.max(0, encodedRows.length - 1),
   });
   return values;
@@ -72,9 +79,12 @@ export function serializedJsonArrayBytes(values: readonly unknown[]): number {
   return serializedArrays.get(values)?.retainedBytes ?? 0;
 }
 
-function arrayBytes(value: unknown): Uint8Array | readonly Uint8Array[] | undefined {
+function serializedField(value: unknown): string | Uint8Array | readonly Uint8Array[] | undefined {
   if (value instanceof SerializedJsonArray) {
     return value.segments;
+  }
+  if (value instanceof SerializedJsonField) {
+    return value.json;
   }
   const encoded = Array.isArray(value) ? serializedArrays.get(value) : undefined;
   if (encoded?.rows) {
@@ -94,14 +104,12 @@ function arrayBytes(value: unknown): Uint8Array | readonly Uint8Array[] | undefi
   return encoded?.bytes;
 }
 
-/** Worker-produced ranges into the exact encoded page, never a policy decision. */
 export type SerializedJsonArrayIndex = {
   byteLength: number;
   rowCount: number;
   ranges: number[];
 };
 
-/** The history worker owns these already-validated JSON array bytes. */
 export class SerializedJsonArray extends SerializedGatewayFrame {
   constructor(
     bytes: Uint8Array | readonly Uint8Array[],
@@ -118,7 +126,6 @@ export class SerializedJsonArray extends SerializedGatewayFrame {
     const index = this.rowIndex;
     const bytes = this.bytes;
     let previousOffset = 0;
-    // Old workers have no index. Reject malformed ranges before projecting any row.
     if (
       !index ||
       index.byteLength !== bytes.byteLength ||
@@ -137,7 +144,6 @@ export class SerializedJsonArray extends SerializedGatewayFrame {
     ) {
       return this.materialize().map(project);
     }
-    // When every row is indexed, one parse/encode avoids per-row Buffer overhead.
     if (index.rowCount > 0 && index.ranges.length === index.rowCount * 2) {
       const rows = this.materialize();
       const projected = rows.map(project);
@@ -191,7 +197,6 @@ export class SerializedJsonArray extends SerializedGatewayFrame {
 }
 
 function fieldJson(key: string, value: unknown): string {
-  // The wrapper preserves toJSON's field name and ordinary undefined omission.
   return JSON.stringify({ [key]: value }).slice(1, -1);
 }
 
@@ -211,16 +216,15 @@ export function serializeGatewayFrame(value: unknown): string | SerializedGatewa
     ]);
   }
   const payload = frame?.type === "res" ? asOptionalRecord(frame.payload) : undefined;
-  // Subscription admission nests the same list response one level below payload.
   const list = payload && asOptionalRecord(Object.getOwnPropertyDescriptor(payload, "list")?.value);
   const initialHistory = payload && asOptionalRecord(payload.initialHistory);
   const history = initialHistory && asOptionalRecord(initialHistory.payload);
-  const arrayOwner = [payload, list, history].find(
+  const fieldOwner = [payload, list, history].find(
     (record) =>
       record &&
       typeof record.toJSON !== "function" &&
       Object.keys(record).some((key) =>
-        arrayBytes(Object.getOwnPropertyDescriptor(record, key)?.value),
+        serializedField(Object.getOwnPropertyDescriptor(record, key)?.value),
       ),
   );
   if (
@@ -228,7 +232,7 @@ export function serializeGatewayFrame(value: unknown): string | SerializedGatewa
     !payload ||
     typeof frame.toJSON === "function" ||
     typeof payload.toJSON === "function" ||
-    !arrayOwner
+    !fieldOwner
   ) {
     return JSON.stringify(value);
   }
@@ -239,27 +243,29 @@ export function serializeGatewayFrame(value: unknown): string | SerializedGatewa
     let separator = "";
     for (const key of Object.keys(record)) {
       const field = record[key];
-      const rawArray = record === arrayOwner ? arrayBytes(field) : undefined;
+      const raw = record === fieldOwner ? serializedField(field) : undefined;
       const nestedPayload =
         field === payload
           ? payload
           : field === initialHistory
             ? initialHistory
-            : field === arrayOwner
-              ? arrayOwner
+            : field === fieldOwner
+              ? fieldOwner
               : undefined;
-      const encoded = rawArray || nestedPayload ? `${JSON.stringify(key)}:` : fieldJson(key, field);
+      const encoded = raw || nestedPayload ? `${JSON.stringify(key)}:` : fieldJson(key, field);
       if (!encoded) {
         continue;
       }
       json += `${separator}${encoded}`;
       separator = ",";
-      if (rawArray) {
+      if (typeof raw === "string") {
+        json += raw;
+      } else if (raw) {
         chunks.push(Buffer.from(json));
-        if (rawArray instanceof Uint8Array) {
-          chunks.push(rawArray);
+        if (raw instanceof Uint8Array) {
+          chunks.push(raw);
         } else {
-          chunks.push(...rawArray);
+          chunks.push(...raw);
         }
         json = "";
       } else if (nestedPayload) {

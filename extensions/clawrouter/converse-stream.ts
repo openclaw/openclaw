@@ -19,9 +19,6 @@ const MAX_BYTES = 2 * 1024 * 1024;
 export function createClawRouterConverseStream(
   ctx: Parameters<NonNullable<ProviderPlugin["createStreamFn"]>>[0],
 ) {
-  if (ctx.model.api !== "bedrock-converse-stream") {
-    return undefined;
-  }
   const route = asOptionalRecord(ctx.model.params?.[CLAWROUTER_ROUTE_METADATA_KEY]);
   return createConverseStreamFn(async (model, options) => {
     options.signal?.throwIfAborted();
@@ -70,7 +67,6 @@ export function createClawRouterConverseStream(
       endpoint: model.baseUrl,
       apiKey: auth.apiKey,
       async send(request, signal) {
-        // The native SDK's JsonCodec2 emits UTF-8 bytes, not necessarily a string.
         const serialized =
           typeof request.body === "string"
             ? Buffer.from(request.body, "utf8")

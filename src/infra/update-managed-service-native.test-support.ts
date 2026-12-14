@@ -17,9 +17,6 @@ export function createManagedServiceActivationScript(params: {
   selectedDriver?: "2026.9.3";
 }): string {
   if (params.selectedDriver) {
-    // 2026.9.3, update-managed-service-handoff-B3PbeHMk.mjs:2380-2406:
-    // activateManagedServiceUpdateHandoff writes park\n and accepts only parked\n.
-    // Split that shipped request across an explicit gate to exercise partial frames.
     return `void (async () => {
       const legacyFs = require("node:fs");
       const legacyStatePath = ${JSON.stringify(params.statePath)};

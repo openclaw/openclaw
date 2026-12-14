@@ -102,8 +102,6 @@ export async function selectDevicePlacementCandidates(params: {
     )
     .toSorted(
       (left, right) =>
-        // Admitted turns include work preparing its first physical launch. This is
-        // a placement preference, never another physical-capacity reservation.
         (requirement.consumesWorkerSlot
           ? (admittedSessions?.get(left.deviceId) ?? 0) * right.totalSlots -
             (admittedSessions?.get(right.deviceId) ?? 0) * left.totalSlots
@@ -123,7 +121,6 @@ export async function selectDevicePlacementCandidates(params: {
   if (updateRequired && !updateRequired.eligibility.ok) {
     return { ok: false, error: updateRequired.eligibility.error };
   }
-  // Live eligibility owns the refusal; stale inventory cannot prove capacity.
   const failed = attempts.find(({ eligibility }) => !eligibility.ok);
   if (failed && !failed.eligibility.ok) {
     return { ok: false, error: failed.eligibility.error };
