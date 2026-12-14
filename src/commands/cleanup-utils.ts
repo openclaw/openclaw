@@ -413,7 +413,10 @@ async function resolveSelectedStateEntries(
       throw new Error("Cannot remove the selected config because it is not a file or symlink.");
     }
   }
-  const candidate = await resolveLinkedCleanupPath(cleanup.oauthDir, []);
+  const candidate = await resolveLinkedCleanupPath(
+    cleanup.oauthDir,
+    cleanup.oauthInsideState ? [] : lockPaths,
+  );
   // Unpreserved in-state credentials are handled by the state walker already.
   const credentials =
     candidate &&
@@ -494,6 +497,7 @@ async function resolveStateCleanupWorkspaces(
   const workspaceTargets = new Map<string, boolean>(
     targets.map((target) => [path.resolve(target), false]),
   );
+  let hasLegacyStateDirectory = false;
   // Default workspaces outlive config and roster cleanup. The reserved legacy
   // directory is not a workspace when it contains only attestation markers.
   if (preserveDefaultWorkspaces) {
@@ -503,6 +507,9 @@ async function resolveStateCleanupWorkspaces(
       }
       throw error;
     });
+    hasLegacyStateDirectory = children.some(
+      (child) => child.name === LEGACY_WORKSPACE_ATTESTATION_DIRNAME && child.isDirectory(),
+    );
     for (const child of children) {
       // Preserve workspace links themselves without inspecting their targets.
       if (
@@ -544,10 +551,11 @@ async function resolveStateCleanupWorkspaces(
     }),
   );
   return {
-    workspaceTargets: [...workspaceTargets].map(([workspacePath, stateDirOnly]) => ({
-      path: workspacePath,
-      stateDirOnly,
-    })),
+    // Discovered names own claims only in a real state namespace. Preserve
+    // their entries even when that namespace is absent or redirected.
+    workspaceTargets: [...workspaceTargets]
+      .filter(([, stateDirOnly]) => !stateDirOnly || hasLegacyStateDirectory)
+      .map(([workspacePath, stateDirOnly]) => ({ path: workspacePath, stateDirOnly })),
     entries: [...new Set(entries.flat())],
   };
 }

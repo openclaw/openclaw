@@ -131,17 +131,27 @@ async function cleanupFixture(configOutside = false, configRaw = "{}") {
   };
 }
 
-function pauseRemovalAt(pathname: string) {
+function pauseRemovalAt(pathname: string, operation: "rm" | "unlink" = "rm") {
   const started = createDeferred(),
     resumed = createDeferred();
-  const rm = fs.rm;
-  const spy = vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
+  const pause = async (target: fsSync.PathLike) => {
     if (target === pathname) {
       started.resolve();
       await resumed.promise;
     }
-    return rm(target, options);
-  });
+  };
+  const rm = fs.rm;
+  const unlink = fs.unlink;
+  const spy =
+    operation === "unlink"
+      ? vi.spyOn(fs, "unlink").mockImplementation(async (target) => {
+          await pause(target);
+          return unlink(target);
+        })
+      : vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
+          await pause(target);
+          return rm(target, options);
+        });
   return { started: started.promise, resume: resumed.resolve, restore: () => spy.mockRestore() };
 }
 
@@ -235,7 +245,7 @@ describe("cleanup path removals", () => {
     workspaceStateMocks.deleteWorkspaceState.mockClear();
   });
 
-  it("returns failure when any linked dry-run target is unsafe", async () => {
+  it("rejects an unsafe linked dry-run target before removal", async () => {
     const runtime = createRuntimeMock();
     await expect(
       removeStateAndLinkedPaths(
@@ -249,7 +259,8 @@ describe("cleanup path removals", () => {
         runtime,
         { dryRun: true },
       ),
-    ).resolves.toBe(false);
+    ).rejects.toThrow(/not a file or symlink/);
+    expect(runtime.log).not.toHaveBeenCalled();
   });
 
   it("keeps the canonical state lock visible until state removal completes", async () => {
@@ -298,7 +309,7 @@ describe("cleanup path removals", () => {
         return cleanupLock;
       });
       await fs.writeFile(markerPath, "remove me");
-      const pause = pauseRemovalAt(configPath);
+      const pause = pauseRemovalAt(configPath, "unlink");
 
       try {
         const cleanup = remove();
@@ -717,7 +728,7 @@ describe("cleanup path removals", () => {
   );
 
   it.for(["workspace-support", "workspace-attestations"])(
-    "preserves the %s symlink without following its target",
+    "preserves the discovered %s symlink without following its target",
     async (name, context) => {
       const { tmpRoot, stateDir, configPath, runtime, remove } = await cleanupFixture();
       const target = path.join(tmpRoot, "external-workspace");
@@ -738,7 +749,12 @@ describe("cleanup path removals", () => {
         throw error;
       }
       const linkValue = await fs.readlink(link);
-      await remove({}, { preservePaths: [link], preserveDefaultWorkspaces: true });
+      const foreignClaim = path.join(
+        target,
+        `${path.basename(resolveLegacyWorkspaceSourcePaths(link).stateDirAttestationPaths[0]!)}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`,
+      );
+      await fs.writeFile(foreignClaim, "Foreign claim bytes");
+      await remove({}, { preserveDefaultWorkspaces: true });
       await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
       const options = { preserveDefaultWorkspaces: true };
 
@@ -747,11 +763,42 @@ describe("cleanup path removals", () => {
       await remove({}, options);
       await expect(fs.readlink(link)).resolves.toBe(linkValue);
       await expect(fs.readFile(notes, "utf8")).resolves.toBe("External workspace notes");
+      await expect(fs.readFile(foreignClaim, "utf8")).resolves.toBe("Foreign claim bytes");
       await remove();
       await expect(fs.lstat(link)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.readFile(notes, "utf8")).resolves.toBe("External workspace notes");
+      await expect(fs.readFile(foreignClaim, "utf8")).resolves.toBe("Foreign claim bytes");
     },
   );
+
+  it("refuses full configured cleanup through a symlinked attestation directory", async (context) => {
+    const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture();
+    const target = path.join(tmpRoot, "external-workspace");
+    const link = path.join(stateDir, "workspace-attestations");
+    const notes = path.join(target, "MEMORY.md");
+    await fs.mkdir(target);
+    await fs.writeFile(notes, "External workspace notes");
+    try {
+      await fs.symlink(target, link, process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      if (
+        process.platform === "win32" &&
+        (hasNodeErrorCode(error, "EPERM") || hasNodeErrorCode(error, "EACCES"))
+      ) {
+        context.skip();
+        return;
+      }
+      throw error;
+    }
+    const linkValue = await fs.readlink(link);
+
+    await expect(
+      remove({}, { preservePaths: [link], preserveDefaultWorkspaces: true }),
+    ).rejects.toThrow(/Retired workspace state cleanup incomplete/);
+    await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+    await expect(fs.readlink(link)).resolves.toBe(linkValue);
+    await expect(fs.readFile(notes, "utf8")).resolves.toBe("External workspace notes");
+  });
 
   it("does not require target inspection for an unconfigured workspace link", async (context) => {
     const { tmpRoot, stateDir, configPath, runtime, remove } = await cleanupFixture();
