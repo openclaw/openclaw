@@ -45,7 +45,12 @@ registerBrowserEnglish();
 
 export type { BrowserPanelHost } from "./browser-panel-operation-ownership.ts";
 
-type TabClose = { confirmed: boolean; offerStart: boolean; resolvedEpoch?: number };
+type TabClose = {
+  targets: Set<string>;
+  confirmed: boolean;
+  offerStart: boolean;
+  resolvedEpoch?: number;
+};
 
 export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let activeClient: GatewayBrowserClient | null = null;
@@ -340,6 +345,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           if (!pendingCloses.includes(close) || !operations.isLive(operations.epoch, client)) {
             return false;
           }
+          for (const target of panel.closeRecovery?.targets ?? []) {
+            close.targets.add(target);
+          }
           actionError = close;
           panel.errorRetry = null;
           panel.errorText = t("browser.errors.closeUnconfirmed");
@@ -608,13 +616,18 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return (await native.send({ type: "close", tabId: targetId })) && canDismissAfterClose();
       }
       const recovery = panel.closeRecovery;
-      const close = { confirmed: false, offerStart: false };
+      const close = { targets: new Set([targetId]), confirmed: false, offerStart: false };
       const closeRemoteTab = async (client: BrowserRequestClient) => {
         await closeBrowserTab(client, targetId);
         close.confirmed = true;
         operations.forgetNavigation(client, targetId);
         if (!operations.isLive(operations.epoch, client)) {
           return;
+        }
+        pendingCloses = pendingCloses.filter((request) => !request.targets.has(targetId));
+        const unresolved = panel.closeRecovery?.targets;
+        if (unresolved?.delete(targetId) && unresolved.size === 0) {
+          panel.setState("errorText", null);
         }
         operations.invalidateSnapshots();
         if (panel.activeTargetId === targetId) {

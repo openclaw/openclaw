@@ -526,6 +526,33 @@ describe("Browser panel streaming", () => {
     expect(calls("/tabs")).toHaveLength(3);
   });
 
+  it.each([false, true])(
+    "accepts a confirmed close of the same tab despite a failed list (overlap: %s)",
+    async (overlap) => {
+      const first = createDeferred();
+      const replies = [first.promise];
+      const { controller } = setup(async ({ path }) => {
+        if (path === "/tabs" && replies.length === 0) {
+          throw new Error("Offline");
+        }
+        return path === "/tabs/tab-a" ? replies.shift() : undefined;
+      });
+      await start(controller);
+      const closing = controller.closeTab("tab-a");
+      if (!overlap) {
+        first.reject(new Error("Close unconfirmed"));
+        await closing;
+      }
+      const dismiss = await controller.closeTab("tab-a");
+      if (overlap) {
+        first.reject(new Error("Late failure"));
+        await closing;
+      }
+      expect(dismiss).toBe(true);
+      expect(controller.errorText).toBeNull();
+    },
+  );
+
   it("keeps an unconfirmed close when the last sibling closes but its list fails", async () => {
     const lists = [both, remaining];
     const { controller } = setupFailedClose(({ path }) => {
