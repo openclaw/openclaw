@@ -11,24 +11,29 @@ async function loadAdmission() {
   const dist = path.dirname(path.resolve(process.argv[1]));
   const names = readdirSync(dist).filter((entry) => /\.m?js$/.test(entry));
   const preferred = names.filter((entry) => entry.includes("work-admission"));
-  for (const name of [...preferred, ...names]) {
+  const found = {};
+  for (const name of new Set([...preferred, ...names])) {
     const source = readFileSync(path.join(dist, name), "utf8");
-    if (!source.includes("function tryBeginGatewayRootWorkAdmission(")) {
-      continue;
+    for (const method of [
+      "tryBeginGatewayRootWorkAdmission",
+      "captureGatewayRootWorkReleaseObserver",
+    ]) {
+      if (found[method] || !source.includes(`function ${method}(`)) continue;
+      const alias = new RegExp(`\\b${method} as ([\\w$]+)`).exec(source)?.[1];
+      const exports = await import(pathToFileURL(path.join(dist, name)).href);
+      if (typeof exports[alias ?? method] === "function") found[method] = exports[alias ?? method];
     }
-    const alias = /\btryBeginGatewayRootWorkAdmission as ([\w$]+)/.exec(source)?.[1];
-    // Same file URL as the Gateway's own import, so the same admission state.
-    const exports = await import(pathToFileURL(path.join(dist, name)).href);
-    const begin = exports[alias ?? "tryBeginGatewayRootWorkAdmission"];
-    if (typeof begin === "function") {
-      return { begin, chunk: name };
-    }
+    if (found.tryBeginGatewayRootWorkAdmission && found.captureGatewayRootWorkReleaseObserver)
+      return found;
   }
-  throw new Error("Built tryBeginGatewayRootWorkAdmission was not found");
+  throw new Error("Built root admission and release observer were not found");
 }
 
 if (isMainThread) {
-  const { begin } = await loadAdmission();
+  const {
+    tryBeginGatewayRootWorkAdmission: begin,
+    captureGatewayRootWorkReleaseObserver: captureRelease,
+  } = await loadAdmission();
   const leases = [];
   let timer;
   const observations = [];
@@ -37,11 +42,23 @@ if (isMainThread) {
   const start = (at) => {
     startedAt = at;
     timer = setInterval(() => {
-      const at = Date.now();
+      const observation = { at: Date.now(), admitted: false, retiredAt: 0 };
+      observations.push(observation);
       const lease = begin(ORIGIN);
-      const admitted = lease?.ownsRoot === true;
-      if (admitted) leases.push(lease);
-      observations.push({ at, admitted });
+      if (lease?.ownsRoot !== true) return;
+      leases.push(lease);
+      void lease
+        .run(async () => {
+          const observe = captureRelease();
+          if (!observe) return;
+          observe(() => {
+            observation.retiredAt = Date.now();
+          });
+          observation.admitted = true;
+        })
+        .catch(() => {
+          observation.admitted = false;
+        });
     }, OPEN_EVERY_MS);
     timer.unref();
   };
@@ -55,11 +72,16 @@ if (isMainThread) {
     },
     () => {
       const measured = observations.filter((entry) => entry.at <= cutoff);
-      const held = measured.filter((entry) => entry.admitted).length;
+      const admitted = measured.filter((entry) => entry.admitted);
+      const retired = admitted.filter(
+        (entry) => entry.retiredAt > 0 && entry.retiredAt <= cutoff,
+      ).length;
+      const held = admitted.length - retired;
       return {
         everyMs: OPEN_EVERY_MS,
         held,
-        refused: measured.length - held,
+        retired,
+        refused: measured.length - admitted.length,
         attempts: measured.length,
         first: measured[0]?.at,
         last: measured.at(-1)?.at,

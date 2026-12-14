@@ -245,7 +245,9 @@ export function createTeamStressFanoutReceipts(
             sessionId: payload.sessionId,
             messageId: payload.messageId,
             session: payload.session,
-            hasActiveRun: payload.hasActiveRun,
+            ...(Object.hasOwn(payload, "hasActiveRun")
+              ? { hasActiveRun: payload.hasActiveRun }
+              : {}),
           });
         }
         if (event === "session.message" && (options.requiresBody || options.optionalRosterClient)) {

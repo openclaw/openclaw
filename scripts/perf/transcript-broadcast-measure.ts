@@ -76,6 +76,7 @@ import { controlSrePreload, stopSrePreload, resolveSrePreload } from "./team-sha
 import {
   resolveRefusedCallStormOptions,
   startSreFaultModes,
+  settleSreCutoff,
   SRE_PROBE_INTERVAL_MS,
 } from "./team-shape-sre.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
@@ -8209,16 +8210,23 @@ try {
     soakScenario || values["turn-start-phases"]
       ? readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
-  const [wholeSoakCpuAfter, wholeWorkloadDiagnostics, wholeSoakResourcesAfter, , preloadStopped] =
-    await Promise.all([
-      pendingCpu,
-      pendingDiagnostics,
-      pendingResources,
-      values["team-stress"] ? controlTeamStressTelemetry(gateway, "stop") : undefined,
-      builtinSrePreload
-        ? stopSrePreload(gateway, { start: measurementStartedAt, end: workloadCutoffAt }, output)
-        : true,
-    ]);
+  const pendingTelemetry = values["team-stress"]
+    ? controlTeamStressTelemetry(gateway, "stop")
+    : undefined;
+  const pendingPreload = builtinSrePreload
+    ? stopSrePreload(gateway, { start: measurementStartedAt, end: workloadCutoffAt }, output)
+    : true;
+  await settleSreCutoff([
+    pendingCpu,
+    pendingDiagnostics,
+    pendingResources,
+    pendingTelemetry,
+    pendingPreload,
+  ]);
+  const wholeSoakCpuAfter = await pendingCpu;
+  const wholeWorkloadDiagnostics = await pendingDiagnostics;
+  const wholeSoakResourcesAfter = await pendingResources;
+  const preloadStopped = await pendingPreload;
   if (!preloadStopped) console.warn("SRE preload stop was not acknowledged; comparison withheld");
   if (values["turn-start-phases"]) {
     const child = gateway;

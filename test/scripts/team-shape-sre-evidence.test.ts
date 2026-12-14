@@ -12,6 +12,7 @@ import {
 } from "../../scripts/perf/team-shape-preload.ts";
 import {
   startSreFaultModes,
+  settleSreCutoff,
   resolveRefusedCallStormOptions,
   stormEvidenceProblem,
   probeEvidenceProblem,
@@ -453,6 +454,7 @@ it("validates attained built-in preload effects against this source and workload
   save("root-pileup", {
     everyMs: 3000,
     held: 3,
+    retired: 0,
     refused: 0,
     attempts: 3,
     first: 4000,
@@ -461,6 +463,16 @@ it("validates attained built-in preload effects against this source and workload
   });
   expect(preloadEvidenceProblem(run, { mode: "root-pileup", sha256 }, true)).toBeUndefined();
   for (const effect of [
+    {
+      everyMs: 3000,
+      held: 3,
+      retired: 1,
+      refused: 0,
+      attempts: 3,
+      first: 4000,
+      last: 10000,
+      longestGapMs: 3000,
+    },
     {
       everyMs: 3000,
       held: 2,
@@ -917,4 +929,128 @@ it.each([
   });
   if (allowed) expect(() => receipts.assertComplete()).not.toThrow();
   else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+});
+
+it.each([false, true])(
+  "observes real root retirement under synthetic ticks (reset: %s)",
+  async (reset) => {
+    const root = temporary.make("root-retirement-");
+    const owner = new URL("../../src/process/gateway-work-admission.ts", import.meta.url).href;
+    const preload = new URL("../../scripts/perf/sre-root-leak-preload.mjs", import.meta.url);
+    const clock = path.join(root, "clock.mjs");
+    const entry = path.join(root, "entry.mjs");
+    fs.writeFileSync(
+      path.join(root, "work-admission.mjs"),
+      `import * as owner from ${JSON.stringify(owner)};
+    export function tryBeginGatewayRootWorkAdmission(...args) { return owner.tryBeginGatewayRootWorkAdmission(...args); }
+    export function captureGatewayRootWorkReleaseObserver() { return owner.captureGatewayRootWorkReleaseObserver(); }
+    export const reset = owner.resetGatewayWorkAdmission;`,
+    );
+    fs.writeFileSync(
+      clock,
+      `globalThis.fixtureNow = 1000; Date.now = () => globalThis.fixtureNow;
+    const set = globalThis.setInterval, clear = globalThis.clearInterval, token = {unref(){}};
+    globalThis.setInterval = (fn, ms, ...args) => {
+      if (globalThis.fixtureCaptureInterval && ms === 3000) {
+        globalThis.fixtureCaptureInterval = false; globalThis.fixtureTick = () => fn(...args); return token;
+      }
+      return set(fn,ms,...args);
+    };
+    globalThis.clearInterval = value => { if(value !== token) clear(value); };`,
+    );
+    fs.writeFileSync(
+      entry,
+      `import {reset} from "./work-admission.mjs";
+    globalThis.fixtureCaptureInterval = true;
+    process.on("message", async m => {
+      if (!m.fixture) return;
+      globalThis.fixtureNow = m.at;
+      if (m.fixture === "tick") await globalThis.fixtureTick();
+      if (m.fixture === "reset") reset();
+      process.send({fixtureDone:true});
+    }); process.send("ready");`,
+    );
+    const abort = new AbortController();
+    let failure: unknown;
+    const status = await runManagedCommand({
+      bin: resolveTestNodeExecPath(),
+      args: [
+        "--import",
+        new URL("../../scripts/tsx.mjs", import.meta.url).href,
+        "--import",
+        clock,
+        "--import",
+        preload.href,
+        entry,
+      ],
+      env: {
+        ...process.env,
+        OPENCLAW_HOME: root,
+        OPENCLAW_STATE_DIR: root,
+        OPENCLAW_CONFIG_PATH: path.join(root, "config.json"),
+        OPENCLAW_SRE_EVIDENCE_PATH: path.join(root, "sre-preload.json"),
+      },
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+      signal: abort.signal,
+      timeoutMs: 20_000,
+      onReady(child) {
+        void (async () => {
+          await once(child, "message");
+          await controlSrePreload(child, "start", { start: 1000 });
+          const send = async (fixture: string, at: number) => {
+            const done = once(child, "message");
+            child.send({ fixture, at });
+            const [reply] = await done;
+            if (reply?.fixtureDone !== true) throw new Error("fixture action was not acknowledged");
+          };
+          await send("tick", 4000);
+          if (reset) await send("reset", 5000);
+          await send("tick", 7000);
+          await controlSrePreload(child, "stop", { start: 1000, end: 8000 });
+          child.disconnect();
+        })().catch((error) => {
+          failure = error;
+          abort.abort();
+        });
+      },
+    });
+    expect(failure).toBeUndefined();
+    expect(status).toBe(0);
+    const evidence = JSON.parse(fs.readFileSync(path.join(root, "sre-preload.json"), "utf8"));
+    expect(evidence.effect).toMatchObject({
+      attempts: 2,
+      refused: 0,
+      held: reset ? 1 : 2,
+      retired: reset ? 1 : 0,
+    });
+    const result = preloadEvidenceProblem(
+      { resultDir: root, workloadWindow: { start: 1000, end: 8000 } },
+      { mode: "root-pileup", sha256: evidence.sourceSha256 },
+      true,
+    );
+    if (reset) expect(result).toBeTruthy();
+    else expect(result).toBeUndefined();
+  },
+  25_000,
+);
+
+it("joins every cutoff writer before propagating failures", async () => {
+  const first = new Error("first cutoff failure");
+  const second = new Error("later cutoff failure");
+  const late = Promise.withResolvers<void>();
+  let finished = false;
+  const joined = settleSreCutoff([Promise.reject(first), late.promise]);
+  void joined.then(
+    () => {
+      finished = true;
+    },
+    () => {
+      finished = true;
+    },
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(finished).toBe(false);
+  late.reject(second);
+  await expect(joined).rejects.toMatchObject({ errors: [first, second] });
+  expect(finished).toBe(true);
 });

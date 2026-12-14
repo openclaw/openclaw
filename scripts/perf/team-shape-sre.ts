@@ -380,6 +380,14 @@ function readRootRequests(payload: unknown): number | null {
   return isRecord(work) && isCount(work.rootRequests) ? work.rootRequests : null;
 }
 
+export async function settleSreCutoff(operations: readonly unknown[]): Promise<void> {
+  const settled = await Promise.allSettled(operations);
+  const failures = settled.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+  if (failures.length) throw new AggregateError(failures, "Gateway cutoff requests failed");
+}
+
 /**
  * Starts the requested fault modes. `stop()` ends every loop, closes the extra
  * sockets and returns the summary; call it at the end of the measured window.

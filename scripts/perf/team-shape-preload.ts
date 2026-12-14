@@ -135,6 +135,7 @@ export function preloadEvidenceProblem(
       return "heap preload did not reach the requested pressure";
   } else if (
     effect.everyMs !== 3000 ||
+    effect.retired !== 0 ||
     !count(effect.held) ||
     effect.held === 0 ||
     !count(effect.attempts) ||
