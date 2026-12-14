@@ -71,12 +71,12 @@ function jsonText(value: unknown, maxLength = 20_000): string | undefined {
   }
 }
 
-function activePiEntries(entries: Record<string, unknown>[]): Record<string, unknown>[] {
+function newestActivePiEntries(entries: Record<string, unknown>[]): Record<string, unknown>[] {
   const header = entries[0];
   const version =
     header?.type === "session" && typeof header.version === "number" ? header.version : 1;
   if (version < 2) {
-    return entries.slice(1);
+    return entries.slice(1).reverse();
   }
   const body = entries.filter(
     (entry) => entry.type !== "session" && optionalPiString(entry.id, 256),
@@ -95,7 +95,7 @@ function activePiEntries(entries: Record<string, unknown>[]): Record<string, unk
     const parentId = optionalPiString(current.parentId, 256);
     current = parentId ? byId.get(parentId) : undefined;
   }
-  return active.toReversed();
+  return active;
 }
 
 function piMessageItems(entry: Record<string, unknown>): SessionCatalogTranscriptItem[] {
@@ -177,26 +177,49 @@ function piMessageItems(entry: Record<string, unknown>): SessionCatalogTranscrip
   });
 }
 
-function piTranscriptItems(entries: Record<string, unknown>[]): SessionCatalogTranscriptItem[] {
-  return activePiEntries(entries).flatMap((entry): SessionCatalogTranscriptItem[] => {
-    if (entry.type === "message") {
-      return piMessageItems(entry);
+function piTranscriptEntryItems(entry: Record<string, unknown>): SessionCatalogTranscriptItem[] {
+  if (entry.type === "message") {
+    return piMessageItems(entry);
+  }
+  const id = optionalPiString(entry.id, 256);
+  const timestamp = optionalPiString(entry.timestamp, 128);
+  const common = { ...(id ? { id } : {}), ...(timestamp ? { timestamp } : {}) };
+  if (
+    (entry.type === "compaction" || entry.type === "branch_summary") &&
+    typeof entry.summary === "string"
+  ) {
+    return [{ ...common, type: "other", text: entry.summary }];
+  }
+  if (entry.type === "custom_message" && entry.display === true) {
+    const text = piMessageText(entry.content, true);
+    return text ? [{ ...common, type: "other", text }] : [];
+  }
+  return [];
+}
+
+function piTranscriptWindow(
+  entries: Record<string, unknown>[],
+  offset: number,
+  limit: number,
+): SessionCatalogTranscriptItem[] {
+  const newest: SessionCatalogTranscriptItem[] = [];
+  let skip = offset;
+  for (const entry of newestActivePiEntries(entries)) {
+    const items = piTranscriptEntryItems(entry);
+    if (skip >= items.length) {
+      skip -= items.length;
+      continue;
     }
-    const id = optionalPiString(entry.id, 256);
-    const timestamp = optionalPiString(entry.timestamp, 128);
-    const common = { ...(id ? { id } : {}), ...(timestamp ? { timestamp } : {}) };
-    if (
-      (entry.type === "compaction" || entry.type === "branch_summary") &&
-      typeof entry.summary === "string"
-    ) {
-      return [{ ...common, type: "other", text: entry.summary }];
+    items.length -= skip;
+    skip = 0;
+    for (const item of items.reverse()) {
+      newest.push(item);
+      if (newest.length > limit) {
+        return newest.reverse();
+      }
     }
-    if (entry.type === "custom_message" && entry.display === true) {
-      const text = piMessageText(entry.content, true);
-      return text ? [{ ...common, type: "other", text }] : [];
-    }
-    return [];
-  });
+  }
+  return newest.reverse();
 }
 
 export async function readLocalPiTranscriptPage(
@@ -209,10 +232,15 @@ export async function readLocalPiTranscriptPage(
     messages: PI_PARAMETER_MESSAGES,
   });
   const offset = sessionCatalogPaging.decodeCursor(params.cursor);
-  const items = piTranscriptItems(
+  const items = piTranscriptWindow(
     await readPiSessionById(params.threadId, process.env, sourceHomeId),
+    offset,
+    params.limit,
   );
-  const page = sessionCatalogPaging.boundTranscriptPage(items, params.limit, offset);
+  const page = sessionCatalogPaging.boundTranscriptPage(items, params.limit, 0);
+  if (page.nextCursor && offset > 0) {
+    page.nextCursor = sessionCatalogPaging.encodeCursor(offset + page.items.length);
+  }
   return {
     hostId: LOCAL_HOST_ID,
     label: "Local Pi",
