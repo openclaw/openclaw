@@ -22,6 +22,7 @@ import {
   normalizeCommandBody,
   resolveTextCommand,
 } from "../commands-registry.js";
+import { canRunWithoutModel } from "../commands-registry.shared.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
 import { splitCommandAction } from "./commands-slash-parse.js";
@@ -108,12 +109,7 @@ export async function prepareReplySourceInput(
     if (isActiveRunSafeCommandTurn({ commandTurn, cfg, provider: ctx.Provider ?? ctx.Surface })) {
       return "concurrent";
     }
-    const modelIndependent = parsed?.command.modelIndependent;
-    const args = parsed?.args ?? "";
-    return directive ||
-      modelIndependent === "always" ||
-      (modelIndependent === "no-args" && !args) ||
-      (typeof modelIndependent === "function" && modelIndependent(args))
+    return directive || canRunWithoutModel(parsed?.command.modelIndependent, parsed?.args)
       ? "serialized"
       : false;
   };

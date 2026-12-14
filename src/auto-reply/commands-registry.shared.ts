@@ -30,6 +30,12 @@ export function shouldForwardModelCommandToServer(rawArgs: string): boolean {
   return ["default", "list", "status"].includes(normalized) || /\s/u.test(args);
 }
 
+export function canRunWithoutModel(policy: ChatCommandDefinition["modelIndependent"], args = "") {
+  return typeof policy === "function"
+    ? policy(args)
+    : policy === "always" || (policy === "no-args" && !args);
+}
+
 type BuiltinCommandArgument = NonNullable<ChatCommandDefinition["args"]>[number];
 type BuiltinCommandArgumentOptions = Omit<
   BuiltinCommandArgument,
