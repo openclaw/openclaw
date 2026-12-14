@@ -119,9 +119,16 @@ export async function collectTelegramSecurityAuditFindings(params: {
     ? telegramCfg.groupAllowFrom
     : [];
   const groupAllowFromHasWildcard = groupAllowFrom.some(
-    (value) => (normalizeOptionalString(String(value)) ?? "") === "*",
+    (value) =>
+      (normalizeOptionalString(String(value)) ?? "") === "*" ||
+      resolveTelegramSenderGroup(params.cfg.accessGroups, value)?.limitsSenders === false,
   );
-  collectInvalidAllowFrom(groupAllowFrom);
+  collectInvalidAllowFrom(
+    groupAllowFrom.filter(
+      (value) =>
+        resolveTelegramSenderGroup(params.cfg.accessGroups, value)?.limitsSenders !== false,
+    ),
+  );
 
   const groupScopes = Object.values(groups ?? {}).flatMap((value) => {
     if (!value || typeof value !== "object") {
@@ -161,9 +168,9 @@ export async function collectTelegramSecurityAuditFindings(params: {
       severity: "critical",
       title: "Telegram group allowlist contains wildcard",
       detail:
-        'Telegram group sender allowlist contains "*", which allows any group member to run /… commands and control directives.',
+        'Telegram group sender allowlist contains "*" or an access group that matches every sender, which allows any group member to run /… commands and control directives.',
       remediation:
-        'Remove "*" from channels.telegram.groupAllowFrom and pairing store; prefer explicit numeric Telegram user IDs.',
+        'Remove "*" and access groups that match every sender from channels.telegram.groupAllowFrom, and "*" from the pairing store; prefer explicit numeric Telegram user IDs.',
     });
     return findings;
   }

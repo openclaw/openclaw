@@ -123,6 +123,20 @@ describe("Telegram security audit findings", () => {
     ]);
   });
 
+  it.each([["*"], [" "]])(
+    "reports a group sender wildcard for an access group with members %j",
+    async (member) => {
+      const findings = await audit(
+        { groups: { "-100123": {} }, groupAllowFrom: ["accessGroup:ops"] },
+        undefined,
+        { ops: { type: "message.senders", members: { telegram: [member] } } },
+      );
+      expect(findings).toMatchObject([
+        { checkId: "channels.telegram.groups.allowFrom.wildcard", severity: "critical" },
+      ]);
+    },
+  );
+
   it.each<[string, OpenClawConfig["accessGroups"]]>([
     ["missing", undefined],
     ["aud", { aud: { type: "discord.channelAudience", guildId: "1", channelId: "2" } }],
