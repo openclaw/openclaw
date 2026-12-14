@@ -14447,28 +14447,27 @@ describe("shared test-source check execution", () => {
     ]);
   });
 
-  it.each([["src/shared.test-support.d.ts"], ["src/shared.test-support.ts", "tsconfig.json"]])(
-    "retains full execution for %j",
-    (...changedPaths) => {
-      const manifest = runManifest(changedPaths);
-      expect(manifest.status, manifest.output).toBe(0);
-      expect(readJsonOutput(manifest.outputs, "check_plan_input_json").preserveFullChecks).toBe(
-        true,
-      );
-      const rows = readJsonOutput(manifest.checkPlanOutputs, "check_matrix").include;
-      expect(
-        rows.filter(({ task }: { task: string }) => ["prod-types", "test-types"].includes(task)),
-      ).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ task: "prod-types" }),
-          expect.objectContaining({ task: "test-types" }),
-        ]),
-      );
-      expect(
-        rows.every((row: { type_graph_names_json?: string }) => !row.type_graph_names_json),
-      ).toBe(true);
-    },
-  );
+  it.each([
+    ["test/helpers/shared.ts"],
+    ["src/shared.test-support.d.ts"],
+    ["src/shared.test-support.ts", "tsconfig.json"],
+  ])("retains full execution for %j", (...changedPaths) => {
+    const manifest = runManifest(changedPaths);
+    expect(manifest.status, manifest.output).toBe(0);
+    expect(readJsonOutput(manifest.outputs, "check_plan_input_json").preserveFullChecks).toBe(true);
+    const rows = readJsonOutput(manifest.checkPlanOutputs, "check_matrix").include;
+    expect(
+      rows.filter(({ task }: { task: string }) => ["prod-types", "test-types"].includes(task)),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ task: "prod-types" }),
+        expect.objectContaining({ task: "test-types" }),
+      ]),
+    );
+    expect(
+      rows.every((row: { type_graph_names_json?: string }) => !row.type_graph_names_json),
+    ).toBe(true);
+  });
 });
 
 describe("extension lint PR admission", () => {
