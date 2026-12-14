@@ -68,8 +68,13 @@ export const operations = {
   createClaims: (
     s: Storage,
     a: Access,
-    input: { values: In<Storage["createClaims"]>; actor: string },
-  ) => s.createClaims(input.values, a, input.actor),
+    input: {
+      values: In<Storage["createClaims"]>;
+      actor: string;
+      memoryImportRows?: Parameters<Storage["createClaims"]>[3];
+    },
+  ) => s.createClaims(input.values, a, input.actor, input.memoryImportRows),
+  resumeMemoryImport: (s: Storage, a: Access) => s.resumeMemoryImport(a),
   createRelationship: (
     s: Storage,
     a: Access,

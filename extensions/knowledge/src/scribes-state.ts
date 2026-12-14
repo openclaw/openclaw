@@ -389,7 +389,11 @@ export async function loadScribes(
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (scribe.id === "memory" && session) {
-        snapshot.memorySources = previousMemorySources(messageText(messages[sentIndex]));
+        const sent = messages[sentIndex];
+        const metadata = isRecord(sent) ? sent["__openclaw"] : undefined;
+        snapshot.memorySources = previousMemorySources(
+          isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
+        );
       }
       if (feature && (result?.state === "done" || result?.state === "on")) {
         const history = run?.run;

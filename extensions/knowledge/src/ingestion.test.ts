@@ -531,44 +531,93 @@ function literalClaim(
   };
 }
 
-it("counts every saved memory published during recovery once", async () => {
-  const f = await batchFixture();
-  const entries = ["one", "two"].map((id) => ({
-    id,
-    text: "Morgan attended the review.",
-    category: "fact",
-    createdAt: 1234,
-  }));
-  const claims = entries.map(({ id, text, category, createdAt }) => {
-    const hash = digest(JSON.stringify([digest(text), createdAt, category]));
-    const key = ["lancedb", f.config.vaultId, "main", `lancedb:${id}`, hash];
-    return {
-      ...literalClaim(f, text, `lancedb:${id}`, text),
-      requestId: publicationRequestId(JSON.stringify(key)),
-    };
-  });
-  const interrupted = new KnowledgeStorage(f.config, f.store, (stage) => {
-    if (stage === "after-accept") {
-      throw new Error("interrupted");
+it.each(["deleted", "edited", "unavailable", "legacy", "unrelated"] as const)(
+  "resumes an accepted memory group when the latest row is %s",
+  async (change) => {
+    const f = await batchFixture();
+    const entries = ["one", "two"].map((id) => ({
+      id,
+      text: "Morgan attended the review.",
+      category: "fact",
+      createdAt: 1234,
+    }));
+    const sources = entries.map(({ id, text, category, createdAt }) => {
+      const hash = digest(JSON.stringify([digest(text), createdAt, category]));
+      const key = ["lancedb", f.config.vaultId, "main", `lancedb:${id}`, hash];
+      return {
+        path: `lancedb:${id}`,
+        sha256: hash,
+        requestId: publicationRequestId(JSON.stringify(key)),
+      };
+    });
+    const claims = [];
+    for (const source of sources) {
+      const requestId = change === "unrelated" ? randomUUID() : source.requestId;
+      const text = entries[0]!.text;
+      const attribution = `${source.path} (fact, saved 1970-01-01T00:00:01.234Z)`;
+      const attachment = await f.service.attach(
+        {
+          requestId,
+          filename: "memory.txt",
+          attribution,
+          mediaType: "text/plain",
+          offset: 0,
+          data: Buffer.from(text).toString("base64"),
+          final: true,
+        },
+        f.owner,
+      );
+      claims.push({
+        ...literalClaim(f, text, attribution, text),
+        requestId,
+        evidence: [attachment.evidence!],
+      });
     }
-  });
-  await expect(interrupted.createClaims(claims, f.access(), "agent")).rejects.toThrow(
-    "interrupted",
-  );
-  const read = vi
-    .fn()
-    .mockResolvedValueOnce({ entries: entries.slice(0, 1), nextCursor: "one" })
-    .mockResolvedValueOnce({ entries: entries.slice(1) })
-    .mockRejectedValueOnce(new Error("Reader stopped during rescan"))
-    .mockResolvedValue({ entries });
-  f.owner.tool.toolBindings = {
-    knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb"] },
-    knowledge_memory_import_lancedb: { read },
-  };
-  const run = () => f.service.memory_import_progress({ operation: "import_lancedb" }, f.owner);
-  await expect(run()).resolves.toMatchObject({ saved: 2, alreadyKnown: 0 });
-  await expect(run()).resolves.toMatchObject({ saved: 0, alreadyKnown: 2 });
-});
+    const interrupted = new KnowledgeStorage(f.config, f.store, (stage) => {
+      if (stage === "after-accept") {
+        throw new Error("interrupted");
+      }
+    });
+    const recorded = change === "legacy" || change === "unrelated" ? undefined : sources;
+    await expect(interrupted.createClaims(claims, f.access(), "agent", recorded)).rejects.toThrow(
+      "interrupted",
+    );
+    const current =
+      change === "deleted" || change === "legacy" ? entries.slice(0, 1) : entries.slice();
+    if (change === "edited") {
+      current[1] = { ...entries[1]!, text: "Morgan changed the meeting." };
+    }
+    const read = vi.fn().mockResolvedValue({ entries: current });
+    if (change === "unavailable") {
+      read.mockRejectedValueOnce(new Error("Reader unavailable"));
+    }
+    f.owner.tool.toolBindings = {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb"] },
+      knowledge_memory_import_lancedb: { read },
+    };
+    const run = () => f.service.memory_import_progress({ operation: "import_lancedb" }, f.owner);
+    if (change === "unrelated") {
+      await expect(run()).rejects.toThrow(/publication pending/);
+      expect(interrupted.mutation(f.access(), claims[0]!.requestId).receipt?.state).toBe(
+        "accepted",
+      );
+      return;
+    }
+    const saved = change === "edited" ? 3 : 2;
+    await expect(run()).resolves.toMatchObject({
+      saved,
+      alreadyKnown: 0,
+      ...(change === "unavailable"
+        ? { completed: [], lanceDbStatus: "failed" }
+        : { completed: ["lancedb"] }),
+    });
+    for (const { requestId } of claims) {
+      expect((await f.service.mutation({ requestId }, f.owner)).receipt?.state).toBe("published");
+    }
+    await expect(run()).resolves.toMatchObject({ saved: 0, alreadyKnown: current.length });
+    expect((await f.service.records_detail({}, f.owner)).total).toBe(saved);
+  },
+);
 
 it("recovers literal claims by source after interruption and regrouping", async () => {
   const f = await batchFixture();

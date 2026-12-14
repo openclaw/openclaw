@@ -545,7 +545,11 @@ export function openStartDialog(input: StartDialogInput) {
     () => void run(),
     "knowledge-button knowledge-primary",
   );
-  const ready = () => pluginReady && (prompt.edited() ? Boolean(prompt.value().trim()) : valid());
+  const ready = () =>
+    pluginReady &&
+    (prompt.edited()
+      ? Boolean(prompt.value().trim()) && (scribe.id !== "memory" || valid())
+      : valid());
   const allowed = () => input.canWrite && (input.canAdmin || mode() === "once");
   const refresh = () => {
     submit.disabled = starting || !allowed() || !ready();

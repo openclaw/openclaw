@@ -779,36 +779,65 @@ const statusLine = (state: string, summary: string) => ({
   content: `Done.\nScribe status: ${state} — ${summary}`,
 });
 
-it("starts a failed one-time scribe again from the start dialog with a new attempt", async () => {
+it.each([
+  ["memory-md", "dreams"],
+  ["memory-md", "lancedb"],
+] as const)(
+  "restarts a failed import with the admitted selection despite edited text (%s, %s)",
+  async (file, second) => {
+    const label = "Scribe · Learn from Memory";
+    const setup = scribeSetup("memory", "once", { sources: [file, second] }, "America/Los_Angeles");
+    const { render, ui, calls, create, page } = fixture({
+      sessions: { [label]: { key: "s-mem", displayName: label } },
+      history: {
+        "s-mem": [
+          {
+            ...userText(
+              setupPrompt(scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC")),
+            ),
+            __openclaw: { knowledgeMemorySources: setup.options.sources },
+          },
+          statusLine("failed", "Store was not writable"),
+        ],
+      },
+    });
+    ui.s.scribe = "memory";
+    const view = await render();
+    expect(view.querySelector(".scribe-chip-warn")?.textContent).toBe("Failing");
+    expect(buttonNamed(view, "Repair")).toBeUndefined();
+    buttonNamed(view, "Start again…").click();
+    buttonNamed(page.querySelector("dialog")!, "Start import").click();
+    await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
+    expect(create).not.toHaveBeenCalled();
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(calls.at(-1)![1]).toEqual({
+      sessionKey: "s-mem",
+      agentId: "main",
+      message: setupPrompt(scribeSetup("memory", "once", setup.options, timezone)),
+      toolBindings: { knowledge_scribe: { kind: "memory", sources: [file, second] } },
+      idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
+    });
+  },
+);
+
+it("requires a new choice when only the editable memory prompt survived", async () => {
   const label = "Scribe · Learn from Memory";
-  const setup = scribeSetup(
-    "memory",
-    "once",
-    { sources: ["memory-md", "dreams"] },
-    "America/Los_Angeles",
-  );
-  const { render, ui, calls, create, page } = fixture({
+  const text = setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), "UTC"));
+  const { render, ui, page } = fixture({
     sessions: { [label]: { key: "s-mem", displayName: label } },
-    history: {
-      "s-mem": [userText(setupPrompt(setup)), statusLine("failed", "Store was not writable")],
-    },
+    history: { "s-mem": [userText(text), statusLine("failed", "Interrupted")] },
   });
   ui.s.scribe = "memory";
-  const view = await render();
-  expect(view.querySelector(".scribe-chip-warn")?.textContent).toBe("Failing");
-  expect(buttonNamed(view, "Repair")).toBeUndefined();
-  buttonNamed(view, "Start again…").click();
-  buttonNamed(page.querySelector("dialog")!, "Start import").click();
-  await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
-  expect(create).not.toHaveBeenCalled();
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  expect(calls.at(-1)![1]).toEqual({
-    sessionKey: "s-mem",
-    agentId: "main",
-    message: setupPrompt(scribeSetup("memory", "once", setup.options, timezone)),
-    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md", "dreams"] } },
-    idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
-  });
+  buttonNamed(await render(), "Start again…").click();
+  const dialog = page.querySelector("dialog")!;
+  expect(dialog.querySelector("input:checked")).toBeNull();
+  const edit = dialog.querySelector("textarea")!;
+  edit.value = "Please continue.";
+  edit.dispatchEvent(new Event("input"));
+  const submit = buttonNamed(dialog, "Start import");
+  expect(submit.disabled).toBe(true);
+  dialog.querySelector<HTMLInputElement>("#scribe-memory-daily")!.click();
+  expect(submit.disabled).toBe(false);
 });
 
 it("recovers a conversation whose start never arrived or whose once turn stopped", async () => {
@@ -820,7 +849,14 @@ it("recovers a conversation whose start never arrived or whose once turn stopped
       [reviewLabel]: { key: "s-review-empty", displayName: reviewLabel },
       [memoryLabel]: { key: "s-mem-stopped", displayName: memoryLabel, status: "interrupted" },
     },
-    history: { "s-mem-stopped": [userText(setupPrompt(setup))] },
+    history: {
+      "s-mem-stopped": [
+        {
+          ...userText(setupPrompt(setup)),
+          __openclaw: { knowledgeMemorySources: setup.options.sources },
+        },
+      ],
+    },
   });
   const view = await render();
   buttonNamed(view, "Turn on…").click();

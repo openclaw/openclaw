@@ -14,6 +14,7 @@ import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js"
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
+import { acceptedMemoryRows } from "./memory-import-sources.js";
 import { referenceIds } from "./merge.js";
 import {
   SavePage,
@@ -156,7 +157,37 @@ const CLAIM_GROUP_INPUT_MIB = 32;
 type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
 
 export class StorageIngestion extends StorageLifecycle {
-  async createClaims(inputs: ClaimInput[], access: VaultAccess, actor: string): Promise<Receipt[]> {
+  async resumeMemoryImport(access: VaultAccess) {
+    access.assertCurrent();
+    if (access.scope.visibility !== "private" || !this.config.writesEnabled) {
+      throw blocked();
+    }
+    await this.initialize(access);
+    const [latest] = this.history(access, { limit: 1 }).mutations;
+    if (latest?.state !== "accepted") {
+      return [];
+    }
+    const scope = scopeKey(access.scope);
+    const rows = this.store.withDatabase((db) => {
+      if (this.row(db, scope, latest.requestId)?.state !== "bulk") {
+        return undefined;
+      }
+      const plan = this.claimPlan(db, scope, this.claimOwner(db, scope, latest.requestId));
+      return acceptedMemoryRows(plan, this.config.vaultId, access.agentId);
+    });
+    // A group containing only intermediate passages still needs publication.
+    if (!rows || this.resume(access, latest.requestId).state !== "published") {
+      throw blocked();
+    }
+    return rows;
+  }
+
+  async createClaims(
+    inputs: ClaimInput[],
+    access: VaultAccess,
+    actor: string,
+    memoryImportRows?: Plan["memoryImportRows"],
+  ): Promise<Receipt[]> {
     access.assertCurrent();
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
@@ -242,6 +273,9 @@ export class StorageIngestion extends StorageLifecycle {
         actor,
       );
       prepared.claims = fresh.map(({ input, intent }) => ({ request: input.requestId, intent }));
+      prepared.memoryImportRows = memoryImportRows?.filter(
+        ({ requestId }) => claims.has(requestId) && !saved.has(requestId),
+      );
       const first = fresh[0]!;
       if (
         this.accept(first.input.requestId, first.intent, prepared, access, actor).state !==

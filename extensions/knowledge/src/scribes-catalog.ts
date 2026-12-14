@@ -279,17 +279,16 @@ export const scheduleWords = (expr: string): string | undefined => SCHEDULE_WORD
 const listWords = (items: string[]) =>
   items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : (items[0] ?? "none");
 
-function memorySettings(sources: readonly MemorySource[]) {
-  return `Memory sources: ${listWords(sources.map((source) => MEMORY_WORDS[source]))}.`;
-}
-
-export function previousMemorySources(message: string) {
-  const line = message.split("\n").find((s) => s.startsWith("- Memory sources: "));
-  const sources = choicesOf(MEMORY_WORDS).filter((source) => line?.includes(MEMORY_WORDS[source]));
-  if (sources.includes("lancedb") && !sources.includes("memory-md")) {
+export function previousMemorySources(value: unknown): MemorySource[] {
+  if (!Array.isArray(value)) {
     return [];
   }
-  return line === "- " + memorySettings(sources) ? sources : [];
+  const selected = new Set<unknown>(value);
+  const sources = choicesOf(MEMORY_WORDS).filter((source) => selected.has(source));
+  if (sources.length !== value.length || (selected.has("lancedb") && !selected.has("memory-md"))) {
+    return [];
+  }
+  return sources;
 }
 
 const CONSOLIDATION_AMOUNTS: Record<ReviewSchedule, { timelines: number; pages: number }> = {
@@ -320,7 +319,7 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
     ];
   }
   if ("sources" in options) {
-    return [memorySettings(options.sources)];
+    return [`Memory sources: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`];
   }
   if ("sent" in options) {
     return [

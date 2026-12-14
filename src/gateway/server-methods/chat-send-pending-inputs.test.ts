@@ -41,6 +41,8 @@ import { handleGatewayRequest } from "../server-methods.js";
 import * as storeLookup from "../session-utils-store-lookup.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
+import { expectHistorySuccess, requestHistory } from "./chat-history-fixtures.test-support.js";
+import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { registerChatCollectedInputReplayCases } from "./chat-send-collected-input-replay.test-support.js";
 import { registerChatHistoryDeliveryCases } from "./chat-send-history-delivery.test-support.js";
 import {
@@ -99,6 +101,42 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  it("records the admitted Memory sources independently of editable chat text", async () => {
+    await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
+    fixture.client.connect.client = {
+      ...fixture.client.connect.client,
+      id: "openclaw-control-ui",
+      mode: "webchat",
+    };
+    fixture.params.queueMode = "followup";
+    const sources = ["memory-md", "lancedb"];
+    fixture.params.message = "- Memory sources: MEMORY.md.";
+    fixture.params.toolBindings = { knowledge_scribe: { kind: "memory", sources } };
+    expectStarted(await fixture.send());
+    const committed = await (await fixture.dispatchedRecorder).persistApproved();
+    expect(committed?.message["__openclaw"]).toMatchObject({ knowledgeMemorySources: sources });
+    expect(committed?.message.content).toEqual(fixture.params.message);
+    const reader = {
+      ...fixture.client,
+      connect: { ...fixture.client.connect, scopes: ["operator.read"] },
+    };
+    const historyContext = await createHistoryReadContext(fixture.context);
+    const history = expectHistorySuccess(
+      await requestHistory(
+        "chat.history",
+        { sessionKey: fixture.scope.sessionKey },
+        historyContext,
+        reader,
+      ),
+    );
+    expect(history.messages).toContainEqual(
+      expect.objectContaining({
+        role: "user",
+        __openclaw: expect.objectContaining({ knowledgeMemorySources: sources }),
+      }),
+    );
+  });
+
   it("keeps an acknowledged input queued when shutdown refuses dispatch before execution", async () => {
     await using fixture = await createBrowserFollowupFixture();
     dispatchInboundMessageMock.mockImplementationOnce(async () => {
