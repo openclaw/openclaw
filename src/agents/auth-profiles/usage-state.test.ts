@@ -435,7 +435,7 @@ it.each([
 
 describe("clearTransientCooldowns", () => {
   it("clears only the rate-limit windows and keeps other model restrictions", () => {
-    const later = Date.now() + 120_000;
+    const laterEnd = Date.now() + 120_000;
     const sooner = Date.now() + 60_000;
     const rateLimit = (model: string, at: number) => ({
       model,
@@ -460,14 +460,14 @@ describe("clearTransientCooldowns", () => {
       errorCount: 2,
     });
     const store = makeStore({
-      limitedFirst: window(rateLimit("a", later), notFound("b", sooner)),
-      limitedSecond: window(notFound("b", later), rateLimit("a", sooner)),
+      limitedFirst: window(rateLimit("a", laterEnd), notFound("b", sooner)),
+      limitedSecond: window(notFound("b", laterEnd), rateLimit("a", sooner)),
     });
 
     expect(clearTransientCooldowns(store, new Set(["limitedFirst", "limitedSecond"]))).toBe(true);
     for (const [id, at] of [
       ["limitedFirst", sooner],
-      ["limitedSecond", later],
+      ["limitedSecond", laterEnd],
     ] as const) {
       expect(store.usageStats?.[id]).toMatchObject({
         cooldownModel: "b",
