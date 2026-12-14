@@ -604,6 +604,7 @@ describe("image tool implicit imageModel config", () => {
           ...(prepared
             ? {
                 preparedModelRuntime: {
+                  modelCatalog: { entries: [], routeVariants: [] },
                   mediaCapabilityProviders: { mediaUnderstandingProviders: [] },
                 } as never,
               }

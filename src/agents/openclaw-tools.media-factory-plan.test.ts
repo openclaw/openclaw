@@ -249,6 +249,7 @@ describe("optional media tool factory planning", () => {
     const snapshot = installSnapshot(config, []);
     const preparedModelRuntime = {
       metadataSnapshot: snapshot,
+      modelCatalog: { entries: [], routeVariants: [] },
       mediaCapabilityProviders: { mediaUnderstandingProviders: [] },
     } as never;
     const oauthStore = createAuthStore();
