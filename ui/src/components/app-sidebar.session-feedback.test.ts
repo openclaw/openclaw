@@ -760,18 +760,33 @@ describe("sidebar session feedback", () => {
     const children = () =>
       sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
     await vi.waitFor(() => expect(children()).toContain(child.key));
+    const visible = () => sidebar.visibleSessionRowsInOrder().map((row) => row.key);
+    const patch = (session: GatewaySessionRow) =>
+      publishEvent("sessions.changed", {
+        sessionKey: outer.key,
+        reason: "patch",
+        session,
+        ancestorSessions: first.sessions,
+      });
     const archived = { ...outer, archived: true, updatedAt: 2 };
     describeWorker.mockResolvedValue({ session: archived });
-    publishEvent("sessions.changed", {
-      sessionKey: outer.key,
-      reason: "patch",
-      session: archived,
-      ancestorSessions: first.sessions,
-    });
-    await vi.waitFor(() =>
-      expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(child.key),
-    );
+    patch(archived);
+    await vi.waitFor(() => expect(visible()).toContain(child.key));
     expect(children()).not.toContain(child.key);
+    const higher = { ...worker, key: "agent:main:subagent:higher" };
+    const restored = { ...outer, archived: false, updatedAt: 3, spawnedBy: higher.key };
+    const pending = createDeferred<{ session: typeof higher }>();
+    describeWorker.mockImplementation(async (key: string) =>
+      key === higher.key ? pending.promise : { session: restored },
+    );
+    try {
+      patch(restored);
+      await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledWith(higher.key));
+      expect(visible()).toContain(child.key);
+    } finally {
+      pending.resolve({ session: higher });
+    }
+    await vi.waitFor(() => expect(children()).toContain(child.key));
   });
 
   it("keeps a resolved parent through a schedule change and rechecks an overlapping refresh", async () => {

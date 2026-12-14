@@ -169,7 +169,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   let previousWorker: ((key: string) => GatewaySessionRow | undefined) | undefined;
   const mainKeys = new Set<string>();
   const pendingLineage = new Set<string>();
-  let shownWhilePending = new Set<string>();
+  let placed = new Set<string>();
   const entry: SidebarContinuation = {
     pendingLineage,
     get scope() {
@@ -341,22 +341,21 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         }
         const parent = known ?? workerRow(key);
         if (!parent) {
-          if (parent === undefined) {
-            if (listed || shownWhilePending.has(row.key)) {
-              stillShown.add(row.key);
-            } else {
-              pendingLineage.add(row.key);
-            }
+          if (parent === undefined && !listed && !placed.has(row.key)) {
+            pendingLineage.add(row.key);
           }
           break;
         }
         current = parent;
       }
+      if (!pendingLineage.has(row.key)) {
+        stillShown.add(row.key);
+      }
     }
     const connection = sessions.captureConnectionScope();
     previousWorker = (key) =>
       connection && sessions.isConnectionScopeCurrent(connection) ? baseRows.get(key) : undefined;
-    shownWhilePending = stillShown;
+    placed = stillShown;
     const visible = needed.size ? [...held] : held;
     for (const [key, lookup] of workers) {
       if (!needed.has(key)) {
