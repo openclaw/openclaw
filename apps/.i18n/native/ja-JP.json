@@ -539,6 +539,7 @@
     "native.android.4580522d689b458a": "ネイティブ Talk：この構成では Gateway リレーを利用できないため、デバイスの音声認識と設定済みの Talk 音声を使用します。",
     "native.android.45bec804a626b06c": "リンク済み",
     "native.android.45c6f55256b33df9": "このGatewayに接続されているメッセージングサービス。",
+    "native.android.45d5127f5d98a9ad": "Talkを開始するには、エージェントとの会話を選択してください。",
     "native.android.45f04c306ee1c618": "events",
     "native.android.4608f3640e7fca6f": "プロバイダーカタログ",
     "native.android.4687112738251d73": "セットアップガイドを開けませんでした。",
