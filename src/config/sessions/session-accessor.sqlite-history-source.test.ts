@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { expect, it } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { requireNativeSqliteDatabase } from "../../infra/sql-connection.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -33,57 +34,54 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
       sessionKey: "agent:main:source-message-ids",
       env: state.env,
     };
-    const events: unknown[] = [header];
-    let parentId: string | null = null;
-    for (let index = 0; index < 80; index++) {
-      const id = `msg-${index}`;
-      events.push(messageEvent(id, parentId, `active message ${index}`));
-      parentId = id;
-    }
-    // Off-path branch sibling off msg-10, followed by active continuation off msg-79.
-    events.push(messageEvent("off-path-msg", "msg-10", "off-path branch message"));
-    events.push(messageEvent("msg-80", parentId, "active tip message"));
-
     const resolved = resolveSqliteTranscriptScope(scope);
     const options = toDatabaseOptions(resolved);
-    await importSqliteSessionRowsBatch({
-      agentId: resolved.agentId,
-      path: options.path,
-      env: state.env,
-      rows: [
-        {
-          sessionKey: scope.sessionKey,
-          entry: { sessionId: scope.sessionId, updatedAt: 1 },
-          events,
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          for (let index = 0; index < 80; index++) {
+            const id = `msg-${index}`;
+            append(messageEvent(id, parentId, `active message ${index}`));
+            parentId = id;
+          }
+          // Off-path branch sibling off msg-10, followed by active continuation off msg-79.
+          append(messageEvent("off-path-msg", "msg-10", "off-path branch message"));
+          append(messageEvent("msg-80", parentId, "active tip message"));
         },
-      ],
-    });
+      },
+    ]);
 
     const readPage = (messageIds: string[]) => {
       const result = withOpenClawAgentDatabaseReadOnly((database) => {
         const tracker = trackSqliteStatementExecutions(
-          database.db,
+          requireNativeSqliteDatabase(database.db),
           ["fallbackScan", "activeLookup"],
           (sql) => {
             if (sql.includes('not exists (select "identity"."seq"')) {
               return "fallbackScan";
             }
-            if (sql.includes('from "session_transcript_active_events" as "active"')) {
+            if (sql.startsWith('select "event"."seq", "active"."active_position"')) {
               return "activeLookup";
             }
             return null;
           },
         );
         try {
-          const page = readCurrentProjectionSnapshot(database, resolved, (projection) =>
+          const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) =>
             readSessionTranscriptSourcePageFromProjection(projection, {
               mode: "page",
               includeOffPathMessages: true,
               messageIds,
             }),
           );
+          assert(snapshot.kind === "value");
           return {
-            ids: page.events.map((entry) => (entry.event as { id?: string }).id),
+            ids: snapshot.value.events.map((entry) => (entry.event as { id?: string }).id),
             counts: { ...tracker.counts },
           };
         } finally {
