@@ -288,7 +288,9 @@ function* createMessageToolSteps(
       const run = params.run;
       delete params.run;
       if (run !== undefined && (typeof run !== "boolean" || action !== "send")) {
-        throw new Error('run must be a boolean on action="send".');
+        throw new Error(
+          'run must be a boolean on action="send". Nothing was posted; use true for a handoff or omit run.',
+        );
       }
       const sessionsSend = boundSend;
       const fileOutput = params.output === "file";
@@ -644,7 +646,7 @@ function* createMessageToolSteps(
               room.sessionKey === options?.agentSessionKey
             ) {
               throw new Error(
-                "Run needs a different, already bound conversation. Nothing was posted.",
+                "Run needs one already bound conversation. Nothing was posted; choose a different bound group or omit run for a plain send.",
               );
             }
             const current = resolveAgentRoute({
@@ -810,7 +812,7 @@ function* createMessageToolSteps(
                 post: refused ? "not_posted" : "unconfirmed",
                 session: "not_started",
                 notice: refused
-                  ? `Nothing was posted: ${formatErrorMessage(error)}`
+                  ? `Nothing was posted. Check the destination and send permissions. ${formatErrorMessage(error)}`
                   : uncertainRunNotice,
               });
             }
@@ -1091,7 +1093,8 @@ function* createMessageToolSteps(
             }
             let runNotice: string | undefined;
             if (notPosted) {
-              runNotice = "The send was suppressed. Nothing was posted and no session was started.";
+              runNotice =
+                "The send was suppressed. Nothing was posted and no session was started. Check the message and send policy.";
             } else if (partial) {
               runNotice = partialRunNotice;
             } else if (!confirmed) {
@@ -1101,7 +1104,7 @@ function* createMessageToolSteps(
                 "The destination or final text could not be verified. Inspect the post; do not resend it.";
             } else if (targetChanged) {
               runNotice =
-                "The destination session changed before admission. No turn started. Do not repeat the post.";
+                "The destination session changed before admission. No turn started. Do not repeat the post; check the group binding.";
             } else if (session !== "accepted") {
               runNotice =
                 session === "not_started"

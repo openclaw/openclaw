@@ -509,9 +509,16 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         ).rejects.toThrow(
           "Nothing was posted; choose a bound group without a thread or omit run for a plain send.",
         );
+        const postsBeforeMissing = post.mock.calls.length;
         await expect(
           tool.execute("missing", { ...args, run: true, target: "nextcloud-talk:unbound" }),
-        ).rejects.toThrow("bound conversation");
+        ).rejects.toThrow(
+          new Error(
+            "Run needs one already bound conversation. Nothing was posted; choose a different bound group or omit run for a plain send.",
+          ),
+        );
+        expect(post).toHaveBeenCalledTimes(postsBeforeMissing);
+        expect(sessionsSend).not.toHaveBeenCalled();
         await expect(
           tool.execute("voice", {
             ...args,
