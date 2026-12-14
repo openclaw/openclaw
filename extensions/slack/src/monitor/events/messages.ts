@@ -208,8 +208,13 @@ export function registerSlackMessageEvents(params: {
                     ts,
                     senderId,
                     () =>
-                      resolveSlackHistoryMessageText(editedMessage) ??
-                      (typeof edited?.text === "string" ? "" : undefined),
+                      resolveSlackHistoryMessageText({
+                        text: typeof edited?.text === "string" ? edited.text : undefined,
+                        blocks: Array.isArray(edited?.blocks) ? edited.blocks : undefined,
+                        attachments:
+                          "attachments" in editedMessage ? editedMessage.attachments : undefined,
+                        files: "files" in editedMessage ? editedMessage.files : undefined,
+                      }) ?? (typeof edited?.text === "string" ? "" : undefined),
                     Number(asString(revision?.ts) ?? event.event_ts),
                   );
                 }

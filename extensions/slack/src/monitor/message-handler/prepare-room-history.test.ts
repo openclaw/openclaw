@@ -268,97 +268,102 @@ describe("Slack platform-authoritative automatic room history", () => {
 
   it("keeps only the visible author's edits during download and while queued without notifying", async () => {
     const f = fixture(3, "all");
-    const app = new App({
-      token: "synthetic-token",
-      signingSecret: "synthetic-secret",
-      botId: "B1",
-      botUserId: "B1",
-      tokenVerificationEnabled: false,
-    });
-    const ctx = f.createContext(app);
-    ctx.cfg.messages = { ackReactionScope: "off", inbound: { debounceMs: 0 } };
-    ctx.cfg.channels!.slack!.channels = { C1: { users: ["U1"], requireMention: true } };
     const original = {
       ts: "19.000",
       user: "U2",
       text: "Thursday",
       blocks: [
         {
-          type: "table" as const,
-          rows: [[{ type: "raw_text" as const, text: "Retained schedule" }]],
+          type: "table",
+          rows: [[{ type: "raw_text", text: "Retained schedule" }]],
         },
       ],
       files: [imageFile("F1")],
     };
-    vi.spyOn(app.client.conversations, "history").mockResolvedValue({
-      ok: true,
-      messages: [original],
-    });
-    const handleSlackMessage = vi.fn(createSlackMessageHandler({ ctx }));
-    registerSlackMessageEvents({ ctx, handleSlackMessage });
-    const edit = (time: number, changes: Partial<typeof original>) =>
-      channelEvents(app)({
-        type: "message",
-        subtype: "message_changed",
-        message: { ...original, ...changes },
-        event_ts: String(time),
-      });
-    mediaFetchMock.mockImplementation(async () => {
-      vi.mocked(enqueueRoutedSystemEvent).mockClear();
-      await edit(21, { text: "Friday" });
-      return imageResponse();
-    });
-    const queued = new AbortController();
-    let readBody: () => string | undefined = () => undefined;
-    let initial: { caption?: string; image?: string } | undefined;
-    ctx.dispatchReplyFromConfig = async ({ ctx: payload, replyOptions, dispatcher }) => {
-      const entry = payload.InboundHistory?.[0];
-      const path = entry?.media?.[0]?.path;
-      if (path) {
-        mediaPaths.add(path);
-      }
-      initial = { caption: entry?.body, image: entry?.media?.[0]?.messageId };
-      const pending = replyOptions?.pendingGroupHistory;
-      if (
-        entry &&
-        pending?.rowCount === payload.InboundHistory?.length &&
-        pending?.senders.has(entry)
-      ) {
-        const read = pending.retainQueuedRows?.(() => [entry], queued.signal);
-        readBody = () => read?.(entry);
-      }
-      return {
-        queuedFinal: false,
-        counts: dispatcher.getQueuedCounts(),
-        deferredToActiveRun: "followup",
-      };
-    };
-    await handleSlackMessage(f.message, {
-      source: "app_mention",
-      wasMentioned: true,
-      awaitDispatch: true,
-    });
-    expect(initial?.caption?.split("\n")[0]).toBe("Friday");
-    expect(initial?.caption).toContain("Retained schedule");
-    expect(initial?.image).toBe(original.ts);
-    await edit(23, { text: "Saturday <@U1>" });
-    await edit(24, { text: "Sunday", user: "U3" });
-    await edit(22, { text: "Thursday" });
-    const corrected = readBody();
-    expect(corrected?.split("\n")[0]).toBe("Saturday <@U1> (U1)");
-    expect(corrected).toContain("Retained schedule");
-    await edit(25, {
-      text: undefined,
-      blocks: [],
-      files: [{ ...imageFile("F2"), name: "schedule.pdf", mimetype: "application/pdf" }],
-    });
-    const fileOnly = readBody();
-    expect(fileOnly).toContain("[attached: schedule.pdf (application/pdf");
-    queued.abort();
-    await edit(26, { text: "Monday" });
-    expect(readBody()).toBe(fileOnly);
-    expect(handleSlackMessage).toHaveBeenCalledOnce();
-    expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
+    await withServer(
+      (_request, response) => {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: true, messages: [original] }));
+      },
+      async (url) => {
+        const app = new App({
+          token: "synthetic-token",
+          signingSecret: "synthetic-secret",
+          botId: "B1",
+          botUserId: "B1",
+          tokenVerificationEnabled: false,
+          clientOptions: { slackApiUrl: `${url}/api/`, retryConfig: { retries: 0 } },
+        });
+        const ctx = f.createContext(app);
+        ctx.cfg.messages = { ackReactionScope: "off", inbound: { debounceMs: 0 } };
+        ctx.cfg.channels!.slack!.channels = { C1: { users: ["U1"], requireMention: true } };
+        const handleSlackMessage = vi.fn(createSlackMessageHandler({ ctx }));
+        registerSlackMessageEvents({ ctx, handleSlackMessage });
+        const edit = (time: number, changes: Partial<typeof original>) =>
+          channelEvents(app)({
+            type: "message",
+            subtype: "message_changed",
+            message: { ...original, ...changes },
+            event_ts: String(time),
+          });
+        mediaFetchMock.mockImplementation(async () => {
+          vi.mocked(enqueueRoutedSystemEvent).mockClear();
+          await edit(21, { text: "Friday" });
+          return imageResponse();
+        });
+        const queued = new AbortController();
+        let readBody: () => string | undefined = () => undefined;
+        let initial: { caption?: string; image?: string } | undefined;
+        ctx.dispatchReplyFromConfig = async ({ ctx: payload, replyOptions, dispatcher }) => {
+          const entry = payload.InboundHistory?.[0];
+          const path = entry?.media?.[0]?.path;
+          if (path) {
+            mediaPaths.add(path);
+          }
+          initial = { caption: entry?.body, image: entry?.media?.[0]?.messageId };
+          const pending = replyOptions?.pendingGroupHistory;
+          if (
+            entry &&
+            pending?.rowCount === payload.InboundHistory?.length &&
+            pending?.senders.has(entry)
+          ) {
+            const read = pending.retainQueuedRows?.(() => [entry], queued.signal);
+            readBody = () => read?.(entry);
+          }
+          return {
+            queuedFinal: false,
+            counts: dispatcher.getQueuedCounts(),
+            deferredToActiveRun: "followup",
+          };
+        };
+        await handleSlackMessage(f.message, {
+          source: "app_mention",
+          wasMentioned: true,
+          awaitDispatch: true,
+        });
+        expect(initial?.caption?.split("\n")[0]).toBe("Friday");
+        expect(initial?.caption).toContain("Retained schedule");
+        expect(initial?.image).toBe(original.ts);
+        await edit(23, { text: "Saturday <@U1>" });
+        await edit(24, { text: "Sunday", user: "U3" });
+        await edit(22, { text: "Thursday" });
+        const corrected = readBody();
+        expect(corrected?.split("\n")[0]).toBe("Saturday <@U1> (U1)");
+        expect(corrected).toContain("Retained schedule");
+        await edit(25, {
+          text: undefined,
+          blocks: [],
+          files: [{ ...imageFile("F2"), name: "schedule.pdf", mimetype: "application/pdf" }],
+        });
+        const fileOnly = readBody();
+        expect(fileOnly).toContain("[attached: schedule.pdf (application/pdf");
+        queued.abort();
+        await edit(26, { text: "Monday" });
+        expect(readBody()).toBe(fileOnly);
+        expect(handleSlackMessage).toHaveBeenCalledOnce();
+        expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it("shares the history media budget across direct files, forwarded images and later messages", async () => {
