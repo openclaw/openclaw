@@ -1,5 +1,6 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import {
+  formatSharedInstallGatewayFailure,
   formatUpdateFailureFact,
   selectUpdateFailureReportSteps,
 } from "./update-failure-facts-format.js";
@@ -16,7 +17,6 @@ type NoticeRun = Pick<UpdateRunRecord, "status" | "reason"> &
     Pick<UpdateRunRecord, "phase" | "before" | "after" | "verification" | "steps" | "origin">
   >;
 
-/** Serving observation is independent of permission to restart or roll back. */
 export function resolveUpdateRunVerifiedServingVersion(
   verification: UpdateRunRecord["verification"],
   observation: Pick<UpdateRunRecord["steps"][number], "failureFacts" | "exitCode"> | undefined,
@@ -65,29 +65,36 @@ const UPDATE_RUN_DETAILS =
   "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.";
 const PLUGIN_RETRY_FACT = "plugin-maintenance-retry";
 
-/** Keep generated advice in its own bounded ledger field, never in plugin output. */
-export function createPluginMaintenanceRetry(action: "update" | "reload", ids: readonly unknown[]) {
+export function createPluginMaintenanceRetry(
+  action: "update" | "reload",
+  ids: readonly unknown[],
+  consent = false,
+) {
   const prefix = `openclaw plugins ${action}`;
   const reload = action === "reload";
-  const format = (command: string) => `Run \`${command}\` to retry${reload ? " activation" : ""}.`;
-  const safeIds =
-    ids.length > 0 &&
-    ids.every(
-      (id) =>
-        typeof id === "string" &&
-        /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id),
-    );
-  let command = safeIds ? `${prefix} ${ids.join(" ")}` : "";
-  let message = format(command);
-  // The failure fact has its own 200-character cap. Never truncate a command or emit an unsafe ID.
+  const format = (command: string, plugins: string) =>
+    consent
+      ? `${plugins} new permissions: run \`${command}\` to review and approve.`
+      : `Run \`${command}\` to retry${reload ? " activation" : ""}.`;
+  const safeIds = ids.filter(
+    (id): id is string =>
+      typeof id === "string" &&
+      /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id),
+  );
+  let command = ids.length > 0 && safeIds.length === ids.length ? `${prefix} ${ids.join(" ")}` : "";
+  let message = format(
+    command,
+    `${new Intl.ListFormat("en", { type: "conjunction" }).format(safeIds)} ${safeIds.length === 1 ? "wants" : "want"}`,
+  );
   if (!command || message.length > 200) {
     command = `${prefix} ${reload ? "--help" : "--all"}`;
-    message = reload ? `Run \`${command}\` for reload options.` : format(command);
+    message = reload
+      ? `Run \`${command}\` for reload options.`
+      : format(command, "Some plugins want");
   }
   return { command, fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
 }
 
-/** One factual completion summary for the CLI, update views, and final notice. */
 export function renderUpdateRunSummary(
   run: NoticeRun,
   options: { manualCommand?: string } = {},
@@ -189,7 +196,6 @@ export function renderUpdateRunSummary(
     const reason = run.reason ?? (repairRun ? "repair-failed" : "update-failed");
     const observation = run.steps.findLast((step) => step.step === "gateway recovery verification");
     const recovery = run.verification?.recovery;
-    // The request receipt proves continued service only before activation can stop it.
     const keptServing =
       phase === "requested" &&
       !run.steps.some((step) => ["activating", "restarting", "verifying"].includes(step.step));
@@ -202,6 +208,7 @@ export function renderUpdateRunSummary(
           : keptServing && run.verification.serviceRunning
             ? run.verification.runningVersion
             : undefined);
+    const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
     const stepName = failedStep ? ` Failed step: ${failedStep.step}.` : "";
     return [
       headline,
@@ -212,10 +219,14 @@ export function renderUpdateRunSummary(
               : `The previous version (${serving}) is still serving.`,
           ]
         : []),
-      `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE} (${reason}).${detail ? ` ${detail}` : ""}${stepName}`,
-      run.origin?.nextAction && !options.manualCommand
-        ? `Next: ${run.origin.nextAction.replace(/\s+/gu, " ")}`
-        : nextStep,
+      sharedGatewayBlocker
+        ? `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}. ${sharedGatewayBlocker}`
+        : `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE} (${reason}).${detail ? ` ${detail}` : ""}${stepName}`,
+      sharedGatewayBlocker && !options.manualCommand
+        ? UPDATE_RUN_DETAILS
+        : run.origin?.nextAction && !options.manualCommand
+          ? `Next: ${run.origin.nextAction.replace(/\s+/gu, " ")}`
+          : nextStep,
     ].join("\n");
   }
   const repaired = run.steps
@@ -229,9 +240,7 @@ export function renderUpdateRunSummary(
   ].join("\n");
 }
 
-/** Only this renderer's terminal summaries may settle an earlier completion. */
 export function isUpdateRunTerminalNoticeText(text: string): boolean {
-  // Previously stored completion notices keep their original wording on replay.
   const currentText = text.replace(
     "\nFor details, open Settings → Updates in the Control UI or run `openclaw update status` in your terminal.",
     "\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
@@ -281,8 +290,9 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
         )) &&
       [...FAILED_PHASE_DESCRIPTIONS.values(), UNKNOWN_FAILED_PHASE].some(
         (description) =>
-          failure.startsWith(`${operation} failed ${description} (`) &&
-          /\)\.(?: .+)?$/u.test(failure),
+          (failure.startsWith(`${operation} failed ${description} (`) &&
+            /\)\.(?: .+)?$/u.test(failure)) ||
+          failure.startsWith(`${operation} failed ${description}. `),
       )
     ) {
       return true;
@@ -304,7 +314,6 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
   );
 }
 
-/** Only the current milestone may produce a conversation notice. */
 export function renderUpdateRunNotice(
   run: NoticeRun & Pick<UpdateRunRecord, "phase">,
   kind: UpdateRunNoticeKind,
@@ -312,7 +321,6 @@ export function renderUpdateRunNotice(
   if (kind === "finished") {
     return run.status === "running" ? null : renderUpdateRunSummary(run);
   }
-  // Managed parking precedes updater staging; its notice must not advance the ledger phase.
   const noticePhase = kind === "ack" || kind === "parking" ? "requested" : kind;
   if (run.status !== "running" || run.phase !== noticePhase) {
     return null;

@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   if (return 0 2>/dev/null); then
     printf '%s\n' 'Run this installer with /bin/bash on macOS instead of sourcing it.' >&2
@@ -8,7 +8,7 @@ if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 
   fi
   case "${BASH_SOURCE[0]:-}" in
     ""|bash|-bash|/dev/stdin)
-      # Bash reads piped scripts unbuffered; stdin now starts after this guard.
+
       OPENCLAW_INSTALLER_REEXEC_FILE="$(mktemp "${TMPDIR:-/tmp}/openclaw-installer.XXXXXX")" || exit 1
       export OPENCLAW_INSTALLER_REEXEC_FILE
       trap 'rm -f -- "$OPENCLAW_INSTALLER_REEXEC_FILE"' EXIT
@@ -21,22 +21,25 @@ fi
 
 set -euo pipefail
 
-# Distros with user private groups (Ubuntu, Fedora) default to umask 002; the
-# installed runtime must not be group-writable or owned-path checks refuse it.
+
+
 umask go-w
+
+
 
 # BEGIN GENERATED UPDATE NETWORK BUDGET
 # Source: src/infra/update-network-budget.ts; regenerate: node scripts/generate-update-network-budget.mjs
 UPDATE_NETWORK_TIMEOUT_SECONDS=300
 # END GENERATED UPDATE NETWORK BUDGET
 
-# The re-executed shell has the script open, so unlink its private copy now.
+
+
 if [[ -n "${OPENCLAW_INSTALLER_REEXEC_FILE:-}" && "${BASH_SOURCE[0]:-}" == "$OPENCLAW_INSTALLER_REEXEC_FILE" ]]; then
   rm -f -- "$OPENCLAW_INSTALLER_REEXEC_FILE"
 fi
 unset OPENCLAW_INSTALLER_REEXEC_FILE
 
-# Shared policy is inlined when building standalone distribution scripts.
+
 # shellcheck source=scripts/install-policy.sh
 source "${BASH_SOURCE[0]%${BASH_SOURCE[0]##*/}}./install-policy.sh"
 
@@ -54,29 +57,29 @@ installer_clone_error() {
     return 1
 }
 
-# OpenClaw Installer for macOS and Linux
-# Usage: curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash
+
+
 
 BOLD='\033[1m'
-ACCENT='\033[38;2;255;77;77m'       # coral-bright  #ff4d4d
+ACCENT='\033[38;2;255;77;77m'
 # shellcheck disable=SC2034
-ACCENT_BRIGHT='\033[38;2;255;110;110m' # lighter coral
-INFO='\033[38;2;136;146;176m'       # text-secondary #8892b0
-SUCCESS='\033[38;2;0;229;204m'      # cyan-bright   #00e5cc
-WARN='\033[38;2;255;176;32m'        # amber (no site equiv, keep warm)
-ERROR='\033[38;2;230;57;70m'        # coral-mid     #e63946
-MUTED='\033[38;2;90;100;128m'       # text-muted    #5a6480
-NC='\033[0m' # No Color
+ACCENT_BRIGHT='\033[38;2;255;110;110m'
+INFO='\033[38;2;136;146;176m'
+SUCCESS='\033[38;2;0;229;204m'
+WARN='\033[38;2;255;176;32m'
+ERROR='\033[38;2;230;57;70m'
+MUTED='\033[38;2;90;100;128m'
+NC='\033[0m'
 
 DEFAULT_TAGLINE="All your chats, one OpenClaw."
 NODE_DEFAULT_MAJOR=26
-# Homebrew ships the current Node line as plain "node" (no versioned node@26
-# formula exists); versioned formulas only cover LTS lines like node@24.
+
+
 NODE_BREW_FORMULA="node"
-# Linux package repositories can publish builds ahead of the Node release line.
-# Provision the supported LTS line there so a fresh install never receives a prerelease runtime.
+
+
 NODE_LINUX_DEFAULT_MAJOR=24
-# Compatibility floors mirror node-version.mjs; provisioning still selects patched releases.
+
 NODE_24_MIN_MINOR=16
 NODE_24_MIN_PATCH=0
 NODE_26_MIN_MINOR=1
@@ -90,6 +93,7 @@ OPENCLAW_BIN_BACKUP_TARGET=""
 OPENCLAW_BIN_BACKUP_PATH=""
 OPENCLAW_BIN_BACKUP_CANDIDATE=""
 OPENCLAW_BIN_BACKUP_DISCARD=0
+NPM_GATEWAY_RELEASE=""
 cleanup_tmpfiles() {
     if [[ "$(type -t restore_openclaw_bin_backup 2>/dev/null || true)" == "function" ]]; then
         restore_openclaw_bin_backup || true
@@ -99,7 +103,8 @@ cleanup_tmpfiles() {
         rm -rf "$f" 2>/dev/null || true
     done
 }
-trap cleanup_tmpfiles EXIT
+installer_cleanup_shell_depth="$BASH_SUBSHELL"
+trap 'if [[ "$BASH_SUBSHELL" == "$installer_cleanup_shell_depth" ]]; then cleanup_tmpfiles; fi' EXIT
 
 abort_install_int() {
     cleanup_tmpfiles
@@ -119,8 +124,8 @@ trap abort_install_term TERM
 mktempfile() {
     local output_var="${1:?output variable required}" f
     f="$(mktemp)"
-    # Assign into caller scope; command substitution would lose this cleanup
-    # registration in its subshell.
+
+
     TMPFILES+=("$f")
     printf -v "$output_var" '%s' "$f"
 }
@@ -158,17 +163,17 @@ resolve_openclaw_user_path() {
 }
 
 DOWNLOADER=""
-# Managed setup endpoints must return a non-empty script with a raw shebang.
-# This is a response-shape check, not an authenticity or completeness check.
+
+
 validate_downloaded_script() {
     local file="$1" url="$2"
     if [[ ! -s "$file" ]]; then
         ui_error "Downloaded script is empty: ${url}"
         return 1
     fi
-    # Check the first two raw bytes are '#!' (0x23 0x21) BEFORE command
-    # substitution, which strips NUL/control bytes and could false-accept
-    # a file whose raw content does not actually start with a shebang.
+
+
+
     local raw_magic
     raw_magic="$(od -An -tx1 -N2 "$file" | tr -d ' ')"
     if [[ "$raw_magic" != "2321" ]]; then
@@ -179,8 +184,8 @@ validate_downloaded_script() {
 
 download_validated_script() {
     local url="$1" output="$2"
-    # These fixed executable-script endpoints must not redirect: Wget's
-    # --https-only only filters recursive traversal, not ordinary redirects.
+
+
     download_file "$url" "$output" deny || return 1
     validate_downloaded_script "$output" "$url"
 }
@@ -209,10 +214,10 @@ is_non_interactive_shell() {
     return 1
 }
 
-# Returns true when stdin should be isolated from the script stream.
-# Checks stdin directly (not stdout) and respects NO_PROMPT so that
-# stdout redirection (e.g. install.sh > log.txt) does not suppress
-# interactive prompts.
+
+
+
+
 needs_stdin_isolation() {
     [[ ! -t 0 ]] || [[ "${NO_PROMPT:-0}" == "1" ]]
 }
@@ -231,9 +236,9 @@ has_visible_prompt_output() {
     [[ -t 1 ]]
 }
 
-# Prints the controlling terminal's own device, such as /dev/ttys003, for OpenClaw stdin.
-# macOS resolves /dev/tty against the caller's session on every use, so a detached
-# Node grandchild that inherits it aborts at startup. The device keeps working.
+
+
+
 controlling_tty_path() {
     local name=""
     name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
@@ -645,8 +650,8 @@ run_with_spinner() {
     fi
 }
 
-# Quiet steps hide output, so they never read the terminal. A terminal stdin
-# under sudo-rs use_pty with redirected output stops apt with SIGTTOU.
+
+
 run_quiet_step() {
     local title="$1"
     shift
@@ -670,7 +675,7 @@ run_quiet_step() {
             return 0
         fi
     else
-        # Keep users informed even when gum spinner cannot run (for example shell functions).
+
         ui_info "${title}"
         "$@" < /dev/null >"$log" 2>&1 || cmd_exit=$?
         if (( cmd_exit == 0 )); then
@@ -714,14 +719,22 @@ begin_openclaw_bin_backup() {
 }
 
 is_npm_openclaw_shim() {
-    local target="$1" launcher="$2"
+    local target="$1" launcher="$2" staged_launcher="${3:-}"
     if [[ -L "$target" ]]; then
         local link_target=""
         link_target="$(readlink "$target" 2>/dev/null || true)"
-        [[ "$link_target" == "$launcher" || "$link_target" == *"/node_modules/openclaw/openclaw.mjs" ]]
+        [[ "$link_target" == "$launcher" ]] && return 0
+        if [[ -z "$staged_launcher" ]]; then
+            [[ "$link_target" == *"/node_modules/openclaw/openclaw.mjs" ]]
+            return
+        fi
+        [[ "$link_target" == /* ]] || link_target="${target%/*}/$link_target"
+        [[ "$link_target" == */openclaw/openclaw.mjs &&
+            "${link_target%/openclaw/openclaw.mjs}" -ef "${launcher%/openclaw/openclaw.mjs}" ]]
         return
     fi
-    [[ -f "$target" ]] && grep -Fq "/node_modules/openclaw/openclaw.mjs" "$target"
+
+    [[ -z "$staged_launcher" && -f "$target" ]] && grep -Fq "/node_modules/openclaw/openclaw.mjs" "$target"
 }
 
 restore_openclaw_bin_backup() {
@@ -810,7 +823,7 @@ npm_log_indicates_missing_build_tools() {
     grep -Eiq "(not found: make|make: command not found|cmake: command not found|CMAKE_MAKE_PROGRAM is not set|Could not find CMAKE|gyp ERR! find Python|no developer tools were found|is not able to compile a simple test program|Failed to build llama\\.cpp|It seems that \"make\" is not installed in your system|It seems that the used \"cmake\" doesn't work properly)" "$log"
 }
 
-# Detect Arch-based distributions (Arch Linux, Manjaro, EndeavourOS, etc.)
+
 is_arch_linux() {
     if [[ -f /etc/os-release ]]; then
         local os_id
@@ -820,7 +833,7 @@ is_arch_linux() {
                 return 0
                 ;;
         esac
-        # Also check ID_LIKE for Arch derivatives
+
         local os_id_like
         os_id_like="$(grep -E '^ID_LIKE=' /etc/os-release 2>/dev/null | cut -d'=' -f2 | tr -d '"' || true)"
         if [[ "$os_id_like" == *arch* ]]; then
@@ -867,8 +880,8 @@ apt_get_install() {
 install_build_tools_linux() {
     require_sudo
 
-    # apt_get already escalates privileges itself, so it stays separate from the
-    # sudo-prefixed command list below.
+
+
     if command -v apt-get &> /dev/null; then
         run_quiet_step "Updating package index" apt_get_update
         run_quiet_step "Installing build tools" apt_get_install build-essential python3 make g++ cmake
@@ -890,9 +903,9 @@ install_build_tools_linux() {
     fi
 
     is_root || build_tools_cmd=(sudo "${build_tools_cmd[@]}")
-    # Return the package manager's status: callers choose between "Build tools
-    # installed" and the continue-without-build-tools warning based on it, so
-    # swallowing a failure here makes the installer claim success after an error.
+
+
+
     run_quiet_step "Installing build tools" "${build_tools_cmd[@]}"
 }
 
@@ -950,7 +963,8 @@ auto_install_build_tools_for_npm_failure() {
 
 verify_npm_lifecycle_completed() {
     local npm_cmd="$1" npm_root=""
-    npm_root="$("$npm_cmd" root -g 2>/dev/null | awk 'NF { value = $0 } END { print value }')" || true
+    shift
+    npm_root="$("$npm_cmd" root -g "$@" 2>/dev/null | awk 'NF { value = $0 } END { print value }')" || true
     [[ -n "$npm_root" ]] || { echo "Unable to resolve npm global root after install." >&2; return 1; }
     [[ ! -e "${npm_root%/}/openclaw/.openclaw-lifecycle-pending" && ! -e "${npm_root%/}/openclaw/dist/openclaw-install-guard" ]] || {
       echo "OpenClaw lifecycle scripts did not complete; refusing installer success." >&2
@@ -961,6 +975,7 @@ verify_npm_lifecycle_completed() {
 run_npm_global_install() {
     local spec="$1"
     local log="$2"
+    shift 2
     local npm_cmd="" lifecycle_arg=""
     npm_cmd="$(npm_command_path npm)" || { echo "npm not found on PATH; no package changes were made." >&2; return 1; }
     local npm_cwd="$PWD"
@@ -971,7 +986,7 @@ run_npm_global_install() {
 
     local -a cmd
     cmd=(env -u NPM_CONFIG_BEFORE -u npm_config_before -u NPM_CONFIG_MIN_RELEASE_AGE -u npm_config_min_release_age -u npm_config_min-release-age "$npm_cmd" --loglevel "$NPM_LOGLEVEL")
-    cmd+=(--no-fund --no-audit "$freshness_flag" install -g)
+    cmd+=(--no-fund --no-audit "$freshness_flag" install -g "$@")
     [[ -z "$lifecycle_arg" ]] || cmd+=("$lifecycle_arg")
     cmd+=("$spec")
     local cmd_display=""
@@ -994,10 +1009,129 @@ run_npm_global_install() {
     (( install_status == 0 )) || return "$install_status"
 }
 
+publish_macos_npm_package() {
+    local candidate="$1" live="$2" exchange previous
+    exchange="$(/usr/bin/osascript -l JavaScript -e '
+function run(paths) {
+    const volume = $.NSURL.fileURLWithPath(paths[2]), supported = Ref();
+    if (!volume.getResourceValueForKeyError(supported, $.NSURLVolumeSupportsSwapRenamingKey, null) ||
+        !ObjC.unwrap(supported[0])) return "unsupported";
+    ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
+    if ($.renamex_np(paths[0], paths[1], 2) !== 0) throw Error("Could not exchange the installed packages");
+}' "$candidate" "$live" "${live%/*}")" || return 1
+    [[ "$exchange" == unsupported ]] || return 0
+
+
+
+    previous="$(mktemp -d "${live%/*}/.openclaw.previous.XXXXXXXX")" || return 1
+    if ! /usr/bin/osascript -l JavaScript -e '
+function run(paths) {
+    const [candidate, live, previous, parent] = paths;
+    const volume = $.NSURL.fileURLWithPath(parent), supported = Ref();
+    const exclusive = volume.getResourceValueForKeyError(supported, $.NSURLVolumeSupportsExclusiveRenamingKey, null) &&
+        Boolean(ObjC.unwrap(supported[0]));
+    if (exclusive) ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
+    function moveIfAbsent(source, destination) {
+        return exclusive ? $.renamex_np(source, destination, 4) === 0 :
+            $.NSFileManager.defaultManager.moveItemAtPathToPathError(source, destination, null);
+    }
+    if (!moveIfAbsent(live, previous)) throw Error("Could not retain the installed package");
+    if (!moveIfAbsent(candidate, live)) {
+        moveIfAbsent(previous, live);
+        throw Error("Could not publish the staged package");
+    }
+}' "$candidate" "$live" "$previous/openclaw" "${live%/*}"; then
+        if [[ -e "$previous/openclaw" || -L "$previous/openclaw" ]]; then
+            ui_error "Could not restore the previous OpenClaw package. It is at $previous/openclaw"
+            exit 1
+        fi
+        rmdir "$previous"
+        return 1
+    fi
+    TMPFILES+=("$previous")
+}
+
 run_verified_npm_global_install() {
-    local npm_cmd=""
+    local npm_cmd="" npm_root="" live="" stage="" candidate="" globalconfig=""
     npm_cmd="$(npm_command_path npm)" || return 1
-    run_npm_global_install "$1" "$2" && verify_npm_lifecycle_completed "$npm_cmd"
+    if [[ "${OS:-}" == macos ]]; then
+        npm_root="$("$npm_cmd" root -g)" || return 1
+        [[ "$npm_root" == /* ]] || return 1
+        live="${npm_root%/}/openclaw"
+    fi
+    if [[ -z "$live" || ! -d "$live" ]]; then
+        run_npm_global_install "$1" "$2" && verify_npm_lifecycle_completed "$npm_cmd"
+        return $?
+    fi
+
+    if [[ -z "${gateway_status_before:-}" ]]; then
+        capture_gateway_status_before_install "$live/openclaw.mjs" "$live"
+    fi
+
+
+
+    stage="$(mktemp -d "${npm_root%/}/.openclaw.install.XXXXXXXX")" || return 1
+    TMPFILES+=("$stage")
+
+
+    local probe_prefix=/openclaw-npm-config-probe other_config owner_prefix
+    globalconfig="$("$npm_cmd" config get globalconfig --global --prefix "$probe_prefix")" || return 1
+    if [[ "$globalconfig" == "$probe_prefix/etc/npmrc" ]]; then
+        other_config="$("$npm_cmd" config get globalconfig --global --prefix "$probe_prefix/other")" || return 1
+        if [[ "$other_config" != "$globalconfig" ]]; then
+            owner_prefix="$("$npm_cmd" prefix --global --globalconfig "$stage/no-npmrc")" || return 1
+            [[ "$owner_prefix" == /* ]] || return 1
+            globalconfig="${owner_prefix%/}/etc/npmrc"
+        fi
+    fi
+    local -a destination=(--prefix "$stage" --globalconfig "$globalconfig")
+    run_npm_global_install "$1" "$2" "${destination[@]}" || return 1
+    verify_npm_lifecycle_completed "$npm_cmd" "${destination[@]}" || return 1
+    candidate="$stage/lib/node_modules/openclaw"
+    if [[ -L "$candidate" ]]; then
+
+        node -e 'const fs=require("node:fs"), path=require("node:path"), link=process.argv[1];
+const target=path.resolve(path.dirname(link), fs.readlinkSync(link));
+fs.unlinkSync(link); fs.symlinkSync(target, link);' "$candidate" || return 1
+    fi
+
+
+    mkdir "$stage/cli-home" || return 1
+
+    node -e 'require("node:fs").symlinkSync(process.execPath, process.argv[1])' "$stage/node" || return 1
+    env -i HOME="$stage/cli-home" TMPDIR="$stage/cli-home" PATH="$stage:$PATH" \
+        OPENCLAW_DISABLE_CLI_STARTUP_HELP_FAST_PATH=1 "$candidate/openclaw.mjs" --help >/dev/null || return 1
+    local release=""
+    if [[ -s "$gateway_status_before" ]]; then
+        release="$(node -e '
+const fs = require("node:fs"), path = require("node:path");
+const [statusFile, live, candidate] = process.argv.slice(1);
+let service, port;
+try { ({service, port} = JSON.parse(fs.readFileSync(statusFile, "utf8"))); } catch {}
+if (service?.loaded && service.targetRole !== "diagnostic-only" && service.runtime?.status === "running" &&
+    service.layout?.packageRootReal === fs.realpathSync(live)) {
+  let buildId;
+  try {
+    const value = require(path.join(candidate, "dist/build-info.json")).buildId;
+    if (typeof value === "string") buildId = value.trim();
+  } catch {}
+  if (buildId && buildId.length <= 96) {
+    process.stdout.write(JSON.stringify({buildId}));
+  } else if (Number.isSafeInteger(service.runtime.pid) && service.runtime.pid > 1) {
+    const stat = fs.statSync(candidate, {bigint: true}), pid = service.runtime.pid;
+    const sockets = port?.listeners ?? [];
+    const listeners = sockets.every(l => Number.isSafeInteger(l.pid) && l.pid > 1)
+      ? sockets.filter(l => l.pid === pid || l.ppid === pid).map(l => l.pid) : [];
+    process.stdout.write(JSON.stringify({directory: [stat.dev, stat.ino].join(":"), pid, listeners}));
+  }
+}' "$gateway_status_before" "$live" "$candidate")" || return 1
+    fi
+    ensure_openclaw_bin_link "$candidate/openclaw.mjs" || return 1
+    publish_macos_npm_package "$candidate" "$live" || return 1
+    if [[ -n "$release" ]]; then
+        NPM_GATEWAY_RELEASE="$release"
+        VERIFY_INSTALL=1
+    fi
 }
 
 extract_npm_debug_log_path() {
@@ -1051,7 +1185,7 @@ print_npm_failure_diagnostics() {
     if [[ -n "${LAST_NPM_INSTALL_CMD}" ]]; then
         echo "  Command: ${LAST_NPM_INSTALL_CMD}"
     fi
-    # EXIT cleanup removes this capture; expose its contents and npm-owned log instead.
+
 
     error_code="$(extract_npm_error_code "$log")"
     if [[ -n "$error_code" ]]; then
@@ -1489,7 +1623,7 @@ detect_openclaw_checkout() {
     return 0
 }
 
-# Check for Homebrew on macOS
+
 is_macos_admin_user() {
     if [[ "$OS" != "macos" ]]; then
         return 0
@@ -1521,10 +1655,10 @@ install_homebrew() {
                 exit 1
             fi
             ui_info "Homebrew not found, installing"
-            # Interactive: Homebrew asks for the admin password and confirmation on the terminal.
+
             run_with_safe_stdin run_remote_bash "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh" || return $?
 
-            # Add Homebrew to PATH for this session
+
             if [[ -f "/opt/homebrew/bin/brew" ]]; then
                 eval "$(/opt/homebrew/bin/brew shellenv)"
             elif [[ -f "/usr/local/bin/brew" ]]; then
@@ -1537,7 +1671,7 @@ install_homebrew() {
     fi
 }
 
-# Check Node.js version
+
 parse_node_version_components_for_binary() {
     local node_bin="${1:-node}"
     if ! command -v "$node_bin" &> /dev/null && [[ ! -x "$node_bin" ]]; then
@@ -1548,8 +1682,8 @@ parse_node_version_components_for_binary() {
     version="${version#"${version%%[![:space:]]*}"}"
     version="${version%"${version##*[![:space:]]}"}"
 
-    # This standalone installer runs before OpenClaw exists on disk. Mirror the
-    # release grammar in node-version.mjs; parity cases guard this boundary.
+
+
     if [[ ! "$version" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
         return 1
     fi
@@ -1612,13 +1746,13 @@ node_version_is_supported() {
     node_version_components_are_supported "$major" "$minor" "$patch"
 }
 
-# Unknown package metadata must not trigger a download for a recommendation alone.
+
 NODE_PACKAGE_ENGINE=">=24.16.0 <25 || >=26.1.0"
 
 node_components_satisfy_package_engine() {
     local major="$1" minor="$2" patch="$3" range="$4"
     local clause lower_major lower_minor lower_patch upper_major upper_minor upper_patch matched=1
-    # Match the same >=floor [<ceiling] alternatives as the package preinstall guard.
+
     local pattern='^[[:space:]]*>=[[:space:]]*v?([0-9]+)\.([0-9]+)\.([0-9]+)([[:space:]]+<[[:space:]]*v?([0-9]+)(\.([0-9]+)\.([0-9]+))?)?[[:space:]]*$'
     while :; do
         clause="${range%%||*}"
@@ -1638,18 +1772,18 @@ node_components_satisfy_package_engine() {
 resolve_node_package_engine() {
     local engine="" verdict=0
     if [[ "$INSTALL_METHOD" == git ]]; then
-        # Read the selected checkout without requiring Node to be installed first.
+
         local manifest="" pattern='"engines"[[:space:]]*:[[:space:]]*\{[^}]*"node"[[:space:]]*:[[:space:]]*"([^"]+)"'
         manifest="$(cat "$1/package.json" 2>/dev/null || true)"
         if [[ "$manifest" =~ $pattern ]]; then
             engine="${BASH_REMATCH[1]}"
         fi
     else
-        # Missing npm is a bootstrap state, not evidence that the beta tag is absent.
+
         if ! command -v npm >/dev/null 2>&1; then
             return 0
         fi
-        # Consume --beta here so admission and installation use the same selected target.
+
         if [[ "$USE_BETA" == 1 ]]; then
             OPENCLAW_VERSION="$(bounded_probe_output 'beta tag' resolve_beta_version || true)"
             if [[ -n "$OPENCLAW_VERSION" ]]; then
@@ -1661,7 +1795,7 @@ resolve_node_package_engine() {
             USE_BETA=0
         fi
         if can_resolve_registry_package_version "$OPENCLAW_VERSION"; then
-            if ! engine="$(bounded_probe_output 'package Node requirement' npm view "openclaw@${OPENCLAW_VERSION}" engines.node --fetch-timeout=5000 --fetch-retries=0)"; then
+            if ! engine="$(bounded_probe_output 'package Node requirement' installer_npm_view "openclaw@${OPENCLAW_VERSION}" engines.node --fetch-timeout=5000 --fetch-retries=0)"; then
                 engine=""
             fi
         fi
@@ -1694,7 +1828,7 @@ ensure_node() {
     load_nvm_for_node_detection || return 1
     local phase
     for phase in bootstrap target; do
-        # Cold npm installs need a conservative runtime before target metadata is available.
+
         if [[ "$phase" == bootstrap ]] && { [[ "$INSTALL_METHOD" != npm ]] || command -v npm >/dev/null 2>&1; }; then
             continue
         fi
@@ -1938,7 +2072,7 @@ promote_supported_node_binary() {
         "/opt/homebrew/bin/node"
         "/opt/homebrew/opt/${NODE_BREW_FORMULA}/bin/node"
         "/usr/local/opt/${NODE_BREW_FORMULA}/bin/node"
-        # Keep-alive for installs provisioned when node@24 was the default.
+
         "/opt/homebrew/opt/node@24/bin/node"
         "/usr/local/opt/node@24/bin/node"
     )
@@ -1980,7 +2114,7 @@ print_active_node_paths() {
 
     if command -v npm &> /dev/null; then
         npm_path="$(command -v npm 2>/dev/null || true)"
-        npm_version="$(npm -v 2>/dev/null || true)"
+        npm_version="$(npm -v --global 2>/dev/null || true)"
         ui_info "Active npm: ${npm_version:-unknown} (${npm_path:-unknown})"
     fi
     return 0
@@ -2011,7 +2145,7 @@ ensure_macos_default_node_active() {
         return 1
     fi
 
-    # Homebrew's node is first on PATH here, so a rejected runtime is a stale keg, not a shadowing one.
+
     ui_error "Homebrew ${NODE_BREW_FORMULA} $(node -v 2>/dev/null || echo "missing") does not meet OpenClaw's Node.js requirement (${NODE_PACKAGE_ENGINE})"
     echo "Run 'brew update && brew upgrade ${NODE_BREW_FORMULA}', then rerun the installer."
     return 1
@@ -2039,7 +2173,7 @@ load_nvm_for_node_detection() {
     if [[ -n "$nvm_dir" || -d "$HOME/.nvm" ]] || command -v nvm >/dev/null 2>&1; then
         NVM_DETECTED=1
     fi
-    # Detect custom/lazy hooks without executing arbitrary shell startup files.
+
     for profile in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" \
         "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zprofile"; do
         if [[ -r "$profile" ]] && grep -Eq '^[[:space:]]*([^#[:space:]].*)?(NVM_DIR|nvm[.]sh)' "$profile"; then
@@ -2052,7 +2186,7 @@ load_nvm_for_node_detection() {
     if [[ -n "$nvm_dir" && -s "$nvm_dir/nvm.sh" ]]; then
         NVM_DETECTED=1
         export NVM_DIR="$nvm_dir"
-        # --no-use preserves the caller's selected system or managed runtime.
+
         # shellcheck disable=SC1090,SC1091
         if ! . "$NVM_DIR/nvm.sh" --no-use; then
             ui_error "Could not load existing nvm at ${NVM_DIR}; load it in your shell and rerun the installer"
@@ -2110,7 +2244,7 @@ install_node_with_existing_nvm() {
             ui_info "Installing Node.js ${NODE_DEFAULT_MAJOR} in existing nvm (${NVM_DIR}). ${default_note}"
             local install_result=0
             nvm install "$NODE_DEFAULT_MAJOR" || install_result=$?
-            # Remote LTS metadata can move an existing default even on download failure.
+
             case "$default_version" in
                 v*|system)
                     if [[ "$(nvm version default 2>/dev/null || true)" != "$default_version" ]]; then
@@ -2223,7 +2357,7 @@ install_node_with_user_prefix() {
     ui_info "Using a user-space Node.js runtime because the system Node.js links unsafe SQLite"
     run_required_step "Downloading user-space Node.js installer" \
         download_validated_script "https://openclaw.ai/install-cli.sh" "$cli_installer"
-    # The child Bash expands this script's positional arguments, not this shell.
+
     # shellcheck disable=SC2016
     run_required_step "Installing user-space Node.js" \
         env OPENCLAW_INSTALL_CLI_SH_NO_RUN=1 OPENCLAW_PREFIX="$prefix" \
@@ -2238,7 +2372,7 @@ install_node_with_user_prefix() {
     finish_linux_node_install
 }
 
-# Install Node.js
+
 install_node() {
     if [[ "$OS" == "macos" ]]; then
         ui_info "Installing Node.js via Homebrew"
@@ -2262,15 +2396,15 @@ install_node() {
             ui_warn "Continuing without auto-installing build tools"
         fi
 
-        # RPM distributions can link a supported Node release to a vulnerable
-        # system SQLite. Preserve distro packages and use the managed runtime.
+
+
         if { command -v dnf &> /dev/null || command -v yum &> /dev/null; } &&
             node_version_is_supported && ! node_binary_has_safe_sqlite node; then
             install_node_with_user_prefix
             return 0
         fi
 
-        # Arch-based distros: use pacman with official repos
+
         if command -v pacman &> /dev/null && is_arch_linux; then
             ui_info "Installing Node.js via pacman (Arch-based distribution detected)"
             if is_root; then
@@ -2334,7 +2468,7 @@ install_node() {
     fi
 }
 
-# Check Git
+
 check_git() {
     if command -v git &> /dev/null; then
         ui_success "Git already installed"
@@ -2393,14 +2527,14 @@ install_git() {
     ui_success "Git installed"
 }
 
-# Fix npm permissions for global installs (Linux)
+
 fix_npm_permissions() {
     if [[ "$OS" != "linux" ]]; then
         return 0
     fi
 
     local npm_prefix
-    npm_prefix="$(npm config get prefix 2>/dev/null || true)"
+    npm_prefix="$(npm config get prefix --global 2>/dev/null || true)"
     if [[ -z "$npm_prefix" ]]; then
         return 0
     fi
@@ -2410,10 +2544,10 @@ fix_npm_permissions() {
     fi
 
     if [[ "${NVM_DETECTED:-0}" == "1" ]]; then
-        # npm's persistent prefix setting makes subsequent nvm use commands fail.
+
         ui_warn "npm global prefix is not writable: ${npm_prefix}; preserving nvm-compatible npm settings"
         use_supported_nvm_node || install_node_with_existing_nvm "the active npm prefix is not writable" || return 1
-        npm_prefix="$(npm config get prefix 2>/dev/null || true)"
+        npm_prefix="$(npm config get prefix --global 2>/dev/null || true)"
         if [[ -n "$npm_prefix" && ( -w "$npm_prefix" || -w "$npm_prefix/lib" ) ]]; then
             return 0
         fi
@@ -2425,7 +2559,7 @@ fix_npm_permissions() {
     ui_warn "The installer will switch npm's user prefix to ${HOME}/.npm-global; npm normally writes that setting to ~/.npmrc."
     ui_info "Configuring npm for user-local installs"
     mkdir -p "$HOME/.npm-global" || return 1
-    npm config set prefix "$HOME/.npm-global" < /dev/null || return 1
+    npm config set prefix "$HOME/.npm-global" --location=user --no-update-notifier < /dev/null || return 1
     ui_warn "Avoid sudo npm i -g for future OpenClaw updates; use npm i -g openclaw@latest so npm keeps using this user prefix instead of a different global prefix."
 
     persist_shell_path_prepend "$HOME/.npm-global/bin" "\$HOME/.npm-global/bin" || true
@@ -2435,10 +2569,11 @@ fix_npm_permissions() {
 }
 
 ensure_openclaw_bin_link() {
-    local npm_root=""
+    local npm_root="" staged_launcher="${1:-}"
     npm_root="$(npm root -g 2>/dev/null || true)"
     local launcher="${npm_root}/openclaw/openclaw.mjs"
-    if [[ -z "$npm_root" || ! -x "$launcher" ]] || ! "$launcher" --version >/dev/null 2>&1; then
+    local check_launcher="${staged_launcher:-$launcher}"
+    if [[ -z "$npm_root" || ! -x "$check_launcher" ]] || ! "$check_launcher" --version >/dev/null 2>&1; then
         return 1
     fi
     local npm_bin=""
@@ -2448,19 +2583,23 @@ ensure_openclaw_bin_link() {
     fi
     mkdir -p "$npm_bin" || return 1
     local target="${npm_bin}/openclaw" temp=""
-    if [[ -e "$target" || -L "$target" ]]; then
-        is_npm_openclaw_shim "$target" "$launcher" || return 1
+    if [[ ! -L "$target" || "$(readlink "$target")" != "$launcher" ]]; then
+        if [[ -e "$target" || -L "$target" ]] && ! is_npm_openclaw_shim "$target" "$launcher" "$staged_launcher"; then
+            [[ -n "$staged_launcher" ]] && cleanup_openclaw_bin_conflict "$target" || return 1
+            [[ ! -e "$target" && ! -L "$target" ]] || return 1
+        fi
+        temp="$(mktemp "${npm_bin}/.openclaw-link.XXXXXX")" || return 1
+        TMPFILES+=("$temp")
+        rm -f "$temp" || return 1
+        ln -s "$launcher" "$temp" || return 1
+        mv -f "$temp" "$target" || return 1
+        ui_info "Published openclaw bin link at ${target}"
     fi
-    temp="$(mktemp "${npm_bin}/.openclaw-link.XXXXXX")" || return 1
-    TMPFILES+=("$temp")
-    rm -f "$temp" || return 1
-    ln -s "$launcher" "$temp" || return 1
-    mv -f "$temp" "$target" || return 1
-    ui_info "Published openclaw bin link at ${target}"
-    "$target" --version >/dev/null 2>&1
+
+    [[ -n "$staged_launcher" ]] || "$target" --version >/dev/null 2>&1
 }
 
-# Check for existing OpenClaw installation
+
 check_existing_openclaw() {
     if [[ -n "$(type -P openclaw 2>/dev/null || true)" ]]; then
         ui_info "Existing OpenClaw installation detected, upgrading"
@@ -2503,7 +2642,7 @@ ensure_pnpm() {
     ui_info "Installing pnpm ${version} via npm"
     npm_cmd="$(command -v npm)"
     lifecycle_arg="$(npm_lifecycle_allow_arg "$npm_cmd" "pnpm@${version}" "$repo_dir" "pnpm@${version}")" || return 1
-    # The explicit npm prefix owns this executable; never rediscover ambient pnpm.
+
     "$npm_cmd" install -g --prefix "$pnpm_dir/npm" "pnpm@${version}" ${lifecycle_arg:+"$lifecycle_arg"} || return 1
     set_pnpm_cmd "$pnpm_dir/npm/bin/pnpm"
     if [[ ! -x "${PNPM_CMD[0]}" ]] || ! selected_version="$(run_pnpm -C "$repo_dir" --version 2>/dev/null)" || [[ "$selected_version" != "$version" ]]; then
@@ -2531,7 +2670,7 @@ npm_global_bin_dir() {
         fi
     fi
 
-    prefix="$(bounded_probe_output "npm config get prefix" "$npm_cmd" config get prefix || true)"
+    prefix="$(bounded_probe_output "npm config get prefix" "$npm_cmd" config get prefix --global || true)"
     if [[ -n "$prefix" && "$prefix" != "undefined" && "$prefix" != "null" ]]; then
         if [[ "$prefix" == /* ]]; then
             echo "${prefix%/}/bin"
@@ -2720,8 +2859,8 @@ warn_shell_path_missing_dir() {
         return 0
     fi
 
-    # A profile reference cannot prove what PATH a new shell will end up with.
-    # Always offer a current-shell remedy before any conditional profile hint.
+
+
     local dir_home_form="\$HOME${dir#"$HOME"}"
     local managed_node_bin="$HOME/.openclaw/tools/node/bin"
     local managed_node_home_form="\$HOME/.openclaw/tools/node/bin"
@@ -2732,10 +2871,10 @@ warn_shell_path_missing_dir() {
     fi
     local shell_name="${SHELL:-}" quoted_dir fish_dir quote_escape="'\\''"
     shell_name="${shell_name##*/}"
-    # Keep path bytes literal, including history expansion in interactive Bash.
+
     quoted_dir="${managed_node_bin:-$dir}"
     fish_dir="$quoted_dir"
-    # Bash 3.2 reinterprets inline quote escapes in pattern replacements.
+
     quoted_dir="${quoted_dir//\'/$quote_escape}"
     quoted_dir="'$quoted_dir'"
     fish_dir="${fish_dir//\\/\\\\}"
@@ -2811,22 +2950,18 @@ bounded_probe_output() {
     local label="$1"
     shift
     local timeout_seconds="${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"
-    local output_file status_file timeout_file pid watchdog status
+    local output_file timeout_file pid watchdog status=0
     output_file="$(mktemp)"
-    status_file="$(mktemp)"
     timeout_file="$(mktemp)"
-    TMPFILES+=("$output_file" "$status_file" "$timeout_file")
+    TMPFILES+=("$output_file" "$timeout_file")
 
-    (
-        "$@" >"$output_file" 2>/dev/null
-        printf '%s' "$?" >"$status_file"
-    ) &
+    "$@" >"$output_file" 2>/dev/null &
     pid="$!"
 
     (
         local sleeper
-        # Builtin wait lets TERM interrupt the watchdog; a foreground sleep
-        # would outlive it and hold the caller's command-substitution pipe open.
+
+
         trap 'exit' TERM
         trap '
             for sleeper in $(jobs -p); do
@@ -2842,26 +2977,20 @@ bounded_probe_output() {
             sleep 0.1 &
             wait "$!"
             kill -9 "$pid" 2>/dev/null || true
-            printf 'timeout' >"$status_file"
         fi
     ) &
     watchdog="$!"
 
-    wait "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || status=$?
     kill "$watchdog" 2>/dev/null || true
     wait "$watchdog" 2>/dev/null || true
 
-    status="$(cat "$status_file" 2>/dev/null || true)"
-    if [[ -s "$timeout_file" || "$status" == "timeout" ]]; then
+    if [[ -s "$timeout_file" ]]; then
         echo "Warning: timed out during installer finalization check: ${label}" >&2
         return 124
     fi
-
     cat "$output_file" 2>/dev/null || true
-    if [[ -n "$status" && "$status" =~ ^[0-9]+$ ]]; then
-        return "$status"
-    fi
-    return 1
+    return "$status"
 }
 
 warn_openclaw_not_found() {
@@ -2983,29 +3112,27 @@ install_openclaw_from_git() {
 
     validate_git_checkout "$repo_dir" || return 1
     if [[ ! -e "$repo_dir/.git" ]]; then
-        # Blobless clone: the installer checks out one release tag, so full blob
-        # history is downloaded and then discarded. blob:none keeps ref metadata
-        # (unlike --depth 1) so ref switching and later updates still work, and
-        # git warns and falls back to a full clone if the server cannot filter.
+
+
+
+
         clone_git_checkout_transactionally "$repo_url" "$repo_dir" --filter=blob:none
+    elif [[ "${OS:-}" == macos && -x "$HOME/.local/bin/openclaw" ]] && is_installer_git_wrapper; then
+        capture_gateway_status_before_install "$HOME/.local/bin/openclaw" "$repo_dir"
     fi
 
     local git_ref
     git_ref="$(resolve_git_openclaw_ref)"
-    if [[ -z "$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)" ]]; then
+    classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
+    if [[ -z "$GIT_REF_KIND" ]]; then
         ui_info "Using git ref: ${git_ref}"
         checkout_git_openclaw_ref "$repo_dir" "$git_ref"
     else
         ui_info "Repo has local changes; skipping git checkout/update"
-        if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
-            GIT_REF_KIND="moving"
-        else
-            GIT_REF_KIND="immutable"
-        fi
     fi
 
     ensure_node "$repo_dir" || return $?
-    # Older checkouts own different build budgets and may have no standalone check.
+
     local memory_check="$repo_dir/scripts/lib/tsdown-memory-admission.mts"
     if [[ -f "$memory_check" ]]; then
         node "$memory_check" || return $?
@@ -3040,10 +3167,7 @@ install_openclaw_from_git() {
         ui_error "Node.js runtime not found after build"
         return 1
     fi
-    if ! "$node_bin" "${repo_dir}/dist/entry.js" --version >/dev/null 2>&1; then
-        ui_error "Git replacement failed CLI verification"
-        return 1
-    fi
+    activate_git_checkout_cli "$node_bin" "$repo_dir"
     printf -v node_bin_quoted "%q" "$node_bin"
     printf -v entry_path_quoted "%q" "${repo_dir}/dist/entry.js"
 
@@ -3056,11 +3180,11 @@ EOF
     ui_info "Manual builds need the checkout-pinned pnpm launcher; installer bootstrap is temporary: https://docs.openclaw.ai/install/installer#source-build-toolchain"
 }
 
-# Install OpenClaw
+
 resolve_beta_version() {
     local beta=""
-    beta="$(npm view openclaw dist-tags.beta 2>/dev/null || true)"
-    if [[ -z "$beta" || "$beta" == "undefined" || "$beta" == "null" ]]; then
+    beta="$(installer_npm_view openclaw dist-tags.beta 2>/dev/null || true)"
+    if ! is_published_npm_version "$beta"; then
         return 1
     fi
     echo "$beta"
@@ -3068,7 +3192,7 @@ resolve_beta_version() {
 
 is_explicit_package_install_spec() {
     local value="${1:-}"
-    [[ "$value" == *"://"* || "$value" == *"#"* || "$value" == /* || "$value" == ./* || "$value" == ../* || "$value" =~ \.(tgz|tar\.gz)$ || "$value" =~ ^(file|github|git\+ssh|git\+https|git\+http|git\+file|npm): ]]
+    [[ "$value" == *"://"* || "$value" == *"#"* || "$value" == /* || "$value" == ./* || "$value" == ../* || "$(to_lowercase_ascii "$value")" =~ \.(tgz|tar|tar\.gz)$ || "$value" =~ ^(file|github|git\+ssh|git\+https|git\+http|git\+file|npm): ]]
 }
 
 can_resolve_registry_package_version() {
@@ -3117,7 +3241,7 @@ install_openclaw() {
 
     local resolved_version=""
     if can_resolve_registry_package_version "${OPENCLAW_VERSION}"; then
-        resolved_version="$(npm view "${package_name}@${OPENCLAW_VERSION}" version 2>/dev/null || true)"
+        resolved_version="$(installer_npm_view "${package_name}@${OPENCLAW_VERSION}" version 2>/dev/null || true)"
     fi
     if [[ -n "$resolved_version" ]]; then
         ui_info "Installing OpenClaw v${resolved_version}"
@@ -3138,7 +3262,7 @@ install_openclaw() {
 
 }
 
-# Run doctor for migrations (safe, non-interactive)
+
 run_doctor() {
     ui_info "Running doctor to migrate settings"
     local claw="${OPENCLAW_BIN:-}"
@@ -3177,18 +3301,10 @@ maybe_open_dashboard() {
 
 has_openclaw_config() {
     local config_path state_dir
+    config_path="$("$OPENCLAW_BIN" config file)" || return 1
     if [[ -n "${OPENCLAW_CONFIG_PATH:-}" ]]; then
-        config_path="$(resolve_openclaw_user_path "$OPENCLAW_CONFIG_PATH")"
         [[ -f "$config_path" ]]
         return
-    fi
-
-    if [[ -n "${OPENCLAW_STATE_DIR:-}" ]]; then
-        config_path="$(resolve_openclaw_user_path "$OPENCLAW_STATE_DIR")/openclaw.json"
-    elif [[ -n "${OPENCLAW_PROFILE:-}" ]]; then
-        config_path="$("$OPENCLAW_BIN" config file)" || return 1
-    else
-        config_path="$(resolve_openclaw_effective_home)/.openclaw/openclaw.json"
     fi
 
     state_dir="${config_path%/*}"
@@ -3222,7 +3338,7 @@ load_install_version_helpers() {
 load_install_version_helpers
 
 if ! declare -F extract_openclaw_semver >/dev/null 2>&1; then
-# Inline fallback when version-parse.sh could not be sourced (for example, stdin install).
+
 extract_openclaw_semver() {
     local raw="${1:-}"
     raw="${raw//$'\r'/}"
@@ -3263,23 +3379,77 @@ gateway_service_refresh_plan() {
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
-    { bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json || true; } | "$status_runtime" -e '
+    gateway_service_status_json "$claw" | "$status_runtime" -e '
+function unloadedLaunchAgentPlan(service, enabled, disabled) {
+  try {
+    const label = JSON.stringify(require("node:path").basename(service.command.sourcePath, ".plist"));
+    const overrides = require("node:child_process").execFileSync(
+      "launchctl", ["print-disabled", "gui/" + process.getuid()],
+      {encoding: "utf8", timeout: Number(process.argv[3]) * 1000});
+    const entry = overrides.split("\n").map(line => line.trim()).find(line => line.startsWith(label));
+    const policy = entry?.slice(label.length).trim();
+    if (policy === "=> disabled" || policy === "=> true") return disabled;
+    if (!entry || policy === "=> enabled" || policy === "=> false") return enabled;
+  } catch {}
+  return "policy-unknown";
+}
+function macosBunRefreshPlan(service, before) {
+  if (service?.targetRole === "diagnostic-only" && typeof service.loaded === "boolean") return "diagnostic-only";
+  if (before === "running") {
+    if (service?.loaded === true) return "resume " + (service.runtime?.status ?? "unknown");
+    return service?.loaded === false ? unloadedLaunchAgentPlan(service, "resume unloaded", "stage") : "unknown";
+  }
+  if (!service?.command) return service?.loaded === false ? "unloaded" : "unknown";
+  return before === "stopped" || service.runtime?.status === "stopped" ? "stage" : "unknown";
+}
 try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
-  if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
+  const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
+  const systemd = service?.runtime?.systemd;
+  const verify = (state === "active" || autoRestarting) &&
+    ["user", "system"].includes(systemd?.scope) && /^\S+\.service$/.test(systemd?.unit ?? "")
+    ? "verify " + systemd.scope + " " + systemd.unit
+    : "verify";
+  const root = service?.layout?.packageRootReal;
+  const sameInstall = root === process.argv[2] && !service?.installationDrift;
+  const previous = process.argv[1];
+  const sameStoppedRelease = root && previous === "stopped " + root;
+  const before = sameInstall || sameStoppedRelease ? previous.split(" ", 1)[0] : "";
+  if (process.argv[4] === "macos/bun") console.log(macosBunRefreshPlan(service, process.argv[1]));
+  else if (before === "running" && service?.loaded === false && service.command && service.targetRole !== "diagnostic-only") {
+    console.log(unloadedLaunchAgentPlan(service, "load", "disabled"));
+  } else if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  else if (service.targetRole === "diagnostic-only") console.log("diagnostic-only");
+  else if (verifyDisabled) console.log(verify);
+  else if (before === "stopped" && service.runtime?.status === "stopped" && service.command && require("fs").existsSync(service.layout.entrypointReal ?? "")) console.log("stopped");
+  else if (before === "running") console.log("resume" + port);
   else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
+  else if (autoRestarting) console.log(verify);
   else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
   console.log("unknown");
 }
-'
+' "${gateway_before_install:-}" "${gateway_install_root:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}" "${OS:-}/$INSTALL_RUNTIME"
 }
 
-gateway_service_should_restart() {
-    local mode
-    read -r mode _ < <(gateway_service_refresh_plan "$1") && [[ "$mode" == restart ]]
+resume_macos_gateway() {
+    if [[ "$2" == unloaded ]]; then
+        run_quiet_step "Resuming gateway service" "$1" gateway start
+    else
+        run_quiet_step "Resuming gateway service" "$1" gateway restart --preserve-definition
+    fi
+}
+
+report_unmanaged_gateway_service() {
+    ui_info "This install leaves the Gateway service unchanged, so nothing needs fixing."
+}
+
+report_unknown_gateway_startup_setting() {
+    ui_error "OpenClaw is installed. The Gateway was left stopped because its startup setting could not be checked."
+    ui_info "To check the startup setting, run launchctl print-disabled \"gui/\$(id -u)\""
 }
 
 refresh_gateway_service_if_loaded() {
@@ -3292,20 +3462,26 @@ refresh_gateway_service_if_loaded() {
     fi
 
     local mode port
-    local -a install_args=(gateway install --force)
+    local -a install_args=(gateway install --force "$@")
     read -r mode port < <(gateway_service_refresh_plan "$claw") || mode=unknown
     case "$mode" in
-        stage) install_args+=(--stage-only) ;;
-        restart) ;;
+        stage)
+            can_refresh_stopped_gateway "$claw" || return 0
+            install_args+=(--stage-only)
+            ;;
+        restart|resume) ;;
+        diagnostic-only) report_unmanaged_gateway_service; return 0 ;;
         unknown) ui_warn "Could not check whether the Gateway was running; leaving it unchanged"; return 0 ;;
         *) return 0 ;;
     esac
     if [[ -n "$port" ]]; then install_args+=(--port "$port"); fi
 
     ui_info "Refreshing loaded gateway service"
-    if ! refresh_output="$({ set +x; "$claw" "${install_args[@]}"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
+    if ! refresh_output="$({ set +x; "$claw" "${install_args[@]}"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*service management skipped: non-default state dir or config path.*/service-management-skipped/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
         refresh_output="$(printf '%s\n' "$refresh_output" | sed '/^node-runtime-replaced$/d')"
-        if [[ -n "$refresh_output" ]]; then
+        if [[ "$refresh_output" == service-management-skipped ]]; then
+            report_unmanaged_gateway_service
+        elif [[ -n "$refresh_output" ]]; then
             ui_warn "Code installed; gateway service definition left unchanged; ${refresh_output}"
             ui_info "Run openclaw gateway status --deep, verify the installation owner, and restart it manually if needed."
         elif [[ "$mode" == stage ]]; then
@@ -3320,19 +3496,115 @@ refresh_gateway_service_if_loaded() {
     fi
     ui_success "Gateway service metadata refreshed"
 
-    # A non-staged install activates the replacement service. Keep the
-    # explicit lifecycle restart in the finalization phase so doctor/plugin
-    # changes can still be applied without restarting twice here.
-    if [[ "$mode" == restart ]]; then
-        run_quiet_step "Probing gateway service" "$claw" gateway status --deep || true
+
+
+
+    if [[ "$mode" == restart || "$mode" == resume ]]; then
+        run_quiet_step "Waiting for gateway service" "$claw" gateway start || true
     fi
+}
+
+gateway_verification_profile_arg() {
+    if [[ ${OPENCLAW_PROFILE:-} =~ ^[[:space:]]*([A-Za-z0-9][A-Za-z0-9_-]{0,63})[[:space:]]*$ ]]; then
+        printf ' --profile %s' "${BASH_REMATCH[1]}"
+    fi
+}
+
+verify_gateway_release() {
+    local runtime=node status
+    if [[ "$INSTALL_RUNTIME" == bun ]]; then runtime="$BUN_PATH"; fi
+    if ! status="$("$1" gateway status --deep --require-rpc --json)"; then
+        [[ -z "$status" ]] || printf '%s\n' "$status" >&2
+        return 1
+    fi
+    printf '%s\n' "$status" | "$runtime" -e '
+const fs = require("node:fs");
+const {execFileSync} = require("node:child_process");
+const {rpc, service, port, gateway} = JSON.parse(fs.readFileSync(0, "utf8"));
+const expected = JSON.parse(process.argv[1]);
+const validPid = p => Number.isSafeInteger(p) && p > 1;
+function servingLegacyRelease() {
+  const job = service?.runtime?.pid, root = service?.layout?.packageRootReal;
+  if (!service?.loaded || !validPid(job) || service.runtime?.status !== "running" || !root) return false;
+  const stat = fs.statSync(root, {bigint: true});
+  if ([stat.dev, stat.ino].join(":") !== expected.directory) return false;
+
+  const endpoint = new URL(rpc.url ?? gateway?.probeUrl);
+  const servicePort = port?.port ?? gateway?.port, host = endpoint.hostname;
+  if (!["ws:", "wss:"].includes(endpoint.protocol) ||
+      Number(endpoint.port || (endpoint.protocol === "wss:" ? 443 : 80)) !== servicePort ||
+      (service.targetRole !== "target" && !["localhost", "127.0.0.1", "[::1]"].includes(host))) return false;
+
+  const family = require("node:net").isIP(host.replace(/^\[|\]$/g, ""));
+  if (!family && host !== "localhost") return false;
+  const hosts = host === "localhost" ? ["127.0.0.1", "[::1]"] : [host];
+  if (family !== 6) hosts.push("0.0.0.0");
+  if (family !== 4) hosts.push("[::]");
+  const endpoints = new Set(hosts.map(h => h + ":" + servicePort));
+  const address = l => (l.address ?? "").trim().replace(/^tcp6?\s+/i, "").replace(/\s*\(listen\)$/i, "").toLowerCase();
+  const read = (file, args) => execFileSync(file, args, {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trim();
+  let observed = port?.listeners ?? [];
+  if (!observed.length || observed.some(l => !validPid(l.pid) || !address(l) || address(l).startsWith("*:"))) {
+    // The lsof address-family selector disambiguates wildcard listeners.
+    const fields = read("/usr/sbin/lsof", ["-nP", "-i" + (family || "") + "TCP:" + servicePort, "-sTCP:LISTEN", "-Fpn"]);
+    observed = [];
+    let pid;
+    for (const line of fields.split("\n")) {
+      if (line.startsWith("p")) pid = Number(line.slice(1));
+      else if (line.startsWith("n") && validPid(pid)) observed.push({pid, address: line.slice(1)});
+    }
+    endpoints.add("*:" + servicePort);
+  }
+  observed = observed.filter(l => endpoints.has(address(l)));
+  if (!observed.length || !observed.every(l => l.pid === job ||
+      (l.ppid ?? Number(read("/bin/ps", ["-o", "ppid=", "-p", String(l.pid)]))) === job)) return false;
+  return expected.listeners.length ? observed.every(l => !expected.listeners.includes(l.pid)) :
+    validPid(expected.pid) && job !== expected.pid;
+}
+let matches = false;
+try {
+  matches = rpc?.ok && service?.targetRole !== "diagnostic-only" && (expected.buildId ? rpc.server?.buildId === expected.buildId : servingLegacyRelease());
+} catch {}
+if (!matches) {
+  console.error("Could not verify that the Gateway is running the installed OpenClaw release.");
+  if (rpc?.ok && expected.buildId && rpc.server?.buildId !== expected.buildId) {
+    const serving = rpc.server?.buildId;
+    console.error("Installed build: %s\nServing build: %s", expected.buildId, serving || "unknown");
+    const args = service?.command?.programArguments;
+    const runtime = args?.[0];
+    const launcher = Array.isArray(args) ? args[args.indexOf("gateway") - 1] : undefined;
+    const path = require("node:path");
+    const target = process.argv[3];
+    const quote = arg => "\"" + arg.replace(/["\\$\x60]/g, "\\$&") + "\"";
+    const hasResidentLauncher = target && serving && service?.loaded && service.targetRole !== "diagnostic-only" &&
+      typeof runtime === "string" && path.isAbsolute(runtime) && ["node", "bun"].includes(path.basename(runtime)) &&
+      typeof launcher === "string" && path.isAbsolute(launcher) && path.basename(launcher) === "openclaw-launcher.mjs";
+    const cli = hasResidentLauncher ? quote(runtime) + " " + quote(launcher) : process.argv[2];
+    const update = "Run " + cli + process.argv[4] + " update";
+    const next = hasResidentLauncher
+      ? update + " --tag " + quote("file:" + target) + " to try switching."
+      : update + " status to see which installation manages the Gateway.";
+    console.error((serving ? "The Gateway is running a different build. " : "The Gateway did not report its build ID. ") + next);
+  }
+  process.exitCode = 1;
+}' "$2" "$(printf '%q' "$1")" "${3:-}" "$(gateway_verification_profile_arg)"
+}
+
+verify_systemd_gateway() {
+    local claw="$1" scope="$2" unit="$3" rpc_exit
+    "$claw" gateway status --deep --require-rpc && return 0
+    rpc_exit=$?
+    bounded_probe_output "systemctl status" systemctl "--$scope" status --no-pager --lines=0 -- "$unit" >&2 || true
+    bounded_probe_output "Gateway journal" journalctl "--$scope" -u "$unit" -n 30 --no-pager >&2 || true
+    return "$rpc_exit"
 }
 
 verify_installation() {
     if [[ "${VERIFY_INSTALL}" != "1" ]]; then
         return 0
     fi
-    local verify_gateway="${1:-true}"
+    local verify_gateway="${1:-true}" mode="${2:-}" bun_package_root="${3:-}" scope="" unit=""
+    local expected_release="$NPM_GATEWAY_RELEASE"
 
     ui_stage "Verifying installation"
     local claw="${OPENCLAW_BIN:-}"
@@ -3349,12 +3621,35 @@ verify_installation() {
 
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
-    elif gateway_service_should_restart "$claw"; then
-        run_quiet_step "Checking gateway service" "$claw" gateway status --deep || {
+    elif [[ -n "$expected_release" && "$mode" != disabled ]] || {
+        if [[ -z "$mode" ]]; then
+            read -r mode scope unit < <(gateway_service_refresh_plan "$claw") || mode=unknown
+        fi
+        [[ "$mode" == restart || "$mode" == resume || "$mode" == verify ]]
+    }; then
+        if [[ "$mode" == restart ]]; then
+            run_quiet_step "Waiting for gateway service" "$claw" gateway start || return 1
+        fi
+        if [[ -n "$bun_package_root" ]]; then
+            expected_release="$("$BUN_PATH" -e '
+                try {
+                    const buildId = require(process.argv[1]).buildId.trim();
+                    if (buildId && buildId.length <= 96) process.stdout.write(JSON.stringify({buildId}));
+                } catch {}
+            ' "$bun_package_root/dist/build-info.json")" || return 1
+            [[ -n "$expected_release" ]] || ui_info "The installed package has no build ID. Checking Gateway health only."
+        fi
+        local -a probe=("$claw" gateway status --deep --require-rpc)
+        if [[ -n "$expected_release" ]]; then
+            probe=(verify_gateway_release "$claw" "$expected_release" "$bun_package_root")
+        elif [[ "$mode" == verify && -n "$scope" ]]; then
+            probe=(verify_systemd_gateway "$claw" "$scope" "$unit")
+        fi
+        run_quiet_step "Checking gateway service" "${probe[@]}" || {
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
-            ui_error "Install verify failed: gateway service unhealthy"
-            ui_info "Run: ${user_claw} gateway status --deep"
+            ui_error "Could not verify the running Gateway"
+            ui_info "Run: ${user_claw}$(gateway_verification_profile_arg) gateway status --deep --require-rpc"
             return 1
         }
     else
@@ -3399,7 +3694,7 @@ is_installer_git_wrapper() {
     IFS= read -r first < "$wrapper" || return 1
     second="$(sed -n '2p' "$wrapper")"; third="$(sed -n '3p' "$wrapper")"; fourth="$(sed -n '4p' "$wrapper")"
     [[ "$first" == "#!/usr/bin/env bash" && "$second" == "set -euo pipefail" && -z "$fourth" ]] || return 1
-    # `openclaw update` points a Git install's wrapper at the release launcher.
+
     case "$third" in
         "exec "*"/dist/entry.js \"\$@\"" | "exec "*"/git-install/openclaw-launcher.mjs \"\$@\"") return 0 ;;
         *) return 1 ;;
@@ -3408,9 +3703,9 @@ is_installer_git_wrapper() {
 
 prepare_git_wrapper_backup_for_npm() {
     local npm_cmd="" npm_root="" npm_bin="" target="" launcher=""
-    # Without a resolvable npm there is nothing to back up; let the npm
-    # install step report the missing npm with its own remediation text
-    # instead of silently exiting here (Arch splits node and npm packages).
+
+
+
     npm_cmd="$(npm_command_path npm)" || return 0
     npm_root="$("$npm_cmd" root -g 2>/dev/null || true)"
     npm_bin="$(npm_global_bin_dir "$npm_cmd" || true)"
@@ -3431,8 +3726,8 @@ retire_git_wrapper_after_npm_install() {
     ui_success "Previous git wrapper retired"
 }
 
-# Metadata uses objects, unescaped ASCII strings, and boolean values.
-# Reject other JSON forms and duplicate keys instead of guessing their meaning.
+
+
 bun_metadata_string() {
     LC_ALL=C awk -v wanted="$2" '
     function fail() { exit 1 }
@@ -3511,7 +3806,7 @@ validate_bun_path() {
         ui_error "Bun executable does not match the OpenClaw fork checksum; stock Bun is unsupported here. Omit --bun-path to download the pinned fork."
         return 1
     fi
-    # Published Gateway installers require this basename when recording a runtime pin.
+
     case "$(to_lowercase_ascii "${BUN_PATH##*/}")" in
         bun|bun.exe) ;;
         *) ui_error "--bun-path must name a bun or bun.exe executable so Gateway services can pin it. Rename the fork executable or omit --bun-path to download it."; return 1 ;;
@@ -3568,7 +3863,7 @@ stage_bun() {
         ui_error "Bun archive checksum mismatch; no binary was executed. Retry or choose another published version."
         return 1
     fi
-    # Extract only the pinned entry, never archive-controlled filesystem paths.
+
     unzip -p "$archive" "$BUN_EXECUTABLE" > "$work/bun"
     if [[ "$(bun_sha256 "$work/bun")" != "$BUN_EXECUTABLE_SHA" ]]; then
         ui_error "Bun executable checksum mismatch; no binary was executed. Retry the download."
@@ -3585,7 +3880,7 @@ stage_bun() {
 ensure_bun_sqlite() {
     [[ "$OS" == "macos" ]] || return 0
     if [[ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]]; then
-        # Discover an existing Homebrew without requiring it on the caller PATH.
+
         if ! command -v brew >/dev/null 2>&1; then
             if [[ -x /opt/homebrew/bin/brew ]]; then prepend_path_dir /opt/homebrew/bin
             elif [[ -x /usr/local/bin/brew ]]; then prepend_path_dir /usr/local/bin
@@ -3614,9 +3909,9 @@ ensure_bun_sqlite() {
     fi
 }
 
-# Package lifecycle deliberately retains a Node launcher when Node is visible.
-# Hide only node in a temporary PATH projection so this explicit Bun install
-# receives the package-owned Bun launcher, even on a machine with Node installed.
+
+
+
 bun_package_path() {
     local work dir file name projected="" index=0
     work="$TMPDIR/package-path"
@@ -3638,6 +3933,56 @@ bun_package_path() {
         projected="${projected:+$projected:}$dir"
     done
     BUN_PACKAGE_PATH="$projected"
+}
+
+gateway_service_status_json() {
+    bounded_probe_output "openclaw daemon status --no-probe --json" "$1" daemon status --no-probe --json || true
+}
+
+capture_gateway_status_before_install() {
+    gateway_install_root="$(cd "$2" && pwd -P)"
+    mktempfile gateway_status_before
+    if [[ -x "$1" ]]; then
+        bounded_probe_output "openclaw daemon status" "$1" daemon status --no-probe --json >"$gateway_status_before" || : >"$gateway_status_before"
+    fi
+}
+
+macos_gateway_runtime_before_install() {
+    [[ "${OS:-}" == macos ]] || return 0
+    local claw="$1"
+    if [[ -z "$claw" && -n "${2:-}" ]]; then claw="$("$2" pm bin -g)/openclaw"; fi
+    [[ -x "$claw" ]] || claw="$(resolve_openclaw_bin || true)"
+    if [[ ! -x "$claw" ]]; then echo unknown; return 0; fi
+    gateway_service_status_json "$claw" | macos_gateway_runtime_from_status "${2:-node}"
+}
+
+macos_gateway_runtime_from_status() {
+    "$1" -e '
+function runtime() {
+  const fs = require("node:fs");
+  const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+  const [installRoot, method] = process.argv.slice(1);
+  const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
+  if (!installRoot) return state;
+  if (service?.targetRole === "diagnostic-only") return "unknown";
+  const root = service?.layout?.packageRootReal;
+  if (root === installRoot) return state;
+  if (method !== "git" || !service?.loaded || state !== "stopped" || !/\/git-install\/releases\/[^/]+\/openclaw$/.test(root)) return "unknown";
+  const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
+    ["--git-dir", dir + "/.git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
+  return commonDir(root) === commonDir(installRoot) ? "stopped " + root : "unknown";
+}
+try { console.log(runtime()); } catch { console.log("unknown"); }
+' "${2:-}" "${3:-}"
+}
+
+supports_macos_bun_gateway_refresh() {
+
+    "$1" gateway install --stage-only --update-executor check </dev/null 2>/dev/null | "$BUN_PATH" -e '
+        try { process.exit(JSON.parse(require("fs").readFileSync(0, "utf8")).launchAgentBunRuntimeRefresh === true ? 0 : 1); }
+        catch { process.exit(1); }
+    '
 }
 
 install_with_bun() {
@@ -3672,8 +4017,8 @@ install_with_bun() {
             return 2
         fi
         custom_spec=true
-        # Custom packages supply their pin after installation. The caller owns
-        # this executable; the package pin must match before any CLI is run.
+
+
     fi
     local resolved=""
     BUN_TAG="" BUN_REVISION="" BUN_EXECUTABLE_SHA=""
@@ -3696,7 +4041,7 @@ install_with_bun() {
                 fi
             }
         fi
-        if [[ ! "$resolved" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$ ]]; then
+        if ! is_published_npm_version "$resolved"; then
             ui_error "Registry did not return an exact published npm version."
             return 1
         fi
@@ -3724,8 +4069,8 @@ install_with_bun() {
         ui_success "Dry run complete (no changes made)"
         return 0
     fi
-    # The existing bounded daemon probe allocates files in a subshell. Keep all
-    # Bun-install scratch under one registered directory, including those files.
+
+
     local bun_work
     bun_work="$(mktemp -d)"
     TMPFILES+=("$bun_work")
@@ -3734,20 +4079,37 @@ install_with_bun() {
     export TMPDIR
     [[ -n "$BUN_PATH" ]] || stage_bun "$target"
     ensure_bun_sqlite
-    old_claw="$(command -v openclaw || true)"
+    old_claw="$(type -P openclaw || true)"
+    local gateway_before_install
+    gateway_before_install="$(macos_gateway_runtime_before_install "$old_claw" "$BUN_PATH")"
     bun_package_path
-    run_quiet_step "Installing OpenClaw with Bun" env PATH="$BUN_PACKAGE_PATH" \
-        OPENCLAW_PACKAGE_BUN_LAUNCHER="$BUN_PATH" "$BUN_PATH" add -g --trust \
-        "$(resolve_package_install_spec openclaw "$OPENCLAW_VERSION")"
-    local bin_dir
+    local bin_dir previous_entry
     bin_dir="$("$BUN_PATH" pm bin -g)"
     if [[ "$bin_dir" != /* || "$bin_dir" == *$'\n'* || "$bin_dir" == *$'\r'* ]]; then
         ui_error "Bun returned an invalid global bin directory. Check your Bun global install configuration."
         return 1
     fi
     OPENCLAW_BIN="$bin_dir/openclaw"
-    # Verify the package-generated launcher and use its recorded package root,
-    # including custom global directories, instead of guessing ~/.bun/install.
+    if [[ -f "$OPENCLAW_BIN" && ! -L "$OPENCLAW_BIN" ]] && previous_entry="$("$BUN_PATH" -e '
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const content = fs.readFileSync(process.argv[1], "utf8");
+        const entry = /^#openclaw-entry=(\/[^\r\n]+\/openclaw\.mjs)$/m.exec(content)?.[1];
+        if (!entry) process.exit(1);
+        const root = path.dirname(entry);
+        if (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).name !== "openclaw") process.exit(1);
+        const { parseBunCliLauncher } = require(path.join(root, "scripts/lib/bun-cli-launcher.mjs"));
+        const owned = parseBunCliLauncher(content);
+        if (!owned) process.exit(1);
+        process.stdout.write(owned.entryPath);
+    ' "$OPENCLAW_BIN" 2>/dev/null)"; then
+        begin_openclaw_bin_backup "$OPENCLAW_BIN" "$previous_entry" 1 || return 1
+    fi
+    run_quiet_step "Installing OpenClaw with Bun" env PATH="$BUN_PACKAGE_PATH" \
+        OPENCLAW_PACKAGE_BUN_LAUNCHER="$BUN_PATH" "$BUN_PATH" add -g --trust \
+        "$(resolve_package_install_spec openclaw "$OPENCLAW_VERSION")"
+
+
     if [[ -L "$OPENCLAW_BIN" ]] || ! grep -Fxq "#openclaw-bun=$BUN_PATH" "$OPENCLAW_BIN"; then
         ui_error "Bun did not generate the expected launcher. Rerun with the matching fork and trusted package lifecycle scripts."
         return 1
@@ -3780,6 +4142,7 @@ install_with_bun() {
         ui_error "Installed launcher returned an unexpected version: ${output}. Rerun the installer."
         return 1
     fi
+    commit_openclaw_bin_backup || return 1
     prepend_path_dir "$bin_dir"
     local escaped_bin="$bin_dir"
     escaped_bin="${escaped_bin//\\/\\\\}"
@@ -3794,37 +4157,88 @@ install_with_bun() {
     if [[ -n "$old_claw" && "$old_claw" != "$OPENCLAW_BIN" ]]; then
         ui_info "Bun bin directory now takes precedence over ${old_claw} in this session."
     fi
-    local mode port
-    read -r mode port < <(gateway_service_refresh_plan "$OPENCLAW_BIN") || mode=unknown
-    # Service installation persists TMPDIR; never record installer scratch.
+    local mode detail
+    read -r mode detail < <(gateway_service_refresh_plan "$OPENCLAW_BIN") || mode=unknown
+
     if [[ -n "$caller_tmpdir_set" ]]; then
         TMPDIR="$caller_tmpdir"
     else
         unset TMPDIR
     fi
+    local verify_package_root="$package_root"
     local -a pin_args=(gateway install --runtime bun --runtime-path "$BUN_PATH" --force)
-    if [[ -n "$port" ]]; then pin_args+=(--port "$port"); fi
-    if [[ "$mode" == stage ]]; then
-        run_quiet_step "Pinning stopped Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || ui_warn "Could not refresh the stopped Gateway's service files. Check them with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
+    if [[ -n "$detail" && "$mode" != resume ]]; then pin_args+=(--port "$detail"); fi
+    if [[ "$mode" == stage && "$OS" == linux ]]; then
+        refresh_gateway_service_if_loaded --runtime bun --runtime-path "$BUN_PATH"
+    elif [[ "$mode" == stage || "$mode" == resume || "$mode" == policy-unknown ]]; then
+        local result=""
+        if supports_macos_bun_gateway_refresh "$OPENCLAW_BIN"; then
+            ui_info "Pinning saved Gateway to Bun"
+            if ! result="$("$OPENCLAW_BIN" "${pin_args[@]}" --stage-only --json 2>/dev/null | "$BUN_PATH" -e '
+                let reply;
+                try { reply = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { process.exit(1); }
+                if (reply?.ok) {
+                    if (reply.message) console.error(reply.message);
+                    console.log(reply.result);
+                } else {
+                    if (reply?.error?.includes("service management skipped: non-default state dir or config path")) console.log("service-management-skipped");
+                    process.exitCode = 1;
+                }
+            ')"; then
+                if [[ "$result" == service-management-skipped ]]; then
+                    report_unmanaged_gateway_service
+                    mode=skipped
+                else
+                    ui_warn "Could not refresh the saved Gateway. Check it with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
+                    [[ "$mode" != resume ]] || return 1
+                fi
+            fi
+        else
+            printf "Leaving the saved Gateway service files unchanged. Check them with: %q gateway status --deep\n" "$OPENCLAW_BIN" >&2
+        fi
+        if [[ "$mode" == resume ]]; then
+            if [[ "$result" == already-installed ]]; then verify_package_root=""; fi
+            if [[ "$result" == installed || "$detail" != running ]]; then
+                resume_macos_gateway "$OPENCLAW_BIN" "$detail" || return 1
+            fi
+            VERIFY_INSTALL=1
+        elif [[ "$mode" == policy-unknown ]]; then
+            report_unknown_gateway_startup_setting
+            return 1
+        fi
     elif [[ "$mode" == restart ]]; then
-        run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}"
+        if "$OPENCLAW_BIN" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then
+            run_quiet_step "Preparing installed OpenClaw" "$OPENCLAW_BIN" gateway start || return 1
+            run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || return 1
+            run_quiet_step "Resuming gateway service" "$OPENCLAW_BIN" gateway restart --preserve-definition || return 1
+        else
+            printf "Leaving the saved Gateway service files unchanged. Check them with: %q gateway status --deep\n" "$OPENCLAW_BIN" >&2
+        fi
+        mode=verify
+        VERIFY_INSTALL=1
     elif [[ "$mode" == unknown ]]; then
         ui_warn "Could not check whether the Gateway was running; leaving it unchanged"
+        [[ "$gateway_before_install" != running ]] || return 1
     elif [[ "$NO_ONBOARD" != 1 ]] && ! has_openclaw_config; then
-        if is_promptable; then
+        if [[ "$mode" != unloaded ]]; then
+            ui_info "Run: $(openclaw_command_for_user "$OPENCLAW_BIN") onboard --skip-daemon"
+        elif is_promptable; then
             "$OPENCLAW_BIN" onboard --install-daemon --daemon-runtime bun <"$(controlling_tty_path)"
-            # Onboarding has no runtime-path option; record the exact fork now.
+
             "$OPENCLAW_BIN" gateway install --runtime bun --runtime-path "$BUN_PATH" --force
+            mode=verify
         else
             ui_info "Run: $OPENCLAW_BIN onboard --install-daemon --daemon-runtime bun"
             ui_info "Then: $OPENCLAW_BIN gateway install --runtime bun --runtime-path $BUN_PATH --force"
         fi
+    elif [[ "$mode" == diagnostic-only ]]; then
+        report_unmanaged_gateway_service
     fi
     ui_success "OpenClaw installed with Bun: ${output}"
-    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation
+    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "$mode" "$verify_package_root"
 }
 
-# Main installation flow
+
 main() {
     if [[ "$HELP" == "1" ]]; then
         print_usage
@@ -3837,7 +4251,7 @@ main() {
         *) ui_error "Invalid --runtime: ${INSTALL_RUNTIME}. Use --runtime node|bun."; return 2 ;;
     esac
 
-    # A dry run must stay side-effect free; gum bootstrap may download binaries.
+
     if [[ "$DRY_RUN" != "1" ]]; then
         echo -e "${INFO}Preparing installer interface...${NC}"
         bootstrap_gum_temp || true
@@ -3893,8 +4307,8 @@ main() {
         return 0
     fi
 
-    # Check for existing installation
-    local is_upgrade=false
+
+    local is_upgrade=false gateway_status_before="" gateway_install_root="" gateway_before_install=""
     if check_existing_openclaw; then
         is_upgrade=true
         VERIFY_INSTALL=1
@@ -3921,15 +4335,15 @@ main() {
             retire_npm_owner_after_git_install || return $?
         fi
     else
-        # Step 3: Git (required for npm installs that may fetch from git or apply patches)
+
         if ! check_git; then
             install_git
         fi
 
-        # Step 4: npm permissions (Linux)
+
         fix_npm_permissions || exit 1
 
-        # Step 5: OpenClaw
+
         prepare_git_wrapper_backup_for_npm || return $?
         install_openclaw
         local npm_candidate=""
@@ -3952,7 +4366,14 @@ main() {
     OPENCLAW_BIN="$(resolve_installed_openclaw_bin || true)"
     warn_duplicate_openclaw_global_installs || true
 
-    local config_present=false defer_success=false
+    if [[ -n "$gateway_install_root" && -s "$gateway_status_before" ]]; then
+        gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" "$INSTALL_METHOD" < "$gateway_status_before")"
+        if [[ "$gateway_before_install" == running || "${gateway_before_install%% *}" == stopped ]]; then
+            is_upgrade=true
+            VERIFY_INSTALL=1
+        fi
+    fi
+    local config_present=false defer_success=false verify_mode=""
     if has_openclaw_config; then
         config_present=true
         refresh_gateway_service_if_loaded
@@ -3980,9 +4401,9 @@ main() {
             ui_info "Running openclaw doctor"
             local doctor_exit=0
             if [[ "$NO_ONBOARD" == "1" || "$NO_PROMPT" == "1" ]]; then
-                OPENCLAW_UPDATE_IN_PROGRESS=1 "$claw" doctor "${doctor_args[@]}" </dev/null || doctor_exit=$?
+                OPENCLAW_UPDATE_IN_PROGRESS=1 OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE=1 "$claw" doctor "${doctor_args[@]}" </dev/null || doctor_exit=$?
             else
-                OPENCLAW_UPDATE_IN_PROGRESS=1 "$claw" doctor "${doctor_args[@]}" <"$(controlling_tty_path)" || doctor_exit=$?
+                OPENCLAW_UPDATE_IN_PROGRESS=1 OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE=1 "$claw" doctor "${doctor_args[@]}" <"$(controlling_tty_path)" || doctor_exit=$?
             fi
             if (( doctor_exit == 130 )); then
                 abort_install_int
@@ -3995,7 +4416,7 @@ main() {
             ui_info "Updating plugins"
             OPENCLAW_UPDATE_IN_PROGRESS=1 run_with_safe_stdin "$claw" plugins update --all || true
         else
-            run_doctor || return $?
+            OPENCLAW_UPDATE_IN_PROGRESS=1 OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE=1 run_doctor || return $?
             should_open_dashboard=true
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
@@ -4013,7 +4434,23 @@ main() {
         if [[ -z "$claw" ]]; then
             claw="$(resolve_installed_openclaw_bin || true)"
         fi
-        if [[ -n "$claw" ]] && gateway_service_should_restart "$claw"; then
+        local mode=unknown
+        if [[ -n "$claw" ]]; then
+            read -r mode _ < <(gateway_service_refresh_plan "$claw") || mode=unknown
+        fi
+        if [[ "$mode" == policy-unknown ]]; then
+            report_unknown_gateway_startup_setting
+            return 1
+        elif [[ "$mode" == disabled ]]; then
+            verify_mode=disabled
+        elif [[ "$gateway_before_install" == running && "$mode" != diagnostic-only ]]; then
+            verify_mode=resume
+        fi
+        if [[ "$mode" == load ]]; then
+            resume_macos_gateway "$claw" unloaded || return 1
+        elif [[ "$mode" == resume ]]; then
+            resume_macos_gateway "$claw" loaded || return 1
+        elif [[ "$mode" == restart ]]; then
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_info "Gateway daemon detected; restarting"
@@ -4025,7 +4462,7 @@ main() {
         fi
     fi
 
-    if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present"; then
+    if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present" "$verify_mode"; then
         if [[ "$config_present" != "true" && "$NO_ONBOARD" != "1" ]] && ! is_promptable; then
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
@@ -4034,7 +4471,7 @@ main() {
         return 1
     fi
 
-    # Keep caller-shell setup separate from PATH changes in this child process.
+
     local shell_bin="" shell_bin_label=""
     if [[ "$INSTALL_METHOD" == "npm" ]]; then
         shell_bin="$(npm_global_bin_dir || true)"

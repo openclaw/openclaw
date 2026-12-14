@@ -103,8 +103,6 @@ suite.define(() => {
         }
         const write = await gateway.waitForRequest("config.set");
         expect(JSON.parse(String(asRecord(write.params).raw))).toEqual(pluginConfig(after));
-        // A captured request precedes the Gateway reply; reload only after
-        // the existing writer has acknowledged and retained the saved value.
         const apply = page.getByRole("button", { name: "Apply changes", exact: true });
         await expect.poll(() => page.clock.runFor(1_000).then(() => apply.isVisible())).toBe(true);
         await page.clock.resume();

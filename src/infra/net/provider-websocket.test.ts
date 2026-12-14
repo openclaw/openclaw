@@ -62,7 +62,6 @@ async function createStalledHandshakeServer(event: "upgrade" | "connect") {
   const server = createHttpServer();
   const received = createDeferred<Duplex>();
   server.on(event, (_request, socket) => {
-    // Upgraded sockets are half-open: finish our half after the client ends.
     socket.once("end", () => socket.end());
     socket.resume();
     received.resolve(socket);

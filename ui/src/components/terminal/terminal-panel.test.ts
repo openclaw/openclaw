@@ -61,7 +61,6 @@ async function startPanelWithPendingOpen(sessionKey?: string, hosted = false) {
   return { createOptions: createOptions!, open, panel, requests };
 }
 
-/** An embedded panel whose one listed session is the session it opens. */
 function embeddedSessionClient(sessionId: string): TerminalGatewayClient {
   createGhosttyTerminalMock.mockResolvedValue(createTerminalController());
   const session = terminalOpenResult(sessionId);
@@ -80,7 +79,6 @@ function embeddedSessionClient(sessionId: string): TerminalGatewayClient {
 
 describe("OpenClawTerminalPanel", () => {
   beforeAll(async () => {
-    // Load the real responder before short RPC assertions begin on a cold worker.
     await import("@openclaw/libterminal/browser");
   });
 
@@ -216,7 +214,6 @@ describe("OpenClawTerminalPanel", () => {
   it("shows the terminal an agent requested before the embedded panel mounted", async () => {
     const { TerminalPanelHost } = await import("./terminal-panel-registration.tsx");
     const client = embeddedSessionClient("agent-requested-session");
-    // screen terminal_show on a chat route queues a restore before the side panel exists.
     await terminalIntentQueue.queue(
       { kind: "restore", agentId: null },
       { deferUntilHostChange: true },
@@ -261,8 +258,6 @@ describe("OpenClawTerminalPanel", () => {
       await Promise.resolve();
       const restored = mount(TERMINAL_PANEL_ELEMENT_NAME, { available: true }, false);
       await restored.updateComplete;
-      // Destinations only: the occupied main placement drops out of the
-      // cluster, and leaving it is an explicit destination pick.
       expect(restored.querySelector('[aria-label="Fill main content area"]')).toBeNull();
       restored.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click();
       await restored.updateComplete;
@@ -699,7 +694,6 @@ describe("OpenClawTerminalPanel", () => {
         expect(panel.querySelector(".tabstrip-tab__status")?.textContent).not.toBe("exited");
       }
       expect(requests.filter((entry) => entry.method === "terminal.open")).toHaveLength(0);
-      // Transient attach failures never adopt a session ID for dock discovery.
       await waitForFast(() =>
         expect(requests.filter((entry) => entry.method === "terminal.list")).toHaveLength(
           failure === "missing" ? 3 : 2,
@@ -760,7 +754,6 @@ describe("OpenClawTerminalPanel", () => {
       expect(panel.querySelector(".tp-session__cwd")?.textContent).toContain("ops"),
     );
     expect(panel.querySelector('[role="alert"]')).toBeNull();
-    // Returning focus after the failure also discovers the dock catalog.
     expect(listCalls).toBe(4);
   });
 
@@ -941,7 +934,6 @@ describe("OpenClawTerminalPanel", () => {
       false,
     );
 
-    // No toggle: the terminal-only document opens its session on mount.
     await waitForFast(() => {
       expect(calls("terminal.open")).not.toHaveLength(0);
     });
@@ -952,8 +944,6 @@ describe("OpenClawTerminalPanel", () => {
     expect(panel.querySelector(".tp-upload")).not.toBeNull();
     expect(panel.querySelectorAll(".tp-actions button")).toHaveLength(1);
 
-    // Closing the last tab must keep the panel (with its "+" button) rendered —
-    // a fullscreen document has no toggle to bring a closed panel back.
     (panel.querySelector(".tabstrip-tab__close") as HTMLElement).click();
     await panel.updateComplete;
     expect(calls("terminal.close")).not.toHaveLength(0);
@@ -1000,7 +990,6 @@ describe("OpenClawTerminalPanel", () => {
     });
     panel.client = newClient;
     await panel.updateComplete;
-    // Reconnect restoration waits for the lazy service-worker refresh module.
     await vi.dynamicImportSettled();
 
     await waitForFast(() => {

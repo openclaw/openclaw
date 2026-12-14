@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
@@ -31,7 +32,11 @@ async function consumeScheduled(
   expected: ReturnType<typeof peekSystemEventEntries>,
   remaining: ReturnType<typeof peekSystemEventEntries>,
 ) {
-  const prepared = await prepareAutomationSystemEvents(sessionKey, jobId, time);
+  const prepared = await prepareAutomationSystemEvents(
+    sessionKey,
+    makeCronJob({ id: jobId }),
+    time,
+  );
   try {
     expect(prepared.events).toEqual(expected);
     prepared.start();
@@ -133,6 +138,34 @@ it("coalesces deferred duplicates only within the same selected scheduled slot",
   await consumeScheduled(sessionKey, owner.jobId, 200, original.slice(1), []);
 });
 
+it("budgets independent deferred turns separately while retaining queue and event bounds", async () => {
+  const sessionKey = "agent:main:independent-deferred-budget";
+  const owner = { ...scheduledOwner("receiver"), notBeforeRunAtMs: 100 };
+  const manual = { ...owner, separateTurn: true as const };
+  const enqueue = (text: string) => enqueueAutomationSystemEvent(text, { sessionKey }, manual);
+  expect(enqueue("a".repeat(1200))).toBe("queued");
+  expect(enqueue("b".repeat(1200))).toBe("queued");
+  expect(() => enqueue("x".repeat(2001))).toThrow("prompt limit of 2000");
+  expect(enqueueAutomationSystemEvent("c".repeat(1200), { sessionKey }, owner)).toBe("queued");
+  expect(() => enqueueAutomationSystemEvent("d".repeat(1200), { sessionKey }, owner)).toThrow(
+    "prompt limit of 2000",
+  );
+  const prepared = await prepareAutomationSystemEvents(
+    sessionKey,
+    makeCronJob({ id: owner.jobId }),
+    100,
+  );
+  try {
+    expect(prepared.events.map(({ text }) => text)).toEqual(["c".repeat(1200)]);
+  } finally {
+    prepared.release();
+  }
+  for (let index = 3; index < 20; index++) {
+    expect(enqueue(`Independent ${index}`)).toBe("queued");
+  }
+  expect(() => enqueue("Overflow")).toThrow("queue is full");
+});
+
 it("coalesces an exact duplicate in a full scheduled batch without admitting more text", async () => {
   const sessionKey = "agent:main:bounded-deferred";
   const owner = {
@@ -165,7 +198,8 @@ it("captures only its selected notices before preparation and releases failed ad
   const first = { jobId: "first", notBeforeRunAtMs: 100, assertCurrent() {}, prepare };
   enqueueAutomationSystemEvent("Captured", { sessionKey }, first);
   enqueueAutomationSystemEvent("Sibling", { sessionKey }, { ...first, jobId: "second" });
-  const pending = prepareAutomationSystemEvents(sessionKey, "first", 100);
+  const job = makeCronJob({ id: first.jobId });
+  const pending = prepareAutomationSystemEvents(sessionKey, job, 100);
   await entered.promise;
   enqueueSystemEvent("Captured", { sessionKey });
   enqueueAutomationSystemEvent("Late arrival", { sessionKey }, first);
@@ -176,7 +210,7 @@ it("captures only its selected notices before preparation and releases failed ad
   expect(release).toHaveBeenCalledOnce();
   expect(() => prepared.start()).toThrow("preparation was released");
   expect(texts(sessionKey)).toEqual(["Captured", "Sibling", "Captured", "Late arrival"]);
-  const retry = await prepareAutomationSystemEvents(sessionKey, "first", 100);
+  const retry = await prepareAutomationSystemEvents(sessionKey, job, 100);
   retry.start();
   expect(texts(sessionKey)).toEqual(["Sibling", "Captured"]);
   expect(release).toHaveBeenCalledTimes(3);

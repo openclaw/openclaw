@@ -23,6 +23,7 @@ import { resolveMessageChannelSelection } from "../infra/outbound/channel-select
 import { commitConfigWithPendingPluginInstalls } from "../plugins/install-record-commit.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveCommandConfigWithSecrets } from "./command-config-resolution.js";
+import { formatCliCommand } from "./command-format.js";
 import { getScopedChannelsCommandSecretTargets } from "./command-secret-targets.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
@@ -57,7 +58,6 @@ function formatDirectoryScope(channelId: string, accountId: string): string {
   return `channel ${channel}, account ${account}`;
 }
 
-/** Register directory lookup commands and shared channel/account resolution. */
 export function registerDirectoryCli(program: Command) {
   const directory = program
     .command("directory")
@@ -114,15 +114,12 @@ export function registerDirectoryCli(program: Command) {
         })
       : null;
     if (resolvedExplicit?.configChanged || autoEnabled.changes.length > 0) {
-      // Commit install records and enablement before directory calls consume the new runtime.
       await commitConfigWithPendingPluginInstalls({
         sourceConfig: resolvedExplicit?.cfg ?? sourceConfig,
         baseHash: writeSnapshot.snapshot.hash,
         writeOptions: writeSnapshot.writeOptions,
       });
     }
-    // Config writes refresh the active runtime snapshot. Directory execution must use that
-    // prepared view, never the authored config that was just persisted.
     const runtimeConfig = await captureRuntimeConfigAsyncReader()();
     const selection = explicitChannel
       ? {
@@ -137,6 +134,12 @@ export function registerDirectoryCli(program: Command) {
     const selectedChannelId = selection.channel;
     const plugin = selection.plugin;
     if (!plugin) {
+      if (explicitChannel && !selectedChannelId) {
+        const list = formatCliCommand("openclaw channels list --all --json");
+        throwExpectedCliError(
+          `Unknown channel "${sanitizeTerminalText(explicitChannel)}". Run \`${list}\` and use a key under "chat" as the --channel ID.`,
+        );
+      }
       throwExpectedCliError(`Unsupported channel: ${String(selectedChannelId)}`);
     }
     const channelId = selectedChannelId ?? plugin.id;

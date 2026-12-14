@@ -25,14 +25,9 @@ struct ChatSuggestionSheet: View {
                 if let suggestion {
                     ScrollView {
                         Text(verbatim: suggestion.text)
-                            .font(OpenClawChatTypography.body)
-                            .foregroundStyle(OpenClawChatTheme.assistantText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
-                            .background(
-                                OpenClawChatTheme.subtleCard,
-                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                             .textSelection(.enabled)
+                            .chatReadingText()
+                            .chatSectionSurface()
                             .padding(.horizontal, 16)
                             .padding(.top, 4)
                     }
@@ -108,14 +103,12 @@ struct ChatSuggestionSheet: View {
                 Button { self.resolve(suggestion, "queue") } label: {
                     self.label("Queue", resolution: "queue")
                 }
-                .buttonStyle(.glass)
+                .openClawFloatingAction()
                 .accessibilityIdentifier("chat-suggestion-queue")
                 Button { self.resolve(suggestion, "send") } label: {
                     self.label("Send now", resolution: "send")
                 }
-                .buttonStyle(.glassProminent)
-                .tint(OpenClawChatTheme.prominentFill)
-                .foregroundStyle(OpenClawChatTheme.prominentForeground)
+                .openClawFloatingAction(prominent: true)
                 .accessibilityIdentifier("chat-suggestion-send")
                 Menu {
                     Button(role: .destructive) { self.resolve(suggestion, "dismiss") } label: {
@@ -123,17 +116,12 @@ struct ChatSuggestionSheet: View {
                     }
                     .accessibilityIdentifier("chat-suggestion-dismiss")
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(OpenClawChatTypography.headline)
-                        .frame(width: 22, height: 22)
+                    OpenClawFloatingActionSymbol(systemName: "ellipsis")
                 }
                 .accessibilityLabel(Text("More"))
                 .accessibilityIdentifier("chat-suggestion-more")
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
+                .openClawFloatingAction(.circle)
             }
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
             .disabled(self.isResolving(suggestion))
         }
         .padding(.horizontal, 16)
@@ -143,7 +131,6 @@ struct ChatSuggestionSheet: View {
     /// The tapped action keeps its width and shows a spinner in place of its title while it waits.
     private func label(_ title: LocalizedStringKey, resolution: String) -> some View {
         Text(title)
-            .font(OpenClawChatTypography.headline)
             .opacity(self.pending == resolution ? 0 : 1)
             .overlay { if self.pending == resolution { ProgressView() } }
             .frame(maxWidth: .infinity)

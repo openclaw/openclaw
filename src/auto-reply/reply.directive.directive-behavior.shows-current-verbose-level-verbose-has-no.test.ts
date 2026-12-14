@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import "./reply.directive.directive-behavior.e2e-mocks.js";
 import { expect, it } from "vitest";
@@ -50,6 +49,7 @@ async function runDirectiveStatus(
     sessionEntry,
     sessionStore: overrides.sessionStore ?? { [sessionKey]: sessionEntry },
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
   });
   return { text: result?.text, sessionEntry };
 }
@@ -183,7 +183,6 @@ it.each(["on", "stream", "off"] as const)(
       currentReasoningLevel: start,
     });
     expect(changed.reasoningLevel).toBe(level);
-    // The System: block the next turn's prompt carries, from the real event queue.
     const nextTurnContext = await drainFormattedSystemEvents({
       cfg: config,
       agentId: "main",

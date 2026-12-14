@@ -27,7 +27,6 @@ import {
   type SessionTarget,
 } from "./session-controller.target.js";
 
-/** Source-backed effects share their input's identity rather than copying run metadata. */
 export function getSessionEffectRun(effect: Effect): SessionWorkRun | undefined {
   const input = effect.sourceInput;
   return (
@@ -38,7 +37,6 @@ export function getSessionEffectRun(effect: Effect): SessionWorkRun | undefined 
   );
 }
 
-/** Resolve effect admission, including source preparation behind a settling predecessor. */
 export function resolveSessionEffectAdmission(
   effect: Effect,
   state: SessionControllerLifecycle,
@@ -53,7 +51,6 @@ export function resolveSessionEffectAdmission(
     state.mutations.some((mutation) => mutation.operations.has(operation)),
   );
   const borrowsMutation = state.mutations.some((mutation) => current?.mutations.has(mutation));
-  // Source preparation owns no turn, but mutations and closures still fence it.
   const preparingSource = Boolean(
     input &&
     input.mailbox.owner === entry &&
@@ -70,7 +67,6 @@ export function resolveSessionEffectAdmission(
   };
 }
 
-/** Incarnation is selected from the captured producer, never the mutable entry target. */
 export function inputMatchesSessionId(input: SessionControllerInput, sessionId?: string): boolean {
   return (
     sessionId === undefined ||
@@ -104,7 +100,6 @@ export function claimMatchesSessionId(
 function matches(a: SessionTarget, b: SessionTarget): boolean {
   return sessionTargetOwnersMatch(a, b) && a.aliases.some((id) => b.aliases.includes(id));
 }
-/** Wake maintenance only after acquired identity protection actually disappears. */
 export function observeSessionControllerProtectionReleases(
   scope: string,
   listener: () => void,
@@ -141,7 +136,6 @@ function isRestartRecoverableEffect(effect: Effect): boolean {
   );
 }
 function isRestartRecoverableOperation(operation: ReplyOperation): boolean {
-  // Stop retains cleanup custody, not permission to resume the cancelled turn.
   return !isAgentRunDirectAbortReason(operation.abortSignal.reason);
 }
 function isRestartRecoverableClaim(claim: SessionControllerMailboxClaim): boolean {
@@ -303,19 +297,23 @@ export function captureGatewaySessionControllerWork(resolveGatewayContext: Gatew
     },
   };
 }
+export function listSessionControllerWorkHolders(): string[] {
+  return [...sessionControllers.values()]
+    .filter(
+      (entry) =>
+        entry.active ||
+        entry.mailbox?.claim ||
+        entry.mailbox?.preparing ||
+        (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
+        entry.lifecycle?.operations.size ||
+        [...(entry.lifecycle?.effects ?? [])].some(
+          (effect) => effect.phase === "acquired" || effect.phase === "writer",
+        ),
+    )
+    .map((entry) => entry.target?.sessionKey ?? entry.key);
+}
 export function getSessionControllerWorkCount(): number {
-  return [...sessionControllers.values()].filter(
-    (entry) =>
-      entry.active ||
-      entry.mailbox?.claim ||
-      entry.mailbox?.preparing ||
-      // Idle dedupe-expiry timers do not own runnable work.
-      (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
-      entry.lifecycle?.operations.size ||
-      [...(entry.lifecycle?.effects ?? [])].some(
-        (effect) => effect.phase === "acquired" || effect.phase === "writer",
-      ),
-  ).length;
+  return listSessionControllerWorkHolders().length;
 }
 export function getSessionMutationCount(): number {
   return [...allMutations()].filter((mutation) => mutation.phase === "active").length;
@@ -343,12 +341,6 @@ export function hasOnlySessionMutationKindActive(
   );
   return mutations.length > 0 && mutations.every((mutation) => mutation.kind === kind);
 }
-/**
- * Kinds of the active mutations on a chat that fence its outbound delivery; a mutation without
- * a kind reports "unlabeled". A background-result append never changes the chat's sessionId or
- * lifecycleRevision (it pins both and only touches activity timestamps), and the transcript
- * writer orders appends, so it never fences delivery.
- */
 export function collectDeliveryFencingMutationKinds(
   scope: string,
   identities: Iterable<string | undefined>,
@@ -379,7 +371,6 @@ export function collectSessionMutationIdentities(scope: string): string[] {
   ].toSorted();
 }
 
-/** Capture scoped physical owners once; interruption never rediscovers a successor. */
 export function selectSessionControllerInterruptionOwners(
   target: SessionTarget,
   current: OwnerContext | undefined,
@@ -405,7 +396,6 @@ export function selectSessionControllerInterruptionOwners(
       claim !== current?.claim &&
       (!current?.operation || claim.operation !== current.operation),
   );
-  // Unclaimed preparation can still own a running plugin or native write.
   const sources = matchingEntries(target).flatMap((entry) =>
     (entry.mailbox?.entries ?? []).filter(
       (input) =>

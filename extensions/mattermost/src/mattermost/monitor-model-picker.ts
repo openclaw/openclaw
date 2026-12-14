@@ -59,7 +59,6 @@ export function createMattermostModelPickerInteractionHandler(
       postId: params.post.id || params.payload.post_id,
       threadRootId: params.post.root_id,
       channelInfo,
-      teamId: channelInfo?.team_id ?? params.payload.team_id,
       dropLabel: "model picker event",
     });
     if (!eventPlan) {
@@ -205,8 +204,6 @@ export function createMattermostModelPickerInteractionHandler(
       return { ephemeral_text: `That model is no longer available: ${targetModelRef}` };
     }
 
-    // The HTTP response returns before the command finishes. Reserve a new root
-    // while the request is still admitted so session dispatch survives that ack.
     void runDetachedWebhookWork(async () => {
       const commandText = `/model ${targetModelRef}`;
       const sourcePostId = params.post.id || params.payload.post_id;

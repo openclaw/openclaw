@@ -648,7 +648,6 @@ describe("OAuth refresh authority chain", () => {
       expect(readLocalCredential(scenario.instance, "peer")).toBeUndefined();
       expect(readSharedCredential(scenario.instance)).toBeUndefined();
 
-      // CLI logout may finish with a refresh warning; the follow-up needs published auth state.
       await expect(
         client.request("models.authRefresh", { agentId: "owner", operation: "logout" }),
       ).resolves.toEqual({ refreshed: true });

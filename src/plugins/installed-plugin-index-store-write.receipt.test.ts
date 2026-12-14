@@ -226,7 +226,6 @@ describe("installed plugin index mutation receipts", () => {
         expect(receipt.previous?.policyHash ?? null).toBe(valueJson === priorJson ? "prior" : null);
         expect(lease.databasePath).toBe(f.databasePath);
         const captured = JSON.stringify(receipt.mutation);
-        // The host connection is a foreign writer to the already-open metadata worker.
         f.sql(
           `UPDATE config_machine_state
                   SET value_json = json_set(value_json, '$.index.policyHash', 'foreign', '$.revision', ?),
@@ -385,7 +384,6 @@ describe("installed plugin index mutation receipts", () => {
     await withLease({ env }, async (lease) => {
       let receipt;
       try {
-        // A deferred constraint fails at COMMIT, after the index write and receipt capture.
         f.exec(`CREATE TEMP TABLE receipt_parent (id INTEGER PRIMARY KEY);
             CREATE TEMP TABLE receipt_child (
               parent_id INTEGER REFERENCES receipt_parent(id) DEFERRABLE INITIALLY DEFERRED
@@ -393,7 +391,6 @@ describe("installed plugin index mutation receipts", () => {
             CREATE TEMP TRIGGER receipt_commit_failure AFTER INSERT ON main.config_machine_state
               WHEN NEW.state_key = 'plugins.installedIndex'
               BEGIN INSERT INTO receipt_child VALUES (1); END;`);
-        // TEMP triggers belong to this connection; exercise the canonical worker kernel here.
         expect(() => {
           receipt = refreshIndexSync({
             reason: "source-changed",

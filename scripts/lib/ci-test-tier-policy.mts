@@ -10,7 +10,6 @@ import {
 import { UI_E2E_SMOKE_TEST_FILES } from "./ci-ui-e2e-owner-inventory.mts";
 import { listTrackedTestFiles } from "./list-test-files.mts";
 
-// Automatic CI admits these compositions only when the test itself changes.
 export const RELEASE_ONLY_UI_TEST_FILES: ReadonlySet<string> = new Set(
   [
     "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
@@ -25,7 +24,6 @@ export const RELEASE_ONLY_UI_TEST_FILES: ReadonlySet<string> = new Set(
     "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
     "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts",
     "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
-    // Its dedicated Mantis workflow owns recording; chat-run-lifecycle retains the behavior.
     "ui/src/e2e/mantis-chat-proof.e2e.test.ts",
     "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
     "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
@@ -43,15 +41,13 @@ export function isOwnerSelectedUiE2eTest(file: string): boolean {
   );
 }
 
-// Complete process/lifecycle proofs stay outside PR CI. Main retains runtime
-// owners; manual/release validation also retains the tooling owner.
-// Keep this explicit: E2E-named package and browser boundary tests stay on PRs.
 export const CI_PROOF_TEST_FILES = [
   "extensions/browser/src/browser/extension-install.native-host.e2e.test.ts",
   "src/gateway/gateway.sessions-send-provenance.e2e.test.ts",
   "test/e2e/qa-lab/plugins/discord-show-widget-contextual-presenter.e2e.test.ts",
   "test/e2e/qa-lab/plugins/feishu-crabline.real-gateway.candidate.e2e.test.mts",
   "test/e2e/qa-lab/plugins/slack-crabline-roundtrip.candidate.e2e.test.mts",
+  "test/e2e/qa-lab/runtime/gateway-yielded-parent-cancel-restart.e2e.test.ts",
   "test/e2e/qa-lab/runtime/sessions-send-visible-child.product-proof.e2e.test.ts",
   "test/scripts/control-ui-locale-finalizer.test.ts",
   "test/scripts/doctor-config-preflight-plugin-index.built-cli.e2e.test.ts",
@@ -67,8 +63,6 @@ export function isCiProofTestFile(file: string): boolean {
   return proofTestFiles.has(file);
 }
 
-// Runtime integration and released-state matrices retain their canonical Vitest
-// owners, but automatic CI runs them only when the test itself changes.
 const RELEASE_ONLY_RUNTIME_TEST_FILES = [
   "extensions/codex/src/app-server/thread-lifecycle.warm-cleanup.native.test.ts",
   "src/agents/agent-bundle-mcp-retention.test.ts",
@@ -169,8 +163,6 @@ export function isReleaseOnlyRuntimeTestFile(file: string): boolean {
   return releaseOnlyRuntimeTestFiles.has(file);
 }
 
-// Measured integration proofs and slower owner matrices run hourly on main and
-// in full release validation. PRs opt in for edited tests or resolved source owners.
 const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "extensions/acpx/src/runtime-advertised-model.process.test.ts",
   "extensions/acpx/src/runtime-mcp.process.test.ts",
@@ -193,6 +185,7 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "extensions/codex/src/app-server/native-subagent-submission-store.test.ts",
   "extensions/codex/src/app-server/run-attempt-connection.environment.test.ts",
   "extensions/codex/src/app-server/run-attempt.bounded-continuity.test.ts",
+  "extensions/codex/src/app-server/run-attempt.computer-deny.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.continuity-media.test.ts",
   "extensions/codex/src/app-server/run-attempt.final-media.test.ts",
   "extensions/codex/src/app-server/run-attempt.fork-provenance.test.ts",
@@ -500,8 +493,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/gateway/device-pair-setup-completion.test.ts",
   "src/gateway/event-web-push.test.ts",
   "src/gateway/gateway-cli-plugin-routing.test.ts",
-  "src/gateway/github-publication-git-index.test.ts",
-  "src/gateway/github-publication-reconciliation.test.ts",
   "src/gateway/github-repository-publication-restart.test.ts",
   "src/gateway/github-repository-publication-snapshot.test.ts",
   "src/gateway/github-user-identity.oidc.test.ts",

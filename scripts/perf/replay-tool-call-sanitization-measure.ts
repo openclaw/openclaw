@@ -1,15 +1,3 @@
-/**
- * Replay sanitation owner benchmark; synthetic tool-heavy history, no provider I/O.
- * node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/replay-tool-call-sanitization-measure.ts cpu [owner-path]
- * Use allocation for a separate 4 KiB sampling pass including collected objects.
- * An optional pristine owner module beside the original resolves identical imports.
- * Run five alternating base/candidate passes per mode. Each case warms 100 calls,
- * then measures 2,000 calls over 200/1,000/2,000 messages, three parallel tools per
- * turn, with signed thinking on every fourth turn. Both Responses and preserved
- * Anthropic thinking paths assert unchanged history identity before measurement.
- * Accept lower allocation/CPU with identical replay; report GC and host load.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

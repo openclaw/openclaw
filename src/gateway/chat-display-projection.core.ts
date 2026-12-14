@@ -1,5 +1,6 @@
 import { GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT } from "@openclaw/gateway-protocol/gateway-error-details";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../../packages/ai/src/replay-turn-classification.js";
 import {
   renderAssistantRequestFailureCopy,
@@ -25,7 +26,11 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   formatProviderRefusalText,
 } from "../shared/assistant-error-format.js";
-import { readRunFailureCause, readRunFailureNotice } from "../shared/run-failure-notice.js";
+import {
+  readRunFailureCause,
+  readRunFailureNotice,
+  RUN_FAILURE_FALLBACK_SUMMARY,
+} from "../shared/run-failure-notice.js";
 import { preserveCollectedSubagentCompletions } from "../shared/subagent-completion.js";
 import {
   isOpenClawMessageToolMirrorAssistantMessage,
@@ -64,6 +69,11 @@ import type {
 } from "./current-user-profile-display.js";
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 import { projectTranscriptImageArtifacts } from "./transcript-image-artifacts.js";
+import {
+  MAX_RECONCILIATION_FILE_BYTES,
+  OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX,
+  RECOVERABLE_WORKSPACE_FILE_SUFFIX,
+} from "./worker-environments/workspace-inventory-limits.js";
 
 export type ChatDisplayProjectionOptions = {
   resolveCronJobName?: (jobId: string) => string | undefined;
@@ -80,7 +90,6 @@ export type ChatDisplayProjectionOptions = {
   subagentCoordination?: SubagentCoordinationDisplayResolver;
 };
 
-/** Keep profile display reads local to one history page or event projection operation. */
 export function createCurrentUserProfileMessageProjector(
   resolveDisplay: CurrentUserProfileDisplayResolver,
 ) {
@@ -202,8 +211,6 @@ function sanitizeAssistantErrorDisplayMessage(
     }) ??
     renderRecordedAssistantFailureCopy(message);
   if (includeFailureCopy && terminalCopy) {
-    // Apply the normal visibility rules before adding host-owned failure copy.
-    // Put it first in surviving text so phase filtering and display caps retain it.
     // SAFETY: Sanitizing a record only clones/filters its fields; its envelope remains a record.
     next = sanitizeChatHistoryMessage(next, Number.MAX_SAFE_INTEGER).message as Record<
       string,
@@ -318,7 +325,6 @@ function isCompletedAssistantMessage(message: Record<string, unknown>): boolean 
   );
 }
 
-/** Sanitized reasoning is display material without being a recovery-completing answer. */
 function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
   return (
     hasVisibleAssistantReplyText(message) ||
@@ -348,8 +354,6 @@ function isDiagnosticOnlyAssistantError(value: unknown): boolean {
         !hasAssistantDisplayableNonTextContent(message) &&
         !hasTranscriptMediaFacts(message) &&
         (!hasVisibleAssistantDisplayContent(message) ||
-          // Older projections stored the host error copy as assistant text. It
-          // is diagnostic-only, but partial answers and media must stay visible.
           extractAssistantTextForSilentCheck(message)
             ?.trim()
             .replace(/^⚠️\s*/u, "") === CONTEXT_OVERFLOW_ERROR_MESSAGE)))
@@ -366,7 +370,6 @@ export function isPendingAssistantError(value: unknown): boolean {
   );
 }
 
-/** Retain authored output, never a model attempt's host-owned failure copy. */
 function projectAssistantAttemptContent(message: Record<string, unknown>) {
   const diagnosticOnly = isDiagnosticOnlyAssistantError(message);
   const next = sanitizeAssistantErrorDisplayMessage(message, false);
@@ -379,7 +382,6 @@ function projectAssistantAttemptContent(message: Record<string, unknown>) {
   return hasVisibleAssistantDisplayContent(next) ? next : undefined;
 }
 
-/** Hidden retry prompts continue a turn; only a real user input ends recovery matching. */
 export function isChatHistoryRecoveryUserBoundary(value: unknown): boolean {
   const message = asOptionalRecord(value);
   return (
@@ -423,12 +425,11 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
     }
     if (
       (!unseenPending && pendingIndexes.length === 0) ||
+      asOptionalRecord(message.openclawDeliveryMirror)?.kind === "channel-final" ||
       !hasVisibleAssistantDisplayContent(message)
     ) {
       return;
     }
-    // An incremental reader carries only a pending bit. It must reload raw
-    // history before deciding which previously emitted failures were recovered.
     recoveryObserved ||= unseenPending;
     unseenPending = false;
     const completedRunId =
@@ -438,8 +439,6 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
         : undefined;
     pendingIndexes = pendingIndexes.filter((pendingIndex) => {
       const failedRunId = readSessionTranscriptRunId(messages[pendingIndex]);
-      // Unattributed legacy stream sentinels retain their existing turn-local
-      // repair. Runtime attempt failures require completion of the exact run.
       if (failedRunId && failedRunId !== completedRunId) {
         return true;
       }
@@ -479,7 +478,21 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
   };
 }
 
-/** Only the terminal lifecycle owner may turn attempt diagnostics into a notice. */
+function recoverableWorkspaceFileSummary(error: unknown): string | undefined {
+  if (
+    typeof error === "string" &&
+    (error.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX) ||
+      error.startsWith(`Error: ${OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX}`)) &&
+    error.endsWith(RECOVERABLE_WORKSPACE_FILE_SUFFIX)
+  ) {
+    return (
+      `A workspace file exceeds the ${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB limit.\n` +
+      "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session."
+    );
+  }
+  return undefined;
+}
+
 function projectRunFailureNotices(
   messages: Array<Record<string, unknown>>,
 ): Array<Record<string, unknown>> {
@@ -493,19 +506,26 @@ function projectRunFailureNotices(
         notice?.summary ??
         (typeof message.content === "string" ? message.content.trim() : undefined);
       const cause = notice?.cause ?? readRunFailureCause(details?.cause);
-      const desktopNotice = details?.desktopNotice;
       const desktopSummary =
-        typeof desktopNotice === "string" && desktopNotice.trim() ? desktopNotice : undefined;
+        readNonBlankString(details?.desktopNotice) ??
+        (notice && readNonBlankString(asOptionalRecord(message.openclawRunError)?.desktopSummary));
+      const summaryAsTitle = notice?.summaryAsTitle || details?.summaryAsTitle === true;
+      const recovery =
+        summary === RUN_FAILURE_FALLBACK_SUMMARY &&
+        !notice &&
+        !desktopSummary &&
+        !cause &&
+        !summaryAsTitle
+          ? recoverableWorkspaceFileSummary(details?.error)
+          : undefined;
       return runId && summary
         ? [
             {
               ...message,
               openclawRunError: {
                 runId,
-                summary,
-                ...(notice?.summaryAsTitle || details?.summaryAsTitle === true
-                  ? { summaryAsTitle: true }
-                  : {}),
+                summary: recovery ?? summary,
+                ...(summaryAsTitle || recovery ? { summaryAsTitle: true } : {}),
                 ...(desktopSummary ? { desktopSummary } : {}),
                 ...(cause ? { cause } : {}),
               },
@@ -514,8 +534,6 @@ function projectRunFailureNotices(
         : [message];
     }
     if (readSessionTranscriptRunId(message) && isPendingAssistantError(message)) {
-      // Legacy receipt-less attempts stay in the raw transcript. Inactivity or
-      // a bounded page cannot establish that the logical run exhausted recovery.
       const partial = projectAssistantAttemptContent(message);
       return partial ? [partial] : [];
     }
@@ -571,9 +589,14 @@ export function prepareChatHistoryRecoveryMessages(
     const entry = asOptionalRecord(message);
     const failureRunId = readSessionTranscriptFailureRunId(entry);
     if (failureRunId) {
-      // Retain failure correlation before sanitation removes private report details.
+      const details = asOptionalRecord(entry?.details);
+      const backgroundDelivery =
+        typeof details?.childRunId === "string" &&
+        (details.backgroundDelivery === true ||
+          failureRunId.startsWith("subagent-delivery-failure:"));
       return {
         ...entry,
+        ...(backgroundDelivery ? { customType: "subagent-delivery-failed" } : {}),
         __openclaw: { ...asOptionalRecord(entry?.["__openclaw"]), runId: failureRunId },
       };
     }
@@ -589,8 +612,6 @@ export function prepareChatHistoryRecoveryMessages(
     return {
       ...asOptionalRecord(message),
       runId: activity.details.runId,
-      // The entry dedupe key identifies a nested call, not its owning run.
-      // Publish validated ownership where history and live clients read it.
       __openclaw: {
         ...asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]),
         runId: activity.details.runId,
@@ -612,9 +633,6 @@ export function projectChatDisplayMessagesWithState(
   const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
   recovery.append(catalogDisplay);
   const recoveredErrors = recovery.result();
-  const projectedErrors = projectEmptyAssistantErrorMessages(
-    projectRunFailureNotices(recoveredErrors.messages),
-  );
   const activity =
     options?.activity === false
       ? []
@@ -624,7 +642,6 @@ export function projectChatDisplayMessagesWithState(
             return typeof messageId === "string" ? [{ messageId, message }] : [];
           }),
         );
-  // Imported catalog facts already own their presentation; stored reference text has no tool blocks.
   if (options?.activity !== false) {
     for (const message of catalogDisplay) {
       const record = asOptionalRecord(message);
@@ -638,8 +655,22 @@ export function projectChatDisplayMessagesWithState(
       }
     }
   }
-  // TTS hashes and delivery deduplication compare complete normalized text.
-  // Ordinary previews must be bounded before sanitation parses their Markdown.
+  return {
+    ...projectRecoveredChatMessages(projectRunFailureNotices(recoveredErrors.messages), options),
+    activity,
+    assistantErrorPending: recoveredErrors.pending,
+    assistantErrorRecoveryObserved: recoveredErrors.recoveryObserved,
+  };
+}
+
+export function projectRecoveredChatMessages(
+  messages: Array<Record<string, unknown>>,
+  options?: ChatDisplayProjectionOptions,
+): Pick<
+  ChatDisplayProjectionResult,
+  "messages" | "turnBoundaryPending" | "commentaryFallbacksObserved"
+> {
+  const projectedErrors = projectEmptyAssistantErrorMessages(messages);
   const normalizationMaxChars = projectedErrors.some(
     (message) => message.openclawTtsSupplement || isTranscriptOnlyOpenClawAssistantMessage(message),
   )
@@ -673,19 +704,14 @@ export function projectChatDisplayMessagesWithState(
     options?.maxChars ?? DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
     { toolResultMaxChars: options?.toolResultMaxChars },
   );
-  const result: ChatDisplayProjectionResult = {
-    activity,
+  const result = {
     messages: projectCurrentUserProfileAvatars(
       displayMessages,
       options?.resolveCurrentUserProfileDisplay,
     ),
     turnBoundaryPending: filtered.turnBoundaryPending,
-    assistantErrorPending: recoveredErrors.pending,
-    assistantErrorRecoveryObserved: recoveredErrors.recoveryObserved,
+    ...(commentaryFallbacksObserved && { commentaryFallbacksObserved: true as const }),
   };
-  if (commentaryFallbacksObserved) {
-    result.commentaryFallbacksObserved = true;
-  }
   options?.subagentCoordination?.assertCurrent?.();
   return result;
 }
@@ -708,7 +734,6 @@ export function projectChatDisplayMessage(
   ) {
     return projected[0];
   }
-  // A fetched source row restores all its visible fragments as one message.
   const result: Record<string, unknown> = {
     ...projected.at(-1),
     content: projected.flatMap(({ content }) =>

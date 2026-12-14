@@ -6,7 +6,6 @@ import type {
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import { resolveGroupSessionKey } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { logVerbose } from "../../globals.js";
@@ -29,6 +28,7 @@ import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { buildFallbackCandidateTurnParams } from "./agent-runner-run-params.js";
 import { buildEmbeddedRunExecutionParams } from "./agent-runner-utils.js";
+import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import type { DirectBlockDelivery } from "./reply-delivery.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import {
@@ -54,7 +54,6 @@ export async function runEmbeddedFallbackCandidate(
 ): Promise<{
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
-  compactionRequestBudget?: CompactionRequestBudget;
 }> {
   const turn = params.turn;
   const resolveReplyDeliveryFacts: NonNullable<
@@ -78,7 +77,6 @@ export async function runEmbeddedFallbackCandidate(
     return { source, terminal };
   };
   let maintenanceAuthProfile: CompletedAgentAuthSelection | undefined;
-  let compactionRequestBudget: CompactionRequestBudget | undefined;
   const sourceReplyDeliveryRuntime = readSourceReplyDeliveryRuntime(params.candidateRun);
   const candidateRun = {
     ...params.candidateRun,
@@ -94,9 +92,9 @@ export async function runEmbeddedFallbackCandidate(
     provider: params.provider,
     runId: params.runId,
     promptCacheKey: turn.opts?.promptCacheKey,
-    allowTransientCooldownProbe: params.allowTransientCooldownProbe,
+    cooldownProbe: params,
     model: params.model,
-    agentRuntime: params.candidateAgentRuntime,
+    agentRuntime: params.plan.runtime,
   });
   if (sourceReplyDeliveryRuntime) {
     bindSourceReplyDeliveryRuntime(runBaseParams, sourceReplyDeliveryRuntime);
@@ -123,7 +121,6 @@ export async function runEmbeddedFallbackCandidate(
   });
   params.onLifecycleBackstop(lifecycleBackstop);
   try {
-    // Profiler milestone. Exposes pre-dispatch delay without normal-path logging.
     params.timing.logMilestoneIfSlow({
       runId: params.runId,
       sessionId: turn.followupRun.run.sessionId,
@@ -171,7 +168,6 @@ export async function runEmbeddedFallbackCandidate(
           });
           return flushed.outcome;
         },
-        ...params.scheduledInference?.runParams(params.provider),
         lifecycleGeneration: params.getLifecycleGeneration(),
         allowGatewaySubagentBinding: true,
         cronCreatorAuthorityCapability: turn.opts?.cronCreatorAuthorityCapability,
@@ -183,6 +179,7 @@ export async function runEmbeddedFallbackCandidate(
           normalizeOptionalString(turn.sessionCtx.GroupSubject),
         groupSpace: normalizeOptionalString(turn.sessionCtx.GroupSpace),
         ...buildFallbackCandidateTurnParams(params),
+        ...turn.resumedCollector,
         contextWindow: turn.getActiveSessionEntry()?.contextWindow,
         sessionPromptDelivery: turn.getActiveSessionEntry()?.delivery,
         provider: params.provider,
@@ -222,16 +219,12 @@ export async function runEmbeddedFallbackCandidate(
           return !channel || isMarkdownCapableMessageChannel(channel) ? "markdown" : "plain";
         })(),
         toolProgressDetail: turn.toolProgressDetail,
-        // Marks reply-owned policy; final attempt preparation binds its concrete route.
         toolAuthorityFingerprint: turn.replyOperation?.toolAuthorityFingerprint,
         deferTerminalLifecycle: true,
         onAttemptStart: lifecycleBackstop.beginAttempt,
         onAttemptTerminalReplaced: lifecycleBackstop.replaceAttemptTerminal,
         onCompactionAccounting: (fact) => {
           compactionAccounting = fact;
-        },
-        onCompactionRequestBudget: (budget) => {
-          compactionRequestBudget = budget;
         },
         onDeferredLifecycleOwner: params.deferredLifecycle.adopt,
         onDeferredLifecycleAbort: params.deferredLifecycle.abort,
@@ -265,19 +258,30 @@ export async function runEmbeddedFallbackCandidate(
         },
         blockReplyBreak: turn.resolvedBlockStreamingBreak,
         blockReplyChunking: turn.blockReplyChunking,
-        // Subscriber callbacks are detached. Stage channel presentation before typing I/O.
         onPartialReply: async (payload) => {
           if (params.preserveProgressCallbackStartOrder && turn.pendingToolTasks.size > 0) {
-            // Earlier tool callbacks may still be waiting to enter the reply dispatcher.
             await racePromiseWithAbortSignal(toolResultChain, params.runAbortSignal);
           }
           return params.presentation.presentPartialReply(payload, "embedded");
         },
-        onAssistantMessageStart: async () => {
+        onAssistantMessageStart: async (assistantMessageIndex) => {
           await params.presentation.presentWithTyping(turn.typingSignals.signalMessageStart(), () =>
-            turn.opts?.onAssistantMessageStart?.(),
+            turn.opts?.onAssistantMessageStart?.(assistantMessageIndex),
           );
         },
+        onCommentaryText:
+          turn.opts?.onItemEvent &&
+          shouldBridgePreambleEvents(turn.opts) &&
+          !turn.blockStreamingEnabled
+            ? async ({ itemId, text }) => {
+                await turn.opts?.onItemEvent?.({
+                  itemId,
+                  kind: "preamble",
+                  phase: "end",
+                  progressText: text,
+                });
+              }
+            : undefined,
         onReasoningStream:
           turn.typingSignals.shouldStartOnReasoning || turn.opts?.onReasoningStream
             ? async (payload) => {
@@ -323,7 +327,6 @@ export async function runEmbeddedFallbackCandidate(
           });
           return eventHandler(event);
         },
-        // Flush-before-tool requires a handler even when regular block streaming is off.
         onBlockReply: params.presentation.blockReplyHandler,
         resolveReplyDelivery: async (minimumAssistantMessageIndex) =>
           (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
@@ -342,7 +345,6 @@ export async function runEmbeddedFallbackCandidate(
         shouldEmitToolOutput: turn.shouldEmitToolOutput,
         onToolResult: turn.opts?.onToolResult
           ? (payload: ReplyPayload) => {
-              // Serialized delivery preserves tool result order across detached callbacks.
               const delivery = toolResultChain.then(async () => {
                 turn.replyOperation?.recordActivity();
                 const { text, skip } = params.presentation.normalizeStreamingText(payload);
@@ -354,7 +356,6 @@ export async function runEmbeddedFallbackCandidate(
                 }
                 await turn.opts?.onToolResult?.({ ...payload, text });
               });
-              // Keep later results best-effort while exposing this delivery to awaiting owners.
               toolResultChain = delivery.catch((err: unknown) => {
                 logVerbose(`tool result delivery failed: ${String(err)}`);
               });
@@ -367,10 +368,6 @@ export async function runEmbeddedFallbackCandidate(
           : undefined,
       };
       embeddedRunParams.onSuccessfulAuthProfile = (profileId) => {
-        const scheduled = params.scheduledInference?.runParams(params.provider);
-        if (scheduled && "onSuccessfulAuthProfile" in scheduled) {
-          scheduled.onSuccessfulAuthProfile?.(profileId);
-        }
         maintenanceAuthProfile = {
           authProfileId: profileId,
           authProfileIdSource: profileId
@@ -380,7 +377,6 @@ export async function runEmbeddedFallbackCandidate(
             : undefined,
         };
       };
-      params.scheduledInference?.assertCandidate(params.provider, false);
       return runEmbeddedAgent(embeddedRunParams);
     });
     const resultCompactionCount = Math.max(0, result.meta?.agentMeta?.compactionCount ?? 0);
@@ -388,10 +384,8 @@ export async function runEmbeddedFallbackCandidate(
     return {
       result,
       maintenanceAuthProfile,
-      compactionRequestBudget,
     };
   } finally {
-    // Runtime event/result counts are observable, but cannot prove a durable write target.
     const accounting: CompactionAccountingFact | undefined =
       compactionAccounting ??
       (attemptCompactionCount > 0

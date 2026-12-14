@@ -1,4 +1,3 @@
-// Wire types derive from the cron schemas without importing the ProtocolSchemas registry.
 import type { Static } from "typebox";
 import type {
   CronAddJobResultSchema,
@@ -23,7 +22,6 @@ import type {
 } from "./cron.js";
 
 export type CronJob = Static<typeof CronJobSchema>;
-/** Definition-free row returned by cron.list when compact is true. */
 export type CronCompactJob = Pick<
   CronJob,
   | "id"
@@ -42,6 +40,7 @@ export type CronCompactJob = Pick<
     CronJob["state"],
     | "oneShotEnded"
     | "lastMeaningfulResult"
+    | "scriptOffer"
     | "lastDurationMs"
     | "lastTriggerEvalAtMs"
     | "runningAtMs"

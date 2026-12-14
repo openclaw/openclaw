@@ -2,7 +2,6 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/missing-scope-error.js";
 import { hasGatewayAdminScope } from "./operator-scopes.js";
 
-/** Explicit input attribution belongs to the producing host or an admin, not a write grant. */
 export function gatewayInputOriginScopeError(
   client: Parameters<typeof hasGatewayAdminScope>[0],
   trustedSystemInput: boolean | undefined,
@@ -15,10 +14,6 @@ export function gatewayInputOriginScopeError(
 
 const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
 
-/**
- * The one owner of refusal text for operator work. A refusal says what was not done, whose
- * access stopped it and why, and the one next step that can help that person.
- */
 const refusalCauses = {
   "access-ended": {
     why: "Your access to this Gateway has ended.",
@@ -40,6 +35,11 @@ const refusalCauses = {
     why: "It needs the Gateway owner's authority, and this turn does not run with it.",
     nextStep: "Ask the Gateway owner to do it.",
   },
+  "session-owner-required": {
+    why: "Only a trusted agent can do that when its owner asks directly.",
+    nextStep:
+      "If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
+  },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
     nextStep:
@@ -52,6 +52,10 @@ const refusalCauses = {
   "sandbox-required": {
     why: "Your role requires a sandboxed session.",
     nextStep: "Create a new sandboxed session, then start the task there.",
+  },
+  "automation-host-sandbox-required": {
+    why: "This automation runs on the computer running OpenClaw, but your role requires a sandbox.",
+    nextStep: "Create an agent-turn automation in a sandboxed session.",
   },
   "tool-policy-denies": {
     why: "This session's current tool policy does not allow it.",
@@ -107,15 +111,24 @@ const refusalCauses = {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
   },
-  "automation-account-unrecorded": {
-    why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
+  "automation-create-agent-scope": {
+    why: "This chat can only create automations for the agent you’re talking to.",
     nextStep:
-      "Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+      "Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
+  },
+  "automation-account-missing": {
+    why: "Its pinned inference account no longer exists.",
+    nextStep:
+      "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  },
+  "automation-requester-source-required": {
+    why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
+    nextStep: "Open it on the Automations page and enable it again while signed in.",
   },
   "automation-edit-chat-unrecorded": {
     why: "This automation isn’t linked to a chat for editing.",
@@ -135,25 +148,23 @@ const refusalCauses = {
     why: "Only the person who started this conversation or an administrator can restore its workspace.",
     nextStep: "Ask an administrator to restore this workspace, or start a new conversation.",
   },
+  "creator-read-shared-audience": {
+    why: "Other people can read this conversation, and your other sessions may be private to you.",
+    nextStep: "Ask me again in a Draft session, which only you can read.",
+  },
 } as const satisfies Record<string, { why: string; nextStep: string }>;
 
 export type OperatorRefusalCause = keyof typeof refusalCauses;
 
-/** The person-facing sentence for one refusal. `action` names the refused work in their words. */
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   const { why, nextStep } = refusalCauses[cause];
   return `I did not ${action}. ${why} ${nextStep}`;
 }
 
-/**
- * The session's timeline line for runs stopped because their starter lost access. Every viewer
- * of the session sees it, so it names the person instead of addressing them.
- */
 export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
 
-/** A definite refusal of operator work. Its message is the sentence the person sees. */
 export class OperatorRefusalError extends Error {
   constructor(
     readonly refusal: OperatorRefusalCause,
@@ -164,7 +175,13 @@ export class OperatorRefusalError extends Error {
   }
 }
 
-/** The model gets the person's sentence and is told not to retry, so it invents no other reason. */
+export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
+  return new OperatorRefusalError("automation-account-missing", {
+    action: "run this automation",
+    cause,
+  });
+}
+
 export function readOperatorRefusalToolText(error: unknown, toolName: string): string | undefined {
   const refusal = collectNestedErrorCandidates(error).find(
     (candidate) => candidate instanceof OperatorRefusalError,

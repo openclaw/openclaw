@@ -11,6 +11,7 @@ import {
 } from "../../../lib/sessions/tool-overrides.ts";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
+import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import "./chat-camera-capture.tsx";
 import {
   composerAttachmentMenuItems,
@@ -23,6 +24,7 @@ import {
   renderCapabilityToggleRow,
   menuDivider,
 } from "./chat-composer-menu-rows.tsx";
+import type { MicrophoneMenuActions } from "./chat-composer-microphone-menu.tsx";
 import { ChatComposerPlusMenuFrame } from "./chat-composer-plus-menu-frame.tsx";
 import type {
   ChatComposerPlusMenuContentProps,
@@ -36,6 +38,46 @@ const Subview = lazy(() => import("./chat-composer-plus-menu-subview.tsx"), {
   export: "ChatComposerPlusMenuSubview",
 });
 
+const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"), {
+  export: "MicrophoneMenu",
+});
+
+function MobileMicrophoneOptions(
+  props: ChatComposerPlusMenuResolvedProps & {
+    picker: MicrophonePickerProps;
+    back: () => void;
+  },
+) {
+  const [actions, setActions] = createSignal<MicrophoneMenuActions>();
+  onSettled(() => {
+    const { onOpen, onClose } = props.picker;
+    onOpen(false);
+    return onClose;
+  });
+  const back = renderBackRow(t("chat.composer.microphoneOptions"));
+  const items = () => [back, ...(actions()?.items() ?? [])];
+  return (
+    <MicrophoneMenu
+      picker={props.picker}
+      onReady={setActions}
+      renderItems={() => (
+        <ChatComposerPlusMenuFrame
+          {...props}
+          items={items}
+          select={(item, event) => {
+            if (item.id === "back") {
+              event.preventDefault();
+              props.back();
+            } else {
+              actions()?.select(item.id);
+            }
+          }}
+        />
+      )}
+    />
+  );
+}
+
 function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
   const inputs: unknown[] = [i18nRevision()];
   for (const action of menu.pluginActions ?? []) {
@@ -46,6 +88,7 @@ function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
     menu.showCapabilities,
     Boolean(menu.capabilityMenu),
     Boolean(menu.resourceCatalog),
+    Boolean(menu.microphoneOptions),
   );
   for (const toggle of menu.rootToggles ?? []) {
     inputs.push(
@@ -100,14 +143,22 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
         closeOnSelect: false,
       });
     }
+    if (menu.microphoneOptions) {
+      entries.push({
+        id: "open-microphone",
+        label: t("chat.composer.microphoneOptions"),
+        icon: <Icon name="mic" />,
+        details: menuChevron(),
+        class: "agent-chat__capability-menu-item",
+        closeOnSelect: false,
+      });
+    }
     if (!entries.length) {
       return attachments;
     }
     if (attachments.length) {
       entries.push(menuDivider("attachment-divider"));
     }
-    // Capabilities can arrive mid-click. Grow their scroll region above the
-    // attachment controls so those controls stay at the menu's anchored edge.
     return [
       { kind: "group", id: "root-list", class: "chat-plugin-menu-scroll", items: entries },
       ...attachments,
@@ -171,7 +222,6 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
 }
 
 export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProps) {
-  // These values outlive subview mounts, including the controlled reset on close.
   const [searching, setSearching] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [searchHeight, setSearchHeight] = createSignal<number>();
@@ -199,7 +249,6 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
     props.menu.onViewChange(view);
     onSettled(() => {
       const active = surface.ownerDocument.activeElement;
-      // A controlled close can settle before Menu applies it; newer focus also wins.
       if (
         overlay.open &&
         props.open &&
@@ -235,6 +284,11 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       if (!rootToggle.disabled) {
         rootToggle.onChange(!rootToggle.checked);
       }
+      return;
+    }
+    if (value === "open-microphone") {
+      event.preventDefault();
+      changeView("microphone");
       return;
     }
     if (value === "open-resources") {
@@ -326,19 +380,28 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
     <Show
       when={props.view === "root" || props.view.startsWith("plugin:") || props.view === "resources"}
       fallback={
-        <Subview
-          {...props}
-          searching={searching()}
-          query={query()}
-          searchHeight={searchHeight()}
-          expanded={expanded()}
-          onSearchingChange={setSearching}
-          onQueryChange={setQuery}
-          onSearchHeightChange={setSearchHeight}
-          onExpandedChange={setExpanded}
-          closeSearch={closeSearch}
-          changeView={changeView}
-        />
+        <Show
+          when={props.view === "microphone" && props.open && props.menu.microphoneOptions}
+          fallback={
+            <Subview
+              {...props}
+              searching={searching()}
+              query={query()}
+              searchHeight={searchHeight()}
+              expanded={expanded()}
+              onSearchingChange={setSearching}
+              onQueryChange={setQuery}
+              onSearchHeightChange={setSearchHeight}
+              onExpandedChange={setExpanded}
+              closeSearch={closeSearch}
+              changeView={changeView}
+            />
+          }
+        >
+          {(picker) => (
+            <MobileMicrophoneOptions {...props} picker={picker()} back={() => changeView("root")} />
+          )}
+        </Show>
       }
     >
       <ChatComposerPlusMenuFrame

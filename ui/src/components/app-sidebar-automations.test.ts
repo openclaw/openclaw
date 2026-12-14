@@ -90,7 +90,6 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   const rows = () => sidebar.querySelectorAll(".sidebar-automations a[href*='?job=']");
   await waitForSolid(() => expect(rows()).toHaveLength(250));
 
-  // A read in flight when the tab hides is abandoned by the inventory, as it does in production.
   const abandoned = Promise.withResolvers<never>();
   inventory.read.mockImplementationOnce(() => abandoned.promise);
   const reads = inventory.read.mock.calls.length;
@@ -98,7 +97,6 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   await waitForSolid(() => expect(inventory.read).toHaveBeenCalledTimes(reads + 1));
   setVisibility("hidden");
   abandoned.reject(new DOMException("Cron inventory is no longer presented", "AbortError"));
-  // Events while hidden do not read; the shown rows stay without an error.
   gateway.publishEvent("cron", {});
   await waitForSolid(() => expect(rows()).toHaveLength(250));
   expect(inventory.read).toHaveBeenCalledTimes(reads + 1);
@@ -110,7 +108,7 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   expect(sidebar.textContent).not.toContain("no longer presented");
 });
 
-it("groups failures under Needs attention and links ended one-shots from History", async () => {
+it("groups failures under Needs attention, unread results under Unread, and links ended one-shots from History", async () => {
   const pages = inventory.read.getMockImplementation()!;
   const missedDelivery = {
     lastRunStatus: "ok",
@@ -150,6 +148,14 @@ it("groups failures under Needs attention and links ended one-shots from History
         ...missedDelivery,
       },
       {
+        id: "ops-result",
+        name: "Flight prices",
+        enabled: true,
+        updatedAtMs: 0,
+        lastRunStatus: "ok",
+        lastMeaningfulResult: { outcome: "progress", summary: "Round trip down to $612", atMs: 5 },
+      },
+      {
         id: "ended",
         name: "Release check",
         enabled: false,
@@ -158,7 +164,7 @@ it("groups failures under Needs attention and links ended one-shots from History
         lastRunStatus: "error",
       },
     ],
-    total: 7,
+    total: 8,
     offset: 0,
     hasMore: false,
     nextOffset: null,
@@ -168,6 +174,9 @@ it("groups failures under Needs attention and links ended one-shots from History
     gateway.publish({ hello: gatewayHelloForMethods(["cron.list"]) });
     const context = createContext(gateway.gateway, createSessionsHarness("main", []).sessions);
     const { sidebar } = await mountSidebarContext(context);
+    Object.assign(context, {
+      sidebarAttention: { ...context.sidebarAttention, isAutomationResultRead: () => false },
+    });
     const onNavigate = vi.fn();
     Object.assign(sidebar, { connected: true, navigationView: "automations", onNavigate });
     await sidebar.updateComplete;
@@ -185,6 +194,7 @@ it("groups failures under Needs attention and links ended one-shots from History
       group("Needs attention")?.querySelector("a[href$='?job=missed']")?.textContent,
     ).toContain("Not delivered");
     expect(groupNames("Active")).toEqual(["Healthy"]);
+    expect(groupNames("Unread")).toEqual(["Flight prices"]);
     const running = group("Needs attention")?.querySelector(".sidebar-automations__row");
     expect(running?.querySelector(".sidebar-automations__byline")?.textContent).toBe("Running");
     expect(running?.querySelector(".session-run-spinner")).not.toBeNull();

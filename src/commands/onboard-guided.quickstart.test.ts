@@ -123,8 +123,10 @@ describe("runGuidedOnboarding quick start", () => {
 
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
-    expect(deps.applySetup).toHaveBeenCalledOnce();
-    expect(vi.mocked(deps.applySetup).mock.calls[0]?.[0]).not.toHaveProperty("installDaemon");
+    expect(deps.applySetup).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ installDaemon: true }),
+      { beforePersistentApply: expect.any(Function) },
+    );
     expect(runBrowserHandoff).toHaveBeenCalledOnce();
     expect(deps.runForegroundGateway).not.toHaveBeenCalled();
   });
@@ -193,7 +195,6 @@ describe("runGuidedOnboarding quick start", () => {
         .mockResolvedValueOnce("skip");
       const prompter = createWizardPrompter();
       vi.mocked(prompter.select).mockImplementation(async ({ options, initialValue }) => {
-        // Keep guarded mode, then answer its one-time discovery question.
         const selected =
           options.find(({ value }) => value === choice) ??
           options.find(({ value }) => value === initialValue);
@@ -251,11 +252,11 @@ describe("runGuidedOnboarding quick start", () => {
 
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
-    expect(vi.mocked(prompter.select).mock.calls.map(([params]) => params.message)).toEqual([
-      "How would you like to start?",
-      "Help make OpenClaw better?",
-      "What would you like to create?",
-      "How should I set things up?",
+    expect(vi.mocked(prompter.select).mock.calls.map(([params]) => params.initialValue)).toEqual([
+      "quick",
+      false,
+      "one",
+      "full",
     ]);
     const selects = vi.mocked(prompter.select).mock.invocationCallOrder;
     const firstAgentPrompt = vi.mocked(prompter.text).mock.invocationCallOrder[0]!;
@@ -266,7 +267,11 @@ describe("runGuidedOnboarding quick start", () => {
     expect(promptAuthChoiceGrouped.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(deps.activate).mock.invocationCallOrder[0]!,
     );
-    expect(prompter.confirm).toHaveBeenCalledOnce();
+    expect(prompter.confirm).toHaveBeenCalledTimes(2);
+    expect(prompter.confirm).toHaveBeenLastCalledWith({
+      message: "Keep OpenClaw running in the background?",
+      initialValue: true,
+    });
     expect(prompter.note).toHaveBeenCalledWith(
       expect.stringContaining("Recommended safer setup"),
       "Security disclaimer",
@@ -276,15 +281,43 @@ describe("runGuidedOnboarding quick start", () => {
       consentedAt: expect.any(String),
     });
     expect(deps.applySetup).toHaveBeenCalledWith(
-      expect.objectContaining({ firstAgent: { name: "helper" } }),
+      expect.objectContaining({ firstAgent: { name: "helper" }, installDaemon: true }),
       { beforePersistentApply: expect.any(Function) },
-    );
-    expect(vi.mocked(deps.applySetup).mock.calls[0]?.[0]).not.toEqual(
-      expect.objectContaining({ installDaemon: false }),
     );
     expect(deps.runSetupMemoryImportStep).toHaveBeenCalledOnce();
     expect(deps.runAppRecommendations).toHaveBeenCalledOnce();
     expect(deps.runForegroundGateway).not.toHaveBeenCalled();
+  });
+
+  it("custom setup installs no background service when the operator declines it", async () => {
+    const prompter = createWizardPrompter(
+      {
+        text: vi.fn(async () => "helper"),
+        confirm: vi.fn(async ({ message }) => !message.includes("in the background")),
+      },
+      { selectValues: ["custom", "one", "full"] },
+    );
+    const deps = setupDeps({
+      prompter,
+      applySetup: vi.fn(async () => ({
+        ...setupApplyResult(),
+        gateway: { status: "skipped" as const, reason: "explicit" as const },
+      })),
+    });
+    const runtime = makeRuntime();
+
+    await runGuidedOnboardingImpl({}, runtime, deps);
+
+    expect(prompter.confirm).toHaveBeenLastCalledWith({
+      message: "Keep OpenClaw running in the background?",
+      initialValue: true,
+    });
+    expect(deps.applySetup).toHaveBeenCalledWith(
+      expect.objectContaining({ installDaemon: false }),
+      { beforePersistentApply: expect.any(Function) },
+    );
+    expect(deps.launchHatchTui).not.toHaveBeenCalled();
+    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({ runtime });
   });
 
   it("preserves external Gateway ownership and uses the existing browser handoff", async () => {

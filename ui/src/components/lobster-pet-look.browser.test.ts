@@ -41,7 +41,6 @@ it("wraps Clawnstantine's sash to the shell edge with the highlight inset", () =
   const distanceToShell = (point: DOMPoint) =>
     Math.min(...shellOutline.map((edge) => Math.hypot(point.x - edge.x, point.y - edge.y)));
   const sashOutline = sampleOutline(sash, 128);
-  // Allow subpixel error from sampling the curved boundary, not a floating tip.
   for (const point of sashOutline) {
     expect(dome.isPointInFill(point) || distanceToShell(point) < 0.65).toBe(true);
   }

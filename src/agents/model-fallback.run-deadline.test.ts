@@ -34,7 +34,6 @@ it("gives a fallback candidate its own run budget after the primary spent it", a
   if (!registration.registered) {
     throw new Error("Expected a new controller RPC source");
   }
-  // Spend the primary budget before execution, leaving only the abort grace window.
   registration.initializeTiming({ now: now - TIMEOUT_MS });
   const release = await claimRpcSourceForTest(registration.entry);
   try {
@@ -69,7 +68,6 @@ it("gives a fallback candidate its own run budget after the primary spent it", a
     expect(deadlineDuringPrimaryMs).toBe(expiresAtAdmissionMs);
     expect(remainingAtFallbackMs).toBeGreaterThan(TIMEOUT_MS);
   } finally {
-    // Settlement unregisters the deadline renewer even if an assertion fails.
     release();
     registration.cleanup();
     await registration.entry.input.settlement.promise;

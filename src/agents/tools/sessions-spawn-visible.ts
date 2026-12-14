@@ -15,7 +15,10 @@ import { buildDashboardSessionTitleSource } from "../../gateway/dashboard-sessio
 import { ADMIN_SCOPE } from "../../gateway/method-scopes.js";
 import { resolveWorkspacePathContainment } from "../../gateway/server-methods/workspace-path-containment.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
-import { resolveWorkerPlacementDestination } from "../../gateway/worker-environments/placement-destination.js";
+import {
+  isPairedDeviceDestination,
+  resolveWorkerPlacementDestination,
+} from "../../gateway/worker-environments/placement-destination.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../../infra/exec-request-context.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { getCanonicalGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -83,7 +86,6 @@ export async function maybeSpawnVisibleSession(
   params: VisibleSessionSpawnParams,
 ): Promise<Record<string, unknown> | undefined> {
   const promptedAt = Date.now();
-  // sessions_create shares this owner's admission and containment, not its supervision.
   const independent = params.options?.independent === true;
   const worktree = params.raw.worktree === true;
   const requestedPlacement = params.raw.placement;
@@ -105,7 +107,6 @@ export async function maybeSpawnVisibleSession(
       `Cloud and device placement require visible=true and worktree=true. Corrected call: ${correctedVisibleSpawnCall(params.raw)}`,
     );
   }
-  // Hidden native checkout selectors only apply when worktree is explicitly enabled.
   const checkoutParams =
     worktree || params.raw.visible === true || params.runtime === "acp" ? params.raw : {};
   const worktreeName = readToolStringParam(checkoutParams, "worktreeName", {
@@ -123,9 +124,6 @@ export async function maybeSpawnVisibleSession(
   const group = readToolStringParam(params.raw, "group");
   const projectId = readToolStringParam(checkoutParams, "projectId");
   const projectGitUrl = readToolStringParam(params.raw, "projectGitUrl");
-  // projectGitUrl prepares a Gateway clone for an immediate first turn. A remote
-  // worker checks the repository out itself after dispatch, the same idle
-  // `repository` contract New session uses; the task is sent once placement is active.
   const remoteRepository =
     placement && projectGitUrl
       ? { url: projectGitUrl, ...(worktreeBaseRef ? { ref: worktreeBaseRef } : {}) }
@@ -283,14 +281,14 @@ export async function maybeSpawnVisibleSession(
     agentId: requesterAgentId,
     preparedSessionEntry: requesterEntry ?? null,
   });
-  // Gateway creation inherits the exact parent's requirement before admitting a child run.
   const childRuntimeSandboxed =
-    requesterRuntime.sandboxRequired ||
-    resolveSandboxRuntimeStatus({
-      cfg,
-      sessionKey: `agent:${targetAgentId}:dashboard:pending`,
-      preparedSessionEntry: null,
-    }).sandboxed;
+    !isPairedDeviceDestination(cfg, placement) &&
+    (requesterRuntime.sandboxRequired ||
+      resolveSandboxRuntimeStatus({
+        cfg,
+        sessionKey: `agent:${targetAgentId}:dashboard:pending`,
+        preparedSessionEntry: null,
+      }).sandboxed);
   const requesterSandboxed = params.options?.sandboxed === true || requesterRuntime.sandboxed;
   if (!childRuntimeSandboxed && (requesterSandboxed || params.sandbox === "require")) {
     return {
@@ -307,7 +305,6 @@ export async function maybeSpawnVisibleSession(
   const spawnedWorkspaceCwd = spawnedWorkspaceDir
     ? resolveUserPath(spawnedWorkspaceDir)
     : undefined;
-  // Sandbox mounts only the target workspace; cwd must stay within that boundary.
   if (
     childRuntimeSandboxed &&
     spawnedCwd &&
@@ -320,10 +317,12 @@ export async function maybeSpawnVisibleSession(
     };
   }
 
+  const thinkingOverrideRaw = readToolStringParam(params.raw, "thinking");
   const modelPlan = await resolveSubagentModelAndThinkingPlan({
     cfg,
     targetAgentId,
     modelOverride,
+    thinkingOverrideRaw,
     workspaceDir: spawnedWorkspaceDir,
     inheritedModel:
       targetAgentId === requesterAgentId
@@ -345,8 +344,6 @@ export async function maybeSpawnVisibleSession(
     childModel: resolvedModel,
   });
   const { authProfileOverride } = initialSessionPatch;
-  // Sandboxed children cannot run host CLI backends. Check the resolved model here;
-  // the run-entry owner also enforces this for fallbacks and later overrides.
   if (childRuntimeSandboxed) {
     const { useCliExecution, cliExecutionProvider } = resolveRunEntryCliRuntime({
       config: cfg,
@@ -365,7 +362,6 @@ export async function maybeSpawnVisibleSession(
   const resolvedModelRef = authProfileOverride
     ? `${resolvedModel}@${authProfileOverride}`
     : resolvedModel;
-  // A cloud-placed child runs on its worker's credentials, which this Gateway cannot see.
   const billingRoute = placement
     ? undefined
     : await resolveSpawnBillingRoute({
@@ -391,7 +387,6 @@ export async function maybeSpawnVisibleSession(
   if (!reservation.ok) {
     return { status: "forbidden", error: reservation.error };
   }
-  // Successful admission reserves a child before Gateway work can start.
   params.options?.onSpawnEffectsStart?.();
   try {
     const caller = getGatewayToolCallerIdentity();
@@ -434,7 +429,7 @@ export async function maybeSpawnVisibleSession(
               version: 1,
               telegramPostingRestrictions: params.options?.telegramPostingRestrictions,
               allow: [...(params.options?.inheritedToolAllowlist ?? [])],
-              deny: [...(params.options?.inheritedToolDenylist ?? [])],
+              deny: [...delegation.inheritedToolDenylist],
               ...(delegation.policy ? { delegatedToolPolicy: delegation.policy } : {}),
             },
             ...(inheritedModel ? { resolvedModel: inheritedModel } : {}),
@@ -452,7 +447,6 @@ export async function maybeSpawnVisibleSession(
       placement?: SessionsDispatchResult["placement"];
       initialTaskStatus?: "unknown" | "not-sent";
     };
-    // An independent session receives the user's brief verbatim and may start idle.
     const taskMessage = independent
       ? params.task
       : buildSubagentTaskMessage({
@@ -467,9 +461,10 @@ export async function maybeSpawnVisibleSession(
       const createParams = {
         agentId: targetAgentId,
         ...(params.label ? { label: params.label } : {}),
-        // sessions.create persists the group under the legacy wire field `category`.
         ...(group ? { category: group } : {}),
         model: resolvedModelRef,
+        ...(thinkingOverrideRaw ? { thinkingLevel: initialSessionPatch.thinkingLevel } : {}),
+        ...(params.raw.fastMode !== undefined ? { fastMode: params.raw.fastMode } : {}),
         ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
         ...(placement ? { titleSource } : taskMessage ? { task: taskMessage } : {}),
         timeoutMs:
@@ -477,8 +472,6 @@ export async function maybeSpawnVisibleSession(
             ? 0
             : resolveAgentTimeoutMs({ cfg, overrideSeconds: runTimeoutSeconds }),
         parentSessionKey: requesterKey,
-        // Declared spawn lineage: without it the child persists as a depth-0 root
-        // and could spawn past maxSpawnDepth.
         spawnDepth: callerDepth + 1,
         ...(params.raw.context === "fork" ? { fork: true } : {}),
         ...(spawnedCwd ? { cwd: spawnedCwd } : {}),
@@ -493,8 +486,6 @@ export async function maybeSpawnVisibleSession(
             }),
       };
       response = await runWithAgentToolSourceExecutionScope(assertActive, () =>
-        // Placement fences the whole request; independent sessions fence only the commit.
-        // Once committed, the session owns its opening run and receipt.
         placement
           ? createGatewayCall("sessions.create", createParams, {
               signal: params.options?.signal,
@@ -608,8 +599,6 @@ export async function maybeSpawnVisibleSession(
       return { status: "error", error: runError };
     }
     if (independent) {
-      // Unsupervised: no run registration or completion route, and a failed
-      // opening run leaves the created session available for inspection.
       const runStarted = response.runStarted === true;
       return {
         status: "created",

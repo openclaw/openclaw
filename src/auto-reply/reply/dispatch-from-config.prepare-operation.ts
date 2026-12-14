@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentIdentity } from "../../agents/identity.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { scopeCommandTranscriptId } from "../../config/sessions/command-transcript.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js";
@@ -84,7 +85,6 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
   };
   const archivedSource = state.operationSessionStoreEntry.entry;
   const sourceSessionKey = state.dispatchOperationSessionKey;
-  // Native controls do not claim a reply turn, but must restore their source before side effects.
   if (
     isNativeCommandTurn(ctx.CommandTurn) &&
     archivedSource?.archivedAt !== undefined &&
@@ -144,7 +144,6 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
     emitMessageReceivedHooks();
     let queuedFinal = false;
     let routedFinalCount = 0;
-    // A link-code reply is the only answer its sender gets, so only a send-policy denial withholds it.
     const deliver = fast.logKind === "channel_link" ? !state.sendPolicyDenied : !suppressDelivery;
     if (deliver && fast.payload) {
       const contextFreeCommand = fast.logKind !== "fast_abort";
@@ -158,7 +157,6 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
       };
       const responsePrefixContext = {
         identityName: normalizeOptionalString(resolveAgentIdentity(cfg, sessionAgentId)?.name),
-        // A model-less session has no model facts for the prefix.
         ...(modelSelection &&
           resolveModelResponsePrefixContext({
             ...modelSelection,
@@ -183,8 +181,6 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
               idempotencyKey: `${fast.logKind}:${commandId}`,
             }
           : undefined;
-      // Routed delivery owns its destination-scoped prefix. Direct dispatchers already own
-      // their prefix, so seed that live context only when no cross-channel route is used.
       const result = await state.routeReplyToOriginating(fast.payload, {
         responsePrefixContext,
         ...(metadata ? { mirror: false } : {}),
@@ -230,7 +226,6 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
       result: attachSourceReplyDeliveryMode({ queuedFinal, counts, commandReply: true }),
     };
   };
-  // Stop retains its own source until its exchange is recorded, so later input persists after it.
   const stopReplySettled = createDeferredCore<unknown>();
   const fastAbort = await fastAbortResolver({
     ctx,
@@ -289,8 +284,6 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
       });
     }
   }
-  // Resolve the binding before claiming the turn for plugin handlers or message
-  // hooks. Fast abort, fast approval, and inbound dedupe remain ahead of this gate.
   const assertCurrentBindingRoute = async () => {
     if (ctx.InternalTurnSource === undefined && readConversationBindingRouteFacts(ctx)) {
       await assertPreparedConversationBindingRouteCurrent(ctx);
@@ -301,8 +294,6 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
   };
   await assertCurrentBindingRoute();
   if (pluginOwnedBinding) {
-    // Keep the reserved source in preparation while a changed binding can still
-    // retry. A turn claim would terminalize that source when this attempt exits.
     await runWithDispatchAbortSignal(
       state.getPreDispatchAbortSignal(),
       async () => {
@@ -355,8 +346,6 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
     completeDispatchReplyOperation();
     return {
       status: "complete" as const,
-      // Routed replies bypass dispatcher counters. Only settled visible delivery
-      // suppresses the no-reply warning; failed or hook-suppressed sends do not.
       result: attachSourceReplyDeliveryMode({
         queuedFinal: false,
         counts: dispatcher.getQueuedCounts(),
@@ -379,17 +368,10 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
       !bypassPluginBinding &&
       (state.sendPolicyDenied || (suppressDelivery && !state.suppressAutomaticSourceDelivery))
     ) {
-      // Plugin-bound inbound handlers typically emit outbound replies we
-      // cannot rewind. When automatic delivery is explicitly denied, skip the
-      // plugin claim and fall through to normal suppressed agent processing.
-      // message_tool_only is the normal visible-reply mode for group chats and
-      // must still let the bound plugin own the turn unless sendPolicy denied it.
       logVerbose(
         `plugin-bound inbound skipped under ${deliverySuppressionReason} (plugin=${pluginOwnedBinding.pluginId} session=${sessionKey ?? "unknown"}); falling through to suppressed agent processing`,
       );
     } else if (!bypassPluginBinding) {
-      // Bound native runtimes need the current owner decision, not stale bind-time identity.
-      // The resolver folds internal operator.admin authority into this owner decision.
       const bindingAuthorization = await resolveCommandAuthorizationAsync({
         ctx,
         cfg,
@@ -409,16 +391,28 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
               ...state.hookState.inboundClaimEvent,
               senderIsOwner: bindingAuthorization.senderIsOwner,
             };
-            const claim = state.runWithDispatchLifecycleAdmission(
-              async () =>
-                await hookRunner.runInboundClaimForPluginOutcome(
-                  pluginOwnedBinding.pluginId,
-                  authorizedInboundClaimEvent,
-                  withClaimingHookAdmission(
-                    { ...state.hookState.inboundClaimContext, pluginBinding: pluginOwnedBinding },
-                    { prepare: assertCurrentBindingRoute },
+            const signal = state.getPreDispatchAbortSignal();
+            const claim = state.runWithDispatchLifecycleAdmission(() =>
+              withGatewayToolCallerIdentity(
+                sessionKey
+                  ? {
+                      agentId: sessionAgentId,
+                      sessionKey,
+                      operatorAuthority: params.replyOptions?.operatorAuthority,
+                      receiptAuthority: assertRequestCurrent,
+                      ...(signal ? { approvalSignals: [signal] } : {}),
+                    }
+                  : undefined,
+                () =>
+                  hookRunner.runInboundClaimForPluginOutcome(
+                    pluginOwnedBinding.pluginId,
+                    authorizedInboundClaimEvent,
+                    withClaimingHookAdmission(
+                      { ...state.hookState.inboundClaimContext, pluginBinding: pluginOwnedBinding },
+                      { prepare: assertCurrentBindingRoute },
+                    ),
                   ),
-                ),
+              ),
             );
             state.trackDispatchLifecycleWork(claim);
             return await claim;
@@ -436,10 +430,6 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
         case "handled": {
           const transcriptOwner = await persistPluginBindingUserTurn();
           if (targetedClaimOutcome.result.reply && state.shouldDeliverPluginBindingReply) {
-            // A bound plugin's reply is the explicit output for this claimed turn,
-            // not an automatic agent final; message-tool-only suppression must not
-            // turn normal user-request bindings into silent channel responses.
-            // Ambient room events keep the same privacy guard as final replies.
             await state.deliverBindingPayload(
               targetedClaimOutcome.result.reply,
               "terminal",

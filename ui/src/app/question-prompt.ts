@@ -21,21 +21,15 @@ import {
 } from "./question-prompt-client.ts";
 import { parseQuestion } from "./question-prompt-parse.ts";
 import { clearSecretQuestionDrafts } from "./question-prompt-secret-store.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 
 export type QuestionDraft = {
   selected: Set<string>;
   freeText: string;
 };
 
-export type QuestionPrompt = Pick<
-  QuestionRecord,
-  "id" | "message" | "questions" | "createdAtMs" | "expiresAtMs" | "resolvedBy"
-> & {
-  agentId?: string;
-  sessionKey?: string;
-  runId?: string;
+export type QuestionPrompt = Omit<QuestionRecord, "status"> & {
   status: QuestionRecord["status"] | "unavailable";
-  answers?: QuestionAnswers;
   submittedAnswers?: QuestionAnswers;
   answeredElsewhere: boolean;
   localResolutionConfirmed: boolean;
@@ -248,9 +242,6 @@ function recordQuestionResolution(
     applyQuestionResolution(state, prompt, resolved);
     scheduleExpiry(state);
   } else {
-    // Broadcasts and same-client results own one fact. Gateway list/resolve are
-    // synchronous; WebSocket FIFO delivers it before any later empty list response,
-    // so existing hydration consumes this tombstone without a parallel recovery.
     state.unmatchedResolutions.set(resolved.id, resolved);
     state.revision += 1;
   }
@@ -297,8 +288,6 @@ export function isQuestionNotFoundError(error: unknown): boolean {
 }
 
 function markRecoveryUnavailable(state: QuestionPromptState, prompt: QuestionPrompt): void {
-  // QUESTION_NOT_FOUND means the gateway tombstone aged out. It proves the prompt is
-  // no longer actionable, but not whether it was answered, cancelled, or expired.
   prompt.status = "unavailable";
   clearSecretQuestionDrafts(prompt.questions, prompt.drafts);
   prompt.answers = undefined;
@@ -386,8 +375,6 @@ async function refreshPendingQuestions(
           markRecoveryUnavailable(state, current);
           scheduleExpiry(state);
         }
-        // An aged-out tombstone cannot hydrate an unmatched resolution;
-        // retaining it would retry an already-final reconnect forever.
         state.unmatchedResolutions.delete(candidate.id);
         state.onChange();
         return true;
@@ -398,8 +385,6 @@ async function refreshPendingQuestions(
       }
       storeQuestionRecord(state, candidate.id, record, current);
       scheduleExpiry(state);
-      // Publish each settled recovery immediately; a hung sibling must never
-      // withhold an already-authoritative answer until its own deadline.
       state.onChange();
       return true;
     }),
@@ -473,8 +458,6 @@ export function setQuestionPromptClient(
   }
 
   if (client) {
-    // Disposal cancels expiry; same-owner remount must reschedule it
-    // before async hydration so an expired question cannot strand the surface.
     scheduleExpiry(state);
   }
   let changed = false;
@@ -482,8 +465,6 @@ export function setQuestionPromptClient(
     if (!prompt.submitting) {
       continue;
     }
-    // The transport owns this submission. Reconnect must release its spinner
-    // without discarding answers needed for authoritative recovery.
     prompt.submitting = false;
     prompt.revision = ++state.revision;
     changed = true;
@@ -500,8 +481,6 @@ export function disposeQuestionPromptState(state: QuestionPromptState): void {
   clearQuestionPromptTimer(state, "expiryTimer");
   clearQuestionPromptTimer(state, "refreshRetryTimer");
   state.clientGeneration += 1;
-  // Retained records belong to the previous client: remount on it may recover
-  // them, while a different Gateway must still recognize and purge its state.
   state.client = null;
 }
 
@@ -527,7 +506,9 @@ async function resolveQuestionPrompt(
   prompt.revision = ++state.revision;
   state.onChange();
   try {
-    const { sendQuestionResolution } = await import("./question-prompt-submission.ts");
+    const { sendQuestionResolution } = await retryControlUiImport(
+      () => import("./question-prompt-submission.ts"),
+    );
     await sendQuestionResolution(state, client, clientGeneration, id, prompt, resolution);
   } catch (error) {
     if (state.client !== client || state.clientGeneration !== clientGeneration) {

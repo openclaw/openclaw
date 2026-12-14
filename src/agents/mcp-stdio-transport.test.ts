@@ -1,6 +1,5 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { once } from "node:events";
-// MCP framing and disposal preserve the spawn owner's independent cleanup receipt.
 import fs from "node:fs/promises";
 import type { PassThrough } from "node:stream";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -325,7 +324,6 @@ describe("OpenClawStdioClientTransport", () => {
         fixture.root.resolve({ code: 1, signal: null });
         fixture.extinction.reject(failure);
         await rejected;
-        // Let the SDK's discarded close promise settle before explicit disposal.
         await nextTurn();
         const onCleanupError = vi.fn();
         await expect(

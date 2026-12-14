@@ -175,7 +175,7 @@ it("withdraws the link immediately when the scheduler reports the job removed", 
   await settle(() => expect(reads).toBe(2));
   expect(page.heading()).not.toBeInstanceOf(HTMLAnchorElement);
   removed.reject(new Error("Job no longer exists"));
-  await page.expectText("Automation unavailable");
+  await page.expectText("Couldn’t load the linked automation");
   expect(page.heading()).not.toBeInstanceOf(HTMLAnchorElement);
 });
 

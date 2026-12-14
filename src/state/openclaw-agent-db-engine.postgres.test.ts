@@ -24,6 +24,7 @@ import {
   openAgentEngineStore,
 } from "./openclaw-agent-db-engine.js";
 import { withoutAgentPostgresMemberAccess } from "./openclaw-agent-member-access-schema.js";
+import { withoutAgentPostgresTrajectoryArchive } from "./openclaw-agent-trajectory-archive-schema.js";
 import { agentReaderFloor } from "./openclaw-schema-versions.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
@@ -176,7 +177,6 @@ describe.skipIf(!connection)("PostgreSQL agent-owned memory search admission", (
       ).toEqual({ type: "vector", dimensions: 3 });
 
       db.close();
-      // Forget process-local admission to exercise the persisted extension definitions.
       publishSqliteDatabaseSchemaChange(anchor);
       const statements = captureStatements(() => {
         db = open();
@@ -312,7 +312,6 @@ describe.skipIf(!connection)("PostgreSQL agent-owned memory search admission", (
         });
         expect(stages).toEqual(["transaction", "commit"]);
         expect(tryLock()).toEqual({ locked: 1 });
-        // A second publication must consume the committed definition without reinstalling DDL.
         expect(
           captureStatements(() =>
             admitAgentEngineSearchExtensions(db, paths, () => {
@@ -382,7 +381,6 @@ describe.skipIf(!connection)("PostgreSQL vector decoder migration", () => {
         db.runTransaction(() => {
           db.exec("INSERT INTO schema_meta VALUES ('primary', 'agent', 31, 'main', NULL, 1, 1)");
           admitStoreSearch(db, definition, { extension: "memory.vector" });
-          // Incompressible, external bytes expose repeated detoasting in the old decoder.
           db.exec("ALTER TABLE memory_index_chunks ALTER COLUMN embedding SET STORAGE EXTERNAL");
           const bytes = Buffer.alloc(1536 * 8);
           for (let i = 0; i < 1536; i++) {
@@ -394,9 +392,7 @@ describe.skipIf(!connection)("PostgreSQL vector decoder migration", () => {
             bytes,
           );
         });
-        // Storage policy is not sealed; reset it before reopening against generated DDL.
         db.exec("ALTER TABLE memory_index_chunks ALTER COLUMN embedding SET STORAGE EXTENDED");
-        // v33 backfills derived bits; canonical tuple identities and vector bytes remain stable.
         const retained = () =>
           db
             .prepare(`SELECT c.xmin::text AS chunk_xmin, c.ctid::text AS chunk_ctid,
@@ -407,8 +403,6 @@ describe.skipIf(!connection)("PostgreSQL vector decoder migration", () => {
         const before = retained();
         const decodeToastReads = () =>
           db.runTransaction(() => {
-            // Backend-local relation counts exclude catalog planning and other connections.
-            // Keep both samples in one transaction so pending counts cannot flush between them.
             const reads = () =>
               Number(
                 db
@@ -422,7 +416,6 @@ describe.skipIf(!connection)("PostgreSQL vector decoder migration", () => {
             ).get();
             return reads() - start;
           });
-        // The historical decoder must still trip the repeated-detoasting bound.
         expect(decodeToastReads()).toBeGreaterThan(100);
         const project = (values: readonly number[], dimensions = values.length) => {
           const bytes = Buffer.alloc(values.length * 8);
@@ -455,7 +448,6 @@ describe.skipIf(!connection)("PostgreSQL vector decoder migration", () => {
         const oid = functionOid();
         db.close();
         publishSqliteDatabaseSchemaChange(anchor);
-        // Inspection by the new build must still render the exact historical decoder.
         db = open(agentEngineSchema, true);
         expect(getPostgresPhysicalFacts(db)?.version).toBe(31);
         db.close();
@@ -469,7 +461,6 @@ describe.skipIf(!connection)("PostgreSQL vector decoder migration", () => {
         expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
           schema_version: agentEngineSchema.version,
         });
-        // Exercise both warm and cold function plans: EXPLAIN also counts catalog reads.
         for (const cold of [false, true]) {
           if (cold) {
             db.close();
@@ -500,7 +491,6 @@ describe.skipIf(!connection)("PostgreSQL pending-input endings migration", () =>
         const migration = agentEngineSchema.postgresMigrations!.find(
           (step) => step.version === 43,
         )!;
-        // This predecessor's runtime DDL matches origin/main v42 exactly: neither new column exists.
         const predecessor: StoreSchema = {
           ...agentEngineSchema,
           ...migration.fromSchema,
@@ -536,8 +526,6 @@ describe.skipIf(!connection)("PostgreSQL pending-input endings migration", () =>
               .all(namespace),
           ).toEqual([]);
           if (absentPendingTable) {
-            // PostgreSQL admission requires the full catalog. Exercise the migration's
-            // missing-table guard directly, without claiming that drift is admissible.
             db.runTransaction(() => {
               db.exec("DROP TABLE session_pending_inputs");
               db.exec(migration.sql);
@@ -632,7 +620,9 @@ it.skipIf(!connection)(
       const preview = {
         ...agentEngineSchema,
         version: 44,
-        postgres: withoutAgentPostgresMemberAccess(agentEngineSchema.postgres),
+        postgres: withoutAgentPostgresMemberAccess(
+          withoutAgentPostgresTrajectoryArchive(agentEngineSchema.postgres),
+        ),
         postgresMigrations: [],
       };
       expect(sha256Hex(preview.postgres)).toBe(
@@ -685,7 +675,6 @@ it.skipIf(!connection)(
         schemaPrefix: "archive_undo_test",
         schema: source,
       });
-      // Exact eee7a1bd v44 runtime DDL, including search functions and invitation checks.
       expect(sha256Hex(source.postgres!)).toBe(
         "fa0cb6755416c336737e9d319bd7163b6eb42d7d5ac26b896f5250889cc92a73",
       );
@@ -702,7 +691,8 @@ it.skipIf(!connection)(
       );
       old.close();
       fixture.invalidate();
-      const db = fixture.open({ ...agentEngineSchema, ...step.schema, version: 45 });
+      const target = { ...agentEngineSchema, ...step.schema, version: 45 };
+      const db = fixture.open(target);
       expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
         schema_version: 45,
       });
@@ -721,13 +711,12 @@ it.skipIf(!connection)(
           .get(db.schema),
       ).toEqual({ data_type: "text", is_nullable: "YES", column_default: null });
       fixture.invalidate();
-      // The nullable marker is never issued on PostgreSQL, so a v44 reader may still open v45.
       const previousReader = fixture.open(source);
       expect(previousReader.prepare(retained).all()).toEqual(before);
       previousReader.close();
       db.close();
       fixture.invalidate();
-      const reopened = fixture.open(agentEngineSchema);
+      const reopened = fixture.open(target);
       expect(getPostgresPhysicalFacts(reopened)).toMatchObject({
         version: 45,
         schemaHash: expect.any(String),
@@ -765,7 +754,6 @@ it.skipIf(!connection).each([
       expect(getPostgresPhysicalFacts(old)).toMatchObject({ version: created, minReader: created });
       old.close();
       fixture.invalidate();
-      // The v45 step declares floor 43; a store created at v44 already records 44.
       const upgraded = fixture.open(agentEngineSchema);
       expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({
         version: agentEngineSchema.version,

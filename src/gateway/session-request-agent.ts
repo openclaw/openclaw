@@ -3,11 +3,15 @@ import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import {
   AgentSelectionRequiredError,
   listAgentIds,
+  tryResolveDefaultAgentId,
   tryResolveSoleAgentId,
 } from "../agents/agent-scope.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
-import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
+import {
+  resolvePersistedSessionStoreOwner,
+  resolvePersistedSessionStoreOwnerForKey,
+} from "../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   classifySessionKeyShape,
@@ -28,7 +32,6 @@ type RequestedSessionAgentIdResolution =
   | { ok: true; agentId: string }
   | { ok: false; error: ErrorShape };
 
-/** The shipped chat-send global alias selects main outside configured global scope. */
 export function resolveChatSendSessionKey(
   cfg: OpenClawConfig,
   sessionKey: string,
@@ -55,14 +58,12 @@ function admitRequestedAgent(
     : { ok: true, agentId };
 }
 
-/** Public identity, private routing identity, then raw-global compatibility owner. */
 export type SessionEventAgentScope = readonly [
   eventAgentId: string | undefined,
   routingAgentId: string | undefined,
   compatibilityOwnerAgentId: string | undefined,
 ];
 
-/** Resolves public event identity separately from private session routing ownership. */
 export function resolveSessionEventAgentScope(
   cfg: OpenClawConfig,
   key: string,
@@ -95,7 +96,6 @@ export function resolveSessionEventAgentScope(
   return [eventAgentId, routingAgentId, compatibilityOwnerAgentId];
 }
 
-/** Binds a retired unqualified owner to its private sharing scope. */
 export function resolvePrivateSessionEventBroadcastScope(
   key: string | undefined,
   [eventAgentId, routingAgentId, compatibilityOwnerAgentId]: SessionEventAgentScope,
@@ -112,7 +112,6 @@ export function resolvePrivateSessionEventBroadcastScope(
     : undefined;
 }
 
-/** Resolves only stable implicit ownership for unscoped session rows and active runs. */
 export function tryResolveSessionCompatibilityOwnerAgentId(
   cfg: OpenClawConfig,
   key: string | undefined,
@@ -124,6 +123,11 @@ export function tryResolveSessionCompatibilityOwnerAgentId(
   return persistedStoreOwner.kind === "retired"
     ? undefined
     : (tryResolveLegacyCompatibilityAgentId(cfg) ?? tryResolveSoleAgentId(cfg));
+}
+
+export function tryResolveRunLookupAgentId(cfg: OpenClawConfig): string | undefined {
+  const owner = resolvePersistedSessionStoreOwner(cfg);
+  return owner.kind === "configured" ? owner.agentId : tryResolveDefaultAgentId(cfg);
 }
 
 export function resolveRequestedSessionAgentInput(
@@ -139,8 +143,6 @@ export function resolveRequestedSessionAgentInput(
     : ok(agent?.value);
 }
 
-// An absent key selects an agent before a session exists; a synthetic main key
-// would incorrectly admit a fixed global target instead of a fresh child.
 export function resolveRequestedSessionAgentId(
   cfg: OpenClawConfig,
   key: string | undefined,
@@ -174,7 +176,6 @@ export function resolveRequestedSessionAgentId(
     if (!keyIsGlobalMainAlias || !normalizedRequestedAgentId) {
       return admitRequestedAgent(keyAgentId, admission);
     }
-    // Explicit targets must also match the fixed store after losing their prefix.
     ownerKey = "global";
   }
 
@@ -206,7 +207,6 @@ export function resolveRequestedSessionAgentId(
   return invalidSessionRequest(selectionError.message);
 }
 
-/** Fresh children inherit a qualified parent only in explicit-ownership fleets. */
 export function resolveSessionCreateAgentId(
   cfg: OpenClawConfig,
   input: { key?: string; agentId?: string; parentSessionKey?: string },

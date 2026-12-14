@@ -1,4 +1,3 @@
-/** Exact public projection expected from the host-hook fixture plugin. */
 export function hostHookUiProjection(generation: number) {
   return {
     ok: true,

@@ -21,6 +21,27 @@ import {
 
 afterEach(clearGatewayAgentCliShim);
 
+it.skipIf(process.platform === "win32")("binds native Git without a system realpath", () =>
+  withTempDir("agent-git-install-", async (root) => {
+    await fs.symlink("/usr/bin/git", path.join(root, "git"));
+    const install = buildAgentGitShimInstallCommand(path.join(root, "agent"));
+    const script = `command() (
+  [ "$2" != realpath ] || exit 127
+  unset -f command
+  command "$@"
+)
+${install}
+PATH=./agent exec git --version`;
+    const result = spawnSync("/bin/sh", ["-c", script], {
+      cwd: root,
+      env: { PATH: root },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/^git version /);
+  }),
+);
+
 async function createGitExecTool(root: string, cwd: string) {
   const fixture = await createSourceCliFixture(root);
   await withEnvAsync({ OPENCLAW_STATE_DIR: path.join(root, "state") }, () =>
@@ -132,7 +153,6 @@ it.skipIf(process.platform === "win32")(
         if (args.includes("refs/heads/remote-tip:file.txt")) {
           await fs.writeFile(path.join(clone, ".git/refs/heads/remote-tip"), `${missing}\n`);
         }
-        // Both repository selection and command-local transport configuration must survive prefetch.
         git(clone, "config", "protocol.file.allow", "never");
         const before = packedObjects(clone);
         const packet = path.join(root, `packet-${index}`);
@@ -330,7 +350,6 @@ it.skipIf(process.platform === "win32")(
       ).toBe(0);
       expect((await command(["cat-file", "-t", missing])).aggregated).toBe("commit\n");
       expect(await fs.readFile(path.join(clone, ".git/config"), "utf8")).toBe(config);
-      // A fork can contain blobs that the projection's origin cannot hydrate.
       const fork = path.join(root, "fork");
       const projection = path.join(root, "projection");
       const forkUrl = "https://github.com/fixture/contributor.git";
@@ -352,7 +371,6 @@ it.skipIf(process.platform === "win32")(
         signal: new AbortController().signal,
         assertCurrent: () => {},
       });
-      // The projection registers both spellings as promisor remotes.
       for (const url of [
         "https://github.com/fixture/base",
         "https://github.com/fixture/base.git",
@@ -433,7 +451,6 @@ it.skipIf(process.platform === "win32")(
       git(fork, "config", `url.${pathToFileURL(fork).href}.insteadOf`, forkUrl);
       expect((await command(["fetch", forkUrl, "contributor-pr"], fork)).exitCode).toBe(0);
       expect(git(fork, "config", "--local", "--list")).not.toContain("promisor");
-      // Linked worktrees share shallow boundaries, but sandbox projections do not.
       git(origin, "tag", "cutoff", old);
       const shared = path.join(root, "shared base");
       const linked = path.join(root, "linked worktree");
@@ -454,7 +471,6 @@ it.skipIf(process.platform === "win32")(
         "pull",
       );
       git(fork, "branch", "pull-tip", pullHead);
-      // Each peer fetch must preserve usable promises, including tips absent from origin.
       for (const [index, args] of [
         [pathToFileURL(fork).href, "contributor-pr"],
         ["peer", "contributor-pr"],
@@ -547,7 +563,6 @@ it.skipIf(process.platform === "win32")(
       expect(
         (await command(["fetch", "--depth=1", forkUrl, "contributor-pr"], linked)).exitCode,
       ).toBe(2);
-      // The primary checkout shares the same boundary too, including via --git-dir.
       expect(
         (await command([`--git-dir=${shared}/.git`, "fetch", "--depth", "2", "origin", "main"]))
           .exitCode,
@@ -558,14 +573,12 @@ it.skipIf(process.platform === "win32")(
       expect((await command(["fetch", forkUrl, "contributor-pr"], linked)).exitCode).toBe(0);
       expect(await fs.readFile(shallow, "utf8")).toBe(boundary);
       expect(Number(git(linked, "rev-list", "--count", "FETCH_HEAD"))).toBeGreaterThan(64);
-      // Ordinary fetch gets new tips without deepening; API/Doctor guidance is necessary.
       git(origin, "commit", "--allow-empty", "-m", "next tip");
       const next = git(origin, "rev-parse", "HEAD");
       expect((await command(["fetch", "origin", "main"], linked)).exitCode).toBe(0);
       expect(git(linked, "rev-parse", "origin/main")).toBe(next);
       expect(git(linked, "rev-list", "--count", "origin/main")).toBe("2");
       expect(await fs.readFile(shallow, "utf8")).toBe(boundary);
-      // The maintenance owner can unshallow; agent log then sees the requested history.
       git(shared, "fetch", "--unshallow", "origin", "main");
       expect((await command(["log", "--format=%H", "origin/main"], linked)).aggregated).toContain(
         old,

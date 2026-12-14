@@ -1,20 +1,3 @@
-/**
- * Owner microbenchmark for per-delta idle-watchdog work (not a Gateway load test).
- * Run the same script in each revision, interleaving at least five short arms:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/stream-idle-watchdog.ts --mode timing
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/stream-idle-watchdog.ts --mode allocation
- * --owner accepts an equivalent owner module for comparisons without a build.
- * --accept-before-iterate measures the request-to-iterator handoff; for example,
- * --turns 8192 --deltas 1 --concurrency 65 --accept-before-iterate. Use --mode
- * counts separately to count timer creation.
- * --watchdog-sessions 4096 includes request admission/release across resident
- * session watchdogs. Per-turn timings include concurrent scheduling; this mode
- * measures hand-off correctness cost, with unchanged timer counts as its budget.
- * Synthetic concurrent streams notify real provider activity and alternate text
- * and tool-call fragments; all events must preserve identity and order. Timing
- * excludes allocation profiling. Acceptance: fewer allocations/CPU per event,
- * unchanged event checksum; this does not establish whole-Gateway latency.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";

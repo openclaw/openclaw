@@ -39,7 +39,6 @@ panelTestStorage(
     vi.useRealTimers();
   },
   () => {
-    // No destination panel consumes this fixture's queued docking handoff.
     for (const panel of document.querySelectorAll<OpenClawTerminalPanel>(tagName)) {
       panel.closeTerminalPanel();
     }
@@ -106,7 +105,6 @@ describe("Terminal panel hosted tabs", () => {
       panel.available = panel.embedded = panel.tabsInHeader = true;
       provider.append(panel);
       document.body.append(provider);
-      // The native bridge has not attached its presentation yet.
       panel.toggle();
       await waitForFast(() => expect(panel.hostedTabs[0]?.className).toBe("is-live"));
       await panel.updateComplete;
@@ -589,7 +587,6 @@ it("enforces mobile upload policy during pending reads and leaves text drops alo
   Object.defineProperty(pendingFile, "arrayBuffer", { value: () => pending.promise });
   dropFiles(panel, [pendingFile]);
   await waitForFast(() => expect(panel.querySelector(".tp-upload-card")).not.toBeNull());
-  // Change the owner policy without notifying the renderer: the pending read must recheck it.
   config.current.uploadsEnabled = false;
   pending.resolve(new ArrayBuffer(1));
   await waitForFast(() => expect(panel.querySelector(".tp-upload-card")).toBeNull());

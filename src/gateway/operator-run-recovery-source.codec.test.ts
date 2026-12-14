@@ -10,7 +10,6 @@ import {
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
-// Exact ordinary main dialect: no version or participation fields in the snapshot.
 const ordinary = {
   profileId: "operator",
   scopes: ["operator.admin"],

@@ -6,7 +6,6 @@ import type {
   PluginManifestControlUiSettingsView,
 } from "./manifest-types.js";
 
-/** Package authoring metadata names source; the runtime manifest names only built assets. */
 export function controlUiSource(packageManifest: Record<string, unknown>): string | undefined {
   const source = isRecord(packageManifest.openclaw)
     ? packageManifest.openclaw.controlUi
@@ -20,16 +19,10 @@ export function controlUiSource(packageManifest: Record<string, unknown>): strin
   return source;
 }
 
-/** Dot-separated segments after the namespace; a final ".*" names one row per item. */
 const SETTING_ID_PATH = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?:\.\*)?$/u;
-/** Plain ASCII, no outer spaces, at most 80 characters. */
 const SETTING_LABEL = /^[\x21-\x7E](?:[\x20-\x7E]{0,78}[\x21-\x7E])?$/u;
 const MAX_VIEW_SETTINGS = 200;
 
-/**
- * The settings one view draws, keyed by setting ID. IDs stay in namespaces the plugin owns,
- * so a plugin cannot claim a core setting or another plugin's.
- */
 function normalizeViewSettings(
   value: unknown,
   pluginId: unknown,
@@ -130,8 +123,6 @@ export function normalizeManifestControlUi(
         return err("invalid Control UI Settings placement");
       }
       let normalized: ControlUiSettingsPlacement;
-      // Views published before setting IDs omit `settings`; they keep loading and draw no
-      // linkable rows, since the host refuses any ID a view did not declare.
       const { settings: declared = {}, ...place } = placement;
       if (
         Object.keys(place).length === 2 &&
@@ -167,7 +158,6 @@ export function normalizeManifestControlUi(
     return err("settings-only Control UI requires a Settings placement");
   }
   const entry = typeof value.entry === "string" ? value.entry.replace(/^\.\//u, "") : "";
-  // A dedicated built directory prevents a declaration from publishing package sources.
   const builtEntry = /^dist\/(?:[\w-][\w.-]*\/)+[\w-][\w.-]*\.m?js$/u;
   if (entry.length > 512 || !builtEntry.test(entry)) {
     return err("controlUi.entry must be a JavaScript file in a dedicated dist subdirectory");

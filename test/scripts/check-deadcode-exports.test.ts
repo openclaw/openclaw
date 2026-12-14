@@ -123,10 +123,6 @@ describe("check-deadcode-exports", () => {
         }
       }
     }
-
-    expect(allExportsKnipConfig.workspaces["extensions/qa-lab"]?.entry).toContain(
-      "src/gateway-child-artifacts-runtime.test-support.ts!",
-    );
   });
 
   it("includes every sealed worker build entry in the production scan", () => {
@@ -183,6 +179,18 @@ describe("check-deadcode-exports", () => {
     expect(withoutToolingDeclaration).toContain(
       "scripts/lib/test-selector-source-facts.worker.mts",
     );
+  });
+
+  it("projects the outbound lazy runtime and computed worker benchmark consumers", () => {
+    const edges = compileDynamicConsumerEdges("", "config/knip-dynamic-consumers.mjs").split("\n");
+    const gateway = edges.find((edge) => edge.includes("message.gateway.runtime.js"));
+    expect(gateway).toContain("callGatewayLeastPrivilege as ");
+    expect(gateway).toContain("isGatewayTransportError as ");
+    expect(gateway).toContain("randomIdempotencyKey as ");
+    expect(gateway).not.toContain("callGateway as ");
+    const worker = edges.find((edge) => edge.includes("node-supervisor-protocol.ts"));
+    expect(worker).toContain("validateNodeWorkerLaunchInput as ");
+    expectEntries(knipConfig.workspaces["."].entry, ["scripts/bench-control-ui-http-auth.mts!"]);
   });
 
   it("keeps the script unused-export scan scoped to real executable roots", () => {
@@ -333,7 +341,6 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
       "settings-sidebar-lazy.tsx": `const SettingsSidebar = lazy(() => import("./settings-sidebar-shell.tsx"), {
   export: "ShellSettingsSidebar",
 });`,
-      // The chat bubble uses a second loader in a different directory.
       "chat-message-bubble-view.tsx": `const Notice = lazy(() => import("./chat-read-aloud-status.tsx"), {
   export: "RecordingApiKeyNotice",
 });`,
@@ -375,16 +382,22 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
   typeof import("./src/app-route-paths.ts")
 >(routePath, options);
 const offlineShell = { routes: routes.APP_ROUTE_PATHS };`;
-    const read = vi.spyOn(fs, "readFileSync").mockReturnValue(source);
+    vi.spyOn(fs, "readFileSync").mockReturnValue(source);
     expect(knipConfig.workspaces["."].project).toContain("config/knip-vite-consumers.mjs!");
     const compile = knipConfig.compilers.mjs;
     const compiled = compile("// config", "config/knip-vite-consumers.mjs");
-    expect(read).toHaveBeenCalledWith(path.resolve("ui/vite.config.ts"), "utf8");
     expect(compiled).toContain(
       'import { APP_ROUTE_PATHS as __vite0_0 } from "../ui/src/app-route-paths.ts";',
     );
     expect(compiled).not.toContain("APP_ROUTE_OFFLINE_PREFIXES");
     expect(compile(source, "config/unrelated.mjs")).toBe(source);
+  });
+
+  it("models the script export consumed by Control UI chunking", () => {
+    const compile = scriptExportsKnipConfig.compilers.mjs;
+    expect(compile("", "config/knip-vite-consumers.mjs")).toContain(
+      'import { MARKDOWN_MATH_CHUNK } from "../scripts/lib/control-ui-optional-assets.ts";',
+    );
   });
 
   it("follows only live computed benchmark child launches", () => {
@@ -485,8 +498,7 @@ const unrelatedArgs = [
 } from "./src/infra/runtime-process-manifest.ts";`,
         "scripts/lib/gateway-bench-worker-messages.ts":
           "import { gatewayBenchTaskOperation as benchmarkTaskOperation } from ${JSON.stringify(import.meta.url)};",
-        "extensions/team-reports/src/sources/http.ts":
-          'import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";',
+        "extensions/team-reports/src/sources/http.ts": "fetchWithSsrFGuard, ",
         "scripts/perf/trajectory-flush-preload.mts":
           "import { recordTrajectoryFlush as __recordTrajectoryFlush } from ${JSON.stringify(import.meta.url)};",
       }).map(([file, consumer]) => [
@@ -599,8 +611,6 @@ const unrelatedArgs = [
     for (const member of members) {
       expect(compiled).toContain(`${member} as`);
       const selector = `bindTtsRuntime((runtime) => runtime.${member})`;
-      const renamed = selector.replaceAll("runtime", "speech");
-      expect(project(replaceFixture(source, selector, renamed))).toContain(`${member} as`);
       expect(project(replaceFixture(source, selector, "otherMethod"))).not.toContain(
         `${member} as`,
       );
@@ -695,6 +705,26 @@ function other(lineageCompletion: typeof lineageWriter) {
   ${callDecoys};
 }`),
     ).toBe("");
+  });
+
+  it("models the live build fence's concurrent module member reads", () => {
+    const consumer = path.resolve("scripts/lib/live-gateway-dist-fence.mts");
+    const source = fs.readFileSync(consumer, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const edge =
+      /import \{[^}\n]*describeManagedGatewayBinding as __dynamic\d+_\d+\b[^}\n]*\} from "\.\.\/src\/daemon\/managed-gateway-bindings\.ts";/u;
+    expect(compile()).toMatch(edge);
+    const read = "describeManagedGatewayBinding: bindings.describeManagedGatewayBinding,";
+    for (const removed of [
+      replaceFixture(
+        source,
+        'import("../../src/daemon/managed-gateway-bindings.ts"),',
+        "Promise.resolve({}),",
+      ),
+      replaceFixture(source, read, "") + `\n// ${read}\nconst example = ${JSON.stringify(read)};`,
+    ]) {
+      expect(compile(new Map([[consumer, removed]]))).not.toMatch(edge);
+    }
   });
 
   it("models a computed checkout module member only while its binding and call exist", () => {

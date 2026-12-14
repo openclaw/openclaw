@@ -56,8 +56,6 @@ export class MatrixCryptoBootstrapper<TRawEvent extends MatrixRawEvent> {
         "Forced cross-signing reset requires the active Matrix recovery key; supply it before retrying",
       );
     }
-    // Register verification listeners before expensive bootstrap work so incoming requests
-    // are not missed during startup.
     this.registerVerificationRequestHandler(crypto);
 
     if (!forceReset) {
@@ -85,7 +83,6 @@ export class MatrixCryptoBootstrapper<TRawEvent extends MatrixRawEvent> {
       };
     }
 
-    // Second SSSS pass to pick up cross-signing keys published during bootstrap.
     await this.bootstrapSecretStorage(crypto, {
       strict,
       allowSecretStorageRecreateWithoutRecoveryKey:
@@ -119,7 +116,6 @@ export class MatrixCryptoBootstrapper<TRawEvent extends MatrixRawEvent> {
       try {
         return await makeRequest(null);
       } catch {
-        // Some homeservers require an explicit dummy UIA stage even when no user interaction is needed.
         try {
           return await makeRequest({ type: "m.login.dummy" });
         } catch {
@@ -176,8 +172,6 @@ export class MatrixCryptoBootstrapper<TRawEvent extends MatrixRawEvent> {
         });
         await trustMatrixOwnIdentity(crypto);
       } catch (err) {
-        // A repair retry would generate another identity after the SDK already rotated local keys.
-        // Fail closed instead; the server identity and existing recovery material remain authoritative.
         LogService.warn("MatrixClientLite", "Forced cross-signing reset failed:", err);
         if (options.strict) {
           if (isRepairableSecretStorageAccessError(err)) {
@@ -193,7 +187,6 @@ export class MatrixCryptoBootstrapper<TRawEvent extends MatrixRawEvent> {
       return await finalize();
     }
 
-    // First pass: preserve existing cross-signing identity and ensure public keys are uploaded.
     try {
       await hasPublishedCrossSigningKeys();
       await crypto.bootstrapCrossSigning({
@@ -254,7 +247,6 @@ export class MatrixCryptoBootstrapper<TRawEvent extends MatrixRawEvent> {
       return { ready: firstPassReady, published: firstPassPublished };
     }
 
-    // Fallback: recover from broken local/server state by creating a fresh identity.
     try {
       await crypto.bootstrapCrossSigning({
         setupNewCrossSigning: true,
@@ -299,11 +291,6 @@ export class MatrixCryptoBootstrapper<TRawEvent extends MatrixRawEvent> {
     }
     this.verificationHandlerRegistered = true;
 
-    // Track incoming requests; verification lifecycle decisions live in the
-    // verification manager so acceptance/start/dedupe share one code path.
-    // Remote-user verifications are only auto-accepted. The human-operated
-    // client must explicitly choose "Verify by emoji" so we do not race a
-    // second SAS start from the bot side and end up with mismatched keys.
     crypto.on(CryptoEvent.VerificationRequestReceived, (request) => {
       const verificationRequest = request as VerificationRequest;
       try {

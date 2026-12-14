@@ -24,7 +24,6 @@ type CronRuntimeMutationParams<Type extends CronRuntimeMutationType> = {
   onRolledBackMutation?: (refusal: CronJobMutationRefusal) => never;
 };
 
-/** Push policy before dispatch; all current-row decisions remain in the worker. */
 export async function runCronRuntimeMutation<Type extends CronRuntimeMutationType>(
   params: CronRuntimeMutationParams<Type>,
 ): Promise<void> {
@@ -33,8 +32,6 @@ export async function runCronRuntimeMutation<Type extends CronRuntimeMutationTyp
     await runOpenClawStateWorkerOperation(
       params.context,
       async (scope) => {
-        // Ordinary cron accepts changes after dispatch. Stream security additionally
-        // checks its current caller and policy at native transaction and commit admission.
         const command = {
           type: params.type,
           input: { ...params.input, snapshot: params.snapshot },

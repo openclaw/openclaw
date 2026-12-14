@@ -1,11 +1,3 @@
-/**
- * Pure renderer workload: 100 skills near the 18k-char cap; no filesystem/DB scan.
- * Save the baseline owner beside the current one so relative imports resolve:
- * git show <base>:src/agents/system-prompt-skills.ts > src/agents/.skills-prompt-baseline.ts
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/skills-prompt-measure.ts \
- *   --baseline src/agents/.skills-prompt-baseline.ts
- * Remove the saved owner after measurement. Output contains synthetic data only.
- */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -100,7 +92,6 @@ capabilityToolNames.push(
   "knowledge_withdraw",
   "knowledge_merge",
 );
-// Production-shaped inventory; no private tool or skill metadata is required.
 while (capabilityToolNames.length < 113) {
   capabilityToolNames.push(`synthetic_tool_${capabilityToolNames.length}`);
 }
@@ -238,8 +229,6 @@ for (let i = 0; i < 5; i++) {
       : { before: await allocation(before), after: await allocation(after) },
   );
 }
-// Search is unchanged but may run more often without the listing. Separate its
-// first body-index preparation from warm queries; in-memory content excludes disk I/O.
 const search = [];
 for (let i = 0; i < 5; i++) {
   const installed = skills.map((skill) => ({

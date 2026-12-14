@@ -1,3 +1,4 @@
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
@@ -36,6 +37,29 @@ const visualModelOrder = (picker: ReturnType<typeof modelPicker>["picker"]) =>
     );
 
 suite.define(() => {
+  it.each(["chat", "new"])("opens Saved accounts from the %s model picker", async (route) => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const models = [{ id: "echo", name: "Echo", provider: "fixture" }];
+      await installMockGateway(page, {
+        agentModel: "fixture/echo",
+        models,
+        hasMultipleSessionSharingIdentities: true,
+        presenceUsers: [{ id: "morgan", name: "Morgan Reed", self: true }],
+        methodResponses: {
+          "models.list": { models, accountSelection: { kind: "automatic", label: "Automatic" } },
+          "users.listModelAccounts": { profileId: "morgan", accounts: [], links: [] },
+        },
+      });
+      await page.goto(new URL(route, suite.server.baseUrl).href);
+      await page.locator("[data-chat-model-select]:visible").click();
+      await page.getByRole("button", { name: "Account", exact: true }).click();
+      await page.getByRole("option", { name: "Manage saved accounts…" }).click();
+      await expectBrowser(
+        page.getByRole("button", { name: "Add account", exact: true }),
+      ).toBeInViewport({ ratio: 1 });
+    });
+  });
+
   it("loads accounts independently of the catalog and only enables the picker when ready", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const models = [{ id: "shared-alpha", name: "OpenAI Standard", provider: "openai" }];
@@ -425,7 +449,6 @@ suite.define(() => {
         await search.press("Escape");
         await polledAttribute(picker, "open").toBeNull();
         await trigger.click();
-        // A browsed provider without the selected model never survives closing.
         await polledVisible(alpha).toBe(true);
         expect(await openai.getAttribute("aria-selected")).toBe("true");
         expect(await search.inputValue()).toBe("");
@@ -433,7 +456,6 @@ suite.define(() => {
         if (width === 1280) {
           const highlighted = await search.getAttribute("aria-activedescendant");
           expect(highlighted).toBeTruthy();
-          // Keep app-level key ownership and RPC admission alongside the component matrix.
           for (const composition of ["active", "keyCode229"]) {
             for (const key of ["Enter", "Escape"]) {
               const label = `${composition} ${key}`;

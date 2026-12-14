@@ -10,7 +10,6 @@ import type {
 } from "./session-pending-input.types.js";
 import type { PreparedSessionMentionInvitation } from "./session-sharing-authority.types.js";
 
-/** Invitation authority belongs to the live source owner, never a collected receipt copy. */
 export function bindPendingInputMentionInvitation(
   owner: SessionPendingInputOwner | undefined,
   prepare: (message: PersistedUserTurnMessage) => PreparedSessionMentionInvitation | undefined,
@@ -25,7 +24,6 @@ export function bindPendingInputMentionInvitation(
   }
 }
 
-/** Worker facts delegate liveness to the host; only the host may finish custody. */
 export function hydratePendingInputWorkerOwner(
   facts: SessionPendingInputWorkerFacts,
   assertCurrent: () => void,
@@ -49,7 +47,6 @@ export function hydratePendingInputWorkerOwner(
   return hydrate(facts);
 }
 
-/** Only serializable custody facts cross to the worker; live promotion links stay on the host. */
 export function copySessionPendingInputWorkerFacts(
   owner: SessionPendingInputOwner,
 ): SessionPendingInputWorkerFacts {
@@ -71,7 +68,6 @@ export function copySessionPendingInputWorkerFacts(
   };
 }
 
-/** Sync commits and worker receipts publish the same host-owned promotion fact. */
 export function publishConsumedSessionPendingInputSources(
   owner: SessionPendingInputOwner | undefined,
   sources: readonly SessionPendingInputOwner[],
@@ -100,7 +96,6 @@ export function publishSessionPendingInputWorkerReceipt(
   );
 }
 
-/** A promoted input stays protected while any of its admitted sources is still live. */
 export async function collectForeignLiveSessionPendingInputEntries(
   params: {
     readLiveOwners: () => Iterable<SessionPendingInputOwner>;
@@ -122,7 +117,6 @@ export async function collectForeignLiveSessionPendingInputEntries(
       continue;
     }
     try {
-      // Check the registered source, not all siblings: one may already have settled.
       params.assertActive(source);
       if (source.authority) {
         source.authority.assertLifetimeCurrent();
@@ -137,9 +131,7 @@ export async function collectForeignLiveSessionPendingInputEntries(
       if (eligible(owner)) {
         entries.set(owner.transcriptInputId, owner.idempotencyKey);
       }
-    } catch {
-      // Finished, cancelled, or superseded sources no longer protect an orphan.
-    }
+    } catch {}
   }
   return entries;
 }

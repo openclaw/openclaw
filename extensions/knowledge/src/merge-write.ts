@@ -5,14 +5,6 @@ import { RECORD_MAX_BYTES } from "./limits.js";
 import { Envelope, type Evidence, type LoadedRecord, type MergedFrom } from "./model.js";
 import { digest } from "./vault.js";
 
-/** What a merge or unmerge changed on the surviving page, reported in its receipt. */
-export type MergeReport = {
-  survivorId: string;
-  absorbedId: string;
-  aliases: string[];
-  fieldConflicts: string[];
-  redirectedRecords: number;
-};
 type Change = { reason: string; requestId: string; actor: string; at: string };
 
 const normalize = (value: string) =>
@@ -21,7 +13,6 @@ const evidenceKey = (e: Pick<Evidence, "path" | "sha256" | "start_line" | "end_l
   JSON.stringify([e.path, e.sha256, e.start_line ?? null, e.end_line ?? null]);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** Apply frontmatter changes, preserving authored YAML order, comments and unrelated keys. */
 function rewriteRecord(
   previous: LoadedRecord,
   set: Partial<Envelope>,
@@ -58,8 +49,6 @@ function rewriteRecord(
   };
 }
 
-/** Plan a merge: the survivor gains the absorbed page's names, tags, missing fields and evidence;
- * the absorbed page becomes `merged` and points at the survivor. Bodies are never combined. */
 export function planMerge(
   survivor: LoadedRecord,
   absorbed: LoadedRecord,
@@ -69,7 +58,6 @@ export function planMerge(
   const s = survivor.metadata,
     a = absorbed.metadata,
     title = input.title ?? survivor.title;
-  // Names: the absorbed title and aliases, and the survivor's old title when the merge renames it.
   const existing = (s.aliases ?? []).filter((alias) => normalize(alias) !== normalize(title));
   const known = new Set([normalize(title), ...existing.map(normalize)]);
   const aliases: string[] = [];
@@ -89,7 +77,6 @@ export function planMerge(
     );
   }
   const tags = (a.tags ?? []).filter((tag) => !(s.tags ?? []).includes(tag));
-  // Fields: the survivor's values win; keys only the absorbed page has are copied.
   const fields = Object.keys(a.fields ?? {}).filter((key) => !Object.hasOwn(s.fields ?? {}, key));
   const fieldConflicts = Object.keys(a.fields ?? {}).filter(
     (key) => Object.hasOwn(s.fields ?? {}, key) && !same(s.fields![key], a.fields![key]),
@@ -156,8 +143,6 @@ export function planMerge(
   };
 }
 
-/** Plan an unmerge: remove what the merge added to the survivor (unless since edited) and make
- * the merged page active again. The survivor's title and body are left as they are now. */
 export function planUnmerge(survivor: LoadedRecord, merged: LoadedRecord, change: Change) {
   const s = survivor.metadata,
     entry = s.merged_from?.find((e) => e.id === merged.id);
@@ -168,7 +153,6 @@ export function planUnmerge(survivor: LoadedRecord, merged: LoadedRecord, change
   }
   const aliases = (s.aliases ?? []).filter((alias) => !entry.added.aliases.includes(alias));
   const tags = (s.tags ?? []).filter((tag) => !entry.added.tags.includes(tag));
-  // A copied field the survivor has since changed now belongs to the survivor.
   const fields = Object.fromEntries(
     Object.entries(s.fields ?? {}).filter(
       ([key, value]) =>
@@ -205,5 +189,6 @@ export function planUnmerge(survivor: LoadedRecord, merged: LoadedRecord, change
       ["merged_into"],
     ),
     aliases: (s.aliases ?? []).filter((alias) => entry.added.aliases.includes(alias)),
+    fieldConflicts: [],
   };
 }

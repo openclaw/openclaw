@@ -50,7 +50,6 @@ describe("notifySessionRunStopped", () => {
       }),
     ).not.toThrow();
 
-    // Synchronous start lets consumers act before the stopped run's own completion arrives.
     expect(seen).toEqual([
       {
         source: "channel",

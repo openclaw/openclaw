@@ -1,4 +1,3 @@
-// Provider auth helpers define auth methods, credential resolution, and setup status contracts.
 import { resolveAuthProfileOrder } from "../agents/auth-profiles/order.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { applyProviderAuthConfigPatchWithNormalization } from "../plugins/provider-auth-choice-helpers.js";
@@ -26,7 +25,6 @@ export {
 export { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 export { normalizeGithubCopilotDomain, resolveAuthProfileOrder };
 
-/** Apply an auth result with the host's header-deletion and model-map merge semantics. */
 export function applyProviderAuthConfigPatch(
   config: OpenClawConfig,
   patch: ProviderAuthResult["configPatch"],

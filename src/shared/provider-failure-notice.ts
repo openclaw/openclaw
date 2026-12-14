@@ -1,13 +1,11 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   FAILURE_CAUSES,
-  isProviderFailureReason,
   type ProviderFailureReason,
   type ProviderFailureRecovery,
 } from "./failure-causes.js";
-export type { ProviderFailureReason, ProviderFailureRecovery } from "./failure-causes.js";
+export type { ProviderFailureRecovery } from "./failure-causes.js";
 
-/** Facts from the failure classifier, not a second classifier of the displayed text. */
 export type ProviderFailure = {
   provider: string;
   model?: string;
@@ -15,49 +13,21 @@ export type ProviderFailure = {
   rateLimitResetAt?: number;
 };
 
-export function resolveProviderFailure(facts: {
-  provider?: string;
-  model?: string;
-  failoverReason?: string | null;
-  rateLimitResetAt?: number;
-}): ProviderFailure | undefined {
-  if (!facts.provider) {
-    return undefined;
-  }
-  const reason = isProviderFailureReason(facts.failoverReason) ? facts.failoverReason : undefined;
-  return reason
-    ? {
-        provider: facts.provider,
-        failoverReason: reason,
-        ...(facts.model ? { model: facts.model } : {}),
-        ...(facts.rateLimitResetAt === undefined
-          ? {}
-          : { rateLimitResetAt: facts.rateLimitResetAt }),
-      }
-    : undefined;
-}
-
-/** Presentation returned by the settings owner, not a second registry of destinations. */
 export type ProviderFailureSetting = {
-  /** Verb phrase used as the link label, e.g. "set up a fallback model". */
   label: string;
-  /** Human location used when there is no externally reachable Gateway address. */
   place: string;
   url?: string;
 };
 
 export type ProviderFailureNotice = {
   sentence: string;
-  /** An action opens a control or offers a chat command; it never sends the failed message. */
   recovery?: ProviderFailureRecovery;
   setting?: ProviderFailureSetting;
 };
 
-/** Shared by channel notices and the Control UI; clients draw controls, not command prose. */
 export function resolveProviderFailureNotice(
   failure: ProviderFailure,
   options: {
-    /** Authored names from the provider/model owners; never pass raw ids as a fallback. */
     names?: { provider?: string; model?: string };
     allowedRecovery?: readonly ProviderFailureRecovery[];
     setting?: ProviderFailureSetting;
@@ -89,9 +59,7 @@ export function resolveProviderFailureNotice(
         timeZone: options.timeZone ?? "UTC",
       }).format(resetAt);
       sentence = sentence.slice(0, -1) + " until " + reset + ".";
-    } catch {
-      // An invalid display preference must not suppress the cause sentence.
-    }
+    } catch {}
   }
   return {
     sentence: sentence.replace(/^the (model provider|selected model)\b/u, "The $1"),
@@ -105,7 +73,6 @@ const CHANNEL_RECOVERY: Record<ProviderFailureRecovery, string> = {
   sign_in: "send /login to sign in again",
 };
 
-/** One grammar for rich links, plain addresses, and words-only notices. */
 export function renderProviderFailureChannelText(
   notice: ProviderFailureNotice,
   linkStyle: "anchor" | "address" = "address",

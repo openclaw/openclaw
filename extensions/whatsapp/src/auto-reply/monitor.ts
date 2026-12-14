@@ -51,10 +51,6 @@ import type { WebMonitorTuning } from "./types.js";
 import { isLikelyWhatsAppCryptoError } from "./util.js";
 
 function isNonRetryableWebCloseStatus(statusCode: unknown): boolean {
-  // WhatsApp 440 = session conflict ("Unknown Stream Errored (conflict)").
-  // This is persistent until the operator resolves the conflicting session.
-  // Baileys 428 = DisconnectReason.connectionClosed, a generic WebSocket close
-  // that is often transient and must stay on the reconnect path.
   return statusCode === 440;
 }
 
@@ -125,8 +121,6 @@ export async function monitorWebChannel(
     ((ms: number, signal?: AbortSignal) => sleepWithAbort(ms, signal ?? abortSignal));
   const stopRequested = () => abortSignal?.aborted === true;
 
-  // Avoid noisy MaxListenersExceeded warnings in test environments where
-  // multiple gateway instances may be constructed.
   const currentMaxListeners = process.getMaxListeners?.() ?? 10;
   if (process.setMaxListeners && currentMaxListeners < 50) {
     process.setMaxListeners(50);
@@ -206,8 +200,8 @@ export async function monitorWebChannel(
               replyResolver: activeReplyResolver,
               replyLogger,
               buildContext: pluginChannelRuntime.inbound.buildContext,
-              // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
               dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
+              onDirectDispatch: () => statusController.noteDirectDispatch(),
             });
             return (await (listenerFactory ?? attachWebInboxToSocket)({
               cfg,
@@ -401,7 +395,6 @@ export async function monitorWebChannel(
         accountId: account.accountId,
       });
       const normalizedAccountId = normalizeReconnectAccountId(account.accountId);
-      // Keep only the latest connection state so reconnects cannot fill the session queue.
       const connectionNotice = {
         sessionKey: connectRoute.sessionKey,
         contextKey: `whatsapp:connection:${normalizedAccountId}`,

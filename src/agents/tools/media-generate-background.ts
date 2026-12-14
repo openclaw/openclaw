@@ -48,7 +48,6 @@ export type MediaGenerateToolOptions = {
   agentSessionKey?: string;
   sandboxSessionKey?: string;
   sandboxAgentId?: string;
-  /** Durable requester transcript key; task ownership stays on agentSessionKey. */
   requesterRunSessionKey?: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
@@ -61,6 +60,7 @@ export type MediaGenerateToolOptions = {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   sandbox?: MediaToolSandbox;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
 };
 
 const GENERATION_LABELS = {
@@ -124,7 +124,6 @@ export function resolveMediaGenerateToolContext<K extends keyof typeof GENERATIO
         if (!sandboxSessionKey) {
           throw new Error("The requesting sandbox session is unavailable");
         }
-        // Detached generation outlives the originating turn's workspace projection.
         const { resolveSandboxContext } = await import("../sandbox/context.js");
         const sandbox = await resolveSandboxContext({
           config: getRuntimeConfig(),
@@ -175,13 +174,11 @@ export function resolveMediaGenerateToolContext<K extends keyof typeof GENERATIO
   };
 }
 
-/** Transferred resources belong to queued work through actual generation and persistence. */
 type MediaGenerationTaskResources = {
   run: <T>(run: () => T | Promise<T>) => Promise<T>;
   release: () => Promise<void>;
 };
 
-/** Preflight retains resources until a duplicate result releases them or task admission takes over. */
 export async function prepareMediaGenerationTask<
   Resources extends (MediaGenerationTaskResources & { assertOpen: () => void }) | undefined,
 >(params: {
@@ -222,7 +219,6 @@ export async function prepareMediaGenerationTask<
           providers: [],
         })
       : null;
-  // Only the tool can identify a duplicate from its complete prepared inputs.
   const prompt = readToolStringParam(params.args, "prompt", { required: true });
   signal?.throwIfAborted();
   const resources = await params.acquire(
@@ -417,7 +413,6 @@ export async function runMediaGenerationTask(params: {
       throw error;
     }
   } catch (error) {
-    // Admission or scheduling can fail before the callback owns the resource claim.
     if (resources && !resourcesTransferred) {
       return rethrowAfterMediaCleanup(
         error,

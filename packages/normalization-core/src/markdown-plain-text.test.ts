@@ -180,8 +180,6 @@ describe("flattenMarkdownToPlainText", () => {
 });
 
 describe("stripInlineLinks", () => {
-  // Baseline outputs for the existing linked-image, escaped-bang and empty-label
-  // cases when composed, plus a nested image that contains edits of its own.
   it.each([
     [
       String.raw`[![build](https://example.com/badge[.svg)](https://ci.example.com)\![important](note.md)\\![diagram](image.png)[](https://example.com)`,

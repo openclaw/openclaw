@@ -12,7 +12,6 @@ type LocalCliResult =
       reason: "busy" | "closed" | "cancelled" | "timeout" | "execution_failed" | "invalid_response";
     };
 
-/** Fixed-command adapters own arguments and presentation; this owner never forwards raw output. */
 export function createTuiLocalCliRunner() {
   const supervisor = getProcessSupervisor();
   const scopeKey = "tui-cli:" + randomUUID();

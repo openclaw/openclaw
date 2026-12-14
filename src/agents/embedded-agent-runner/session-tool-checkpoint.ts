@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
+import { isKnowledgeScribeScope } from "../knowledge-scribe-scope.js";
 import {
   participationToolConstraints,
   type ParticipationCeiling,
@@ -18,14 +19,12 @@ type PublicationListing = ToolDefinition &
 export type ToolSurface = {
   routeKey: string;
   historyId: string | null;
-  /** Digest of tool policy and participation scope; a change starts a new pin. */
   toolPolicy: string;
-  /** Absent until the series' first request pins its tools; a listing can precede it. */
   tools?: ToolDefinition[];
   publicationListing?: PublicationListing;
+  requesterMcpListingKey?: string;
 };
 
-/** The latest checkpointed pin, unless a later model change retired it. */
 export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
   const entry = selectToolSurfaceCheckpoint(
     entries,
@@ -38,6 +37,8 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
         routeKey: data.routeKey,
         historyId: data.historyId,
         toolPolicy: data.toolPolicy,
+        requesterMcpListingKey:
+          typeof data.requesterMcpListingKey === "string" ? data.requesterMcpListingKey : undefined,
         // SAFETY: the session prompt owner alone writes the tool definitions and publication listing checkpoint.
         tools: data.tools as ToolDefinition[],
         // SAFETY: the session prompt owner alone checkpoints PublicationListing values; older pins omit the field.
@@ -46,8 +47,7 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
     : undefined;
 }
 
-/** Array and scalar readers retire a pin on every newer checkpoint or model change. */
-export function selectToolSurfaceCheckpoint<T extends { type: string }>(
+function selectToolSurfaceCheckpoint<T extends { type: string }>(
   entries: readonly T[],
   isCheckpoint: (entry: T) => boolean,
 ): T | undefined {
@@ -63,12 +63,14 @@ export function selectToolSurfaceCheckpoint<T extends { type: string }>(
   return undefined;
 }
 
-/** Configuration and admitted participation scope a pin depends on. */
 export function resolveSessionToolPolicyDigest(
   config: OpenClawConfig | undefined,
   agentId: string,
   participationCeiling?: ParticipationCeiling,
+  toolBindings?: Readonly<Record<string, unknown>>,
 ) {
+  const binding = toolBindings?.knowledge_scribe;
+  const scribe = isKnowledgeScribeScope(binding) ? binding : null;
   return sha256Hex(
     stableStringify([
       config?.tools,
@@ -77,8 +79,7 @@ export function resolveSessionToolPolicyDigest(
       config?.mcp,
       config?.desktop,
       readGitHubPublicationToolSelection(config ?? {}),
-      // Hard participation ceilings must not revive the creator's pinned tools or
-      // leave the next creator turn pinned to a participant's narrower inventory.
+      scribe && scribe !== "conversations" ? { scribe, readReceipt: true } : scribe,
       ...(participationCeiling
         ? [
             {

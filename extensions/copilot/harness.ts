@@ -190,24 +190,14 @@ export function createCopilotAgentHarness(
       try {
         poolAcquire = resolvePoolAcquire(params as never);
       } catch (error) {
-        // Keep invalid forced BYOK model configuration on the normal attempt
-        // result path so callers receive `model_not_supported` instead of an
-        // uncaught harness rejection. Finalization cannot safely create a new
-        // incompatible session and therefore keeps the failure closed.
         if (operation === "attempt" && isCopilotByokUnsupportedProviderError(error)) {
           return runCopilotAttempt(params, { pool });
         }
         throw error;
       }
-      // An in-memory manager alone is not one-shot: memory Ask reuses it across turns.
-      // Explicitly detached runs own fresh native history, never a resumable binding.
       const openclawSessionId =
         params.sessionPersistence === "detached" ? undefined : params.sessionId;
 
-      // Reuse the SDK session across turns within the same OpenClaw session so
-      // Copilot's prompt cache, tool history, and compaction state survive.
-      // Compatibility covers provider/model/cwd/auth; incompatible state starts
-      // a fresh ordinary attempt but cannot be used for settled finalization.
       const currentCompatKey = computeSessionCompatKey(params);
       const currentCompactKey = computeAttemptCompactKey(params);
       const resumableBinding = openclawSessionId
@@ -235,9 +225,6 @@ export function createCopilotAgentHarness(
       const effectiveParams: CopilotHarnessAttemptParams = resumableSessionId
         ? ({
             ...params,
-            // Finalization is a new, isolated turn over settled state, not a
-            // replay of the side-effecting prompt. Ignore replayInvalid while
-            // still requiring the exact compatible native session above.
             initialReplayState: {
               ...(operation === "attempt" ? params.initialReplayState : undefined),
               ...(resumableBinding?.journalVersion === 1 ? { journalValidated: true } : {}),
@@ -281,9 +268,6 @@ export function createCopilotAgentHarness(
                 if (!ownsTrackedSession && !ownsStoredSession) {
                   return;
                 }
-                // The attempt retains this SDK session until its background
-                // compaction resolves. Preserve its binding for a successful
-                // completion, but do not let a new turn resume it yet.
                 resetBlockedStoredSessions.add(openclawSessionId);
                 const bindingCleanup = cleanup.then((outcome) =>
                   bindingQueue.enqueue(openclawSessionId, async () => {
@@ -463,9 +447,6 @@ export function createCopilotAgentHarness(
         if (!openclawSessionId) {
           return;
         }
-        // Deferred cleanup yields while another attempt can establish a fresh
-        // session. Capture the reset target first so reset never deletes that
-        // replacement session or its durable binding.
         const { tracked, stored } = await bindingQueue.enqueue(openclawSessionId, async () => {
           const binding = await lookupStoredBinding(options?.sessionStore, openclawSessionId);
           resetBlockedStoredSessions.add(openclawSessionId);
@@ -491,17 +472,11 @@ export function createCopilotAgentHarness(
           }
         });
         if (!tracked) {
-          // Session was created by a different harness, or already reset.
           return;
         }
         try {
           await tracked.client.deleteSession(tracked.sdkSessionId);
-        } catch {
-          // Best-effort: client may be stopped, session may not exist
-          // server-side, or the SDK may report a transient error. The
-          // registry already logs broadcast reset failures; swallow here
-          // so one harness cannot block the reset broadcast.
-        }
+        } catch {}
       }),
 
     compact: (
@@ -524,10 +499,6 @@ export function createCopilotAgentHarness(
           );
         }
         hostCapabilities.assertActive();
-        // The SDK owns Copilot history compaction. OpenClaw only resumes
-        // the tracked SDK session and calls the session-scoped RPC; durable
-        // OpenClaw session/transcript state stays in SQLite, with no marker
-        // sidecars under the workspace.
         const openclawSessionId = params.sessionId;
         if (!openclawSessionId) {
           return {
@@ -561,9 +532,6 @@ export function createCopilotAgentHarness(
             ? tracked
             : undefined;
         if (!compatibleTracked) {
-          // Durable bindings only carry SDK session ids. Manual SDK compaction also
-          // needs the live SessionConfig with OpenClaw hooks/tools, so preserve the
-          // binding for the next attempt and let the host compact transcript state.
           return failedCompaction("missing_thread_binding");
         }
         const poolAcquire = {
@@ -592,8 +560,6 @@ export function createCopilotAgentHarness(
           const sessionConfig = byokProxy?.provider.provider
             ? { ...compatibleTracked.sessionConfig, provider: byokProxy.provider.provider }
             : compatibleTracked.sessionConfig;
-          // Manual compaction resumes a distinct SDK session, bypassing the attempt event bridge.
-          // Run the portable lifecycle hook here so both compaction paths stay observable.
           await runAgentHarnessBeforeCompactionHook({
             sessionFile: params.sessionFile,
             ctx: hookContext,
@@ -646,9 +612,7 @@ export function createCopilotAgentHarness(
           if (pool && handle) {
             try {
               await pool.release(handle);
-            } catch {
-              // Pool release failure must not mask the compaction outcome.
-            }
+            } catch {}
           }
         }
         if (!compactResult.success) {
@@ -693,8 +657,6 @@ export function createCopilotAgentHarness(
         if (inFlight.size > 0) {
           await Promise.allSettled(inFlight);
         }
-        // Deferred compaction callbacks retain pooled clients after an attempt.
-        // Cancel them before pool disposal so they cannot outlive this harness.
         const cleanupSessionIds = [...deferredCompactionCleanups.keys()];
         for (const sessionId of cleanupSessionIds) {
           await abortDeferredCompactionCleanups(sessionId);

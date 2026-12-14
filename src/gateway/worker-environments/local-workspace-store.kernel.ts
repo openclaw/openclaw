@@ -37,8 +37,6 @@ export function readLocalWorkspaceProjectionInDatabase(
   if (!row) {
     return undefined;
   }
-  // This owner writes the rejection envelope in this order; ordinary checkpoints
-  // retain their bytes without decoding the full inventory on every read.
   let receipt: Extract<LocalWorkspaceCheckpointReceipt, { kind: "rejected" }> | undefined;
   if (row.checkpoint_json?.startsWith('{"kind":"rejected",')) {
     // SAFETY: The projection writer owns this rejection envelope and its preserved checkpoint.
@@ -81,8 +79,6 @@ export function mutateLocalWorkspaceProjection(
   mutation: LocalWorkspaceMutation,
   preparationEpoch?: number,
 ) {
-  // A stalled preparation can be collected before its root is published. Reject
-  // before any row change; the next reconciliation prepares the live files again.
   if (
     preparationEpoch !== undefined &&
     preparationEpoch < currentLocalWorkspaceSweepEpoch(db) - 1
@@ -91,7 +87,6 @@ export function mutateLocalWorkspaceProjection(
       "Local workspace preparation expired during cleanup; retry the session. Both workspaces were preserved.",
     );
   }
-  // Read only the header and, when referenced, its saved checkpoint; never load tree packs.
   const current = tableExists(db, table)
     ? executeSqliteQueryTakeFirstSync(
         db,
@@ -130,7 +125,6 @@ export function mutateLocalWorkspaceProjection(
       throw new Error("Local workspace binding already exists");
     }
     if (!tableExists(db, table)) {
-      // First-use additive admission preserves the existing numeric schema version.
       db.exec(getOpenClawStateFeatureSchemaSql(table)); // sqlite-allow-raw -- Canonical first-use schema admission.
     }
     return executeSqliteQueryTakeFirstSync(
@@ -240,7 +234,6 @@ export function readLocalWorkspaceProjectionByPathInDatabase(
   );
 }
 
-/** Called by execution admission inside the shared worker transaction, never a host-thread lookup. */
 export function assertLocalWorkspacePersistentExecutionCurrentInDatabase(
   db: EngineConnection,
   expected: {
