@@ -239,7 +239,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
 
 const RETAINED_WITH_NAVIGATION = 1;
 export const SESSION_COLD_CLEANUP_RULE_VERSION = 1;
-export const SESSION_COLD_CLEANUP_MARK_REVERIFY_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_COLD_CLEANUP_MARK_REVERIFY_MS = 7 * 24 * 60 * 60 * 1000;
 
 type SessionColdCleanupSelection = {
   cleanupSessionIds: string[];

@@ -290,7 +290,7 @@ export function sweepSessionColdInTransaction(
   );
 }
 
-export function writeSessionColdCleanupMarksInTransaction(
+function writeSessionColdCleanupMarksInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
   verdicts: readonly SessionColdCleanupMarkVerdict[],
 ): void {

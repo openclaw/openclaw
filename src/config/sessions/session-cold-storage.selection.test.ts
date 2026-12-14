@@ -25,7 +25,6 @@ import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-wr
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import * as coldMutations from "./session-cold-storage-mutation.js";
 import {
-  SESSION_COLD_CLEANUP_MARK_REVERIFY_MS,
   SESSION_COLD_CLEANUP_RULE_VERSION,
   selectSessionColdBatch,
 } from "./session-cold-storage-selection.js";
@@ -720,7 +719,7 @@ it("skips the row scan of a verified archive only while every mark fact still ma
     { verified_rule: SESSION_COLD_CLEANUP_RULE_VERSION + 1 },
     { archive_sha256: "f".repeat(64) },
     { archived_at: archive.archived_at + 1 },
-    { verified_at: now - SESSION_COLD_CLEANUP_MARK_REVERIFY_MS - 1 },
+    { verified_at: now - 7 * 24 * 60 * 60 * 1000 - 1 },
     { verified_max_seq: maxSeq - 1 },
   ]) {
     setMark({ ...verified, ...stale });
