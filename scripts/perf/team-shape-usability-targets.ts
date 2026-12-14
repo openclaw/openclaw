@@ -192,7 +192,7 @@ export function judgeUsabilityTargets(
   );
   const late = restarts.filter(
     (r) =>
-      r.deadlineReached === true ||
+      (typeof r.deadlineReached === "boolean" && r.deadlineReached) ||
       (typeof r.signal === "string" && r.signal.length > 0) ||
       (Number.isInteger(r.exitCode) && r.exitCode !== 0) ||
       (Number.isFinite(r.shutdownMs) &&

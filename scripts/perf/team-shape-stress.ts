@@ -289,8 +289,9 @@ export function stressHarnessTree(directory: string): string | null {
       git("ls-files", "-v", "-z")
         .split("\0")
         .some((row) => row && !row.startsWith("H "))
-    )
+    ) {
       return null;
+    }
     git("diff", "--no-ext-diff", "--no-textconv", "--exit-code", "HEAD", "--");
     const tree = git("rev-parse", "HEAD^{tree}").trim();
     return /^[a-f0-9]{40}$/u.test(tree) ? tree : null;
@@ -304,8 +305,9 @@ function validateStressOutputLocation(directory: string, output: string) {
     realpathSync(directory),
     path.join(realpathSync(path.dirname(output)), path.basename(output)),
   );
-  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     return;
+  }
   try {
     execFileSync(
       "git",
@@ -327,8 +329,9 @@ function sreProvenanceProblem(campaign: SreCampaign, arm: SreArm): string | unde
     !sha256(campaign.hostFingerprint) ||
     !campaign.node ||
     !/^[a-f0-9]{40}$/u.test(campaign.harnessSourceTree ?? "")
-  )
+  ) {
     return "host, Node runtime or clean harness source tree is unverified";
+  }
   const build = campaign.builds[arm.control ? "base" : arm.side];
   if (
     !isRecord(build) ||
@@ -342,8 +345,9 @@ function sreProvenanceProblem(campaign: SreCampaign, arm: SreArm): string | unde
     typeof build.buildInfo.builtAt !== "string" ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(build.buildInfo.builtAt) ||
     !Number.isFinite(Date.parse(build.buildInfo.builtAt))
-  )
+  ) {
     return "Gateway distribution or build provenance is unverified";
+  }
   return undefined;
 }
 
@@ -363,8 +367,9 @@ export function stressRunDurationProblem(run: unknown, requestedMs: unknown): st
     !Number.isSafeInteger(run.workloadWindow.end) ||
     run.workloadWindow.start <= 0 ||
     run.workloadWindow.end - run.workloadWindow.start < requestedMs
-  )
+  ) {
     return "workload and telemetry do not cover the requested duration";
+  }
   return undefined;
 }
 
@@ -378,8 +383,9 @@ export function selectSreBaseline(
   arm: SreArm,
 ): UsabilityMeasurements {
   const key = runKey(arm);
-  if (!isUntracedStressTiming(current.options, arm.mode))
+  if (!isUntracedStressTiming(current.options, arm.mode)) {
     throw new Error("--sre-baseline: timing anchors require an untraced timing arm");
+  }
   const reject = (reason: string): never => {
     throw new Error(`--sre-baseline: ${key}: ${reason}`);
   };
@@ -391,7 +397,9 @@ export function selectSreBaseline(
     return reject("expected a team-stress campaign");
   }
   const provenanceProblem = sreProvenanceProblem(current, arm);
-  if (provenanceProblem) return reject(provenanceProblem);
+  if (provenanceProblem) {
+    return reject(provenanceProblem);
+  }
   const options = source.options;
   if (
     !isUntracedStressTiming(options, arm.mode) ||
@@ -425,10 +433,11 @@ export function selectSreBaseline(
     build.entrySha256 !== anchor.entrySha256 ||
     build.distSha256 !== anchor.distSha256 ||
     !isDeepStrictEqual(anchor.buildInfo, build.buildInfo)
-  )
+  ) {
     return reject(
       `actual ${buildSide} build content or build-info provenance differs or is unverified`,
     );
+  }
   if (
     options.mode !== arm.mode &&
     !(options.mode === "both" && ["timing", "allocation"].includes(arm.mode))
@@ -495,8 +504,8 @@ export function selectSreBaseline(
 
 // Compare the distributed implementation, not just its launcher. An external
 // symlink or a special file cannot attest a self-contained build.
-export async function stressBuildDigest(directory: string): Promise<string | null> {
-  directory = realpathSync(directory);
+export async function stressBuildDigest(directoryPath: string): Promise<string | null> {
+  const directory = realpathSync(directoryPath);
   const digest = createHash("sha256");
   async function visit(relative: string): Promise<boolean> {
     const entries = readdirSync(path.join(directory, relative), { withFileTypes: true });
@@ -506,21 +515,30 @@ export async function stressBuildDigest(directory: string): Promise<string | nul
       const child = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         digest.update(JSON.stringify([child, "directory"]) + "\n");
-        if (!(await visit(child))) return false;
+        if (!(await visit(child))) {
+          return false;
+        }
       } else if (entry.isFile()) {
         const file = createHash("sha256");
-        for await (const bytes of createReadStream(path.join(directory, child))) file.update(bytes);
+        for await (const bytes of createReadStream(path.join(directory, child))) {
+          file.update(bytes);
+        }
         digest.update(JSON.stringify([child, file.digest("hex")]) + "\n");
       } else if (entry.isSymbolicLink()) {
         try {
           const link = readlinkSync(path.join(directory, child));
-          if (path.isAbsolute(link)) return false;
+          if (path.isAbsolute(link)) {
+            return false;
+          }
           const resolved = realpathSync(path.join(directory, child));
           const target = path.relative(directory, resolved);
-          if (target === ".." || target.startsWith(`..${path.sep}`) || path.isAbsolute(target))
+          if (target === ".." || target.startsWith(`..${path.sep}`) || path.isAbsolute(target)) {
             return false;
+          }
           const kind = statSync(resolved);
-          if (!kind.isFile() && !kind.isDirectory()) return false;
+          if (!kind.isFile() && !kind.isDirectory()) {
+            return false;
+          }
           digest.update(JSON.stringify([child, "link", link, target]) + "\n");
         } catch {
           return false;
@@ -541,17 +559,20 @@ export async function stressBuildMatches(build: unknown): Promise<boolean> {
     typeof build.entry !== "string" ||
     !sha256(build.entrySha256) ||
     !sha256(build.distSha256)
-  )
+  ) {
     return false;
+  }
   try {
-    if ((await stressBuildDigest(path.join(build.directory, "dist"))) !== build.distSha256)
+    if ((await stressBuildDigest(path.join(build.directory, "dist"))) !== build.distSha256) {
       return false;
+    }
     const entry = realpathSync(path.join(build.directory, "dist/entry.js"));
     if (
       entry !== build.entry ||
       createHash("sha256").update(readFileSync(entry)).digest("hex") !== build.entrySha256
-    )
+    ) {
       return false;
+    }
     const metadata = path.join(build.directory, "dist/build-info.json");
     return isDeepStrictEqual(
       existsSync(metadata) ? JSON.parse(readFileSync(metadata, "utf8")) : null,
@@ -565,7 +586,7 @@ export async function stressBuildMatches(build: unknown): Promise<boolean> {
 export function comparisonProblem(
   run: Pick<StressRun, "resultDir" | "workloadWindow">,
   storm: RefusedCallStormOptions | undefined,
-  preload: SrePreload | undefined = undefined,
+  preload?: SrePreload,
   probes = false,
   requestedDurationMs?: number,
 ): string | undefined {
@@ -573,18 +594,25 @@ export function comparisonProblem(
     requestedDurationMs === undefined
       ? undefined
       : stressRunDurationProblem(run, requestedDurationMs);
-  if (durationProblem) return durationProblem;
+  if (durationProblem) {
+    return durationProblem;
+  }
   const preloadProblem = preloadEvidenceProblem(run, preload, probes);
-  if (preloadProblem) return preloadProblem;
-  if (!storm && !probes) return undefined;
+  if (preloadProblem) {
+    return preloadProblem;
+  }
+  if (!storm && !probes) {
+    return undefined;
+  }
   let evidence: unknown;
   try {
     evidence = JSON.parse(readFileSync(path.join(run.resultDir, "sre-faults.json"), "utf8"));
   } catch {
     return "missing or unreadable fault evidence";
   }
-  if (!isRecord(evidence) || evidence.format !== "openclaw-team-sre-faults-v1")
+  if (!isRecord(evidence) || evidence.format !== "openclaw-team-sre-faults-v1") {
     return "invalid fault evidence";
+  }
   return (
     (storm ? stormEvidenceProblem(evidence.storm, storm, run.workloadWindow) : undefined) ??
     (probes ? probeEvidenceProblem(evidence.probes, run.workloadWindow) : undefined)
@@ -616,7 +644,9 @@ export function evaluateStressRun(
         ),
       ),
     ].join("; ") || undefined;
-  if (problem && measurements) measurements.invalidFault = problem;
+  if (problem && measurements) {
+    measurements.invalidFault = problem;
+  }
   return { comparisonIssue: problem, measurements };
 }
 
@@ -709,7 +739,9 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         .filter((entry): entry is [string, string] => entry[1] !== undefined)
         .map(async ([label, directory]) => {
           const distSha256 = await stressBuildDigest(path.join(directory, "dist"));
-          if (!distSha256) throw new Error(`Unverifiable ${label} Gateway distribution`);
+          if (!distSha256) {
+            throw new Error(`Unverifiable ${label} Gateway distribution`);
+          }
           const entry = realpathSync(path.join(directory, "dist/entry.js"));
           const metadata = path.join(directory, "dist/build-info.json");
           return [
@@ -726,7 +758,9 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
     ),
   );
   mkdirSync(path.dirname(options.output), { recursive: true });
-  if (!options.smoke) validateStressOutputLocation(root, options.output);
+  if (!options.smoke) {
+    validateStressOutputLocation(root, options.output);
+  }
   mkdirSync(options.output, { mode: 0o700 });
   const runs: StressRun[] = [];
   const targets: Record<string, UsabilityTargetRow[]> = {};
@@ -745,8 +779,9 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
     options.now = baselineSource.options.now;
   }
   const harnessSourceTree = !options.smoke ? stressHarnessTree(root) : null;
-  if (!options.smoke && harnessSourceTree === null)
+  if (!options.smoke && harnessSourceTree === null) {
     throw new Error("Non-smoke comparisons require a clean, identifiable harness source tree");
+  }
   const machine = options.sreTargets ? readProcessMachineIdentity() : null;
   const comparisonIssues: Record<string, string> = {};
   const baselineIssues: Record<string, string> = {};
@@ -791,11 +826,14 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         const untracedTiming = isUntracedStressTiming(options, mode);
         const runName = runKey(arm);
         const selectedBuild = builds[control ? "base" : side]!;
-        if (!(await stressBuildMatches(selectedBuild)))
+        if (!(await stressBuildMatches(selectedBuild))) {
           throw new Error(`Gateway build is unverifiable or changed before ${runName}`);
+        }
         if (options.sreTargets && !options.smoke && untracedTiming) {
           const problem = sreProvenanceProblem(manifest, arm);
-          if (problem) throw new Error(`SRE provenance preflight: ${problem}`);
+          if (problem) {
+            throw new Error(`SRE provenance preflight: ${problem}`);
+          }
         }
         let baseline =
           baselineSource !== undefined && untracedTiming
@@ -927,8 +965,9 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
           path.join(options.output, `${runName}.log`),
           options.memoryLimitBytes ?? undefined,
         );
-        if (!(await stressBuildMatches(selectedBuild)))
+        if (!(await stressBuildMatches(selectedBuild))) {
           throw new Error(`Gateway build changed during ${runName}; evidence is not reusable`);
+        }
         if (
           manifest.harnessSourceTree !== null &&
           stressHarnessTree(root) !== manifest.harnessSourceTree

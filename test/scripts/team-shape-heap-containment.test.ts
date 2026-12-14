@@ -58,7 +58,9 @@ beforeEach(() => {
     { directory: root + "/user.slice", counters: {} },
     { directory: root, counters: {} },
   ]);
-  for (const key of Object.keys(files)) delete files[key];
+  for (const key of Object.keys(files)) {
+    delete files[key];
+  }
   Object.assign(files, {
     "/proc/self/cgroup": "0::" + group + "\n",
     [root + group + "/memory.max"]: "268435456",
@@ -67,7 +69,9 @@ beforeEach(() => {
   vi.mocked(freemem).mockReturnValue(2 ** 30);
   vi.mocked(statfsSync).mockReturnValue({ type: 0x63677270 } as StatsFs);
   vi.mocked(readFileSync).mockImplementation((file) => {
-    if (!(String(file) in files)) throw Object.assign(new Error("absent"), { code: "ENOENT" });
+    if (!(String(file) in files)) {
+      throw Object.assign(new Error("absent"), { code: "ENOENT" });
+    }
     return files[String(file)]!;
   });
   manager();
@@ -136,24 +140,32 @@ it
     "unverified hard limit",
     "non-kernel mount",
   ])("refuses %s before the preload can retain memory", (reason) => {
-  if (reason === "missing receipt") vi.stubEnv("OPENCLAW_MANAGED_MEMORY_SCOPE", "");
-  if (reason === "enclosing job receipt")
+  if (reason === "missing receipt") {
+    vi.stubEnv("OPENCLAW_MANAGED_MEMORY_SCOPE", "");
+  }
+  if (reason === "enclosing job receipt") {
     vi.stubEnv(
       "OPENCLAW_MANAGED_MEMORY_SCOPE",
       JSON.stringify({ unit, maxBytes: 268435456, launcherPid: process.ppid }),
     );
-  if (reason === "other measurement")
+  }
+  if (reason === "other measurement") {
     vi.stubEnv(
       "OPENCLAW_MANAGED_MEMORY_SCOPE",
       JSON.stringify({ unit, maxBytes: 268435456, measurementPid: process.pid }),
     );
-  if (reason === "wrong kernel scope") files["/proc/self/cgroup"] = "0::/shared\n";
-  if (reason === "hidden ancestor") files[root + "/cgroup.type"] = "domain";
+  }
+  if (reason === "wrong kernel scope") {
+    files["/proc/self/cgroup"] = "0::/shared\n";
+  }
+  if (reason === "hidden ancestor") {
+    files[root + "/cgroup.type"] = "domain";
+  }
   if (reason === "tight ancestor") {
     files[root + "/user.slice/memory.max"] = "536870912";
     files[root + "/user.slice/memory.current"] = "300000000";
   }
-  if (reason === "manager failed")
+  if (reason === "manager failed") {
     vi.mocked(spawnSync).mockReturnValue({
       pid: 1,
       output: [],
@@ -162,9 +174,12 @@ it
       status: 1,
       signal: null,
     });
-  if (reason === "unverified hard limit")
+  }
+  if (reason === "unverified hard limit") {
     vi.mocked(hasLinuxMemoryContainment).mockReturnValue(false);
-  if (reason === "non-kernel mount")
+  }
+  if (reason === "non-kernel mount") {
     vi.mocked(statfsSync).mockReturnValue({ type: 0xef53 } as StatsFs);
+  }
   expect(() => requireDedicatedHeapBoundary()).toThrow("containment not verified");
 });

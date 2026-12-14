@@ -18,13 +18,18 @@ async function loadAdmission() {
       "tryBeginGatewayRootWorkAdmission",
       "captureGatewayRootWorkReleaseObserver",
     ]) {
-      if (found[method] || !source.includes(`function ${method}(`)) continue;
+      if (found[method] || !source.includes(`function ${method}(`)) {
+        continue;
+      }
       const alias = new RegExp(`\\b${method} as ([\\w$]+)`).exec(source)?.[1];
       const exports = await import(pathToFileURL(path.join(dist, name)).href);
-      if (typeof exports[alias ?? method] === "function") found[method] = exports[alias ?? method];
+      if (typeof exports[alias ?? method] === "function") {
+        found[method] = exports[alias ?? method];
+      }
     }
-    if (found.tryBeginGatewayRootWorkAdmission && found.captureGatewayRootWorkReleaseObserver)
+    if (found.tryBeginGatewayRootWorkAdmission && found.captureGatewayRootWorkReleaseObserver) {
       return found;
+    }
   }
   throw new Error("Built root admission and release observer were not found");
 }
@@ -45,12 +50,16 @@ if (isMainThread) {
       const observation = { at: Date.now(), admitted: false, retiredAt: 0 };
       observations.push(observation);
       const lease = begin(ORIGIN);
-      if (lease?.ownsRoot !== true) return;
+      if (lease?.ownsRoot !== true) {
+        return;
+      }
       leases.push(lease);
       void lease
         .run(async () => {
           const observe = captureRelease();
-          if (!observe) return;
+          if (!observe) {
+            return;
+          }
           observe(() => {
             observation.retiredAt = Date.now();
           });

@@ -9,20 +9,23 @@ if (isMainThread) {
   requireDedicatedHeapBoundary();
   const before = getHeapStatistics();
   const goalBytes = Math.floor(before.heap_size_limit * 0.8);
-  if (goalBytes > before.heap_size_limit - YOUNG_RESERVE_BYTES)
+  if (goalBytes > before.heap_size_limit - YOUNG_RESERVE_BYTES) {
     throw new Error(
       "heap-limit needs a larger V8 heap to reach 80% while preserving the young-generation reserve",
     );
+  }
   const chunks = [];
-  while (getHeapStatistics().used_heap_size + CHUNK_ELEMENTS * 16 < goalBytes)
+  while (getHeapStatistics().used_heap_size + CHUNK_ELEMENTS * 16 < goalBytes) {
     chunks.push(Array(CHUNK_ELEMENTS).fill(0.5));
+  }
   globalThis[Symbol.for("openclaw.perf.sreHeapBallast")] = chunks;
   const after = getHeapStatistics();
   if (
     after.used_heap_size < goalBytes - 2 * 1024 ** 2 ||
     after.used_heap_size / after.heap_size_limit < 0.79
-  )
+  ) {
     throw new Error("heap-limit did not reach the requested pressure");
+  }
   const effect = {
     goalBytes,
     heapSizeLimitBytes: after.heap_size_limit,

@@ -8,7 +8,9 @@ import type { StressRun } from "./team-shape-stress-report.ts";
 
 export type SrePreload = { mode: "heap-limit" | "root-pileup" | "unverified"; sha256: string };
 export function resolveSrePreload(file: string | undefined): SrePreload | undefined {
-  if (!file) return undefined;
+  if (!file) {
+    return undefined;
+  }
   const actual = realpathSync(file);
   const mode =
     actual === fileURLToPath(new URL("./sre-heap-ballast-preload.mjs", import.meta.url))
@@ -31,11 +33,16 @@ export async function controlSrePreload(
       child.off("message", receive);
       child.off("exit", exited);
       child.off("error", finish);
-      if (error) reject(error);
-      else resolve();
+      if (error) {
+        reject(error);
+      } else {
+        resolve();
+      }
     };
     const receive = (value: unknown) => {
-      if (!isRecord(value) || value.channel !== "team-shape-sre-preload" || value.id !== id) return;
+      if (!isRecord(value) || value.channel !== "team-shape-sre-preload" || value.id !== id) {
+        return;
+      }
       finish(value.ok === true ? undefined : new Error("SRE preload control refused"));
     };
     const exited = () => finish(new Error("Gateway exited during SRE preload control"));
@@ -44,7 +51,9 @@ export async function controlSrePreload(
     child.once("exit", exited);
     child.once("error", finish);
     child.send({ channel: "team-shape-sre-preload", id, action, ...window }, (error) => {
-      if (error) finish(error);
+      if (error) {
+        finish(error);
+      }
     });
   });
 }
@@ -78,11 +87,15 @@ export function preloadEvidenceProblem(
   preload: SrePreload | undefined,
   certifyUnknown: boolean,
 ): string | undefined {
-  if (!preload) return undefined;
-  if (existsSync(path.join(run.resultDir, "sre-preload-control-error.json")))
+  if (!preload) {
+    return undefined;
+  }
+  if (existsSync(path.join(run.resultDir, "sre-preload-control-error.json"))) {
     return "preload stop was not acknowledged";
-  if (preload.mode === "unverified")
+  }
+  if (preload.mode === "unverified") {
     return certifyUnknown ? "custom preload effect not verified" : undefined;
+  }
   let evidence: unknown;
   try {
     evidence = JSON.parse(readFileSync(path.join(run.resultDir, "sre-preload.json"), "utf8"));
@@ -105,8 +118,9 @@ export function preloadEvidenceProblem(
     evidence.window.start !== window.start ||
     evidence.window.end !== window.end ||
     !isRecord(evidence.effect)
-  )
+  ) {
     return "preload evidence does not match the measured run";
+  }
   const effect = evidence.effect;
   if (preload.mode === "heap-limit") {
     const pressureAt = (sample: unknown, boundary: number) =>
@@ -131,8 +145,9 @@ export function preloadEvidenceProblem(
       effect.usedHeapAfterBytes > effect.heapSizeLimitBytes ||
       effect.usedHeapAfterBytes < effect.goalBytes - 2 * 1024 ** 2 ||
       effect.usedHeapAfterBytes / effect.heapSizeLimitBytes < 0.79
-    )
+    ) {
       return "heap preload did not reach the requested pressure";
+    }
   } else if (
     effect.everyMs !== 3000 ||
     effect.retired !== 0 ||
@@ -153,7 +168,8 @@ export function preloadEvidenceProblem(
     effect.last - effect.first < (effect.attempts - 1) * 2999 - 2 ||
     effect.last > window.end ||
     window.end - effect.last > 6000
-  )
+  ) {
     return "root preload did not record the requested admissions through cutoff";
+  }
   return undefined;
 }

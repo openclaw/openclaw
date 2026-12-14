@@ -5510,8 +5510,9 @@ async function connectClient(index: number) {
       const decoded = teamStressFanout
         ? teamStressFanout.observe(index, event.event, payload, { record: !outsideObservation })
         : rowEvents?.project(event);
-      if (decoded?.missingBaseline)
+      if (decoded?.missingBaseline) {
         subscriberFailure ??= new Error(`client ${index} lost its session row baseline`);
+      }
       const decodedPayload =
         decoded && isRecord(decoded.event.payload) ? decoded.event.payload : payload;
       if (outsideObservation) {
@@ -5726,7 +5727,9 @@ const sreOwner = new AbortController();
 let sreFaults: Awaited<ReturnType<typeof startSreFaultModes>> | undefined;
 let sreCutoffSaved: Promise<void> | undefined;
 function persistSreCutoff(end: number, complete: boolean) {
-  if (!sreFaults || sreCutoffSaved) return;
+  if (!sreFaults || sreCutoffSaved) {
+    return;
+  }
   const recorder = sreFaults;
   sreCutoffSaved = recorder.stop(end, { complete }).then(() => {
     writePrivateTextFileAtomicSync(
@@ -6944,7 +6947,9 @@ try {
       ? await readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
   const measurementStartedAt = Date.now();
-  if (builtinSrePreload) await controlSrePreload(gateway, "start", { start: measurementStartedAt });
+  if (builtinSrePreload) {
+    await controlSrePreload(gateway, "start", { start: measurementStartedAt });
+  }
   sreFaults?.beginMeasurementWindow(measurementStartedAt);
   const wholeSoakCpuBefore = soakScenario ? await readGatewayCpuUsage(gateway) : undefined;
   const measuredGateway = gateway;
@@ -8229,8 +8234,9 @@ try {
     : undefined;
   const pendingCron = stressCronJobId
     ? rpc(sender, "cron.update", { id: stressCronJobId, patch: { enabled: false } }).then((job) => {
-        if (!isRecord(job) || job.enabled !== false)
+        if (!isRecord(job) || job.enabled !== false) {
           throw new Error("stress cron did not acknowledge disabled scheduling at cutoff");
+        }
       })
     : undefined;
   const pendingAllocation = soakAllocationPath
@@ -8262,7 +8268,9 @@ try {
   const wholeWorkloadDiagnostics = await pendingDiagnostics;
   const wholeSoakResourcesAfter = await pendingResources;
   const preloadStopped = await pendingPreload;
-  if (!preloadStopped) console.warn("SRE preload stop was not acknowledged; comparison withheld");
+  if (!preloadStopped) {
+    console.warn("SRE preload stop was not acknowledged; comparison withheld");
+  }
   if (values["turn-start-phases"]) {
     const child = gateway;
     await new Promise<void>((resolve, reject) => {

@@ -437,6 +437,18 @@ its synthetic servers, Gateway and descendants, not just the V8 heap. An enclosi
 job’s scope identity is removed before each launch; only a fresh measurement
 scope can authorize the heap preload.
 
+Native integration proof keeps the normal hermetic test environment. On a
+disposable Linux runner, explicitly pass its user-manager endpoint to this fixture:
+
+```sh
+OPENCLAW_TEST_SYSTEMD_RUNTIME_DIR="$XDG_RUNTIME_DIR" node scripts/run-vitest.mjs \
+  test/scripts/managed-memory.integration.test.ts --maxWorkers=1
+```
+
+Only native fixture children and their scope checks use that endpoint; isolated
+test HOME and credential stripping remain unchanged. A missing backend skips the
+native cases, so required proof must separately verify that none were skipped.
+
 The existing managed launcher creates a fresh transient scope with `MemoryMax`,
 zero swap and group OOM termination. It verifies the kernel limit before starting
 the measurement and always joins the scope on exit or cancellation. Gateway IPC

@@ -99,7 +99,9 @@ it("allows a proven optional tool omission, but no loss for exact or full-body v
       optionalRosterClient: (i) => i === 2,
     });
     receipts.trackForeground(["parent"], false);
-    for (const index of clients) receipts.observe(index, event, payload);
+    for (const index of clients) {
+      receipts.observe(index, event, payload);
+    }
     receipts.assertComplete();
   }
   expect(() => check([0, 1])).not.toThrow();
@@ -186,8 +188,11 @@ it("allows omitted roster bodies but rejects malformed delivered error bodies", 
       },
     });
     receipts.observe(1, "session.message", { ...envelope, ...(body ? { message: body } : {}) });
-    if (body) expect(() => receipts.assertComplete()).toThrow("malformed");
-    else expect(() => receipts.assertComplete()).not.toThrow();
+    if (body) {
+      expect(() => receipts.assertComplete()).toThrow("malformed");
+    } else {
+      expect(() => receipts.assertComplete()).not.toThrow();
+    }
   }
 });
 
@@ -213,8 +218,11 @@ it.each([{ content: [] }, { content: "" }, { content: [{ type: "text", text: "" 
       receipts.trackForeground(["parent"], false);
       receipts.observe(0, "session.message", { ...envelope, message });
       receipts.observe(1, "session.message", { ...envelope, ...(delivered ? { message } : {}) });
-      if (delivered) expect(() => receipts.assertComplete()).not.toThrow();
-      else expect(() => receipts.assertComplete()).toThrow("bodyless");
+      if (delivered) {
+        expect(() => receipts.assertComplete()).not.toThrow();
+      } else {
+        expect(() => receipts.assertComplete()).toThrow("bodyless");
+      }
     }
   },
 );
@@ -238,7 +246,9 @@ it("checks empty projections and optional-only delivery without trusting client 
       requiresBody: (i) => required && i < 2,
     });
     receipts.trackForeground(["child"], false);
-    for (const [client, msg] of viewers) receipts.observe(client, "session.message", wire(msg));
+    for (const [client, msg] of viewers) {
+      receipts.observe(client, "session.message", wire(msg));
+    }
     receipts.assertComplete();
   };
   const nonempty = { ...real, content: [{ type: "text", text: "fixture" }] };
@@ -339,7 +349,7 @@ it("does not headline PASS for missing required measurements or malformed restar
   expect(unavailable.find((row) => row.id === "T3a")?.verdict).toBe("FAIL");
   expect(unavailable.find((row) => row.id === "T2a")?.verdict).toBe("FAIL");
   expect(unavailable.find((row) => row.id === "T3b")?.verdict).toBe("PASS");
-  const bad = { shutdownMs: 5, deadlineMs: NaN, deadlineReached: false, exitCode: 0 };
+  const bad = { shutdownMs: 5, deadlineMs: Number.NaN, deadlineReached: false, exitCode: 0 };
   expect(headline(judgeUsabilityTargets({ ...m, restarts: [bad] }, m))).toBe(
     "### fixture: NOT MEASURED",
   );
@@ -365,7 +375,9 @@ it("rejects a malformed health payload despite a successful transport envelope",
       close: () => {},
       waitOpen: async () => {},
       request: async (method) => {
-        if (method === "chat.abort") sampled.resolve();
+        if (method === "chat.abort") {
+          sampled.resolve();
+        }
         const payload =
           method === "connect"
             ? { auth: { scopes: ["operator.read", "operator.admin"] } }
@@ -514,9 +526,12 @@ it("retains more than 100,000 refusals without ending the requested replay", asy
         waitOpen: async () => {},
         close: () => {},
         request: async (method) => {
-          if (method === "connect")
+          if (method === "connect") {
             return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
-          if (++calls === 100_001) enough.resolve();
+          }
+          if (++calls === 100_001) {
+            enough.resolve();
+          }
           return {
             type: "res",
             id: "fixture",
@@ -563,13 +578,14 @@ it("invalidates an early-cancelled replay and disposes every owned client withou
         close,
         waitOpen: async () => {},
         request: async (method, params) => {
-          if (method === "connect")
+          if (method === "connect") {
             return {
               type: "res",
               id: "fixture",
               ok: true,
               payload: { auth: { scopes: (params as { scopes: string[] }).scopes } },
             };
+          }
           if (method === "workboard.boards.list") {
             refused.resolve();
             return {
@@ -600,7 +616,9 @@ it("invalidates an early-cancelled replay and disposes every owned client withou
   });
   recorder.beginMeasurementWindow(Date.now());
   await badStop.promise;
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
   await recorder.stop(Date.now() + 1000);
   await recorder.dispose();
   await recorder.dispose();

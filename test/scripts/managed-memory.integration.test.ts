@@ -7,7 +7,16 @@ import {
 } from "../../scripts/lib/managed-child-process.mts";
 import { hasSemanticTestBackend } from "./native-boundary-fixture.js";
 
-const available = process.platform === "linux" && hasSemanticTestBackend();
+const nativeEnv = {
+  ...process.env,
+  ...(process.env.OPENCLAW_TEST_SYSTEMD_RUNTIME_DIR
+    ? {
+        XDG_RUNTIME_DIR: process.env.OPENCLAW_TEST_SYSTEMD_RUNTIME_DIR,
+        DBUS_SESSION_BUS_ADDRESS: undefined,
+      }
+    : {}),
+};
+const available = process.platform === "linux" && hasSemanticTestBackend(nativeEnv);
 
 it.runIf(available).for([false, true])(
   "keeps measurement IPC inside the fresh scope and joins it (cancel: %s)",
@@ -42,6 +51,7 @@ it.runIf(available).for([false, true])(
     let unit = "";
     let output = "";
     const result = runManagedCommand({
+      env: nativeEnv,
       bin: process.execPath,
       args: ["--input-type=module", "-e", driver],
       memoryLimitBytes: 256 * 1024 ** 2,
@@ -54,15 +64,21 @@ it.runIf(available).for([false, true])(
       onReady(child) {
         child.stdout!.on("data", (chunk) => {
           output += String(chunk);
-          if (cancel && output.includes("ipc-contained")) abort.abort();
+          if (cancel && output.includes("ipc-contained")) {
+            abort.abort();
+          }
         });
       },
     });
-    if (cancel) await expect(result).rejects.toMatchObject({ code: "ABORT_ERR" });
-    else expect(await result).toBe(0);
+    if (cancel) {
+      await expect(result).rejects.toMatchObject({ code: "ABORT_ERR" });
+    } else {
+      expect(await result).toBe(0);
+    }
     expect(output).toContain("ipc-contained");
     const state = spawnSync("systemctl", ["--user", "show", "--property=LoadState", unit], {
       encoding: "utf8",
+      env: nativeEnv,
       timeout: 5_000,
     });
     expect(state.stdout).toContain("LoadState=not-found");
@@ -90,6 +106,7 @@ it.runIf(available)(
     let output = "";
     expect(
       await runManagedCommand({
+        env: nativeEnv,
         bin: process.execPath,
         args: ["--input-type=module", "-e", wrapper],
         memoryLimitBytes: 256 * 1024 ** 2,
@@ -115,6 +132,7 @@ it.runIf(available)(
     const allocate =
       "const a=globalThis.allocations=[];for(let i=0;i<16;i++)a.push(Buffer.alloc(8*1024**2,1));setInterval(()=>{},1000)";
     const code = await runManagedCommand({
+      env: nativeEnv,
       bin: process.execPath,
       args: [
         "-e",
@@ -139,6 +157,7 @@ it.runIf(available)(
     expect([signalExitCode("SIGKILL"), signalExitCode("SIGTERM")]).toContain(code);
     const state = spawnSync("systemctl", ["--user", "show", "--property=LoadState", memoryScope], {
       encoding: "utf8",
+      env: nativeEnv,
       timeout: 5_000,
     });
     expect(state.stdout).toContain("LoadState=not-found");
@@ -152,6 +171,7 @@ it.runIf(available).for([false, true])(
   async (shell, { signal }) => {
     let output = "";
     const code = await runManagedCommand({
+      env: nativeEnv,
       bin: shell ? "printf 'bounded\\n'; exit 7" : process.execPath,
       args: shell ? [] : ["-e", "process.stdin.pipe(process.stdout);process.exitCode=7;"],
       shell,
@@ -178,6 +198,7 @@ it.runIf(available).for(["SIGPIPE", "SIGUSR1"] as const)(
   async (signal, { signal: abortSignal }) => {
     let exitSignal: NodeJS.Signals | null | undefined;
     const code = await runManagedCommand({
+      env: nativeEnv,
       bin: "/bin/sh",
       args: ["-c", `kill -${signal.slice(3)} $$`],
       memoryLimitBytes: 256 * 1024 ** 2,
@@ -201,6 +222,7 @@ it.runIf(available)(
     const abort = new AbortController();
     let output = "";
     const result = runManagedCommand({
+      env: nativeEnv,
       bin: process.execPath,
       args: [
         "-e",
@@ -240,6 +262,7 @@ it.runIf(available)(
     let status: number | undefined;
     try {
       status = await runManagedCommand({
+        env: nativeEnv,
         bin: process.execPath,
         args: [
           "-e",
@@ -262,6 +285,7 @@ it.runIf(available)(
     expect(hasUnjoinedWork(failure)).toBe(false);
     const state = spawnSync("systemctl", ["--user", "show", "--property=LoadState", memoryScope], {
       encoding: "utf8",
+      env: nativeEnv,
       timeout: 5_000,
     });
     expect(state.stdout).toContain("LoadState=not-found");
@@ -277,6 +301,7 @@ it.runIf(available)(
     const leaf =
       "process.on('SIGTERM',()=>process.stdout.write('drained\\n',()=>process.exit(0)));setInterval(()=>{},1000);process.send('ready');process.disconnect()";
     const code = await runManagedCommand({
+      env: nativeEnv,
       bin: process.execPath,
       args: [
         "-e",

@@ -84,11 +84,12 @@ it("checks bodies delivered to optional-only viewers without requiring omitted b
       requiresBody: () => false,
     });
     receipts.trackForeground(["parent"], false);
-    for (const [client, message] of messages.entries())
+    for (const [client, message] of messages.entries()) {
       receipts.observe(client, "session.message", {
         ...envelope,
         ...(message === undefined ? {} : { message }),
       });
+    }
     receipts.assertComplete();
   };
   expect(() => check([undefined, undefined])).not.toThrow();
@@ -102,8 +103,9 @@ it("checks bodies delivered to optional-only viewers without requiring omitted b
     null,
     { ...body, content: [{ type: "text", text: "valid" }, null] },
     { ...body, content: [{ type: "text", text: "valid" }, { type: "text" }] },
-  ])
+  ]) {
     expect(() => check([body, malformed])).toThrow("malformed");
+  }
   const { isError: _isError, ...ordinarySuccess } = body;
   expect(() => check([ordinarySuccess])).not.toThrow();
 });
@@ -159,7 +161,9 @@ it("retains an invalid grant result when other clients in the setup batch are ca
       return {
         waitOpen: () => (first ? Promise.resolve() : pending.promise),
         close: () => {
-          if (!first) pending.reject(new Error("closed"));
+          if (!first) {
+            pending.reject(new Error("closed"));
+          }
         },
         request: async () => ({
           type: "res",
@@ -257,6 +261,7 @@ it("writes preload evidence only for acknowledged control boundaries", async ({ 
     let start=0,end=0;
     installPreloadEvidence("root-pileup",new URL(${JSON.stringify(moduleUrl)}),
       value=>{start=value},value=>{end=value},()=>({start,end}));
+    process.on("message",m=>{if(m.fixtureShutdown)process.disconnect()});
     process.send("ready");`;
   const abort = new AbortController();
   let failure: unknown;
@@ -273,8 +278,8 @@ it("writes preload evidence only for acknowledged control boundaries", async ({ 
         await once(child, "message");
         await controlSrePreload(child, "start", { start });
         await controlSrePreload(child, "stop", { start, end: start + 1000 });
-        child.disconnect();
-      })().catch((error) => {
+        child.send({ fixtureShutdown: true });
+      })().catch((error: unknown) => {
         failure = error;
         abort.abort();
       });
@@ -549,12 +554,13 @@ it("rejects empty tool bodies without identifying structure even when every view
   ]) {
     const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
     receipts.trackForeground(["parent"], false);
-    for (const client of [0, 1])
+    for (const client of [0, 1]) {
       receipts.observe(client, "session.message", {
         sessionKey: "parent",
         messageId: "one",
         message,
       });
+    }
     expect(() => receipts.assertComplete()).toThrow();
   }
 });
@@ -562,7 +568,7 @@ it("rejects empty tool bodies without identifying structure even when every view
 it("keeps a confirmed restart failure when another restart has incomplete evidence", () => {
   const rows = judgeUsabilityTargets({
     restarts: [
-      { shutdownMs: 1, deadlineMs: NaN, deadlineReached: false, exitCode: 0 },
+      { shutdownMs: 1, deadlineMs: Number.NaN, deadlineReached: false, exitCode: 0 },
       { shutdownMs: 10, deadlineMs: 100, deadlineReached: false, exitCode: 1 },
     ],
   });
@@ -670,14 +676,18 @@ it("validates structured tool-call blocks before certifying identical delivery",
   ]) {
     const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
     receipts.trackForeground(["parent"], false);
-    for (const client of [0, 1])
+    for (const client of [0, 1]) {
       receipts.observe(client, "session.message", {
         sessionKey: "parent",
         messageId: "one",
         message: { role: "assistant", content: [block] },
       });
-    if (block === call) expect(() => receipts.assertComplete()).not.toThrow();
-    else expect(() => receipts.assertComplete()).toThrow("malformed");
+    }
+    if (block === call) {
+      expect(() => receipts.assertComplete()).not.toThrow();
+    } else {
+      expect(() => receipts.assertComplete()).toThrow("malformed");
+    }
   }
 });
 
@@ -700,7 +710,7 @@ it("allows hidden tool invalidations only after verifying the committed receipt"
       optionalRosterClient: (i) => i === 2,
     });
     receipts.trackForeground(["parent"], false);
-    for (const client of [0, 1])
+    for (const client of [0, 1]) {
       receipts.observe(client, "sessions.changed", {
         sessionKey: "parent",
         sessionId: "fixture-session",
@@ -709,11 +719,15 @@ it("allows hidden tool invalidations only after verifying the committed receipt"
         ts: 1,
         session: { hasActiveRun: true },
       });
+    }
     const read = vi.fn(async () => message);
     await receipts.verifyHiddenReceipts(read);
     expect(read).toHaveBeenCalledExactlyOnceWith("parent", "fixture-session", "hidden");
-    if (message === success) expect(() => receipts.assertComplete()).not.toThrow();
-    else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+    if (message === success) {
+      expect(() => receipts.assertComplete()).not.toThrow();
+    } else {
+      expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+    }
   }
 });
 
@@ -727,8 +741,9 @@ it("still requires every terminal and ordinary change frame", async () => {
       optionalRosterClient: (i) => i === 2,
     });
     receipts.trackForeground(["parent"], false);
-    for (const client of [0, 1])
+    for (const client of [0, 1]) {
       receipts.observe(client, "sessions.changed", { sessionKey: "parent", ...frame });
+    }
     const read = vi.fn(async () => undefined);
     await receipts.verifyHiddenReceipts(read);
     expect(read).not.toHaveBeenCalled();
@@ -813,14 +828,17 @@ it.each([false, true])(
         close,
         request: async (method) => {
           methods.push(method);
-          if (method === "health")
+          if (method === "health") {
             return {
               type: "res",
               id: "fixture",
               ok: false,
               error: { code: "ERROR", message: "synthetic outage" },
             };
-          if (method === "chat.abort") observed.resolve();
+          }
+          if (method === "chat.abort") {
+            observed.resolve();
+          }
           return {
             type: "res",
             id: "fixture",
@@ -841,8 +859,9 @@ it.each([false, true])(
       await recorder.stop(Date.now(), { complete: !interrupted });
       const calls = methods.length;
       const snapshot = recorder.snapshot();
-      if (interrupted)
+      if (interrupted) {
         expect(snapshot.probes?.failure).toBe("workload interrupted before completion");
+      }
       expect(snapshot.probes?.byMethod.health?.codes).toEqual({ RPC_ERROR: 1 });
       expect(snapshot.probes?.rootRequests.quiesce).toBeNull();
       expect(methods).toHaveLength(calls);
@@ -863,7 +882,7 @@ it.each(["refuse", "timeout"])(
     let failure: unknown;
     let acknowledged: boolean | undefined;
     const start = Date.now();
-    const script = `process.on("message", m => { if (${JSON.stringify(mode)} === "refuse") process.send({channel:m.channel,id:m.id,ok:false}); }); process.send("ready");`;
+    const script = `process.on("message", m => { if (m.fixtureShutdown) { process.disconnect(); return; } if (${JSON.stringify(mode)} === "refuse") process.send({channel:m.channel,id:m.id,ok:false}); }); process.send("ready");`;
     const status = await runManagedCommand({
       bin: resolveTestNodeExecPath(),
       args: ["--input-type=module", "-e", script],
@@ -874,8 +893,8 @@ it.each(["refuse", "timeout"])(
         void (async () => {
           await once(child, "message");
           acknowledged = await stopSrePreload(child, { start, end: start + 1000 }, root);
-          child.disconnect();
-        })().catch((error) => {
+          child.send({ fixtureShutdown: true });
+        })().catch((error: unknown) => {
           failure = error;
           abort.abort();
         });
@@ -919,9 +938,11 @@ it("requires nested-tool errors and coordination receipts despite successful dis
         content: [block],
       },
     });
-    if (Object.keys(extra).length)
+    if (Object.keys(extra).length) {
       expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
-    else expect(() => receipts.assertComplete()).not.toThrow();
+    } else {
+      expect(() => receipts.assertComplete()).not.toThrow();
+    }
   }
 });
 
@@ -941,8 +962,11 @@ it.each([
     ...(envelope === undefined ? {} : { hasActiveRun: envelope }),
     message: { role: "toolResult", toolName: "read", toolCallId: "call", content: [] },
   });
-  if (allowed) expect(() => receipts.assertComplete()).not.toThrow();
-  else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+  if (allowed) {
+    expect(() => receipts.assertComplete()).not.toThrow();
+  } else {
+    expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+  }
 });
 
 it.each([false, true])(
@@ -977,6 +1001,7 @@ it.each([false, true])(
       `import {reset} from "./work-admission.mjs";
     globalThis.fixtureCaptureInterval = true;
     process.on("message", async m => {
+      if (m.fixtureShutdown) { process.disconnect(); return; }
       if (!m.fixture) return;
       globalThis.fixtureNow = m.at;
       if (m.fixture === "tick") await globalThis.fixtureTick();
@@ -1015,14 +1040,18 @@ it.each([false, true])(
             const done = once(child, "message");
             child.send({ fixture, at });
             const [reply] = await done;
-            if (reply?.fixtureDone !== true) throw new Error("fixture action was not acknowledged");
+            if (reply?.fixtureDone !== true) {
+              throw new Error("fixture action was not acknowledged");
+            }
           };
           await send("tick", 4000);
-          if (reset) await send("reset", 5000);
+          if (reset) {
+            await send("reset", 5000);
+          }
           await send("tick", 7000);
           await controlSrePreload(child, "stop", { start: 1000, end: 8000 });
-          child.disconnect();
-        })().catch((error) => {
+          child.send({ fixtureShutdown: true });
+        })().catch((error: unknown) => {
           failure = error;
           abort.abort();
         });
@@ -1042,8 +1071,11 @@ it.each([false, true])(
       { mode: "root-pileup", sha256: evidence.sourceSha256 },
       true,
     );
-    if (reset) expect(result).toBeTruthy();
-    else expect(result).toBeUndefined();
+    if (reset) {
+      expect(result).toBeTruthy();
+    } else {
+      expect(result).toBeUndefined();
+    }
   },
   25_000,
 );
@@ -1069,7 +1101,9 @@ it("joins every cutoff writer before propagating failures", async () => {
       finished = true;
     },
   );
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
   expect(finished).toBe(false);
   late.reject(second);
   await expect(joined).rejects.toMatchObject({ errors: [first, second] });
@@ -1086,7 +1120,7 @@ it.each(["session.message", "sessions.changed"])(
       content: [],
       display: false,
     };
-    for (const reversed of [false, true])
+    for (const reversed of [false, true]) {
       for (const allDelivered of [false, true]) {
         const receipts = createTeamStressFanoutReceipts(3, [], {
           optionalRosterClient: (i) => i === 2,
@@ -1108,9 +1142,13 @@ it.each(["session.message", "sessions.changed"])(
         const read = vi.fn(async () => body);
         await receipts.verifyHiddenReceipts(read);
         expect(read).not.toHaveBeenCalled();
-        if (allDelivered) expect(() => receipts.assertComplete()).not.toThrow();
-        else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+        if (allDelivered) {
+          expect(() => receipts.assertComplete()).not.toThrow();
+        } else {
+          expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+        }
       }
+    }
   },
 );
 
@@ -1200,8 +1238,11 @@ it.each(["session.message", "sessions.changed"])(
         ...(event === "session.message" ? { message } : {}),
       });
       await receipts.verifyHiddenReceipts(async () => message);
-      if (rowId === "session-a") expect(() => receipts.assertComplete()).not.toThrow();
-      else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+      if (rowId === "session-a") {
+        expect(() => receipts.assertComplete()).not.toThrow();
+      } else {
+        expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+      }
     }
   },
 );
@@ -1224,15 +1265,19 @@ it("uses nested display fallback only when the result is absent", () => {
         ...(result === undefined ? {} : { result }),
       },
     };
-    for (const client of [0, 1])
+    for (const client of [0, 1]) {
       receipts.observe(client, "session.message", {
         sessionKey: "parent",
         messageId: "one",
         session: { hasActiveRun: true },
         message,
       });
-    if (result === undefined) expect(() => receipts.assertComplete()).not.toThrow();
-    else expect(() => receipts.assertComplete()).toThrow("malformed");
+    }
+    if (result === undefined) {
+      expect(() => receipts.assertComplete()).not.toThrow();
+    } else {
+      expect(() => receipts.assertComplete()).toThrow("malformed");
+    }
   }
 });
 
@@ -1371,8 +1416,11 @@ it("requires a valid durable nested result before excusing hidden delivery", asy
       display: false,
       ...(malformed ? { details: { ...activity.details, result: null } } : {}),
     }));
-    if (malformed) expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
-    else expect(() => receipts.assertComplete()).not.toThrow();
+    if (malformed) {
+      expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+    } else {
+      expect(() => receipts.assertComplete()).not.toThrow();
+    }
   }
 });
 
@@ -1406,7 +1454,7 @@ it("rejects contradictory incarnations with only optional viewers", () => {
   for (const [client, sessionId] of [
     [0, "session-a"],
     [1, "session-b"],
-  ] as const)
+  ] as const) {
     receipts.observe(client, "session.message", {
       sessionKey: "parent",
       sessionId,
@@ -1415,6 +1463,7 @@ it("rejects contradictory incarnations with only optional viewers", () => {
       session: { sessionId, hasActiveRun: true },
       message: { role: "toolResult", toolName: "read", toolCallId: "call", content: [] },
     });
+  }
   expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
 });
 
@@ -1462,7 +1511,7 @@ it("groups legacy, full-row and delta-row events after the shared decoder", () =
 it("rejects envelope/row identity conflicts even with complete delivery", () => {
   const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
   receipts.trackForeground(["parent"], false);
-  for (const client of [0, 1])
+  for (const client of [0, 1]) {
     receipts.observe(client, "session.message", {
       sessionKey: "parent",
       sessionId: "a",
@@ -1470,17 +1519,19 @@ it("rejects envelope/row identity conflicts even with complete delivery", () => 
       session: { sessionId: client === 0 ? "a" : "b" },
       message: { role: "assistant", content: "same" },
     });
+  }
   expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
 });
 
 it("rejects conflicting incarnations for injection deliveries outside the foreground", () => {
   const receipts = createTeamStressFanoutReceipts(2, ["churn"]);
-  for (const client of [0, 1])
+  for (const client of [0, 1]) {
     receipts.observe(client, "session.message", {
       sessionKey: "churn",
       sessionId: client === 0 ? "a" : "b",
       messageId: "injected",
     });
+  }
   receipts.expectInjection("churn", "injected");
   expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
 });
@@ -1517,7 +1568,7 @@ it.each(["", 0, null])("rejects malformed supplied injection session ID %j", (se
 it("rejects contradictory IDs on ID-less invalidations with complete delivery", () => {
   const receipts = createTeamStressFanoutReceipts(2, []);
   receipts.trackForeground(["parent"], false);
-  for (const client of [0, 1])
+  for (const client of [0, 1]) {
     receipts.observe(client, "sessions.changed", {
       sessionKey: "parent",
       sessionId: "a",
@@ -1525,6 +1576,7 @@ it("rejects contradictory IDs on ID-less invalidations with complete delivery", 
       phase: "message",
       ts: 1,
     });
+  }
   expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
 });
 
@@ -1532,8 +1584,8 @@ it("keeps separate ID-less incarnations without merging their deliveries", () =>
   for (const complete of [false, true]) {
     const receipts = createTeamStressFanoutReceipts(2, []);
     receipts.trackForeground(["parent"], false);
-    for (const sessionId of ["a", "b"])
-      for (const client of complete ? [0, 1] : [sessionId === "a" ? 0 : 1])
+    for (const sessionId of ["a", "b"]) {
+      for (const client of complete ? [0, 1] : [sessionId === "a" ? 0 : 1]) {
         receipts.observe(client, "sessions.changed", {
           sessionKey: "parent",
           sessionId,
@@ -1541,8 +1593,13 @@ it("keeps separate ID-less incarnations without merging their deliveries", () =>
           phase: "message",
           ts: 1,
         });
-    if (complete) expect(() => receipts.assertComplete()).not.toThrow();
-    else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+      }
+    }
+    if (complete) {
+      expect(() => receipts.assertComplete()).not.toThrow();
+    } else {
+      expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+    }
   }
 });
 
@@ -1623,7 +1680,7 @@ it("joins cron and profile shutdown at cutoff even if another control rejects", 
     cron: cron.promise,
     allocation: allocation.promise,
     retained: retained.promise,
-  }).catch((error) => {
+  }).catch((error: unknown) => {
     settled.push("cutoff");
     return error;
   });

@@ -7,15 +7,18 @@ export function installPreloadEvidence(mode, source, start, stop, snapshot) {
   let window;
   let ended = false;
   process.on("message", (message) => {
-    if (message?.channel !== "team-shape-sre-preload") return;
+    if (message?.channel !== "team-shape-sre-preload") {
+      return;
+    }
     try {
       if (
         !Number.isSafeInteger(message.start) ||
         message.start <= 0 ||
         typeof message.id !== "string" ||
         !process.env.OPENCLAW_SRE_EVIDENCE_PATH
-      )
+      ) {
         throw new Error("invalid preload control");
+      }
       if (message.action === "start" && !window) {
         window = { start: message.start, end: null };
         start(message.start);
@@ -29,7 +32,9 @@ export function installPreloadEvidence(mode, source, start, stop, snapshot) {
         stop(message.end);
         ended = true;
         window.end = message.end;
-      } else throw new Error("unexpected preload control");
+      } else {
+        throw new Error("unexpected preload control");
+      }
       writeFileSync(
         process.env.OPENCLAW_SRE_EVIDENCE_PATH,
         JSON.stringify({

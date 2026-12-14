@@ -32,10 +32,16 @@ const nonempty = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0;
 
 function hasBodyContent(value: unknown, nestedDisplay = false): boolean {
-  if (typeof value === "string") return true;
-  if (!Array.isArray(value)) return false;
+  if (typeof value === "string") {
+    return true;
+  }
+  if (!Array.isArray(value)) {
+    return false;
+  }
   return value.every((block: unknown) => {
-    if (!isRecord(block)) return false;
+    if (!isRecord(block)) {
+      return false;
+    }
     switch (block.type) {
       case "text":
         return typeof block.text === "string";
@@ -111,8 +117,9 @@ function classifyMessageReceipt(
     return Object.hasOwn(payload, "message") ? "malformed" : "body-omitted";
   }
   const nested = message.role === "custom" && message.customType === "openclaw.nested-tool.v1";
-  if (Object.hasOwn(message, "content") && !hasBodyContent(message.content, nested))
+  if (Object.hasOwn(message, "content") && !hasBodyContent(message.content, nested)) {
     return "malformed";
+  }
   if (message.role !== "toolResult" && !nested) {
     return (message.role === "assistant" ||
       message.role === "user" ||
@@ -128,7 +135,9 @@ function classifyMessageReceipt(
       ? readOwnNestedToolActivity(message)?.details
       : nestedToolBody(message)
     : hasBodyContent(message.content) && message;
-  if (!receipt) return "malformed";
+  if (!receipt) {
+    return "malformed";
+  }
   if (
     typeof receipt.toolName !== "string" ||
     !receipt.toolName.trim() ||
@@ -139,8 +148,9 @@ function classifyMessageReceipt(
     return "malformed";
   }
   const eligibility = nested ? (isRecord(message.details) ? message.details : undefined) : receipt;
-  if (eligibility?.isError !== undefined && typeof eligibility.isError !== "boolean")
+  if (eligibility?.isError !== undefined && typeof eligibility.isError !== "boolean") {
     return "malformed";
+  }
   return eligibility !== undefined &&
     eligibility.toolName === receipt.toolName &&
     eligibility.toolCallId === receipt.toolCallId &&
@@ -205,8 +215,9 @@ export function createTeamStressFanoutReceipts(
     });
   }
   function assertRoundEvents() {
-    if (rowBaselineFailed)
+    if (rowBaselineFailed) {
       throw new Error("incomplete foreground fanout: missing session row baseline");
+    }
     for (const key of requiredEventKeys) {
       for (const event of ["session.message", "sessions.changed"]) {
         if (!foregroundEvents.has(JSON.stringify([key, event]))) {
@@ -240,7 +251,7 @@ export function createTeamStressFanoutReceipts(
     observe(
       client: number,
       event: string,
-      payload: Record<string, unknown> | undefined,
+      wirePayload: Record<string, unknown> | undefined,
       observation: { record?: boolean } = {},
     ) {
       let decoder = rowDecoders.get(client);
@@ -248,13 +259,15 @@ export function createTeamStressFanoutReceipts(
         decoder = new GatewaySessionRowEvents();
         rowDecoders.set(client, decoder);
       }
-      const projected = decoder.project({ event, payload });
-      if (sealed || observation.record === false) return projected;
+      const projected = decoder.project({ event, payload: wirePayload });
+      if (sealed || observation.record === false) {
+        return projected;
+      }
       if (projected.missingBaseline) {
         rowBaselineFailed = true;
         return projected;
       }
-      payload = isRecord(projected.event.payload) ? projected.event.payload : undefined;
+      const payload = isRecord(projected.event.payload) ? projected.event.payload : undefined;
       if (
         (event !== "session.message" && event !== "sessions.changed") ||
         typeof payload?.sessionKey !== "string"
@@ -276,10 +289,15 @@ export function createTeamStressFanoutReceipts(
           (payload.sessionId !== undefined && rowId !== undefined && payload.sessionId !== rowId) ||
           (nonempty(incarnation) && prior !== undefined && prior !== incarnation)
         ) {
-          if (identity !== undefined) identityFailures.add(identity);
-          if (observingSessions) bodyFailures.set(sessionKey, "conflicting session incarnations");
-        } else if (identity !== undefined && nonempty(incarnation))
+          if (identity !== undefined) {
+            identityFailures.add(identity);
+          }
+          if (observingSessions) {
+            bodyFailures.set(sessionKey, "conflicting session incarnations");
+          }
+        } else if (identity !== undefined && nonempty(incarnation)) {
           publicationSessions.set(identity, incarnation);
+        }
       }
       if (foregroundKeys.has(sessionKey)) {
         lastWorkloadEventAt = performance.now();
@@ -290,8 +308,9 @@ export function createTeamStressFanoutReceipts(
           receipts = new Map();
           sessionReceipts.set(sessionKey, receipts);
         }
-        if (requiredEventKeys.has(sessionKey))
+        if (requiredEventKeys.has(sessionKey)) {
           foregroundEvents.add(JSON.stringify([sessionKey, event]));
+        }
         const identity = JSON.stringify([
           sessionKey,
           typeof payload.messageId === "string" ? undefined : incarnation,
@@ -331,18 +350,21 @@ export function createTeamStressFanoutReceipts(
         }
         if (event === "session.message" && (options.requiresBody || options.optionalRosterClient)) {
           const kind = classifyMessageReceipt(payload);
-          if (kind === "required-frame" || !optionalFrameEnvelope(payload))
+          if (kind === "required-frame" || !optionalFrameEnvelope(payload)) {
             requiredFrameWitnesses.add(identity);
-          if (kind === "malformed")
+          }
+          if (kind === "malformed") {
             bodyFailures.set(sessionKey, "malformed delivered message body");
+          }
           if (
             (options.requiresBody
               ? options.requiresBody(client, sessionKey)
               : !options.optionalRosterClient?.(client, sessionKey)) &&
             kind === "body-omitted" &&
             !bodyFailures.has(sessionKey)
-          )
+          ) {
             bodyFailures.set(sessionKey, "required viewer received a bodyless message");
+          }
           const projection =
             (kind === "required-frame" || kind === "optional-frame") && isRecord(payload.message)
               ? bodyProjectionHash(payload.message)
@@ -390,14 +412,17 @@ export function createTeamStressFanoutReceipts(
       for (const [identity, payload] of hiddenFrameCandidates) {
         const key = payload.sessionKey as string;
         const counts = sessionReceipts.get(key)?.get(identity);
-        if (!foregroundKeys.has(key) || !counts || requiredFrameWitnesses.has(identity)) continue;
+        if (!foregroundKeys.has(key) || !counts || requiredFrameWitnesses.has(identity)) {
+          continue;
+        }
         const max = Math.max(...counts);
         if (
           !counts.some(
             (count, client) => count < max && options.optionalRosterClient?.(client, key),
           )
-        )
+        ) {
           continue;
+        }
         const message = await readMessage(
           key,
           payload.sessionId as string,
@@ -417,16 +442,19 @@ export function createTeamStressFanoutReceipts(
       assertRoundEvents();
       for (const key of foregroundKeys) {
         const bodyFailure = bodyFailures.get(key);
-        if (bodyFailure) throw new Error(`incomplete foreground fanout: ${bodyFailure}`);
+        if (bodyFailure) {
+          throw new Error(`incomplete foreground fanout: ${bodyFailure}`);
+        }
         for (const [identity, counts] of sessionReceipts.get(key) ?? []) {
           const required = counts.findIndex(
             (_, client) => !options.optionalRosterClient?.(client, key),
           );
           const projections = bodyProjections.get(identity);
-          if ((projections?.size ?? 0) > 1)
+          if ((projections?.size ?? 0) > 1) {
             throw new Error(
               "incomplete foreground fanout: required message body lost or delivered bodies disagree",
             );
+          }
           for (const bodyCounts of projections?.values() ?? []) {
             const requiredCounts = bodyCounts.filter((_, i) =>
               options.requiresBody
@@ -443,7 +471,12 @@ export function createTeamStressFanoutReceipts(
             : optionalFrameWitnesses.get(identity);
           if (required < 0 && optional && optional.every((count) => count <= 1)) {
             const strict = counts[0]! - optional[0]!;
-            if (counts.every((count, client) => count - optional[client]! === strict)) {
+            if (
+              counts.every((count, client) => {
+                const optionalCount = optional[client]!;
+                return count - optionalCount === strict;
+              })
+            ) {
               continue;
             }
           }
@@ -464,8 +497,9 @@ export function createTeamStressFanoutReceipts(
         }
       }
       for (const identity of expectedInjections) {
-        if (identityFailures.has(identity))
+        if (identityFailures.has(identity)) {
           throw new Error("incomplete chat.inject fanout: conflicting session incarnations");
+        }
         const counts = injected.get(identity);
         if (!counts || counts.some((count) => count !== 1)) {
           throw new Error(`incomplete chat.inject fanout ${identity}: ${JSON.stringify(counts)}`);
