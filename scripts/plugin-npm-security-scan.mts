@@ -87,6 +87,8 @@ const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, readonly string
     [
       "73d435cea904b94edeb728818251ed063c462b34fc4c2489c5fc2d0731d8702c",
       "821333918406aeeb08e0668c11c58b641b32470efe722031db3bea103e3311cc",
+      // 2026.12.11 carries #219065 (creation-source mkdir) ahead of main; spawn path unchanged.
+      "29c9b8d2f815484d2c9f76c3d83c9e8141cbf36c159c11162797f78d1185166b",
     ],
   ],
 ]);
