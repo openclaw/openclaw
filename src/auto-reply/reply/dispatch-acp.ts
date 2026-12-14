@@ -8,6 +8,11 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import {
+  prepareAcpTurnPromptContext,
+  readAcpPromptBootstrapFingerprint,
+  recordAcpPromptBootstrapFingerprint,
+} from "../../acp/control-plane/acp-prompt-bootstrap.js";
 import { resolveAcpAgentPolicyError, resolveAcpDispatchPolicyError } from "../../acp/policy.js";
 import {
   AcpRuntimeError,
@@ -592,6 +597,41 @@ export async function tryDispatchAcpReplyCore(
       return { queuedFinal: false, counts };
     }
 
+    const preparedWorkspaceDir =
+      (acpResolution.kind === "ready" ? acpResolution.meta.cwd : undefined) ??
+      resolveAgentWorkspaceDir(params.cfg, acpAgentId);
+    const replyChannelId =
+      normalizeOptionalLowercaseString(
+        (params.shouldRouteToOriginating ? params.originatingChannel : undefined) ??
+          normalizedDispatchChannel,
+      ) ?? undefined;
+    const bootstrapIdentity = {
+      agentId: acpAgentId,
+      sessionKey: canonicalSessionKey,
+      sessionId: transcriptSessionId,
+      lifecycleRevision:
+        acpResolution.kind === "ready" ? acpResolution.entry?.lifecycleRevision : undefined,
+      runtimeSessionName:
+        acpResolution.kind === "ready" ? acpResolution.meta.runtimeSessionName : undefined,
+      agentSessionId:
+        acpResolution.kind === "ready" ? acpResolution.meta.identity?.agentSessionId : undefined,
+    };
+    const previousBootstrapFingerprint = readAcpPromptBootstrapFingerprint(bootstrapIdentity);
+    const preparedPrompt = await prepareAcpTurnPromptContext({
+      cfg: params.cfg,
+      agentId: acpAgentId,
+      sessionKey: canonicalSessionKey,
+      sessionId: transcriptSessionId,
+      promptText: turnPromptText,
+      meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,
+      workspaceDir: preparedWorkspaceDir,
+      channelId: replyChannelId,
+      previousBootstrapFingerprint,
+    });
+    if (transcript === undefined) {
+      transcriptPromptText = preparedPrompt.transcriptPromptText;
+    }
+
     admittedRunContext = await prepareChannelRunAdmission({
       cfg: params.cfg,
       runId: requestId,
@@ -689,7 +729,7 @@ export async function tryDispatchAcpReplyCore(
         sessionEffects: params.ctx.InboundEventKind === "room_event" ? "internal" : "visible",
       }).actorType,
       text: resolveAcpTurnText({
-        promptText: turnPromptText,
+        promptText: preparedPrompt.promptText,
         sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
       }),
       attachments: attachments.length > 0 ? attachments : undefined,
@@ -756,6 +796,13 @@ export async function tryDispatchAcpReplyCore(
     }
 
     await persistTranscript(delivery.getAccumulatedTranscriptText());
+
+    if (preparedPrompt.injectedBootstrap) {
+      recordAcpPromptBootstrapFingerprint(
+        bootstrapIdentity,
+        preparedPrompt.bootstrapFingerprint,
+      );
+    }
 
     const result = finishAttempt(queuedFinal);
     emitAuditTerminal();
