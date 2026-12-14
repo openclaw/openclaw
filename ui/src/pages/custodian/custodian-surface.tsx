@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, Errored, For, latest, Loading, onSettled, Show } from "solid-js";
-import { escapeMarkdownText } from "../../../../src/shared/text/escape-markdown.ts";
 import { SYSTEM_AGENT_ID } from "../../../../src/system-agent/agent-id.js";
 import { MarkdownBlocks } from "../../components/markdown-blocks-owner.ts";
 import { handleMarkdownCodeBlockClick } from "../../components/markdown-code-blocks.ts";
@@ -62,13 +61,7 @@ registerPluginManagementEnglish();
 
 function toCustodianMessageGroup(message: CustodianMessage): MessageGroupData {
   const key = `msg-${message.id}`;
-  const rawMessage = {
-    role: message.role,
-    content:
-      message.question?.id === "operation-approval"
-        ? escapeMarkdownText(message.text)
-        : message.text,
-  };
+  const rawMessage = { role: message.role, content: message.text };
   const normalized = normalizeMessage(rawMessage);
   const visibleContent = resolveMessageVisibleContent(rawMessage, normalized);
   return {

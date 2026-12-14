@@ -71,8 +71,7 @@ it("renders complete operation questions outside message Markdown and sends ordi
   const card = surface.querySelector(".custodian__option-card");
   expect(card?.closest("details")).toBeNull();
   expect(card?.querySelector("details")).toBeNull();
-  expect(surface.querySelector("details")).toBeNull();
-  expect(surface.textContent).toContain("<details><summary>Model explanation</summary>");
+  expect(surface.querySelector("details summary")?.textContent).toContain("Model explanation");
   expect(surface.textContent).toContain(text);
   expect(surface.textContent).not.toContain("messages\\.responsePrefix");
   surface.querySelector<HTMLButtonElement>('[data-option-value="No"]')?.click();
