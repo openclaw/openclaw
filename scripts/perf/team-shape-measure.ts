@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { loadavg } from "node:os";
@@ -18,9 +18,14 @@ import {
   readGatewayCpuUsage,
   readGatewayHeapProfile,
 } from "../lib/gateway-bench-profile.ts";
-import { buildGatewayBenchChildArgs, createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import {
+  buildGatewayBenchChildArgs,
+  createGatewayBenchEnv,
+  gatewayBenchCpuProfileArgs,
+} from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { stressAnswerMessages } from "./team-shape-restart-report.ts";
 
 const { values } = parseArgs({
   options: {
@@ -29,6 +34,8 @@ const { values } = parseArgs({
     limit: { type: "string", default: "100" },
     clients: { type: "string" },
     "cold-burst": { type: "boolean", default: false },
+    "first-chat": { type: "boolean", default: false },
+    "cpu-prof": { type: "boolean", default: false },
     "search-allocation": { type: "boolean", default: false },
     "poll-ms": { type: "string", default: "5000" },
     "state-dir": { type: "string" },
@@ -46,7 +53,8 @@ if (port > 65535) {
 }
 const samples = integer(values.samples, "--samples");
 const limit = integer(values.limit, "--limit");
-const coldBurst = values["cold-burst"];
+const firstChat = values["first-chat"];
+const coldBurst = values["cold-burst"] || firstChat;
 const searchAllocation = values["search-allocation"];
 const clientCount = integer(values.clients ?? (coldBurst ? "65" : "35"), "--clients");
 const pollMs = integer(values["poll-ms"], "--poll-ms", 0);
@@ -69,6 +77,7 @@ const output = path.join(root, `list-measure-${Date.now()}`);
 const clients: ReturnType<typeof createGatewayWsClient>[] = [];
 const parentKey = "agent:main:dashboard:team-shape-list-parent";
 let gateway: ChildProcess | undefined;
+let closeProvider: (() => Promise<void>) | undefined;
 let closing = false;
 let clientFailure: Error | undefined;
 const summarize = (numbers: number[]) => {
@@ -113,7 +122,7 @@ async function connect() {
       mode: "backend",
     },
     role: "operator",
-    scopes: ["operator.read", "operator.admin"],
+    scopes: ["operator.read", "operator.admin", ...(firstChat ? ["operator.write"] : [])],
     caps: [],
   });
   return client;
@@ -143,12 +152,16 @@ async function closeClients() {
 let cleanupPromise: Promise<void> | undefined;
 function cleanup() {
   return (cleanupPromise ??= (async () => {
-    await closeClients();
-    if (gateway) {
-      const result = await stopChild(gateway, { teardownGraceMs: 10_000 });
-      if (result.exitCode === null && result.signal === null) {
-        throw new Error("Gateway cleanup failed");
+    try {
+      await closeClients();
+      if (gateway) {
+        const result = await stopChild(gateway, { teardownGraceMs: 10_000 });
+        if (result.exitCode === null && result.signal === null) {
+          throw new Error("Gateway cleanup failed");
+        }
       }
+    } finally {
+      await closeProvider?.();
     }
   })());
 }
@@ -156,6 +169,73 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     void cleanup().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
   });
+}
+async function measureFirstChat(keys: string[], started: number) {
+  const sessionKey = keys.find((key) => key.startsWith("agent:main:dashboard:"));
+  if (!sessionKey) {
+    throw new Error("First chat requires a visible dashboard session in the team-stress fixture");
+  }
+  const client = clients[0]!;
+  const elapsed = () => performance.now() - started;
+  const openingMs = elapsed();
+  const opened = await rpc(client, "chat.history", { sessionKey, limit: 20 });
+  if (
+    !isRecord(opened) ||
+    !Array.isArray(opened.messages) ||
+    !isRecord(opened.sessionInfo) ||
+    opened.sessionInfo.key !== sessionKey ||
+    !opened.sessionId
+  ) {
+    throw new Error("Could not open the selected session");
+  }
+  const openedMs = elapsed();
+  const id = randomUUID();
+  const ack = await rpc(client, "chat.send", {
+    sessionKey,
+    message: `INPUT_${id}`,
+    idempotencyKey: id,
+  });
+  const acknowledgedMs = elapsed();
+  if (!isRecord(ack) || typeof ack.runId !== "string") {
+    throw new Error("Expected a chat.send run ID");
+  }
+  let durableMs: number | undefined;
+  while (elapsed() - acknowledgedMs < 60_000) {
+    const page = await rpc(client, "chat.history", {
+      sessionKey,
+      limit: 20,
+      inputRunIds: [ack.runId],
+    });
+    if (
+      !isRecord(page) ||
+      page.sessionId !== opened.sessionId ||
+      !Array.isArray(page.inputReceipts)
+    ) {
+      throw new Error("Session changed or input receipts missing during first chat");
+    }
+    const receipt: unknown = page.inputReceipts.find(
+      (item: unknown) => isRecord(item) && item.runId === ack.runId,
+    );
+    if (
+      isRecord(receipt) &&
+      !receipt.cancelled &&
+      (receipt.state === "pending" || receipt.state === "consumed")
+    ) {
+      durableMs ??= elapsed();
+      if (
+        receipt.state === "consumed" &&
+        isRecord(page.pendingInputs) &&
+        page.pendingInputs.total === 0 &&
+        isRecord(page.sessionInfo) &&
+        page.sessionInfo.hasActiveRun === false &&
+        stressAnswerMessages(page, id).length === 1
+      ) {
+        return { openingMs, openedMs, acknowledgedMs, durableMs, settledMs: elapsed() };
+      }
+    }
+    await delay(25);
+  }
+  throw new Error("First chat did not settle with a consumed input and one persisted reply");
 }
 async function measure() {
   let fixture: unknown;
@@ -182,6 +262,53 @@ async function measure() {
     const log = createWriteStream(path.join(output, "gateway.log"));
     const config = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
     config.diagnostics = { ...config.diagnostics, enabled: true };
+    if (firstChat) {
+      const { startRestartStressProvider } = await import("./team-shape-restart-provider.ts");
+      const model = "stress-mock";
+      const provider = await startRestartStressProvider({
+        dry: true,
+        model,
+        onActivity() {},
+        onSustainedRateLimit() {},
+      });
+      closeProvider = () => provider.close();
+      const ref = "openai/" + model;
+      const agentRuntime = { id: "openclaw" };
+      config.plugins = { enabled: true, allow: ["openai"] };
+      config.models = {
+        mode: "replace",
+        catalogRefresh: { enabled: false },
+        providers: {
+          openai: {
+            api: "openai-responses",
+            baseUrl: provider.baseUrl,
+            agentRuntime,
+            apiKey: "synthetic-first-chat",
+            request: { allowPrivateNetwork: true },
+            models: [
+              {
+                id: model,
+                name: "Synthetic first chat",
+                agentRuntime,
+                input: ["text"],
+                reasoning: false,
+                contextWindow: 128_000,
+                maxTokens: 4096,
+              },
+            ],
+          },
+        },
+      };
+      Object.assign(config.agents.defaults, {
+        model: { primary: ref },
+        utilityModel: ref,
+        modelPolicy: { allow: [ref] },
+        models: { [ref]: { agentRuntime, params: { transport: "sse", openaiWsWarmup: false } } },
+        skipBootstrap: true,
+        skills: [],
+        thinkingDefault: "off",
+      });
+    }
     if (searchAllocation) {
       config.models = { ...config.models, catalogRefresh: { enabled: false } };
     }
@@ -195,6 +322,21 @@ async function measure() {
 import { channel } from 'node:diagnostics_channel';
 if (isMainThread) {
   let rows = [];
+  const seen = new Set();
+  const work = { reads: 0, repeatedReads: 0, ownershipReads: 0 };
+  channel('openclaw.session.projection').subscribe(event => {
+    if (event.reads) {
+      for (const generation of event.reads) {
+        work.reads++;
+        if (seen.has(generation)) work.repeatedReads++;
+        seen.add(generation);
+      }
+    } else if (event.ownershipReads !== undefined) {
+      work.ownershipReads += event.ownershipReads;
+    } else {
+      Object.assign(work, event);
+    }
+  });
   channel('openclaw.session.list').subscribe(event => {
     if (event.operation !== 'sessions.list' || rows.length >= ${clientCount * 2}) return;
     const row = { phaseDurationsMs: event.phaseDurationsMs };
@@ -208,7 +350,7 @@ if (isMainThread) {
   process.on('message', message => {
     if (message?.channel !== 'cold-list-capture') return;
     process.channel?.ref();
-    process.send({ channel: 'cold-list-capture', rows }, () => process.channel?.unref());
+    process.send({ channel: 'cold-list-capture', rows, work, cpu: process.cpuUsage(), rss: process.memoryUsage.rss() }, () => process.channel?.unref());
     rows = [];
   });
   process.channel?.unref();
@@ -256,7 +398,11 @@ if (isMainThread) {
         values.entry,
         port,
         coldBurst
-          ? ["--import", preload]
+          ? [
+              ...gatewayBenchCpuProfileArgs(values["cpu-prof"] ? output : undefined),
+              "--import",
+              preload,
+            ]
           : [
               "--import",
               "./scripts/tsx.mjs",
@@ -405,10 +551,37 @@ if (isMainThread) {
     await connectCohort();
     const connectedMs = performance.now() - processStarted;
     const child = gateway;
+    const capture = (expected: number) =>
+      new Promise<{ handlers: unknown[]; work: Record<string, unknown> }>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          child.off("message", listener);
+          reject(new Error("Cold burst handler capture timed out"));
+        }, 30_000);
+        const listener = (message: unknown) => {
+          if (!isRecord(message) || message.channel !== "cold-list-capture") {
+            return;
+          }
+          clearTimeout(timer);
+          child.off("message", listener);
+          if (
+            !Array.isArray(message.rows) ||
+            message.rows.length !== expected ||
+            !isRecord(message.work)
+          ) {
+            reject(new Error("Incomplete cold burst handler capture"));
+            return;
+          }
+          resolve({
+            handlers: message.rows,
+            work: { ...message.work, cpu: message.cpu, rss: message.rss },
+          });
+        };
+        child.on("message", listener);
+        child.send({ channel: "cold-list-capture" });
+      });
     const results = [];
-    let selection: { keys: string[]; totalCount: number } | undefined;
-    let equalSelection = true;
-    for (const phase of ["cold", "warm"] as const) {
+    const selections: Array<{ keys: string[]; totalCount: number }> = [];
+    for (const phase of firstChat ? ["cold"] : ["cold", "warm"]) {
       const cohort = await Promise.all(
         clients.map(async (client) => {
           const at = performance.now();
@@ -436,45 +609,52 @@ if (isMainThread) {
             }
             return row.key;
           });
-          const selected = { keys, totalCount: result.totalCount };
-          selection ??= selected;
-          equalSelection &&= JSON.stringify(selected) === JSON.stringify(selection);
+          selections.push({ keys, totalCount: result.totalCount });
           return { latencyMs, finishedMs, count: keys.length, totalCount: result.totalCount };
         }),
       );
       if (clientFailure) {
         throw clientFailure;
       }
-      const handlers = await new Promise<unknown[]>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          child.off("message", listener);
-          reject(new Error("Cold burst handler capture timed out"));
-        }, 30_000);
-        const listener = (message: unknown) => {
-          if (!isRecord(message) || message.channel !== "cold-list-capture") {
-            return;
-          }
-          clearTimeout(timer);
-          child.off("message", listener);
-          if (!Array.isArray(message.rows) || message.rows.length !== clientCount) {
-            reject(new Error("Incomplete cold burst handler capture"));
-            return;
-          }
-          resolve(message.rows);
-        };
-        child.on("message", listener);
-        child.send({ channel: "cold-list-capture" });
-      });
+      const { handlers, work } = await capture(clientCount);
       results.push({
         phase,
         latencyMs: summarize(cohort.map((sample) => sample.latencyMs)),
         firstResultFromStartMs: Math.min(...cohort.map((sample) => sample.finishedMs)),
         samples: cohort,
         handlers,
+        work,
       });
     }
+    const selection = selections[0];
+    const expectedSelection = JSON.stringify(selection);
+    const equalSelection = selections.every((item) => JSON.stringify(item) === expectedSelection);
+    if (!equalSelection || !selection) {
+      throw new Error("Cold burst returned inconsistent session selections");
+    }
+    const chat = firstChat ? await measureFirstChat(selection.keys, processStarted) : undefined;
+    if (clientFailure) {
+      throw clientFailure;
+    }
+    let settlement;
+    if (chat) {
+      const deadline = performance.now() + 30_000;
+      for (;;) {
+        const { work } = await capture(0);
+        if (work.pending === false && work.dirty === 0) {
+          settlement = { work, fromStartMs: performance.now() - processStarted };
+          break;
+        }
+        if (performance.now() >= deadline || typeof work.pending !== "boolean") {
+          throw new Error("Missing or unsettled session projection");
+        }
+        await delay(25);
+      }
+    }
     const report = {
-      mode: "cold-burst",
+      settlement,
+      mode: firstChat ? "first-chat" : "cold-burst",
+      chat,
       revision: values.revision,
       entry: path.resolve(values.entry),
       fixture,
@@ -492,13 +672,12 @@ if (isMainThread) {
       results,
     };
     writeFileSync(path.join(output, "result.json"), JSON.stringify(report, null, 2));
-    if (!equalSelection) {
-      throw new Error(`Cold/warm session selections differ: ${output}`);
-    }
     console.log(
       JSON.stringify({
         output,
         completed: true,
+        chat,
+        settlement,
         readyMs,
         connectedMs,
         equalSelection,
