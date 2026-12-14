@@ -311,7 +311,8 @@ function Ensure-Pnpm {
     param([string]$RepoDir, [string]$InstallDirectory)
     if ($script:PublicationFails -and -not (Test-NpmOpenClawCmdShim -Path $npmShim -ExpectedLauncher $npmEntry)) { throw 'Build preparation hid the previous npm command' }
     $command = Join-Path $InstallDirectory 'pnpm.ps1'
-    Set-Content -LiteralPath $command -Value '$global:LASTEXITCODE = 0'
+    $exitCode = if ($script:BuildFails) { 1 } else { 0 }
+    Set-Content -LiteralPath $command -Value ('$global:LASTEXITCODE = ' + $exitCode)
     return $command
 }
 function Test-ShouldPreferOfflinePnpmInstall { return $false }
@@ -322,10 +323,10 @@ function Get-Command {
     $nativePath = $env:PATH
     try {
         if ($env:OS -ne 'Windows_NT') {
-            if ($Name -eq 'openclaw') { $Name = 'openclaw.cmd' }
+            if ($Name -eq 'openclaw') { $Name = if ($script:OnlyPowerShell) { 'openclaw.ps1' } else { 'openclaw.cmd' } }
             $env:PATH = $env:Path.Replace(';', ':')
             foreach ($bin in ($env:Path -split ';')) {
-                $candidate = Join-Path $bin 'openclaw.cmd'
+                $candidate = Join-Path $bin $Name
                 if (Test-Path -LiteralPath $candidate -PathType Leaf) { [IO.File]::SetUnixFileMode($candidate, [IO.UnixFileMode]493) }
             }
         }
@@ -514,7 +515,24 @@ try {
             $script:InstallExitCode = 0
             continue
         }
-        if ($layout -eq 'separate') { $script:SavedPath = "$gitBin;$script:NpmPrefix;$root" }
+        if ($layout -eq 'shared-alias') {
+            $script:BuildFails = $true
+            $output = Main 6>&1 | Out-String
+            if ($script:InstallExitCode -ne 1 -or $output -notmatch 'pnpm install failed' -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes -or (Get-ChildItem -LiteralPath $gitBin -Force -Filter '.openclaw-shim-backup-*')) { throw 'Build failure did not restore the aliased npm command' }
+            $script:BuildFails = $false
+            $script:InstallExitCode = 0
+        }
+        if ($layout -eq 'separate') {
+            $script:SavedPath = "$gitBin;$script:NpmPrefix;$root"
+            $script:OnlyPowerShell = $true
+            Move-Item -LiteralPath $npmShim -Destination "$npmShim.saved"
+            $hash = (Get-FileHash -LiteralPath $npmPowerShellShim).Hash
+            $output = Main 6>&1 | Out-String -Width 4096
+            if ($script:InstallExitCode -ne 1 -or $script:DoctorRan -or (Test-Path $gitWrapper) -or !$output.Contains($npmPowerShellShim) -or (Get-FileHash -LiteralPath $npmPowerShellShim).Hash -ne $hash) { throw 'First switch missed the partial npm prefix' }
+            Move-Item -LiteralPath "$npmShim.saved" -Destination $npmShim
+            $script:OnlyPowerShell = $false
+            $script:InstallExitCode = 0
+        }
         if ($layout -eq 'coexisting') {
             [IO.File]::WriteAllText($gitWrapper, (Format-OpenClawGitWrapper -EntryPath $script:GitEntry))
             $script:SavedPath = $env:Path = "$gitBin;$env:Path"

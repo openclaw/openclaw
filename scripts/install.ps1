@@ -2653,7 +2653,14 @@ function Switch-OpenClawToGit {
             try {
                 $packageRoot = Resolve-PhysicalDirectoryPath -Path $packageRoot
                 Assert-GitCheckoutOutsideNpm -PackageRoot $packageRoot -Checkout $CheckoutAncestor
-                if ($switchingFromNpm) { $previousNpmRoot = $packageRoot }
+                if ($previousCommand -notlike "*.cmd") {
+                    $null = Test-IncompleteNpmPrefix -Prefix $bin
+                    if ($script:InstallExitCode -ne 0) { return }
+                }
+                if ($switchingFromNpm) {
+                    $previousNpmRoot = $packageRoot
+                    $expectedLauncher = Join-Path $bin "node_modules/openclaw/openclaw.mjs"
+                }
             } catch {
                 Write-Host "[!] $($_.Exception.Message) Keeping the previous npm install." -ForegroundColor Red
                 Fail-Install
@@ -2661,7 +2668,7 @@ function Switch-OpenClawToGit {
             }
         }
         if ($previousNpmRoot -and $shared -and $npmSelected) {
-            $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher (Join-Path $previousNpmRoot "openclaw.mjs") -KeepOriginal
+            $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher $expectedLauncher -KeepOriginal
         } elseif (-not $newWrapper -and -not (Test-PreviousGitWrapper)) {
             Write-Host "[!] Move the unrecognized command file $gitWrapper aside before retrying." -ForegroundColor Yellow
             Fail-Install
@@ -2718,7 +2725,6 @@ function Switch-OpenClawToGit {
 
         if ($mayRetireNpm) {
             $backups = [System.Collections.Generic.List[object]]::new()
-            $expectedLauncher = Join-Path (Split-Path -Parent $previousCommand) "node_modules/openclaw/openclaw.mjs"
             try {
                 if (-not $shared -and $npmSelected) {
                     $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher $expectedLauncher
