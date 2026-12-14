@@ -28,6 +28,7 @@ import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "./bot.cleanup.test-support.js";
 import type { ClawdbotConfig, PluginRuntime } from "../runtime-api.js";
+import { registerFeishuIngressTests } from "./bot.ingress.test-support.js";
 import type { FeishuMessageEvent } from "./bot.js";
 import { handleFeishuMessage, parseFeishuMessageEvent } from "./bot.js";
 import {
@@ -557,44 +558,13 @@ describe("handleFeishuMessage command authorization", () => {
     setFeishuRuntime(botRuntime);
   });
 
-  it("retains host admission for a DM with distinct sender and chat IDs", async () => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const cfg = createFeishuTestConfig(
-        { dmPolicy: "allowlist", allowFrom: ["ou_sender"] },
-        { session: { dmScope: "per-channel-peer" } },
-      );
-      await withRegisteredChannelIngress(
-        { plugin: feishuPlugin, config: cfg, setRuntime: setFeishuRuntime },
-        async (runtime) => {
-          botRuntime.channel.inbound.ingress = runtime.channel.inbound.ingress;
-          botRuntime.channel.inbound.buildContext = runtime.channel.inbound.buildContext;
-          botRuntime.channel.routing.resolveAgentRoute = runtime.channel.routing.resolveAgentRoute;
-          setFeishuRuntime(botRuntime);
-          await receiveConfigured(
-            { messageId: "msg-dm-admission", senderOpenId: "ou_sender", chatId: "oc_chat" },
-            cfg,
-          );
-          const context = dispatchReply.mock.calls[0]?.[0].ctx;
-          expect(context).toMatchObject({
-            SessionKey: "agent:main:feishu:direct:ou_sender",
-            SenderId: "ou_sender",
-            MessageSid: "msg-dm-admission",
-            NativeChannelId: "oc_chat",
-          });
-          expect(
-            consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(context)),
-          ).toMatchObject({
-            ingressState: "present",
-            invoker: {
-              state: "present",
-              kind: "person",
-              rawPrincipalRef: JSON.stringify(["feishu", "default", "ou_sender"]),
-            },
-            decisionCoverage: "enforced",
-          });
-        },
-      );
-    });
+  registerFeishuIngressTests({
+    getRuntime: () => botRuntime,
+    setConfig: (cfg) => {
+      currentRuntimeConfig = cfg;
+    },
+    dispatchReply,
+    receiveConfigured,
   });
 
   it.each([

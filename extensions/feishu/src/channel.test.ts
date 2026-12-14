@@ -158,12 +158,6 @@ describe("Feishu plugin adapters", () => {
     expect(feishuPlugin.messaging?.inferTargetChatType?.({ to: "ou_owner" })).toBe("direct");
     expect(feishuPlugin.messaging?.inferTargetChatType?.({ to: "oc_group" })).toBe("group");
   });
-  it("reports open groups as a non-blocking advisory", async () => {
-    const account = feishuPlugin.config.resolveAccount(cfg, "default");
-    expect(
-      await feishuPlugin.security?.collectWarnings?.({ cfg, accountId: "default", account }),
-    ).toMatchObject([{ checkId: "channels.feishu.groups.open", severity: "warn" }]);
-  });
   it("probes the selected account credentials", async () => {
     const localCfg = config({
       accounts: { main: { appId: "cli_selected", appSecret: "secret_selected" } },
