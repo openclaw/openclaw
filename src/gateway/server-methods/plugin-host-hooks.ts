@@ -17,7 +17,10 @@ import { isPluginJsonValue } from "../../plugins/host-hooks.js";
 import { isPluginReloadingError } from "../../plugins/plugin-replacement-retry.js";
 import { getPluginRegistryVersion } from "../../plugins/runtime-state.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
-import { withSessionActionModelScope } from "../../plugins/runtime/session-action-model-scope.js";
+import {
+  withSessionActionModelScope,
+  type SessionActionModelScope,
+} from "../../plugins/runtime/session-action-model-scope.js";
 import { validateJsonSchemaValue, type JsonSchemaValue } from "../../plugins/schema-validator.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import {
@@ -205,10 +208,36 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
               ? { agentId, sessionKey }
               : undefined;
+          let modelTarget: SessionActionModelScope["target"] = target;
+          if (target) {
+            const sharing = options.sessionMutationAuthorization?.readTargetSharing?.(target);
+            const read = sharing
+              ? undefined
+              : await (
+                  await import("../session-sharing-preparation.js")
+                ).prepareSessionMutationFacts({
+                  ...target,
+                  cfg: context.getRuntimeConfig(),
+                  allowMissing: true,
+                });
+            try {
+              const physical = sharing?.storageTarget ?? read?.storageTarget;
+              const entry =
+                sharing?.target?.entry ??
+                read?.readCurrent(context.getRuntimeConfig()).target?.entry;
+              modelTarget = {
+                ...target,
+                storePath: physical?.storePath,
+                sessionId: entry?.sessionId,
+              };
+            } finally {
+              read?.release();
+            }
+          }
           const result = await withSessionActionModelScope(
             {
               pluginId,
-              target,
+              target: modelTarget,
               captureOperator: async () => {
                 action.client.assertCurrent();
                 return captureAmbientGatewayOperatorAuthority({

@@ -7,6 +7,12 @@ import {
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { admitOperatorAgent } from "../../gateway/operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
+import {
+  captureExecRequestOwners,
+  execRequestAbortSignal,
+  retainExecRequestProcess,
+  withExecRequestTurn,
+} from "../../infra/exec-request-context.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
@@ -119,24 +125,38 @@ export function bindLlmOperatorAuthority(
         });
       };
       assertCurrent();
-      return await complete(params, {
-        agentBinding,
-        operatorAuthority,
-        signal,
-        assertCurrent,
-        assertModelAllowed: (model) =>
-          withOperatorAuthorization(() => assertOperatorModelAllowed(operatorAuthority, model)),
-        bindModelExecution: (model) => {
-          const execution = bindOperatorModelExecution(
-            operatorAuthority,
-            model,
-            createLlmOperatorAuthorizationError,
-          );
-          if (execution) {
-            resources.defer(execution.release);
-          }
-          return execution;
-        },
+      const run = (signal: AbortSignal | undefined) =>
+        complete(params, {
+          agentBinding,
+          operatorAuthority,
+          signal,
+          assertCurrent,
+          assertModelAllowed: (model) =>
+            withOperatorAuthorization(() => assertOperatorModelAllowed(operatorAuthority, model)),
+          bindModelExecution: (model) => {
+            const execution = bindOperatorModelExecution(
+              operatorAuthority,
+              model,
+              createLlmOperatorAuthorizationError,
+            );
+            if (execution) {
+              resources.defer(execution.release);
+            }
+            return execution;
+          },
+        });
+      if (!selected?.storePath) {
+        return await run(signal);
+      }
+      const identity = { ...selected, initiatingPersonalOperator: operatorAuthority };
+      return await withExecRequestTurn({ identity }, async () => {
+        const owners = captureExecRequestOwners(identity);
+        const running = run(execRequestAbortSignal(owners, signal));
+        retainExecRequestProcess(
+          owners,
+          running.then(() => undefined),
+        );
+        return await running;
       });
     });
   };

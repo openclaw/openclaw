@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import type * as CompletionRuntime from "../../agents/simple-completion-runtime.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
@@ -841,6 +842,46 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   stopped.abort(new Error("Stopped model work"));
   await expect(stopping).rejects.toThrow("Stopped model work");
   expect(mocks.complete).toHaveBeenCalledTimes(5);
+});
+
+it("stops selected-session model work by its admitted requester and physical session", async () => {
+  const target = {
+    agentId: "work",
+    sessionKey: "agent:work:main",
+    storePath: "selected-model-work/sessions.json",
+    sessionId: "selected-incarnation",
+  };
+  const authority = operator();
+  const entered = Promise.withResolvers<AbortSignal>();
+  mocks.acquire.mockImplementation(async ({ signal }) => {
+    if (!signal) {
+      throw new Error("selected-session Stop signal missing");
+    }
+    entered.resolve(signal);
+    await new Promise<void>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    return preparedModel();
+  });
+  const pending = withPluginRuntimeGatewayRequestScope({ pluginId: "knowledge" }, () =>
+    withSessionActionModelScope(
+      { pluginId: "knowledge", target, captureOperator: async () => ({ authority }) },
+      () => createRuntimeLlmFacade(() => cfg).complete({ agentId: "work", messages: [] }),
+    ),
+  );
+  const rejected = expect(pending).rejects.toThrow();
+  const signal = await entered.promise;
+  const requester = (identity: { initiatingPersonalOperator?: AdmittedRunOperatorAuthority }) =>
+    identity.initiatingPersonalOperator?.profileId === authority.profileId;
+  captureExecRequestCancellation({ ...target, sessionId: "other-incarnation" }, requester).cancel();
+  captureExecRequestCancellation(target, () => false).cancel();
+  expect(signal.aborted).toBe(false);
+  const stop = captureExecRequestCancellation(target, requester);
+  stop.cancel();
+  await stop.settle();
+  await rejected;
+  expect(signal.aborted).toBe(true);
+  expect(mocks.complete).not.toHaveBeenCalled();
 });
 
 it.each(["tool", "recovery"] as const)(
