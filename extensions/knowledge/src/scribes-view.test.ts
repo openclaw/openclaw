@@ -2,6 +2,7 @@
 
 import { afterEach, expect, it, vi } from "vitest";
 import { defaultOptions, runPrompt, scribeSetup, setupPrompt } from "./scribes-catalog.js";
+import { countScribesOn } from "./scribes-view.js";
 import {
   buttonNamed,
   fixture,
@@ -12,17 +13,29 @@ import {
 
 afterEach(() => document.body.replaceChildren());
 
-it("separates what a finished scribe said from writes confirmed in that turn", async () => {
+it.each(["same", "paged", "tagged"])("verifies saves for %s history", async (page) => {
   const name = "Scribe · Learn from Memory";
-  const { render, invoke, ui } = fixture({
+  const prompt = { role: "user", timestamp: 2000, content: "Import from Memory" };
+  const report = {
+    role: "assistant",
+    timestamp: 4000,
+    content: "Scribe status: done — 1 claim written.",
+  };
+  const tagged = page === "tagged";
+  const runId = "knowledge:scribe:memory:s-mem:first";
+  if (tagged) {
+    Object.assign(prompt, { idempotencyKey: `${runId}:user` });
+    Object.assign(report, { __openclaw: { runId } });
+  }
+  const { render, invoke, ui, calls } = fixture({
     sessions: { [name]: { key: "s-mem", sessionId: "memory-1", displayName: name } },
-    history: {
-      "s-mem": [
-        { role: "user", timestamp: 2000, content: "Import from Memory" },
-        { role: "assistant", timestamp: 4000, content: "Scribe status: done — 1 claim written." },
-      ],
-    },
+    history: { "s-mem": page === "same" ? [prompt, report] : [report] },
+    olderHistory: page === "same" ? undefined : { messages: [prompt] },
   });
+  if (tagged) {
+    await countScribesOn(ui.s.context.host, "main");
+    expect(calls.some(([, params]) => params?.cursor)).toBe(false);
+  }
   const write = (ms: number, id: string, kind = "claim") => ({
     at: new Date(ms).toISOString(),
     id,
@@ -51,6 +64,12 @@ it("separates what a finished scribe said from writes confirmed in that turn", a
   expect((await render()).textContent).toContain("At least 2 records saved");
   invoke.mockRejectedValue(new Error("offline"));
   expect((await render()).textContent).toContain("Couldn’t check what was saved");
+  if (tagged) {
+    Object.assign(prompt, { idempotencyKey: `${runId}-other:user` });
+    invoke.mockClear();
+    expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+    expect(invoke).not.toHaveBeenCalled();
+  }
 });
 
 it("asks for the Granola plugin before the Granola scribe can start", async () => {
@@ -512,18 +531,20 @@ it("never updates an automation changed to another payload kind", async () => {
   ).toBe(false);
 });
 
-function earlierAutomation() {
-  const earlier = {
+function earlierAutomationJob() {
+  return {
     ...reviewJob,
     sessionKey: "s-review",
     sessionTarget: "session:s-review",
     payload: { kind: "agentTurn", message: earlierReview() },
   };
-  return fixture({ sessions: reviewSession, jobs: [earlier] });
 }
 
 it("tries a failed update once per automation revision", async () => {
-  const { render, calls, request, ui } = earlierAutomation();
+  const { render, calls, request, ui } = fixture({
+    sessions: reviewSession,
+    jobs: [earlierAutomationJob()],
+  });
   const answer = request.getMockImplementation()!;
   request.mockImplementation(async (method, params) => {
     if (method === "cron.update") {
@@ -541,8 +562,15 @@ it("tries a failed update once per automation revision", async () => {
 });
 
 it("updates an administrator's earlier automation in place", async () => {
-  const { render, calls } = earlierAutomation();
+  const label = "Scribe · Learn from Memory";
+  const { render, calls } = fixture({
+    sessions: { ...reviewSession, [label]: { key: "memory", displayName: label } },
+    jobs: [earlierAutomationJob()],
+    history: { memory: [statusLine("done", "Checked.")] },
+    olderHistory: { messages: [userText("Import")] },
+  });
   await render();
+  expect(calls.filter(([, params]) => params?.cursor === "older")).toHaveLength(1);
   expect(calls.filter(([method]) => method === "cron.update")).toEqual([
     [
       "cron.update",
@@ -838,6 +866,517 @@ it("requires a new choice when only the editable memory prompt survived", async 
   expect(submit.disabled).toBe(true);
   dialog.querySelector<HTMLInputElement>("#scribe-memory-daily")!.click();
   expect(submit.disabled).toBe(false);
+});
+
+it.each([
+  { history: "empty", messages: [] },
+  {
+    history: "an old result",
+    messages: [{ ...statusLine("done", "One file read."), timestamp: 1000 }],
+  },
+])("keeps Memory import controls when history shows $history", async ({ messages }) => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:attempt";
+  const session = { key: "memory", displayName: label, status: "running", activeRunIds: [runId] };
+  const { render, ui } = fixture({ sessions: { [label]: session }, history: { memory: messages } });
+  ui.s.scribe = "memory";
+  const active = await render();
+  expect(active.querySelector(".scribe-status")?.textContent).toBe("Importing");
+  expect(buttonNamed(active, "Stop").disabled).toBe(false);
+  expect(buttonNamed(active, "Import…")).toBeUndefined();
+  Object.assign(session, { status: "killed", activeRunIds: [], lastRunId: runId, startedAt: 2000 });
+  expect(buttonNamed(await render(), "Start again…").disabled).toBe(false);
+});
+
+it("stops only the waiting Memory import from its notice", async () => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:attempt";
+  const session = {
+    key: "memory",
+    sessionId: "memory-1",
+    displayName: label,
+    status: "running",
+    activeRunIds: ["followup", runId],
+  };
+  const inFlightRun = { runId, startedAt: 1000 };
+  const timeout = {
+    role: "assistant",
+    timestamp: 2000,
+    stopReason: "aborted",
+    errorMessage: "No response (first-event timeout).",
+  };
+  const start = userText("Import from Memory");
+  const messages = [start, statusLine("done", "One file read."), start, timeout];
+  const { render, ui, calls, load, request, invoke } = fixture({
+    canAdmin: false,
+    inFlightRun,
+    sessions: { [label]: session },
+    history: { memory: messages },
+  });
+  ui.s.scribe = "memory";
+  const view = await render();
+  expect(view.textContent).toContain("The assistant didn’t reply in time.");
+  expect(view.textContent).toContain("Scribe reported: One file read.");
+  expect(buttonNamed(view, "Start again…")).toBeUndefined();
+  expect(buttonNamed(view, "Import…")).toBeUndefined();
+  const stop = buttonNamed(view, "Stop");
+  expect(stop).toBeDefined();
+  stop.click();
+  expect(calls.at(-1)).toEqual([
+    "chat.abort",
+    { agentId: "main", sessionKey: session.key, runId, userInitiated: true },
+  ]);
+  await vi.waitFor(() => expect(load).toHaveBeenCalled());
+  Object.assign(session, { status: "killed", activeRunIds: [], lastRunId: runId });
+  const stopped = await render();
+  expect(stopped.querySelector(".scribe-status")?.textContent).toBe("Stopped");
+  expect(buttonNamed(stopped, "Start again…").disabled).toBe(false);
+  messages.push(statusLine("done", "One file read."));
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  messages.push(statusLine("failed", "Store was not writable."));
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Failing");
+  messages.splice(-2);
+  Object.assign(inFlightRun, { runId: `${runId}-retry`, startedAt: 3000 });
+  Object.assign(session, { status: "running", activeRunIds: [inFlightRun.runId] });
+  const retry = await render();
+  expect(retry.querySelector(".scribe-status")?.textContent).toBe("Importing");
+  request.mockResolvedValueOnce({ ok: true, aborted: false, runIds: [] });
+  buttonNamed(retry, "Stop").click();
+  await flush();
+  expect(ui.s.context.host.ui.showToast).toHaveBeenLastCalledWith({
+    message: "Nothing was stopped. Open the session to see what happened.",
+    severity: "info",
+    placement: "action",
+  });
+  const failed = "Couldn’t stop the import. Try again or open the session.";
+  const uncertain = "Couldn’t confirm whether the import stopped. Check the session.";
+  for (const [error, message] of [
+    [{ gatewayCode: "INVALID_REQUEST" }, failed],
+    [{ requestSent: false }, failed],
+    [{ gatewayCode: "UNAVAILABLE", details: { errorKind: "state_contention" } }, uncertain],
+    [new Error("Disconnected"), uncertain],
+  ] as const) {
+    const pending = Promise.withResolvers<never>();
+    const current = await render();
+    request.mockClear().mockReturnValueOnce(pending.promise);
+    load.mockClear();
+    buttonNamed(current, "Stop").click();
+    await render();
+    pending.reject(error);
+    await flush();
+    expect(ui.s.context.host.ui.showToast).toHaveBeenLastCalledWith({
+      message,
+      severity: "error",
+      placement: "action",
+    });
+    expect(request.mock.calls.filter(([method]) => method === "chat.abort")).toHaveLength(1);
+    expect(load).toHaveBeenCalledTimes(1);
+  }
+  Object.assign(session, { status: "running", activeRunIds: ["question"], lastRunId: undefined });
+  const question = { ...userText("What did you find?"), timestamp: 2000 };
+  messages.push(statusLine("done", "One file read."), question, timeout);
+  expect((await render()).textContent).not.toContain("Waiting for a reply");
+  Object.assign(session, { status: "done", activeRunIds: [], lastRunId: "question" });
+  const importTurn = { __openclaw: { runId: inFlightRun.runId }, timestamp: 4000 };
+  messages.push({ ...statusLine("failed", "Store was not writable."), ...importTurn });
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Failing");
+  invoke.mockResolvedValue({
+    items: [{ id: "question", kind: "claim", at: new Date(3000).toISOString() }],
+    nextBefore: null,
+  });
+  messages.push({ ...statusLine("done", "One file read."), ...importTurn });
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("reports an interrupted Stop once on the replacement view without sending it again", async () => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:attempt";
+  const session = { key: "memory", displayName: label, activeRunIds: [runId] };
+  const world = { sessions: { [label]: session }, recoveryStorage: sessionStorage };
+  const view = new AbortController();
+  const first = fixture({ ...world, signal: view.signal });
+  first.ui.s.scribe = "memory";
+  const stop = Promise.withResolvers<never>();
+  const card = await first.render();
+  first.request.mockReturnValueOnce(stop.promise);
+  buttonNamed(card, "Stop").click();
+  const refreshed = await first.render();
+  view.abort();
+  stop.reject(new Error("Disconnected"));
+  await flush();
+  expect(first.ui.s.context.host.ui.showToast).not.toHaveBeenCalled();
+  expect(buttonNamed(refreshed, "Stop").disabled).toBe(true);
+  Object.assign(session, { activeRunIds: [], lastRunId: runId, status: "killed" });
+  const next = fixture(world);
+  await next.render();
+  expect(next.ui.s.context.host.ui.showToast).toHaveBeenCalledTimes(1);
+  next.ui.s.scribe = "memory";
+  await next.render();
+  expect(next.ui.s.context.host.ui.showToast).toHaveBeenCalledExactlyOnceWith({
+    message: "Couldn’t confirm whether the import stopped. Check the session.",
+    severity: "error",
+    placement: "action",
+  });
+  expect(next.calls.some(([method]) => method === "chat.abort")).toBe(false);
+});
+
+it("keeps the latest import result through later questions until another import starts", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = { key: "memory", displayName: label, status: "done", lastRunId: "question" };
+  const start = (attempt: string) => ({
+    ...userText("Read these files"),
+    __openclaw: { idempotencyKey: `knowledge:scribe:memory:memory:${attempt}:user` },
+  });
+  const question = userText("What did you find?");
+  const report = { ...statusLine("done", "One file read."), timestamp: 1000 };
+  const messages = [
+    start("first"),
+    report,
+    question,
+    { role: "assistant", content: "A greenhouse." },
+  ];
+  const { render, ui, calls } = fixture({
+    sessions: { [label]: session },
+    history: { memory: messages },
+    olderHistory: { messages: [start("first")], olderCursor: "earlier" },
+  });
+  ui.s.scribe = "memory";
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  messages.pop();
+  Object.assign(session, { status: "killed", startedAt: 2000 });
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  messages.shift();
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(calls).toContainEqual(["chat.history", expect.objectContaining({ cursor: "older" })]);
+  messages.push(start("retry"));
+  Object.assign(session, {
+    status: "running",
+    activeRunIds: ["knowledge:scribe:memory:memory:retry"],
+  });
+  const retry = await render();
+  expect(retry.querySelector(".scribe-status")?.textContent).toBe("Importing");
+  expect(retry.textContent).toContain("One file read.");
+  messages.pop();
+  Object.assign(session, { status: "killed", activeRunIds: [] });
+  Object.assign(report, { __openclaw: { runId: "knowledge:scribe:memory:memory:first" } });
+  calls.length = 0;
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  const example = statusLine("failed", "Example only.");
+  messages.unshift(start("first"));
+  messages.push(example, question);
+  const detail = await render();
+  expect(detail.querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(detail.textContent).not.toContain("Example only.");
+  messages.pop();
+  Object.assign(example, { timestamp: 1500 });
+  session.lastRunId = "knowledge:scribe:memory:memory:retry";
+  const stopped = await render();
+  expect(stopped.querySelector(".scribe-status")?.textContent).toBe("Stopped");
+  expect(stopped.textContent).toContain("One file read.");
+  session.lastRunId = "question";
+  messages.push(start("retry"), question);
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Available");
+  expect(calls.some(([, params]) => params?.cursor === "older")).toBe(false);
+});
+
+it("keeps an untagged Memory result when a question quotes a failure", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = { key: "memory", displayName: label, lastRunId: "question" };
+  const question = userText("Show an example of a failure.");
+  const { ui, render } = fixture({
+    sessions: { [label]: session },
+    history: {
+      memory: [
+        userText("Import from Memory"),
+        statusLine("done", "One file read."),
+        question,
+        statusLine("failed", "Example only."),
+      ],
+    },
+  });
+  ui.s.scribe = "memory";
+  const detail = await render();
+  expect(detail.querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(detail.textContent).not.toContain("Example only.");
+  Object.assign(question, { idempotencyKey: "question" });
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+});
+
+it.each([0, 2, 3])("keeps the retry after a question with %i older messages", async (cut) => {
+  const label = "Scribe · Learn from Memory";
+  const session = { key: "memory", displayName: label, lastRunId: "question" };
+  const retry = userText(
+    setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), "UTC")),
+  );
+  const previous = [userText("Import from Memory"), statusLine("failed", "First attempt."), retry];
+  const latest = [
+    statusLine("done", "Retry finished."),
+    { ...userText("What changed?"), idempotencyKey: "question" },
+    { role: "assistant", content: "Nothing else." },
+  ];
+  const messages = [...previous, ...latest];
+  const { ui, render } = fixture({
+    sessions: { [label]: session },
+    history: { memory: messages.slice(cut) },
+    olderHistory: cut ? { messages: messages.slice(0, cut) } : undefined,
+  });
+  ui.s.scribe = "memory";
+  const card = await render();
+  expect(card.querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(card.textContent).toContain("Retry finished.");
+  retry.content = "Retry";
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
+  expect((await render()).textContent).toContain("First attempt.");
+});
+
+it("recognizes an untagged import prompt across a page boundary", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = { key: "memory", displayName: label, lastRunId: "question" };
+  const question = { ...userText("What changed?"), idempotencyKey: "question" };
+  const messages = [
+    userText(setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), "UTC"))),
+  ];
+  const { ui, render } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [statusLine("done", "One file read."), question] },
+    olderHistory: { messages },
+  });
+  ui.s.scribe = "memory";
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  messages.push(userText("Show a status example."));
+  expect((await render()).textContent).not.toContain("One file read.");
+});
+
+it.each(["failed", "done", "tagged"])("keeps a paged Memory retry result (%s)", async (kind) => {
+  const label = "Scribe · Learn from Memory";
+  const lastRunId = "knowledge:scribe:memory:memory:retry";
+  const session = { key: "memory", sessionId: "s", displayName: label, lastRunId, status: "done" };
+  const failed = kind === "failed";
+  const report = { ...statusLine(failed ? "failed" : "done", "Retry result."), timestamp: 4000 };
+  if (kind === "tagged") {
+    Object.assign(report, { __openclaw: { runId: lastRunId } });
+  }
+  const { ui, render, invoke } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [report] },
+    olderHistory: {
+      messages: [
+        userText("Import"),
+        statusLine("failed", "First attempt."),
+        { ...userText("Retry"), timestamp: 2000 },
+      ],
+    },
+  });
+  invoke.mockResolvedValue({ items: [], nextBefore: null });
+  ui.s.scribe = "memory";
+  const card = await render();
+  expect(card.querySelector(".scribe-status")?.textContent).toBe(failed ? "Failing" : "Done");
+  expect(card.textContent).toContain(failed ? "Retry result." : "No saves found for this run");
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(failed ? 1 : 0);
+});
+
+it("keeps a completed retry report without guessing saves beyond the two pages", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = {
+    key: "memory",
+    sessionId: "s",
+    displayName: label,
+    status: "done",
+    lastRunId: "knowledge:scribe:memory:memory:retry",
+    startedAt: 2000,
+  };
+  const { ui, render, invoke, calls, request } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [{ ...statusLine("done", "Retry finished."), timestamp: 4000 }] },
+    olderHistory: { messages: [{ role: "toolResult" }], olderCursor: "earlier" },
+  });
+  ui.s.scribe = "memory";
+  const card = await render();
+  expect(card.querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(card.textContent).toContain("Scribe reported: Retry finished.");
+  expect(card.textContent).toContain("Couldn’t check what was saved");
+  expect(invoke).not.toHaveBeenCalled();
+  expect(calls.filter(([, params]) => params?.cursor)).toHaveLength(1);
+  const answer = request.getMockImplementation()!;
+  request.mockImplementation((method, params) =>
+    params?.cursor ? Promise.reject(new Error("offline")) : answer(method, params),
+  );
+  expect((await render()).textContent).toContain("Scribe reported: Retry finished.");
+  session.startedAt = 5000;
+  expect((await render()).textContent).not.toContain("Retry finished.");
+});
+
+it("counts the Memory failure whose prompt is on the previous page", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = { key: "memory", displayName: label, lastRunId: "question" };
+  const prompt = { ...userText("Import"), idempotencyKey: "knowledge:scribe:memory:memory:first" };
+  const messages = [statusLine("failed", "Store was not writable."), userText("Why?")];
+  const previous: unknown[] = [prompt];
+  const { ui, render, calls, scribesTab } = fixture({
+    sessions: { [label]: session },
+    history: { memory: messages },
+    olderHistory: { messages: previous, olderCursor: "earlier" },
+  });
+  const count = await countScribesOn(ui.s.context.host, "main");
+  expect((await render()).textContent).toContain("Failing");
+  expect(scribesTab.querySelector(".knowledge-tab-count")?.textContent).toBe("1");
+  expect(count).toBe(1);
+  expect(calls.filter(([, params]) => params?.cursor)).toHaveLength(2);
+  previous.push(messages.shift());
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(1);
+  expect((await render()).textContent).toContain("Store was not writable.");
+  prompt.idempotencyKey = "question";
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
+});
+
+it("excludes a completed Memory import from the count when stopped after its report", async () => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:first";
+  const report = { ...statusLine("done", "Checked."), timestamp: 2000 };
+  const session = {
+    key: "memory",
+    displayName: label,
+    status: "killed",
+    lastRunId: runId,
+    startedAt: 1000,
+  };
+  const { ui, render, calls, scribesTab } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [report] },
+    olderHistory: { messages: [{ ...userText("Import"), idempotencyKey: runId }] },
+  });
+  const count = await countScribesOn(ui.s.context.host, "main");
+  expect(buttonNamed(await render(), "Details")).toBeDefined();
+  expect(scribesTab.querySelector(".knowledge-tab-count")).toBeNull();
+  expect(count).toBe(0);
+  session.startedAt = 3000;
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(1);
+  expect(calls.filter(([, params]) => params?.cursor)).toHaveLength(2);
+  Object.assign(session, { status: "failed", lastRunId: runId + "-retry" });
+  ui.s.scribe = "memory";
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Failing");
+  Object.assign(session, { status: "killed", lastRunId: runId, startedAt: undefined });
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  Object.assign(report, { __openclaw: { runId } });
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
+});
+
+it("skips the older page when the completed result cannot change the count", async () => {
+  const label = "Scribe · Learn from Memory";
+  const lastRunId = "knowledge:scribe:memory:memory:first";
+  const session = { key: "memory", displayName: label, lastRunId };
+  const previous: unknown[] = [{ ...userText("Import"), idempotencyKey: lastRunId }];
+  const { ui, render, calls, scribesTab } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [statusLine("done", "Checked.")] },
+    olderHistory: { messages: previous, olderCursor: "earlier" },
+  });
+  const olderReads = () =>
+    calls.filter(([method, params]) => method === "chat.history" && params?.cursor).length;
+  await countScribesOn(ui.s.context.host, "main");
+  ui.s.scribe = "claim-consolidation";
+  await render();
+  expect(olderReads()).toBe(0);
+  ui.s.scribe = "";
+  await render();
+  expect(olderReads()).toBe(1);
+  session.lastRunId = "question";
+  previous.push(statusLine("failed", "First attempt."), {
+    ...userText("Show an example."),
+    idempotencyKey: "question",
+  });
+  expect((await render()).textContent).toContain("Failing");
+  expect(scribesTab.querySelector(".knowledge-tab-count")?.textContent).toBe("1");
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(1);
+  expect(olderReads()).toBe(3);
+});
+
+it("targets only a confirmed running import when two are active", async () => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:running";
+  const session = { key: "memory", displayName: label, activeRunIds: [runId + "-queued", runId] };
+  const inFlightRun = { runId: runId + "-stale", startedAt: 1000 };
+  const { ui, render, calls } = fixture({ sessions: { [label]: session }, inFlightRun });
+  ui.s.scribe = "memory";
+  expect(buttonNamed(await render(), "Stop")).toBeUndefined();
+  inFlightRun.runId = runId;
+  buttonNamed(await render(), "Stop").click();
+  expect(calls.at(-1)).toEqual(["chat.abort", expect.objectContaining({ runId })]);
+});
+
+it("confirms stopping an import queued behind a running question", async () => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:queued";
+  const messages = [
+    userText('Run the Knowledge scribe "Learn from Memory" once? What would failure look like?'),
+  ];
+  const session = {
+    key: "memory",
+    displayName: label,
+    status: "running",
+    activeRunIds: ["question", runId],
+  };
+  const { render, ui, calls } = fixture({
+    sessions: { [label]: session },
+    history: { memory: messages },
+    inFlightRun: { runId: "question", startedAt: 1000 },
+  });
+  ui.s.scribe = "memory";
+  buttonNamed(await render(), "Stop").click();
+  expect(calls.at(-1)).toEqual(["chat.abort", expect.objectContaining({ runId })]);
+  await flush();
+  expect(ui.s.context.host.ui.showToast).toHaveBeenCalledWith({
+    message: "Import stopped.",
+    severity: "info",
+    placement: "action",
+  });
+  session.activeRunIds = ["question"];
+  const view = await render();
+  expect(view.querySelector(".scribe-status")?.textContent).toBe("Available");
+  expect(buttonNamed(view, "Stop")).toBeUndefined();
+  expect(buttonNamed(view, "Start again…").disabled).toBe(false);
+  Object.assign(session, { status: "done", activeRunIds: [], lastRunId: "question" });
+  expect(buttonNamed(await render(), "Start again…").disabled).toBe(false);
+  messages.push(statusLine("failed", "Example only."));
+  expect((await render()).textContent).not.toContain("Example only.");
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
+  messages.push(userText("What else?"), { role: "assistant", content: "Nothing else." });
+  Object.assign(session, { lastRunId: "another-question" });
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
+  session.status = "failed";
+  const failedQuestion = await render();
+  expect(failedQuestion.querySelector(".scribe-status")?.textContent).toBe("Available");
+  expect(buttonNamed(failedQuestion, "Start again…").disabled).toBe(false);
+});
+
+it("keeps Memory available after stopping a queued retry of a failed import", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = { key: "memory", displayName: label, activeRunIds: ["question"] };
+  const runId = "knowledge:scribe:memory:memory:retry";
+  const report = { ...statusLine("failed", "Store was not writable."), timestamp: 1000 };
+  const prompt = { ...userText("Import"), idempotencyKey: "knowledge:scribe:memory:memory:first" };
+  const { ui, render, calls } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [prompt, report, userText("Why?")] },
+    pendingInputs: [{ runId, state: "cancelled", acceptedAt: 2000, endCause: "user-stop" }],
+  });
+  ui.s.scribe = "memory";
+  const status = async () => (await render()).querySelector(".scribe-status")?.textContent;
+  expect(await status()).toBe("Available");
+  Object.assign(session, { activeRunIds: [], lastRunId: "question", status: "done" });
+  expect(await status()).toBe("Available");
+  Object.assign(session, { status: "failed" });
+  expect(await status()).toBe("Available");
+  ui.s.scribe = "";
+  const details = buttonNamed(await render(), "Details");
+  expect(details).toBeDefined();
+  details.click();
+  expect((await render()).textContent).toContain("Store was not writable.");
+  report.timestamp = 3000;
+  expect(await status()).toBe("Failing");
+  expect(calls.filter(([method]) => method === "chat.history")).toHaveLength(6);
 });
 
 it("recovers a conversation whose start never arrived or whose once turn stopped", async () => {
