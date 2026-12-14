@@ -183,7 +183,7 @@ function readPersistedRegistryEntry<T extends { id: string }>(
   return persisted.entry;
 }
 
-async function registerPersistentRegistryEntries<T extends { id: string }>(params: {
+async function registerRegistryEntries<T extends { id: string }>(params: {
   entries: T[];
   entriesById: Map<string, T>;
   ttlMs: number;
@@ -194,11 +194,20 @@ async function registerPersistentRegistryEntries<T extends { id: string }>(param
   }
   const state = getDiscordComponentRegistryPersistenceState();
   const store = params.openStore(state);
-  if (!store) {
-    return;
-  }
   await Promise.all(
     params.entries.map(async (entry) => {
+      const previous = params.entriesById.get(entry.id);
+      const memoryOnly = !previous || discordComponentRegistryState.memoryOnlyEntries.has(previous);
+      if (!store && !memoryOnly) {
+        return;
+      }
+      if (memoryOnly) {
+        discordComponentRegistryState.memoryOnlyEntries.add(entry);
+      }
+      params.entriesById.set(entry.id, entry);
+      if (!store) {
+        return;
+      }
       try {
         const persistedEntry = pruneUndefinedRegistryValues(entry);
         discordComponentRegistryState.memoryOnlyEntries.delete(entry);
@@ -286,22 +295,20 @@ export function registerDiscordComponentEntries(params: {
   const normalizedEntries = normalizeRegistryEntries(params.entries, entryOptions);
   const normalizedModals = normalizeRegistryEntries(params.modals, entryOptions);
   return discordComponentRegistryState.withRegistryLock(async () => {
-    for (const entry of normalizedEntries) {
-      const store = discordComponentRegistryState.componentEntries;
-      const previous = store.get(entry.id);
-      if (!previous || discordComponentRegistryState.memoryOnlyEntries.has(previous)) {
-        discordComponentRegistryState.memoryOnlyEntries.add(entry);
-      }
-      store.set(entry.id, entry);
-    }
-    for (const entry of normalizedModals) {
-      const store = discordComponentRegistryState.modalEntries;
-      const previous = store.get(entry.id);
-      if (!previous || discordComponentRegistryState.memoryOnlyEntries.has(previous)) {
-        discordComponentRegistryState.memoryOnlyEntries.add(entry);
-      }
-      store.set(entry.id, entry);
-    }
+    await Promise.all([
+      registerRegistryEntries({
+        entries: normalizedEntries,
+        entriesById: discordComponentRegistryState.componentEntries,
+        ttlMs,
+        openStore: getPersistentComponentStore,
+      }),
+      registerRegistryEntries({
+        entries: normalizedModals,
+        entriesById: discordComponentRegistryState.modalEntries,
+        ttlMs,
+        openStore: getPersistentModalStore,
+      }),
+    ]);
     const pruneAt = Date.now();
     for (const store of [
       discordComponentRegistryState.componentEntries,
@@ -316,20 +323,6 @@ export function registerDiscordComponentEntries(params: {
         }
       }
     }
-    await Promise.all([
-      registerPersistentRegistryEntries({
-        entries: normalizedEntries,
-        entriesById: discordComponentRegistryState.componentEntries,
-        ttlMs,
-        openStore: getPersistentComponentStore,
-      }),
-      registerPersistentRegistryEntries({
-        entries: normalizedModals,
-        entriesById: discordComponentRegistryState.modalEntries,
-        ttlMs,
-        openStore: getPersistentModalStore,
-      }),
-    ]);
   });
 }
 

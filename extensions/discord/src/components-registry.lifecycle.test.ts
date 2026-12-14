@@ -379,13 +379,13 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
     db.exec("DROP TRIGGER reject_discord_registry_insert");
   }
   expect(await a.run(() => readBoth("reused"))).toMatchObject([original, original]);
-  expect(
-    await a.run(() =>
-      Promise.all([resolveComponent({ id: "reused" }), resolveModal({ id: "reused" })]),
-    ),
-  ).toMatchObject([original, original]);
-  expect(await a.run(() => readBoth("reused"))).toEqual([null, null]);
-  expect(await a.run(() => resolveModal({ id: "failed" }))).toMatchObject({ id: "failed" });
+  await a.run(() =>
+    registerDiscordComponentEntries({
+      entries: [button("reused", replacement)],
+      modals: [{ ...modal("reused"), ...replacement }],
+    }),
+  );
+  expect(await a.run(() => readBoth("reused"))).toMatchObject([original, original]);
   const ids = ["memory-only", "memory-sibling"];
   await a.run(() =>
     registerDiscordComponentEntries({
@@ -398,9 +398,23 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
       modals: [modal("memory-only")],
     }),
   );
+  await a.run(() =>
+    registerDiscordComponentEntries({
+      entries: [],
+      modals: [{ ...modal("memory-only"), title: "updated-memory-only" }],
+    }),
+  );
+  expect(
+    await a.run(() =>
+      Promise.all([resolveComponent({ id: "reused" }), resolveModal({ id: "reused" })]),
+    ),
+  ).toMatchObject([original, original]);
+  expect(await a.run(() => readBoth("reused"))).toEqual([null, null]);
+  expect(await a.run(() => resolveModal({ id: "failed" }))).toMatchObject({ id: "failed" });
   expect(await a.run(() => resolveModal({ id: "failed" }))).toBeNull();
   expect(await a.run(() => resolveModal({ id: "memory-only" }))).toMatchObject({
     id: "memory-only",
+    title: "updated-memory-only",
   });
   expect(await a.run(() => resolveComponent({ id: "memory-only" }))).toMatchObject({
     id: "memory-only",
