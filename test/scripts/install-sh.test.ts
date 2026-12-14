@@ -3377,6 +3377,13 @@ JS
         checkout_git_openclaw_ref() { echo "Unexpected checkout after status timeout"; exit 92; }
         gateway_before_install="" install_openclaw_from_git "$repo"
       ) && exit 1
+      (
+        printf '#!/usr/bin/env bash\\nset -euo pipefail\\nexec %q %q "$@"\\n' "$HOME/removed node" "$repo/dist/entry.js" > "$HOME/.local/bin/openclaw"
+        echo 'console.log(JSON.stringify({service:{loaded:false}}))' > "$repo/dist/entry.js"
+        ensure_node() { :; }; ensure_pnpm() { :; }
+        gateway_before_install="" install_openclaw_from_git "$repo"
+        "$HOME/.local/bin/openclaw" --version
+      )
       serving=old verify_gateway_release "$launcher" "{\\"commit\\":\\"$OPENCLAW_VERSION\\"}" && exit 1
       plan() { macos_gateway_runtime_from_status node "$(cd "$1" && pwd -P)" git < "$gateway_status_before"; }
       git -C "$repo" worktree add -q --detach "$prefix/releases/older/openclaw"

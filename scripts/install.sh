@@ -1065,7 +1065,7 @@ run_verified_npm_global_install() {
     fi
 
     if [[ -z "${gateway_status_before:-}" ]]; then
-        capture_gateway_status_before_install "$live/openclaw.mjs" "$live"
+        capture_gateway_status_before_install "$live" "$live/openclaw.mjs"
     fi
 
 
@@ -3100,7 +3100,7 @@ publish_executable_wrapper() {
 }
 
 install_openclaw_from_git() {
-    local repo_dir="$1" wrapper_node="" ref_bin="" service_node="" launcher=""
+    local repo_dir="$1" wrapper_node="" wrapper_entry="" ref_bin="" service_node="" launcher=""
     local repo_url="https://github.com/openclaw/openclaw.git"
 
     mkdir -p "$(dirname "$repo_dir")"
@@ -3127,8 +3127,12 @@ install_openclaw_from_git() {
 
 
         clone_git_checkout_transactionally "$repo_url" "$repo_dir" --filter=blob:none
-    elif [[ "${OS:-}" == macos && -x "$HOME/.local/bin/openclaw" ]] && is_installer_git_wrapper "$HOME/.local/bin/openclaw" wrapper_node; then
-        capture_gateway_status_before_install "$HOME/.local/bin/openclaw" "$repo_dir"
+    elif [[ "${OS:-}" == macos && -x "$HOME/.local/bin/openclaw" ]] && is_installer_git_wrapper "$HOME/.local/bin/openclaw" wrapper_node wrapper_entry; then
+        if [[ ! -x "$wrapper_node" ]]; then
+            ensure_node "$repo_dir" || return 1
+            wrapper_node="$(type -P node)" || return 1
+        fi
+        capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "$wrapper_entry"
         if [[ ! -s "$gateway_status_before" ]] ||
            ! gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")"; then
             ui_error "Could not check the Gateway. Run openclaw gateway status --deep before reinstalling."
@@ -3230,7 +3234,7 @@ process.stdout.write(runtime + "\0" + entry + "\0");
 update_running_git_gateway() {
     local node_bin="$1" launcher="$2" commit="$3"
     run_quiet_step "Updating the running Gateway" "$node_bin" "$launcher" update --sha "$commit" --yes || return 1
-    run_quiet_step "Checking the running Gateway" verify_gateway_release "$HOME/.local/bin/openclaw" "{\"commit\":\"$commit\"}" "" "$node_bin"
+    run_quiet_step "Checking the running Gateway" verify_gateway_release "$launcher" "{\"commit\":\"$commit\"}" "" "$node_bin"
 }
 
 
@@ -3566,7 +3570,7 @@ gateway_verification_profile_arg() {
 verify_gateway_release() {
     local runtime="${4:-node}" status
     if [[ "$INSTALL_RUNTIME" == bun ]]; then runtime="$BUN_PATH"; fi
-    if ! status="$("$1" gateway status --deep --require-rpc --json)"; then
+    if ! status="$(${4:+"$4"} "$1" gateway status --deep --require-rpc --json)"; then
         [[ -z "$status" ]] || printf '%s\n' "$status" >&2
         return 1
     fi
@@ -3760,7 +3764,7 @@ is_installer_git_wrapper() {
     esac
     if [[ -n "${2:-}" ]]; then
         # shellcheck disable=SC2162
-        IFS=" " read _ "$2" _ <<< "$third"
+        IFS=" " read _ "$2" "$3" _ <<< "$third"
     fi
 }
 
@@ -4003,10 +4007,11 @@ gateway_service_status_json() {
 }
 
 capture_gateway_status_before_install() {
-    gateway_install_root="$(cd "$2" && pwd -P)"
+    gateway_install_root="$(cd "$1" && pwd -P)"
+    shift
     mktempfile gateway_status_before
     if [[ -x "$1" ]]; then
-        bounded_probe_output "openclaw daemon status" "$1" daemon status --no-probe --json >"$gateway_status_before" || : >"$gateway_status_before"
+        bounded_probe_output "openclaw daemon status" "$@" daemon status --no-probe --json >"$gateway_status_before" || : >"$gateway_status_before"
     fi
 }
 
