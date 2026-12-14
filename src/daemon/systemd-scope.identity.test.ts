@@ -222,6 +222,19 @@ it("keeps the selected user unit but checks its current system name before write
       reason: "systemd-competing-managers",
     });
   }
+  const runtimeUnit = `/run/systemd/system/${current}.service`;
+  files = [userPath(legacy), runtimeUnit];
+  await expect(findSystemdGatewayInstallation(env, ownership)).resolves.toMatchObject({
+    kind: "dueling",
+    system: { unitPath: runtimeUnit },
+  });
+  vi.mocked(fs.access)
+    .mockResolvedValueOnce()
+    .mockRejectedValueOnce(Object.assign(new Error("cannot inspect unit"), { code: "EACCES" }));
+  await expect(findSystemdGatewayInstallation(env, ownership)).rejects.toMatchObject({
+    reason: "systemd-competing-managers",
+  });
+  files = [userPath(legacy), systemPath(current)];
   marker(`${current}@gateway`);
   read.mockResolvedValueOnce({ ...separate, foreignServiceAccount: "other" });
   await expect(findSystemdGatewayInstallation(env, ownership)).resolves.toMatchObject({
@@ -236,7 +249,7 @@ it("keeps the selected user unit but checks its current system name before write
   files = [userPath(legacy)];
   check.mockResolvedValueOnce();
   systemctl.mockResolvedValueOnce(nativeExit("", "permission denied", 1));
-  await expect(assertNoSystemGatewayOwnership(env)).rejects.toThrow("Both user and system");
+  await expect(assertNoSystemGatewayOwnership(env)).rejects.toThrow("same database");
   for (const selector of [undefined, legacy]) {
     await expect(
       findSystemdGatewayInstallation({ ...env, OPENCLAW_SYSTEMD_UNIT: selector }, ownership),

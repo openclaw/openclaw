@@ -752,7 +752,15 @@ export async function findSystemdGatewayScope(
 ): Promise<SystemdServiceReadTarget | null> {
   const candidates = resolveInstalledSystemdServiceNameCandidates(env);
   const names = scope === "system" ? systemdInstalledNameProbes(candidates) : candidates;
-  const directories = scope === "system" ? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS : [undefined];
+  const strictPeer = accept && options?.requireExclusiveState;
+  const directories =
+    scope === "user"
+      ? [undefined]
+      : strictPeer
+        ? resolveSystemdUnitLoadPaths(env, resolveDaemonHomeDir(env)).systemRoots.map((root) =>
+            path.posix.join(root, "systemd/system"),
+          )
+        : DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS;
   for (const name of names) {
     const unitName = `${name}.service`;
     for (const dir of directories) {
@@ -764,6 +772,9 @@ export async function findSystemdGatewayScope(
         await fs.access(unitPath);
       } catch (error) {
         if (!hasErrnoCode(error, "ENOENT")) {
+          if (strictPeer) {
+            throw unverifiedGatewayState();
+          }
           throw error;
         }
         continue;

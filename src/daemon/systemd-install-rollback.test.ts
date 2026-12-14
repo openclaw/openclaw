@@ -169,6 +169,12 @@ it("keeps the verified legacy unit selected throughout transaction staging", asy
     }),
   ).resolves.toEqual({ unitPath: legacy });
   expect(guard.mock.calls.map(([env]) => env.OPENCLAW_SYSTEMD_UNIT)).toEqual([name, name, name]);
+  expect(
+    parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8")).OPENCLAW_SYSTEMD_UNIT,
+  ).toBe(name);
+  await expect(
+    fs.stat(path.join(path.dirname(legacy), "openclaw-gateway-work.service")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it.each(["standalone", "root options"])("refreshes a legacy profile with %s", async (kind) => {
