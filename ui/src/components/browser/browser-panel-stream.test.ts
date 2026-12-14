@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
+  type BrowserRequestEnvelope,
   createBrowserClient,
   createBrowserPanelTestTab,
   createInspectedNode,
@@ -341,14 +342,20 @@ describe("Browser panel streaming", () => {
   };
   const remaining = { running: true, tabs: [sibling] };
 
-  async function startWithTabLists(...responses: unknown[]) {
-    const lists = [both, ...responses];
-    const { controller } = setup(async ({ path }) => {
-      if (path === "/tabs/tab-b") {
+  function setupFailedClose(respond: (request: BrowserRequestEnvelope) => unknown) {
+    return setup(async (request) => {
+      if (request.path === "/tabs/tab-b") {
         throw new Error("Close unconfirmed");
       }
-      return path === "/tabs" ? lists.shift() : undefined;
+      return respond(request) ?? (request.path === "/tabs" ? both : undefined);
     });
+  }
+
+  async function startWithTabLists(...responses: unknown[]) {
+    const lists = [both, ...responses];
+    const { controller } = setupFailedClose(({ path }) =>
+      path === "/tabs" ? lists.shift() : undefined,
+    );
     await start(controller);
     return controller;
   }
@@ -385,6 +392,22 @@ describe("Browser panel streaming", () => {
       expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
     },
   );
+
+  it("selects the survivor from a disconnect read without clearing a later close warning", async () => {
+    const list = createDeferred<unknown>();
+    const lists = [{ running: true, tabs: both.tabs.toReversed() }, list.promise];
+    const { controller } = setupFailedClose(({ path }) =>
+      path === "/tabs" ? lists.shift() : undefined,
+    );
+    const socket = await start(controller);
+    const closing = controller.closeTab("tab-b");
+    socket.disconnect(4004, "target_closed");
+    await closing;
+    list.resolve(remaining);
+    await flush();
+    expect(controller.activeTargetId).toBe("tab-a");
+    expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+  });
 
   it("ignores pre-close lists both during and after recovery", async () => {
     const prior = createDeferred<unknown>();
@@ -544,14 +567,11 @@ describe("Browser panel streaming", () => {
     async (operation) => {
       const failure = createDeferred();
       let retry = false;
-      const { controller } = setup(async ({ path, body }) => {
-        if (path === "/tabs/tab-b") {
-          throw new Error("Close unconfirmed");
-        }
+      const { controller } = setupFailedClose(({ path, body }) => {
         if (path === "/download" || (path === "/act" && body?.kind === "evaluate")) {
           return retry ? { result: createInspectedNode("Recovered") } : failure.promise;
         }
-        return path === "/tabs" ? both : undefined;
+        return undefined;
       });
       await start(controller);
       const hover = () => controller.handleOverlayPointerMove(createPointer(30, 40));
@@ -578,12 +598,9 @@ describe("Browser panel streaming", () => {
     "keeps close recovery when an older preview fails (%s)",
     async (outcome) => {
       const shot = createDeferred<unknown>();
-      const { controller } = setup(async ({ path }) => {
-        if (path === "/tabs/tab-b") {
-          throw new Error("Close unconfirmed");
-        }
-        return path === "/screenshot" ? shot.promise : path === "/tabs" ? both : undefined;
-      });
+      const { controller } = setupFailedClose(({ path }) =>
+        path === "/screenshot" ? shot.promise : undefined,
+      );
       const refresh = controller.refreshAll();
       await flush();
       sockets[0]!.disconnect(1006);
@@ -608,15 +625,11 @@ describe("Browser panel streaming", () => {
     "settles older %s navigation without replacing close recovery",
     async (source) => {
       const navigation = createDeferred();
-      const { controller } = setup(async ({ path, query }) => {
-        if (path === "/tabs/tab-b") {
-          throw new Error("Close unconfirmed");
-        }
-        if (path === "/navigate" || (path === "/act" && query?.operatorInput)) {
-          return navigation.promise;
-        }
-        return path === "/tabs" ? both : undefined;
-      });
+      const { controller } = setupFailedClose(({ path, query }) =>
+        path === "/navigate" || (path === "/act" && query?.operatorInput)
+          ? navigation.promise
+          : undefined,
+      );
       await start(controller);
       const pending =
         source === "history"

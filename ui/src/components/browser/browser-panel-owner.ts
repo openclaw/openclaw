@@ -45,12 +45,11 @@ registerBrowserEnglish();
 
 export type { BrowserPanelHost } from "./browser-panel-operation-ownership.ts";
 
-type TabClose = { confirmed: boolean };
-type CloseRecovery = { offerStart: boolean; resolvedEpoch?: number };
+type TabClose = { confirmed: boolean; offerStart: boolean; resolvedEpoch?: number };
 
 export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let activeClient: GatewayBrowserClient | null = null;
-  let actionError: "other" | CloseRecovery | null = null;
+  let actionError: "other" | TabClose | null = null;
   let pendingClose: TabClose | undefined;
   const operations = createBrowserPanelOperations(host);
   const pendingInput = new BrowserPanelPendingInput();
@@ -186,7 +185,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return true;
     },
 
-    get closeRecovery(): CloseRecovery | null {
+    get closeRecovery(): TabClose | null {
       return typeof actionError === "object" ? actionError : null;
     },
 
@@ -228,6 +227,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       const invocation = operations.beginSnapshot(client);
       const recovery = panel.closeRecovery;
+      const close = recovery ?? pendingClose;
       if (!actionError) {
         panel.setState("errorText", null);
       }
@@ -236,15 +236,15 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       try {
         const snapshot = await snapshots.listTabs(client);
-        invocation.epoch = recovery?.resolvedEpoch ?? invocation.epoch;
+        invocation.epoch = close?.resolvedEpoch ?? invocation.epoch;
         const selected = snapshot.tabs.find(
           (tab) => tab.id === panel.activeTargetId || tab.targetId === panel.activeTargetId,
         );
         const active =
           selected ?? snapshot.tabs.find((tab) => !tab.urlUnavailableReason) ?? snapshot.tabs[0];
         if (
-          (panel.closeRecovery && recovery !== panel.closeRecovery) ||
-          (recovery && !snapshot.running) ||
+          (panel.closeRecovery && close !== panel.closeRecovery) ||
+          ((recovery || panel.closeRecovery) && !snapshot.running) ||
           !operations.acceptSnapshot(invocation, panel.activeTargetId, active?.id ?? null)
         ) {
           return;
@@ -274,8 +274,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (panel.activeTargetId !== null && !selected) {
           invalidateViewOperations();
           invocation.epoch = operations.epoch;
-          if (recovery) {
-            recovery.resolvedEpoch = invocation.epoch;
+          if (close) {
+            close.resolvedEpoch = invocation.epoch;
           }
           panel.setState("view", null);
           panel.exitCaptureModes();
@@ -332,7 +332,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             return false;
           }
           panel.setState("errorText", t("browser.errors.closeUnconfirmed"));
-          actionError = { offerStart: false };
+          actionError = close;
         } else {
           if (!ownsView || (passive && actionError)) {
             return false;
@@ -586,7 +586,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (native.tabs.some((tab) => tab.id === targetId)) {
         return native.send({ type: "close", tabId: targetId });
       }
-      const close = { confirmed: false };
+      const close = { confirmed: false, offerStart: false };
       const closeRemoteTab = async (client: BrowserRequestClient) => {
         const epoch = operations.epoch;
         await closeBrowserTab(client, targetId);
