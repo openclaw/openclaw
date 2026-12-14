@@ -375,12 +375,43 @@ export async function isProcessGroupGoneByCensusAsync(pgid: number): Promise<boo
   }
 }
 
+function darwinPids(filter: "-g" | "-P", ids: number[], timeout: number) {
+  if (timeout < 1) {
+    return undefined;
+  }
+  const result = spawnSync("/usr/bin/pgrep", ["-a", filter, ids.join(",")], {
+    encoding: "utf8",
+    timeout: Math.min(1_000, Math.floor(timeout)),
+  });
+  if (result.error || result.stderr?.trim()) {
+    return undefined;
+  }
+  if (result.status === 1 && !result.stdout) {
+    return [];
+  }
+  if (result.status !== 0 || !/^\d+(?:\n\d+)*$/.test(result.stdout.trim())) {
+    return undefined;
+  }
+  const pids = result.stdout.trim().split("\n").map(Number);
+  return pids.every((pid) => Number.isSafeInteger(pid) && pid > 0) ? pids : undefined;
+}
+
 export function hasLiveOwnedProcessGroupMembers(timeoutMs = 1_000): boolean | undefined {
+  let budget = Math.max(1, Math.min(1_000, timeoutMs));
   let observedOwner = false;
   try {
-    for (const { pid, pgid, state } of readProcessGroupMembers(
-      Math.max(1, Math.min(1_000, timeoutMs)),
-    )) {
+    if (process.platform === "darwin" && !process.versions.bun) {
+      const started = performance.now();
+      const group = darwinPids("-g", [process.pid], budget);
+      if (group?.length === 1 && group[0] === process.pid) {
+        return false;
+      }
+      budget -= Math.ceil(performance.now() - started);
+      if (budget <= 0) {
+        return undefined;
+      }
+    }
+    for (const { pid, pgid, state } of readProcessGroupMembers(budget)) {
       if (pid === process.pid) {
         if (pgid !== process.pid) {
           return undefined;
@@ -450,19 +481,11 @@ function readProcessRows(): ProcessRow[] {
   });
 }
 
-export function describeReleasedProcesses(
+function selectReleasedProcesses(
+  rows: ProcessRow[],
   rootPid: number | undefined,
-  adoptedPids: readonly number[] = [],
-): ReleasedProcess[] | undefined {
-  let rows: ProcessRow[];
-  try {
-    rows = readProcessRows();
-  } catch {
-    return undefined;
-  }
-  if (rows.length === 0) {
-    return undefined;
-  }
+  adoptedPids: readonly number[],
+): ProcessRow[] {
   const children = new Map<number, ProcessRow[]>();
   for (const row of rows) {
     const siblings = children.get(row.ppid);
@@ -496,8 +519,66 @@ export function describeReleasedProcesses(
   const released = closure(seeds);
   return rows
     .filter((row) => row.live && released.has(row.pid) && !helpers.has(row.pid))
-    .toSorted((left, right) => left.pid - right.pid)
-    .map(describeRow);
+    .toSorted((left, right) => left.pid - right.pid);
+}
+
+export function describeReleasedProcesses(
+  rootPid: number | undefined,
+  adoptedPids: readonly number[] = [],
+): ReleasedProcess[] | undefined {
+  let rows: ProcessRow[];
+  try {
+    rows = readProcessRows();
+  } catch {
+    return undefined;
+  }
+  return rows.length
+    ? selectReleasedProcesses(rows, rootPid, adoptedPids).map(describeRow)
+    : undefined;
+}
+
+function darwinDescendantRows(): ProcessRow[] | undefined {
+  const deadline = performance.now() + 2_000;
+  const group = darwinPids("-g", [process.pid], 1_000);
+  if (!group?.includes(process.pid)) {
+    return undefined;
+  }
+  const seen = new Set(group);
+  let parents = group.filter((pid) => pid !== process.pid);
+  while (parents.length) {
+    const children = darwinPids("-P", parents, deadline - performance.now());
+    if (!children) {
+      return undefined;
+    }
+    parents = children.filter((pid) => !seen.has(pid));
+    for (const pid of parents) {
+      seen.add(pid);
+    }
+  }
+  if (seen.size === group.length) {
+    return [];
+  }
+  return Array.from(
+    readDarwinProcessCensus(deadline - performance.now(), [...seen]),
+    ({ pid, ppid, pgid, state }) => ({ pid, ppid, pgid, live: !state.startsWith("Z") }),
+  );
+}
+
+export function findEscapedDescendants(rootPid: number | undefined): ReleasedProcess[] | undefined {
+  if (process.platform === "darwin") {
+    try {
+      const rows = darwinDescendantRows();
+      if (rows) {
+        return selectReleasedProcesses(rows, rootPid, [])
+          .filter((row) => row.pgid !== process.pid)
+          .map(describeRow);
+      }
+    } catch {}
+  }
+  const descendants = new Set(describeReleasedProcesses(rootPid)?.map(({ pid }) => pid));
+  return descendants.size
+    ? describeLiveProcesses(({ pid, pgid }) => pgid !== process.pid && descendants.has(pid))
+    : [];
 }
 
 function describeRow({ pid, command }: ProcessRow): ReleasedProcess {

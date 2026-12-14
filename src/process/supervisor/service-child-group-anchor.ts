@@ -29,8 +29,8 @@ import {
   relayCommandOutput,
 } from "./service-child-group-anchor-io.js";
 import {
-  describeLiveProcesses,
   describeReleasedProcesses,
+  findEscapedDescendants,
   hasLiveOwnedProcessGroupMembers,
   killOwnedProcessGroupMembers,
 } from "./service-child-group-ownership.js";
@@ -99,11 +99,7 @@ export function runServiceChildGroupAnchor(): void {
 
   const finish = (code: number) => finishAnchorTransport(control, code);
   const signalEscapedDescendants = (signal: "SIGTERM" | "SIGKILL") => {
-    const descendants = new Set(describeReleasedProcesses(command?.pid)?.map(({ pid }) => pid));
-    const escaped = describeLiveProcesses(
-      ({ pid, pgid }) => pgid !== process.pid && descendants.has(pid),
-    );
-    for (const { pid } of escaped ?? []) {
+    for (const { pid } of findEscapedDescendants(command?.pid) ?? []) {
       try {
         process.kill(pid, signal);
       } catch {}
