@@ -4023,7 +4023,7 @@ function runtime() {
   }
   let root = layout?.packageRootReal;
   const entry = layout?.entrypoint;
-  if (!root && method === "git" && state === "stopped" && entry?.endsWith("/git-install/openclaw-launcher.mjs")) {
+  if (!root && method === "git" && state !== "running" && entry?.endsWith("/git-install/openclaw-launcher.mjs")) {
     const prefix = require("node:path").dirname(entry);
     const slot = prefix + "/openclaw";
     root = fs.realpathSync(fs.existsSync(slot) ? slot : prefix + "/lib/node_modules/openclaw");
@@ -4278,7 +4278,7 @@ prepare_stopped_git_gateway() {
         unbound) ui_warn "The CLI was rebuilt. The installer could not confirm this checkout belongs to the saved Gateway. Its release is unchanged." ;;
         pinned) ui_warn "The CLI was rebuilt. The saved Gateway starts a specific installation and will keep using it." ;;
         dirty) ui_warn "The CLI was rebuilt with your local changes. Commit the changes and rerun the installer to prepare a Gateway release." ;;
-        prepared|current) ui_info "The Gateway will use the requested Git revision the next time it starts." ;;
+        prepared) ui_info "The Gateway will use the requested Git revision the next time it starts." ;;
         *) return 0 ;;
     esac
     gateway_before_install="stopped $owner"
