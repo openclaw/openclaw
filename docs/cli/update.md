@@ -1157,7 +1157,10 @@ messages respect the console log level and JSON console style. Plugin labels and
 arbitrary child diagnostics stay in the captured output. Phase notices do not
 resume ledger observation while Doctor changes schemas, and do not indicate a
 successful outcome; the final result still owns that outcome. The pre/post-plugin
-Doctor's terminal diagnostic replay can include phases already shown live.
+Doctor's terminal diagnostic replay can include phases already shown live. On a
+finalization timeout, the timeout summary includes captured excerpts only for
+streams the Doctor did not already relay. The run history and the JSON failure
+result retain the available bounded excerpts.
 State inspection and snapshot progress is advisory: a temporarily full progress
 pipe can omit an update without interrupting the underlying work. Other output
 errors still fail the affected operation and retain its diagnostic report.
