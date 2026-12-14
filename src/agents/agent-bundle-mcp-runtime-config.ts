@@ -6,6 +6,7 @@ import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
+import { scribeMcpSourceAllowed } from "./knowledge-scribe-scope.js";
 import {
   partitionMcpServersByConnectionScope,
   redactMcpServersForFingerprint,
@@ -24,6 +25,7 @@ export function loadSessionMcpConfig(params: {
   excludeServerNames?: ReadonlySet<string>;
   redactConnectionServerNames?: ReadonlySet<string>;
   safeServerNamesByServer?: ReadonlyMap<string, string>;
+  scribeReaders?: unknown;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
 }): {
@@ -57,11 +59,19 @@ export function loadSessionMcpConfig(params: {
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const mcpToolsDeny = normalizeMcpToolDenials(params.toolOverrides?.mcpToolsDeny);
   let mcpServers = loaded.mcpServers;
-  const { includeServerNames, excludeServerNames, toolDenylist } = params;
-  if (includeServerNames || excludeServerNames || toolDenylist?.length) {
+  const { includeServerNames, excludeServerNames, toolDenylist, scribeReaders } = params;
+  if (
+    includeServerNames ||
+    excludeServerNames ||
+    toolDenylist?.length ||
+    scribeReaders !== undefined
+  ) {
     const filtered: typeof mcpServers = {};
     const isDenied = createMcpServerToolDenyMatcher(toolDenylist);
     for (const [serverName, rawServer] of Object.entries(mcpServers)) {
+      if (!scribeMcpSourceAllowed(scribeReaders, loaded.pluginIdsByServer?.[serverName])) {
+        continue;
+      }
       if (includeServerNames && !includeServerNames.has(serverName)) {
         continue;
       }

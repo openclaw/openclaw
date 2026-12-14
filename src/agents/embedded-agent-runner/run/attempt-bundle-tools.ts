@@ -16,10 +16,7 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
-import {
-  restrictScribeMcpToolOverrides,
-  scribeMcpToolAllowed,
-} from "../../knowledge-scribe-scope.js";
+import { scribeMcpToolAllowed } from "../../knowledge-scribe-scope.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
@@ -146,20 +143,12 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     cfg: params.attempt.config,
     manifestRegistry: bundleManifestRegistry,
     toolOverrides: params.attempt.toolOverrides,
+    scribeReaders: params.attempt.toolBindings?.scribeReaders,
     toolDenylist: fixedListing
       ? runtimeCapabilityProfile.policy.sessionToolDenylist
       : runtimeCapabilityProfile.policy.explicitToolDenylist,
   };
   let resolvedMcp: ReturnType<typeof loadSessionMcpConfig> | undefined;
-  const scribeReaders = params.attempt.toolBindings?.scribeReaders;
-  if (scribeReaders !== undefined) {
-    const configured = loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false });
-    mcpConfig.toolOverrides = restrictScribeMcpToolOverrides(
-      scribeReaders,
-      configured.loaded,
-      mcpConfig.toolOverrides,
-    );
-  }
   const resolveMcp = () =>
     (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
   const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForAttempt({

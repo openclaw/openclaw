@@ -7,7 +7,7 @@ import {
 import type { ResolvedConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "../agents/embedded-agent-runner/effective-tool-policy.js";
 import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { scribeMcpSourceAllowed, scribeMcpToolAllowed } from "../agents/knowledge-scribe-scope.js";
+import { scribeMcpToolAllowed } from "../agents/knowledge-scribe-scope.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -42,24 +42,19 @@ export function acquireCronScriptMcpTools(
   const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
     workspaceDir: params.workspaceDir,
     cfg: params.config,
+    scribeReaders: params.scribeReaders,
     toolDenylist: explicitToolDenylist,
     logDiagnostics: false,
   });
-  const unnamedServerDenials: string[] = [];
-  let namedServerCount = 0;
+  const namedServerNames = new Set<string>();
   for (const serverName of Object.keys(loaded.mcpServers)) {
     const safeName = safeServerNamesByServer.get(serverName) ?? serverName;
     const prefix = `${normalizeToolPolicyName(safeName)}${TOOL_NAME_SEPARATOR}`;
-    if (
-      scribeMcpSourceAllowed(params.scribeReaders, loaded.pluginIdsByServer?.[serverName]) &&
-      allowed.some((entry) => entry.length > prefix.length && entry.startsWith(prefix))
-    ) {
-      namedServerCount += 1;
-    } else {
-      unnamedServerDenials.push(`${safeName}${TOOL_NAME_SEPARATOR}*`);
+    if (allowed.some((entry) => entry.length > prefix.length && entry.startsWith(prefix))) {
+      namedServerNames.add(serverName);
     }
   }
-  if (namedServerCount === 0) {
+  if (namedServerNames.size === 0) {
     return undefined;
   }
   const mcpModule = import("../agents/agent-bundle-mcp-tools.js");
@@ -71,7 +66,9 @@ export function acquireCronScriptMcpTools(
       workspaceDir: params.workspaceDir,
       agentDir: params.agentDir,
       cfg: params.config,
-      toolDenylist: [...explicitToolDenylist, ...unnamedServerDenials],
+      includeServerNames: namedServerNames,
+      scribeReaders: params.scribeReaders,
+      toolDenylist: explicitToolDenylist,
     }),
   }));
   const materialization = acquisition.then(({ mcp, lease }) =>

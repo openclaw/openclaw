@@ -107,23 +107,14 @@ export function mergeConfiguredBundleMcpServers(
 ): MergedBundleMcpConfig {
   const configuredMcp = params.cfg?.mcp?.servers ?? {};
   const serverOverrides = params.toolOverrides?.mcpServers;
-  const enabledServers = Object.entries({
-    ...bundleMcp.config.mcpServers,
-    ...configuredMcp,
-  }).filter(([name]) => {
-    const override =
-      serverOverrides && Object.hasOwn(serverOverrides, name) ? serverOverrides[name] : undefined;
-    return override === true || configuredMcp[name]?.enabled !== false;
-  });
-  const safeServerNamesByServer = assignSafeServerNames(enabledServers.map(([name]) => name));
   const mcpServers = Object.fromEntries(
-    enabledServers.filter(
-      ([name]) =>
-        !serverOverrides ||
-        !Object.hasOwn(serverOverrides, name) ||
-        serverOverrides[name] !== false,
-    ),
+    Object.entries({ ...bundleMcp.config.mcpServers, ...configuredMcp }).filter(([name]) => {
+      const override =
+        serverOverrides && Object.hasOwn(serverOverrides, name) ? serverOverrides[name] : undefined;
+      return override !== false && (override === true || configuredMcp[name]?.enabled !== false);
+    }),
   );
+  const safeServerNamesByServer = assignSafeServerNames(Object.keys(mcpServers));
   const isUnshadowedBundleServer = ([name]: [string, unknown]) =>
     Object.hasOwn(mcpServers, name) && !Object.hasOwn(configuredMcp, name);
   const prepareDataDirsByServer = Object.fromEntries(

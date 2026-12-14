@@ -16,7 +16,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { restrictScribeMcpToolOverrides, scribeMcpToolAllowed } from "../knowledge-scribe-scope.js";
+import { scribeMcpToolAllowed } from "../knowledge-scribe-scope.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { cliBackendLog } from "./log.js";
 import type { resolveCliNativeMcpPolicy } from "./prepare-mcp.js";
@@ -48,21 +48,19 @@ export async function prepareCliLoopbackBundleMcp(params: {
     workspaceDir: params.workspaceDir,
     cfg: params.config,
     toolOverrides: run.toolOverrides,
+    scribeReaders: run.toolBindings?.scribeReaders,
     logDiagnostics: false,
   });
   if (Object.keys(configuredServers.loaded.mcpServers).length === 0) {
     return undefined;
   }
   const capabilityProfile = await params.resolveCapabilityProfile();
-  const toolOverrides = restrictScribeMcpToolOverrides(
-    run.toolBindings?.scribeReaders,
-    configuredServers.loaded,
-    run.toolOverrides,
-  );
+  const toolOverrides = run.toolOverrides;
   const mcpConfig = {
     workspaceDir: params.workspaceDir,
     cfg: params.config,
     toolOverrides,
+    scribeReaders: run.toolBindings?.scribeReaders,
     toolDenylist: capabilityProfile.policy.explicitToolDenylist,
   };
   const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({

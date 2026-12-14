@@ -136,6 +136,7 @@ export type CreateSessionMcpRuntime = (params: {
   configFingerprint?: string;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
+  scribeReaders?: unknown;
 }) => SessionMcpRuntime | Promise<SessionMcpRuntime>;
 
 export type BundleMcpSession = {

@@ -36,7 +36,7 @@ import {
 } from "./conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
 import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { restrictScribeMcpToolOverrides, scribeMcpToolAllowed } from "./knowledge-scribe-scope.js";
+import { scribeMcpToolAllowed } from "./knowledge-scribe-scope.js";
 import {
   formatMcpCodexApprovalRemedy,
   requiresMcpCodexToolApproval,
@@ -164,23 +164,6 @@ type MaterializeRequesterScopedMcpToolsForHarnessRunParams = {
   warn?: (message: string) => void;
 };
 
-function restrictHarnessMcpSources<T extends MaterializeRequesterScopedMcpToolsForHarnessRunParams>(
-  params: T,
-): T {
-  if (params.toolBindings?.scribeReaders === undefined) {
-    return params;
-  }
-  const { loaded } = loadSessionMcpConfig({ ...params, logDiagnostics: false });
-  return {
-    ...params,
-    toolOverrides: restrictScribeMcpToolOverrides(
-      params.toolBindings.scribeReaders,
-      loaded,
-      params.toolOverrides,
-    ),
-  };
-}
-
 function notConnectedToolResult(serverName: string, toolName: string, hasRequester: boolean) {
   const message = hasRequester
     ? `Requester has not connected MCP server "${serverName}" (tool "${toolName}") for this turn.`
@@ -206,6 +189,7 @@ function buildSenderlessConnectCatalog(
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
     toolOverrides: params.toolOverrides,
+    scribeReaders: params.toolBindings?.scribeReaders,
     logDiagnostics: false,
   });
   return buildConfiguredRequesterConnectCatalog({
@@ -261,7 +245,7 @@ function applyHarnessToolPolicy(
 }
 
 export async function materializeStaticMcpToolsForHarnessRunCore(
-  input: Omit<
+  params: Omit<
     MaterializeRequesterScopedMcpToolsForHarnessRunParams,
     "requesterSenderId" | "agentAccountId" | "messageChannel"
   > & {
@@ -269,7 +253,6 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
     retireSessionRuntimeAfterDispose?: boolean;
   },
 ): Promise<StaticHarnessMcpTools> {
-  const params = restrictHarnessMcpSources(input);
   const conversationCapabilityProfile = await resolveHarnessCapabilityProfile(params);
   const acquisition = await acquireSessionMcpRuntime({
     storeAdmission: params.storeAdmission,
@@ -281,6 +264,7 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
     toolOverrides: params.toolOverrides,
+    scribeReaders: params.toolBindings?.scribeReaders,
     toolDenylist: conversationCapabilityProfile?.policy.explicitToolDenylist,
   });
   const retireSnapshotRuntime = params.retireSessionRuntimeAfterDispose
@@ -375,9 +359,8 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
 }
 
 export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
-  input: MaterializeRequesterScopedMcpToolsForHarnessRunParams,
+  params: MaterializeRequesterScopedMcpToolsForHarnessRunParams,
 ): Promise<RequesterScopedHarnessMcpTools | undefined> {
-  const params = restrictHarnessMcpSources(input);
   const webchatRequester = readWebchatMcpRequester(params);
   let closed = false;
   const assertRequesterCurrent =
@@ -402,6 +385,7 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
     toolOverrides: params.toolOverrides,
+    scribeReaders: params.toolBindings?.scribeReaders,
     requesterSenderId: params.requesterSenderId,
     agentAccountId: params.agentAccountId,
     messageChannel: params.messageChannel,

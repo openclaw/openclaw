@@ -283,6 +283,7 @@ export function createSessionMcpRuntimeManagerInstall(
         requesterScope: params.requesterScope,
         toolOverrides: params.toolOverrides,
         toolDenylist: params.toolDenylist,
+        scribeReaders: params.scribeReaders,
       });
     } catch (error) {
       if (error instanceof SessionMcpRuntimeCapacityError) {

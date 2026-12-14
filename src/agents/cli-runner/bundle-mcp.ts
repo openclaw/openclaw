@@ -476,17 +476,6 @@ export async function prepareCliBundleMcpConfig(params: {
         },
       },
     };
-    const policyToolOverrides = {
-      ...toolOverrides,
-      mcpServers: {
-        ...toolOverrides?.mcpServers,
-        ...Object.fromEntries(
-          Object.keys({ ...bundleConfig.config.mcpServers, ...params.config?.mcp?.servers })
-            .filter((name) => !Object.hasOwn(policyConfig.mcpServers, name))
-            .map((name) => [name, false]),
-        ),
-      },
-    };
     const acquisition = await acquireSessionMcpRuntime({
       storeAdmission: params.nativeMcpPolicy.storeAdmission,
       sessionId: params.nativeMcpPolicy.sessionId,
@@ -495,7 +484,9 @@ export async function prepareCliBundleMcpConfig(params: {
       workspaceDir: params.workspaceDir,
       agentDir: params.agentDir,
       cfg: runtimeConfig,
-      toolOverrides: policyToolOverrides,
+      toolOverrides: params.toolOverrides,
+      includeServerNames: new Set(Object.keys(policyConfig.mcpServers)),
+      scribeReaders: params.toolBindings?.scribeReaders,
       toolDenylist: params.nativeMcpPolicy.capabilityProfile.policy.explicitToolDenylist,
     });
     let retainedServerNames: ReadonlySet<string> | undefined;

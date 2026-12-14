@@ -1,17 +1,25 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { cleanupTempDirs } from "../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { acquireCronScriptMcpTools } from "../cron/trigger-script-mcp.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import * as harness from "./agent-bundle-mcp-harness.js";
 import {
   acquireRequesterScopedMcpRuntime as acquireRequester,
   acquireSessionMcpRuntime as acquire,
   disposeAllSessionMcpRuntimes,
+  reloadSessionMcpRuntimes,
   setSessionMcpRuntimeScheduler,
 } from "./agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime as release } from "./agent-bundle-mcp-manager-cleanup.js";
-import { getSessionMcpRuntimeTestManager as getManager } from "./agent-bundle-mcp-manager.test-support.js";
+import {
+  createSessionMcpRuntimeManager as createManager,
+  getSessionMcpRuntimeTestManager as getManager,
+} from "./agent-bundle-mcp-manager.test-support.js";
 import { materializeBundleMcpToolsForRun as materialize } from "./agent-bundle-mcp-materialize.js";
 import {
   createMcpProbeFixture,
@@ -21,6 +29,8 @@ import {
   SESSION_MCP_MAX_LIVE_RUNTIMES,
   SESSION_MCP_RUNTIME_MANAGER_KEY,
 } from "./agent-bundle-mcp-runtime-shared.js";
+import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
+import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
 const readAuthorization = vi.hoisted(() => vi.fn(async () => [{ state: "unauthenticated" }]));
 vi.mock("./mcp-oauth.js", () => ({
   readMcpOAuthCredentialsStatuses: readAuthorization,
@@ -117,6 +127,133 @@ it("does not read requester credentials outside a Scribe source", async () => {
     expect(result?.tools ?? []).toEqual([]);
   } finally {
     await result?.dispose();
+  }
+});
+
+it.each(["grant", "deny"])("keeps ordinary session collision aliases for %s", async (mode) => {
+  const servers = fixture.config().mcp!.servers!;
+  const starts = path.join(fixture.params.workspaceDir, "ordinary-starts.log");
+  const serverPath = servers.healthy!.args![0]!;
+  await fs.writeFile(
+    serverPath,
+    `await fs.appendFile(${JSON.stringify(starts)}, process.argv[2] + "\\n");\n${await fs.readFile(serverPath, "utf8")}`,
+  );
+  const cfg = {
+    plugins: { enabled: false },
+    mcp: { servers: { "notes.east": servers.changed!, "notes-east": servers.healthy! } },
+  };
+  const toolOverrides = { mcpServers: { "notes.east": false } };
+  const input = { ...fixture.params, cfg, toolOverrides };
+  if (mode === "grant") {
+    const granted = await harness.materializeStaticMcpToolsForHarnessRunCore({
+      ...input,
+      toolsAllow: { mode: "exact", allow: ["notes-east__probe"] },
+    });
+    try {
+      expect(granted.tools.map((tool) => tool.name)).toEqual(["notes-east__probe"]);
+      const result = await granted.tools[0]!.execute("ordinary-alias", {});
+      expect(result.content).toEqual([
+        expect.objectContaining({
+          type: "text",
+          text: expect.stringContaining('"label":"healthy"'),
+        }),
+      ]);
+    } finally {
+      await granted.dispose();
+    }
+    expect(await fs.readFile(starts, "utf8")).toBe("healthy\n");
+    return;
+  }
+  const denied = await acquire({ ...input, toolDenylist: ["notes-east__*"] });
+  try {
+    expect((await denied.runtime.getCatalog()).tools).toEqual([]);
+    await reloadSessionMcpRuntimes({ cfg });
+    expect((await denied.runtime.getCatalog()).tools).toEqual([]);
+    await expect(denied.runtime.callTool("notes-east", "probe", {})).rejects.toThrow();
+    await expect(fs.stat(starts)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await release(denied);
+  }
+});
+
+it("keeps a queued condition restricted when config publication replaces its source", async () => {
+  const workspaceDir = fixture.params.workspaceDir;
+  const pluginRoot = path.join(workspaceDir, "notes-plugin");
+  const serverPath = fixture.config().mcp!.servers!.healthy!.args![0]!;
+  const starts = path.join(workspaceDir, "queued-source-starts.log");
+  await fs.writeFile(
+    serverPath,
+    `await fs.appendFile(${JSON.stringify(starts)}, process.argv[2] + "\\n");\n${await fs.readFile(serverPath, "utf8")}`,
+  );
+  const source = { command: process.execPath, args: [serverPath, "notes"] };
+  await fs.mkdir(path.join(pluginRoot, ".claude-plugin"), { recursive: true });
+  await fs.writeFile(
+    path.join(pluginRoot, ".claude-plugin/plugin.json"),
+    JSON.stringify({ name: "notes" }),
+  );
+  await fs.writeFile(
+    path.join(pluginRoot, ".mcp.json"),
+    JSON.stringify({ mcpServers: { notes: source } }),
+  );
+  const cfg: OpenClawConfig = {
+    plugins: {
+      allow: ["notes"],
+      load: { paths: [pluginRoot] },
+      entries: { notes: { enabled: true } },
+    },
+  };
+  const replacement: OpenClawConfig = { ...cfg, mcp: { servers: { notes: source } } };
+  const started = createDeferred<void>();
+  const gate = createDeferred<void>();
+  let first = true;
+  manager = createManager({
+    scheduler,
+    createRuntime: async (params) => {
+      if (first) {
+        first = false;
+        started.resolve();
+        await gate.promise;
+      }
+      return createSessionMcpRuntime(params);
+    },
+  });
+  Reflect.set(globalThis, SESSION_MCP_RUNTIME_MANAGER_KEY, manager);
+  const sessionId = "queued-source-condition";
+  const sessionKey = `agent:main:${sessionId}`;
+  const blocking = acquire({ ...fixture.params, sessionId, sessionKey, cfg: fixture.config() });
+  await started.promise;
+  const acquisition = vi.spyOn(manager, "acquire");
+  const condition = acquireCronScriptMcpTools({
+    sessionId,
+    sessionKey,
+    agentId: "main",
+    config: cfg,
+    workspaceDir,
+    agentDir: workspaceDir,
+    toolsAllow: { mode: "exact", allow: ["notes__probe"] },
+    scribeReaders: { pluginId: "notes", skills: [] },
+    capabilityProfile: resolveConversationCapabilityProfile({
+      config: cfg,
+      sessionKey,
+      agentId: "main",
+      workspaceDir,
+    }),
+    reservedToolNames: [],
+    hookContext: { agentId: "main", sessionKey },
+  });
+  try {
+    expect(condition).toBeDefined();
+    await vi.waitFor(() => expect(acquisition).toHaveBeenCalledOnce());
+    const published = reloadSessionMcpRuntimes({ cfg: replacement });
+    gate.resolve();
+    await release(await blocking);
+    await published;
+    expect((await condition!.surface).tools).toEqual([]);
+    await expect(fs.stat(starts)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    gate.resolve();
+    acquisition.mockRestore();
+    await condition?.dispose();
   }
 });
 

@@ -241,12 +241,14 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
   const staticBundleMcp = loadStaticBundleMcpConfig({
     workspaceDir: run.workspaceDir,
     cfg: run.config,
-    toolOverrides: scopedToolOverrides,
+    toolOverrides: agentToolOverrides,
   });
   const projectableMcpServers = {
     ...Object.fromEntries(
       Object.entries(staticBundleMcp.config.mcpServers).filter(
-        ([name]) => !Object.hasOwn(run.config?.mcp?.servers ?? {}, name),
+        ([name]) =>
+          !Object.hasOwn(run.config?.mcp?.servers ?? {}, name) &&
+          scopedToolOverrides?.mcpServers?.[name] !== false,
       ),
     ),
     ...configuredMcpServers,
@@ -271,17 +273,6 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
   ) {
     return undefined;
   }
-  const projectionOverrides = {
-    ...scopedToolOverrides,
-    mcpServers: {
-      ...scopedToolOverrides?.mcpServers,
-      ...Object.fromEntries(
-        Object.keys(run.config?.mcp?.servers ?? {})
-          .filter((name) => !Object.hasOwn(configuredMcpServers, name))
-          .map((name) => [name, false]),
-      ),
-    },
-  };
   const acquisition = await acquireSessionMcpRuntime({
     storeAdmission: run.hostCapabilities,
     sessionId: run.sessionId,
@@ -293,7 +284,9 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
     requesterSenderId: run.senderId,
     agentAccountId: run.agentAccountId,
     messageChannel: run.messageChannel,
-    toolOverrides: projectionOverrides,
+    toolOverrides: agentToolOverrides,
+    includeServerNames: new Set(Object.keys(projectableMcpServers)),
+    scribeReaders: run.toolBindings?.scribeReaders,
     toolDenylist: capabilityProfile.policy.explicitToolDenylist,
   });
   let retainedServerNames: ReadonlySet<string> | undefined;
