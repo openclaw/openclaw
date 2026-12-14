@@ -225,6 +225,67 @@ describe("prepared status", () => {
   );
 
   it.each([
+    { name: "pending Anthropic transport", provider: "anthropic", model: "claude-sonnet-4-6" },
+    { name: "pending OpenAI transport", provider: "openai", model: "gpt-4o" },
+    { name: "another runtime row", provider: "openai", model: "gpt-4o", rowRuntime: "claude-cli" },
+    { name: "concrete native model", provider: "openai", model: "gpt-5.4", rowRuntime: "codex" },
+    {
+      name: "incompatible concrete native model",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      rowRuntime: "codex",
+      error: "Explicit profile does not apply",
+    },
+    {
+      name: "unknown profile on concrete native model",
+      provider: "openai",
+      model: "gpt-5.4",
+      rowRuntime: "codex",
+      profile: "unknown/missing",
+      error: "Unknown profile: unknown/missing",
+    },
+    {
+      name: "unknown profile before native identity",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      profile: "unknown/missing",
+    },
+    {
+      name: "unknown profile before OpenAI native identity",
+      provider: "openai",
+      model: "gpt-5.4",
+      profile: "unknown/missing",
+    },
+    {
+      name: "incompatible embedded model without a catalog row",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      runtime: "openclaw",
+      error: "Explicit profile does not apply",
+    },
+  ])(
+    "validates named status profiles only against concrete native identity: $name",
+    async (fixture) => {
+      const result = prepared({
+        cfg: { agents: { defaults: { modelProfile: fixture.profile ?? "openclaw/openai-gpt-5" } } },
+        provider: fixture.provider,
+        model: fixture.model,
+        resolvedHarness: fixture.runtime ?? "codex",
+        resolvedThinkLevel: "low",
+        thinkingExplicit: true,
+        thinkingCatalog: fixture.rowRuntime
+          ? [{ provider: fixture.provider, id: fixture.model, nativeRuntime: fixture.rowRuntime }]
+          : [],
+      });
+      if (fixture.error) {
+        await expect(result).rejects.toThrow(fixture.error);
+      } else {
+        await expect(result).resolves.toHaveProperty("text", expect.stringContaining("think low"));
+      }
+    },
+  );
+
+  it.each([
     { marked: true, expected: "medium (requested high; clamped)" },
     { marked: false, expected: "medium" },
     { marked: true, explicit: true, expected: "low" },

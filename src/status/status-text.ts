@@ -608,9 +608,11 @@ export async function buildStatusReplyParts(
     effectiveHarness !== undefined &&
     (effectiveHarness === "openclaw" || selectedCatalogEntry.nativeRuntime === effectiveHarness) &&
     (hasExplicitProfile || hasBuiltInReasoningDefault(selectedLookupProvider));
-  // A named profile must validate even when an explicit thinking level wins.
+  // Validate named profiles even with explicit thinking, but only once native identity is known.
   const canPrepareProfile =
-    effectiveHarness !== undefined && (hasExplicitProfile || canPrepareThinkingProfile);
+    effectiveHarness !== undefined &&
+    (effectiveHarness === "openclaw" || selectedCatalogEntry?.nativeRuntime === effectiveHarness) &&
+    (hasExplicitProfile || canPrepareThinkingProfile);
   const nativeThinkingRegistry =
     canPrepareProfile && effectiveHarness !== "openclaw"
       ? (owner?.pluginRegistry ?? getActivePluginRegistry())
@@ -839,7 +841,11 @@ export async function buildStatusReplyParts(
               runtime: profileRuntime,
               task: "chat",
             },
-            profileSelection,
+            effectiveHarness === "openclaw" ||
+              (effectiveHarness !== undefined &&
+                initialActiveCatalogEntry?.nativeRuntime === effectiveHarness)
+              ? profileSelection
+              : undefined,
             profilePolicy,
           );
     preparedTextVerbosity = resolveOpenAITextVerbosity(
