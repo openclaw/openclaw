@@ -169,10 +169,16 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     finishLoop,
     completeBoot,
     releaseLockIfHeld: () => releaseLockIfHeld(),
-    // A planned restart's boot completion is written after the drain; it settles first.
+    // The boot write settles under the request deadline before the short bound; a planned
+    // restart writes it after the drain, so it keeps the request deadline throughout.
     boundTeardown: () => {
       if (!lock && !pendingRestartCompletion) {
-        cleanup.boundTeardownAfterCustodyRelease();
+        const arm = () => cleanup.boundTeardownAfterCustodyRelease();
+        if (bootCompletion) {
+          void bootCompletion.then(arm, arm);
+        } else {
+          arm();
+        }
       }
     },
     markRestartHandoffUnavailable: () => markRestartHandoffUnavailable(),
