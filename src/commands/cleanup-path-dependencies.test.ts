@@ -479,10 +479,10 @@ it.skipIf(process.platform === "win32")(
     await fs.symlink("pivot/../config.json", link);
     await fs.symlink("loop/child", loop);
     const readdir = fs.readdir;
-    vi.spyOn(fs, "readdir").mockImplementation((entry, options) =>
+    vi.spyOn(fs, "readdir").mockImplementation((entry) =>
       String(entry) === state
         ? Promise.reject(Object.assign(new Error("Search-only parent"), { code: "EACCES" }))
-        : readdir(entry, options),
+        : readdir(entry, { recursive: false }),
     );
 
     const dependencies = await collectCleanupPathDependencies([link, loop]);
