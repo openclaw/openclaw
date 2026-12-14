@@ -235,6 +235,10 @@ function swiftType(schema: JsonSchema, required: boolean, allowStructuralNamed =
 
 function swiftPropertyType(schema: JsonSchema, required: boolean): string {
   const scalar = required ? nullableScalar(schema) : undefined;
+  // Epoch milliseconds must retain their range on 32-bit Watch clients.
+  if (scalar?.type === "integer") {
+    return "Int64?";
+  }
   return scalar ? `${swiftType(scalar, true, true)}?` : swiftType(schema, required, true);
 }
 

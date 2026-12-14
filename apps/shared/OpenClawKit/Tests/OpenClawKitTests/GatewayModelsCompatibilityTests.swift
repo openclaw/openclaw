@@ -64,16 +64,23 @@ struct GatewayModelsCompatibilityTests {
         }
     }
 
-    @Test(arguments: [#"null"#, "42"])
-    func `required nullable integers retain their key`(_ value: String) throws {
+    private func identityFactsPayload(expiration: String?) -> Data {
+        let expirationField = expiration.map { #","accessExpiresAtMs":\#($0)"# } ?? ""
         let json = #"""
         {"source":"system-detected","credentialKind":"native","credentialState":"available",
-         "account":null,"gitAuthor":{"name":null,"email":null},"evidence":"none",
-         "accessExpiresAtMs":\#(value),"refreshState":"not_applicable",
+         "account":null,"gitAuthor":{"name":null,"email":null},"evidence":"none"\#(expirationField),
+         "refreshState":"not_applicable",
          "oauthScopes":[],"repositoryGrants":"unknown"}
         """#
-        let facts = try JSONDecoder().decode(GitHubIdentityFacts.self, from: Data(json.utf8))
-        let expiration: Int? = facts.accessexpiresatms
+        return Data(json.utf8)
+    }
+
+    @Test(arguments: [#"null"#, "1797200000000"])
+    func `required nullable integers retain 64-bit values and their key`(_ value: String) throws {
+        let facts = try JSONDecoder().decode(
+            GitHubIdentityFacts.self,
+            from: self.identityFactsPayload(expiration: value))
+        let expiration: Int64? = facts.accessexpiresatms
         let encoded = try #require(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(facts)) as? [String: Any])
 
@@ -81,8 +88,17 @@ struct GatewayModelsCompatibilityTests {
             #expect(expiration == nil)
             #expect(encoded["accessExpiresAtMs"] is NSNull)
         } else {
-            #expect(expiration == 42)
-            #expect(encoded["accessExpiresAtMs"] as? Int == expiration)
+            #expect(expiration == 1_797_200_000_000)
+            #expect(encoded["accessExpiresAtMs"] as? Int64 == expiration)
+        }
+    }
+
+    @Test(arguments: [Optional<String>.none, "1.5", #""1797200000000""#, "true"])
+    func `required nullable integers reject missing keys and other types`(_ value: String?) {
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(
+                GitHubIdentityFacts.self,
+                from: self.identityFactsPayload(expiration: value))
         }
     }
 

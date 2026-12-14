@@ -46,9 +46,10 @@ describe("native protocol build artifacts", () => {
       expect.arrayContaining([
         "ProgressCardChangedEvent.revision: Double?",
         "SessionsTitlePrepareResult.title: String?",
-        "UpdateRunRecord.confirmedatms: Int?",
+        "UpdateRunRecord.confirmedatms: Int64?",
       ]),
     );
+    expect(nullableScalars.some((field) => field.endsWith(": Int?"))).toBe(false);
     console.info("Generated required nullable Swift scalars:", JSON.stringify(nullableScalars));
   });
 
@@ -70,6 +71,9 @@ export const RequiredNullableScalarsFixtureSchema = closedObject({
   count: Type.Union([Type.Integer(), Type.Null()]),
   decimal: Type.Union([Type.Number(), Type.Null()]),
   enabled: Type.Union([Type.Boolean(), Type.Null()]),
+  plainCount: Type.Integer(),
+  optionalCount: Type.Optional(Type.Integer()),
+  optionalNullableCount: Type.Optional(Type.Union([Type.Integer(), Type.Null()], { type: ["integer", "null"] })),
   optionalText: Type.Optional(Type.Union([Type.String(), Type.Null()], { type: ["string", "null"] })),
   opaque: Type.Union([Type.String(), Type.Number(), Type.Null()]),
 });
@@ -100,13 +104,22 @@ export const RequiredNullableScalarsFixtureSchema = closedObject({
     expect(scalarFixture).toBeDefined();
     for (const [property, type] of [
       ["text", "String"],
-      ["count", "Int"],
+      ["count", "Int64"],
       ["decimal", "Double"],
       ["enabled", "Bool"],
     ]) {
       expect(scalarFixture).toContain(`public let ${property}: ${type}?`);
       expect(scalarFixture).toContain(`container.decode(${type}?.self, forKey: .${property})`);
       expect(scalarFixture).toContain(`container.encode(${property}, forKey: .${property})`);
+    }
+    expect(scalarFixture).toContain("public let plaincount: Int\n");
+    expect(scalarFixture).toContain("container.decode(Int.self, forKey: .plaincount)");
+    for (const property of ["optionalcount", "optionalnullablecount"]) {
+      expect(scalarFixture).toContain(`public let ${property}: Int?`);
+      expect(scalarFixture).toContain(`container.decodeIfPresent(Int.self, forKey: .${property})`);
+      expect(scalarFixture).toContain(
+        `container.encodeIfPresent(${property}, forKey: .${property})`,
+      );
     }
     expect(scalarFixture).toContain("public let optionaltext: String?");
     expect(scalarFixture).toContain(
