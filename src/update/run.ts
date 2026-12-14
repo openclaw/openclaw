@@ -16,6 +16,8 @@ import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
+import { gitReleaseSlot } from "../infra/git-release-paths.js";
+import { createGitReleaseDirs } from "../infra/git-release.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
@@ -24,7 +26,7 @@ import {
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../infra/update-dev-target.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { readBuiltGatewayBuildId, readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
@@ -48,7 +50,7 @@ import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
-import { attachLauncher, markForwarding } from "./attach-launcher.js";
+import { attachLauncher, followCanonicalSlot, markForwarding } from "./attach-launcher.js";
 import type { checkRelease } from "./check-release.js";
 import {
   checkUpdateInstallationSlot,
@@ -64,6 +66,7 @@ import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
   captureServingRelease,
+  readNestedGitSlot,
   ServingReleaseError,
   verifyServingRelease,
   type ServingRelease,
@@ -130,10 +133,9 @@ export async function prepareUpdate(params: {
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
   let undoPinChannel = false;
-  const current = async (version: string): Promise<UpdateRunOutcome> => {
-    await verifyServingRelease(serving);
+  const maintainPlugins = async (root: string) => {
     const { plugins, step } = await runPluginMaintenance({
-      root: serving.root,
+      root,
       node,
       env,
       channel: params.channel,
@@ -141,9 +143,14 @@ export async function prepareUpdate(params: {
       acceptCapabilities: params.acceptCapabilities,
     });
     await recordStep(step);
+    return plugins?.changed === true;
+  };
+  const current = async (version: string): Promise<UpdateRunOutcome> => {
+    await verifyServingRelease(serving);
+    const pluginsChanged = await maintainPlugins(serving.root);
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
-    return { status: "current", version, pluginsChanged: plugins?.changed === true };
+    return { status: "current", version, pluginsChanged };
   };
   const fail = async (
     reason: string,
@@ -172,7 +179,17 @@ export async function prepareUpdate(params: {
       : fail("no-target", `No update target: ${formatErrorMessage(error)}`);
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let releaseRoot: string | undefined;
+  let rollbackRoot: string | undefined;
   let gitCheckout: string | undefined;
+  const discardBuild = async (root: string) => {
+    if (gitCheckout) {
+      await runCommandWithTimeout(
+        gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", root]),
+        { timeoutMs: 30_000, killProcessTree: true },
+      ).catch(() => undefined);
+    }
+    await fs.rm(path.dirname(root), { recursive: true, force: true }).catch(() => undefined);
+  };
   try {
     const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
     if (!lock.acquired) {
@@ -230,11 +247,20 @@ export async function prepareUpdate(params: {
           }
         }
       }
+      const nestedSlot =
+        !trial &&
+        params.sha &&
+        !pin &&
+        !params.firstDevSwitch &&
+        resolveTargetKind("git", params.requestedChannel) === "git"
+          ? await readNestedGitSlot(prefix)
+          : undefined;
       serving = await captureServingRelease({
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
         prefix,
         trial: superseded ? null : trial,
+        nestedSlot,
         env,
       });
       const servingVersion = owner ? owner.version : serving.version;
@@ -583,16 +609,69 @@ export async function prepareUpdate(params: {
             repaired.stderr,
           );
         }
+        if (nestedSlot) {
+          if (!servingSha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(servingSha)) {
+            return await fail(
+              "release-check-failed",
+              "Could not identify the running Git build for rollback.",
+            );
+          }
+          const dirs = await createGitReleaseDirs(prefix);
+          rollbackRoot = dirs.releaseRoot;
+          const rebuilt = await prepareGit({
+            checkout: target.checkout,
+            runningRoot,
+            sha: servingSha,
+            staging: dirs.releasePrefix,
+            node,
+            timeoutMs: remainingMs(),
+            onStep: (name, status) => onStep("rollback:" + name, status),
+          });
+          if (!rebuilt.ok) {
+            return await fail(
+              rebuilt.reason,
+              "The running version could not be rebuilt for rollback. It is still running.",
+              rebuilt.stderrTail,
+            );
+          }
+          const probe = await runCommandWithTimeout(
+            [node, path.join(rollbackRoot, "dist", "index.js"), "--version"],
+            {
+              cwd: rollbackRoot,
+              baseEnv: {
+                ...env,
+                OPENCLAW_LAUNCHER_IPC: undefined,
+                OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1",
+              },
+              timeoutMs: Math.min(30_000, remainingMs()),
+              killProcessTree: true,
+            },
+          );
+          if (
+            probe.code !== 0 ||
+            probe.termination !== "exit" ||
+            (await readBuiltRuntimeCommit(rollbackRoot)) !== servingSha
+          ) {
+            return await fail(
+              "release-check-failed",
+              "The rebuilt rollback version could not start as the running build.",
+              probe.stderr,
+            );
+          }
+          await verifyServingRelease(serving);
+        }
       }
       const warnings: string[] = [];
+      const fallback = rollbackRoot;
       const { launcher, previous } = await attachLauncher({
         prefix,
-        runningRoot,
-        selected: serving.selection?.capture.target,
+        runningRoot: fallback ?? runningRoot,
+        selected: fallback ? undefined : serving.selection?.capture.target,
         convertService: globalPackage,
         env,
         warn: (message) => warnings.push(message),
       });
+      rollbackRoot = undefined;
       if (target.kind === "git" && target.checkout !== runningRoot) {
         await markForwarding(target.checkout, launcher, prefix);
       }
@@ -614,15 +693,7 @@ export async function prepareUpdate(params: {
             schemas.state <= serving.schemas.state &&
             schemas.agent <= serving.schemas.agent)
         ) {
-          const { step } = await runPluginMaintenance({
-            root: releaseRoot,
-            node,
-            env,
-            channel: params.channel,
-            timeoutMs: remainingMs(),
-            acceptCapabilities: params.acceptCapabilities,
-          });
-          await recordStep(step);
+          await maintainPlugins(releaseRoot);
         }
       }
       if (frontend) {
@@ -639,11 +710,14 @@ export async function prepareUpdate(params: {
       const record = await recordPhase("activating", {
         after: {
           version: prepared.version,
-          ...(firstSwitch && target.kind === "git" ? { sha: target.sha } : {}),
+          ...((firstSwitch || nestedSlot) && target.kind === "git" ? { sha: target.sha } : {}),
           ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
         },
       });
       await verifyServingRelease(serving);
+      if (fallback && serving.selection) {
+        await followCanonicalSlot(prefix, serving.selection);
+      }
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
@@ -687,15 +761,13 @@ export async function prepareUpdate(params: {
         abandonedRoot &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
       ) {
-        if (gitCheckout) {
-          await runCommandWithTimeout(
-            gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", abandonedRoot]),
-            { timeoutMs: 30_000, killProcessTree: true },
-          ).catch(() => undefined);
+        await discardBuild(abandonedRoot);
+      }
+      if (rollbackRoot) {
+        const selected = await fs.realpath(gitReleaseSlot(prefix)).catch(() => null);
+        if (!selected || selected !== (await fs.realpath(rollbackRoot).catch(() => null))) {
+          await discardBuild(rollbackRoot);
         }
-        await fs
-          .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
-          .catch(() => undefined);
       }
       try {
         if (undoPinChannel) {

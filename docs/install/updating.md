@@ -41,6 +41,10 @@ For a Git release, local-change checks apply to the selected release worktree.
 Changes in its shared repository's original checkout stay untouched.
 An updater running from another worktree keeps the selected release as the
 current version and rollback target.
+For an older Git installation with releases under `node_modules` and no update
+receipt, pinning a different commit from a newer checkout with `openclaw update --sha <commit>`
+rebuilds the serving commit outside `node_modules` for rollback. The next Gateway
+start tries the requested commit.
 When OpenClaw runs under Bun, preparation uses Bun's production installer and
 keeps Bun for release checks and plugin maintenance. Bun is admitted through its
 WAL-reset-safe `node:sqlite` requirement, not the package's Node engine range.

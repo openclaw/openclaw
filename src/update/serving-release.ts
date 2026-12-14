@@ -1,9 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
-import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
+import { gitReleaseSlot } from "../infra/git-release-paths.js";
+import {
+  packageReleaseGlobalRoot,
+  readPackageReleaseSlotSync,
+} from "../infra/package-release-slot-path.js";
 import {
   capturePackageReleaseSlot,
   type PackageReleaseSlotCapture,
@@ -44,11 +48,24 @@ async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undef
   );
 }
 
+export async function readNestedGitSlot(prefix: string): Promise<string | undefined> {
+  const slot = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
+  const selected = readPackageReleaseSlotSync(slot);
+  if (
+    selected &&
+    !(await fs.lstat(gitReleaseSlot(prefix)).catch(ignoreMissingPath)) &&
+    (await fs.lstat(path.join(selected.releaseRoot, ".git")).catch(ignoreMissingPath))
+  ) {
+    return slot;
+  }
+}
+
 export async function captureServingRelease(params: {
   runningRoot: string;
   runningVersion: string;
   prefix: string;
   trial: Trial | null;
+  nestedSlot?: string;
   env: NodeJS.ProcessEnv;
 }): Promise<ServingRelease> {
   const trial = params.trial;
@@ -69,9 +86,12 @@ export async function captureServingRelease(params: {
           })
       : undefined;
   const rollbackRoot = trial?.phase === "rolled-back" ? trialRoot : undefined;
-  const slot = path.join(params.prefix, "openclaw");
+  const slot = params.nestedSlot ?? gitReleaseSlot(params.prefix);
   const selected = readPackageReleaseSlotSync(slot);
   if (!selected && !rollbackRoot) {
+    if (params.nestedSlot) {
+      throw new Error("The selected release changed while the update was starting.");
+    }
     if (trial !== null) {
       throw new Error(
         "The release trial has no valid selected release. Repair its selection before updating.",

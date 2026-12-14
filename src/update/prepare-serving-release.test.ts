@@ -40,7 +40,7 @@ const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
 const targetVersion = "2026.11.21";
 
-async function selectedRelease() {
+async function selectedRelease(nested = false) {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const fixture = await repository(false, ">=1", true, undefined, undefined, servingVersion);
   const git = (...args: string[]) => exec("git", ["-C", fixture.checkout, ...args]);
@@ -50,11 +50,24 @@ async function selectedRelease() {
     path.join(fixture.checkout, ".gitignore"),
     "dist/\nsteps.txt\nui-builds.txt\n",
   );
+  if (nested) {
+    await fs.appendFile(
+      path.join(fixture.checkout, "build.cjs"),
+      [
+        "",
+        "const commit = process.env.GIT_COMMIT;",
+        'fs.writeFileSync("dist/build-info.json", JSON.stringify({commit, buildId: commit}));',
+        'fs.writeFileSync("dist/index.js", "console.log(" + JSON.stringify(commit) + ")");',
+      ].join("\n"),
+    );
+    await git("add", "build.cjs");
+  }
   await git("add", ".gitignore");
   await git("commit", "-m", "ignore generated build files");
   const servingSha = (await git("rev-parse", "HEAD")).stdout.trim();
   const prefix = resolvePrefix();
-  let serving = path.join(prefix, "releases", "serving", "openclaw");
+  const layout = nested ? ["lib", "node_modules", "openclaw"] : ["openclaw"];
+  let serving = path.join(prefix, "releases", "serving", ...layout);
   await fs.mkdir(path.dirname(serving), { recursive: true });
   await git("worktree", "add", "--detach", serving, servingSha);
   serving = await fs.realpath(serving);
@@ -78,7 +91,13 @@ async function selectedRelease() {
     path.join(updater, "dist", "build-info.json"),
     JSON.stringify({ commit: targetSha, buildId: "updater-build" }),
   );
-  await switchLink(path.relative(prefix, serving));
+  if (nested) {
+    const slot = path.join(prefix, ...layout);
+    await fs.mkdir(path.dirname(slot), { recursive: true });
+    await fs.symlink(serving, slot, "junction");
+  } else {
+    await switchLink(path.relative(prefix, serving));
+  }
   await fs.appendFile(packagePath, "\n ");
   await fs.writeFile(path.join(fixture.checkout, "local-work.txt"), "uncommitted owner work\n");
   openOpenClawStateDatabase({ env: process.env });
@@ -88,6 +107,42 @@ async function selectedRelease() {
 afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
+});
+
+it("queues the exact pin with a runnable rebuild of the selected nested Git release", async () => {
+  const { prefix, serving, servingSha, updater, targetSha } = await selectedRelease(true);
+  vi.stubEnv("GIT_COMMIT", targetSha);
+  const run = await createUpdateRunAsync({ trigger: "cli", before: { version: targetVersion } });
+  const result = await prepareUpdate({
+    runId: run.runId,
+    runningRoot: updater,
+    runningVersion: targetVersion,
+    channel: "dev",
+    sha: targetSha,
+    node,
+  });
+  expect(result.status).toBe("pending");
+  const trial = await readTrial();
+  assert(trial);
+  const previous = path.resolve(prefix, trial.previous);
+  const target = path.resolve(prefix, trial.target);
+  expect(trial).toMatchObject({ phase: "pending", runId: run.runId });
+  expect(path.relative(prefix, previous).split(path.sep)).toEqual([
+    "releases",
+    expect.any(String),
+    "openclaw",
+  ]);
+  expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(previous);
+  expect(await fs.realpath(path.join(prefix, "lib", "node_modules", "openclaw"))).toBe(previous);
+  expect(await fs.realpath(serving)).toBe(serving);
+  for (const [root, sha] of [
+    [previous, servingSha],
+    [target, targetSha],
+  ] as const) {
+    expect(
+      (await exec(node, [path.join(root, "dist", "index.js"), "--version"])).stdout.trim(),
+    ).toBe(sha);
+  }
 });
 
 it.each([

@@ -18,7 +18,6 @@ import {
   shouldInstallWithoutScriptsOnWindows,
 } from "../infra/update-runner-git-commands.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
-import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { addGitCandidateWorktree } from "./target.js";
 
@@ -95,7 +94,6 @@ export async function prepareGit(params: {
     GIT_COMMIT: params.sha,
     PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
   };
-  const steps: UpdateStepResult[] = [];
   let reason = "worktree-failed";
   let cleanupManager: (() => Promise<void>) | undefined;
   let restoreWorkspace: (() => Promise<void>) | undefined;
@@ -120,9 +118,8 @@ export async function prepareGit(params: {
     runCommand,
     timeoutMs: remaining(),
     env,
-    stepIndex: steps.length,
+    stepIndex: 0,
     totalSteps: 1,
-    results: steps,
     progress: {
       onStepStart: async ({ name: stepName }) => {
         await params.onStep?.(stepName, "in_progress");

@@ -49,6 +49,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
+import { readNestedGitSlot } from "./serving-release.js";
 import { readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget, resolveTargetKind } from "./target.js";
 
@@ -320,8 +321,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
+  const prefix = resolvePrefix();
   const prepareLocally = Boolean(
-    opts.gitTag || opts.tag || opts.firstDevSwitch || switchingToPackage,
+    opts.gitTag ||
+    opts.tag ||
+    opts.firstDevSwitch ||
+    switchingToPackage ||
+    (opts.sha && opts.restart && (await readNestedGitSlot(prefix)) && !(await readTrial(prefix))),
   );
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
