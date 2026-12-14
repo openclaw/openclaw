@@ -61,6 +61,7 @@ export function resolveDeferredReceiver(
   }
   let runAt = next;
   const runningAtMs = job.state.runningAtMs;
+  const preserveEveryAnchor = job.schedule.kind === "every" && shouldPreserveEveryAnchor(job);
   const preservesOccurrence =
     (job.state.runningScheduleChangeId !== undefined &&
       job.state.runningScheduleChangeId !== job.state.runningReceiptId) ||
@@ -74,7 +75,7 @@ export function resolveDeferredReceiver(
       job.schedule.kind === "at"
         ? resolveForcePreservedOneShotAtMs(job)
         : computeJobNextRunAtMs(job, nowMs, {
-            preserveEveryAnchor: shouldPreserveEveryAnchor(job),
+            preserveEveryAnchor,
             afterRunning: job.state.runningScheduleChangeId === undefined,
           });
     if (!hasScheduledNextRunAtMs(future) || future <= nowMs) {
@@ -94,8 +95,7 @@ export function resolveDeferredReceiver(
     job.pacing && !preservesOccurrence && job.state.runningScheduleChangeId === undefined;
   const useActualSlot =
     hookAction === "wake" &&
-    (runningAtMs !== undefined ||
-      (job.state.lastRunAtMs !== undefined && !shouldPreserveEveryAnchor(job)));
+    (runningAtMs !== undefined || (job.state.lastRunAtMs !== undefined && !preserveEveryAnchor));
   const schedule =
     job.schedule.kind === "every"
       ? {
@@ -122,7 +122,14 @@ export function resolveDeferredReceiver(
   }
   if (reachable === "unknown") {
     if (schedule.kind === "every") {
-      const first = firstActiveIntervalRunAtMs(activeHours, runAt, schedule.everyMs, userTimezone);
+      const start =
+        preserveEveryAnchor && runningAtMs === undefined
+          ? computeJobNextRunAtMs(job, Math.max(runAt, nowMs), { preserveEveryAnchor })
+          : runAt;
+      if (start === undefined) {
+        return undefined;
+      }
+      const first = firstActiveIntervalRunAtMs(activeHours, start, schedule.everyMs, userTimezone);
       if (first !== undefined) {
         return { ...occurrence, runAtMs: first };
       }
@@ -440,21 +447,23 @@ export async function wake(
   const expectedTarget = opts.captureWakeTarget
     ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
     : opts.expectedTarget;
-  const current = job.pacing && opts.captureWakeTarget ? assertReceiverCurrent() : receiver;
-  const { notBeforeRunAtMs } = current;
-  const assertCurrent = () => {
+  const assertCurrent = (cutoff?: number) => {
     opts.commitGuard?.();
-    if (assertReceiverCurrent().notBeforeRunAtMs !== notBeforeRunAtMs) {
+    const current = assertReceiverCurrent();
+    if (cutoff !== undefined && current.notBeforeRunAtMs !== cutoff) {
       throw new Error("Scheduled wake receiver changed during admission; retry the wake");
     }
+    return current;
   };
-  assertCurrent();
+  const current = assertCurrent(
+    job.pacing && opts.captureWakeTarget ? undefined : receiver.notBeforeRunAtMs,
+  );
   const pending = state.deps.deferSessionEvent(
     text,
     current.job,
     expectedTarget,
-    assertCurrent,
-    notBeforeRunAtMs,
+    () => assertCurrent(current.notBeforeRunAtMs),
+    current.notBeforeRunAtMs,
     opts.coalescing
       ? { ...opts.coalescing, revision, assertCurrent: assertReceiverCurrent }
       : undefined,

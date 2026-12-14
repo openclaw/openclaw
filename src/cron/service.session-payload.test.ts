@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -263,492 +264,309 @@ describe("ordinary session agent turns", () => {
   );
 });
 
-describe("deferred wake during recurring execution", () => {
+describe("deferred wakes during scheduled and manual runs", () => {
+  const at = (time: string) => Date.parse(`2026-12-${time}Z`);
+  const hour = 3_600_000;
+  const day = 24 * hour;
+  const activeHours = { start: "09:00", end: "10:00", timezone: "UTC" };
+  const notice = { mode: "next-heartbeat", text: "new notice" } as const;
+  const ok = { status: "ok", executionStarted: true } as const;
+  const timeout = {
+    status: "error",
+    error: "provider request timed out",
+    errorClassification: { kind: "reason", reason: "timeout" },
+    executionStarted: true,
+  } as const;
+
+  async function reminder(anchor: number, input: Partial<CronJobCreate>) {
+    const defer = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
+    const move = vi.fn<NonNullable<CronServiceDeps["rescheduleDeferredSessionEvents"]>>();
+    const { cron, clock, run, tick } = await service(
+      {
+        resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+        deferSessionEvent: defer,
+        rescheduleDeferredSessionEvents: move,
+      },
+      anchor - 60_000,
+    );
+    const job = await cron.add(
+      jobInput({
+        payload: { kind: "agentTurn", message: "Check the inbox" },
+        ...input,
+      }),
+    );
+    await cron.start();
+    const current = () => expectDefined(cron.getJob(job.id), "saved reminder");
+    const cutoffs = () => defer.mock.calls.map((call) => call[4]);
+    async function duringRun(
+      start: () => Promise<unknown>,
+      check: () => Promise<void>,
+      result: CronJobExecutionResult = ok,
+    ) {
+      const entered = createDeferred();
+      const release = createDeferred();
+      run.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        return result;
+      });
+      const running = start();
+      try {
+        await awaitGateBeforeSettlement(entered.promise, running, "Reminder did not start");
+        await check();
+      } finally {
+        release.resolve();
+        await running;
+      }
+    }
+    return { cron, clock, run, tick, job, current, cutoffs, move, duringRun };
+  }
+
   it.each([
     ["cron", "before"],
     ["every", "before"],
     ["cron", "during"],
-  ] as const)(
-    "keeps an active paced %s/%s eligible when its authored slots miss the window",
-    async (kind, timing) => {
-      const entered = createDeferred();
-      const release = createDeferred();
-      const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
-        entered.resolve();
-        await release.promise;
-        return {
-          status: "ok",
-          executionStarted: true,
-          nextCheck: { delayMs: timing === "during" ? 240_000 : 86_399_000 },
-        };
+  ] as const)("keeps a paced %s eligible after editing hours %s its run", async (kind, timing) => {
+    const anchor = at("09T08:00");
+    const { cron, clock, run, tick, job, current, cutoffs, duringRun } = await reminder(anchor, {
+      schedule:
+        kind === "cron"
+          ? { kind, expr: "0 9 * * *", tz: "UTC", staggerMs: 300_000 }
+          : { kind, everyMs: 12 * hour, anchorMs: anchor },
+      pacing: { min: "1m", max: "26h" },
+      activeHours: { ...activeHours, start: "08:00" },
+    });
+    if (kind === "cron") {
+      expect(job.schedule).toMatchObject({ staggerMs: 300_000 });
+    }
+    const first = expectDefined(job.state.nextRunAtMs, "first reminder");
+    const minute = new Date(first).getUTCMinutes() === 0 ? 2 : 0;
+    const paced = at("10T09:00:30") + minute * 60_000;
+    const started = kind === "every" ? paced + 30_000 : paced;
+    const next = timing === "during" ? at("10T09:15") : started + day;
+    run.mockResolvedValueOnce({ ...ok, nextCheck: { delayMs: paced - first } });
+    await tick(first);
+    expect(current().state.pacedNextRunAtMs).toBe(paced);
+    clock.setTime(first + 60_000);
+    if (timing === "before") {
+      await cron.update(job.id, {
+        activeHours:
+          kind === "every"
+            ? activeHours
+            : {
+                start: minute === 0 ? "09:00" : "09:02",
+                end: minute === 0 ? "09:01" : "09:03",
+                timezone: "UTC",
+              },
       });
-      const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
-      const { cron, tick, clock } = await service(
-        {
-          runSessionEvent,
-          deferSessionEvent,
-          resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
-        },
-        Date.parse("2026-12-09T07:59:00Z"),
-      );
-      const job = await cron.add(
-        jobInput({
-          schedule:
-            kind === "cron"
-              ? { kind, expr: "0 9 * * *", tz: "UTC", staggerMs: 300_000 }
-              : { kind, everyMs: 43_200_000, anchorMs: Date.parse("2026-12-09T08:00:00Z") },
-          pacing: { min: "1m", max: "26h" },
-          activeHours: { start: "08:00", end: "10:00", timezone: "UTC" },
-          payload: { kind: "agentTurn", message: "Check the inbox" },
-        }),
-      );
-      if (kind === "cron") {
-        expect(job.schedule).toMatchObject({ kind: "cron", staggerMs: 300_000 });
-      }
-      const first = job.state.nextRunAtMs;
-      if (first === undefined) {
-        throw new Error("Cron did not schedule its first occurrence");
-      }
-      const minute = new Date(first).getUTCMinutes() === 0 ? 2 : 0;
-      const started = Date.parse("2026-12-10T09:00:30Z") + minute * 60_000;
-      const runningAt = kind === "every" ? started + 30_000 : started;
-      const next =
-        timing === "during" ? Date.parse("2026-12-10T09:15:00Z") : runningAt + 86_400_000;
-      let running: Promise<void> | undefined;
-      try {
-        await cron.start();
-        runSessionEvent.mockResolvedValueOnce({
-          status: "ok",
-          executionStarted: true,
-          nextCheck: { delayMs: started - first },
-        });
-        await tick(first);
-        expect(cron.getJob(job.id)?.state.pacedNextRunAtMs).toBe(started);
-        clock.setTime(first + 60_000);
-        if (timing === "before") {
-          await cron.update(job.id, {
-            activeHours: {
-              start: kind === "every" || minute === 0 ? "09:00" : "09:02",
-              end: kind === "every" ? "10:00" : minute === 0 ? "09:01" : "09:03",
-              timezone: "UTC",
-            },
-          });
-        }
-        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(started);
-        if (kind === "every") {
-          runSessionEvent.mockResolvedValueOnce({
-            status: "error",
-            error: "provider request timed out",
-            errorClassification: { kind: "reason", reason: "timeout" },
-            executionStarted: true,
-          });
-          await tick(started);
-          expect(cron.getJob(job.id)?.state).toMatchObject({
-            consecutiveErrors: 1,
-            nextRunAtMs: runningAt,
-          });
-        }
-        running = tick(runningAt);
-        await awaitGateBeforeSettlement(entered.promise, running, "Paced occurrence did not start");
+    }
+    expect(current().state.nextRunAtMs).toBe(paced);
+    if (kind === "every") {
+      run.mockResolvedValueOnce(timeout);
+      await tick(paced);
+      expect(current().state).toMatchObject({ consecutiveErrors: 1, nextRunAtMs: started });
+    }
+    await duringRun(
+      () => tick(started),
+      async () => {
         if (timing === "during") {
-          clock.setTime(Date.parse("2026-12-10T09:10:00Z"));
+          clock.setTime(at("10T09:10"));
           await cron.update(job.id, {
             activeHours: { start: "09:10", end: "09:20", timezone: "UTC" },
           });
-          clock.setTime(Date.parse("2026-12-10T09:11:00Z"));
-        } else {
-          clock.setTime(runningAt + 1_000);
         }
-        const wake = await cron.wake({ mode: "next-heartbeat", text: "new notice" });
-        release.resolve();
-        await running;
-        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
-        await tick(next);
-        expect(runSessionEvent).toHaveBeenCalledTimes(kind === "every" ? 4 : 3);
-        expect(cron.getJob(job.id)?.state.lastRunAtMs).toBe(next);
-        expect(wake).toMatchObject({ ok: true });
-        expect(deferSessionEvent).toHaveBeenCalledOnce();
-        expect(deferSessionEvent.mock.calls[0]?.[4]).toBeGreaterThan(runningAt);
-        expect(deferSessionEvent.mock.calls[0]?.[4]).toBeLessThanOrEqual(next);
-      } finally {
-        release.resolve();
-        await running;
-      }
-    },
-  );
+        clock.setTime(timing === "during" ? at("10T09:11") : started + 1_000);
+        expect(await cron.wake(notice)).toEqual({ ok: true });
+      },
+      { ...ok, nextCheck: { delayMs: timing === "during" ? 240_000 : day - 1_000 } },
+    );
+    expect(current().state.nextRunAtMs).toBe(next);
+    await tick(next);
+    expect(run).toHaveBeenCalledTimes(kind === "every" ? 4 : 3);
+    expect(current().state.lastRunAtMs).toBe(next);
+    expect(cutoffs()).toHaveLength(1);
+    expect(cutoffs()[0]).toBeGreaterThan(started);
+    expect(cutoffs()[0]).toBeLessThanOrEqual(next);
+  });
+
+  async function recoveringReminder() {
+    const anchorMs = at("11T09:00");
+    const fixture = await reminder(anchorMs, {
+      schedule: { kind: "every", everyMs: hour, anchorMs },
+      activeHours: { ...activeHours, end: "17:00" },
+    });
+    fixture.run.mockResolvedValueOnce({
+      status: "error",
+      error: "429 rate limited",
+      provider: "openai",
+      rateLimitResetAt: at("11T15:30"),
+      executionStarted: true,
+    });
+    await fixture.tick(anchorMs);
+    expect(fixture.current().state).toMatchObject({
+      consecutiveErrors: 1,
+      nextRunAtMs: at("11T16:00"),
+    });
+    fixture.clock.setTime(at("11T09:02"));
+    return fixture;
+  }
 
   it("refuses a wake whose cutoff changes during target capture", async () => {
-    const anchor = Date.parse("2026-12-11T09:00:00Z");
-    const next = Date.parse("2026-12-11T10:00:00Z");
-    const capturing = createDeferred();
-    const releaseCapture = createDeferred();
-    const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>(
-      async (_text, _job, _target, assertCurrent) => {
-        assertCurrent();
-      },
-    );
-    const { cron, tick, clock, run } = await service(
-      {
-        deferSessionEvent,
-        resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
-      },
-      anchor - 60_000,
-    );
-    const job = await cron.add(
-      jobInput({
-        schedule: { kind: "every", everyMs: 3_600_000, anchorMs: anchor },
-        payload: { kind: "agentTurn", message: "Check the inbox" },
+    const { cron, clock, job, current, cutoffs, tick, run } = await recoveringReminder();
+    await expect(
+      cron.wake({
+        ...notice,
+        captureWakeTarget: async (agentId, sessionKey) => {
+          clock.setTime(at("11T09:05"));
+          await cron.run(job.id, "force");
+          return {
+            agentId,
+            sessionKey,
+            sessionId: "capture-fixture",
+            generation: "capture-fixture",
+          };
+        },
       }),
-    );
-    let waking: Promise<unknown> | undefined;
-    try {
-      await cron.start();
-      run.mockResolvedValueOnce({
-        status: "error",
-        error: "429 rate limited",
-        provider: "openai",
-        rateLimitResetAt: Date.parse("2026-12-11T15:30:00Z"),
-        executionStarted: true,
-      });
-      await tick(anchor);
-      expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(Date.parse("2026-12-11T16:00:00Z"));
-      clock.setTime(anchor + 120_000);
-      waking = cron
-        .wake({
-          mode: "next-heartbeat",
-          text: "new notice",
-          captureWakeTarget: async (agentId, sessionKey) => {
-            capturing.resolve();
-            await releaseCapture.promise;
-            return {
-              agentId,
-              sessionKey,
-              sessionId: "capture-fixture",
-              generation: "capture-fixture",
-            };
-          },
-        })
-        .catch((error: unknown) => error);
-      await awaitGateBeforeSettlement(capturing.promise, waking, "Wake did not capture its target");
-      clock.setTime(anchor + 300_000);
-      await cron.run(job.id, "force");
-      expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
-      releaseCapture.resolve();
-      const result = await waking;
-      await tick(next);
-      expect(run).toHaveBeenCalledTimes(3);
-      expect(cron.getJob(job.id)?.state.lastRunAtMs).toBe(next);
-      expect(result).toBeInstanceOf(Error);
-      expect(String(result)).toContain("Scheduled wake receiver changed during admission");
-    } finally {
-      releaseCapture.resolve();
-      await waking;
-    }
+    ).rejects.toThrow("Scheduled wake receiver changed during admission");
+    expect(cutoffs()).toEqual([]);
+    expect(current().state.nextRunAtMs).toBe(at("11T10:00"));
+    await tick(at("11T10:00"));
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(current().state.lastRunAtMs).toBe(at("11T10:00"));
   });
 
-  it.each(["before", "during"] as const)(
-    "reschedules notices accepted %s manual recovery",
-    async (timing) => {
-      const anchor = Date.parse("2026-12-11T09:00:00Z");
-      const started = Date.parse("2026-12-11T09:05:00Z");
-      const next = Date.parse("2026-12-11T10:00:00Z");
-      const entered = createDeferred();
-      const release = createDeferred();
-      const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
-        entered.resolve();
-        await release.promise;
-        return { status: "ok", executionStarted: true };
-      });
-      const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
-      const rescheduleDeferredSessionEvents =
-        vi.fn<NonNullable<CronServiceDeps["rescheduleDeferredSessionEvents"]>>();
-      const { cron, tick, clock } = await service(
-        {
-          runSessionEvent,
-          deferSessionEvent,
-          rescheduleDeferredSessionEvents,
-          resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
-        },
-        anchor - 60_000,
-      );
-      const job = await cron.add(
-        jobInput({
-          schedule: { kind: "every", everyMs: 3_600_000, anchorMs: anchor },
-          activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
-          payload: { kind: "agentTurn", message: "Check the inbox" },
-        }),
-      );
-      let running: Promise<unknown> | undefined;
-      try {
-        await cron.start();
-        runSessionEvent.mockResolvedValueOnce({
-          status: "error",
-          error: "429 rate limited",
-          provider: "openai",
-          rateLimitResetAt: Date.parse("2026-12-11T15:30:00Z"),
-          executionStarted: true,
-        });
-        await tick(anchor);
-        expect(cron.getJob(job.id)?.state).toMatchObject({
-          consecutiveErrors: 1,
-          nextRunAtMs: Date.parse("2026-12-11T16:00:00Z"),
-        });
-        clock.setTime(anchor + 120_000);
-        const priorWake =
-          timing === "before"
-            ? await cron.wake({ mode: "next-heartbeat", text: "new notice" })
-            : undefined;
-        clock.setTime(started);
-        running = cron.run(job.id, "force");
-        await awaitGateBeforeSettlement(entered.promise, running, "Manual recovery did not start");
-        clock.setTime(started + 60_000);
-        const wake = priorWake ?? (await cron.wake({ mode: "next-heartbeat", text: "new notice" }));
-        release.resolve();
-        await running;
-        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
-        await tick(next);
-        expect(runSessionEvent).toHaveBeenCalledTimes(3);
-        expect(cron.getJob(job.id)?.state.lastRunAtMs).toBe(next);
-        expect(wake).toMatchObject({ ok: true });
-        expect(deferSessionEvent).toHaveBeenCalledOnce();
-        expect(deferSessionEvent.mock.calls[0]?.[4]).toBe(Date.parse("2026-12-11T16:00:00Z"));
-        expect(rescheduleDeferredSessionEvents).toHaveBeenCalledExactlyOnceWith(
-          job.id,
-          Date.parse("2026-12-11T16:00:00Z"),
-          next,
-        );
-      } finally {
-        release.resolve();
-        await running;
-      }
-    },
-  );
+  it("reschedules notices accepted before and during manual recovery", async () => {
+    const { cron, clock, job, current, cutoffs, move, duringRun, tick, run } =
+      await recoveringReminder();
+    expect(await cron.wake(notice)).toEqual({ ok: true });
+    clock.setTime(at("11T09:05"));
+    await duringRun(
+      () => cron.run(job.id, "force"),
+      async () => {
+        clock.setTime(at("11T09:06"));
+        expect(await cron.wake({ ...notice, text: "second notice" })).toEqual({ ok: true });
+      },
+    );
+    const next = at("11T10:00");
+    const old = at("11T16:00");
+    expect(cutoffs()).toEqual([old, old]);
+    expect(move).toHaveBeenCalledExactlyOnceWith(job.id, old, next);
+    expect(current().state.nextRunAtMs).toBe(next);
+    await tick(next);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(current().state.lastRunAtMs).toBe(next);
+  });
 
   it("keeps a paced interval notice eligible for the next actual run", async () => {
-    const anchor = Date.parse("2026-12-09T09:10:00Z");
-    const previous = Date.parse("2026-12-10T09:07:00Z");
-    const started = Date.parse("2026-12-11T09:05:00Z");
-    const next = Date.parse("2026-12-12T09:05:00Z");
-    const entered = createDeferred();
-    const release = createDeferred();
-    const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
-      entered.resolve();
-      await release.promise;
-      return { status: "ok", executionStarted: true };
+    const anchorMs = at("09T09:10");
+    const previous = at("10T09:07");
+    const started = at("11T09:05");
+    const next = started + day;
+    const { cron, clock, tick, run, current, cutoffs, duringRun } = await reminder(anchorMs, {
+      schedule: { kind: "every", everyMs: day, anchorMs },
+      pacing: { min: "1m", max: "24h" },
+      activeHours,
     });
-    const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
-    const { cron, tick, clock } = await service(
-      {
-        runSessionEvent,
-        deferSessionEvent,
-        resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
-      },
-      anchor - 60_000,
-    );
-    const job = await cron.add(
-      jobInput({
-        schedule: { kind: "every", everyMs: 86_400_000, anchorMs: anchor },
-        pacing: { min: "1m", max: "24h" },
-        activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
-        payload: { kind: "agentTurn", message: "Check the inbox" },
-      }),
-    );
-    let running: Promise<void> | undefined;
-    try {
-      await cron.start();
-      for (const [at, delayMs, nextRunAtMs] of [
-        [anchor, 86_220_000, previous],
-        [previous, 86_280_000, started],
-      ] as const) {
-        runSessionEvent.mockResolvedValueOnce({
-          status: "ok",
-          executionStarted: true,
-          nextCheck: { delayMs },
-        });
-        await tick(at);
-        expect(cron.getJob(job.id)?.state).toMatchObject({
-          lastRunAtMs: at,
-          lastRunStatus: "ok",
-          nextRunAtMs,
-          pacedNextRunAtMs: nextRunAtMs,
-        });
-      }
-      running = tick(started);
-      await awaitGateBeforeSettlement(entered.promise, running, "Paced interval did not start");
-      clock.setTime(Date.parse("2026-12-11T09:11:00Z"));
-      const wake = await cron.wake({ mode: "next-heartbeat", text: "new notice" });
-      release.resolve();
-      await running;
-      expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
-      await tick(next);
-      expect(runSessionEvent).toHaveBeenCalledTimes(4);
-      expect(cron.getJob(job.id)?.state.lastRunAtMs).toBe(next);
-      expect(wake).toMatchObject({ ok: true });
-      expect(deferSessionEvent).toHaveBeenCalledOnce();
-      const cutoff = deferSessionEvent.mock.calls[0]?.[4];
-      expect(cutoff).toBeGreaterThan(started);
-      expect(cutoff).toBeLessThanOrEqual(next);
-    } finally {
-      release.resolve();
-      await running;
+    for (const [start, following] of [
+      [anchorMs, previous],
+      [previous, started],
+    ] as const) {
+      run.mockResolvedValueOnce({ ...ok, nextCheck: { delayMs: following - start } });
+      await tick(start);
+      expect(current().state).toMatchObject({
+        lastRunAtMs: start,
+        lastRunStatus: "ok",
+        nextRunAtMs: following,
+        pacedNextRunAtMs: following,
+      });
     }
+    await duringRun(
+      () => tick(started),
+      async () => {
+        clock.setTime(at("11T09:11"));
+        expect(await cron.wake(notice)).toEqual({ ok: true });
+      },
+    );
+    expect(current().state.nextRunAtMs).toBe(next);
+    await tick(next);
+    expect(run).toHaveBeenCalledTimes(4);
+    expect(current().state.lastRunAtMs).toBe(next);
+    expect(cutoffs()).toHaveLength(1);
+    expect(cutoffs()[0]).toBeGreaterThan(started);
+    expect(cutoffs()[0]).toBeLessThanOrEqual(next);
   });
 
-  it.each(["ordinary", "recovery", "unreachable-recovery"] as const)(
-    "defers notices only to reachable occurrences after delayed %s",
-    async (scenario) => {
+  it.each([
+    ["ordinary", "11T08:59", "11T09:01", "11T21:01"],
+    ["recovery", "10T09:00", "11T09:05", "12T09:00"],
+    ["unreachable-recovery", "10T08:00", "11T09:10", "12T08:00"],
+  ] as const)(
+    "defers only to reachable occurrences after delayed %s",
+    async (scenario, anchor, start, next) => {
+      const anchorMs = at(anchor);
+      const started = at(start);
       const recovery = scenario !== "ordinary";
       const unreachable = scenario === "unreachable-recovery";
-      const anchor = Date.parse(
-        unreachable
-          ? "2026-12-10T08:00:00Z"
-          : recovery
-            ? "2026-12-10T09:00:00Z"
-            : "2026-12-11T08:59:00Z",
-      );
-      const started = Date.parse(
-        unreachable
-          ? "2026-12-11T09:10:00Z"
-          : recovery
-            ? "2026-12-11T09:05:00Z"
-            : "2026-12-11T09:01:00Z",
-      );
-      const cutoff = started + 1;
-      const next = Date.parse(
-        unreachable
-          ? "2026-12-12T08:00:00Z"
-          : recovery
-            ? "2026-12-12T09:00:00Z"
-            : "2026-12-11T21:01:00Z",
-      );
-      const entered = createDeferred();
-      const release = createDeferred();
-      const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
-        entered.resolve();
-        await release.promise;
-        return { status: "ok", executionStarted: true };
+      const { cron, clock, run, tick, current, cutoffs, duringRun } = await reminder(anchorMs, {
+        schedule: { kind: "every", everyMs: recovery ? day : 12 * hour, anchorMs },
+        activeHours,
       });
-      const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
-      const { cron, tick, clock } = await service(
-        {
-          runSessionEvent,
-          deferSessionEvent,
-          resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
-        },
-        anchor - 60_000,
-      );
-      const job = await cron.add(
-        jobInput({
-          schedule: {
-            kind: "every",
-            everyMs: recovery ? 86_400_000 : 43_200_000,
-            anchorMs: anchor,
-          },
-          activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
-          payload: { kind: "agentTurn", message: "Check the inbox" },
-        }),
-      );
-      let running: Promise<void> | undefined;
-      try {
-        await cron.start();
-        if (recovery) {
-          runSessionEvent.mockResolvedValueOnce({
-            status: "error",
-            error: unreachable ? "provider request timed out" : "provider unavailable",
-            errorClassification: unreachable ? { kind: "reason", reason: "timeout" } : undefined,
-            executionStarted: true,
-          });
-          await tick(Date.parse(unreachable ? "2026-12-11T09:05:00Z" : "2026-12-10T09:00:00Z"));
-          expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(1);
-          if (unreachable) {
-            expect(cron.getJob(job.id)?.state.nextRunAtMs).toBeLessThanOrEqual(started);
-          }
-        }
-        running = tick(started);
-        await awaitGateBeforeSettlement(entered.promise, running, "Interval did not start");
-        clock.setTime(started + 60_000);
-        expect(await cron.wake({ mode: "next-heartbeat", text: "new notice" })).toMatchObject({
-          ok: !unreachable,
-        });
-        expect(deferSessionEvent.mock.calls.map((call) => call[4])).toEqual(
-          unreachable ? [] : [cutoff],
+      if (recovery) {
+        run.mockResolvedValueOnce(
+          unreachable
+            ? timeout
+            : { status: "error", error: "provider unavailable", executionStarted: true },
         );
-        release.resolve();
-        await running;
-        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(next);
-      } finally {
-        release.resolve();
-        await running;
+        await tick(unreachable ? at("11T09:05") : anchorMs);
+        expect(current().state.consecutiveErrors).toBe(1);
+        if (unreachable) {
+          expect(current().state.nextRunAtMs).toBeLessThanOrEqual(started);
+        }
       }
+      await duringRun(
+        () => tick(started),
+        async () => {
+          clock.setTime(started + 60_000);
+          expect(await cron.wake(notice)).toMatchObject({ ok: !unreachable });
+          expect(cutoffs()).toEqual(unreachable ? [] : [started + 1]);
+        },
+      );
+      expect(current().state.nextRunAtMs).toBe(at(next));
     },
   );
-});
 
-describe("deferred wake during edited schedule execution", () => {
   it.each(["at", "cron"] as const)(
     "keeps an overdue edited %s eligible for a later notice",
     async (kind) => {
-      const started = Date.parse("2026-12-11T09:00:00Z");
-      const replacement = started + 120_000;
-      const entered = createDeferred();
-      const release = createDeferred();
-      const runSessionEvent = vi.fn(async (): Promise<CronJobExecutionResult> => {
-        entered.resolve();
-        await release.promise;
-        return { status: "ok", executionStarted: true };
+      const started = at("11T09:00");
+      const replacement = at("11T09:02");
+      const { cron, clock, job, run, tick, current, cutoffs, duringRun } = await reminder(started, {
+        schedule:
+          kind === "at"
+            ? schedule(kind, started)
+            : { kind, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
+        deleteAfterRun: false,
       });
-      const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
-      const { cron, tick, clock } = await service(
-        {
-          runSessionEvent,
-          deferSessionEvent,
-          resolveSessionEventTarget: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
+      await duringRun(
+        () => tick(started),
+        async () => {
+          clock.setTime(at("11T09:01"));
+          await cron.update(job.id, {
+            schedule:
+              kind === "at"
+                ? schedule(kind, replacement)
+                : { kind, expr: "2 9 * * *", tz: "UTC", staggerMs: 0 },
+          });
+          expect(current().state).toMatchObject({ runningAtMs: started, nextRunAtMs: replacement });
+          clock.setTime(at("11T09:03"));
+          expect(await cron.wake(notice)).toEqual({ ok: true });
         },
-        started - 60_000,
       );
-      const job = await cron.add(
-        jobInput({
-          schedule:
-            kind === "at"
-              ? schedule("at", started)
-              : { kind, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
-          deleteAfterRun: false,
-          payload: { kind: "agentTurn", message: "Check the inbox" },
-        }),
-      );
-      let running: Promise<void> | undefined;
-      try {
-        await cron.start();
-        running = tick(started);
-        await awaitGateBeforeSettlement(entered.promise, running, "One-shot did not start");
-        clock.setTime(started + 60_000);
-        await cron.update(job.id, {
-          schedule:
-            kind === "at"
-              ? schedule("at", replacement)
-              : { kind, expr: "2 9 * * *", tz: "UTC", staggerMs: 0 },
-        });
-        expect(cron.getJob(job.id)?.state).toMatchObject({
-          runningAtMs: started,
-          nextRunAtMs: replacement,
-        });
-        clock.setTime(started + 180_000);
-        const wake = await cron.wake({ mode: "next-heartbeat", text: "new notice" });
-        release.resolve();
-        await running;
-        expect(cron.getJob(job.id)).toMatchObject({
-          enabled: true,
-          state: { nextRunAtMs: replacement },
-        });
-        await tick(started + 180_000);
-        expect(runSessionEvent).toHaveBeenCalledTimes(2);
-        expect(cron.getJob(job.id)?.enabled).toBe(kind === "cron");
-        expect(wake).toMatchObject({ ok: true });
-        expect(deferSessionEvent.mock.calls.map((call) => call[4])).toEqual([replacement]);
-      } finally {
-        release.resolve();
-        await running;
-      }
+      expect(current()).toMatchObject({ enabled: true, state: { nextRunAtMs: replacement } });
+      await tick(at("11T09:03"));
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(current().enabled).toBe(kind === "cron");
+      expect(cutoffs()).toEqual([replacement]);
     },
   );
 });
