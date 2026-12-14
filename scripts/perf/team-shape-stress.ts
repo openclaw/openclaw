@@ -672,12 +672,15 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
   ) {
     options.now = baselineSource.options.now;
   }
+  const harnessSourceTree = !options.smoke ? stressHarnessTree(root) : null;
+  if (!options.smoke && harnessSourceTree === null)
+    throw new Error("Non-smoke comparisons require a clean, identifiable harness source tree");
   const machine = options.sreTargets ? readProcessMachineIdentity() : null;
   const comparisonIssues: Record<string, string> = {};
   const baselineIssues: Record<string, string> = {};
   const manifest = {
     format: "openclaw-team-stress-v1",
-    harnessSourceTree: !options.smoke ? stressHarnessTree(root) : null,
+    harnessSourceTree,
     comparisonIssues,
     baselineIssues,
     options: {

@@ -24,18 +24,34 @@ export function parseStressSpawnReceipt(text: string) {
   return { runId: accepted.runId, childSessionKey: accepted.childSessionKey };
 }
 
-function hasBodyContent(value: unknown) {
-  return (
-    typeof value === "string" ||
-    (Array.isArray(value) &&
-      value.every(
-        (block: unknown) =>
-          isRecord(block) &&
-          typeof block.type === "string" &&
-          block.type.length > 0 &&
-          (block.type !== "text" || typeof block.text === "string"),
-      ))
-  );
+const nonempty = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0;
+
+function hasBodyContent(value: unknown): boolean {
+  if (typeof value === "string") return true;
+  if (!Array.isArray(value)) return false;
+  return value.every((block: unknown) => {
+    if (!isRecord(block)) return false;
+    switch (block.type) {
+      case "text":
+        return typeof block.text === "string";
+      case "thinking":
+        return typeof block.thinking === "string";
+      case "toolCall":
+        return nonempty(block.id) && nonempty(block.name) && isRecord(block.arguments);
+      case "toolResult":
+        return (
+          nonempty(block.toolCallId) &&
+          nonempty(block.toolName) &&
+          (block.isError === undefined || typeof block.isError === "boolean") &&
+          hasBodyContent(block.content)
+        );
+      case "image":
+        return nonempty(block.data) && nonempty(block.mimeType);
+      default:
+        return false;
+    }
+  });
 }
 
 function bodyProjectionHash(message: Record<string, unknown>) {
@@ -118,6 +134,7 @@ export function createTeamStressFanoutReceipts(
   const injectionSessions = new Set(injectionKeys);
   const sessionReceipts = new Map<string, Map<string, number[]>>();
   const optionalFrameWitnesses = new Map<string, number[]>();
+  const hiddenFrameCandidates = new Map<string, Record<string, unknown>>();
   const bodyProjections = new Map<string, Map<string, number[]>>();
   const bodyFailures = new Map<string, string>();
   const injected = new Map<string, number[]>();
@@ -180,6 +197,21 @@ export function createTeamStressFanoutReceipts(
           payload.ts,
         ]);
         record(receipts, identity, client);
+        if (
+          event === "sessions.changed" &&
+          payload.phase === "message" &&
+          typeof payload.messageId === "string" &&
+          nonempty(payload.sessionId) &&
+          options.optionalRosterClient
+        ) {
+          hiddenFrameCandidates.set(identity, {
+            sessionKey,
+            sessionId: payload.sessionId,
+            messageId: payload.messageId,
+            session: payload.session,
+            hasActiveRun: payload.hasActiveRun,
+          });
+        }
         if (event === "session.message" && (options.requiresBody || options.optionalRosterClient)) {
           const kind = classifyMessageReceipt(payload);
           if (kind === "malformed")
@@ -231,6 +263,35 @@ export function createTeamStressFanoutReceipts(
         (!requireWorkloadQuiet || performance.now() - lastWorkloadEventAt >= 1000) &&
         pendingInjections().length === 0
       );
+    },
+    async verifyHiddenReceipts(
+      readMessage: (sessionKey: string, sessionId: string, messageId: string) => Promise<unknown>,
+    ) {
+      for (const [identity, payload] of hiddenFrameCandidates) {
+        const key = payload.sessionKey as string;
+        const counts = sessionReceipts.get(key)?.get(identity);
+        if (!foregroundKeys.has(key) || !counts) continue;
+        const max = Math.max(...counts);
+        if (
+          !counts.some(
+            (count, client) => count < max && options.optionalRosterClient?.(client, key),
+          )
+        )
+          continue;
+        const message = await readMessage(
+          key,
+          payload.sessionId as string,
+          payload.messageId as string,
+        );
+        if (
+          isRecord(message) &&
+          message.display === false &&
+          classifyMessageReceipt({ ...payload, message }) === "optional-frame"
+        ) {
+          optionalFrameWitnesses.set(identity, [...counts]);
+        }
+      }
+      hiddenFrameCandidates.clear();
     },
     assertComplete() {
       for (const key of requiredEventKeys) {
@@ -296,6 +357,7 @@ export function createTeamStressFanoutReceipts(
       requiredEventKeys.clear();
       sessionReceipts.clear();
       optionalFrameWitnesses.clear();
+      hiddenFrameCandidates.clear();
       bodyProjections.clear();
       bodyFailures.clear();
       foregroundEvents.clear();

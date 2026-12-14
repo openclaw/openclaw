@@ -7807,7 +7807,15 @@ try {
         `Deep history reached only ${historicalReplayRequests}/${sessionCount} foreground turns`,
       );
     }
-    teamStressFanout?.assertComplete();
+    if (teamStressFanout) {
+      await teamStressFanout.verifyHiddenReceipts(async (sessionKey, sessionId, messageId) => {
+        const { readSessionMessageByIdAsync } =
+          await import("../../src/gateway/session-transcript-readers.js");
+        const result = await readSessionMessageByIdAsync({ sessionKey, sessionId, env }, messageId);
+        return result.found && !result.oversized ? result.message : undefined;
+      });
+      teamStressFanout.assertComplete();
+    }
     for (const event of turnScenario && !teamStressFanout && !values["turn-start-phases"]
       ? ["session.message", "sessions.changed"]
       : []) {

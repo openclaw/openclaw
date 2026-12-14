@@ -631,3 +631,80 @@ it("rejects an unignored output directory before creating campaign state", () =>
   expect(String((failure as { stderr?: string })?.stderr)).toContain("--output must be outside");
   expect(fs.existsSync(output)).toBe(false);
 }, 30_000);
+
+it("validates structured tool-call blocks before certifying identical delivery", () => {
+  const call = { type: "toolCall", id: "call", name: "read", arguments: { path: "fixture" } };
+  for (const block of [
+    call,
+    { type: "toolCall" },
+    { ...call, id: "" },
+    { ...call, name: undefined },
+    { ...call, arguments: null },
+  ]) {
+    const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
+    receipts.trackForeground(["parent"], false);
+    for (const client of [0, 1])
+      receipts.observe(client, "session.message", {
+        sessionKey: "parent",
+        messageId: "one",
+        message: { role: "assistant", content: [block] },
+      });
+    if (block === call) expect(() => receipts.assertComplete()).not.toThrow();
+    else expect(() => receipts.assertComplete()).toThrow("malformed");
+  }
+});
+
+it("allows hidden tool invalidations only after verifying the committed receipt", async () => {
+  const success = {
+    role: "toolResult",
+    toolName: "read",
+    toolCallId: "call",
+    content: [],
+    display: false,
+  };
+  for (const message of [
+    success,
+    { ...success, isError: true },
+    { ...success, display: true },
+    { ...success, toolName: "sessions_spawn" },
+    undefined,
+  ]) {
+    const receipts = createTeamStressFanoutReceipts(3, [], {
+      optionalRosterClient: (i) => i === 2,
+    });
+    receipts.trackForeground(["parent"], false);
+    for (const client of [0, 1])
+      receipts.observe(client, "sessions.changed", {
+        sessionKey: "parent",
+        sessionId: "fixture-session",
+        phase: "message",
+        messageId: "hidden",
+        ts: 1,
+        session: { hasActiveRun: true },
+      });
+    const read = vi.fn(async () => message);
+    await receipts.verifyHiddenReceipts(read);
+    expect(read).toHaveBeenCalledExactlyOnceWith("parent", "fixture-session", "hidden");
+    if (message === success) expect(() => receipts.assertComplete()).not.toThrow();
+    else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+  }
+});
+
+it("still requires every terminal and ordinary change frame", async () => {
+  for (const frame of [
+    { phase: "end", messageId: "terminal" },
+    { phase: "patch" },
+    { phase: "message" },
+  ]) {
+    const receipts = createTeamStressFanoutReceipts(3, [], {
+      optionalRosterClient: (i) => i === 2,
+    });
+    receipts.trackForeground(["parent"], false);
+    for (const client of [0, 1])
+      receipts.observe(client, "sessions.changed", { sessionKey: "parent", ...frame });
+    const read = vi.fn(async () => undefined);
+    await receipts.verifyHiddenReceipts(read);
+    expect(read).not.toHaveBeenCalled();
+    expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+  }
+});
