@@ -114,11 +114,11 @@ function startCacheDiscard(
   workerPid: number,
 ): ReturnType<typeof spawn> | undefined {
   if (process.platform !== "linux") {
-    return;
+    return undefined;
   }
   const python = ["/usr/bin/python3", "/bin/python3"].find(fs.existsSync);
   if (!python) {
-    return;
+    return undefined;
   }
   const descriptors = [pathname, `${pathname}-wal`].flatMap((file) => {
     try {

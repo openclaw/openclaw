@@ -148,7 +148,7 @@ async function inspectUpdateStatus(
     "state database",
     () => {
       if (stateDatabaseCheck) {
-        return;
+        return undefined;
       }
       return withUpdateDatabaseEngine(process.env, async () => ({
         status: Promise.all([
