@@ -219,7 +219,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   if (host.connection.canAdmin) {
     const wrote = await Promise.all(snapshots.map((snapshot) => update(ui, snapshot, agentId)));
     if (wrote.some(Boolean)) {
-      snapshots = await loadScribes(host, agentId, ui);
+      snapshots = await loadScribes(host, agentId, ui, loaded);
     }
   }
   const snapshot = selected && snapshots.find((entry) => entry.scribe.id === selected.id);

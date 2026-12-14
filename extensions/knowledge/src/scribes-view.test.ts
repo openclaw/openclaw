@@ -530,18 +530,20 @@ it("never updates an automation changed to another payload kind", async () => {
   ).toBe(false);
 });
 
-function earlierAutomation() {
-  const earlier = {
+function earlierAutomationJob() {
+  return {
     ...reviewJob,
     sessionKey: "s-review",
     sessionTarget: "session:s-review",
     payload: { kind: "agentTurn", message: earlierReview() },
   };
-  return fixture({ sessions: reviewSession, jobs: [earlier] });
 }
 
 it("tries a failed update once per automation revision", async () => {
-  const { render, calls, request, ui } = earlierAutomation();
+  const { render, calls, request, ui } = fixture({
+    sessions: reviewSession,
+    jobs: [earlierAutomationJob()],
+  });
   const answer = request.getMockImplementation()!;
   request.mockImplementation(async (method, params) => {
     if (method === "cron.update") {
@@ -559,8 +561,15 @@ it("tries a failed update once per automation revision", async () => {
 });
 
 it("updates an administrator's earlier automation in place", async () => {
-  const { render, calls } = earlierAutomation();
+  const label = "Scribe · Learn from Memory";
+  const { render, calls } = fixture({
+    sessions: { ...reviewSession, [label]: { key: "memory", displayName: label } },
+    jobs: [earlierAutomationJob()],
+    history: { memory: [statusLine("done", "Checked.")] },
+    olderHistory: { messages: [userText("Import")] },
+  });
   await render();
+  expect(calls.filter(([, params]) => params?.cursor === "older")).toHaveLength(1);
   expect(calls.filter(([method]) => method === "cron.update")).toEqual([
     [
       "cron.update",
@@ -854,6 +863,7 @@ it("stops only the waiting Memory import from its notice", async () => {
   const runId = "knowledge:scribe:memory:memory:attempt";
   const session = {
     key: "memory",
+    sessionId: "memory-1",
     displayName: label,
     status: "running",
     activeRunIds: ["followup", runId],
@@ -867,7 +877,7 @@ it("stops only the waiting Memory import from its notice", async () => {
   };
   const start = userText("Import from Memory");
   const messages = [start, statusLine("done", "One file read."), start, timeout];
-  const { render, ui, calls, load, request } = fixture({
+  const { render, ui, calls, load, request, invoke } = fixture({
     canAdmin: false,
     inFlightRun,
     sessions: { [label]: session },
@@ -933,14 +943,20 @@ it("stops only the waiting Memory import from its notice", async () => {
     expect(load).toHaveBeenCalledTimes(1);
   }
   Object.assign(session, { status: "running", activeRunIds: ["question"], lastRunId: undefined });
-  messages.push(statusLine("done", "One file read."), userText("What did you find?"), timeout);
+  const question = { ...userText("What did you find?"), timestamp: 2000 };
+  messages.push(statusLine("done", "One file read."), question, timeout);
   expect((await render()).textContent).not.toContain("Waiting for a reply");
   Object.assign(session, { status: "done", activeRunIds: [], lastRunId: "question" });
-  const importTurn = { __openclaw: { runId: inFlightRun.runId } };
+  const importTurn = { __openclaw: { runId: inFlightRun.runId }, timestamp: 4000 };
   messages.push({ ...statusLine("failed", "Store was not writable."), ...importTurn });
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Failing");
+  invoke.mockResolvedValue({
+    items: [{ id: "question", kind: "claim", at: new Date(3000).toISOString() }],
+    nextBefore: null,
+  });
   messages.push({ ...statusLine("done", "One file read."), ...importTurn });
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(invoke).not.toHaveBeenCalled();
 });
 
 it("reports an interrupted Stop once on the replacement view without sending it again", async () => {

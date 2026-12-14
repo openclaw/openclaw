@@ -408,8 +408,8 @@ async function memoryReport(
   const inWindow =
     at !== undefined && session.startedAt !== undefined ? at >= session.startedAt : undefined;
   const owner = turnKey(messages[index]);
-  let prompt = answer.prompt;
-  if (prompt === undefined && history.olderCursor) {
+  let prompt = isPrompt(answer.prompt) ? answer.prompt : undefined;
+  if (answer.prompt === undefined && history.olderCursor) {
     const fallback = memoryImportState(session, history);
     const matched = memoryImportState(session, history, current, inWindow ?? true);
     const needsPrompt = owner
@@ -495,11 +495,16 @@ export async function loadScribes(
   host: ScribeReader,
   agentId: string,
   view?: Pick<Page, "s" | "feature">,
+  previous?: readonly ScribeSnapshot[],
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
   return Promise.all(
     SCRIBES.map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
+      const unchanged = !keyed.length && previous?.find((row) => row.scribe === scribe && !row.job);
+      if (unchanged) {
+        return unchanged;
+      }
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
       const chat = session ? await readHistory(host, session, agentId) : undefined;
       const messages = chat?.messages ?? [];
