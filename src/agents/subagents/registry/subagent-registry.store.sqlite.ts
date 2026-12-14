@@ -410,13 +410,17 @@ export function loadSubagentRunsForSessionsInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
   sessionKeys: readonly string[],
   inMemoryRuns: Iterable<Pick<SubagentRunReadRecord, "childSessionKey" | "requesterSessionKey">>,
-) {
+): {
+  sessionKeys: Set<string>;
+  runIds: string[];
+  runs: Map<string, SubagentRunRecord>;
+} {
   const selected = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
   if (selected.size === 0) {
     return {
       sessionKeys: selected,
-      runIds: [] as string[],
-      runs: new Map<string, SubagentRunRecord>(),
+      runIds: [],
+      runs: new Map(),
     };
   }
   const liveChildren = buildSubagentSessionChildren(inMemoryRuns);
