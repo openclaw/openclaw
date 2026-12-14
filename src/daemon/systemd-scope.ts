@@ -575,9 +575,11 @@ export async function findSystemdGatewayInstallation(
         const system = await findSystemdGatewayScope(env, "system", options);
         return system ? { kind: "system", system } : { kind: "none" };
       }
-      const units = systemdGatewayOwnershipUnits(env, user.unitName);
+      const units = env.OPENCLAW_SYSTEMD_UNIT?.trim()
+        ? systemdGatewayOwnershipUnits(env, user.unitName)
+        : [undefined];
       for (const unit of units) {
-        const peer = units.length === 1 ? env : { ...env, OPENCLAW_SYSTEMD_UNIT: unit };
+        const peer = unit ? { ...env, OPENCLAW_SYSTEMD_UNIT: unit } : env;
         const system = await findSystemdGatewayScope(peer, "system", options, false);
         if (system && (await systemdUnitsShareInstallation(env, user, system, options, deadline))) {
           return { kind: "dueling", user, system };

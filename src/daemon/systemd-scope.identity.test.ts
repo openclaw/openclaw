@@ -155,6 +155,14 @@ it("keeps the selected user unit but checks its current system name before write
     `${legacy}.service`,
     `${current}.service`,
   ]);
+  files = [userPath(legacy)];
+  marker(`${current}@gateway`);
+  await expect(
+    findSystemdGatewayInstallation({ HOME, OPENCLAW_PROFILE: "work" }),
+  ).resolves.toMatchObject({
+    kind: "dueling",
+    system: { unitPath: systemPath(`${current}@gateway`) },
+  });
 });
 
 const skippedUnit: SystemdServiceAccountMismatch = {
