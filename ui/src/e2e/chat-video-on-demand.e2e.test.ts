@@ -9,6 +9,7 @@ import {
   navigateToControlUiSession,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { polledClipboard } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -22,7 +23,10 @@ suite.define(() => {
   it("keeps mixed video previews inside a narrow chat with separate Play and Download targets", () =>
     suite.withPage(
       { viewport: { width: 940, height: 900 }, reducedMotion: "reduce" },
-      async ({ page }) => {
+      async ({ context, page }) => {
+        await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+          origin: new URL(suite.server.baseUrl).origin,
+        });
         const labels = [
           "First long screen recording.mov",
           "Second long screen recording.mov",
@@ -60,6 +64,11 @@ suite.define(() => {
           await play.click({ trial: true });
           await download.click({ trial: true });
         }
+        await gallery
+          .getByRole("button", { name: `Play: ${labels[0]}` })
+          .click({ button: "right" });
+        await page.getByRole("menuitem", { name: "Copy link", exact: true }).click();
+        await polledClipboard(page).toBe("https://media.example/0");
       },
     ));
 

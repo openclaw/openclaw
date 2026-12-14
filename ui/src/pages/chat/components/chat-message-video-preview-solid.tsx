@@ -5,6 +5,7 @@ import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts
 import { requestVideoPoster } from "../../../lib/media/video-poster.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
+import { attachmentContextCopyRef } from "./chat-attachment-context-copy.ts";
 import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
 
 registerEnglishCatalog(registerChatMediaEnglish);
@@ -29,6 +30,7 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
   const presented = useContext(ContentPresentation);
   const [posterFailed, setPosterFailed] = createSignal(false);
   const withoutPoster = () => !props.native || posterFailed();
+  const copySource = () => ({ name: props.label, href: props.src });
   const downloadLabel = () => t("chat.mediaPlayer.download", { filename: props.label });
   let button!: HTMLButtonElement;
   function VideoPoster(childProps: {
@@ -109,7 +111,10 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
   }
 
   return (
-    <div class="chat-video-preview__content chat-video-preview__content--poster">
+    <div
+      ref={attachmentContextCopyRef(copySource)}
+      class="chat-video-preview__content chat-video-preview__content--poster"
+    >
       <button
         ref={(element) => {
           button = element;

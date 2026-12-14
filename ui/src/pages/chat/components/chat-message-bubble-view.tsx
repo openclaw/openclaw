@@ -415,10 +415,10 @@ function BubbleContents(props: ContentProps) {
     props.state().renderInOrder ? props.state().supplementalImages : props.state().images;
   const previewCount = createMemo(() => props.state().videoPreviews.length);
   const previews = createMemo(() =>
-    Array.from({ length: previewCount() }, (_, index) => (
+    Array.from({ length: previewCount() }, (_, index) => (gallery: Accessor<boolean>) => (
       <VideoPreview
         {...props}
-        gallery={images().length + previewCount() > 1}
+        gallery={gallery()}
         item={() => props.state().videoPreviews[index]}
       />
     )),
