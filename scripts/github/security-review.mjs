@@ -322,8 +322,8 @@ async function ciState(review) {
     assertCiRunIdentity(current, run);
     run = current;
   }
-  assertCompletedRunObserved(run);
   observeCiRun(run);
+  assertCompletedRunObserved(run);
   if (!run || run.status !== "completed") {
     return "pending";
   }
@@ -404,8 +404,8 @@ async function ciState(review) {
         const current = await readCiEvidence(api, `${root}/actions/runs/${run.id}`);
         const currentState = ciRunState(current);
         assertCiRunIdentity(current, run);
-        assertCompletedRunObserved(current);
         observeCiRun(current);
+        assertCompletedRunObserved(current);
         if (currentState === "pending") {
           return "pending";
         }
@@ -432,8 +432,8 @@ async function ciState(review) {
     const current = await readCiEvidence(api, `${root}/actions/runs/${run.id}`);
     const currentState = ciRunState(current);
     assertCiRunIdentity(current, run);
-    assertCompletedRunObserved(current);
     observeCiRun(current);
+    assertCompletedRunObserved(current);
     if (currentState === "pending") {
       return "pending";
     }

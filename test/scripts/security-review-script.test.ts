@@ -1209,6 +1209,82 @@ describe("combined security review entry point", () => {
       expect(result.stderr).toContain("completed CI run is missing");
     });
 
+    it.each([false, true])(
+      "keeps missing rediscovery pending after observing a newer attempt, recovery=%s",
+      (recovers) => {
+        const current = { ...run, run_attempt: 3 };
+        const result = reconcile({
+          [runsPath]: {
+            responses: [
+              listed([{ ...current, status: "queued" }]),
+              listed([]),
+              ...(recovers ? [listed([current])] : []),
+            ],
+          },
+          [`GET ${actions}/runs/10`]: {
+            responses: [{ ...pending, run_attempt: 2 }, current],
+          },
+          [`GET ${actions}/runs/10/attempts/3/jobs`]: {
+            total_count: 1,
+            jobs: [{ ...gate, run_attempt: 3 }],
+          },
+        });
+        expectReview(
+          result,
+          recovers
+            ? ["pending", "pending", "pending", "success"]
+            : ["pending", "pending", "pending", "pending"],
+          recovers ? 0 : 1,
+          recovers ? [1_000, 2_000] : [1_000, 2_000, 4_000],
+        );
+        expect(requestsFor(result, runsPath)).toHaveLength(recovers ? 3 : 4);
+        expect(requestsFor(result, jobsPath)).toHaveLength(0);
+        expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(0);
+        expect(requestsFor(result, `GET ${actions}/runs/10/attempts/3/jobs`)).toHaveLength(
+          recovers ? 1 : 0,
+        );
+        if (recovers) {
+          const verified = result.requests.findIndex(
+            (entry) => entry.path === `${actions}/runs/10/attempts/3/jobs`,
+          );
+          const success = result.requests.findIndex(
+            (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+          );
+          expect(success).toBeGreaterThan(verified);
+        } else {
+          expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        }
+      },
+    );
+
+    it.each(["primary", "fallback"])(
+      "keeps a stale %s refresh pending after observing the hinted attempt",
+      (phase) => {
+        const result = evaluate(
+          {
+            ...listedRuns([{ ...run, run_attempt: 2 }]),
+            [`GET ${actions}/runs/10`]: run,
+            [`GET ${actions}/runs/10/attempts/2/jobs`]:
+              phase === "primary" ? { total_count: 1, jobs: [secondGate] } : { httpError: 400 },
+          },
+          "enforce",
+          undefined,
+          { ...completedCi, attempt: 2 },
+        );
+        expectReview(
+          result,
+          ["pending", "pending", "pending", "pending"],
+          1,
+          [1_000, 2_000, 4_000],
+        );
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        expect(requestsFor(result, jobsPath)).toHaveLength(0);
+        expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(4);
+        expect(requestsFor(result, `GET ${actions}/runs/10`)).toHaveLength(4);
+        expect(requestsFor(result, checksPath)).toHaveLength(0);
+      },
+    );
+
     it.each([
       { runNumber: 19, state: "success" },
       { runNumber: 21, state: "failure" },
