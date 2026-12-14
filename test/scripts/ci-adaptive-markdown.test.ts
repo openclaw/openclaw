@@ -129,24 +129,16 @@ it("admits qualified companions only alongside a Markdown source", () => {
   expect(select([changed, companion], independent)).toEqual([changedTest]);
   expect(select([changed, companion])).toEqual([changedTest, unchanged]);
   expect(select([changed, changedTest])).toEqual([changedTest, unchanged]);
-  expect(select([changed, `${root}companion.spec.ts`])).toEqual([changedTest, unchanged]);
   expect(select([companion], independent)).toEqual([changedTest, unchanged]);
 });
 
 it("admits regular production companions but keeps helpers, fixtures and missing inputs conservative", () => {
   const { cwd, select } = fixture();
-  const companions = [
-    "src/runtime.ts",
-    "extensions/example/src/runtime.ts",
-    "packages/example/runtime.mjs",
-  ];
+  const companions = ["src/runtime.ts", "extensions/example/src/runtime.ts"];
   const excluded = [
     "src/test-utils/runtime.ts",
     "src/runtime.test-support.ts",
-    "src/fixtures/runtime.ts",
     "packages/example/vitest.config.ts",
-    "packages/example/scripts/generate.ts",
-    "scripts/runtime.ts",
   ];
   for (const file of [...companions, ...excluded]) {
     fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });

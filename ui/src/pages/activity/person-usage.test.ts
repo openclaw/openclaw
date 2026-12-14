@@ -38,10 +38,32 @@ describe("person usage", () => {
   it("finds the person's own creator row by profile identity", () => {
     const priya = creator([], []);
     const result = {
+      startDate: dates[0],
+      endDate: dates.at(-1),
       aggregates: { byCreator: [creator([], [], "profile-maya"), priya] },
     } as unknown as SessionsUsageResult;
-    expect(findPersonUsage(result, "profile-priya")).toBe(priya);
-    expect(findPersonUsage(result, "profile-jonas")).toBeUndefined();
+    expect(findPersonUsage(result, "profile-priya", dates)?.creator).toBe(priya);
+    expect(findPersonUsage(result, "profile-jonas", dates)).toEqual({ creator: undefined });
+    expect(
+      findPersonUsage({ ...result, endDate: "2026-12-09" }, "profile-priya", dates),
+    ).toBeNull();
+    expect(
+      findPersonUsage(
+        { ...result, aggregates: { ...result.aggregates, byCreator: undefined } },
+        "profile-jonas",
+        dates,
+      ),
+    ).toBeNull();
+    expect(
+      findPersonUsage(
+        {
+          ...result,
+          cacheStatus: { status: "refreshing", cachedFiles: 0, staleFiles: 1, pendingFiles: 1 },
+        },
+        "profile-jonas",
+        dates,
+      ),
+    ).toBeNull();
   });
 
   it("sums the period, counts each session once, and keeps empty days on the baseline", () => {
@@ -54,6 +76,7 @@ describe("person usage", () => {
         ],
         [
           [["2026-12-01"], 4],
+          [["2026-12-11"], 5],
           [["2026-12-03", "2026-12-05"], 2],
           [["2026-12-09"], 1],
         ],

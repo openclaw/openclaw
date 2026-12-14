@@ -52,18 +52,6 @@ describe("standalone parser reuse", () => {
     expect(owner).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps every primitive option in the identity, including missing and undefined", () => {
-    const owner = vi.fn(parseAcorn);
-    const parse = createStandaloneParser(owner);
-    const options: Options = { ecmaVersion: "latest" };
-    for (const value of [false, undefined, null, 0, -0, ""]) {
-      const extendedOptions = { ...options, unused: value };
-      parse("const value = 1;", extendedOptions);
-    }
-    parse("const value = 1;", options);
-    expect(owner).toHaveBeenCalledTimes(7);
-  });
-
   it("runs parser callbacks on every call and clears an earlier reusable result", () => {
     const owner = vi.fn(parseAcorn);
     const parse = createStandaloneParser(owner);

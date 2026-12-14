@@ -509,11 +509,13 @@ function readUsageOverviewSqlInDatabase(
     const id = rowIds.get(key);
     return id === undefined || dropped.has(id) ? [] : [String(id)];
   });
-  const ties = rowKeys
-    .map((key, rowId) => [key, rowId] as const)
-    .filter(([, rowId]) => !dropped.has(rowId))
-    .toSorted(([left], [right]) => (left < right ? 1 : left > right ? -1 : 0))
-    .map(([, rowId], tie) => `${rowId}:${tie}`);
+  const ties = params.page.creatorsOnly
+    ? []
+    : rowKeys
+        .map((key, rowId) => [key, rowId] as const)
+        .filter(([, rowId]) => !dropped.has(rowId))
+        .toSorted(([left], [right]) => (left < right ? 1 : left > right ? -1 : 0))
+        .map(([, rowId], tie) => `${rowId}:${tie}`);
   const entries = (values: readonly string[]) =>
     sqliteStringSetEntries(encodeSqliteStringSet(values));
   const ref = (name: (typeof TOTAL_COLUMNS)[number], from?: "q" | "u" | "ps" | "rdays") =>
@@ -853,6 +855,10 @@ SELECT ${columns({
       ${summaryRest}`,
     totals: totals("ps"),
   })} FROM ps WHERE ${live}${attributionGroups}${matchedGroups}
+${
+  params.page.creatorsOnly
+    ? sql``
+    : sql`
 UNION ALL SELECT ${columns({ kind: "provider", k1: sql`value` })} FROM (
     SELECT row_id, value FROM filt WHERE kind = 'p'
     UNION SELECT row_id, provider FROM models WHERE provider != '' AND row_id < ${keptStart}
@@ -862,23 +868,25 @@ UNION ALL SELECT ${columns({ kind: "model", k1: sql`value` })} FROM (
     UNION SELECT row_id, model FROM models WHERE model != '' AND row_id < ${keptStart}
   ) GROUP BY value
 UNION ALL SELECT ${columns({
-    kind: "tool",
-    k1: sql`tq.tool`,
-    rest: sql`count(DISTINCT CASE WHEN pop.row_id < ${keptStart} THEN pop.row_id END) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, min(tq.quarter_time) AS latest, sum(tq.calls) AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
-  })} FROM tq LEFT JOIN pop ON pop.source_id = tq.source_id AND pop.state < 2 GROUP BY tq.tool
+        kind: "tool",
+        k1: sql`tq.tool`,
+        rest: sql`count(DISTINCT CASE WHEN pop.row_id < ${keptStart} THEN pop.row_id END) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, min(tq.quarter_time) AS latest, sum(tq.calls) AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+      })} FROM tq LEFT JOIN pop ON pop.source_id = tq.source_id AND pop.state < 2 GROUP BY tq.tool
 UNION ALL SELECT ${columns({
-    kind: "page",
-    k1: sql`pop.session_id`,
-    k2: sql`pop.row_id`,
-    k3: sql`pop.file_idx`,
-    num: sql`pop.mtime_ms`,
-    rest: sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, max(pg.updated_at) AS latest, 0 AS messages, 0 AS errors, max(pg.metric) AS longest, 0 AS duration, 0 AS duration_count`,
-  })} FROM pop JOIN (
+        kind: "page",
+        k1: sql`pop.session_id`,
+        k2: sql`pop.row_id`,
+        k3: sql`pop.file_idx`,
+        num: sql`pop.mtime_ms`,
+        rest: sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, max(pg.updated_at) AS latest, 0 AS messages, 0 AS errors, max(pg.metric) AS longest, 0 AS duration, 0 AS duration_count`,
+      })} FROM pop JOIN (
     ${pageRows}
   ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id, pop.file_idx
+`
+}
 UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx` })}
   FROM pop WHERE pop.state > 0 GROUP BY pop.session_id, pop.file_idx${
-    restricted
+    restricted && !params.page.creatorsOnly
       ? sql`
 UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
   FROM pop WHERE pop.state < 2 GROUP BY pop.source_id`
@@ -1025,7 +1033,7 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
           },
         }
       : {};
-  if (!hasRows) {
+  if (!hasRows || params.page.creatorsOnly) {
     return { report, tools };
   }
   if (restricted) {
@@ -1110,6 +1118,7 @@ export function readKeptUsageSourcesInDatabase(
 }
 
 export type UsageOverviewSqlPageOrder = {
+  creatorsOnly?: boolean;
   size: number;
   sort: "recent" | "tokens" | "cost" | "messages" | "errors";
   ascending: boolean;

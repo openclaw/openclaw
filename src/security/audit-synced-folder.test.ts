@@ -13,6 +13,8 @@ describe("security audit synced folder findings", () => {
     "keeps detecting paths containing %s",
     (provider) => {
       const findings = collectSyncedFolderFindings({
+        cfg: {},
+        env: {},
         stateDir: path.join("/Users/test", provider, ".openclaw"),
         configPath: "/Users/test/local/openclaw.json",
       });
@@ -20,21 +22,10 @@ describe("security audit synced folder findings", () => {
     },
   );
 
-  it("detects iCloud Drive with an explicit macOS account home", () => {
-    const home = fs.realpathSync(tempDirs.make("openclaw-audit-home-"));
-    const stateDir = path.join(home, "Library", "Mobile Documents", "com~apple~CloudDocs", "x");
-    expect(
-      collectSyncedFolderFindings({
-        stateDir,
-        configPath: path.join(home, "local", "openclaw.json"),
-        macAccountHome: home,
-      }),
-    ).toMatchObject([{ checkId: "fs.synced_dir", severity: "warn" }]);
-  });
-
   it.each([
     "state",
     "config",
+    "agent",
     "cloud storage",
     "relocated home",
     "neither",
@@ -53,6 +44,7 @@ describe("security audit synced folder findings", () => {
     const statePaths = {
       state: icloud,
       config: local,
+      agent: local,
       "cloud storage": cloudStorage,
       "relocated home": path.join(relocatedHome, ...cloudDocs),
       neither: local,
@@ -60,6 +52,8 @@ describe("security audit synced folder findings", () => {
     };
 
     const findings = collectSyncedFolderFindings({
+      cfg: synced === "agent" ? { agents: { entries: { work: { agentDir: icloud } } } } : {},
+      env: {},
       stateDir: statePaths[synced],
       configPath: path.join(synced === "config" ? icloud : local, "openclaw.json"),
     });
@@ -69,5 +63,24 @@ describe("security audit synced folder findings", () => {
     } else {
       expect(findings).toMatchObject([{ checkId: "fs.synced_dir", severity: "warn" }]);
     }
+  });
+
+  it("warns when a resolved custom agent dir is in Dropbox", () => {
+    const home = path.resolve("audit-home");
+    const stateDir = path.join(home, ".openclaw");
+    const findings = collectSyncedFolderFindings({
+      cfg: { agents: { entries: { work: { agentDir: "~/Dropbox/work" } } } },
+      env: { OPENCLAW_HOME: home },
+      stateDir,
+      configPath: path.join(stateDir, "openclaw.json"),
+    });
+
+    expect(findings).toContainEqual(
+      expect.objectContaining({
+        checkId: "fs.synced_dir",
+        severity: "warn",
+        detail: expect.stringContaining(path.join(home, "Dropbox", "work")),
+      }),
+    );
   });
 });

@@ -285,14 +285,10 @@ export function detectWindowsCloudSyncedStateDir(
   return detectCloudSyncedStateDir(stateDir, roots, true);
 }
 
-export function isProbablyCloudSyncedPath(
-  targetPath: string,
-  env: NodeJS.ProcessEnv,
-  macAccountHome?: string,
-): boolean {
+export function isProbablyCloudSyncedPath(targetPath: string, env: NodeJS.ProcessEnv): boolean {
   return (
     /icloud|dropbox|google ?drive|onedrive/i.test(targetPath) ||
-    detectMacCloudSyncedStateDir(targetPath, macAccountHome) !== null ||
+    detectMacCloudSyncedStateDir(targetPath) !== null ||
     detectWindowsCloudSyncedStateDir(targetPath, env) !== null
   );
 }
