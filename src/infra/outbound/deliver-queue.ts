@@ -1,5 +1,4 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
-// Owns durable queue admission and hands stable custody to the execution loop.
 import { readAskUserQuestionId } from "../../auto-reply/reply-payload.js";
 import { deriveDurableFinalDeliveryRequirementsForBatch } from "../../channels/message/capabilities.js";
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
@@ -72,8 +71,6 @@ const log = createSubsystemLogger("outbound/deliver");
 function isReusablePreparedDeliveryOwner(
   owner: Awaited<ReturnType<typeof findDeliveryIntentOwner>>,
 ): boolean {
-  // Pending recovery or a retained completion receipt already owns the effect.
-  // A replaying producer accepts that custody instead of creating another send.
   return (
     owner?.namespace === "prepared" && (owner.status === "pending" || owner.status === "completed")
   );
@@ -85,7 +82,9 @@ export async function runOutboundDelivery(
   return await runOutboundDeliveryInternal({
     ...params,
     conversationDeliveryTarget: undefined,
+    onDeliveryBatch: undefined,
     sessionGeneration: undefined,
+    cronRunReceipt: undefined,
     deliveryQueueStateContext: undefined,
   });
 }
@@ -108,8 +107,6 @@ export async function runStructuredOutboundDeliveryInternal(
   },
 ): Promise<OutboundDeliveryResult[]> {
   const { plan, ...params } = input;
-  // This batch owns the supplied entries; queue outcome indexes refer to this
-  // batch rather than the earlier producer array from which entries were selected.
   const batchPlan = plan.map((entry, sourceIndex) => Object.assign({}, entry, { sourceIndex }));
   return await runDelivery(
     { ...params, payloads: batchPlan.map((entry) => entry.payload) },
@@ -164,8 +161,6 @@ async function runOutboundDeliveryWithIntent(
   const stableIntentId = params.deliveryIntentId?.trim();
   if (stableIntentId) {
     params.deliveryIntentId = stableIntentId;
-    // Serializing preparation prevents concurrent producers from running
-    // stateful modifiers before SQLite chooses the stable delivery owner.
     const claim = await withActiveDeliveryClaim(stableIntentId, async () => {
       const preparation = await withStableDeliveryPreparation(
         {
@@ -268,7 +263,6 @@ async function runOutboundDeliveryWithQueue(
     params.deliveryQueueStateContext?.workerContext.admission.assertCurrent();
   };
   const emitPreQueueFailure = (): void => {
-    // Recovery owns the stable queue terminal for replayed intents.
     if (params.deliveryQueueId !== undefined) {
       return;
     }
@@ -284,9 +278,6 @@ async function runOutboundDeliveryWithQueue(
   };
   const emitPreparationFailure = (error: unknown): void => {
     emitPreQueueFailure();
-    // Preparation aborts the whole batch, so hooks get one failure per
-    // logical payload — matching the per-payload audit terminals above and
-    // the recovery sibling's queuedTerminalFailureEvents.
     if (params.payloads.length > 0) {
       const { emitMessageSent } = createMessageSentEmitter({
         hookRunner: getGlobalHookRunner(),
@@ -350,7 +341,6 @@ async function runOutboundDeliveryWithQueue(
     });
     assertDeliveryCurrent();
     if (plugin) {
-      // Queue custody retains this sender even if the configured default changes before retry.
       params = {
         ...params,
         accountId: resolveChannelDefaultAccountId({ plugin, cfg: params.cfg }),
@@ -391,9 +381,6 @@ async function runOutboundDeliveryWithQueue(
   }
   let preparedBatch;
   try {
-    // Modifying policy is intentionally a pre-admission boundary. Persisting
-    // raw content before it is cancelled or redacted would recreate the leak
-    // this queue contract removes; queue durability begins at prepared custody.
     preparedBatch =
       existingStableDelivery?.preparedBatch ??
       params.preparedBatch ??
@@ -437,8 +424,6 @@ async function runOutboundDeliveryWithQueue(
       (params.requireUnknownSendReconciliation === true ||
         support.automaticUnknownSendReconciliation);
   }
-  // The caller marks an agent final; recovery may resend its ordinary text once when unconfirmed.
-  // The channel only classifies its inert text metadata.
   const isTextOnlyChannelData =
     params.retryAmbiguousFinalText === true
       ? (
@@ -458,14 +443,10 @@ async function runOutboundDeliveryWithQueue(
       isOrdinaryFinalText(preparedPayloads, isTextOnlyChannelData)
         ? true
         : undefined,
-    // Recovery must preserve the provider-facing plan captured before local
-    // media was rewritten to spool paths; reconciliation uses that same plan.
     renderedBatchPlan: preparedRenderedBatchPlan,
     ...(unknownSendReconciliationEnabled ? { requireUnknownSendReconciliation: true } : {}),
   };
 
-  // Invocation authority is not queued; recovery must re-enter delegated after restart.
-  // Write-ahead delivery queue: persist before sending, remove after success.
   const shouldPersistSuppressedIntent = Boolean(
     params.deliveryIntentId || params.deliveryCompletion || params.completionRetention,
   );
@@ -490,8 +471,6 @@ async function runOutboundDeliveryWithQueue(
             emitPreQueueFailure();
             throw err;
           }
-          // Best-effort delivery continues live-only, but a crash mid-send now
-          // loses the message — record why the write-ahead row is missing.
           log.warn(
             `outbound queue write failed; continuing without durability (channel=${params.channel} to=${params.to}): ${formatErrorMessage(err)}`,
           );
@@ -579,7 +558,6 @@ async function runOutboundDeliveryWithQueue(
         queueOwner.claimId = producerClaimId;
       }
       let claimedDeliveryParams = deliveryParams;
-      // A caller's own retry of a proven-unsent attempt keeps the row's normal budget.
       let maxAttempts = FINAL_TEXT_RECOVERY_MAX_ATTEMPTS;
       if (queued?.created !== true) {
         const queuedEntry = await loadPendingDelivery(

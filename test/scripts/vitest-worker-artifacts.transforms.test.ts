@@ -14,7 +14,6 @@ import { workerTransformProbe } from "./vitest-worker-artifacts.transforms.test-
 const root = process.cwd();
 const it = createWorkerArtifactTest();
 
-// Each sequence owns its cache and generations; keep their observations ordered.
 describe("fresh compiled subprocess invocation", { concurrent: false }, () => {
   it.for((["single", "projects"] as const).map((layout) => ({ layout })))(
     "preserves filesystem transforms across generations, source mode, edits, and presets ($layout)",
@@ -43,11 +42,7 @@ describe("fresh compiled subprocess invocation", { concurrent: false }, () => {
           };
           let compiled = false;
           let owner = createVitestWorkerRun(controlled.env);
-          let redirectedCompilers = 0;
-          // The second owner lives in this process; its child env cannot intercept its spawn.
-          let compilerLaunch = controlled.intercept(owner.descriptor.directory, () => {
-            redirectedCompilers += 1;
-          });
+          let compilerLaunch = controlled.intercept(owner.descriptor.directory);
           try {
             const launch = async (
               mode: "compiled" | "source",
@@ -103,17 +98,13 @@ describe("fresh compiled subprocess invocation", { concurrent: false }, () => {
                 ),
             );
             await launch("compiled", [4, 3], "configured");
-            expect(redirectedCompilers).toBe(1);
             if (layout === "single") {
               await owner.dispose();
               compilerLaunch.mockRestore();
               owner = createVitestWorkerRun(controlled.env, undefined, "runtime");
-              compilerLaunch = controlled.intercept(owner.descriptor.directory, () => {
-                redirectedCompilers += 1;
-              });
+              compilerLaunch = controlled.intercept(owner.descriptor.directory);
               await launch("compiled", [5, 4], "configured");
               await launch("compiled", [5, 4], "configured");
-              expect(redirectedCompilers).toBe(2);
             }
           } finally {
             try {

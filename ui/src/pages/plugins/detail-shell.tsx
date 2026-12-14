@@ -33,16 +33,10 @@ export function renderPluginDetailBreadcrumb(props: {
   );
 }
 
-/**
- * Plugin and skill pages clamp a long README inside its surface, with the chat message's Show
- * more toggle. `expanded` sets how it first shows; the toggle then owns it.
- */
 export function PluginReadmeWell(props: {
   children: JSX.Element;
   expanded?: boolean;
-  /** The toggle stays available when opening loads a separate full document. */
   alwaysExpandable?: boolean;
-  /** Called after the reader opens or closes the whole text. */
   onToggle?: (expanded: boolean) => void;
 }): JSX.Element {
   let body!: HTMLDivElement;
@@ -107,7 +101,6 @@ export function renderPluginDetailShell(props: {
   sidebar?: JSX.Element;
   recommendations?: JSX.Element;
   panel: JSX.Element;
-  /** Status about the whole plugin (errors, pending reads); opens the reading column. */
   notices?: JSX.Element;
 }): JSX.Element {
   let heading!: HTMLHeadingElement;

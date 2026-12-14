@@ -9,7 +9,6 @@ import { teamReportsPortProvider } from "./team-reports-port.js";
 import { updatePreflightTeamReportsEntrypoint } from "./update-preflight.runtime.test-support.js";
 import { workboardPortProvider } from "./workboard-port.js";
 
-/** Load the real public API without rebuilding its source SDK in every capture child. */
 export async function createTeamReportsPortFixture(root: string, sourceRoot: string) {
   const artifact = resolveRuntimeWorkerUrl(updatePreflightTeamReportsEntrypoint);
   await fs.mkdir(root, { recursive: true });

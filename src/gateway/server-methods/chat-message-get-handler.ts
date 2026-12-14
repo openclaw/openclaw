@@ -62,7 +62,6 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
             respond(true, { ok: false, unavailableReason: "not_visible" });
             return;
           }
-          // maxChars bounds individual fields; structured content must also fit the transport.
           respond(
             true,
             jsonUtf8Bytes(message) > MAX_PAYLOAD_BYTES - 1024
@@ -81,8 +80,6 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
         }
         const effectiveMaxChars = maxChars ?? Math.min(MAX_PAYLOAD_BYTES, 1_000_000);
         if (messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
-          // Pending IDs have their own owner. A transcript miss must never widen
-          // into pending custody or an archived physical session.
           if (sessionId !== entry?.sessionId) {
             await withCurrentSession(respondNotFound);
             return;
@@ -139,8 +136,6 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
           effectiveMaxChars,
           offset: undefined,
         });
-        // Async transcript/archive reads cannot publish under a stale sharing or
-        // physical-session snapshot.
         if (!(await withCurrentSession(() => true))) {
           return;
         }

@@ -51,8 +51,6 @@ const model = {
 };
 
 beforeAll(async () => {
-  // Reuse the hook harness's provider setup with the real constructor, SQLite
-  // manager, transcript guard, and both compaction owners left intact.
   ({ compactEmbeddedAgentSession: compactQueued } = await loadCompactHooksHarness({
     durableSession: true,
   }));
@@ -139,8 +137,6 @@ describe("direct compactor through the context-engine delegate", () => {
         expect.soft(hookRunner.runBeforeCompaction).toHaveBeenCalledOnce();
         expect.soft(hookRunner.runAfterCompaction).toHaveBeenCalledOnce();
         expect.soft(effects).toHaveBeenCalledOnce();
-        // Native session events still carry real transcript metrics even when
-        // the queued host owns plugin callbacks and post-compaction refresh.
         expect(triggerInternalHookMock.mock.calls.map(([event]) => event)).toEqual([
           expect.objectContaining({ action: "compact:before" }),
           expect.objectContaining({ action: "compact:after" }),
@@ -233,7 +229,6 @@ describe("direct compactor through the context-engine delegate", () => {
     "compacts complete current context through %s without sending archived history",
     async (trigger) => {
       const marker = "Earlier work: the first rollout plan was approved and shipped.";
-      // One model writes the checkpoint, so the prior summary and live turn fit its 32k window.
       const previousSummary = `${marker} ${"Detail. ".repeat(400)}`;
       const fixture = await createFixture({
         archivedTurns: 40,

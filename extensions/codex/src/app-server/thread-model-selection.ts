@@ -86,8 +86,6 @@ export async function resolveCodexAppServerRequestModelSelection(
   if (modelProvider) {
     return { model, modelProvider };
   }
-  // Codex app-server expects provider-qualified refs as separate fields. Keep
-  // explicit providers intact so provider-owned slashy model ids are not split.
   const slashIndex = model.indexOf("/");
   if (slashIndex <= 0 || slashIndex >= model.length - 1) {
     return { model };
@@ -119,17 +117,12 @@ export async function resolveCodexAppServerModelProvider(
     return CODEX_RESPONSES_OAUTH_PROVIDER;
   }
   if (!normalized || normalizedLower === "codex") {
-    // `codex` is OpenClaw's virtual provider; let Codex app-server keep its
-    // native provider/auth selection instead of forcing the legacy OpenAI path.
     return undefined;
   }
   if (
     normalizedLower === "openai" &&
     (params.homeScope === "user" || (await isCodexAppServerNativeAuthProfile(params)))
   ) {
-    // User-home connections own native auth and provider selection, as do forwarded
-    // ChatGPT profiles. Keep that pair together; account/route checks still run
-    // at the auth boundary before starting a thread.
     return undefined;
   }
   return normalizedLower === "openai" ? "openai" : normalized;

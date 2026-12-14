@@ -11,7 +11,6 @@ import type {
   SessionTranscriptContextSnapshot,
 } from "./session-history-read.types.js";
 
-/** Native seed selection shares the model-view cut without changing full-fidelity readers. */
 export function readSessionContextSeed<T extends SessionTreeEntry>(
   entries: readonly T[],
   request: SessionContextSeedRequest,
@@ -45,8 +44,6 @@ export function readSessionContextSeed<T extends SessionTreeEntry>(
     request.beforeAdmittedUser && current >= 0
       ? selected.slice(0, current)
       : selected.filter(({ message }) => !isAdmitted(message));
-  // At most the fitting suffix plus its first overflowing row is hydrated here.
-  // A single oversized row and the non-discardable active input are separate from history growth.
   const cut = selectBoundedContextStart(
     history.map(({ message }) => message),
     request.maxBytes,

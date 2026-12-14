@@ -38,7 +38,6 @@ export const matrixAccountStateSchemaMigration: PluginDoctorStateMigration = {
   async detectLegacyState(params) {
     const preview: string[] = [];
     for (const storageRootDir of await collectMatrixAccountStateRoots(params.stateDir)) {
-      // Empty-state startup scans must not load the schema repair runtime.
       const { detectOpenClawStateDatabaseSchemaMigrations } =
         await import("openclaw/plugin-sdk/doctor-repair-runtime");
       const env = resolveMatrixSqliteStateEnv({ env: params.env, stateDir: storageRootDir });

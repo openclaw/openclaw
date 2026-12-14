@@ -33,7 +33,6 @@ function pendingInputHistoryEligibility(query: PendingInputHistoryQuery) {
     : eb("state", "in", ["cancelled", "queued"]);
 }
 
-/** The admitted reader owns the snapshot; process-held incognito uses the same kernel. */
 export function readPendingInputHistoryInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   query: PendingInputHistoryQuery,
@@ -50,7 +49,6 @@ export function readPendingInputHistoryInDatabase(
     return readPendingInputPageInDatabase(database, query, hasConsumption);
   }
   return runSqliteReadSnapshotSync(database.db, () => {
-    // Read the persisted run and queue in one native snapshot, including an empty queue.
     const row = query.includeQueueObservation
       ? getExactSessionEntryQueries(database.db).canonical(query.sessionKey, "list", false)
       : undefined;
@@ -106,7 +104,6 @@ function readPendingInputPageInDatabase(
         qb
           .selectFrom("session_pending_inputs")
           .select("seq")
-          // Measure stored bytes before selecting any accepted-message payload.
           .select((eb) => eb.fn<number>("octet_length", ["message_json"]).as("serialized_bytes"))
           .where("session_key", "=", query.sessionKey)
           .where("session_id", "=", query.sessionId)

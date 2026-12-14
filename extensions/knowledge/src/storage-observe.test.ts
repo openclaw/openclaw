@@ -85,7 +85,6 @@ it("reads observation metadata once per scan while retaining rename, deletion an
     { id: "record-a", revision: 1 },
     { id: "record-b", revision: 1 },
   ]);
-  // A new filesystem stamp triggers observation even though the content is unchanged.
   await writeFile(a, raw("record-a"));
   expect(await scan()).toEqual([
     { id: "record-a", revision: 1 },

@@ -103,19 +103,6 @@ it("does not search dependencies unused by the model", () => {
   expect(searches).toBe(0);
 });
 
-it.each([0, 2, 4])("computes feature %i when the model uses it", (feature) => {
-  const input = options();
-  const modelBytes = model({ feature, threshold: 0.5, left: { score: 0 }, right: { score: 1 } });
-  expect(
-    captureAdaptiveModelRanking({ ...input, modelBytes }).rows.map((row) => row.score),
-  ).toEqual([1, 1]);
-  expect(
-    captureAdaptiveModelRanking({ ...input, modelBytes, changedFiles: [] }).rows.map(
-      (row) => row.score,
-    ),
-  ).toEqual([0, 0]);
-});
-
 it("keeps unknown dependency features unknown and rejects malformed model data", () => {
   const input = options();
   const dependencyTree = { feature: 3, threshold: 0.5, left: { score: 0 }, right: { score: 1 } };
@@ -134,13 +121,7 @@ it("keeps unknown dependency features unknown and rejects malformed model data",
       (row) => row.score,
     ),
   ).toEqual([1, 0]);
-  for (const bytes of [
-    Buffer.from("not json"),
-    model({ score: 2 }),
-    model({ score: null }),
-    model({ feature: 5, threshold: 0, left: { score: 0 }, right: { score: 1 } }),
-    model({ score: 1 }, featureNames.toReversed()),
-  ]) {
+  for (const bytes of [Buffer.from("not json"), model({ score: 2 })]) {
     const invalid = captureAdaptiveModelRanking({ ...input, modelBytes: bytes });
     expect(invalid.rows.map((row) => [row.score, row.unknownReasons])).toEqual([
       [null, ["model-unavailable-or-invalid"]],

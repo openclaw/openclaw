@@ -61,7 +61,6 @@ import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
 const log = createSubsystemLogger("gateway/mentions");
 
-/** Durable sources own retention and replay; each Gateway keeps disposable projection indexes. */
 export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
   const scheduler = params.scheduler.scope();
   const context = captureOpenClawStateWorkerContext();
@@ -159,7 +158,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
         const guards: Array<() => void> = [];
         const result = operation(draft, guards, prepared);
         if (draft.dirtySources.size === 0) {
-          // No durable effect needs commit admission; publish maintenance bookkeeping in this turn.
           state = prepared.publish(expectedHead);
           return result;
         }
@@ -192,7 +190,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
         return result;
       }
     } catch (error) {
-      // Unknown outcomes are read back by the owner, never replayed to recover a receipt.
       needsSynchronization = true;
       throw error;
     }
@@ -255,7 +252,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
       senderAvatarUrl: current.sender?.avatarUrl,
       sessionTitle: current.sessionTitle,
     };
-    // Stored message content is immutable; profile display, title and expiry own replacements.
     presentedItems.set(item, { sender: current.sender, value });
     return value;
   }
@@ -350,7 +346,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
     let phase = "admission";
     try {
       await enqueue(async () => {
-        // Queued invalidations share the retry budget; foreground reads still retry immediately.
         if (scheduler.now() < refreshRetryAt) {
           return;
         }
@@ -385,8 +380,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
     return refresh();
   }
 
-  // The inbox retains worker-prepared sharing facts. Committed row publications
-  // invalidate them; direct reads and delayed pushes consume the same receipt-backed facts.
   const stopRows = sessionChanges.subscribeFacts((change) => {
     if (!sessionChangeScopeAffectsStoredRows(change)) {
       return;
@@ -402,7 +395,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
     invalidateTargets("sessionKey" in change ? change.sessionKey : undefined);
   });
 
-  // Profile writes publish after commit. The microtask also follows role-policy cache invalidation.
   const stopProfiles = onUserProfilesChanged(() => {
     if (profileInvalidationPending) {
       return;
@@ -431,7 +423,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
 
   function readResponse(client: GatewayClient | null): Result<MentionsListResult, ErrorShape> {
     const result = readOperation(() => readView(client, params.getRuntimeConfig(), true));
-    // Embedded list/dismiss callers own mutable responses; publication snapshots stay private.
     return result.ok
       ? ok({ ...result.value, items: result.value.items.map((item) => ({ ...item })) })
       : result;
@@ -578,7 +569,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
     prepareInvitation: policy.prepareInvitation,
     async mentionable(client, input, publish, displayIds) {
       try {
-        // A committed profile change can invalidate preparation before this continuation runs.
         while (policy.needsDirectoryPreparation()) {
           await policy.prepareDirectory();
         }
@@ -588,7 +578,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
       }
       let prepared: Awaited<ReturnType<typeof policy.prepareContext>>;
       try {
-        // Legacy synchronous recipient validation consumes the lookup’s prepared target cache.
         if ("sessionKey" in input) {
           await prepareTarget(input.sessionKey, input.agentId);
         }
@@ -598,7 +587,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
         return;
       }
       try {
-        // Current policy selection and response publication must not cross another await.
         publish(readOperation(() => policy.mentionable(client, input, prepared, displayIds)));
       } finally {
         prepared.release();
@@ -658,7 +646,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
             (draft, guards) => {
               const current = dismissItems(draft, client, selectedIds);
               if (current.ok) {
-                // A dismissal can span several sessions; a posted mention guards its one target.
                 const sessions = sessionRevision;
                 const identity = client?.authenticatedUserProfile?.profileId;
                 const scopes = JSON.stringify(client?.connect.scopes);
@@ -703,7 +690,6 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
       }
       const captured = structuredClone(input);
       const record = () => void recordCommittedInputAsync(captured);
-      // Legacy callers may still submit inside a transaction. Rollback must not enqueue a mention.
       const database = openClawStateDatabaseCache.getOpenClawStateDatabaseIfOpenAtPath(
         context.admission.identity.canonicalPath,
       );

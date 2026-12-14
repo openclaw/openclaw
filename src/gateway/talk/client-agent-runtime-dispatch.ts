@@ -13,16 +13,10 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveGatewaySessionModelForRun } from "../session-model-for-run.js";
 
-/**
- * Runs a Talk consult in the Gateway's published reply runtime, leased for the session's own
- * model and harness exactly as a Gateway `agent` turn admits it. Hosts without a published
- * runtime (direct embedding, unit fixtures) keep the command owner's own plugin loading.
- */
 export async function withTalkConsultPublishedRuntime<T>(
   params: {
     agentId: string;
     sessionKey: string;
-    /** The consult's prepared session row; selects the session's own model and harness. */
     sessionEntry: SessionEntry | undefined;
     workspaceDir?: string;
     abortSignal?: AbortSignal;
@@ -40,12 +34,10 @@ export async function withTalkConsultPublishedRuntime<T>(
       },
     });
   } catch (error) {
-    // Publication may hand over its lease before failing; never strand it.
     await dispatchLease?.[Symbol.asyncDispose]();
     if (!(error instanceof PreparedModelRuntimeOwnerNotPublishedError)) {
       throw error;
     }
-    // No published owner for this agent: the command owner loads its own plugins.
     return await run(undefined);
   }
   if (!published || !dispatchLease) {

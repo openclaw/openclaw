@@ -278,7 +278,6 @@ describe("gateway request scope", () => {
         const resource = resources[0];
         assert.ok(resource);
         resource.runInAsyncScope(expectExpiredRegistry);
-        // Keep the settled completion reachable through the post-settlement collection.
         expect(pending).toBeDefined();
       } finally {
         gate.resolve();

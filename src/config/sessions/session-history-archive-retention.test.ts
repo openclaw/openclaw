@@ -284,7 +284,6 @@ it("admits foreground writes during retention selection and between deletion bat
     },
     pruneRetention: async (retention) => {
       const removed = await archives.pruneRetention(retention);
-      // Queue while the first batch still owns the writer.
       foreground ??= writeForeground("batch-016");
       return removed;
     },

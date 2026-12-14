@@ -6,15 +6,11 @@ import {
   type Ed25519PublicKey,
   type IrohEndpointKey,
 } from "../keys.js";
-// Signing a re-bind (enrollment.md, "Re-bind") with the owner root R derived from the recovery
-// kit, where the kit is typed: the CLI (`openclaw id rebind`) and the local Control UI ("Move to
-// new keys"). The Gateway stages the keys and stores the binding; R never reaches it.
 import { decodeKit, deriveRootSigner } from "../kit.js";
 import { signStatement } from "../statements/envelope.js";
 import { verifyBindingForPin } from "../statements/pin.js";
 import type { ROOT_EPOCH, SignedStatement } from "../statements/types.js";
 
-/** What `openclawId.authority { action: "rebind_prepare" }` returns. */
 export type RebindPreparation = {
   claw_id: string;
   hostname: string;
@@ -24,23 +20,15 @@ export type RebindPreparation = {
   binding_seq: number;
   root_epoch: typeof ROOT_EPOCH;
   current: { k_srv: IrohEndpointKey; k_gw: Ed25519PublicKey; binding_seq: number };
-  /** Discovery's published descriptor (untrusted), or why it could not be read. */
   published: { descriptor: unknown } | { error: string; detail: string };
 };
 
-/** Why nothing is signed. */
 export type RebindSignRefusal =
   | { ok: false; code: "wrong_kit"; kitRoot: string }
   | { ok: false; code: "published_unverifiable"; detail: string }
   | { ok: false; code: "published_unavailable"; detail: string; atLeast: number }
   | { ok: false; code: "binding_seq_too_low"; atLeast: number };
 
-/**
- * The binding_seq to sign: one above the higher of this machine's binding and the binding
- * Discovery publishes, once that verified under the root (it is higher after a restore from an
- * older backup). Unverifiable published data is refused, never used. `override` replaces the
- * choice when Discovery cannot be read, and must be above every binding known to be verified.
- */
 async function chooseBindingSeq(
   prep: RebindPreparation,
   rootPub: Ed25519PublicKey,
@@ -84,10 +72,6 @@ async function chooseBindingSeq(
   return unreadable ?? { ok: true, bindingSeq: atLeast };
 }
 
-/**
- * Derives R from the kit and signs the prepared binding. A kit for another claw signs
- * nothing: its root's fingerprint is returned so the operator can tell kits apart.
- */
 export async function signRebind(
   prep: RebindPreparation,
   kitText: string,

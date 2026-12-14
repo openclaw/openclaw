@@ -1255,7 +1255,7 @@ Project RPCs use these scopes:
 | `projects.add`                         | `operator.write` and the `controlPlaneWrite` method flag.                                                                                                                                                     |
 | `projects.register`, `projects.remove` | `operator.admin`.                                                                                                                                                                                             |
 | `projects.rename`                      | `operator.admin`. Renames a registered or cloned project; agent-workspace projects are rejected.                                                                                                              |
-| `projects.searchRemote`                | `operator.read`.                                                                                                                                                                                              |
+| `projects.searchRemote`                | `operator.write`.                                                                                                                                                                                             |
 
 `repositoryIdentity` describes only an already discoverable project, not a clone
 URL or permission to read private repository content. Origins outside the

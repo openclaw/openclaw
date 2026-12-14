@@ -55,15 +55,12 @@ const components = new Map([
 ]);
 const inlineComponents = new Set(["Badge", "Tooltip"]);
 const gridComponents = new Set(["CardGroup", "Columns"]);
-// Quoted values can contain placeholders such as <section>; only unquoted > closes a tag.
 const componentAttrsPattern = String.raw`(?:"[^"]*"|'[^']*'|[^'">])*`;
 const componentTag = new RegExp(
   String.raw`<(\/)?([A-Z][A-Za-z0-9_.-]*)\b(${componentAttrsPattern})>`,
   "g",
 );
 
-// Track source lines through the existing rewrites; inserted snippet content has
-// no location in the including file. This metadata never enters rendered tokens.
 class DocsSource {
   constructor(text, firstLine) {
     this.text = text;
@@ -99,7 +96,6 @@ class DocsSource {
       for (let i = end; i < offset; i++) {
         origins.push(this.origins[i]);
       }
-      // Replacement offsets count UTF-16 code units, including both surrogate halves.
       for (let codeUnits = value.length; codeUnits > 0; codeUnits--) {
         origins.push(mapped ? this.origins[offset] : undefined);
       }
@@ -149,7 +145,6 @@ function preprocess(input, restore) {
   out = out.replace(/<br\s*\/?>/gi, "\n");
   return out.replace(componentTag, (tag, closing, name, attrs) => {
     let kind;
-    // Restore literal attributes before encoding hides their placeholders.
     let value = closing ? "" : restore(attrs);
     if (gridComponents.has(name) || knownBlocks.has(name)) {
       kind = closing ? "blockClose" : "blockOpen";
@@ -168,7 +163,6 @@ function preprocess(input, restore) {
           ? definition[2]
           : definition[0];
     }
-    // Block boundaries stay separate even for adjacent components on one line.
     return inlineComponents.has(name)
       ? inlineMarker(kind, value)
       : `\n\n${marker(kind, value)}\n\n`;
@@ -215,8 +209,6 @@ function escapeAttr(value) {
   return escapeHtml(value).replaceAll("'", "&#39;");
 }
 
-// Inline tokens lack block maps. Capture the parser cursor before link rules
-// normalize hrefs or replace reference metadata, only for diagnostic projections.
 const inlineLines = new WeakMap();
 
 /** @public Consumed by openclaw/docs mdx-ish.mjs through the docs-sync support contract. */
@@ -238,8 +230,6 @@ export function createDocsMarkdown(options = {}) {
 
 const codeParser = new MarkdownIt({ html: false });
 
-// Normalize the renderer's component indentation before CommonMark identifies code.
-// Literal regions are restored only after preprocessing, so examples cannot become components.
 function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLine) {
   const saved = [];
   let prefix = "OPENCLAWVERBATIM";
@@ -270,7 +260,6 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
     projectionLines.push(projection);
     return line;
   };
-  // Keep split("\n") semantics: CRLF must not create extra code-line entries.
   let text = new DocsSource(input, firstLine).replace(
     /(?<=^|\n)[^\n]*/g,
     (line, offset, source) => {
@@ -290,8 +279,6 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
       if (!insideLiteral && /`{3,}|~{3,}/.test(normalized)) {
         const suffix = source.slice(offset + line.length);
         const openingIndent = line.length - normalized.length;
-        // Remove only the opener's component indentation from literal content.
-        // CommonMark still owns list/quote context and the closing boundary.
         const projection = [
           ...projectionLines,
           normalized +
@@ -308,8 +295,6 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
           return recordLine(normalized);
         }
       }
-      // The first opener owns its span: fenced examples cannot open raw HTML,
-      // and raw HTML cannot open fences. Keep each held piece on its source line.
       let cursor = offset + line.length - normalized.length;
       const end = offset + line.length;
       const pieces = [];
@@ -376,7 +361,6 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
   const codeLines = new Set();
   const quoteRanges = [];
   for (const token of codeParser.parse(projectionLines.join("\n"), {})) {
-    // Quote markers inside raw literals cannot establish a later comment's container.
     if (token.type === "blockquote_open" && !literalContinuationLines.has(token.map[0])) {
       quoteRanges.push(token.map);
     }
@@ -386,8 +370,6 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
       }
     }
   }
-  // A comment's opener owns whether its bytes are code. Remove ordinary JSX
-  // comments before code holding can preserve their indented continuation lines.
   text = text.replace(placeholder, (key, index) => {
     const comment = jsxComments.get(Number(index));
     if (!comment || codeLines.has(comment.openerLine)) {
@@ -765,8 +747,6 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
     tokens,
     env,
     ids,
-    // The publisher consumes href strings. Audits project each occurrence here,
-    // before its source location is discarded, without a parallel return field.
     links: links.map(({ href, line }) => {
       const target = relativeDocsHref(href, options);
       return options.mapLink ? options.mapLink(target, line) : target;

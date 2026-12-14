@@ -100,7 +100,6 @@ function appendWhatsAppQaAgents(
   const soleAgentId = originalIds.length === 1 ? originalIds[0] : undefined;
   const defaults = { ...agents?.defaults };
   if (needsExplicitOwnership && soleAgentId) {
-    // Expanding the roster must preserve the original QA route and seeded workspace.
     defaults.systemAgent = {
       ...defaults.systemAgent,
       agentId: defaults.systemAgent?.agentId ?? soleAgentId,

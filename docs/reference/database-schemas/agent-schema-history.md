@@ -65,6 +65,8 @@ pre-upgrade backup and its matching build. Reinstalling the older package is not
 | 46      | Retain PostgreSQL transcripts that exceed the full-text search vector limit; metadata-only SQLite advance                                                                                                                                              | `Unreleased` |
 | 47      | Locale-independent PostgreSQL keyword search for transcripts and installed text-search extensions; SQLite advances metadata only                                                                                                                       | `Unreleased` |
 
+| 48 | Compact trajectory archive run index and contiguous acknowledgment watermark; existing event bytes are unchanged | `Unreleased` |
+
 Schema 1 first appeared in `v2026.5.30-beta.1` and was also written by the
 extended-stable `v2026.7.35`. Versions 2, 4, 5–6, and 7 were development-only
 intermediates whose changes first shipped with schema 8 in `v2026.7.2-beta.1`.
@@ -83,6 +85,10 @@ including shared agent registration. Run `openclaw doctor --fix` with OpenClaw
 be verified, follow the explicit agent-restoration instructions it reports, then
 rerun Doctor before upgrading the copy. Schema-8 and later session migrations
 remain supported.
+
+### Agent schema 48
+
+The migration creates empty archive metadata tables and indexes. It does not scan or rewrite trajectory events. Opting in to the SQLite archive guard starts a paced, resumable backfill. Existing readers keep their schema floor, but a build without the guard does not honor the archive watermark. Do not downgrade during an export you still need to protect.
 
 ### Agent schema 46
 

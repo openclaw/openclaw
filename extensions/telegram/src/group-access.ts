@@ -28,7 +28,6 @@ export const evaluateTelegramGroupBaseAccess = (params: {
   enforceAllowOverride: boolean;
   requireSenderForAllowOverride: boolean;
 }): TelegramGroupBaseAccessResult => {
-  // Check enabled flags for both groups and DMs
   if (params.groupConfig?.enabled === false) {
     return { allowed: false, reason: "group-disabled" };
   }
@@ -101,13 +100,10 @@ export const evaluateTelegramGroupPolicyAccess = (params: {
   if (groupPolicy === "disabled") {
     return { allowed: false, reason: "group-policy-disabled" };
   }
-  // Check chat-level allowlist first so that groups explicitly listed in the
-  // `groups` config are not blocked by the sender-level "empty allowlist" guard.
   const groupAllowlist = params.resolveGroupPolicy(params.chatId, params.cfg);
   if (groupAllowlist.allowlistEnabled && !groupAllowlist.allowed) {
     return { allowed: false, reason: "group-chat-not-allowed" };
   }
-  // A wildcard enables the group but does not bypass sender-level filtering.
   const chatExplicitlyAllowed =
     groupAllowlist.allowlistEnabled && Boolean(groupAllowlist.groupConfig);
   if (groupPolicy === "allowlist" && params.enforceAllowlistAuthorization) {

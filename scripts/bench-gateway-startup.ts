@@ -1,16 +1,3 @@
-// teamBoot includes a matching config backup so early environment selection exercises
-// config-health recovery reads. Seed with --case teamBoot --fixture-root <path> --seed-only;
-// measure a fresh copy per boot with --runs 1 --warmup 0 and --output <json>.
-// Compare >=5 boots per revision; --heap-prof-dir collects allocations in a separate pass.
-// slowAgentDatabase measures authenticated connect and sessions.list while one real
-// integrity scan is held by --agent-gate-delay-ms. Seed separate fixtures per arm;
-// use --agent-database-mib 8 for an inexpensive controlled startup-recovery probe.
-// Every agent starts unsealed; ready-agent scans wait at most 6s, exceeding the
-// 5s foreground admission budget, so their migrations overlap the slow inspection.
-// --publication-api-delay-ms 500 seeds four historical publications; a private gh/fetch
-// fixture delays read-only GitHub observations and never uses real credentials or GitHub.
-// --restart-sessions 9 adds interrupted sessions plus 155 stale runs, synthetic inference,
-// and real startup read RPCs. Restore pristine state before each comparison sample.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createCipheriv } from "node:crypto";
@@ -140,7 +127,6 @@ type GatewaySample = {
     calls: { endpoint: string; startedAtMs: number; releasedAtMs: number }[];
     receipts: { request_id: string; status: string; pull_request_url: string | null }[];
   };
-  /** Successful ordinary per-agent chat.history completion, measured from spawn. */
   agentRecoveryMs?: Record<string, number>;
   integrityGateMs?: Record<string, number>;
   agentDatabaseAdmissionErrors?: number;
@@ -1142,8 +1128,6 @@ function seedIncidentAuditRows(database: import("node:sqlite").DatabaseSync, cou
     database.exec("ROLLBACK;");
     throw error;
   }
-  // Retain half the rows after a large write so the fixture keeps the incident's
-  // high freelist pressure without storing any customer content.
   database.prepare("DELETE FROM audit_events WHERE source_sequence % 2 = 0").run();
 }
 
@@ -1402,9 +1386,7 @@ async function seedTeamBootPublication(
         ...(api ? {} : { profileId: "startup-fixture" }),
         account: { accountId: 1, login: "startup-fixture", avatarUrl: null },
       },
-      ...(api
-        ? { snapshot: { sourceHeadCommit, sourceIndexTree: workspaceTree, workspaceTree } }
-        : {}),
+      ...(api ? { snapshot: { sourceHeadCommit, workspaceTree } } : {}),
       assertCurrent() {},
     });
     if (api) {
@@ -1420,8 +1402,6 @@ async function seedTeamBootPublication(
         headCommit,
       });
     }
-    // Historical custody permits observation of recorded effects, never a new publication.
-    // The Git-only fixture has no effects and refuses before any GitHub operation.
     db.prepare(
       "UPDATE github_publication_session_lifecycles SET requester_authority_json = NULL WHERE publication_kind = 'shared' AND request_id IN ('startup-publication', 'startup-publication-0', 'startup-publication-1', 'startup-publication-2', 'startup-publication-3')",
     ).run();
@@ -1620,7 +1600,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
                   : {}),
               };
               writeSessionEntry(writable, `agent:${agentId}:bench-${index}`, entry);
-              // Creation retires private restart markers; shutdown marks the existing incarnation.
               if (entry.resumeAfterRestart) {
                 writeSessionEntry(writable, `agent:${agentId}:bench-${index}`, entry);
               }
@@ -1629,7 +1608,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
           { agentId, env },
         );
         database.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        // Real incompressible transcript pages exercise state-size-dependent startup work.
         const targetBytes = ((benchCase.agentDatabaseMib ?? 0) * 1024 * 1024) / agents.length;
         let message = 0;
         while (statSync(database.path).size < targetBytes) {
@@ -1670,7 +1648,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
           database.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
         }
         if (benchCase.teamScale && databasePaths.length === 0) {
-          // Inert canonical cache pages model a large agent DB without inventing schema.
           const insert = database.db.prepare(
             "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('startup-benchmark', ?, ?, ?)",
           );
@@ -1688,7 +1665,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
       if (benchCase.pluginMigrationFixture) {
         const { recordDeferredPluginMigrationsInTransaction } =
           await import("../src/infra/deferred-plugin-migrations.js");
-        // Config-only obligations can complete from an explicit stateless contract.
         const obligation = {
           pluginId: "bench-plugin-01",
           reason: "Synthetic config-only completion fixture",
@@ -1728,8 +1704,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
         }
         writePublicationApiFixture(root, benchCase.publicationApiDelayMs, receipts);
       }
-      // An inert machine-state namespace adds real, incompressible pages without
-      // making startup parse 128 MiB of synthetic records or changing the schema.
       const sharedMib = benchCase.teamScale ? 12 * 1024 : 128;
       for (let index = 0; index < sharedMib; index++) {
         if (index % 8 === 0 && process.platform === "linux") {
@@ -1802,7 +1776,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
       await stateDb.closeOpenClawStateDatabaseAsync();
     }
     if (heldAgentPath) {
-      // Exclusive offline fixture custody reproduces the schema-41 -> 42 update boundary.
       const { DatabaseSync } = await import("node:sqlite");
       const held = new DatabaseSync(heldAgentPath);
       try {
@@ -1874,7 +1847,6 @@ async function seedSlowAgentFixture(root: string, mib: number, gateDelayMs: numb
         );
         if (agentId === "bench-slow") {
           slowPath = database.path;
-          // An unused canonical cache scope adds real pages without loading payloads at boot.
           const payload = createCipheriv("aes-256-ctr", Buffer.alloc(32), Buffer.alloc(16)).update(
             Buffer.alloc(1024 * 1024),
           );
@@ -1894,7 +1866,6 @@ async function seedSlowAgentFixture(root: string, mib: number, gateDelayMs: numb
     } finally {
       await agentDb.closeOpenClawAgentDatabasesAsync();
     }
-    // Exclusive offline fixture custody: the next owner must perform its real full scan.
     for (const database of databases) {
       rmSync(`${database.path}.seal`, { force: true });
     }
@@ -2043,7 +2014,6 @@ async function waitForFirstSessionRpc(params: {
         throw new Error(`${method}: ${JSON.stringify(response.error)}`);
       }
       if (params.agentId) {
-        // Keyed history reads use the selected agent's DB worker, unlike the shared list projection.
         if (
           !isRecord(response.payload) ||
           response.payload.sessionKey !== sessionKey ||
@@ -2169,7 +2139,6 @@ async function captureStartupExitListeners(
       reject(error);
     };
     const onExit = () => onError(new Error("Gateway exited before exit-listener capture"));
-    // The benchmark preload owns this IPC response.
     const onMessage = (message: { type?: string; exitListeners?: ExitListenerSnapshot }) => {
       if (message?.type !== "openclaw-startup-exit-listeners:captured" || !message.exitListeners) {
         return;
@@ -2229,7 +2198,6 @@ async function runGatewaySample(
         : undefined;
     let buildCommit: string | undefined;
     if (fleet) {
-      // The fixture writers and runtime must come from the same checkout.
       buildCommit = execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: fileURLToPath(new URL("..", import.meta.url)),
         encoding: "utf8",
@@ -2270,7 +2238,6 @@ async function runGatewaySample(
         );
       }
       env.PATH = `${path.join(root, "publication-bin")}${path.delimiter}${env.PATH ?? ""}`;
-      // Keep startup PATH hardening from moving the real Git ahead of the fixture wrapper.
       env.OPENCLAW_PATH_BOOTSTRAPPED = "1";
     }
     if (options.benchCase.publicationApiDelayMs !== undefined) {
@@ -2396,7 +2363,6 @@ async function runGatewaySample(
         throw error;
       }
       const startedChild = child;
-      // Node's IPC spawn overload does not retain the three configured pipe types.
       assert(startedChild.stdout && startedChild.stderr, "Gateway output pipes are required");
       const cpuStartMs = readProcessTreeCpuMs(startedChild.pid);
       rssSampler = startGatewayRssSampling(startedChild);
@@ -2565,8 +2531,6 @@ async function runGatewaySample(
           await delay(25);
         }
       }
-      // Keep the recovered request alive through its real subprocess boundary even
-      // when readyz and the first RPC complete before this optional work finishes.
       if (publicationMarker) {
         while (!existsSync(publicationMarker)) {
           if (childExited || performance.now() >= deadlineAt) {
@@ -2583,8 +2547,6 @@ async function runGatewaySample(
           startupTrace,
         });
       }
-      // Compare CPU/RSS after the same optional startup work, even when publication
-      // recovery overlaps that work on only one side of the comparison.
       const { gateway } = {
         ...options.benchCase.config,
         ...options.benchCase.bundledPluginFixture,
@@ -2623,7 +2585,6 @@ async function runGatewaySample(
             })
           : performance.now() - startAt;
       if (options.benchCase.id === "teamBoot" && completionMs !== null) {
-        // The trace stores a phase duration, not elapsed time from process spawn.
         completionMs = performance.now() - startAt;
       }
       const completedAt = performance.now();

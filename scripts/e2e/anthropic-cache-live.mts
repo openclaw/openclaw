@@ -15,8 +15,6 @@ import {
   loadAnthropicTransportStream,
 } from "./lib/anthropic-cache/transport-loader.mts";
 
-// Docker runs this with native Node so the imports resolve to the installed
-// candidate packages, without the checkout's TypeScript source aliases.
 const ANTHROPIC_MODEL: Model<"anthropic-messages"> = {
   id: "claude-sonnet-4-6",
   name: "Claude Sonnet 4.6",
@@ -117,8 +115,6 @@ async function runLane(
   stream: StreamFn,
   apiKey: string,
 ): Promise<void> {
-  // The per-lane nonce prevents another worker's warm cache from supplying the
-  // initial write. Put the large prefix in the conversation, not the system.
   const history: Message[] = [
     user(
       [
@@ -199,7 +195,6 @@ async function runLane(
       "missing provider cache usage",
     );
     const promptTokens = input + cacheRead + cacheWrite;
-    // Emit usage before checking floors, so a real provider miss is diagnosable.
     process.stdout.write(
       `${JSON.stringify({
         lane: name,

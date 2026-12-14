@@ -56,8 +56,6 @@ function selectCompatibleRemoteModelCatalog(
       catalog.recommendedModels ?? [],
     ]),
   );
-  // Bundled rows and prices supersede older downloads, but do not contain the
-  // hosted recommendations. Rank only currently served rows against those IDs.
   const overlay =
     bundle.generatedAt > bundledGeneratedAt
       ? projectRemoteModelCatalog(bundle)
@@ -78,17 +76,14 @@ function publishRemoteModelCatalogStartupSnapshot(
   if (inherited !== undefined) {
     return inherited;
   }
-  // Downloads are inert; workers inherit only the host's accepted rows/pricing pair.
   publishRemoteModelCatalogStartupPublication(snapshot);
   return snapshot;
 }
 
-/** Read the already-published startup pair without loading persistent state. */
 export function captureRemoteModelCatalogStartupSnapshot(): ActiveRemoteModelCatalog | null {
   return readRemoteModelCatalogStartupPublication() ?? null;
 }
 
-/** Prepare the same first-winner startup pair without host-thread SQLite reads. */
 export async function prepareRemoteModelCatalogStartupSnapshot(
   options: { env?: NodeJS.ProcessEnv } = {},
 ): Promise<ActiveRemoteModelCatalog | null> {
@@ -110,12 +105,10 @@ export async function prepareRemoteModelCatalogStartupSnapshot(
   } catch {
     snapshot = null;
   }
-  // Optional read/parse failures are absence; retired work cannot publish that absence.
   context.admission.assertCurrent();
   return publishRemoteModelCatalogStartupSnapshot(snapshot);
 }
 
-/** Capture the accepted pair, including absence, for a build, worker task, or run. */
 export function captureRemoteModelCatalogSnapshot(): ActiveRemoteModelCatalog | null {
   const scoped = remoteCatalogScope.getStore();
   return scoped === undefined ? captureRemoteModelCatalogStartupSnapshot() : scoped.catalog;
@@ -128,7 +121,6 @@ export function withRemoteModelCatalogSnapshot<T>(
   return remoteCatalogScope.run({ catalog }, run);
 }
 
-/** Detached admissions select the current pair, not their caller's retained pair. */
 export function runOutsideRemoteModelCatalogSnapshot<T>(run: () => T): T {
   return remoteCatalogScope.exit(run);
 }
@@ -154,7 +146,6 @@ async function readStoredRemoteModelCatalog(
     : undefined;
 }
 
-/** Preparation does not change the pair visible to current readers. */
 export async function readRemoteModelCatalogUpdate(
   config: OpenClawConfig,
 ): Promise<ActiveRemoteModelCatalog | undefined> {
@@ -164,7 +155,6 @@ export async function readRemoteModelCatalogUpdate(
     : undefined;
 }
 
-/** Stored recommendations stay valid when the catalog is older than this build. */
 export async function readRemoteModelCatalogProviderRecommendations(
   config: OpenClawConfig,
   provider: string,
@@ -174,7 +164,6 @@ export async function readRemoteModelCatalogProviderRecommendations(
   ];
 }
 
-/** The prepared catalog owner commits this pair in the same turn as its rows. */
 export function publishRemoteModelCatalogSnapshot(
   catalog: ActiveRemoteModelCatalog,
   previous: ActiveRemoteModelCatalog | null,

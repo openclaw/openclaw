@@ -5,7 +5,6 @@ import type { UsageProps, UsageSessionEntry } from "./types.ts";
 import { SessionDetailPanel } from "./view-details.tsx";
 import { SessionsCard } from "./view-sessions-card.tsx";
 
-/** The session list, with the selected session's details stacked under it. */
 export function UsageSessionsGrid(props: {
   usage: UsageProps;
   reveal: ReturnType<typeof createSessionDetailReveal>;
@@ -32,7 +31,6 @@ export function UsageSessionsGrid(props: {
       </div>
       <Show when={props.selected}>
         {(selectedSession) => (
-          // Details stack under the session list so the page stays one column.
           <aside
             ref={props.reveal.bindDetail}
             class="usage-grid-column usage-session-detail-column"
@@ -54,7 +52,6 @@ export function UsageSessionsGrid(props: {
       </Show>
       <Show when={props.selected?.key} keyed>
         {(key) => {
-          // After the panel above renders this selection, and again once it's gone.
           onSettled(() => {
             props.reveal.settle(key);
             return () => props.reveal.settle(undefined);

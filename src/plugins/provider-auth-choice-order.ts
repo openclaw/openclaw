@@ -8,7 +8,6 @@ const FEATURED_PROVIDER_AUTH_GROUP_ORDER = new Map<string, number>([
 ]);
 const providerAuthGroupCollator = new Intl.Collator(undefined, { sensitivity: "base" });
 
-/** Keep native and CLI onboarding on one first-tier provider order. */
 export function isFeaturedProviderAuthChoiceGroup(groupId: string): boolean {
   return FEATURED_PROVIDER_AUTH_GROUP_ORDER.has(groupId);
 }

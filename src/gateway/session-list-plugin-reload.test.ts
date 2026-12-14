@@ -109,9 +109,6 @@ it("serves session lists through a provider replacement without the retired poli
       original.instance.quiesce();
       setActivePluginRegistry(replacement.registry);
       gateway.publish(replacement.registry);
-      // The replacement stays pending: the list answers from the retained catalog at once and
-      // excludes the retired provider's policy instead of invoking it.
-      // A session written during the reload presents without the retired policy.
       replaceSessionEntrySync(
         { agentId: "main", sessionKey: "agent:main:reload-during" },
         { sessionId: "reload-during", updatedAt: 2, visibility: "shared" },
@@ -125,7 +122,6 @@ it("serves session lists through a provider replacement without the retired poli
       await replacing;
       notifyPreparedModelRuntimePublication({ phase: "published" });
       await projection.ensureMaterialized();
-      // Identical plugin code still re-projects rows presented during the reload.
       const after = await list();
       expect(after.sessions).toHaveLength(2);
       expect(after.defaults.thinkingDefault).toBe("high");

@@ -49,8 +49,6 @@ export class LobsterPetInteractions {
     this.hooks.onGrumpyChange(false);
   }
 
-  // Press-and-hold pets the lobster; a quick tap pokes. Three fast pokes
-  // turn it grumpy, ten end its visit. Offline pets never huff.
   readonly handleHoldStart = (event: PointerEvent) => {
     if (event.button !== 0 || prefersReducedMotion()) {
       return;
@@ -75,7 +73,6 @@ export class LobsterPetInteractions {
       if (this.pokeTimes.length >= 10 && this.hooks.canHuff()) {
         this.pokeTimes = [];
         this.hooks.onGrumpyChange(false);
-        // Ends this visit only; the host schedules the resident's later return.
         this.hooks.onHuff();
         return;
       }
@@ -96,7 +93,6 @@ export class LobsterPetInteractions {
     this.audioCtx = playLobsterPetChirp(this.audioCtx, this.hooks.soundsEnabled(), kind);
   }
 
-  // Gaze follows the pointer between acts and stays inert under reduced motion.
   private readonly handleGaze = (event: PointerEvent) => {
     if (!this.hooks.canGaze() || prefersReducedMotion()) {
       return;

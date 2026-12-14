@@ -43,7 +43,6 @@ vi.mock("../test-utils/ports.js", async (importOriginal) => ({
 
 const scenarios = new Set<Promise<void>>();
 afterEach(async () => {
-  // The test wrapper can time out first; peer/state ownership must settle before mocks reset.
   await Promise.allSettled(scenarios);
   scenarios.clear();
   acquisitionFixture.start.mockReset();
@@ -150,14 +149,12 @@ function withPeerState(
             const peer = await createAcquisitionPeer();
             await runQaGatewayFixture(
               async () => {
-                // Non-cancelable setup may finish after timeout; do not admit another producer then.
                 context.signal.throwIfAborted();
                 await body(peer);
               },
               () => lifetime.verifyCleanup(peer[Symbol.asyncDispose]),
             );
           } catch (reason) {
-            // The state owner must see hasUnjoinedWork before deciding whether removal is safe.
             callbackFailure = { reason };
             throw reason;
           }
@@ -185,7 +182,6 @@ function mockPeerGateway(peer: AcquisitionPeer, close = peer.close) {
     getTailscaleIngressEndpoint: () => undefined,
   } satisfies import("./server.js").GatewayServer;
   acquisitionFixture.port = peer.port;
-  // The peer owns the listener; reserve without binding it again.
   acquisitionFixture.reserve.mockResolvedValue({
     port: peer.port,
     start: async (run: () => Promise<unknown>) => run(),
@@ -194,7 +190,6 @@ function mockPeerGateway(peer: AcquisitionPeer, close = peer.close) {
   return acquisitionFixture.start.mockResolvedValue(server);
 }
 
-// The disposable fork imports the same assertions without registering sibling cases.
 export async function verifyCompositeAcquisition(
   shutdown: "joined" | "rejected",
   context: TestContext,
@@ -257,7 +252,6 @@ export async function verifyCompositeAcquisition(
 }
 
 describe("raw Gateway helper acquisition ownership", async () => {
-  // Prepare during collection; each isolated child keeps its own shutdown deadline.
   const fixtureWorkers = createVitestWorkerRun(process.env, undefined, "runtime");
   afterAll(() => fixtureWorkers.dispose());
   try {
@@ -298,7 +292,6 @@ describe("raw Gateway helper acquisition ownership", async () => {
     "retains server ownership after authentication failure and %s shutdown",
     async (shutdown, context) => {
       if (shutdown === "rejected") {
-        // Rejected close retains its owner; it needs a fresh native worker.
         await runRetainedAcquisitionFork(
           context,
           (_repoRoot, root) => `

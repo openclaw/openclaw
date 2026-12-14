@@ -38,9 +38,7 @@ export function createDiscordQuestionButton(params: {
       }
       try {
         await interaction.acknowledge();
-      } catch {
-        // The Gateway can accept the answer even when Discord cannot acknowledge it.
-      }
+      } catch {}
       let content: string;
       try {
         const result = await questionGatewayRuntime.resolveOption({
@@ -66,13 +64,10 @@ export function createDiscordQuestionButton(params: {
       }
       try {
         const feedback = { content, ephemeral: true };
-        // A rejected acknowledgement leaves the initial callback available, not the webhook.
         await (interaction.responseState === "unacknowledged"
           ? interaction.reply(feedback)
           : interaction.followUp(feedback));
-      } catch {
-        // Gateway state may already be committed; receipt delivery is best-effort.
-      }
+      } catch {}
     },
   };
 }

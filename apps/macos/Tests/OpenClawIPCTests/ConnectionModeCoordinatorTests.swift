@@ -58,7 +58,9 @@ struct ConnectionModeCoordinatorTests {
         const fs = require('node:fs');
         const server = require('node:net').createServer(socket => socket.end());
         server.listen(0, '127.0.0.1', () => {
-          fs.writeFileSync(process.argv[1], String(server.address().port), {mode: 0o600});
+          const ready = process.argv[1];
+          fs.writeFileSync(ready + '.tmp', String(server.address().port), {mode: 0o600});
+          fs.renameSync(ready + '.tmp', ready);
         });
         process.stdin.resume();
         process.stdin.on('end', () => server.close());

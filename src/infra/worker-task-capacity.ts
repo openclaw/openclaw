@@ -7,7 +7,6 @@ export {
   DEFAULT_WORKER_PENDING_BYTES,
 } from "@openclaw/worker-runtime";
 
-/** All runtime chunks share the same host-owned computation budget. */
 export function getWorkerComputeCapacity() {
   return resolveGlobalSingleton(Symbol.for("openclaw.workerComputeCapacity"), () =>
     createWorkerComputeCapacity(resolveWorkerComputeLimit()),

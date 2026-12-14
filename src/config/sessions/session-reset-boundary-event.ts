@@ -47,7 +47,6 @@ export function createSessionResetBoundaryId(): string {
   return randomUUID();
 }
 
-/** Select the kept window from context facts; reset navigation rows carry no message bodies. */
 function projectLatestBoundaryWindow(entries: readonly unknown[]): unknown[] {
   const rows = new Map<SessionContextEntryFact, SessionTreeEntry>();
   for (const entry of entries) {

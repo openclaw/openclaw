@@ -31,13 +31,11 @@ export type StateSchemaPublicationBlocker = {
   publishAfterMs: number | null;
 };
 
-/** Only the 2026.9.2 release line reopens the ledger without the transaction fence. */
 export function isUnfencedUpdateDriver(version: unknown): boolean {
   const parsed = typeof version === "string" ? parseSemver(version) : null;
   return parsed !== null && `${parsed.major}.${parsed.minor}.${parsed.patch}` === "2026.9.2";
 }
 
-/** Every unfenced driver must clear its own deadline; a newer run cannot hide an older one. */
 export function readStateSchemaPublicationBlocker(
   db: DatabaseSync,
   nowMs = Date.now(),
@@ -94,7 +92,6 @@ export function readStateSchemaPublicationBlocker(
   return blocker;
 }
 
-/** Publish header, content and reader floor in the schema owner's transaction. */
 export function resolveStateSchemaVersionToPublish(
   db: DatabaseSync,
   minReader = OPENCLAW_STATE_SCHEMA_VERSION,
@@ -147,7 +144,6 @@ function stateReaderFloor(
     : {};
 }
 
-/** Persist the content marker inside the schema owner's transaction. */
 export function writeStateSchemaContentVersion(
   db: EngineConnection,
   minReader = OPENCLAW_STATE_SCHEMA_VERSION,
@@ -194,7 +190,6 @@ export function writeStateSchemaContentVersion(
   );
 }
 
-/** Advance an existing migration marker without changing its original timestamp. */
 export function advanceStateSchemaContentVersion(
   db: EngineConnection,
   versions: { fromVersion?: number; toVersion: number; minReader?: number },
@@ -215,11 +210,6 @@ export function advanceStateSchemaContentVersion(
   );
 }
 
-/**
- * Read-only: whether `markCurrentStateSchemaVersion` (without metadata creation) would
- * change the header, the content-version row or the owner's `schema_meta` version. Any
- * published version below the current one has work; a newer writer's store is left alone.
- */
 export function hasCurrentStateSchemaVersionWork(db: DatabaseSync): boolean {
   if (
     readStateSchemaContentVersion(db) > OPENCLAW_STATE_SCHEMA_VERSION ||

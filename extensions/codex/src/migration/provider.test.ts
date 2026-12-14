@@ -1,4 +1,3 @@
-// Register native mocks before migration modules load.
 // oxfmt-ignore
 import {
   appServerRequest,

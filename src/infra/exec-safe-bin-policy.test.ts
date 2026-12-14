@@ -101,29 +101,20 @@ describe("exec safe bin policy optional-value flags", () => {
   const uniq = () => safeProfile("uniq");
 
   it.each<[string[], boolean]>([
-    // Attached `=value` form is the only way to bind a value (getopt_long
-    // optional_argument semantics); a separate token stays an operand.
     [["--group"], true],
     [["--group=append"], true],
     [["--group=prepend"], true],
     [["--group=separate"], true],
     [["--group="], true],
     [["--group=both"], true],
-    // GHSA-4pcj-3369-pvvp: a separate token after a bare `--group` is uniq's
-    // INPUT operand, not the flag's value; previously the validator consumed
-    // it as a phantom value and let file operands through maxPositional: 0.
     [["--group", "sub/../../outside/secret.txt"], false],
     [["--group", "payload.json5"], false],
     [["--group", "-"], true],
     [["--group", "--count", "sub/../../outside/secret.txt"], false],
-    // Two smuggled operands: INPUT and OUTPUT (file overwrite primitive).
     [["--group", "payload.json5", "--group", "sub/../../../../etc/target"], false],
     [["--group=append", "payload.json5", "--group", "sub/../../outside/secret.txt"], false],
-    // Unambiguous abbreviation of an optional-value flag keeps its semantics.
     [["--grou=append"], true],
     [["--grou", "sub/../../outside/secret.txt"], false],
-    // Attached flag-looking values are safe literals bound to the flag, same
-    // rule as mandatory-value flags; they cannot smuggle a second token.
     [["--group=--count"], true],
     [["--group=--count", "payload.json5"], false],
     [["--group=$HOME"], false],
@@ -153,7 +144,6 @@ describe("exec safe bin policy optional-value flags", () => {
       knownLongFlagsSet: undefined,
       longFlagPrefixMap: undefined,
     };
-    // `--group` must still be a known long flag via the runtime fallback.
     expect(validateSafeBinArgv(["--group=append"], withoutMetadata)).toBe(true);
     expect(validateSafeBinArgv(["--group", "payload.json5"], withoutMetadata)).toBe(false);
   });
