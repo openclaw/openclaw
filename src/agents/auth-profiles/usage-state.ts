@@ -211,6 +211,14 @@ export function projectVerifiedModelCooldownRecovery(
     stats.cooldownModel !== modelId ||
     stats.cooldownClassification ||
     (stats.rateLimitReset && stats.rateLimitReset.model !== modelId) ||
+    (original?.otherModelCooldowns &&
+      readModelCooldowns(original).some(
+        (entry) =>
+          entry.reason === "rate_limit" &&
+          entry.reset &&
+          !entry.reset.model &&
+          isActiveUnusableWindow(entry.reset.at, now),
+      )) ||
     !isActiveUnusableWindow(stats.cooldownUntil, now) ||
     isBlockedWindowActiveForModel(stats, now, modelId) ||
     isActiveUnusableWindow(stats.disabledUntil, now)
