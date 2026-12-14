@@ -1,6 +1,7 @@
 import { t } from "./i18n/index.js";
 import { button, chip, clock, el } from "./page-dom.js";
 import {
+  expectsReport,
   runFailed,
   schedulerFailed,
   type ScribeRun,
@@ -36,8 +37,7 @@ export const when = (ms: number) => {
 export const plural = (key: string, n: number) =>
   t(`${key}.${n === 1 ? "one" : "other"}`, { count: n.toLocaleString() });
 
-const unconfirmed = (run: ScribeRun) =>
-  !run.report && run.status !== "skipped" && !schedulerFailed(run);
+const unconfirmed = (run: ScribeRun) => !run.report && expectsReport(run) && !schedulerFailed(run);
 
 export function runsSummary(runs: ScribeRun[]) {
   if (!runs.length) {

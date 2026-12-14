@@ -73,6 +73,7 @@ export type ScribeJob = {
 
 export type ScribeRun = {
   report?: ScribeResult;
+  result?: { outcome: string };
   ts: number;
   runAtMs?: number;
   status?: "ok" | "error" | "skipped";
@@ -269,6 +270,9 @@ function memoryImportState(
   }
   return { status: deriveStatus({ session, result, setupSent }) };
 }
+
+export const expectsReport = (run: ScribeRun) =>
+  run.status !== "skipped" && !(run.status === "ok" && run.result?.outcome === "no_change");
 
 export const schedulerFailed = (run: ScribeRun) =>
   run.status === "error" || run.completionStatus === "failed";
@@ -684,7 +688,7 @@ async function loadRuns(
   let bounds: { since?: number; until?: number } | undefined;
   await Promise.all(
     (detail ? runs : latest ? [latest] : []).map(async (run) => {
-      if (run.status === "skipped") {
+      if (!expectsReport(run)) {
         return;
       }
       run.report = statusFromText(run.summary ?? "");

@@ -664,6 +664,12 @@ it("reports a skipped run that could not complete as failed", async () => {
   expect(view.querySelector(".scribe-run .scribe-chip-warn")?.textContent).toBe("Failing");
 });
 
+const userText = (content: string) => ({ role: "user", content });
+const statusLine = (state: string, summary: string) => ({
+  role: "assistant",
+  content: `Done.\nScribe status: ${state} — ${summary}`,
+});
+
 const reviewAt = reviewJob.state.lastRunAtMs;
 const nextReview = reviewAt + 200;
 const reviewReceipt = (runAtMs = reviewAt) => ({
@@ -808,6 +814,16 @@ it("ignores manual and unrelated automation replies in a former conversation", a
   expect(view.querySelector(".scribe-run")?.textContent).toContain("Unavailable");
 });
 
+it("counts a quiet check without looking for an unpublished reply", async () => {
+  const { render, calls } = reviewHistory([
+    { ...childRun(), sessionKey: "s-review", summary: undefined, result: { outcome: "no_change" } },
+  ]);
+  const view = await render();
+  expect(statusText(view)).toContain("1 recent run, all succeeded");
+  expect(view.querySelector(".scribe-run")?.textContent).not.toContain("Unavailable");
+  expect(calls.some(([method]) => method === "cron.history")).toBe(false);
+});
+
 it("recovers an older shared-chat failure and leaves unreadable reports unconfirmed", async () => {
   const old = { ...childRun(), sessionKey: "s-review", summary: "Truncated" };
   const recent = Array.from({ length: 100 }, () => ({
@@ -821,9 +837,15 @@ it("recovers an older shared-chat failure and leaves unreadable reports unconfir
   const answer = request.getMockImplementation()!;
   let readable = true;
   request.mockImplementation(async (method, params) => {
-    if (method !== "cron.history") return answer(method, params);
-    if (!params?.cursor) return { messages: recent, nextCursor: "older" };
-    if (!readable || params.cursor !== "older") throw new Error("Unavailable");
+    if (method !== "cron.history") {
+      return answer(method, params);
+    }
+    if (!params?.cursor) {
+      return { messages: recent, nextCursor: "older" };
+    }
+    if (!readable || params.cursor !== "older") {
+      throw new Error("Unavailable");
+    }
     return { messages: [{ ...scheduledReply(), ...statusLine("failed", "Source offline") }] };
   });
   const view = await render();
@@ -998,12 +1020,6 @@ it("repairs a scribe whose conversation is gone into a new one, replacing a turn
     sessionKey: "agent:main:dock:new",
     enabled: true,
   });
-});
-
-const userText = (content: string) => ({ role: "user", content });
-const statusLine = (state: string, summary: string) => ({
-  role: "assistant",
-  content: `Done.\nScribe status: ${state} — ${summary}`,
 });
 
 it("starts a failed one-time scribe again from the start dialog with a new attempt", async () => {
