@@ -436,41 +436,79 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
   let candidates = input.candidatePluginIds.filter(callerAdmits);
   let scope = input.onlyPluginIds?.filter(callerAdmits);
   const providerId = params.providerId?.trim().toLowerCase();
-  if (providerId) {
-    const declares = (values: readonly string[] | undefined) =>
-      values?.some((value) => value.trim().toLowerCase() === providerId) ?? false;
-    const owners = manifests
-      .filter((manifest) => declares(manifest.contracts?.[deps.contract]))
-      .map((manifest) => manifest.id);
-    const allowed = new Set(
-      deps.resolveCandidatePluginIds({
-        ...params,
-        onlyPluginIds: owners,
-        workspaceDir: input.workspaceDir,
-        env: input.env,
-      }) ?? [],
-    );
-    const registered =
-      deps.contract === "webFetchProviders"
-        ? generationRegistry.webFetchProviders
-        : generationRegistry.webSearchProviders;
-    const owner = owners.find(
-      (id) =>
+  const owners = manifests
+    .filter((manifest) => (providerId ? declaredIds(manifest.id).has(providerId) : true))
+    .map((manifest) => manifest.id);
+  const allowed = new Set(
+    providerId
+      ? (deps.resolveCandidatePluginIds({
+          ...params,
+          onlyPluginIds: owners,
+          workspaceDir: input.workspaceDir,
+          env: input.env,
+        }) ?? [])
+      : candidates,
+  );
+  const registered =
+    deps.contract === "webFetchProviders"
+      ? generationRegistry.webFetchProviders
+      : generationRegistry.webSearchProviders;
+  const declaredBy = new Set<string>();
+  const ownerById = new Map<string, string>();
+  for (const id of owners) {
+    for (const declared of declaredIds(id)) {
+      if (providerId && declared !== providerId) {
+        continue;
+      }
+      declaredBy.add(declared);
+      if (
+        !ownerById.has(declared) &&
         allowed.has(id) &&
         callerAdmits(id) &&
-        (registered.some((entry) => entry.pluginId === id && declares([entry.provider.id])) ||
-          eligible(id)),
-    );
+        (registered.some(
+          (entry) => entry.pluginId === id && entry.provider.id.trim().toLowerCase() === declared,
+        ) ||
+          eligible(id))
+      ) {
+        ownerById.set(declared, id);
+      }
+    }
+  }
+  const owns = ({ pluginId, provider }: { pluginId: string; provider: { id: string } }) =>
+    ownerById.get(provider.id.trim().toLowerCase()) === pluginId;
+  const retains = (entry: { pluginId: string; provider: { id: string } }) =>
+    owns(entry) || !declaredBy.has(entry.provider.id.trim().toLowerCase());
+  if (providerId) {
+    const owner = ownerById.get(providerId);
     if (!owner) {
-      return owners.length ? { result: [] } : undefined;
+      return declaredBy.size ? { result: [] } : undefined;
     }
     candidates = [owner];
     scope = [owner];
   }
-  const pluginIds = candidates.filter(eligible);
+  const chosen = new Set(ownerById.values());
+  const pluginIds = candidates.filter((id) => chosen.has(id) && eligible(id));
+  const filterContract = <T extends { pluginId: string; provider: { id: string } }>(
+    contract: typeof deps.contract,
+    entries: readonly T[],
+    keep: (entry: T) => boolean,
+  ) => (contract === deps.contract ? entries.filter(keep) : [...entries]);
+  const preparedRegistry = {
+    ...generationRegistry,
+    webSearchProviders: filterContract(
+      "webSearchProviders",
+      generationRegistry.webSearchProviders,
+      retains,
+    ),
+    webFetchProviders: filterContract(
+      "webFetchProviders",
+      generationRegistry.webFetchProviders,
+      retains,
+    ),
+  };
   if (!pluginIds.length) {
     return {
-      result: deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds: scope }),
+      result: deps.mapRegistryProviders({ registry: preparedRegistry, onlyPluginIds: scope }),
     };
   }
   const options = buildPluginRuntimeLoadOptions(committed, {
@@ -500,11 +538,7 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
             manifests,
             recordedPluginIds,
             prepared,
-            contract === deps.contract
-              ? supplemental.filter(({ pluginId, provider }) =>
-                  declaredIds(pluginId).has(provider.id.trim().toLowerCase()),
-                )
-              : supplemental,
+            filterContract(contract, supplemental, owns),
           );
         return deps.mapRegistryProviders({
           registry: {
@@ -515,12 +549,12 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
             ],
             webSearchProviders: merge(
               "webSearchProviders",
-              generationRegistry.webSearchProviders,
+              preparedRegistry.webSearchProviders,
               supplements.flatMap((registry) => registry.webSearchProviders),
             ),
             webFetchProviders: merge(
               "webFetchProviders",
-              generationRegistry.webFetchProviders,
+              preparedRegistry.webFetchProviders,
               supplements.flatMap((registry) => registry.webFetchProviders),
             ),
           },

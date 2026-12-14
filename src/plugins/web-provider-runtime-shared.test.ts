@@ -541,7 +541,7 @@ describe("web-provider-runtime-shared", () => {
         { "first-search": true, "second-search": true },
         {},
         ["first-search:shared-search"],
-        [["second-search"]],
+        [],
       ],
       [
         "prepared-only",
@@ -675,6 +675,121 @@ describe("web-provider-runtime-shared", () => {
       expect(scopes()).toEqual([["partial"], ["partial"]]);
     });
   });
+
+  it.each([
+    {
+      label: "lazy first omits, lazy second registers",
+      caller: {},
+      prepared: [],
+      firstRegisters: false,
+      listed: ["first:only-search", "legacy-search:legacy-search"],
+      shared: [],
+      loaded: ["first"],
+    },
+    {
+      label: "lazy first omits, prepared second registers",
+      caller: {},
+      prepared: ["second"],
+      firstRegisters: false,
+      listed: ["first:only-search", "legacy-search:legacy-search"],
+      shared: [],
+      loaded: ["first"],
+    },
+    {
+      label: "lazy first registers",
+      caller: {},
+      prepared: [],
+      firstRegisters: true,
+      listed: ["first:only-search", "first:shared-search", "legacy-search:legacy-search"],
+      shared: ["first:shared-search"],
+      loaded: ["first"],
+    },
+    {
+      label: "first excluded by caller",
+      caller: { plugins: { deny: ["first"] } },
+      prepared: [],
+      firstRegisters: true,
+      listed: ["legacy-search:legacy-search", "second:shared-search"],
+      shared: ["second:shared-search"],
+      loaded: ["second"],
+    },
+  ])(
+    "lists and selects one manifest-order owner per declared ID: $label",
+    async ({ caller, prepared, firstRegisters, listed, shared, loaded }) => {
+      const callerConfig: OpenClawConfig = caller;
+      const generationRegistry = createEmptyPluginRegistry();
+      generationRegistry.plugins.push(pluginRecord("legacy-search", "loaded"));
+      generationRegistry.webSearchProviders.push(searchEntry("legacy-search"));
+      for (const id of prepared) {
+        generationRegistry.plugins.push(pluginRecord(id, "loaded"));
+        generationRegistry.webSearchProviders.push(searchEntry(id, "shared-search"));
+      }
+      commitGeneration(
+        generationRegistry,
+        { "legacy-search": true, first: true, second: true },
+        {
+          "legacy-search": [],
+          first: ["shared-search", "only-search"],
+          second: ["shared-search"],
+        },
+      );
+      const build = (onlyPluginIds: readonly string[]) => {
+        const registry = createEmptyPluginRegistry();
+        for (const id of onlyPluginIds) {
+          registry.plugins.push(pluginRecord(id, "loaded"));
+          if (id === "first") {
+            registry.webSearchProviders.push(searchEntry(id, "only-search"));
+          }
+          if (id === "second" || firstRegisters) {
+            registry.webSearchProviders.push(searchEntry(id, "shared-search"));
+          }
+        }
+        return registry;
+      };
+      mocks.loadOpenClawPlugins.mockImplementation(
+        ({ onlyPluginIds }: { onlyPluginIds: string[] }) => build(onlyPluginIds),
+      );
+      mocks.loadOpenClawPluginsAsync.mockImplementation(
+        async ({ onlyPluginIds }: { onlyPluginIds: string[] }) => build(onlyPluginIds),
+      );
+      const deps = resolution({
+        resolveBundledResolutionConfig: ({ manifestRecords }) => ({
+          config: callerConfig,
+          activationSourceConfig: callerConfig,
+          autoEnabledReasons: {},
+          manifestRecords,
+        }),
+        resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+          onlyPluginIds ? [...onlyPluginIds] : ["first", "legacy-search", "second"],
+        mapRegistryProviders: listEntries,
+      });
+
+      await withPluginRuntimeGenerationRegistryScope(generationRegistry, async () => {
+        for (const resolve of [resolvePluginWebProviders, resolvePluginWebProvidersAsync]) {
+          const all = await resolve(
+            { config: callerConfig, includeUnloadedCandidates: true },
+            deps,
+          );
+          expect(all.toSorted()).toEqual(listed);
+          expect(
+            await resolve(
+              { config: callerConfig, onlyPluginIds: ["first"], providerId: "shared-search" },
+              deps,
+            ),
+          ).toEqual(shared);
+          expect(await resolve({ config: callerConfig }, deps)).toContain(
+            "legacy-search:legacy-search",
+          );
+        }
+      });
+      const loads = [
+        ...mocks.loadOpenClawPlugins.mock.calls,
+        ...mocks.loadOpenClawPluginsAsync.mock.calls,
+      ].map(([options]) => requireRecord(options).onlyPluginIds);
+      expect(loads.length).toBeGreaterThan(0);
+      expect([...new Set(loads.flat())]).toEqual(loaded);
+    },
+  );
 
   it("applies the caller allowlist to a registered alternate owner", () => {
     const caller: OpenClawConfig = { plugins: { allow: ["lazy-search"] } };
