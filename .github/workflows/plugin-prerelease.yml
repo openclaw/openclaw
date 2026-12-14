@@ -406,7 +406,11 @@ jobs:
             const hasJobSplitter = typeof planner.splitExtensionTestJobTargets === "function";
             // Codex alone took 36-60 min on hosted release runners (FRV 36644909314 timed out),
             // so it gets file-bounded jobs like Telegram instead of one batch job.
-            const fileSplitExtensionIds = ["telegram", "codex"].filter((id) => batchedExtensionIds.has(id));
+            const fileSplitExtensionIds = [
+              "telegram",
+              "codex",
+              ...(fullReleaseValidation && resolveExtensionRuntimes ? ["knowledge"] : []),
+            ].filter((id) => batchedExtensionIds.has(id));
             const fileSplitPlanGroups = hasJobSplitter
               ? fileSplitExtensionIds.flatMap((extensionId) =>
                   planner.createExtensionTestShards({ extensionIds: [extensionId], shardCount: 1 })
@@ -490,10 +494,13 @@ jobs:
                 ...selectedRuntime,
               }));
             }))).flat();
-            const telegramShards = [];
+            const fileShards = [];
+            let fileShardCount = 0;
+            const knowledgeJobFileLimit = 24;
             for (const group of [
-              ...fileSplitPlanGroups,
+              ...fileSplitPlanGroups.filter((group) => group.family !== "knowledge"),
               ...[...sourcePlanGroups.values()].map((group) => ({ ...group, family: "source" })),
+              ...fileSplitPlanGroups.filter((group) => group.family === "knowledge"),
             ]) {
               const vitestConfig = (await import(`./${group.config}`)).default;
               const testConfig = vitestConfig.test ?? {};
@@ -511,32 +518,46 @@ jobs:
                   group.roots.some((root) => file === root || file.startsWith(`${root}/`)),
                 )
                 .sort();
-              const chunks = planner.splitExtensionTestJobTargets(group.config, testFiles);
+              const chunks = group.family === "knowledge"
+                ? Array.from({ length: Math.ceil(testFiles.length / knowledgeJobFileLimit) }, (_, index) =>
+                    testFiles.slice(index * knowledgeJobFileLimit, (index + 1) * knowledgeJobFileLimit),
+                  )
+                : planner.splitExtensionTestJobTargets(group.config, testFiles);
               for (const includePatterns of chunks) {
                 if (includePatterns.length === 0) {
                   continue;
                 }
-                const index = telegramShards.length;
-                telegramShards.push({
-                  check_name: `checks-node-extensions-${group.family}-shard-${index + 1}`,
-                  extensions_csv: [...new Set(includePatterns.map((file) => file.split("/")[1]))].join(","),
-                  includePatterns,
-                  vitest_config: group.config,
-                  pretest_build_mode: buildPrerequisites?.resolveVitestPretestBuildMode?.([
-                    { configs: [group.config], includePatterns },
-                  ]),
-                  exclusion_configs: [{ config: group.config, includePatterns }],
-                  vitest_max_workers: 1,
-                  runner: "blacksmith-8vcpu-ubuntu-2404",
-                  shard_index: planner.DEFAULT_EXTENSION_TEST_SHARD_COUNT + index + 1,
-                  task: "extension-file-shard",
-                  // Plain pnpm test does not consume the batch dual-runtime policy.
-                  test_runtime_policy: "node",
-                  requires_bun: false,
-                });
+                const runtimes = group.family === "knowledge"
+                  ? await resolveExtensionRuntimes({
+                      planGroups: [{ config: group.config, roots: includePatterns }],
+                      fullReleaseValidation,
+                      vitestArgs: extensionVitestArgs,
+                    })
+                  : [{ test_runtime_policy: "node", requires_bun: false }];
+                const index = fileShardCount++;
+                for (const selectedRuntime of runtimes) {
+                  const checkName = `checks-node-extensions-${group.family}-shard-${index + 1}`;
+                  fileShards.push({
+                    check_name: selectedRuntime.test_runtime
+                      ? `${checkName} (${selectedRuntime.test_runtime})`
+                      : checkName,
+                    extensions_csv: [...new Set(includePatterns.map((file) => file.split("/")[1]))].join(","),
+                    includePatterns,
+                    vitest_config: group.config,
+                    pretest_build_mode: buildPrerequisites?.resolveVitestPretestBuildMode?.([
+                      { configs: [group.config], includePatterns },
+                    ]),
+                    exclusion_configs: [{ config: group.config, includePatterns }],
+                    vitest_max_workers: 1,
+                    runner: "blacksmith-8vcpu-ubuntu-2404",
+                    shard_index: planner.DEFAULT_EXTENSION_TEST_SHARD_COUNT + index + 1,
+                    task: "extension-file-shard",
+                    ...selectedRuntime,
+                  });
+                }
               }
             }
-            extensionShards = [...batchShards, ...telegramShards];
+            extensionShards = [...batchShards, ...fileShards];
           } catch (error) {
             const errorCode =
               error && typeof error === "object" && "code" in error ? error.code : "";
@@ -871,6 +892,7 @@ jobs:
           EOF
               OPENCLAW_TEST_PROJECTS_PARALLEL=2 \
                 OPENCLAW_VITEST_INCLUDE_FILE="$include_file" \
+                OPENCLAW_VITEST_RUNTIME="${OPENCLAW_CI_TEST_RUNTIME:-node}" \
                 "${prefix[@]}" node .frv-tooling/scripts/frv-test-exclusions.mjs run -- pnpm test -- "$OPENCLAW_EXTENSION_VITEST_CONFIG"
               trap - EXIT
               rm -f -- "$include_file"
