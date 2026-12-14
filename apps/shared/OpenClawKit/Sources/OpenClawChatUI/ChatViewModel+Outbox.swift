@@ -897,15 +897,24 @@ extension OpenClawChatViewModel {
         for command in commands.sorted(by: { $0.createdAt < $1.createdAt }) {
             if self.cancelingOutboxCommandIDs.contains(command.id) { continue }
             let key = Self.outboxUserIdempotencyKey(command.id)
-            if let existing = next.first(where: { $0.idempotencyKey == key }) {
-                self.mapOutboxCommand(command, to: existing.id)
+            if let index = next.firstIndex(where: { $0.role.lowercased() == "user" && $0.idempotencyKey == key }) {
+                let id = next[index].id
+                if self.isShowingCachedTranscript, !command.attachments.isEmpty,
+                   self.outboxCommandIDsByMessageID[id] == nil
+                {
+                    next[index] = Self.cachedMessage(
+                        next[index],
+                        pending: Self.outboxUserMessage(for: command),
+                        visibleID: id)
+                }
+                self.mapOutboxCommand(command, to: id)
                 continue
             }
             let message = Self.outboxUserMessage(for: command)
             next.append(message)
             self.mapOutboxCommand(command, to: message.id)
         }
-        self.replaceMessages(next)
+        self.replaceMessages(next, restoringCache: self.isShowingCachedTranscript)
     }
 
     private static func outboxUserMessage(for command: OpenClawChatOutboxCommand) -> OpenClawChatMessage {
