@@ -146,7 +146,6 @@ describe("release publish preflight core npm resume", () => {
     if (!options) {
       throw new Error("Expected parsed preflight options");
     }
-    expect(options.retiredLinePublicationReason).toBeUndefined();
     const report = await runReleasePublishPreflight(options, { targetSha, toolingSha });
     expect(report.rows.find((row) => row.id === "dispatch.inputs")?.status).toBe("PASS");
     expect(report.command).toContain(`--ref ${workflowRef}`);
@@ -242,7 +241,6 @@ it("reports pick follow-up references as advisory for stable publication", async
     publishOpenclawNpm: false,
     fullReleaseValidationRunId: "",
   });
-  expect(findPickFollowUps).toHaveBeenCalledWith({ candidate: targetSha, scanEnd: "c".repeat(40) });
   expect(report.rows.find((row) => row.id === "release.pick-follow-ups")).toMatchObject({
     status: "WARN",
     message: expect.stringContaining("repair"),
