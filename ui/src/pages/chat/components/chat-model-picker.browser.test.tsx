@@ -15,9 +15,11 @@ import {
   waitForModelMenu,
 } from "./chat-model-picker.test-support.tsx";
 import { ChatModelPicker } from "./chat-model-picker.tsx";
-import { ChatModelProviderRail, mergeProviderOrder } from "./chat-model-provider-rail.tsx";
+import { ChatModelProviderRail } from "./chat-model-provider-rail.tsx";
 import { installChatComposerPickerDismissal } from "./chat-picker-overlay.ts";
 import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider-order.ts";
+
+vi.mock("./model-provider-order.ts", { spy: true });
 
 const container = document.createElement("div");
 const getSearch = () => container.querySelector<HTMLInputElement>(modelControlSelector("search"))!;
@@ -724,13 +726,30 @@ function preserveProviderOrder() {
   });
 }
 
-it("keeps saved duplicates and appends unsaved providers in live order", () => {
-  const live = ["c", "b", "a", "b", "c"];
-  expect(mergeProviderOrder([], live)).toEqual(live);
-  expect(mergeProviderOrder(["missing", "b", "b"], live)).toEqual(["b", "b", "c", "a", "c"]);
+function renderProviderOrder(providers: string[]) {
+  const rail = mountSolid(() => (
+    <ChatModelProviderRail
+      providers={providers}
+      presentation={() => undefined}
+      targets={[]}
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  ));
+  flush();
+  return rail.getAllByRole("tab").map((tab) => tab.dataset.tabValue);
+}
+
+it.each([
+  { saved: [], expected: ["c", "b", "a", "b", "c"] },
+  { saved: ["missing", "b", "b"], expected: ["b", "b", "c", "a", "c"] },
+])("renders duplicate providers in order with saved order $saved", ({ saved, expected }) => {
+  preserveProviderOrder();
+  saveModelProviderOrder(saved);
+  expect(renderProviderOrder(["c", "b", "a", "b", "c"])).toEqual(expected);
 });
 
-it("bounds combined reads of saved and live provider IDs", () => {
+it("bounds combined reads of saved and live provider IDs when rendering the rail", () => {
   const live = Array.from({ length: 40 }, (_, index) => `provider-${index}`);
   const saved = live.toReversed();
   let reads = 0;
@@ -743,7 +762,12 @@ it("bounds combined reads of saved and live provider IDs", () => {
         return Reflect.get(target, key, receiver);
       },
     });
-  expect(mergeProviderOrder(counted(saved), counted(live))).toEqual(saved);
+  const loadOrder = vi.mocked(loadModelProviderOrder);
+  loadOrder.mockReturnValueOnce(counted(saved));
+  onTestFinished(() => {
+    loadOrder.mockReset();
+  });
+  expect(renderProviderOrder(counted(live))).toEqual(saved);
   expect(reads).toBeLessThanOrEqual(2 * (saved.length + live.length));
 });
 

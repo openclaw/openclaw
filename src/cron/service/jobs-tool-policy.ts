@@ -215,9 +215,9 @@ export function reconcileCronOperatorSource(params: {
       operatorRefusalText("automation-script-source-required", "authorize this script"),
     );
   }
-  const previousExecutionRevision =
-    previousJob && resolveCronOperatorExecutionRevision(previousJob);
-  if (!captured && previous) {
+  let authorized = captured !== undefined;
+  if (!authorized && previous && previousJob) {
+    const previousExecutionRevision = resolveCronOperatorExecutionRevision(previousJob);
     const stale = previous.executionRevision !== previousExecutionRevision;
     const metadataOnly = params.updatePatch && isCronMetadataOnlyPatch(params.updatePatch);
     if (
@@ -230,14 +230,10 @@ export function reconcileCronOperatorSource(params: {
     if (stale) {
       throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }
+    authorized = cronJobControlInputsEqual(previousJob, job, previousExecutionRevision);
   }
-  const retained =
-    previous &&
-    previousJob &&
-    previous.executionRevision === previousExecutionRevision &&
-    cronJobControlInputsEqual(previousJob, job, previousExecutionRevision);
   if (source?.kind === "gateway") {
-    if (!captured && !retained) {
+    if (!authorized) {
       throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
@@ -248,7 +244,7 @@ export function reconcileCronOperatorSource(params: {
   }
   if (
     source &&
-    (captured || retained) &&
+    authorized &&
     (job.payload.kind === "agentTurn" ||
       (source.snapshot.openclawIdPrincipal !== undefined &&
         (job.payload.kind === "script" || job.schedule.kind === "stream"))) &&
