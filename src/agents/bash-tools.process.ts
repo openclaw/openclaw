@@ -237,7 +237,7 @@ export function collectFinishedProcess(
   };
 }
 
-/** A run waits for its uncollected finite jobs: until one exits, then it collects every exited one. */
+/** A run waits for its uncollected finite jobs: until one exits, then it takes every exited one. */
 export async function awaitRunJobs(
   scopeKey: string | undefined,
   params: {
@@ -269,15 +269,8 @@ export async function awaitRunJobs(
   return signal?.aborted
     ? []
     : exited().map((session) => {
-        const { text, details, acknowledge } = collectFinishedProcess(session, params.reader, {});
-        return {
-          text,
-          details,
-          acknowledge: () => {
-            acknowledge();
-            delete session.runWaitsForExit;
-          },
-        };
+        delete session.runWaitsForExit;
+        return collectFinishedProcess(session, params.reader, {});
       });
 }
 
