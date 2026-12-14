@@ -448,6 +448,34 @@ describe("maybeRepairPluginRegistryState", () => {
     expect(fs.existsSync(managed.packageDir)).toBe(true);
   });
 
+  it("removes the recovered npm-name record when repairing a JSON5 shadow", async () => {
+    const { stateDir, managed, params } = createBundledNpmFixture();
+    // The managed package's JSON5 manifest is only readable as `bundled-demo`,
+    // so the still-strict recovery reader recovers a record keyed by the npm
+    // package name for the same directory. Repair must remove that record too,
+    // otherwise it points at the directory repair is about to delete.
+    fs.writeFileSync(
+      path.join(managed.packageDir, "openclaw.plugin.json"),
+      [
+        "// JSON5 manifest with a trailing comma and unquoted key",
+        "{ id: 'bundled-demo', name: 'bundled-demo', configSchema: { type: 'object' }, }",
+      ].join("\n") + "\n",
+    );
+    await writePersistedInstalledPluginIndex(createCurrentIndex(), { stateDir });
+
+    await maybeRepairPluginRegistryState({
+      ...params,
+      prompter: { shouldRepair: true },
+    });
+
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+    const dangling = Object.entries(persisted.installRecords).filter(
+      ([, record]) => record.installPath && record.installPath === managed.packageDir,
+    );
+    expect(dangling).toEqual([]);
+  });
+
   it("reports the supported manual recovery for invalid persisted records", async () => {
     const stateDir = makeTempDir();
     const config: OpenClawConfig = {};

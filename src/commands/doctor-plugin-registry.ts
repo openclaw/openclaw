@@ -403,6 +403,22 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
   const removedPluginIds = [...new Set(stale.map((plugin) => plugin.pluginId))].toSorted(
     (left, right) => left.localeCompare(right),
   );
+  // The recovery reader is still strict, so it can supply a record keyed by the
+  // npm package name for the same directory when the manifest is JSON5. Drop
+  // every record that points at a directory this repair is about to delete, so
+  // none survives pointing at a missing path. Match on the install path, not
+  // the key, so a record for another installation is never removed.
+  const removedPackageDirs = new Set(
+    stale.map((plugin) => normalizeManagedInstallPath(plugin.packageDir)),
+  );
+  for (const [recordId, record] of Object.entries(installRecords)) {
+    if (
+      record.installPath &&
+      removedPackageDirs.has(normalizeManagedInstallPath(record.installPath))
+    ) {
+      installRecords = removePluginInstallRecordFromRecords(installRecords, recordId);
+    }
+  }
   for (const pluginId of removedPluginIds) {
     installRecords = removePluginInstallRecordFromRecords(installRecords, pluginId);
   }
