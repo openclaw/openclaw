@@ -8,7 +8,7 @@ import {
   parseInviteFragment,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { createInvite, retryInvitePublication } from "./invites.ts";
-import { thisOwnerDevice } from "./owner-signing.ts";
+import { signAsOwner, thisOwnerDevice } from "./owner-signing.ts";
 import {
   button,
   disposePages,
@@ -215,7 +215,8 @@ it("keeps invitation guidance through another decision and a failed owner check,
 });
 
 it("keeps the saved Access invitation across live changes and reconnect without exposing its link", async () => {
-  const { container, request, connect, host, emit } = await mountPage([linked()]);
+  const status = linked({ invites: [] });
+  const { container, request, connect, host, emit } = await mountPage([status]);
   const original = request.getMockImplementation()!;
   const authority: Record<string, unknown>[] = [];
   let retries = 0;
@@ -230,6 +231,24 @@ it("keeps the saved Access invitation across live changes and reconnect without 
     }
     authority.push(params!);
     if (params?.action === "register_invite") {
+      const cap = vi.mocked(signAsOwner).mock.lastCall![2];
+      if (!("audience" in cap)) {
+        throw new Error("Expected an invitation capability");
+      }
+      status.link = {
+        ...status.link,
+        invites: [
+          {
+            inviteId: cap.invite_id,
+            label: cap.label,
+            audience: cap.audience,
+            role: cap.role,
+            createdAt: cap.created_at,
+            expiresAt: cap.expires_at,
+            status: "open",
+          },
+        ],
+      };
       throw pending();
     }
     if (++retries === 1) {
@@ -272,7 +291,9 @@ it("keeps the saved Access invitation across live changes and reconnect without 
   expect(authority[1]).toEqual(authority[2]);
   expect(authority[2]).toEqual(authority[3]);
   const url = container.querySelector(".ocid-access__url")!.textContent!;
-  expect(parseInviteFragment(new URL(url).hash)?.invite_id).toBe(authority[1]!.inviteId);
+  const { invite_id: inviteId } = parseInviteFragment(new URL(url).hash)!;
+  expect(inviteId).toBe(authority[1]!.inviteId);
+  expect(status.link.invites?.[0]?.inviteId).toBe(inviteId);
   expect(readAlert()?.querySelector("p")?.textContent).toBe("Could not update the list of people.");
   button(container, "Update list")!.click();
   await vi.waitFor(() => expect(readAlert()).toBeNull());
