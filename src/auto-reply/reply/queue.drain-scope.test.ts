@@ -31,16 +31,23 @@ it.each([
   "unchanged",
   "multiline",
   "max caption",
+  "captionless",
   "different row",
   "over history limit",
   "omitted from submission",
 ] as const)("preserves the native reply target when its editable caption is %s", (kind) => {
   const key = `agent:main:discord:channel:quoted-history-${kind.replaceAll(" ", "-")}`;
-  const target = { messageId: "900", body: "Thursday", sender: "Ada" };
+  const target = {
+    messageId: "900",
+    body: kind === "captionless" ? "<media:image>" : "Thursday",
+    sender: "Ada",
+    media: [{ path: "/fixture/schedule.png", contentType: "image/png" }],
+  };
+  const rich = kind === "multiline" || kind === "max caption" || kind === "captionless";
   const edited =
     kind === "unchanged"
       ? undefined
-      : kind === "multiline"
+      : kind === "multiline" || kind === "captionless"
         ? ["Friday", "after noon"].join(String.fromCharCode(10))
         : kind === "max caption"
           ? ["Friday", "A".repeat(1988), "TAIL"].join(String.fromCharCode(10))
@@ -59,7 +66,7 @@ it.each([
       SessionTranscriptContext: { historyKind: "recent", historyLimit: 1 },
       ReplyToId: target.messageId,
       ReplyToSender: target.sender,
-      ReplyToBody: target.body,
+      ReplyToBody: kind === "captionless" ? undefined : target.body,
     },
     undefined,
     undefined,
@@ -70,7 +77,13 @@ it.each([
       rowCount: history.length,
       senders: new WeakMap(history.map((entry) => [entry, [entry.sender]])),
       includesSender: () => false,
-      replyTarget: { entry: target, readEditedBody: () => edited },
+      replyTarget: {
+        entry: target,
+        readNewerCaption: () =>
+          edited === undefined
+            ? undefined
+            : { body: edited, historyWithoutCaption: "<media:image>" },
+      },
       retainQueuedRows: () => (entry) =>
         entry === target && edited !== undefined
           ? [edited, "<media:image>"].join(String.fromCharCode(10))
@@ -97,16 +110,16 @@ it.each([
     const rendered = consumePendingGroupHistory(run)?.text;
     expect(rendered).toContain('"message_id":"900","sender_label":"Ada"');
     expect(rendered?.match(/Thursday|Friday/g)).toEqual(
-      kind === "rendered"
+      kind === "rendered" || rich
         ? ["Friday"]
         : kind === "unchanged"
           ? ["Thursday", "Thursday"]
-          : kind === "multiline" || kind === "max caption"
-            ? ["Friday", "Friday"]
-            : ["Thursday"],
+          : ["Thursday"],
     );
-    if (kind === "multiline" || kind === "max caption") {
+    if (rich) {
       expect(rendered).toContain(JSON.stringify(edited));
+      expect(rendered).toContain("#900 [reply target] Ada: <media:image> [image/png]");
+      expect(rendered?.split("[image/png]")).toHaveLength(2);
     }
   } finally {
     clearFollowupQueue(key, "reset");

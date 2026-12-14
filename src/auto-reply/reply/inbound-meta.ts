@@ -190,6 +190,7 @@ function formatChatWindowTimestamp(
 function formatChatWindowMessage(
   value: unknown,
   envelope?: EnvelopeFormatOptions,
+  captionInQuote = false,
 ): string | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -205,15 +206,15 @@ function formatChatWindowMessage(
   const details = [
     messageId ? `#${messageId}` : undefined,
     timestamp,
-    value["is_reply_target"] === true ? "[reply target]" : undefined,
+    value["is_reply_target"] === true || captionInQuote ? "[reply target]" : undefined,
     replyToId ? `->#${replyToId}` : undefined,
   ].filter(Boolean);
   const media = mediaType ? `[${mediaType}${mediaLocator ? ` ${mediaLocator}` : ""}]` : undefined;
   const content = [body, media].filter(Boolean).join(" ");
-  if (!content) {
+  if (!content && !captionInQuote) {
     return undefined;
   }
-  return `${details.length > 0 ? `${details.join(" ")} ` : ""}${sender}: ${content}`;
+  return `${details.length > 0 ? `${details.join(" ")} ` : ""}${sender}${content ? `: ${content}` : ""}`;
 }
 
 function isChatWindowStructuredContext(
@@ -496,16 +497,16 @@ export function buildInboundUserContext(
     const original = formatReply(replyToBody);
     blocks.push(original);
     const target = pending?.replyTarget;
-    if (replyToBody && replyToId && target?.entry.messageId === replyToId && !metadata.is_quote) {
+    if (replyToSender && replyToId && target?.entry.messageId === replyToId && !metadata.is_quote) {
       replyTarget = {
         entry: target.entry,
         original,
         renderEdit(historyBody) {
-          const edited = target.readEditedBody();
-          if (edited === undefined) {
+          const edited = target.readNewerCaption();
+          if (!edited) {
             return undefined;
           }
-          const rawBody = sanitizePromptBody(edited);
+          const rawBody = sanitizePromptBody(edited.body);
           const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
           if (body === replyToBody) {
             return undefined;
@@ -514,8 +515,10 @@ export function buildInboundUserContext(
           const inHistory =
             body &&
             (renderedHistory === body ||
-              (historyBody.startsWith(edited) && renderedHistory?.startsWith(body + " ")));
-          return formatReply(inHistory ? undefined : body);
+              (historyBody.startsWith(edited.body) && renderedHistory?.startsWith(body + " ")));
+          return inHistory
+            ? { quote: formatReply() }
+            : { quote: formatReply(body), historyWithoutCaption: edited.historyWithoutCaption };
         },
       };
     }
@@ -609,7 +612,7 @@ export function buildInboundUserContext(
           }) ?? [],
         ),
       ];
-      const formatLine = (body: string) => {
+      const formatLine = (body: string, captionInQuote?: boolean) => {
         const line = formatChatWindowMessage(
           {
             message_id: entry.messageId,
@@ -619,6 +622,7 @@ export function buildInboundUserContext(
             media_type: mediaTypes.length > 0 ? mediaTypes.join(", ") : undefined,
           },
           envelope,
+          captionInQuote,
         );
         if (!line || !entry.structuredContext?.length) {
           return line;

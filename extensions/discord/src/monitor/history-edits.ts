@@ -55,7 +55,9 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
     {
       authorId: string;
       read: () => string;
-      readEditedBody: () => string | undefined;
+      readNewerCaption: (
+        reference: bigint,
+      ) => { body: string; historyWithoutCaption: string } | undefined;
       apply: EditListener;
     }
   >();
@@ -86,19 +88,22 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
     subscribe,
     track(
       message: Message,
-      initialBody: string,
+      initial: { historyBody: string; quoteBody: string; historyWithoutCaption: string },
       render: (message: Message) => { historyBody: string; quoteBody: string },
     ) {
       const original = message.rawData;
       let revision =
         parseDiscordRevision(original.edited_timestamp) ?? parseDiscordRevision(original.timestamp);
-      let body = initialBody;
-      let editedBody: string | undefined;
+      let body = initial.historyBody;
+      let quote = initial.quoteBody;
       const read = () => body;
       rows.set(message.id, {
         authorId: original.author.id,
         read,
-        readEditedBody: () => editedBody,
+        readNewerCaption: (reference) =>
+          revision !== undefined && revision > reference
+            ? { body: quote, historyWithoutCaption: initial.historyWithoutCaption }
+            : undefined,
         apply(edit) {
           if (revision !== undefined && edit.revision <= revision) {
             return;
@@ -111,7 +116,7 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
             }),
           );
           body = historyBody;
-          editedBody = quoteBody;
+          quote = quoteBody;
           revision = edit.revision;
         },
       });
@@ -120,7 +125,12 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
     replyOptions(
       ctx: { InboundHistory?: HistoryEntry[] },
       limit: number,
-      replyTarget?: { id: string; authorId: string },
+      replyTarget?: {
+        id: string;
+        authorId: string;
+        editedTimestamp: string | null;
+        timestamp: string;
+      },
     ): GetReplyOptions["pendingGroupHistory"] {
       const entries = ctx.InboundHistory;
       if (!entries?.length) {
@@ -129,9 +139,11 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
       const sources = new WeakMap<HistoryEntry, () => string>();
       const senders = new WeakMap<HistoryEntry, readonly string[]>();
       const selected = new Set<string>();
-      let editableReplyTarget:
-        | { entry: HistoryEntry; readEditedBody: () => string | undefined }
-        | undefined;
+      const referenceRevision =
+        replyTarget &&
+        (parseDiscordRevision(replyTarget.editedTimestamp) ??
+          parseDiscordRevision(replyTarget.timestamp));
+      let editableReplyTarget: NonNullable<GetReplyOptions["pendingGroupHistory"]>["replyTarget"];
       for (const entry of entries) {
         const id = entry.messageId;
         const row = id ? rows.get(id) : undefined;
@@ -139,8 +151,15 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
           return undefined;
         }
         selected.add(id);
-        if (replyTarget?.id === id && replyTarget.authorId === row.authorId) {
-          editableReplyTarget = { entry, readEditedBody: row.readEditedBody };
+        if (
+          referenceRevision !== undefined &&
+          replyTarget?.id === id &&
+          replyTarget.authorId === row.authorId
+        ) {
+          editableReplyTarget = {
+            entry,
+            readNewerCaption: () => row.readNewerCaption(referenceRevision),
+          };
         }
         sources.set(entry, row.read);
         senders.set(entry, [row.authorId]);

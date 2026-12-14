@@ -18,11 +18,7 @@ import {
 } from "./message-handler.preflight-helpers.js";
 import { resolveDiscordPreflightPluralKitInfo } from "./message-handler.preflight-pluralkit.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
-import {
-  formatDiscordMessageHistoryText,
-  resolveDiscordMessageHistoryText,
-  resolveDiscordMessageText,
-} from "./message-text.js";
+import { formatDiscordMessageHistoryText, resolveDiscordMessageText } from "./message-text.js";
 import { resolveDiscordSenderIdentity } from "./sender-identity.js";
 
 type HistoryMessage = APIMessage & {
@@ -88,7 +84,8 @@ export async function recoverDiscordChannelHistory(params: {
         }
         excludedIds.add(row.id);
         const message = new Message(ctx.client, row);
-        const body = resolveDiscordMessageHistoryText(message, { includeForwarded: true });
+        const quoteBody = resolveDiscordMessageText(message, { includeForwarded: true });
+        const body = formatDiscordMessageHistoryText(message, quoteBody);
         if (
           !body ||
           isRecentOutboundMessageIdentity({
@@ -127,13 +124,21 @@ export async function recoverDiscordChannelHistory(params: {
               })
             : text;
         const initial = withMediaNotice(body);
-        const read = params.historyEdits?.track(message, initial, (edited) => {
-          const quoteBody = resolveDiscordMessageText(edited, { includeForwarded: true });
-          return {
+        const read = params.historyEdits?.track(
+          message,
+          {
             quoteBody,
-            historyBody: withMediaNotice(formatDiscordMessageHistoryText(edited, quoteBody)),
-          };
-        });
+            historyBody: initial,
+            historyWithoutCaption: withMediaNotice(formatDiscordMessageHistoryText(message, "")),
+          },
+          (edited) => {
+            const editedCaption = resolveDiscordMessageText(edited, { includeForwarded: true });
+            return {
+              quoteBody: editedCaption,
+              historyBody: withMediaNotice(formatDiscordMessageHistoryText(edited, editedCaption)),
+            };
+          },
+        );
         return [{ row, message, timestamp, initial, read, media }];
       });
       for (const { row, message, timestamp, initial, read, media } of candidates) {

@@ -123,11 +123,14 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   const { ownBlock, replyTarget } = history;
   const changes = new Map<string, string>();
   let resolvedReplyTarget:
-    | { original: string; replacement: string; historyBlock: string }
+    | { original: string; replacement: string; historyBlock: string; historyWithQuote?: string }
     | undefined;
   function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
     const lines = block.split("\n");
     const offset = lines.length - rows.length;
+    let quoteEdit:
+      | { replacement: string; rowIndex: number; historyWithoutCaption?: string }
+      | undefined;
     for (const [i, { editable }] of rows.entries()) {
       if (!editable) {
         continue;
@@ -138,10 +141,13 @@ function readHistoryBlocks(source: InternalFollowupRun) {
         if (block === ownBlock && editable.entry === replyTarget?.entry) {
           const replacement = replyTarget.renderEdit(body);
           if (replacement !== undefined) {
-            resolvedReplyTarget = {
-              original: replyTarget.original,
-              replacement,
-              historyBlock: block,
+            quoteEdit = {
+              replacement: replacement.quote,
+              rowIndex: offset + i,
+              historyWithoutCaption:
+                replacement.historyWithoutCaption === undefined
+                  ? undefined
+                  : editable.format(replacement.historyWithoutCaption, true),
             };
           }
         }
@@ -154,6 +160,19 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     const updated = lines.join("\n");
     if (updated !== block) {
       changes.set(block, updated);
+    }
+    if (quoteEdit && replyTarget) {
+      resolvedReplyTarget = {
+        original: replyTarget.original,
+        replacement: quoteEdit.replacement,
+        historyBlock: block,
+        historyWithQuote:
+          quoteEdit.historyWithoutCaption === undefined
+            ? undefined
+            : lines
+                .with(quoteEdit.rowIndex, quoteEdit.historyWithoutCaption)
+                .join(String.fromCharCode(10)),
+      };
     }
   }
   try {
@@ -224,16 +243,17 @@ export function consumePendingGroupHistory(
         }
       }
       const original = block.slice(prefix.length);
+      let updated = view.pending.get(original);
       if (view.replyTarget) {
         if (original === view.replyTarget.original) {
           quoteIndex = i;
           quotePrefix = prefix;
         } else if (quoteIndex >= 0 && original === view.replyTarget.historyBlock) {
           blocks[quoteIndex] = quotePrefix + view.replyTarget.replacement;
+          updated = view.replyTarget.historyWithQuote ?? updated;
           quoteIndex = -1;
         }
       }
-      const updated = view.pending.get(original);
       if (updated !== undefined) {
         blocks[i] = prefix + updated;
         view.pending.delete(original);

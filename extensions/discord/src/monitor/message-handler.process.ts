@@ -172,7 +172,12 @@ async function processDiscordMessageWithHistory(
     (!referenceChannel || referenceChannel === messageChannelId) &&
     referenced.id === ctxPayload.ReplyToId &&
     referenceAuthor
-      ? { id: referenced.id, authorId: referenceAuthor.id }
+      ? {
+          id: referenced.id,
+          authorId: referenceAuthor.id,
+          editedTimestamp: referenced.rawData.edited_timestamp,
+          timestamp: referenced.rawData.timestamp,
+        }
       : undefined;
   let deliverTarget = replyPlan.deliverTarget;
   const sourceReplyReference = replyPlan.replyReference;
